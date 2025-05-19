@@ -256,10 +256,13 @@ if __name__ == "__main__":
     
     # Create environment with multiple agents
     num_agents = 1
-    env = HomeBatteryEnv(num_agents=num_agents, dt=0.5, episode_length=96)
+    hours = 24
+    dt = 0.5  # 30 min intervals
+
+    env = HomeBatteryEnv(num_agents=num_agents, dt=dt, hours=hours)
     
     # Create and train IPPO
-    ippo = IPPO(env, num_agents=num_agents, num_updates=200)
+    ippo = IPPO(env, num_agents=num_agents, num_updates=1000)
     trained_states = ippo.train()
     
     # Test trained policies
@@ -270,6 +273,8 @@ if __name__ == "__main__":
     soc_hist = []
     power_hist = []
     reward_hist = []
+    solar_hist = []
+    demand_hist = []
     
     for t in range(env.episode_length):
         actions = {}
@@ -284,9 +289,13 @@ if __name__ == "__main__":
         soc_hist.append(state["soc"][0])
         power_hist.append(actions["agent_0"][0] * env.max_power)
         reward_hist.append(rewards["agent_0"])
+        solar_hist.append(env.solar_profile[0, t])
+        demand_hist.append(env.demand_profile[0, t])
         
         if dones["__all__"]:
             break
     
     # Plot results
-    env._plot_rollout(soc_hist, power_hist, reward_hist)
+    env._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist)
+    print(np.array(soc_hist))
+    print(np.array(power_hist))
