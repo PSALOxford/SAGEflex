@@ -713,11 +713,11 @@ if __name__ == "__main__":
     network = Network_3ph()
     network.setup_network_ieee13()
 
-    # set power injections at buses (send actions). The bus_df indices need to be >= 1, because bus 0 is the slack bus
+    # set power injections at buses (send actions to env). The bus_df indices need to be >= 1, because bus 0 is the slack bus
     network.bus_df.loc[[5, 8, 10], 'Pa'] = 400 # 0--400
     network.bus_df.loc[[5, 8, 10], 'Qa'] = 200 # 0--200
 
-    # update environment (step)
+    # update environment (env step)
     network.zbus_pf()
 
     '''
