@@ -1,301 +1,343 @@
+""" 
+Based on PureJaxRL Implementation of PPO
+"""
+
+import wandb
 import jax
 import jax.numpy as jnp
-import jax.lax as lax
+import flax.linen as nn
 import numpy as np
-from flax.training.train_state import TrainState
 import optax
-from flax import linen as nn
-from flax.linen.initializers import orthogonal
+from flax.linen.initializers import constant, orthogonal
+from typing import Sequence, NamedTuple, Any
+from flax.training.train_state import TrainState
 import distrax
-from typing import NamedTuple, Dict, Any, List, Tuple
-from functools import partial
+import JaxMARL.jaxmarl as jaxmarl
+from JaxMARL.jaxmarl.wrappers.baselines import LogWrapper
+import matplotlib.pyplot as plt
+import hydra
+from omegaconf import OmegaConf
 
-# Define the ActorCritic network
 class ActorCritic(nn.Module):
-    action_dim: int
+    action_dim: Sequence[int]
     activation: str = "tanh"
 
     @nn.compact
     def __call__(self, x):
-        act_fn = nn.tanh if self.activation == "tanh" else nn.relu
-        x = act_fn(nn.Dense(64, kernel_init=orthogonal(np.sqrt(2)))(x))
-        x = act_fn(nn.Dense(64, kernel_init=orthogonal(np.sqrt(2)))(x))
+        if self.activation == "relu":
+            activation = nn.relu
+        else:
+            activation = nn.tanh
+        actor_mean = nn.Dense(
+            64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+        )(x)
+        actor_mean = activation(actor_mean)
+        actor_mean = nn.Dense(
+            64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+        )(actor_mean)
+        actor_mean = activation(actor_mean)
+        actor_mean = nn.Dense(
+            self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0)
+        )(actor_mean)
+        actor_logtstd = self.param('log_std', nn.initializers.zeros, (self.action_dim,))
+        pi = distrax.MultivariateNormalDiag(actor_mean, jnp.exp(actor_logtstd))
 
-        mean = nn.Dense(self.action_dim, kernel_init=orthogonal(0.01))(x)
-        log_std = self.param("log_std", nn.initializers.zeros, (self.action_dim,))
-        pi = distrax.MultivariateNormalDiag(mean, jnp.exp(log_std))
+        critic = nn.Dense(
+            64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+        )(x)
+        critic = activation(critic)
+        critic = nn.Dense(
+            64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+        )(critic)
+        critic = activation(critic)
+        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(
+            critic
+        )
 
-        v = act_fn(nn.Dense(64, kernel_init=orthogonal(np.sqrt(2)))(x))
-        v = nn.Dense(1, kernel_init=orthogonal(1.0))(v)
-        return pi, jnp.squeeze(v, axis=-1)
-
-# Rollout transition storage
+        return pi, jnp.squeeze(critic, axis=-1)
+    
 class Transition(NamedTuple):
-    obs: jnp.ndarray
-    action: jnp.ndarray
-    log_prob: jnp.ndarray
-    reward: jnp.ndarray
     done: jnp.ndarray
+    action: jnp.ndarray
     value: jnp.ndarray
+    reward: jnp.ndarray
+    log_prob: jnp.ndarray
+    obs: jnp.ndarray
+    info: jnp.ndarray
 
-# GAE computation using lax.scan
-def compute_gae(rewards, dones, values, last_value, gamma=0.99, lam=0.95):
-    def scan_fn(carry, t):
-        gae, next_value = carry
-        t = rewards.shape[0] - t - 1  # Reverse index
-        delta = rewards[t] + gamma * next_value * (1 - dones[t]) - values[t]
-        gae = delta + gamma * lam * (1 - dones[t]) * gae
-        return (gae, values[t]), gae
+def batchify(x: dict, agent_list, num_actors):
+    max_dim = max([x[a].shape[-1] for a in agent_list])
+    print('max_dim', max_dim)
+    def pad(z):
+        return jnp.concatenate([z, jnp.zeros(z.shape[:-1] + (max_dim - z.shape[-1],))], -1)
 
-    _, advantages = lax.scan(
-        scan_fn,
-        (0.0, last_value),
-        jnp.arange(rewards.shape[0])
+    x = jnp.stack([x[a] if x[a].shape[-1] == max_dim else pad(x[a]) for a in agent_list])
+    return x.reshape((num_actors, -1))
+
+def unbatchify(x: jnp.ndarray, agent_list, num_envs, num_actors):
+    x = x.reshape((num_actors, num_envs, -1))
+    return {a: x[i] for i, a in enumerate(agent_list)}
+
+def make_train(config, rng_init):
+    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
+    config["NUM_UPDATES"] = (
+        config["TOTAL_TIMESTEPS"] // config["NUM_STEPS"] // config["NUM_ENVS"]
+    )
+    config["MINIBATCH_SIZE"] = (
+        config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
     )
     
-    # Reverse the advantages to get the correct order
-    advantages = jnp.flip(advantages)
-    returns = advantages + values
-    return advantages, returns
+    env = LogWrapper(env, replace_info=True)
+    
+    def linear_schedule(count):
+        frac = 1.0 - (count // (config["NUM_MINIBATCHES"] * config["UPDATE_EPOCHS"])) / config["NUM_UPDATES"]
+        return config["LR"] * frac
 
-# Multi-Agent PPO implementation
-class IPPO:
-    def __init__(
-        self, 
-        env, 
-        obs_dim=4,
-        act_dim=1,
-        num_agents=1,
-        num_updates=500, 
-        num_steps=96, 
-        gamma=0.99, 
-        lam=0.95, 
-        clip_eps=0.2, 
-        vf_coef=0.5, 
-        ent_coef=0.01, 
-        lr=3e-4
-    ):
-        self.env = env
-        self.obs_dim = obs_dim
-        self.act_dim = act_dim
-        self.num_agents = num_agents
-        self.num_updates = num_updates
-        self.num_steps = num_steps
-        self.gamma = gamma
-        self.lam = lam
-        self.clip_eps = clip_eps
-        self.vf_coef = vf_coef
-        self.ent_coef = ent_coef
-        self.lr = lr
-        
-        # Create model and optimizer for each agent
-        self.agent_states = []
-        key = jax.random.PRNGKey(0)
-        
-        # Initialize each agent with a different random key
-        for i in range(num_agents):
-            key, subkey = jax.random.split(key)
-            model = ActorCritic(action_dim=act_dim)
-            params = model.init(subkey, jnp.zeros((obs_dim,)))
-            tx = optax.chain(optax.clip_by_global_norm(0.5), optax.adam(lr))
-            state = TrainState.create(apply_fn=model.apply, params=params, tx=tx)
-            self.agent_states.append(state)
-            
-        # JIT-compile update function
-        self.update_agent = jax.jit(self._update_agent)
+    # INIT NETWORK
+    network = ActorCritic(env.action_space(env.agents[0]).shape[0], activation=config["ACTIVATION"])
+    max_dim = jnp.argmax(jnp.array([env.observation_space(a).shape[-1] for a in env.agents]))
+    init_x = jnp.zeros(env.observation_space(env.agents[max_dim]).shape)
+    network_params = network.init(rng_init, init_x)
+    if config["ANNEAL_LR"]:
+        tx = optax.chain(
+            optax.clip_by_global_norm(config["MAX_GRAD_NORM"]),
+            optax.adam(learning_rate=linear_schedule, eps=1e-5),
+        )
+    else:
+        tx = optax.chain(optax.clip_by_global_norm(config["MAX_GRAD_NORM"]), optax.adam(config["LR"], eps=1e-5))
 
-    def _compute_ppo_loss(self, params, traj, advs, returns, apply_fn):
-        """Calculate PPO loss for a single agent (used within vmap)"""
-        # Vectorize model predictions across all timesteps
-        def batch_policy_value(obs):
-            return jax.vmap(lambda o: apply_fn(params, o))(obs)
-        
-        pi_batch, value_batch = batch_policy_value(traj.obs)
-        log_prob_batch = jax.vmap(lambda pi, a: pi.log_prob(a))(pi_batch, traj.action)
-        
-        # Actor loss
-        ratio = jnp.exp(log_prob_batch - traj.log_prob)
-        norm_advs = (advs - advs.mean()) / (advs.std() + 1e-8)
-        
-        clipped_ratio = jnp.clip(ratio, 1.0 - self.clip_eps, 1.0 + self.clip_eps)
-        surr1 = ratio * norm_advs
-        surr2 = clipped_ratio * norm_advs
-        loss_actor = -jnp.mean(jnp.minimum(surr1, surr2))
-        
-        # Critic loss
-        value_clipped = traj.value + jnp.clip(value_batch - traj.value, -self.clip_eps, self.clip_eps)
-        vf_loss = 0.5 * jnp.mean(jnp.maximum(
-            jnp.square(value_batch - returns),
-            jnp.square(value_clipped - returns)
-        ))
-        
-        # Entropy bonus
-        entropy = jnp.mean(jax.vmap(lambda pi: pi.entropy())(pi_batch))
-        
-        # Total loss
-        total_loss = loss_actor + self.vf_coef * vf_loss - self.ent_coef * entropy
-        
-        return total_loss, (loss_actor, vf_loss, entropy)
+    train_state = TrainState.create(
+        apply_fn=network.apply,
+        params=network_params,
+        tx=tx,
+    )
 
-    def _update_agent(self, agent_state, traj, advs, returns):
-        """Update a single agent's policy (to be vmapped across agents)"""
-        loss_fn = lambda p: self._compute_ppo_loss(p, traj, advs, returns, agent_state.apply_fn)
-        grad_fn = jax.value_and_grad(loss_fn, has_aux=True)
-        (loss, aux), grads = grad_fn(agent_state.params)
-        return agent_state.apply_gradients(grads=grads), loss, aux
+    def train(rng):        
+        
+        # INIT ENV
+        rng, _rng = jax.random.split(rng)
+        reset_rng = jax.random.split(_rng, config["NUM_ENVS"])
+        obsv, env_state = jax.vmap(env.reset)(reset_rng)
 
-    def collect_trajectories(self, key):
-        """Collect trajectories for all agents"""
-        obs, env_state = self.env.reset(key)
-        
-        # Initialize trajectory storage for each agent
-        trajectories = {agent: [] for agent in self.env.agents}
-        last_obs = {agent: obs[agent] for agent in self.env.agents}
-        
-        for t in range(self.num_steps):
-            # Sample actions for all agents
-            actions = {}
-            key, subkey = jax.random.split(key)
-            
-            for i, agent in enumerate(self.env.agents):
-                agent_state = self.agent_states[i]
-                obs_vec = last_obs[agent]
+
+        # TRAIN LOOP
+        def _update_step(runner_state, unused):
+            # COLLECT TRAJECTORIES
+            def _env_step(runner_state, unused):
+                train_state, env_state, last_obs, update_count, rng = runner_state
+
+                obs_batch = batchify(last_obs, env.agents, config["NUM_ACTORS"])
+                # SELECT ACTION
+                rng, _rng = jax.random.split(rng)
                 
-                pi, value = agent_state.apply_fn(agent_state.params, obs_vec)
-                key, act_key = jax.random.split(key)
-                action = pi.sample(seed=act_key)
+                pi, value = network.apply(train_state.params, obs_batch)
+                action = pi.sample(seed=_rng)
                 log_prob = pi.log_prob(action)
-                
-                actions[agent] = action
-                trajectories[agent].append(Transition(
-                    obs_vec, action, log_prob, 0.0, 0.0, value
-                ))
-            
-            # Step environment
-            next_obs, env_state, rewards, dones, _ = self.env.step(key, env_state, actions)
-            
-            # Update trajectories with rewards and dones
-            for i, agent in enumerate(self.env.agents):
-                # Get the last transition for this agent and update reward and done
-                last_trans = trajectories[agent][-1]
-                updated_trans = Transition(
-                    last_trans.obs,
-                    last_trans.action,
-                    last_trans.log_prob,
-                    rewards[agent],
-                    dones[agent],
-                    last_trans.value
-                )
-                trajectories[agent][-1] = updated_trans
-            
-            # Update observations
-            last_obs = next_obs
-            
-            # Check for episode termination
-            if dones["__all__"]:
-                break
-                
-        # Get last values for all agents
-        last_values = {}
-        for i, agent in enumerate(self.env.agents):
-            agent_state = self.agent_states[i]
-            _, last_values[agent] = agent_state.apply_fn(agent_state.params, last_obs[agent])
-            
-        # Stack trajectories for each agent
-        stacked_trajectories = {}
-        for agent in self.env.agents:
-            if trajectories[agent]:  # Check if trajectory is non-empty
-                stacked_trajectories[agent] = Transition(
-                    *map(lambda x: jnp.stack(x), zip(*trajectories[agent]))
-                )
-            
-        return stacked_trajectories, last_values, last_obs
+                env_act = unbatchify(action, env.agents, config["NUM_ENVS"], env.num_agents)
 
-    def train(self):
-        """Train all agents independently"""
-        key = jax.random.PRNGKey(0)
-        
-        for update in range(self.num_updates):
-            key, rollout_key = jax.random.split(key)
+                # STEP ENV
+                rng, _rng = jax.random.split(rng)
+                rng_step = jax.random.split(_rng, config["NUM_ENVS"])
+                obsv, env_state, reward, done, info = jax.vmap(env.step)(
+                    rng_step, env_state, env_act,
+                )
+
+                info = jax.tree.map(lambda x: x.reshape((config["NUM_ACTORS"])), info)
+                transition = Transition(
+                    batchify(done, env.agents, config["NUM_ACTORS"]).squeeze(),
+                    action,
+                    value,
+                    batchify(reward, env.agents, config["NUM_ACTORS"]).squeeze(),
+                    log_prob,
+                    obs_batch,
+                    info,
+                )
+                runner_state = (train_state, env_state, obsv, update_count, rng)
+                return runner_state, transition
+
+            runner_state, traj_batch = jax.lax.scan(
+                _env_step, runner_state, None, config["NUM_STEPS"]
+            )
+            print('traj_batch', traj_batch)
+            # CALCULATE ADVANTAGE
+            train_state, env_state, last_obs, update_count, rng = runner_state
+            last_obs_batch = batchify(last_obs, env.agents, config["NUM_ACTORS"])
+            _, last_val = network.apply(train_state.params, last_obs_batch)
+
+            def _calculate_gae(traj_batch, last_val):
+                def _get_advantages(gae_and_next_value, transition):
+                    gae, next_value = gae_and_next_value
+                    done, value, reward = (
+                        transition.done,
+                        transition.value,
+                        transition.reward,
+                    )
+                    delta = reward + config["GAMMA"] * next_value * (1 - done) - value
+                    gae = (
+                        delta
+                        + config["GAMMA"] * config["GAE_LAMBDA"] * (1 - done) * gae
+                    )
+                    return (gae, value), gae
+
+                _, advantages = jax.lax.scan(
+                    _get_advantages,
+                    (jnp.zeros_like(last_val), last_val),
+                    traj_batch,
+                    reverse=True,
+                    unroll=8,
+                )
+                return advantages, advantages + traj_batch.value
+
+            advantages, targets = _calculate_gae(traj_batch, last_val)
             
-            # Collect trajectories
-            trajectories, last_values, last_obs = self.collect_trajectories(rollout_key)
-            
-            # Process and update each agent
-            for i, agent in enumerate(self.env.agents):
-                if agent not in trajectories:
-                    continue  # Skip if no data for this agent
+            # UPDATE NETWORK
+            def _update_epoch(update_state, unused):
+                def _update_minbatch(train_state, batch_info):
+                    traj_batch, advantages, targets = batch_info
+
+                    def _loss_fn(params, traj_batch, gae, targets):
+                        # RERUN NETWORK
+                        pi, value = network.apply(params, traj_batch.obs)
+                        log_prob = pi.log_prob(traj_batch.action)
+
+                        # CALCULATE VALUE LOSS
+                        value_pred_clipped = traj_batch.value + (
+                            value - traj_batch.value
+                        ).clip(-config["CLIP_EPS"], config["CLIP_EPS"])
+                        value_losses = jnp.square(value - targets)
+                        value_losses_clipped = jnp.square(value_pred_clipped - targets)
+                        value_loss = (
+                            0.5 * jnp.maximum(value_losses, value_losses_clipped).mean()
+                        )
+
+                        # CALCULATE ACTOR LOSS
+                        ratio = jnp.exp(log_prob - traj_batch.log_prob)
+                        gae = (gae - gae.mean()) / (gae.std() + 1e-8)
+                        loss_actor1 = ratio * gae
+                        loss_actor2 = (
+                            jnp.clip(
+                                ratio,
+                                1.0 - config["CLIP_EPS"],
+                                1.0 + config["CLIP_EPS"],
+                            )
+                            * gae
+                        )
+                        loss_actor = -jnp.minimum(loss_actor1, loss_actor2)
+                        loss_actor = loss_actor.mean()
+                        entropy = pi.entropy().mean()
+
+                        total_loss = (
+                            loss_actor
+                            + config["VF_COEF"] * value_loss
+                            - config["ENT_COEF"] * entropy
+                        )
+                        return total_loss, (value_loss, loss_actor, entropy, ratio)
+
+                    grad_fn = jax.value_and_grad(_loss_fn, has_aux=True)
+                    total_loss, grads = grad_fn(
+                        train_state.params, traj_batch, advantages, targets
+                    )
+                    train_state = train_state.apply_gradients(grads=grads)
                     
-                traj = trajectories[agent]
-                last_value = last_values[agent]
-                
-                # Compute GAE
-                advs, returns = compute_gae(
-                    traj.reward, traj.done, traj.value, last_value, 
-                    self.gamma, self.lam
-                )
-                
-                # Update agent
-                self.agent_states[i], loss, (actor_loss, critic_loss, entropy) = self.update_agent(
-                    self.agent_states[i], traj, advs, returns
-                )
-            
-            # Logging
-            if update % 10 == 0:
-                returns = {agent: trajectories[agent].reward.sum() for agent in trajectories}
-                avg_return = sum(returns.values()) / len(returns)
-                print(f"Update {update}, average return: {avg_return:.2f}")
-                
-        print("Training done.")
-        
-        return self.agent_states
+                    loss_info = {
+                        "total_loss": total_loss[0],
+                        "actor_loss": total_loss[1][1],
+                        "critic_loss": total_loss[1][0],
+                        "entropy": total_loss[1][2],
+                        "ratio": total_loss[1][3],
+                    }
+                    
+                    return train_state, loss_info
 
-# Usage
+                train_state, traj_batch, advantages, targets, rng = update_state
+                rng, _rng = jax.random.split(rng)
+                batch_size = config["MINIBATCH_SIZE"] * config["NUM_MINIBATCHES"]
+                assert (
+                    batch_size == config["NUM_STEPS"] * config["NUM_ACTORS"]
+                ), "batch size must be equal to number of steps * number of actors"
+                permutation = jax.random.permutation(_rng, batch_size)
+                batch = (traj_batch, advantages, targets)
+                batch = jax.tree.map(
+                    lambda x: x.reshape((batch_size,) + x.shape[2:]), batch
+                )
+                shuffled_batch = jax.tree.map(
+                    lambda x: jnp.take(x, permutation, axis=0), batch
+                )
+                minibatches = jax.tree.map(
+                    lambda x: jnp.reshape(
+                        x, [config["NUM_MINIBATCHES"], -1] + list(x.shape[1:])
+                    ),
+                    shuffled_batch,
+                )
+                train_state, loss_info = jax.lax.scan(
+                    _update_minbatch, train_state, minibatches
+                )
+                update_state = (train_state, traj_batch, advantages, targets, rng)
+                return update_state, loss_info
+
+            def callback(metric):
+                wandb.log(
+                    metric,
+                    step=metric["update_step"],
+                )
+
+            update_state = (train_state, traj_batch, advantages, targets, rng)
+            update_state, loss_info = jax.lax.scan(
+                _update_epoch, update_state, None, config["UPDATE_EPOCHS"]
+            )
+            train_state = update_state[0]
+            metric = traj_batch.info
+            rng = update_state[-1]
+
+            update_count = update_count + 1
+            r0 = {"ratio0": loss_info["ratio"][0,0].mean()}
+            loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
+            metric = jax.tree.map(lambda x: x.mean(), metric)
+            metric["update_step"] = update_count
+            metric["env_step"] = update_count * config["NUM_STEPS"] * config["NUM_ENVS"]
+            metric = {**metric, **loss_info, **r0}
+            jax.experimental.io_callback(callback, None, metric)
+            runner_state = (train_state, env_state, last_obs, update_count, rng)
+            return runner_state, metric
+
+        rng, _rng = jax.random.split(rng)
+        runner_state = (train_state, env_state, obsv, 0, _rng)
+        runner_state, metric = jax.lax.scan(
+            _update_step, runner_state, None, config["NUM_UPDATES"]
+        )
+        return {"runner_state": runner_state, "metrics": metric}
+
+    return train
+
+@hydra.main(version_base=None, config_path="config", config_name="ippo_ff_test")
+def main(config):
+
+    config = OmegaConf.to_container(config)
+
+    wandb.init(
+        entity=config["ENTITY"],
+        project=config["PROJECT"],
+        tags=["IPPO", "FF"],
+        config=config,
+        mode=config["WANDB_MODE"],
+    )
+
+    rng = jax.random.PRNGKey(config["SEED"])
+    with jax.disable_jit(config["DISABLE_JIT"]):
+        rng, _rng = jax.random.split(rng)
+        train_jit = jax.jit(make_train(config, _rng),  device=jax.devices()[config["DEVICE"]])
+        out = train_jit(rng)
+    
+    
+    # mean_returns = out["metrics"]["returned_episode_returns"].mean(-1).reshape(-1)
+    # x = np.arange(len(mean_returns)) * config["NUM_ACTORS"]
+    # plt.plot(x, mean_returns)
+    # plt.xlabel("Timestep")
+    # plt.ylabel("Return")
+    # plt.savefig(f'mabrax_ippo_ret.png')
+    
+    # import pdb; pdb.set_trace()
+
 if __name__ == "__main__":
-    from home_battery_env import HomeBatteryEnv
-    
-    # Create environment with multiple agents
-    num_agents = 1
-    hours = 24
-    dt = 0.5  # 30 min intervals
-
-    env = HomeBatteryEnv(num_agents=num_agents, dt=dt, hours=hours)
-    
-    # Create and train IPPO
-    ippo = IPPO(env, num_agents=num_agents, num_updates=1000)
-    trained_states = ippo.train()
-    
-    # Test trained policies
-    key = jax.random.PRNGKey(42)
-    obs, state = env.reset(key)
-    
-    # Rollout with trained policy for visualization
-    soc_hist = []
-    power_hist = []
-    reward_hist = []
-    solar_hist = []
-    demand_hist = []
-    
-    for t in range(env.episode_length):
-        actions = {}
-        for i, agent in enumerate(env.agents):
-            pi, _ = trained_states[i].apply_fn(trained_states[i].params, obs[agent])
-            key, subkey = jax.random.split(key)
-            actions[agent] = pi.mean()  # Use mean for deterministic policy in testing
-        
-        obs, state, rewards, dones, _ = env.step(key, state, actions)
-        
-        # Track agent 0 for visualization
-        soc_hist.append(state["soc"][0])
-        power_hist.append(actions["agent_0"][0] * env.max_power)
-        reward_hist.append(rewards["agent_0"])
-        solar_hist.append(env.solar_profile[0, t])
-        demand_hist.append(env.demand_profile[0, t])
-        
-        if dones["__all__"]:
-            break
-    
-    # Plot results
-    env._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist)
-    print(np.array(soc_hist))
-    print(np.array(power_hist))
+    main()

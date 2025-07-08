@@ -171,7 +171,7 @@ class HomeBatteryEnv:
 
         self._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist)
 
-    def _plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist):
+    def _plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist, save_path=None):
         timesteps = np.arange(len(soc_hist))
 
         plt.figure(figsize=(10, 12))
@@ -227,6 +227,11 @@ class HomeBatteryEnv:
 
         plt.tight_layout()
         plt.suptitle("Test Rollout for Agent 0", y=1.02)
+        # save the figure
+        if save_path is None:
+            plt.savefig("env_test_rollout.png")
+        else:
+            plt.savefig(save_path)
         plt.show()
 
 if __name__ == "__main__":
