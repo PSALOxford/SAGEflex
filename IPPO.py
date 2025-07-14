@@ -1,7 +1,3 @@
-""" 
-Based on the PureJaxRL Implementation of PPO
-"""
-
 import jax
 import jax.numpy as jnp
 import flax.linen as nn
@@ -12,12 +8,17 @@ from typing import Sequence, NamedTuple, Any
 from flax.training.train_state import TrainState
 import distrax
 import jaxmarl
-from jaxmarl.wrappers.baselines import MPELogWrapper as LogWrapper 
+# 因为您的环境文件现在叫 simple.py，并且类名是 SimpleMPE
+# 我们需要确保 jaxmarl 知道它。假设您已经按照之前的讨论设置好了。
+from jaxmarl.wrappers.baselines import LogWrapper # 使用 JAX MARL 自己的 LogWrapper
 import matplotlib.pyplot as plt
 import hydra
 from omegaconf import OmegaConf
 import wandb
+from flax.training import checkpoints
+import os
 
+# --- CHANGE START ---
 class ActorCritic(nn.Module):
     action_dim: Sequence[int]
     activation: str = "tanh"
@@ -29,12 +30,8 @@ class ActorCritic(nn.Module):
         else:
             activation = nn.tanh
         actor_mean = nn.Dense(
-            64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
         )(x)
-        actor_mean = activation(actor_mean)
-        actor_mean = nn.Dense(
-            64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
-        )(actor_mean)
         actor_mean = activation(actor_mean)
         actor_mean = nn.Dense(
             self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0)
@@ -42,12 +39,8 @@ class ActorCritic(nn.Module):
         pi = distrax.Categorical(logits=actor_mean)
 
         critic = nn.Dense(
-            64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
         )(x)
-        critic = activation(critic)
-        critic = nn.Dense(
-            64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
-        )(critic)
         critic = activation(critic)
         critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(
             critic
@@ -305,14 +298,17 @@ def make_train(config):
     return train
 
 
-@hydra.main(version_base=None, config_path="config", config_name="ippo_ff_mpe")
+# --- CHANGE START ---
+# 修改 hydra 配置文件的名字
+@hydra.main(version_base=None, config_path="config", config_name="ippo_ff_hems")
+# --- CHANGE END ---
 def main(config):
     config = OmegaConf.to_container(config) 
 
     wandb.init(
         entity=config["ENTITY"],
         project=config["PROJECT"],
-        tags=["IPPO", "FF"],
+        tags=["IPPO", "FF", "HEMS"], # 添加一个新标签
         config=config,
         mode=config["WANDB_MODE"],
     )
@@ -322,27 +318,36 @@ def main(config):
     train_jit = jax.jit(make_train(config))
     out = jax.vmap(train_jit)(rngs)
 
+    # --- CHANGE START (在这一块代码中) ---
+    # 保存训练好的模型
+    final_runner_state_seed0 = jax.tree_util.tree_map(lambda x: x[0], out["runner_state"])
+    final_train_state = final_runner_state_seed0[0]
+    
+    # 1. 获取相对路径
+    relative_save_path = config.get("SAVE_PATH", "models/hems_ppo")
+    
+    # 2. 将其转换为绝对路径
+    absolute_save_path = os.path.abspath(relative_save_path)
+    os.makedirs(absolute_save_path, exist_ok=True) # 确保目录存在
+    
+    # 3. 使用绝对路径进行保存
+    checkpoints.save_checkpoint(ckpt_dir=absolute_save_path, 
+                                target=final_train_state.params, 
+                                step=int(config["TOTAL_TIMESTEPS"]), # 步数应为整数
+                                overwrite=True)
+    
+    print(f"\nModel parameters from the first seed saved to: {absolute_save_path}")
+    # --- CHANGE END ---
+
+    # 绘图部分保持不变
+    plt.figure(figsize=(8, 5))
     plt.plot(out["metrics"]["returned_episode_returns"].mean(axis=0))
     plt.savefig(f"ippo_ff_{config['ENV_NAME']}.png")
     plt.xlabel("Updates")
     plt.ylabel("Returns")
-    plt.title(f"IPPO-FF={config['ENV_NAME']}")
-    
-    '''updates_x = jnp.arange(out["metrics"]["total_loss"][0].shape[0])
-    loss_table = jnp.stack([updates_x, out["metrics"]["total_loss"].mean(axis=0), out["metrics"]["actor_loss"].mean(axis=0), out["metrics"]["critic_loss"].mean(axis=0), out["metrics"]["entropy"].mean(axis=0), out["metrics"]["ratio"].mean(axis=0)], axis=1)    
-    loss_table = wandb.Table(data=loss_table.tolist(), columns=["updates", "total_loss", "actor_loss", "critic_loss", "entropy", "ratio"])
-    updates_x = jnp.arange(out["metrics"]["returned_episode_returns"][0].shape[0])
-    returns_table = jnp.stack([updates_x, out["metrics"]["returned_episode_returns"].mean(axis=0)], axis=1)
-    returns_table = wandb.Table(data=returns_table.tolist(), columns=["updates", "returns"])
-    wandb.log({
-        "returns_plot": wandb.plot.line(returns_table, "updates", "returns", title="returns_vs_updates"),
-        "returns": out["metrics"]["returned_episode_returns"][:,-1].mean(),
-        "total_loss_plot": wandb.plot.line(loss_table, "updates", "total_loss", title="total_loss_vs_updates"),
-        "actor_loss_plot": wandb.plot.line(loss_table, "updates", "actor_loss", title="actor_loss_vs_updates"),
-        "critic_loss_plot": wandb.plot.line(loss_table, "updates", "critic_loss", title="critic_loss_vs_updates"),
-        "entropy_plot": wandb.plot.line(loss_table, "updates", "entropy", title="entropy_vs_updates"),
-        "ratio_plot": wandb.plot.line(loss_table, "updates", "ratio", title="ratio_vs_updates"),
-    })'''
+    plt.title(f"IPPO-FF on {config['ENV_NAME']}")
+    print(f"Plot saved to ippo_ff_{config['ENV_NAME']}.png")
+    plt.show()
 
 
 if __name__ == "__main__":

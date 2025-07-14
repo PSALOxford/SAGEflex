@@ -6,8 +6,25 @@ from functools import partial
 import matplotlib.pyplot as plt
 import numpy as np
 
+# 从 jaxmarl 导入必要的基类和空间定义
+from jaxmarl.environments.multi_agent_env import MultiAgentEnv
+from jaxmarl.environments.spaces import Box
+from flax import struct
 
-class HomeBatteryEnv:
+@struct.dataclass
+class State:
+    """
+    数据类，用于封装环境的动态状态。
+    这使得状态可以作为一个整体在 JAX JIT 编译函数中传递。
+    """
+    t: int          # 当前时间步
+    soc: chex.Array # 各个智能体的电池充电状态 (State of Charge)
+
+class HomeBatteryEnv(MultiAgentEnv):
+    """
+    经过重构的家庭电池储能环境 (HomeBatteryEnv)。
+    该环境继承自 jaxmarl.MultiAgentEnv，并采用了与 SimpleMPE 类似的设计模式。
+    """
     def __init__(
         self,
         num_agents: int,
@@ -18,12 +35,13 @@ class HomeBatteryEnv:
         discharge_eff: float = 0.95,
         max_power: float = 3.0,
         dt: float = 1.0,
-        import_price: jnp.ndarray = None,
-        export_price: jnp.ndarray = None,
-        solar_profile: jnp.ndarray = None,
-        demand_profile: jnp.ndarray = None,
     ):
+        # 智能体和静态参数
         self.num_agents = num_agents
+        self.agents = [f"agent_{i}" for i in range(num_agents)]
+        self.agent_range = jnp.arange(num_agents)
+
+        # 环境物理参数
         self.hours = hours
         self.episode_length = int(round(hours / dt))
         self.battery_capacity = battery_capacity
@@ -33,206 +51,174 @@ class HomeBatteryEnv:
         self.max_power = max_power
         self.dt = dt
 
-        if (import_price is None) or (export_price is None):
-            self.import_price, self.export_price = self.generate_price_profile()
-        
-        if (solar_profile is None) or (demand_profile is None):
-            self.solar_profile = self.generate_solar_profile()
-            self.demand_profile = self.generate_demand_profile(self.import_price)
+        # 定义动作和观察空间，与 JAX MARL 兼容
+        self.action_spaces = {i: Box(-self.max_power, self.max_power, (1,)) for i in self.agents}
+        self.observation_spaces = {i: Box(-jnp.inf, jnp.inf, (4,)) for i in self.agents}
 
+        # 生成价格、太阳能和需求曲线
+        self.import_price, self.export_price = self.generate_price_profile()
+        self.solar_profile = self.generate_solar_profile()
+        self.demand_profile = self.generate_demand_profile(self.import_price)
+        
+        # 惩罚系数
         self.end_soc_penalty_coeff = self.import_price.max() * 4
 
-        self.agents = [f"agent_{i}" for i in range(num_agents)]
-
-        # Run built-in test
-        self._test_rollout()
-
-    def generate_price_profile(self) -> jnp.ndarray:
-        import_price = jnp.array([0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.4, 0.4,
-                                  0.6, 0.4, 0.4, 0.2, 0.2, 0.2, 0.2, 0.2,
-                                  0.4, 0.4, 0.6, 0.4, 0.4, 0.2, 0.2, 0.2])
-        # expand to episode length by repeating
-        import_price = jnp.repeat(import_price, int(round(1/self.dt)))
-        export_price = import_price / 2
-        return import_price, export_price
-
-    def generate_solar_profile(self) -> jnp.ndarray:
-        """Generate a solar profile."""
-        solar_profile = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1, 2,
-                               3.5, 5, 7, 10, 11, 11.5, 11, 10,
-                               7, 5, 3, 2, 1, 0.0, 0.0, 0.0]) / 3
-        # expand to episode length by repeating
-        solar_profile = jnp.repeat(solar_profile, int(round(1/self.dt)))
-        # reshape to (num_agents, episode_length)
-        solar_profile = solar_profile.reshape(1, -1).repeat(self.num_agents, axis=0)
-        return solar_profile
-    def generate_demand_profile(self, import_price) -> jnp.ndarray:
-        """Generate a demand profile based on the import price."""
-        demand_profile = import_price * 4
-        demand_profile = demand_profile.reshape(1, -1).repeat(self.num_agents, axis=0)
-        return demand_profile
-
     @partial(jax.jit, static_argnums=(0,))
-    def reset(self, key: chex.PRNGKey) -> Tuple[Dict[str, chex.Array], Dict]:
-        state = {
-            "t": 0,
-            "soc": self.init_soc * jnp.ones((self.num_agents,)),
-        }
+    def reset(self, key: chex.PRNGKey) -> Tuple[Dict[str, chex.Array], State]:
+        """重置环境到初始状态。"""
+        state = State(
+            t=0,
+            soc=self.init_soc * jnp.ones((self.num_agents,)),
+        )
         obs = self.get_obs(state)
         return obs, state
 
     @partial(jax.jit, static_argnums=(0,))
-    def step(
+    def step_env(
         self,
         key: chex.PRNGKey,
-        state: Dict,
+        state: State,
         actions: Dict[str, chex.Array],
-    ) -> Tuple[Dict[str, chex.Array], Dict, Dict[str, float], Dict[str, bool], Dict]:
-        t = state["t"]
-        soc = state["soc"]
+    ) -> Tuple[Dict[str, chex.Array], State, Dict[str, float], Dict[str, bool], Dict]:
+        """环境的核心步进函数。"""
+        
+        # 从 actions 字典中提取动作并处理
+        # 兼容5维动作空间，但只取第一个元素用于功率控制
+        action_array = jnp.stack([actions[agent] for agent in self.agents]).squeeze()
+        # 如果只有一个智能体，squeeze后维度会消失，需要atleast_1d
+        action_array = jnp.atleast_1d(action_array)
+        power_control = action_array[..., 0] # 只使用第一个维度
 
-        action_array = jnp.stack([actions[agent][0] for agent in self.agents])
-        power = jnp.clip(action_array * self.max_power, -self.max_power, self.max_power)
+        power = jnp.clip(power_control * self.max_power, -self.max_power, self.max_power)
 
-        # Energy update: SoC(t+1) = SoC(t) + P * dt
-        energy_delta = power * self.dt * self.charge_eff * (power >= 0) + power * self.dt * (1/self.discharge_eff) * (power <= 0)
-        new_soc = jnp.clip(soc + energy_delta, 0.0, self.battery_capacity)
+        # 更新电池状态
+        energy_delta = power * self.dt * self.charge_eff * (power >= 0) + power * self.dt * (1/self.discharge_eff) * (power < 0)
+        new_soc = jnp.clip(state.soc + energy_delta, 0.0, self.battery_capacity)
+        
+        # 根据实际的SoC变化重新计算实际功率
+        actual_power = (new_soc - state.soc) / self.dt * (1/self.charge_eff * (power >= 0) + self.discharge_eff * (power < 0))
 
-        # recalculate the power based on the new SoC
-        power = (new_soc - soc) / self.dt * (1/self.charge_eff * (power >= 0) + self.discharge_eff * (power <= 0))
+        # 计算奖励
+        done = (state.t >= self.episode_length - 1)
+        rewards = self.rewards(state, actual_power, new_soc, done)
 
-        demand = self.demand_profile[:, t]
-        solar = self.solar_profile[:, t]
-        net_import = demand - solar + power  # Power balance
+        # 更新状态
+        next_state = State(
+            t=state.t + 1,
+            soc=new_soc,
+        )
 
-        imports = jnp.maximum(net_import, 0.0)
-        exports = -jnp.minimum(net_import, 0.0)
-        cost = (imports * self.import_price[t] - exports * self.export_price[t]) * self.dt
-
-        reward = -cost
-        done = (t >= self.episode_length - 1)
-        # penalize for soc smaller than the initial soc if this is the last step
-        reward = reward - (new_soc < self.init_soc) * self.end_soc_penalty_coeff * done  
-
-        next_state = {
-            "t": t + 1,
-            "soc": new_soc,
-        }
-
+        # 获取下一个观察
         obs = self.get_obs(next_state)
-        rewards = {agent: reward[i] for i, agent in enumerate(self.agents)}
-        rewards["__all__"] = reward.sum()
+        
+        # 构造完成信号字典
         dones = {agent: done for agent in self.agents}
         dones["__all__"] = done
 
         return obs, next_state, rewards, dones, {}
 
-    def get_obs(self, state: Dict) -> Dict[str, chex.Array]:
-        t = state["t"]
-        soc = state["soc"]
-        obs = {}
-        for i, agent in enumerate(self.agents):
-            obs[agent] = jnp.array([
-                soc[i],
-                self.demand_profile[i, t],
-                self.solar_profile[i, t],
-                self.import_price[t],
+    def get_obs(self, state: State) -> Dict[str, chex.Array]:
+        """为每个智能体生成观察。"""
+        @partial(jax.vmap, in_axes=(0, None))
+        def _get_obs(aidx: int, state: State):
+            # 确保在 episode 结束时 t 不会越界
+            t_safe = jnp.minimum(state.t, self.episode_length - 1)
+            return jnp.array([
+                state.soc[aidx],
+                self.demand_profile[aidx, t_safe],
+                self.solar_profile[aidx, t_safe],
+                self.import_price[t_safe],
             ])
-        return obs
+        obs = _get_obs(self.agent_range, state)
+        return {agent: obs[i] for i, agent in enumerate(self.agents)}
 
-    def _test_rollout(self):
-        """Run a test rollout for agent_0 and plot SoC, power, reward."""
-        key = jax.random.PRNGKey(0)
-        obs, state = self.reset(key)
+    def rewards(self, state: State, power: chex.Array, new_soc: chex.Array, done: bool) -> Dict[str, float]:
+        """为每个智能体计算奖励。"""
+        demand = self.demand_profile[:, state.t]
+        solar = self.solar_profile[:, state.t]
+        net_import = demand - solar + power
 
-        solar_hist = []
-        demand_hist = []
-        soc_hist = []
-        power_hist = []
-        reward_hist = []
+        imports = jnp.maximum(net_import, 0.0)
+        exports = -jnp.minimum(net_import, 0.0)
+        cost = (imports * self.import_price[state.t] - exports * self.export_price[state.t]) * self.dt
+        
+        reward = -cost
+        # 在最后一个时间步，如果SoC低于初始值，则施加惩罚
+        reward = reward - (new_soc < self.init_soc) * self.end_soc_penalty_coeff * done  
+        
+        return {agent: reward[i] for i, agent in enumerate(self.agents)}
+    
+    def action_space(self, agent: str) -> Box:
+        """返回单个智能体的动作空间。"""
+        return self.action_spaces[agent]
 
-        for t in range(self.episode_length):
-            key, subkey = jax.random.split(key)
-            actions = {
-                agent: jax.random.uniform(subkey, shape=(1,), minval=-self.max_power, maxval=self.max_power)*0
-                - jnp.ones((1,), dtype=jnp.float32) * self.max_power
-                for agent in self.agents
-            }
-            obs, state, rewards, dones, _ = self.step(key, state, actions)
+    # --- 辅助函数 ---
+    def generate_price_profile(self) -> jnp.ndarray:
+        import_price = jnp.array([0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.4, 0.4,
+                                  0.6, 0.4, 0.4, 0.2, 0.2, 0.2, 0.2, 0.2,
+                                  0.4, 0.4, 0.6, 0.4, 0.4, 0.2, 0.2, 0.2])
+        import_price = jnp.repeat(import_price, int(round(1/self.dt)))
+        export_price = import_price / 2
+        return import_price, export_price
 
-            soc_hist.append(state["soc"][0])
-            power_hist.append(actions["agent_0"][0])
-            reward_hist.append(rewards["agent_0"])
-            solar_hist.append(self.solar_profile[0, t])
-            demand_hist.append(self.demand_profile[0, t])
+    def generate_solar_profile(self) -> jnp.ndarray:
+        solar_profile = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1, 2,
+                               3.5, 5, 7, 10, 11, 11.5, 11, 10,
+                               7, 5, 3, 2, 1, 0.0, 0.0, 0.0]) / 3
+        solar_profile = jnp.repeat(solar_profile, int(round(1/self.dt)))
+        solar_profile = solar_profile.reshape(1, -1).repeat(self.num_agents, axis=0)
+        return solar_profile
 
-            if dones["__all__"]:
-                break
-
-        self._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist)
-
-    def _plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist, save_path=None):
-        timesteps = np.arange(len(soc_hist))
-
-        plt.figure(figsize=(10, 12))
-
-        plt.subplot(6, 1, 1)
-        # plot solar generation and demand with a title
-        plt.plot(timesteps, solar_hist, label="Solar Generation")
-        plt.plot(timesteps, demand_hist, label="Demand")
-        plt.title("Solar Generation and Demand")
-        plt.ylabel("Power (kW)")
-        plt.legend()
-        plt.grid(True)
-        # plot import and export prices with a title
-        plt.subplot(6, 1, 2)
-        plt.plot(timesteps, self.import_price, label="Import Price")
-        plt.plot(timesteps, self.export_price, label="Export Price")
-        plt.title("Import and Export Prices")
-        plt.ylabel("Price (£/kWh)")
-        plt.legend()
-        plt.grid(True)
-        # plot battery state of charge with a title
-        plt.subplot(6, 1, 3)
-        plt.step(timesteps, soc_hist, label="Battery SoC", where="post")
-        plt.title("Battery State of Charge")
-        plt.axhline(self.battery_capacity, color='r', linestyle='--', label="Max SoC")
-        plt.axhline(0, color='g', linestyle='--', label="Min SoC")
-        plt.ylabel("SoC (kWh)")
-        plt.grid(True)
-
-        # plot battery power with a title
-        plt.subplot(6, 1, 4)
-        plt.step(timesteps, power_hist, label="Power", where="post")
-        plt.title("Battery Power")
-        plt.axhline(self.max_power, color='r', linestyle='--', label="Max Power")
-        plt.axhline(-self.max_power, color='g', linestyle='--', label="Min Power")
-        plt.ylabel("Power (kW)")
-        plt.grid(True)
-        # plot reward with a title
-        plt.subplot(6, 1, 5)
-        plt.step(timesteps, reward_hist, label="Reward")
-        plt.title("Reward per Time Step")
-        plt.ylabel("Reward (£)")
-        plt.grid(True)
-
-        # plot accumulated reward with a title
-        plt.subplot(6, 1, 6)
-        plt.step(timesteps, np.cumsum(reward_hist), label="Accumulated Reward")
-        plt.title("Accumulated Reward")
-        plt.xlabel("Time step")
-        plt.ylabel("Accumulated Reward (£)")
-        plt.grid(True)
-        plt.legend()
-
-        plt.tight_layout()
-        plt.suptitle("Test Rollout for Agent 0", y=1.02)
-        # save the figure
-        if save_path is None:
-            plt.savefig("env_test_rollout.png")
-        else:
-            plt.savefig(save_path)
-        plt.show()
+    def generate_demand_profile(self, import_price) -> jnp.ndarray:
+        demand_profile = import_price * 4
+        demand_profile = demand_profile.reshape(1, -1).repeat(self.num_agents, axis=0)
+        return demand_profile
 
 if __name__ == "__main__":
-    env = HomeBatteryEnv(num_agents=3, dt=0.5)
+    # 使用您提供的脚本来测试环境的兼容性
+    num_agents = 3
+    key = jax.random.PRNGKey(0)
+
+    # 将 SimpleMPE 替换为 HomeBatteryEnv
+    env = HomeBatteryEnv(num_agents=num_agents, dt=0.5)
+
+    obs, state = env.reset(key)
+    
+    # 这个 mock_action
+    mock_action = jnp.array([1.0])
+
+    a = env.agents.copy() # 使用 copy() 以避免修改原始列表
+    a.reverse()
+    print("Reversed agent order for action dict:", a)
+    actions = {agent: mock_action for agent in a}
+    print("Initial mock actions:", actions)
+
+    state_seq = []
+    print("Initial state:", state)
+    print("Action spaces:", env.action_spaces[env.agents[0]])
+    
+    # 主循环
+    for i in range(25):
+        state_seq.append(state)
+        key, key_act = jax.random.split(key)
+        key_act = jax.random.split(key_act, env.num_agents)
+        
+        # 从环境中采样动作，这是标准的 JAX MARL 做法
+        actions = {
+            agent: env.action_space(agent).sample(key_act[i])
+            for i, agent in enumerate(env.agents)
+        }
+
+        obs, state, rew, dones, _ = env.step_env(key, state, actions)
+        
+        # 打印一些信息来验证模拟是否在运行
+        print(f"Step {i+1}:")
+        print(f"  - Actions: {{'agent_0': {actions['agent_0'][0]:.2f}, ...}}") # 只打印第一个维度的动作
+        print(f"  - Rewards: {{'agent_0': {rew['agent_0']:.3f}, ...}}")
+        print(f"  - SoC: {{'agent_0': {state.soc[0]:.2f}, ...}}")
+        print(f"  - Done: {dones['__all__']}")
+        
+        if dones['__all__']:
+            break
+            
+    print("\nSimulation finished.")
