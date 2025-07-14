@@ -1,0 +1,43 @@
+version: '3.8'
+
+services:
+  # GPU-enabled service
+  sageflex-gpu:
+    build: .
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+      - DISPLAY=${DISPLAY}
+    volumes:
+      - .:/workspace
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    stdin_open: true
+    tty: true
+    working_dir: /workspace
+
+  # CPU-only service (no GPU requirements)
+  sageflex-cpu:
+    build: 
+      context: .
+      dockerfile: Dockerfile.cpu
+    environment:
+      - DISPLAY=${DISPLAY}
+    volumes:
+      - .:/workspace
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    stdin_open: true
+    tty: true
+    working_dir: /workspace
+
+  # Default service (tries GPU first, fallback available)
+  sageflex:
+    build: .
+    environment:
+      - DISPLAY=${DISPLAY}
+    volumes:
+      - .:/workspace
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    stdin_open: true
+    tty: true
+    working_dir: /workspace

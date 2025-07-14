@@ -1,0 +1,54 @@
+# Use Python base image for CPU-only execution
+FROM python:3.10-slim
+
+# Set environment variables
+ENV PYTHONUNBUFFERED=1
+
+# Install system dependencies
+RUN apt-get update && apt-get install -y \
+    wget \
+    bzip2 \
+    ca-certificates \
+    curl \
+    git \
+    build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install Miniconda
+RUN wget --quiet https://repo.anaconda.com/miniconda/Miniconda3-latest-Linux-x86_64.sh -O ~/miniconda.sh && \
+    /bin/bash ~/miniconda.sh -b -p /opt/conda && \
+    rm ~/miniconda.sh && \
+    /opt/conda/bin/conda clean --all -y
+
+# Add conda to path
+ENV PATH /opt/conda/bin:$PATH
+
+# Set working directory
+WORKDIR /workspace
+
+# Install Python packages (CPU-only versions)
+RUN pip install \
+    pandas \
+    numpy \
+    scipy \
+    scikit-learn \
+    matplotlib \
+    seaborn \
+    cvxpy \
+    pyomo \
+    joblib \
+    jupyter \
+    gymnasium \
+    'stable-baselines3[extra]' \
+    optuna \
+    'jax[cpu]' \
+    jaxlib
+
+# Verify JAX CPU installation
+RUN python -c "import jax; print('JAX devices:', jax.devices()); print('JAX version:', jax.__version__)"
+
+# Copy the rest of the project
+COPY . .
+
+# Set the default command to start bash
+CMD ["/bin/bash"]
