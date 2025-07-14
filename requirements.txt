@@ -1,0 +1,7 @@
+scipy
+scikit-learn
+pandas
+matplotlib
+seaborn
+gymnasium
+stable-baselines3[extra]
