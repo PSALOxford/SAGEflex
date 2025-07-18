@@ -15,7 +15,7 @@ class Network_3ph:
     def __init__(self):
         #Default constructor, which sets up the IEEE 13 bus network
         self.Vslack = 4.16e3 #slack bus line-to-line voltage
-        self.Vslack_ph = self.Vslack/np.sqrt(3) #slack bus phase voltage
+        self.Vslack_ph = self.Vslack/jnp.sqrt(3) #slack bus phase voltage
         self.N_iter = 30 #Z bus power flow iterations
         self.setup_network_ieee13() #by default set up the IEEE 13 bus network
         self.update_YandZ() #setup the Z and Y bus matricies
@@ -31,8 +31,8 @@ class Network_3ph:
         self.N_transformers = len(self.transformer_df)
         self.N_capacitors = len(self.capacitor_df)
         
-        self.Ynet = np.zeros([(self.N_buses)*3,(self.N_buses)*3],
-                              dtype=np.complex128)
+        self.Ynet = jnp.zeros([(self.N_buses)*3,(self.N_buses)*3],
+                              dtype=jnp.complex128)
         self.list_Yseries = []
         self.list_Yshunt = []
         for line_ij in range(self.N_lines):
@@ -48,21 +48,21 @@ class Network_3ph:
             Bab = self.line_df.iloc[line_ij]['Bab']
             Bac = self.line_df.iloc[line_ij]['Bac']
             Bbc = self.line_df.iloc[line_ij]['Bbc']
-            Zseries = np.array([[Zaa,Zab,Zac],[Zab,Zbb,Zbc],[Zac,Zbc,Zcc]])
+            Zseries = jnp.array([[Zaa,Zab,Zac],[Zab,Zbb,Zbc],[Zac,Zbc,Zcc]])
             phases = [Zaa!=0,Zbb!=0,Zcc!=0]
             phases_reduced_indexes = [0,int(Zaa!=0),int(Zaa!=0)+int(Zbb!=0)]
 
             #i.e. for reduced Y, phase indexes depend on which are present
             Zseries_reduced = Zseries[phases,:][:,phases]
-            Yseries_reduced = np.linalg.inv(Zseries_reduced)
-            Yseries = np.zeros([3,3],dtype=np.complex128)
+            Yseries_reduced = jnp.linalg.inv(Zseries_reduced)
+            Yseries = jnp.zeros([3,3],dtype=jnp.complex128)
             for phase_i in range(3):
                 for phase_j in range(3):
                     if phases[phase_i] and phases[phase_j]:
                         Yseries[phase_i,phase_j] = \
                         Yseries_reduced[phases_reduced_indexes[phase_i],
                                         phases_reduced_indexes[phase_j]]
-            Yshunt = np.array([[Baa,Bab,Bac],[Bab,Bbb,Bbc],[Bac,Bbc,Bcc]]) 
+            Yshunt = jnp.array([[Baa,Bab,Bac],[Bab,Bbb,Bbc],[Bac,Bbc,Bcc]]) 
             self.list_Yseries.append(Yseries)
             self.list_Yshunt.append(Yshunt)
         ##NEW LINE ADDITION METHOD
@@ -104,17 +104,17 @@ class Network_3ph:
             busB_Yindex = 3*busB
             y_series = 1/self.transformer_df.iloc[trans_index]['Zseries']
             #NOTE: Small shunt impedance added to ensure invertibility of Y
-            if np.abs(self.transformer_df.iloc[trans_index]['Zshunt']) == 0:
+            if jnp.abs(self.transformer_df.iloc[trans_index]['Zshunt']) == 0:
                 y_shunt = 0
             else:
                 y_shunt = 1/self.transformer_df.iloc[trans_index]['Zshunt']
-            Yshunt = y_shunt*np.eye(3)
+            Yshunt = y_shunt*jnp.eye(3)
             #extra shunt impedances for convergence
-            Ysmall = 1e-4*np.eye(3)*np.abs(np.real(y_series)) 
-            #+ np.abs(np.imag(y_series))
+            Ysmall = 1e-4*jnp.eye(3)*jnp.abs(jnp.real(y_series)) 
+            #+ jnp.abs(jnp.imag(y_series))
             #Get Y bus matrix elements
             if typeA == 'wye-g' and typeB == 'wye-g':
-                Y_AA = np.array([[y_series,0,0],\
+                Y_AA = jnp.array([[y_series,0,0],\
                                  [0,y_series,0],\
                                  [0,0,y_series]])
                 Y_BB = Y_AA
@@ -126,66 +126,66 @@ class Network_3ph:
                 or (typeA == 'delta' and typeB == 'delta')\
                 or (typeA == 'wye-g' and typeB == 'wye')\
                 or (typeA == 'wye' and typeB == 'wye-g'):
-                Y_AA = 1/3*np.array([[2*y_series,-y_series,-y_series],
+                Y_AA = 1/3*jnp.array([[2*y_series,-y_series,-y_series],
                                      [-y_series,2*y_series,-y_series],
                                      [-y_series,-y_series,2*y_series]])\
                                         + Ysmall
-                #Y_AA = 1/3*(3*y_series*np.eye(3) - y_series*np.ones([3,3]))
+                #Y_AA = 1/3*(3*y_series*jnp.eye(3) - y_series*jnp.ones([3,3]))
                 Y_BB = Y_AA
                 Y_AB = -Y_AA
                 Y_BA = -Y_AA
             elif typeA == 'wye-g' and typeB == 'delta':
-                Y_AA = np.array([[y_series,0,0],\
+                Y_AA = jnp.array([[y_series,0,0],\
                                  [0,y_series,0],\
                                  [0,0,y_series]]) + Ysmall
-                Y_BB = 1/3*np.array([[2*y_series,-y_series,-y_series],
+                Y_BB = 1/3*jnp.array([[2*y_series,-y_series,-y_series],
                                      [-y_series,2*y_series,-y_series],
                                      [-y_series,-y_series,2*y_series]])+ Ysmall
-                Y_AB = 1/np.sqrt(3)*np.array([[-y_series,y_series,0],
+                Y_AB = 1/jnp.sqrt(3)*jnp.array([[-y_series,y_series,0],
                                                [0,-y_series,y_series],
                                                [y_series,0,-y_series]])- Ysmall
                 Y_BA = Y_AB.T
             elif typeA == 'delta' and typeB == 'wye-g':
-                Y_AA = 1/3*np.array([[2*y_series,-y_series,-y_series],
+                Y_AA = 1/3*jnp.array([[2*y_series,-y_series,-y_series],
                                      [-y_series,2*y_series,-y_series],
                                      [-y_series,-y_series,2*y_series]])+ Ysmall
-                Y_BB = np.array([[y_series,0,0],\
+                Y_BB = jnp.array([[y_series,0,0],\
                                  [0,y_series,0],\
                                  [0,0,y_series]]) + Ysmall
-                Y_AB = 1/np.sqrt(3)*np.array([[-y_series,y_series,0],
+                Y_AB = 1/jnp.sqrt(3)*jnp.array([[-y_series,y_series,0],
                                                [0,-y_series,y_series],
                                                [y_series,0,-y_series]])- Ysmall
 
                 Y_BA = Y_AB.T
             elif typeA == 'wye' and typeB == 'delta':
-                Y_AA = 1/3*np.array([[2*y_series,-y_series,-y_series],
+                Y_AA = 1/3*jnp.array([[2*y_series,-y_series,-y_series],
                                      [-y_series,2*y_series,-y_series],
                                      [-y_series,-y_series,2*y_series]])+ Ysmall
                 Y_BB = Y_AA
-                Y_AB = 1/np.sqrt(3)*np.array([[-y_series,y_series,0],
+                Y_AB = 1/jnp.sqrt(3)*jnp.array([[-y_series,y_series,0],
                                                [0,-y_series,y_series],
                                                [y_series,0,-y_series]])- Ysmall
                 Y_BA = Y_AB.T
             else:# typeA == 'delta' and typeB == 'wye':
-                Y_AA = 1/3*np.array([[2*y_series,-y_series,-y_series],
+                Y_AA = 1/3*jnp.array([[2*y_series,-y_series,-y_series],
                                      [-y_series,2*y_series,-y_series],
                                      [-y_series,-y_series,2*y_series]])+ Ysmall
                 Y_BB = Y_AA
-                Y_AB = 1/np.sqrt(3)*np.array([[-y_series,y_series,0],
+                Y_AB = 1/jnp.sqrt(3)*jnp.array([[-y_series,y_series,0],
                                                [0,-y_series,y_series],
                                                [y_series,0,-y_series]])- Ysmall
                 Y_BA = Y_AB.T
             #Edit Y matricies by turns ratio if included
             if 'kV_A' in self.transformer_df.columns and \
                 'kV_B' in self.transformer_df.columns:
-                A_i = np.eye(3)/(self.transformer_df.iloc[trans_index]['kV_A']
+                A_i = jnp.eye(3)/(self.transformer_df.iloc[trans_index]['kV_A']
                             /self.transformer_df.iloc[trans_index]['kV_B'])
             else:
-                A_i = np.eye(3)
-            Y_AA = np.matmul(np.matmul(A_i,Y_AA),A_i.T)
-            Y_AB = np.matmul(A_i,Y_AB)
+                A_i = jnp.eye(3)
+            Y_AA = jnp.matmul(jnp.matmul(A_i,Y_AA),A_i.T)
+            Y_AB = jnp.matmul(A_i,Y_AB)
             Y_BB = Y_BB
-            Y_BA = np.matmul(Y_BA,A_i.T)
+            Y_BA = jnp.matmul(Y_BA,A_i.T)
 
             #Diagonal elements
             self.Ynet[busA_Yindex+0:busA_Yindex+3,
@@ -237,13 +237,13 @@ class Network_3ph:
                     Zac = -1j*(kVph**2)/Qb
                 if Qc != 0:
                     Zbc = -1j*(kVph**2)/Qc
-            Zmat = np.array([[Zaa,Zab,Zac],[Zab,Zbb,Zbc],[Zac,Zbc,Zcc]])
+            Zmat = jnp.array([[Zaa,Zab,Zac],[Zab,Zbb,Zbc],[Zac,Zbc,Zcc]])
             phases = [Zaa!=0,Zbb!=0,Zcc!=0]
             phases_reduced_indexes = [0,int(Zaa!=0),int(Zaa!=0)+int(Zbb!=0)]
             #i.e. for reduced Y, phase indexes depend on which are present
             Zmat_reduced = Zmat[phases,:][:,phases]
-            Ymat_reduced = np.linalg.inv(Zmat_reduced)
-            Ymat = np.zeros([3,3],dtype=np.complex128)
+            Ymat_reduced = jnp.linalg.inv(Zmat_reduced)
+            Ymat = jnp.zeros([3,3],dtype=jnp.complex128)
             for phase_i in range(3):
                 for phase_j in range(3):
                     if phases[phase_i] and phases[phase_j]:
@@ -260,10 +260,10 @@ class Network_3ph:
         self.Yns = self.Ynet[3:,0:3]
         self.Ysn = self.Ynet[0:3,3:]
         self.Yss = self.Ynet[0:3,0:3]
-        self.Y_non_singular = self.Y + 1e-20*np.eye(self.Y.shape[0])
+        self.Y_non_singular = self.Y + 1e-20*jnp.eye(self.Y.shape[0])
         #Set the Z bus matrix
-        self.Z = np.linalg.inv(self.Y_non_singular)
-        self.Znet = np.linalg.inv(self.Ynet + 1e-20*np.eye(self.Ynet.shape[0]))
+        self.Z = jnp.linalg.inv(self.Y_non_singular)
+        self.Znet = jnp.linalg.inv(self.Ynet + 1e-20*jnp.eye(self.Ynet.shape[0]))
           
     def setup_network_ieee13(self):
         """
@@ -585,19 +585,19 @@ class Network_3ph:
         #t = time.time() 
         
         #Z bus method (PQ buses only)
-        aaa = np.exp(1j*np.pi*2/3)
+        aaa = jnp.exp(1j*jnp.pi*2/3)
         # NB: order matters. Positive sequence order is not [1 aaa aaa**2]
-        self.vs = np.array([1,aaa**2,aaa],dtype=np.complex128)*self.Vslack_ph 
+        self.vs = jnp.array([1,aaa**2,aaa],dtype=jnp.complex128)*self.Vslack_ph 
         #slack node voltage. 
-        v = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex128)
+        v = jnp.zeros([self.N_iter,self.Y.shape[0]],dtype=jnp.complex128)
 
         for phase_i in range(self.Y.shape[0]):    
             v[0,phase_i] = self.vs[phase_i%3]
-        dv = np.zeros([self.N_iter])
-        dv[0] = np.sum(np.abs(v[0,:]))
+        dv = jnp.zeros([self.N_iter])
+        dv[0] = jnp.sum(jnp.abs(v[0,:]))
         #Get initial current injections
-        i_PQ = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex128)
-        #del_mat = np.array([[1,-1,0],[0,1,-1],[-1,0,1]],dtype=np.complex128)
+        i_PQ = jnp.zeros([self.N_iter,self.Y.shape[0]],dtype=jnp.complex128)
+        #del_mat = jnp.array([[1,-1,0],[0,1,-1],[-1,0,1]],dtype=jnp.complex128)
         #del_blkmat = block_diag(*([del_mat]*(len(self.bus_df)-1)))
 
         #del_blkmat = del_mat
@@ -605,67 +605,67 @@ class Network_3ph:
         #    del_blkmat = block_diag(del_blkmat,del_mat)
         #Initital current injections
         for phase_i in range(self.Y.shape[0]):    
-            if np.abs(S_PQ_wye[phase_i]) > 0:
-                i_PQ[0,phase_i] = -np.conj(S_PQ_wye[phase_i]/v[0,phase_i])
-            if np.abs(S_PQ_del[phase_i]) > 0:
+            if jnp.abs(S_PQ_wye[phase_i]) > 0:
+                i_PQ[0,phase_i] = -jnp.conj(S_PQ_wye[phase_i]/v[0,phase_i])
+            if jnp.abs(S_PQ_del[phase_i]) > 0:
                 phase_i_mod = phase_i%3
                 if phase_i_mod == 0:
                     i_PQ[0,phase_i] = \
-                    -np.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i+1]))\
-                    -np.conj(S_PQ_del[phase_i+2]/(v[0,phase_i]-v[0,phase_i+2])) 
+                    -jnp.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i+1]))\
+                    -jnp.conj(S_PQ_del[phase_i+2]/(v[0,phase_i]-v[0,phase_i+2])) 
                 elif phase_i_mod == 1:
                     i_PQ[0,phase_i] = \
-                -np.conj(S_PQ_del[phase_i-1]/(v[0,phase_i]-v[0,phase_i-1]))\
-                    -np.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i+1])) 
+                -jnp.conj(S_PQ_del[phase_i-1]/(v[0,phase_i]-v[0,phase_i-1]))\
+                    -jnp.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i+1])) 
                 else:
                     i_PQ[0,phase_i] = \
-                    -np.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i-2]))\
-                    -np.conj(S_PQ_del[phase_i-1]/(v[0,phase_i]-v[0,phase_i-1]))         
-        di = np.zeros([self.N_iter]) 
-        di[0] = np.sum(np.abs(i_PQ[0,:]))        
+                    -jnp.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i-2]))\
+                    -jnp.conj(S_PQ_del[phase_i-1]/(v[0,phase_i]-v[0,phase_i-1]))         
+        di = jnp.zeros([self.N_iter]) 
+        di[0] = jnp.sum(jnp.abs(i_PQ[0,:]))        
         #Iteratively:
-        v0 = np.matmul(-self.Z,np.matmul(self.Yns,self.vs))
+        v0 = jnp.matmul(-self.Z,jnp.matmul(self.Yns,self.vs))
         for k in range(1,self.N_iter):
             #update the bus voltages
-            v[k,:] = np.matmul(self.Z,i_PQ[k-1,:]) + v0
-            dv[k] = np.sum(np.abs(v[k,:]-v[k-1,:])) 
+            v[k,:] = jnp.matmul(self.Z,i_PQ[k-1,:]) + v0
+            dv[k] = jnp.sum(jnp.abs(v[k,:]-v[k-1,:])) 
             if k == self.N_iter - 1 and dv[k] > 1e-3:
                 warnings.warn(f'Warning: Voltage change at the last iteration is {dv[k]}', RuntimeWarning)
                 #change in |V| sum during the iteration
             #update current injections
             for phase_i in range(self.Y.shape[0]):    
-                if np.abs(v[k,phase_i]) > 0:
+                if jnp.abs(v[k,phase_i]) > 0:
                     i_PQ[k,phase_i] = i_PQ[k,phase_i] \
-                        -np.conj(S_PQ_wye[phase_i]/v[k,phase_i])
+                        -jnp.conj(S_PQ_wye[phase_i]/v[k,phase_i])
                 phase_i_mod = phase_i%3
                 if phase_i_mod == 0: #i_a
-                    if np.abs(v[k,phase_i+1]) > 0:
+                    if jnp.abs(v[k,phase_i+1]) > 0:
                         i_PQ[k,phase_i] = i_PQ[k,phase_i] - \
-                            np.conj(S_PQ_del[phase_i]/
+                            jnp.conj(S_PQ_del[phase_i]/
                                     (v[k,phase_i]-v[k,phase_i+1]))#a,b
-                    if np.abs(v[k,phase_i+2]) > 0:
+                    if jnp.abs(v[k,phase_i+2]) > 0:
                         i_PQ[k,phase_i] = i_PQ[k,phase_i] - \
-                           np.conj(S_PQ_del[phase_i+2]/
+                           jnp.conj(S_PQ_del[phase_i+2]/
                                     (v[k,phase_i]-v[k,phase_i+2]))#a,c
                 elif phase_i_mod == 1: #i_b
-                    if np.abs(v[k,phase_i-1]) > 0:
+                    if jnp.abs(v[k,phase_i-1]) > 0:
                         i_PQ[k,phase_i] = i_PQ[k,phase_i] \
-                            - np.conj(S_PQ_del[phase_i-1]/
+                            - jnp.conj(S_PQ_del[phase_i-1]/
                                   (v[k,phase_i]-v[k,phase_i-1]))#b,a
-                    if np.abs(v[k,phase_i+1]) > 0:
+                    if jnp.abs(v[k,phase_i+1]) > 0:
                         i_PQ[k,phase_i] = i_PQ[k,phase_i] \
-                            - np.conj(S_PQ_del[phase_i]/
+                            - jnp.conj(S_PQ_del[phase_i]/
                                 (v[k,phase_i]-v[k,phase_i+1]))#b,c 
                 else: #i_c
-                    if np.abs(v[k,phase_i-2]) > 0:
+                    if jnp.abs(v[k,phase_i-2]) > 0:
                         i_PQ[k,phase_i] = i_PQ[k,phase_i] \
-                            - np.conj(S_PQ_del[phase_i]/
+                            - jnp.conj(S_PQ_del[phase_i]/
                                   (v[k,phase_i]-v[k,phase_i-2]))#c,a
-                    if np.abs(v[k,phase_i-1]) > 0:
+                    if jnp.abs(v[k,phase_i-1]) > 0:
                         i_PQ[k,phase_i] = i_PQ[k,phase_i] \
-                            - np.conj(S_PQ_del[phase_i-1]/
+                            - jnp.conj(S_PQ_del[phase_i-1]/
                                   (v[k,phase_i]-v[k,phase_i-1]))#c,b 
-            di[k] = np.sum(np.abs(i_PQ[k,:]-i_PQ[k-1,:])) #change in |I| sum during the iteration
+            di[k] = jnp.sum(jnp.abs(i_PQ[k,:]-i_PQ[k-1,:])) #change in |I| sum during the iteration
 
         #elapsed = time.time() - t
         #print('Solution time: ' + str(elapsed))
@@ -677,12 +677,12 @@ class Network_3ph:
         self.dv_iter = dv
         self.di_iter = di
         self.i_PQ_res = i_PQ[k,:] #current injections
-        self.i_slack_res = np.matmul(self.Ysn,v[k,:]) \
-                               + np.matmul(self.Yss,self.vs)
+        self.i_slack_res = jnp.matmul(self.Ysn,v[k,:]) \
+                               + jnp.matmul(self.Yss,self.vs)
         self.v_res = v[k,:]
-        self.v_net_res = np.concatenate((self.vs,self.v_res))
-        self.i_net_res = np.concatenate((self.i_slack_res,self.i_PQ_res))
-        self.S_net_res = self.v_net_res*np.conj(self.i_net_res)/1e3
+        self.v_net_res = jnp.concatenate((self.vs,self.v_res))
+        self.i_net_res = jnp.concatenate((self.i_slack_res,self.i_PQ_res))
+        self.S_net_res = self.v_net_res*jnp.conj(self.i_net_res)/1e3
         self.S_PQloads_wye_res = S_PQ_wye/1e3
         self.S_PQloads_del_res = S_PQ_del/1e3
         #Create the bus results data frame
@@ -708,6 +708,64 @@ class Network_3ph:
         #print('Results time: ' + str(elapsed))
 
 
+import jax
+import jax.numpy as jnp
+import chex
+from flax import struct
+from gymnax.environments.spaces import Discrete, Box
+
+from jaxmarl.environments.multi_agent_env import MultiAgentEnv
+
+
+@struct.dataclass
+class State:
+    # latent state between 1 and n_latent_vars (inclusive)
+    z: chex.Array
+    
+    # communication state between 1 and n_signals (inclusive)
+    # 0 means no communication (default state)
+    c: chex.Array 
+
+    step: int  # current step
+
+
+class MinimalPowerflowEnv(MultiAgentEnv):
+
+    def __init__(self,
+                 n_actions: int = 10,
+                 external_source_prob: float = 0.5,
+                 **kwargs):
+        super().__init__(**kwargs)
+
+        self.n_agents = 2
+        self.agents = [f'agent_{i}' for i in range(self.n_agents)]
+
+        self.action_spaces = {
+            f'agent_{i}': Discrete(n=n_actions)
+            for i in range(self.n_agents)
+        }
+
+        obs, _ = self.reset(jax.random.PRNGKey(0))
+
+        self.observation_spaces = {
+            agent: Box(-1.0, 1.0, shape=agent_obs.shape)
+            for agent, agent_obs in obs.items()
+        }
+
+    def get_obs(self, state: State) -> Dict[str, chex.Array]:
+        """Applies observation function to state."""
+        return {
+            f'agent_{i}': self.get_agent_obs(state)
+            for i in range(self.n_agents)
+        }
+
+    def get_agent_obs(self, agent_idx: int) -> chex.Array:
+        latent_var = jax.nn.one_hot(state.z - 1, self.n_latent_vars)
+        # id_vec = jnp.array([1.0])
+        # step_vec = jax.nn.one_hot(state.step, 3)
+        # return jnp.concatenate([id_vec, step_vec, latent_var.squeeze()])
+        return latent_var
+
 if __name__ == "__main__":
     '''
     The following content is for 1) init env, 2) send action to env, and 3) update env, which are core to a RL task.
@@ -727,8 +785,8 @@ if __name__ == "__main__":
     The following content is for visualisation and analysis of the results.
     '''
     ### get the voltage
-    v = np.abs(network.v_res)
-    non_zero_index = np.nonzero(v)[0]
+    v = jnp.abs(network.v_res)
+    non_zero_index = jnp.nonzero(v)[0]
     v = v[non_zero_index]
     v = v / network.Vslack_ph  # normalise
     print('Voltage at buses:', v)
