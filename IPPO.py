@@ -8,15 +8,16 @@ from typing import Sequence, NamedTuple, Any
 from flax.training.train_state import TrainState
 import distrax
 import jaxmarl
-# 因为您的环境文件现在叫 simple.py，并且类名是 SimpleMPE
-# 我们需要确保 jaxmarl 知道它。假设您已经按照之前的讨论设置好了。
-from jaxmarl.wrappers.baselines import LogWrapper # 使用 JAX MARL 自己的 LogWrapper
+# because you overwrite simple.py by your new implementation, and the class name is SimpleMPE
+# We need to make sure jaxmarl knows about it. Assuming you've set it up as discussed earlier.
+from jaxmarl.wrappers.baselines import LogWrapper # use the LogWrapper from jaxmarl
 import matplotlib.pyplot as plt
 import hydra
 from omegaconf import OmegaConf
 import wandb
 from flax.training import checkpoints
 import os
+import time
 
 # --- CHANGE START ---
 class ActorCritic(nn.Module):
@@ -299,7 +300,7 @@ def make_train(config):
 
 
 # --- CHANGE START ---
-# 修改 hydra 配置文件的名字
+# update the config path and name to match your new configuration file ippo_ff_hems
 @hydra.main(version_base=None, config_path="config", config_name="ippo_ff_hems")
 # --- CHANGE END ---
 def main(config):
@@ -308,38 +309,41 @@ def main(config):
     wandb.init(
         entity=config["ENTITY"],
         project=config["PROJECT"],
-        tags=["IPPO", "FF", "HEMS"], # 添加一个新标签
+        tags=["IPPO", "FF", "HEMS"], # add a new tag
         config=config,
         mode=config["WANDB_MODE"],
     )
 
     rng = jax.random.PRNGKey(config["SEED"])
     rngs = jax.random.split(rng, config["NUM_SEEDS"])    
+
+    # record the training time
+    start_time = time.time()
     train_jit = jax.jit(make_train(config))
     out = jax.vmap(train_jit)(rngs)
+    print(f"Training completed in {time.time() - start_time:.2f} seconds, the number of env interaction steps is {config['TOTAL_TIMESTEPS']}.")
 
-    # --- CHANGE START (在这一块代码中) ---
-    # 保存训练好的模型
+    # save the trained model
     final_runner_state_seed0 = jax.tree_util.tree_map(lambda x: x[0], out["runner_state"])
     final_train_state = final_runner_state_seed0[0]
     
-    # 1. 获取相对路径
+    # 1. get the relative save path from the config
     relative_save_path = config.get("SAVE_PATH", "models/hems_ppo")
     
-    # 2. 将其转换为绝对路径
+    # 2. convert the relative path to an absolute path
     absolute_save_path = os.path.abspath(relative_save_path)
-    os.makedirs(absolute_save_path, exist_ok=True) # 确保目录存在
-    
-    # 3. 使用绝对路径进行保存
+    os.makedirs(absolute_save_path, exist_ok=True) # make sure the directory exists
+
+    # 3. save the model parameters
     checkpoints.save_checkpoint(ckpt_dir=absolute_save_path, 
                                 target=final_train_state.params, 
-                                step=int(config["TOTAL_TIMESTEPS"]), # 步数应为整数
+                                step=int(config["TOTAL_TIMESTEPS"]), # step should be an integer
                                 overwrite=True)
     
     print(f"\nModel parameters from the first seed saved to: {absolute_save_path}")
-    # --- CHANGE END ---
 
-    # 绘图部分保持不变
+
+    # plotting the results
     plt.figure(figsize=(8, 5))
     plt.plot(out["metrics"]["returned_episode_returns"].mean(axis=0))
     plt.savefig(f"ippo_ff_{config['ENV_NAME']}.png")

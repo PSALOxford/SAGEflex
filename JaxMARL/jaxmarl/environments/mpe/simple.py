@@ -21,11 +21,10 @@ import matplotlib
 @struct.dataclass
 class State:
     """
-    数据类，用于封装环境的动态状态。
-    这使得状态可以作为一个整体在 JAX JIT 编译函数中传递。
+    data class for the state of the environment.
     """
-    t: int          # 当前时间步
-    soc: chex.Array # 各个智能体的电池充电状态 (State of Charge)
+    t: int          # the current time step
+    soc: chex.Array # the state of charge for each agent's battery
 
 class SimpleMPE(MultiAgentEnv):
     def __init__(
@@ -53,8 +52,8 @@ class SimpleMPE(MultiAgentEnv):
         self.dt = dt
 
         # --- CHANGE START ---
-        # 1. 定义离散动作空间
-        # 动作: 0=全放, 1=半放, 2=不动, 3=半充, 4=全充
+        # 1. define action spaces for each agent
+        # Actions: 0=full discharge, 1=half discharge, 2=idle, 3=half charge, 4=full charge
         self.action_spaces = {i: Discrete(5) for i in self.agents}
         # --- CHANGE END ---
         
@@ -64,7 +63,7 @@ class SimpleMPE(MultiAgentEnv):
         self.solar_profile = self.generate_solar_profile()
         self.demand_profile = self.generate_demand_profile(self.import_price)
         
-        self.end_soc_penalty_coeff = self.import_price.max() * 3 # 保持您之前的修改
+        self.end_soc_penalty_coeff = self.import_price.max() * 3 
 
     @partial(jax.jit, static_argnums=(0,))
     def reset(self, key: chex.PRNGKey) -> Tuple[Dict[str, chex.Array], State]:
@@ -86,8 +85,8 @@ class SimpleMPE(MultiAgentEnv):
         action_array = jnp.stack([actions[agent] for agent in self.agents]).squeeze()
         
         # --- CHANGE START ---
-        # 2. 将离散动作映射到功率值
-        # 动作: 0, 1, 2, 3, 4  -> 功率系数: -1, -0.5, 0, 0.5, 1
+        # 2. map discrete actions to power values
+        # Actions: 0, 1, 2, 3, 4  -> Power Coefficients: -1, -0.5, 0, 0.5, 1
         power_control_coeff = (action_array - 2) / 2.0
         power = power_control_coeff * self.max_power
         # --- CHANGE END ---
@@ -122,12 +121,12 @@ class SimpleMPE(MultiAgentEnv):
             ts_back = (self.init_soc - state.soc[aidx]) / (self.max_power * self.dt * self.charge_eff)
             ts_remain = self.episode_length - state.t
             return jnp.array([
-                state.t / self.episode_length,  # 时间步归一化
-                state.soc[aidx] / self.battery_capacity,  # SoC 归一化
-                ts_back >= ts_remain,  # 是否可以在剩余时间内充电
+                state.t / self.episode_length,  # time step normalization
+                state.soc[aidx] / self.battery_capacity,  # SoC normalization
+                ts_back >= ts_remain,  # whether it can be charged within the remaining time
                 # (self.demand_profile[aidx, t_safe] - self.solar_profile[aidx, t_safe]) / self.max_power,  # net demand normalized
-                # self.import_price[t_safe],  # 导入价格
-                # self.export_price[t_safe]  # 导出价格
+                # self.import_price[t_safe],  # import price
+                # self.export_price[t_safe]  # export price
             ])
             
         obs = _get_obs(self.agent_range, state)
@@ -152,17 +151,16 @@ class SimpleMPE(MultiAgentEnv):
 
         # reward = reward + ts_tolerance * 0.01  # reward for being able to charge the battery in time
 
-        # # 保持您之前的奖励塑形
+        # # keep your previous reward shaping
         # reward = reward + jnp.abs(power) * .1 # I modified this a little bit
         
         return {agent: reward[i] for i, agent in enumerate(self.agents)}
-    
-    # --- CHANGE START ---
-    # 3. 修改 action_space 函数的返回类型提示
+
+    # 3. modify the return type hint of action_space function
     def action_space(self, agent: str) -> Discrete:
         return self.action_spaces[agent]
 
-    # --- 辅助函数 ---
+    # --- helper functions ---
     def generate_price_profile(self) -> jnp.ndarray:
         import_price = jnp.array([0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.4, 0.4,
                                   0.6, 0.4, 0.4, 0.2, 0.2, 0.2, 0.2, 0.2,
@@ -186,7 +184,7 @@ class SimpleMPE(MultiAgentEnv):
     
 
     def _plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist, save_path=None):
-        """可视化一个 rollout 的结果。"""
+        """Visualize the results of a rollout."""
         timesteps = onp.arange(len(soc_hist))
         num_timesteps = len(timesteps)
 
@@ -249,11 +247,10 @@ class SimpleMPE(MultiAgentEnv):
         plt.show()
 
 def ori_main():
-    # 使用您提供的脚本来测试环境的兼容性
+    # test the environment with random actions
     num_agents = 3
     key = jax.random.PRNGKey(0)
 
-    # 将 SimpleMPE 替换为 SimpleMPE
     env = SimpleMPE(num_agents=num_agents, dt=0.5)
 
     obs, state = env.reset(key)
@@ -261,7 +258,7 @@ def ori_main():
     # 这个 mock_action
     mock_action = jnp.array([1.0])
 
-    a = env.agents.copy() # 使用 copy() 以避免修改原始列表
+    a = env.agents.copy() # use copy() to avoid modifying the original list
     a.reverse()
     print("Reversed agent order for action dict:", a)
     actions = {agent: mock_action for agent in a}
@@ -271,7 +268,7 @@ def ori_main():
     print("Initial state:", state)
     print("Action spaces:", env.action_spaces[env.agents[0]])
 
-    # 初始化用于存储历史数据的列表
+    # initialize lists to store historical data
     soc_hist = []
     power_hist = []
     reward_hist = []
@@ -279,9 +276,9 @@ def ori_main():
     demand_hist = []
     
     print("Running simulation with random actions...")
-    # 主循环
+    # main loop
     for i in range(env.episode_length):
-        # 记录当前时间步的状态 (为 agent_0 记录)
+        # record the current time step's state (for agent_0)
         soc_hist.append(state.soc[0])
         solar_hist.append(env.solar_profile[0, state.t])
         demand_hist.append(env.demand_profile[0, state.t])
@@ -289,18 +286,18 @@ def ori_main():
         state_seq.append(state)
         key, key_act = jax.random.split(key)
         key_act = jax.random.split(key_act, env.num_agents)
-        
-        # 从环境中采样动作，这是标准的 JAX MARL 做法
+
+        # sample actions from the environment, this is standard JAX MARL practice
         actions = {
             agent: env.action_space(agent).sample(key_act[i])
             for i, agent in enumerate(env.agents)
         }
 
         obs, state, rew, dones, _ = env.step_env(key, state, actions)
-        
-        # 打印一些信息来验证模拟是否在运行
+
+        # Print some information to verify the simulation is running
         print(f"Step {i+1}:")
-        print(f"  - Actions: {{'agent_0': {actions['agent_0'][0]:.2f}, ...}}") # 只打印第一个维度的动作
+        print(f"  - Actions: {{'agent_0': {actions['agent_0'][0]:.2f}, ...}}") # Only print the first dimension's action
         print(f"  - Rewards: {{'agent_0': {rew['agent_0']:.3f}, ...}}")
         print(f"  - SoC: {{'agent_0': {state.soc[0]:.2f}, ...}}")
         print(f"  - Done: {dones['__all__']}")
@@ -310,8 +307,8 @@ def ori_main():
             
     print("\nSimulation finished.")
 
-# --- 重要修改！---
-# 您的 plot_main 现在需要处理离散动作到功率的转换
+# --- important modification! ---
+# Your plot_main now needs to handle the conversion from discrete actions to power
 def plot_main():
     num_agents = 3
     key = jax.random.PRNGKey(0)
@@ -337,7 +334,7 @@ def plot_main():
         }
         
         # --- CHANGE START for plotting ---
-        # 手动将 agent_0 的离散动作转换为功率值以进行绘图
+        # Manually convert the discrete action of agent_0 to power values for plotting
         action_0 = actions['agent_0']
         power_control_coeff_0 = (action_0 - 2) / 2.0
         commanded_power = power_control_coeff_0 * env.max_power

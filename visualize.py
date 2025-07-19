@@ -8,24 +8,22 @@ from omegaconf import OmegaConf
 import jaxmarl
 from flax.training import checkpoints
 
-# --- 确保 ActorCritic 类是从您的离散版本训练脚本中导入的 ---
-# 假设 IPPO.py 包含的是处理离散动作的原始 ActorCritic
+# --- make sure ActorCritic class is imported from your discrete version training script ---
+# suppose that IPPO.py contains the original ActorCritic for discrete actions
 from IPPO import ActorCritic
 
 @hydra.main(version_base=None, config_path="config", config_name="ippo_ff_hems")
 def main(config):
     config = OmegaConf.to_container(config)
 
-    # 1. 初始化环境 (这部分不变)
+    # 1. initialize the environment
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
 
-    # 2. 初始化网络和训练状态
+    # 2. initialize the network and training state
     rng = jax.random.PRNGKey(config["SEED"])
 
-    # --- CHANGE START ---
-    # 使用 .n 获取离散动作空间的数量
-    action_dim = env.action_space(env.agents[0]).n 
-    # --- CHANGE END ---
+    # use .n to get the number of discrete action space
+    action_dim = env.action_space(env.agents[0]).n
 
     network = ActorCritic(action_dim, activation=config["ACTIVATION"])
     init_x = jnp.zeros(env.observation_space(env.agents[0]).shape)
@@ -33,7 +31,7 @@ def main(config):
     rng, _rng = jax.random.split(rng)
     init_params = network.init(_rng, init_x)["params"]
     
-    # 3. 加载模型 (这部分不变)
+    # 3. load the model parameters
     relative_load_path = config.get("SAVE_PATH", "models/hems_ppo")
     absolute_load_path = os.path.abspath(relative_load_path)
     loaded_params = checkpoints.restore_checkpoint(ckpt_dir=absolute_load_path, target=init_params)
@@ -42,8 +40,8 @@ def main(config):
         raise FileNotFoundError(f"Could not load model checkpoint from: {absolute_load_path}. Please train the model first.")
 
     print(f"Model loaded successfully from {absolute_load_path}")
-    
-    # 4. 运行一个 rollout
+
+    # 4. run a rollout
     key = jax.random.PRNGKey(100)
     obs, state = env.reset(key)
 
@@ -59,23 +57,22 @@ def main(config):
         
         pi, _ = network.apply({"params": loaded_params}, obs_batch)
 
-        # --- CHANGE START ---
-        # **关键**: 对于离散策略，使用 .mode() 获取最可能的动作
+        # **key** for discrete actions: use mode() instead of sample() over evaluation
         rng, _rng = jax.random.split(rng)
         # actions_discrete = pi.sample(seed=_rng)
         actions_discrete = pi.mode()
-        
-        # 记录 agent_0 的动作，并将其转换为功率值用于绘图
+
+        # record agent_0's action and convert it to power value for plotting
         action_0 = actions_discrete[0]
         power_control_coeff_0 = (action_0 - 2) / 2.0
         commanded_power = power_control_coeff_0 * env.max_power
         power_hist.append(commanded_power)
         
-        # 将整数动作转换回环境需要的字典格式
+        # convert actions to a dictionary format for the environment step
         actions = {agent: actions_discrete[i] for i, agent in enumerate(env.agents)}
         # --- CHANGE END ---
 
-        # 步进环境
+        # step the environment
         key, step_key = jax.random.split(key)
         obs, state, rewards, dones, _ = env.step_env(step_key, state, actions)
         
@@ -86,7 +83,7 @@ def main(config):
 
     print("Rollout finished. Generating plot...")
     
-    # 5. 调用绘图函数 (这部分不变)
+    # 5. call the plotting function
     env._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist, save_path="trained_policy_rollout.png")
 
 if __name__ == "__main__":
