@@ -5,3 +5,4 @@ matplotlib
 seaborn
 gymnasium
 stable-baselines3[extra]
+gymnax

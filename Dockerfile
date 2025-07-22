@@ -7,3 +7,7 @@ WORKDIR /workspace
 RUN pip install --upgrade pip setuptools
 COPY ./requirements.txt ./requirements.txt
 RUN python -m pip install -r requirements.txt
+
+# Copy JaxMARL library and install it as an editable package
+COPY ./JaxMARL ./JaxMARL
+RUN pip install -e ./JaxMARL
