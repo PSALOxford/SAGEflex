@@ -69,7 +69,7 @@ pip install -e .[algs]
 To verify everything is working correctly, run the power flow test:
 
 ```bash
-docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow.py
+docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow_jax.py
 ```
 
 This test script validates the IEEE 13-bus power flow analysis functionality.
