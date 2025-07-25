@@ -614,37 +614,13 @@ class Network_3ph:
         dv = dv.at[0].set(jnp.sum(jnp.abs(v[0,:])))
         #Get initial current injections
         i_PQ = jnp.zeros([self.N_iter,self.Y.shape[0]],dtype=jnp.complex64)
-        #del_mat = jnp.array([[1,-1,0],[0,1,-1],[-1,0,1]],dtype=jnp.complex64)
-        #del_blkmat = block_diag(*([del_mat]*(len(self.bus_df)-1)))
-
-        #del_blkmat = del_mat
-        #for i in range(2,len(self.bus_df)):   
-        #    del_blkmat = block_diag(del_blkmat,del_mat)
         #Initital current injections
         for phase_i in range(self.Y.shape[0]):    
-            # if jnp.abs(S_PQ_wye[phase_i]) > 0:
-            #     i_PQ = i_PQ.at[0,phase_i].set(-jnp.conj(S_PQ_wye[phase_i]/v[0,phase_i]))
             i_PQ = jax_set_at_if(
                 jnp.abs(S_PQ_wye[phase_i]) > 0,
                 i_PQ, (0, phase_i),
                 -jnp.conj(S_PQ_wye[phase_i]/v[0,phase_i]),
             )
-            # if jnp.abs(S_PQ_del[phase_i]) > 0:
-            #     phase_i_mod = phase_i%3
-            #     if phase_i_mod == 0:
-            #         i_PQ = i_PQ.at[0,phase_i].set(
-            #             -jnp.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i+1]))\
-            #             -jnp.conj(S_PQ_del[phase_i+2]/(v[0,phase_i]-v[0,phase_i+2])) 
-            #         )
-            #     elif phase_i_mod == 1:
-            #         i_PQ = i_PQ.at[0,phase_i].set(
-            #             -jnp.conj(S_PQ_del[phase_i-1]/(v[0,phase_i]-v[0,phase_i-1]))\
-            #             -jnp.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i+1])) 
-            #         )
-            #     else:
-            #         i_PQ = i_PQ.at[0,phase_i].set(
-            #             -jnp.conj(S_PQ_del[phase_i]/(v[0,phase_i]-v[0,phase_i-2]))
-            #         )
             phase_i_mod = phase_i % 3
             if phase_i_mod == 0:
                 i_PQ = jax_set_at_if(
@@ -675,14 +651,9 @@ class Network_3ph:
             #update the bus voltages
             v = v.at[k,:].set(jnp.matmul(self.Z,i_PQ[k-1,:]) + v0)
             dv = dv.at[k].set(jnp.sum(jnp.abs(v[k,:]-v[k-1,:])) )
-            # if k == self.N_iter - 1 and dv[k] > 1e-3:
-            #     warnings.warn(f'Warning: Voltage change at the last iteration is {dv[k]}', RuntimeWarning)
                 #change in |V| sum during the iteration
             #update current injections
             for phase_i in range(self.Y.shape[0]):    
-                # if jnp.abs(v[k,phase_i]) > 0:
-                #     i_PQ = i_PQ.at[k,phase_i].set(i_PQ[k,phase_i] \
-                #         -jnp.conj(S_PQ_wye[phase_i]/v[k,phase_i]))
                 i_PQ = jax_set_at_if(
                     jnp.abs(v[k, phase_i]) > 0,
                     i_PQ, (k, phase_i),
@@ -690,22 +661,12 @@ class Network_3ph:
                 )
                 phase_i_mod = phase_i%3
                 if phase_i_mod == 0: #i_a
-                    # if jnp.abs(v[k,phase_i+1]) > 0:
-                    #     i_PQ = i_PQ.at[k,phase_i].set(i_PQ[k,phase_i] - \
-                    #         jnp.conj(S_PQ_del[phase_i]/
-                    #                 (v[k,phase_i]-v[k,phase_i+1]))
-                    #     ) #a,b
                     i_PQ = jax_set_at_if(
                         jnp.abs(v[k, phase_i + 1]) > 0,
                         i_PQ, (k, phase_i),
                         i_PQ[k, phase_i] - jnp.conj(S_PQ_del[phase_i] /
                                                     (v[k, phase_i] - v[k, phase_i + 1]))
                     )
-                    # if jnp.abs(v[k,phase_i+2]) > 0:
-                    #     i_PQ = i_PQ.at[k,phase_i].set(i_PQ[k,phase_i] - \
-                    #        jnp.conj(S_PQ_del[phase_i+2]/
-                    #                 (v[k,phase_i]-v[k,phase_i+2]))
-                    #     )#a,c
                     i_PQ = jax_set_at_if(
                         jnp.abs(v[k, phase_i + 2]) > 0,
                         i_PQ, (k, phase_i),
@@ -713,22 +674,12 @@ class Network_3ph:
                                                     (v[k, phase_i] - v[k, phase_i + 2]))
                     )
                 elif phase_i_mod == 1: #i_b
-                    # if jnp.abs(v[k,phase_i-1]) > 0:
-                    #     i_PQ = i_PQ.at[k,phase_i].set(i_PQ[k,phase_i] \
-                    #         - jnp.conj(S_PQ_del[phase_i-1]/
-                    #               (v[k,phase_i]-v[k,phase_i-1]))
-                    #     ) #b,a
                     i_PQ = jax_set_at_if(
                         jnp.abs(v[k,phase_i-1]) > 0,
                         i_PQ, (k, phase_i),
                         i_PQ[k, phase_i] - jnp.conj(S_PQ_del[phase_i - 1] /
                                                     (v[k, phase_i] - v[k, phase_i - 1]))
                     )
-                    # if jnp.abs(v[k,phase_i+1]) > 0:
-                    #     i_PQ = i_PQ.at[k,phase_i].set(i_PQ[k,phase_i] \
-                    #         - jnp.conj(S_PQ_del[phase_i]/
-                    #             (v[k,phase_i]-v[k,phase_i+1]))
-                    #     ) #b,c
                     i_PQ = jax_set_at_if(
                         jnp.abs(v[k, phase_i + 1]) > 0,
                         i_PQ, (k, phase_i),
@@ -736,22 +687,12 @@ class Network_3ph:
                                                     (v[k, phase_i] - v[k, phase_i + 1]))
                     )
                 else: #i_c
-                    # if jnp.abs(v[k,phase_i-2]) > 0:
-                    #     i_PQ = i_PQ.at[k,phase_i].set(i_PQ[k,phase_i] \
-                    #         - jnp.conj(S_PQ_del[phase_i]/
-                    #               (v[k,phase_i]-v[k,phase_i-2]))
-                    #     ) #c,a
                     i_PQ = jax_set_at_if(
                         jnp.abs(v[k, phase_i - 2]) > 0,
                         i_PQ, (k, phase_i),
                         i_PQ[k, phase_i] - jnp.conj(S_PQ_del[phase_i] /
                                                     (v[k, phase_i] - v[k, phase_i - 2]))
                     )
-                    # if jnp.abs(v[k,phase_i-1]) > 0:
-                    #     i_PQ = i_PQ.at[k,phase_i].set(i_PQ[k,phase_i] \
-                    #         - jnp.conj(S_PQ_del[phase_i-1]/
-                    #               (v[k,phase_i]-v[k,phase_i-1]))
-                    #     ) #c,b
                     i_PQ = jax_set_at_if(
                         jnp.abs(v[k, phase_i - 1]) > 0,
                         i_PQ, (k, phase_i),
@@ -759,10 +700,6 @@ class Network_3ph:
                                                     (v[k, phase_i] - v[k, phase_i - 1]))
                     )
             di = di.at[k].set(jnp.sum(jnp.abs(i_PQ[k,:]-i_PQ[k-1,:]))) #change in |I| sum during the iteration
-
-        #elapsed = time.time() - t
-        #print('Solution time: ' + str(elapsed))
-        #t = time.time() 
 
         return v, vs, dv, di, i_PQ
 
