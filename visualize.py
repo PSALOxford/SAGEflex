@@ -10,9 +10,9 @@ from flax.training import checkpoints
 
 # --- make sure ActorCritic class is imported from your discrete version training script ---
 # suppose that IPPO.py contains the original ActorCritic for discrete actions
-from IPPO import ActorCritic
+from algorithms.hems_d.train_ippo_d import ActorCritic
 
-@hydra.main(version_base=None, config_path="config", config_name="ippo_ff_hems")
+@hydra.main(version_base=None, config_path="config", config_name="ippo_ff_hems_d")
 def main(config):
     config = OmegaConf.to_container(config)
 
@@ -29,12 +29,12 @@ def main(config):
     init_x = jnp.zeros(env.observation_space(env.agents[0]).shape)
     
     rng, _rng = jax.random.split(rng)
-    init_params = network.init(_rng, init_x)["params"]
+    init_params = network.init(_rng, init_x)
     
     # 3. load the model parameters
     relative_load_path = config.get("SAVE_PATH", "models/hems_ppo")
     absolute_load_path = os.path.abspath(relative_load_path)
-    loaded_params = checkpoints.restore_checkpoint(ckpt_dir=absolute_load_path, target=init_params)
+    loaded_params = checkpoints.restore_checkpoint(absolute_load_path, target=None) # can set to init_params for contunuation training
 
     if loaded_params is None:
         raise FileNotFoundError(f"Could not load model checkpoint from: {absolute_load_path}. Please train the model first.")
@@ -55,7 +55,7 @@ def main(config):
 
         obs_batch = jnp.stack([obs[a] for a in env.agents])
         
-        pi, _ = network.apply({"params": loaded_params}, obs_batch)
+        pi, _ = network.apply(loaded_params, obs_batch)
 
         # **key** for discrete actions: use mode() instead of sample() over evaluation
         rng, _rng = jax.random.split(rng)
@@ -79,12 +79,14 @@ def main(config):
         reward_hist.append(rewards['agent_0'])
 
         if dones["__all__"]:
+            # add the last soc
+            soc_hist.append(state.soc[0])
             break
 
     print("Rollout finished. Generating plot...")
     
     # 5. call the plotting function
-    env._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist, save_path="trained_policy_rollout.png")
+    env._plot_rollout(soc_hist[1:], power_hist, reward_hist, solar_hist, demand_hist, save_path="trained_policy_rollout.png")
 
 if __name__ == "__main__":
     main()

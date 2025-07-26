@@ -1,0 +1,32 @@
+# HEMS environment configuration for JaxMARL with IPPO
+ENV_NAME: "SimpleHEMS-c-v0" 
+ENV_KWARGS:
+  num_agents: 4
+  dt: 0.5 
+
+# PPO training parameters
+TOTAL_TIMESTEPS: 2e6
+NUM_ENVS: 4
+NUM_STEPS: 240 # the number of steps per environment per update
+NUM_MINIBATCHES: 4
+UPDATE_EPOCHS: 10 # the number of epochs to update the policy after collecting the NUM_STEPS data
+LR: 3e-4
+ANNEAL_LR: False #
+GAMMA: 0.9999
+GAE_LAMBDA: 0.95
+CLIP_EPS: 0.2
+ENT_COEF: 0.01
+INIT_LOG_STD: 0.0 # Initial log standard deviation for continuous actions Gaussian policy
+VF_COEF: 0.25
+MAX_GRAD_NORM: 0.5
+ACTIVATION: "tanh"
+SAVE_PATH: "models/hems_ppo_c"
+
+# seed and logging configuration
+SEED: 42
+NUM_SEEDS: 1 # set to 1 for single seed runs, above 1 for multiple seed runs
+
+# Weights & Biases (WandB) configuration
+ENTITY: "local"  # <-- wandb entity (username or team name)
+PROJECT: "jaxmarl-hems-ppo-c" # <-- project name
+WANDB_MODE: "online" # set to "offline" if you don't want to log to WandB
