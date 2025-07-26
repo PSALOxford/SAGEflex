@@ -371,7 +371,7 @@ def main(config):
     plt.ylabel("Returns")
     plt.title(f"IPPO-FF on {config['ENV_NAME']}")
     print(f"Plot saved to ippo_ff_{config['ENV_NAME']}.png")
-    plt.show()
+    # plt.show()
 
 
 if __name__ == "__main__":
