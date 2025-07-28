@@ -1,0 +1,8 @@
+services:
+  # GPU-enabled service
+  sageflex-gpu:
+    build: .
+    runtime: nvidia
+    volumes:
+      - .:/workspace
+    working_dir: /workspace

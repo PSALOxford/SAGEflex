@@ -29,7 +29,7 @@ class Network_3ph:
         self.N_capacitors = len(self.capacitor_df)
         
         self.Ynet = np.zeros([(self.N_buses)*3,(self.N_buses)*3],
-                              dtype=np.complex_)
+                              dtype=np.complex128)
         self.list_Yseries = []
         self.list_Yshunt = []
         for line_ij in range(self.N_lines):
@@ -52,7 +52,7 @@ class Network_3ph:
             #i.e. for reduced Y, phase indexes depend on which are present
             Zseries_reduced = Zseries[phases,:][:,phases]
             Yseries_reduced = np.linalg.inv(Zseries_reduced)
-            Yseries = np.zeros([3,3],dtype=np.complex_)
+            Yseries = np.zeros([3,3],dtype=np.complex128)
             for phase_i in range(3):
                 for phase_j in range(3):
                     if phases[phase_i] and phases[phase_j]:
@@ -240,7 +240,7 @@ class Network_3ph:
             #i.e. for reduced Y, phase indexes depend on which are present
             Zmat_reduced = Zmat[phases,:][:,phases]
             Ymat_reduced = np.linalg.inv(Zmat_reduced)
-            Ymat = np.zeros([3,3],dtype=np.complex_)
+            Ymat = np.zeros([3,3],dtype=np.complex128)
             for phase_i in range(3):
                 for phase_j in range(3):
                     if phases[phase_i] and phases[phase_j]:
@@ -543,11 +543,11 @@ class Network_3ph:
         from M. Bazrafshan, N. Gatsis [4]_
         """
         
-        S_loads = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_loads = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
         #S of PQ loads (wye)
-        S_PQ_wye = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_PQ_wye = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
         #S of PQ loads (delta)
-        S_PQ_del = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_PQ_del = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
 
         S_loads[0::3]=(self.bus_df['Pa']+ self.bus_df['Qa']*1j)[1:].values*1e3
         S_loads[1::3]=(self.bus_df['Pb']+ self.bus_df['Qb']*1j)[1:].values*1e3
@@ -584,17 +584,17 @@ class Network_3ph:
         #Z bus method (PQ buses only)
         aaa = np.exp(1j*np.pi*2/3)
         # NB: order matters. Positive sequence order is not [1 aaa aaa**2]
-        self.vs = np.array([1,aaa**2,aaa],dtype=np.complex_)*self.Vslack_ph 
+        self.vs = np.array([1,aaa**2,aaa],dtype=np.complex128)*self.Vslack_ph 
         #slack node voltage. 
-        v = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex_)
+        v = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex128)
 
         for phase_i in range(self.Y.shape[0]):    
             v[0,phase_i] = self.vs[phase_i%3]
         dv = np.zeros([self.N_iter])
         dv[0] = np.sum(np.abs(v[0,:]))
         #Get initial current injections
-        i_PQ = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex_)
-        #del_mat = np.array([[1,-1,0],[0,1,-1],[-1,0,1]],dtype=np.complex_)
+        i_PQ = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex128)
+        #del_mat = np.array([[1,-1,0],[0,1,-1],[-1,0,1]],dtype=np.complex128)
         #del_blkmat = block_diag(*([del_mat]*(len(self.bus_df)-1)))
 
         #del_blkmat = del_mat
