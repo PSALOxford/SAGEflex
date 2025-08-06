@@ -26,3 +26,4 @@ dependencies:
       - stable-baselines3[extra]
       - optuna
       - jax[cuda12]==0.4.38
+      - jaxmarl[algs]
