@@ -50,21 +50,15 @@ docker-compose run --rm sageflex-gpu python <script-name>
 
 ### Option 2: Local Installation
 
-If you prefer to install locally:
-
-1. Create and activate the conda environment:
+If you prefer to install locally, create and activate the conda environment:
 ```bash
 conda env create -f environment.yml
 conda activate sageflex
 ```
 
-2. Install JaxMARL:
-```bash
-cd JaxMARL
-pip install -e .[algs]
-```
+## Testing installation
 
-## Testing the Installation
+### Docker
 
 To verify everything is working correctly, run the power flow test:
 
@@ -81,6 +75,27 @@ docker-compose run --rm sageflex-gpu python -c "import jax; print(jax.devices())
 ```
 
 You should see a list of available devices, including any GPUs detected by JAX, e.g., `[gpu(id=0)]`.
+
+### Locally
+
+1. Activate the conda environment if not already activated
+```bash
+conda activate sageflex
+```
+1. Run a sample training
+```bash
+python algorithms/hems_c/train_ippo_c.py WANDB_MODE=offline
+```
+
+This should output a training progress PNG image on completion.
+
+> [!NOTE]
+> This disables [Weights & Biases](https://wandb.ai) syncing to the online
+> cloud instance. You can setup an online account to get interactive
+> visualisation of training progress; in that case, override the `WANDB_*`
+> configuration values in
+> [ippo_ff_hems_c.yaml](algorithms/hems_c/ippo_ff_hems_c.yaml), eit
+> on the command line (as above) or change the configuration in your local copy.
 
 ## Project Structure
 
