@@ -1,0 +1,33 @@
+name: train
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+    - 'algorithms/hems_c/**.py'
+    - '.github/workflows/train.yml'
+    - 'environment.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+    - 'algorithms/hems_c/**.py'
+    - '.github/workflows/train.yml'
+    - 'environment.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+    - uses: mamba-org/setup-micromamba@v2
+      with:
+        environment-file: environment.yml
+        init-shell: bash
+        cache-environment: true
+        post-cleanup: 'all'
+    - name: Run HEMS-C training
+      run: python algorithms/hems_c/train_ippo_c.py WANDB_MODE=offline
+      shell: micromamba-shell {0}
