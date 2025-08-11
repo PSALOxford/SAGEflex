@@ -36,8 +36,8 @@ class SimpleHEMS_c(MultiAgentEnv):
         charge_eff: float = 0.95,
         discharge_eff: float = 0.95,
         max_power: float = 3.0,
-        substation_cap_prop: float = 0.5,
-        substation_cap_reverse_cap_prop: float = 0.5,
+        substation_cap_prop: float = 0.3,
+        substation_cap_reverse_cap_prop: float = 1,
         dt: float = 1.0,
     ):
         self.num_agents = num_agents
@@ -64,7 +64,7 @@ class SimpleHEMS_c(MultiAgentEnv):
         self.solar_profile = self.generate_solar_profile()
         self.demand_profile = self.generate_demand_profile(self.import_price)
 
-        self.substation_cap = substation_cap_prop * battery_capacity + (self.demand_profile.sum(axis=0) - self.solar_profile.sum(axis=0)).max()
+        self.substation_cap = substation_cap_prop *( battery_capacity + (self.demand_profile.sum(axis=0) - self.solar_profile.sum(axis=0)).max())
         self.substation_cap_reverse = substation_cap_reverse_cap_prop * self.substation_cap
 
         self.overflow_penalty_coeff = self.import_price.max() * 10
