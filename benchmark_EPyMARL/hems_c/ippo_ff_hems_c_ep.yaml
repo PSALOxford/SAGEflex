@@ -1,0 +1,45 @@
+# ippo_ff_hems_c_ep.yaml - IPPO 训练的配置文件
+
+# --- 必须配置 ---
+EPYMARL:
+  # ！！！重要：请将此路径修改为您本地 E-PyMARL 仓库的绝对路径 ！！！
+  repo_root: "~/JAX/benchmark_EPyMARL/epymarl"
+
+# --- 训练超参数 ---
+SEED: 42
+TOTAL_TIMESTEPS: 2_000_000  # 总训练步数
+
+# --- 运行器配置 ---
+# 'episode': 单进程运行，速度较慢但易于调试，推荐在首次运行时使用。
+# 'parallel': 多进程并行运行，速度快，适用于正式训练。
+RUNNER: "parallel" 
+
+BATCH_SIZE_RUN: 10
+
+# --- 环境参数 (通过环境变量传递给 hems_c_ep.py) ---
+ENV_KWARGS:
+  num_agents: 3
+  hours: 24.0
+  dt: 0.5  # 时间步长 (小时)
+  battery_capacity: 10.0
+  max_power: 3.0
+
+# --- Weights & Biases 日志记录配置 (可选) ---
+USE_WANDB: False      # 是否使用 wandb
+WANDB_MODE: "offline" # 'online' 或 'offline'
+PROJECT: "HEMS-IPPO-Discrete"
+ENTITY: "your-wandb-team-name" # 你的 wandb 团队/用户名
+
+ALG_OVERRIDES:
+  - agent=rnn        # 这版只有 rnn 入口
+  - use_rnn=False    # 关闭循环 => 前馈 MLP
+  - hidden_dim=16    # MLP 的隐藏宽度
+  - critic_type=ac_critic
+
+  - batch_size_run=10         # NUM_ENVS
+  - epochs=10                 # UPDATE_EPOCHS
+  - lr=0.0003                 # 3e-4
+  - gamma=0.9999              # GAMMA
+  - eps_clip=0.2              # CLIP_EPS
+  - entropy_coef=0.01         # ENT_COEF
+  - grad_norm_clip=0.5        # MAX_GRAD_NORM

@@ -1,7 +1,7 @@
 # HEMS environment configuration for JaxMARL with IPPO
 ENV_NAME: "SimpleHEMS-d-v0" 
 ENV_KWARGS:
-  num_agents: 4
+  num_agents: 3
   dt: 0.5 
 
 # PPO training parameters
@@ -18,7 +18,7 @@ CLIP_EPS: 0.2
 ENT_COEF: 0.01
 VF_COEF: 0.25
 MAX_GRAD_NORM: 0.5
-ACTIVATION: "tanh"
+ACTIVATION: "relu"
 SAVE_PATH: "models/hems_ppo_d"
 
 # seed and logging configuration

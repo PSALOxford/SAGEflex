@@ -59,13 +59,14 @@ def main(config):
     key = jax.random.PRNGKey(100)
     obs, state = env.reset(key)
 
-    soc_hist, power_hist, reward_hist, solar_hist, demand_hist = [], [], [], [], []
+    soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist = [], [], [], [], [], []
 
     print("Running visualization rollout...")
     for _ in range(env.episode_length):
-        soc_hist.append(state.soc[0])
-        solar_hist.append(env.solar_profile[0, state.t])
-        demand_hist.append(env.demand_profile[0, state.t])
+        soc_hist.append(state.soc)
+        solar_hist.append(env.solar_profile[..., state.t])
+        demand_hist.append(env.demand_profile[..., state.t])
+        substation_power_hist.append(state.substation_power)
 
         obs_batch = jnp.stack([obs[a] for a in env.agents])
         
@@ -77,9 +78,8 @@ def main(config):
         actions_discrete = pi.mode()
 
         # record agent_0's action and convert it to power value for plotting
-        action_0 = actions_discrete[0]
-        power_control_coeff_0 = (action_0 - 2) / 2.0
-        commanded_power = power_control_coeff_0 * env.max_power
+        power_control = (actions_discrete - 2) / 2.0
+        commanded_power = power_control * env.max_power
         power_hist.append(commanded_power)
         
         # convert actions to a dictionary format for the environment step
@@ -94,13 +94,19 @@ def main(config):
 
         if dones["__all__"]:
             # add the last soc
-            soc_hist.append(state.soc[0])
+            soc_hist.append(state.soc)
             break
 
     print("Rollout finished. Generating plot...")
     
     # 5. call the plotting function
-    env._plot_rollout(soc_hist[1:], power_hist, reward_hist, solar_hist, demand_hist, save_path="trained_policy_rollout.png")
+    soc_hist = jnp.vstack(soc_hist)
+    power_hist = jnp.vstack(power_hist)
+    reward_hist = jnp.vstack(reward_hist)
+    solar_hist = jnp.vstack(solar_hist)
+    demand_hist = jnp.vstack(demand_hist)
+    substation_power_hist = jnp.vstack(substation_power_hist)
+    env._plot_rollout(soc_hist[1:], power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist, save_path="trained_policy_rollout.png")
 
 if __name__ == "__main__":
     main()
