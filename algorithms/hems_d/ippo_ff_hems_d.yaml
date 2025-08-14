@@ -6,10 +6,10 @@ ENV_KWARGS:
 
 # PPO training parameters
 TOTAL_TIMESTEPS: 2e6
-NUM_ENVS: 4
-NUM_STEPS: 240 # the number of steps per environment per update
-NUM_MINIBATCHES: 4
-UPDATE_EPOCHS: 10 # the number of epochs to update the policy after collecting the NUM_STEPS data
+NUM_ENVS: 10
+NUM_STEPS: 480 # the number of steps per environment per update
+NUM_MINIBATCHES: 10
+UPDATE_EPOCHS: 4 # the number of epochs to update the policy after collecting the NUM_STEPS data
 LR: 3e-4
 ANNEAL_LR: False #
 GAMMA: 0.9999

@@ -8,4 +8,5 @@ git clone https://github.com/uoe-agents/epymarl
 cd epymarl
 pip install -r requirements.txt
 pip install -r env_requirements.txt
+pip install wandb
 ```

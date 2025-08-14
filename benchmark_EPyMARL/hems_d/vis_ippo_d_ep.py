@@ -1,4 +1,4 @@
-# vis_ippo_c_ep_smart.py — 自动发现 + 兼容非数字命名 checkpoint（.th/.pt/.tar）
+# vis_ippo_d_ep_smart.py — Auto-discovery + Compatibility with non-numeric named checkpoints (.th/.pt/.tar)
 
 import os, sys, json, yaml, runpy, importlib, shutil, time, zipfile
 from pathlib import Path
@@ -47,7 +47,7 @@ def resolve_checkpoint_path(final_path: Optional[str], repo_root: str, seed: Opt
             if b.is_dir():
                 for pat in pats:
                     cands += [d for d in b.glob(pat) if d.is_dir()]
-        if not cands: raise FileNotFoundError("未能自动找到模型目录。")
+        if not cands: raise FileNotFoundError("Failed to automatically find the model directory.")
         cands.sort(key=lambda d: d.stat().st_mtime, reverse=True)
         return cands[0]
 
@@ -64,22 +64,22 @@ def resolve_checkpoint_path(final_path: Optional[str], repo_root: str, seed: Opt
     else:
         run_dir = autodiscover()
 
-    # 优先使用数字 step 的 tar
+    # Prefer numeric step tar files
     step = _latest_numeric_step(run_dir)
     if step >= 0:
         return str(run_dir), step
 
-    # 回退：把非数字文件映射为 0.step
+    # Fallback: Map non-numeric files to 0.step
     nn = _find_non_numeric_checkpoint(run_dir)
     if nn is not None:
         return _ensure_numeric_checkpoint(nn)
 
-    # 最终回退：就用目录 + step=0（由 EPyMARL 自己判断 latest）
+    # Final fallback: Use directory + step=0 (determined by EPyMARL itself)
     return str(run_dir), 0
 
 def main():
     here = Path(__file__).parent.resolve()
-    cfg = load_yaml(here/"ippo_ff_hems_c_ep.yaml")
+    cfg = load_yaml(here/"ippo_ff_hems_d_ep.yaml")
 
     repo_root = os.path.abspath(os.path.expanduser(cfg["EPYMARL"]["repo_root"]))
     main_py = os.path.join(repo_root, "src", "main.py")
@@ -94,9 +94,9 @@ def main():
     os.environ["HEMS_ENV_KWARGS_JSON"] = json.dumps({**env_kwargs, "record": True, "record_path": record_dir})
 
     sys.path.insert(0, str(here))
-    if "hems_c_ep" in sys.modules: del sys.modules["hems_c_ep"]
-    import hems_c_ep; importlib.reload(hems_c_ep)
-    SimpleHEMS_d = hems_c_ep.SimpleHEMS_d
+    if "hems_d_ep" in sys.modules: del sys.modules["hems_d_ep"]
+    import hems_d_ep as hems_d_ep; importlib.reload(hems_d_ep)
+    SimpleHEMS_d = hems_d_ep.SimpleHEMS_d
 
     hours = float(env_kwargs.get("hours", 24.0))
     dt = float(env_kwargs.get("dt", 1.0))
@@ -138,7 +138,7 @@ def main():
         demand_hist=data["demand_hist"], substation_power_hist=data["substation_power_hist"],
         save_path=str(out_png_path)
     )
-    print(f"✅ 保存: {out_png_path}")
+    print(f"✅ Saved: {out_png_path}")
 
 if __name__ == "__main__":
     main()

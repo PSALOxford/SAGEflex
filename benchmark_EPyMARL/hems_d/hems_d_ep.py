@@ -1,4 +1,4 @@
-# hems_c_ep.py — Discrete-action HEMS env for EPyMARL (5 actions: -pmax, -0.5pmax, 0, 0.5pmax, pmax)
+# hems_d_ep.py — Discrete-action HEMS env for EPyMARL (5 actions: -pmax, -0.5pmax, 0, 0.5pmax, pmax)
 from __future__ import annotations
 import os
 from dataclasses import dataclass
@@ -394,7 +394,7 @@ except Exception:
     _kws = {}
 try:
     # RENAMED for clarity
-    register(id="HEMSDiscrete-v0", entry_point="hems_c_ep:SimpleHEMS_d", kwargs=_kws)
+    register(id="HEMSDiscrete-v0", entry_point="hems_d_ep:SimpleHEMS_d", kwargs=_kws)
 except Exception:
     pass
 
@@ -410,7 +410,7 @@ def plot_main():
     # Using the standard gymnasium reset
     obs, info = env.reset(seed=int(rng.randint(0, 1_000_000)))
 
-    # Use .unwrapped to access the attributes of your original SimpleHEMS_c class
+    # Use .unwrapped to access the attributes of your original SimpleHEMS_d class
     unwrapped_env = env.unwrapped
     episode_limit = unwrapped_env.episode_limit
     n_agents = unwrapped_env.n_agents
