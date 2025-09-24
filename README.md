@@ -64,6 +64,11 @@ cd JaxMARL
 pip install -e .[algs]
 ```
 
+3. Test the installation:
+```bash
+python powerflow/test_jax_powerflow.py
+```
+
 ## Testing the Installation
 
 To verify everything is working correctly, run the power flow test:
@@ -102,10 +107,6 @@ docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow.py
 # JAX-based power flow
 docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow_jax.py
 ```
-
-### Running MARL Algorithms
-
-TBD
 
 ### Development
 

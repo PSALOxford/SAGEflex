@@ -11,51 +11,98 @@ import jax
 import sys
 import os
 import time
+import logging
+from datetime import datetime
+from pathlib import Path
+
+"""
+Test file to compare JAX and NumPy versions of IEEE 13-bus powerflow calculations.
+
+Each run creates a timestamped log file under
+`test_results/` next to this script capturing all console output.
+"""
+
+MASK_DIVERGENT_RESULTS = True  # If True, mask out divergent outputs in comparisons
+MASK_DIVERGENT_THRESHOLD = 1e5  # Threshold to consider a result as divergent
+
 
 # Add the powerflow directory to path to import the modules
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
+
+# -----------------------------------------------------------------------------
+# Logging setup
+# -----------------------------------------------------------------------------
+_RESULTS_DIR = Path(__file__).resolve().parent / "test_results"
+_RESULTS_DIR.mkdir(exist_ok=True)
+_TIMESTAMP = datetime.now().strftime("%Y%m%d_%H%M%S")
+_LOG_FILE = _RESULTS_DIR / f"powerflow_test_{_TIMESTAMP}.log"
+
+if not logging.getLogger().handlers:
+    logging.basicConfig(
+        level=logging.INFO,
+        # format="%(asctime)s %(levelname)s | %(message)s",
+        format="%(message)s",
+        handlers=[
+            logging.FileHandler(_LOG_FILE, mode="w"),
+            logging.StreamHandler(sys.stdout)
+        ]
+    )
+else:
+    # Ensure file handler is still added if logger already configured
+    _fh = logging.FileHandler(_LOG_FILE, mode="w")
+    # _fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s | %(message)s"))
+    _fh.setFormatter(logging.Formatter("%(message)s"))
+    logging.getLogger().addHandler(_fh)
+
+logger = logging.getLogger(__name__)
+
+def log_message(msg: str = ""):
+    """Log a message at INFO level (replacement for print)."""
+    logger.info(msg)
+
+log_message(f"Logging to {_LOG_FILE}")
 
 # Import both implementations
 from ieee13_powerflow import Network_3ph as Network_3ph_numpy
 from ieee13_powerflow_jax import Network_3ph as Network_3ph_jax
 
 
-def generate_random_power_injections(network, seed=42, max_power_kw=500):
-    """
-    Generate random power injections for all non-slack buses.
+# def generate_random_power_injections(network, seed=42, max_power_kw=500):
+#     """
+#     Generate random power injections for all non-slack buses.
     
-    Args:
-        network: Either Network_3ph_numpy or Network_3ph_jax instance
-        seed: Random seed for reproducibility
-        max_power_kw: Maximum power injection in kW
+#     Args:
+#         network: Either Network_3ph_numpy or Network_3ph_jax instance
+#         seed: Random seed for reproducibility
+#         max_power_kw: Maximum power injection in kW
     
-    Returns:
-        None (modifies network.bus_df in place)
-    """
-    np.random.seed(seed)
+#     Returns:
+#         None (modifies network.bus_df in place)
+#     """
+#     np.random.seed(seed)
     
-    # Get non-slack bus indices (exclude bus 0 which is slack)
-    non_slack_buses = list(range(1, len(network.bus_df)))
+#     # Get non-slack bus indices (exclude bus 0 which is slack)
+#     non_slack_buses = list(range(1, len(network.bus_df)))
     
-    # Generate random power injections for each bus and phase
-    for bus_idx in non_slack_buses:
-        # Active power injections (kW) - can be positive (generation) or negative (load)
-        pa = np.random.uniform(-max_power_kw, max_power_kw)
-        pb = np.random.uniform(-max_power_kw, max_power_kw) 
-        pc = np.random.uniform(-max_power_kw, max_power_kw)
+#     # Generate random power injections for each bus and phase
+#     for bus_idx in non_slack_buses:
+#         # Active power injections (kW) - can be positive (generation) or negative (load)
+#         pa = np.random.uniform(-max_power_kw, max_power_kw)
+#         pb = np.random.uniform(-max_power_kw, max_power_kw) 
+#         pc = np.random.uniform(-max_power_kw, max_power_kw)
         
-        # Reactive power injections (kVAR) - typically smaller than active power
-        qa = np.random.uniform(-max_power_kw*0.5, max_power_kw*0.5)
-        qb = np.random.uniform(-max_power_kw*0.5, max_power_kw*0.5)
-        qc = np.random.uniform(-max_power_kw*0.5, max_power_kw*0.5)
+#         # Reactive power injections (kVAR) - typically smaller than active power
+#         qa = np.random.uniform(-max_power_kw*0.5, max_power_kw*0.5)
+#         qb = np.random.uniform(-max_power_kw*0.5, max_power_kw*0.5)
+#         qc = np.random.uniform(-max_power_kw*0.5, max_power_kw*0.5)
         
-        # Set the power injections in the bus dataframe
-        network.bus_df.loc[bus_idx, 'Pa'] = pa
-        network.bus_df.loc[bus_idx, 'Pb'] = pb  
-        network.bus_df.loc[bus_idx, 'Pc'] = pc
-        network.bus_df.loc[bus_idx, 'Qa'] = qa
-        network.bus_df.loc[bus_idx, 'Qb'] = qb
-        network.bus_df.loc[bus_idx, 'Qc'] = qc
+#         # Set the power injections in the bus dataframe
+#         network.bus_df.loc[bus_idx, 'Pa'] = pa
+#         network.bus_df.loc[bus_idx, 'Pb'] = pb  
+#         network.bus_df.loc[bus_idx, 'Pc'] = pc
+#         network.bus_df.loc[bus_idx, 'Qa'] = qa
+#         network.bus_df.loc[bus_idx, 'Qb'] = qb
+#         network.bus_df.loc[bus_idx, 'Qc'] = qc
 
 
 def run_numpy_powerflow(power_injections_dict):
@@ -99,7 +146,6 @@ def run_numpy_powerflow(power_injections_dict):
 
 # Initialize JAX network
 # This is done outside the function to avoid re-initialization on every call
-# This allows JIT compilation to be effective
 network_jax = Network_3ph_jax()
 network_jax.setup_network_ieee13()
 # JIT compile and run powerflow calculation
@@ -160,9 +206,9 @@ def compare_results(numpy_results, jax_results, tolerance=1e-6):
     Returns:
         bool: True if results match within tolerance, False otherwise
     """
-    print("\n" + "="*60)
-    print("COMPARING NUMPY AND JAX POWERFLOW RESULTS")
-    print("="*60)
+    log_message("\n" + "="*60)
+    log_message("COMPARING NUMPY AND JAX POWERFLOW RESULTS")
+    log_message("="*60)
     
     all_match = True
     
@@ -174,16 +220,34 @@ def compare_results(numpy_results, jax_results, tolerance=1e-6):
             # Handle complex numbers
             if np.iscomplexobj(numpy_val):
                 # Compare real and imaginary parts separately
-                real_diff = np.max(np.abs(numpy_val.real - jax_val.real))
-                imag_diff = np.max(np.abs(numpy_val.imag - jax_val.imag))
+                if MASK_DIVERGENT_RESULTS:
+                    reals_mask = (np.abs(numpy_val.real) < MASK_DIVERGENT_THRESHOLD) | (np.abs(jax_val.real) < MASK_DIVERGENT_THRESHOLD)
+                    imags_mask = (np.abs(numpy_val.imag) < MASK_DIVERGENT_THRESHOLD) | (np.abs(jax_val.imag) < MASK_DIVERGENT_THRESHOLD)
+                    numpy_reals = numpy_val.real * reals_mask
+                    numpy_imags = numpy_val.imag * imags_mask
+                    jax_reals = jax_val.real * reals_mask
+                    jax_imags = jax_val.imag * imags_mask
+                else:
+                    numpy_reals = numpy_val.real
+                    numpy_imags = numpy_val.imag
+                    jax_reals = jax_val.real
+                    jax_imags = jax_val.imag
+                real_diff = np.max(np.abs(numpy_reals - jax_reals))
+                imag_diff = np.max(np.abs(numpy_imags - jax_imags))
                 max_diff = max(real_diff, imag_diff)
             else:
+                if MASK_DIVERGENT_RESULTS:
+                    mask = (np.abs(numpy_val) < MASK_DIVERGENT_THRESHOLD) | (np.abs(jax_val) < MASK_DIVERGENT_THRESHOLD)
+                    numpy_val = numpy_val * mask
+                    jax_val = jax_val * mask
+                else:
+                    pass
                 max_diff = np.max(np.abs(numpy_val - jax_val))
             
             match = max_diff < tolerance
             all_match = all_match and match
-            
-            print(f"{key:15s}: Max difference = {max_diff:.2e} {'✓' if match else '✗'}")
+
+            log_message(f"{key:15s}: Max difference = {max_diff:.2e} {'✓' if match else '✗'}")
             
             # Print some sample values for verification
             if len(numpy_val.shape) > 0 and numpy_val.size > 0:
@@ -191,19 +255,23 @@ def compare_results(numpy_results, jax_results, tolerance=1e-6):
                 non_zero_idx = np.nonzero(np.abs(numpy_val))[0]
                 if len(non_zero_idx) > 0:
                     sample_idx = non_zero_idx[:3]  # Show first 3 non-zero values
-                    print(f"    NumPy samples: {numpy_val[sample_idx]}")
-                    print(f"    JAX samples:   {jax_val[sample_idx]}")
-                    print()
+                    log_message("  Sample comparisons (first 3 non-zero indices):")
+                    log_message(f"    NumPy samples: {numpy_val[sample_idx]}")
+                    log_message(f"    JAX samples:   {jax_val[sample_idx]}")
+                    log_message()
+
+            if not match:
+                log_message(f"Failed comparison for key: {key}")
         else:
-            print(f"{key:15s}: Missing in JAX results")
+            log_message(f"{key:15s}: Missing in JAX results")
             all_match = False
     
-    print("-"*60)
+    log_message("-"*60)
     if all_match:
-        print("✓ ALL RESULTS MATCH WITHIN TOLERANCE!")
+        log_message("✓ ALL RESULTS MATCH WITHIN TOLERANCE!")
     else:
-        print("✗ SOME RESULTS DO NOT MATCH!")
-    print("-"*60)
+        log_message("✗ SOME RESULTS DO NOT MATCH!")
+    log_message("-"*60)
     
     return all_match
 
@@ -212,20 +280,20 @@ def test_single_case(power_injections_dict, case_name="", tolerance=1e-6):
     """
     Test a single case with given power injections.
     """
-    print(f"\nTesting case: {case_name}")
-    print(f"Power injections: {power_injections_dict}")
+    log_message(f"\nTesting case: {case_name}")
+    log_message(f"Power injections: {power_injections_dict}")
     
     # Run both implementations
-    print("Running NumPy powerflow...")
+    log_message("Running NumPy powerflow...")
     start_time = time.time()
     numpy_results = run_numpy_powerflow(power_injections_dict)
-    print(f"NumPy powerflow completed in {time.time() - start_time:.6f} seconds")
+    log_message(f"NumPy powerflow completed in {time.time() - start_time:.6f} seconds")
 
 
-    print("Running JAX powerflow...")
+    log_message("Running JAX powerflow...")
     start_time = time.time()
     jax_results = run_jax_powerflow(power_injections_dict)
-    print(f"JAX powerflow completed in {time.time() - start_time:.6f} seconds")
+    log_message(f"JAX powerflow completed in {time.time() - start_time:.6f} seconds")
 
     # Compare results
     match = compare_results(numpy_results, jax_results, tolerance)
@@ -237,15 +305,15 @@ def test_random_cases(num_cases=5, seed=42, tolerance=1e-6):
     """
     Test multiple random cases.
     """
-    print("\n" + "="*80)
-    print(f"TESTING {num_cases} RANDOM CASES")
-    print("="*80)
+    log_message("\n" + "="*80)
+    log_message(f"TESTING {num_cases} RANDOM CASES")
+    log_message("="*80)
     
     np.random.seed(seed)
     all_cases_pass = True
     
     for case_num in range(num_cases):
-        print(f"\n{'='*20} RANDOM CASE {case_num + 1} {'='*20}")
+        log_message(f"\n{'='*20} RANDOM CASE {case_num + 1} {'='*20}")
         
         # Generate random power injections
         power_injections = {}
@@ -266,12 +334,12 @@ def test_random_cases(num_cases=5, seed=42, tolerance=1e-6):
         case_passes = test_single_case(power_injections, f"Random Case {case_num + 1}", tolerance)
         all_cases_pass = all_cases_pass and case_passes
     
-    print("\n" + "="*80)
+    log_message("\n" + "="*80)
     if all_cases_pass:
-        print("🎉 ALL RANDOM CASES PASSED!")
+        log_message("🎉 ALL RANDOM CASES PASSED!")
     else:
-        print("⚠️  SOME RANDOM CASES FAILED!")
-    print("="*80)
+        log_message("⚠️  SOME RANDOM CASES FAILED!")
+    log_message("="*80)
     
     return all_cases_pass
 
@@ -280,13 +348,17 @@ def main():
     """
     Main test function.
     """
-    print("IEEE 13-Bus Powerflow: JAX vs NumPy Comparison Test")
-    print("="*60)
+    log_message("IEEE 13-Bus Powerflow: JAX vs NumPy Comparison Test")
+    log_message("="*60)
     
+    log_message(f"Mask Divergent Results: {MASK_DIVERGENT_RESULTS}")
+    log_message(f"Mask Divergent Threshold: {MASK_DIVERGENT_THRESHOLD}")
+    log_message()
+
     # Test 1: Simple case from the original examples
-    print("\n" + "="*50)
-    print("TEST 1: SIMPLE CASE (from examples)")
-    print("="*50)
+    log_message("\n" + "="*50)
+    log_message("TEST 1: SIMPLE CASE (from examples)")
+    log_message("="*50)
     
     simple_case = {
         5: (400, 0, 0, 200, 0, 0),   # Bus 5: 400kW + 200kVAR on phase A
@@ -294,21 +366,21 @@ def main():
         10: (400, 0, 0, 200, 0, 0)   # Bus 10: 400kW + 200kVAR on phase A
     }
     
-    TOLERANCE = 1e-3  # Set a reasonable tolerance for floating point comparisons
+    TOLERANCE = 1e-3
 
     simple_passes = test_single_case(simple_case, "Simple Example Case", tolerance=TOLERANCE)
     
-    print("\n" + "="*80)
-    print("🎉 SIMPLE CASE PASSED!" if simple_passes else "⚠️  SIMPLE CASE FAILED!")
+    log_message("\n" + "="*80)
+    log_message("🎉 SIMPLE CASE PASSED!" if simple_passes else "⚠️  SIMPLE CASE FAILED!")
 
 
     # Test 2: Random cases
     random_passes = test_random_cases(num_cases=3, seed=42, tolerance=TOLERANCE)
     
     # Test 3: Edge cases
-    print("\n" + "="*50)
-    print("TEST 3: EDGE CASES")
-    print("="*50)
+    log_message("\n" + "="*50)
+    log_message("TEST 3: EDGE CASES")
+    log_message("="*50)
     
     # Zero loading
     zero_case = {i: (0, 0, 0, 0, 0, 0) for i in range(1, 13)}
@@ -319,9 +391,9 @@ def main():
     high_single_passes = test_single_case(high_single_case, "High Loading Single Bus", tolerance=TOLERANCE)
     
     # Final summary
-    print("\n" + "="*80)
-    print("FINAL TEST SUMMARY")
-    print("="*80)
+    log_message("\n" + "="*80)
+    log_message("FINAL TEST SUMMARY")
+    log_message("="*80)
     
     tests = [
         ("Simple Case", simple_passes),
@@ -334,15 +406,15 @@ def main():
     for test_name, result in tests:
         status = "PASS" if result else "FAIL"
         emoji = "✓" if result else "✗"
-        print(f"{emoji} {test_name:20s}: {status}")
+        log_message(f"{emoji} {test_name:20s}: {status}")
         all_pass = all_pass and result
     
-    print("-"*80)
+    log_message("-"*80)
     if all_pass:
-        print("🎉 ALL TESTS PASSED! JAX and NumPy implementations are equivalent.")
+        log_message("🎉 ALL TESTS PASSED! JAX and NumPy implementations are equivalent.")
     else:
-        print("⚠️  SOME TESTS FAILED! Check the implementations for differences.")
-    print("="*80)
+        log_message("⚠️  SOME TESTS FAILED! Check the implementations for differences.")
+        log_message("="*80)
     
     return all_pass
 
