@@ -2,7 +2,13 @@ services:
   # GPU-enabled service
   sageflex-gpu:
     build: .
+    # Request all GPUs (Docker Compose v1.28+ with NVIDIA Container Toolkit)
+    gpus: all
+    # Legacy flag still widely supported
     runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
     volumes:
       - .:/workspace
     working_dir: /workspace

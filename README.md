@@ -81,7 +81,6 @@ docker-compose run --rm sageflex-gpu python -c "import jax; print(jax.devices())
 ```
 
 You should see a list of available devices, including any GPUs detected by JAX, e.g., `[gpu(id=0)]`.
-
 ## Project Structure
 
 - `powerflow/` - Power flow analysis modules

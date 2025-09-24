@@ -8,6 +8,7 @@ import importlib.resources
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
+import jax
 import jax.numpy as jnp
 
 
@@ -740,64 +741,64 @@ class Network_3ph:
                                        'Ic':self.i_net_res[2::3]})     
 
 
-import jax
-import jax.numpy as jnp
-import chex
-from flax import struct
-from gymnax.environments.spaces import Discrete, Box
-from typing import Dict
+# import jax
+# import jax.numpy as jnp
+# import chex
+# from flax import struct
+# from gymnax.environments.spaces import Discrete, Box
+# from typing import Dict
 
-from jaxmarl.environments.multi_agent_env import MultiAgentEnv
+# from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 
 
-@struct.dataclass
-class State:
-    # latent state between 1 and n_latent_vars (inclusive)
-    z: chex.Array
+# @struct.dataclass
+# class State:
+#     # latent state between 1 and n_latent_vars (inclusive)
+#     z: chex.Array
     
-    # communication state between 1 and n_signals (inclusive)
-    # 0 means no communication (default state)
-    c: chex.Array 
+#     # communication state between 1 and n_signals (inclusive)
+#     # 0 means no communication (default state)
+#     c: chex.Array 
 
-    step: int  # current step
+#     step: int  # current step
 
 
-class MinimalPowerflowEnv(MultiAgentEnv):
+# class MinimalPowerflowEnv(MultiAgentEnv):
 
-    def __init__(self,
-                 n_actions: int = 10,
-                 external_source_prob: float = 0.5,
-                 **kwargs):
-        super().__init__(**kwargs)
+#     def __init__(self,
+#                  n_actions: int = 10,
+#                  external_source_prob: float = 0.5,
+#                  **kwargs):
+#         super().__init__(**kwargs)
 
-        self.n_agents = 2
-        self.agents = [f'agent_{i}' for i in range(self.n_agents)]
+#         self.n_agents = 2
+#         self.agents = [f'agent_{i}' for i in range(self.n_agents)]
 
-        self.action_spaces = {
-            f'agent_{i}': Discrete(n=n_actions)
-            for i in range(self.n_agents)
-        }
+#         self.action_spaces = {
+#             f'agent_{i}': Discrete(n=n_actions)
+#             for i in range(self.n_agents)
+#         }
 
-        obs, _ = self.reset(jax.random.PRNGKey(0))
+#         obs, _ = self.reset(jax.random.PRNGKey(0))
 
-        self.observation_spaces = {
-            agent: Box(-1.0, 1.0, shape=agent_obs.shape)
-            for agent, agent_obs in obs.items()
-        }
+#         self.observation_spaces = {
+#             agent: Box(-1.0, 1.0, shape=agent_obs.shape)
+#             for agent, agent_obs in obs.items()
+#         }
 
-    def get_obs(self, state: State) -> Dict[str, chex.Array]:
-        """Applies observation function to state."""
-        return {
-            f'agent_{i}': self.get_agent_obs(state)
-            for i in range(self.n_agents)
-        }
+#     def get_obs(self, state: State) -> Dict[str, chex.Array]:
+#         """Applies observation function to state."""
+#         return {
+#             f'agent_{i}': self.get_agent_obs(state)
+#             for i in range(self.n_agents)
+#         }
 
-    def get_agent_obs(self, agent_idx: int) -> chex.Array:
-        latent_var = jax.nn.one_hot(state.z - 1, self.n_latent_vars)
-        # id_vec = jnp.array([1.0])
-        # step_vec = jax.nn.one_hot(state.step, 3)
-        # return jnp.concatenate([id_vec, step_vec, latent_var.squeeze()])
-        return latent_var
+#     def get_agent_obs(self, agent_idx: int) -> chex.Array:
+#         latent_var = jax.nn.one_hot(state.z - 1, self.n_latent_vars)
+#         # id_vec = jnp.array([1.0])
+#         # step_vec = jax.nn.one_hot(state.step, 3)
+#         # return jnp.concatenate([id_vec, step_vec, latent_var.squeeze()])
+#         return latent_var
 
 if __name__ == "__main__":
     '''
