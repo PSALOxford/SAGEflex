@@ -2,8 +2,9 @@
 Home Energy Management System (discrete)
 """
 
-from typing import Tuple, Dict
+from typing import Mapping, Tuple, Dict
 from functools import partial
+from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
@@ -12,6 +13,7 @@ import chex
 from jaxmarl.environments.spaces import Box, Discrete
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 
+from ..types import RLStep
 from ..types.hems import HEMSState, HEMSParams
 from ..data.profiles import price_profile, solar_profile, demand_profile
 import matplotlib.pyplot as plt
@@ -74,9 +76,7 @@ class SimpleHEMS_d(MultiAgentEnv):
         key: chex.PRNGKey,
         state: HEMSState,
         actions: Dict[str, chex.Array],
-    ) -> Tuple[
-        Dict[str, chex.Array], HEMSState, Dict[str, float], Dict[str, bool], Dict
-    ]:
+    ) -> RLStep:
         action_array = jnp.stack([actions[agent] for agent in self.agents]).squeeze()
 
         # --- CHANGE START ---
@@ -122,7 +122,7 @@ class SimpleHEMS_d(MultiAgentEnv):
         dones = {agent: done for agent in self.agents}
         dones["__all__"] = done
 
-        return obs, next_state, rewards, dones, {}
+        return RLStep(obs=obs, state=next_state, rewards=rewards, dones=dones, infos={})
 
     def get_obs(self, state: HEMSState) -> Dict[str, chex.Array]:
         @partial(jax.vmap, in_axes=(0, None))
@@ -157,7 +157,7 @@ class SimpleHEMS_d(MultiAgentEnv):
         new_soc: chex.Array,
         new_soc_action: chex.Array,
         done: bool,
-    ) -> Tuple[Dict[str, chex.Array], chex.Array]:
+    ) -> tuple[Dict[str, chex.Array], chex.Array]:
         demand = self.demand_profile[:, state.t]
         solar = self.solar_profile[:, state.t]
         net_import = demand - solar + power
@@ -397,18 +397,19 @@ def ori_main():
             for i, agent in enumerate(env.agents)
         }
 
-        obs, state, rew, dones, _ = env.step_env(key, state, actions)
+        # obs, state, rew, dones, _ = env.step_env(key, state, actions)
+        ns: RLStep = env.step_env(key, state, actions)
 
         # Print some information to verify the simulation is running
         print(f"Step {i + 1}:")
         print(
             f"  - Actions: {{'agent_0': {actions['agent_0'][0]:.2f}, ...}}"
         )  # Only print the first dimension's action
-        print(f"  - Rewards: {{'agent_0': {rew['agent_0']:.3f}, ...}}")
+        print(f"  - Rewards: {{'agent_0': {ns.rewards['agent_0']:.3f}, ...}}")
         print(f"  - SoC: {{'agent_0': {state.soc[0]:.2f}, ...}}")
-        print(f"  - Done: {dones['__all__']}")
+        print(f"  - Done: {ns.dones['__all__']}")
 
-        if dones["__all__"]:
+        if ns.dones["__all__"]:
             break
 
     print("\nSimulation finished.")

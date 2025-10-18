@@ -5,15 +5,13 @@ from functools import cached_property
 
 import chex
 from flax import struct
+from . import State
 
 @struct.dataclass
-class HEMSState:
+class HEMSState(State):
     """
     Data class for the state of the environment.
     """
-    t: int         
-    "The current time step"
-
     soc: chex.Array
     "State of charge for each agent's battery"
 
