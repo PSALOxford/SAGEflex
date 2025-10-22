@@ -130,7 +130,7 @@ def run_numpy_powerflow(power_injections_dict):
         network_numpy.bus_df.loc[bus_idx, 'Qc'] = qc
     
     # Run powerflow calculation
-    network_numpy.zbus_pf()
+    conv_mask = network_numpy.zbus_pf(ret_conv=True)
     
     # Extract results
     results = {
@@ -138,7 +138,8 @@ def run_numpy_powerflow(power_injections_dict):
         'v_mag': np.abs(network_numpy.v_res),
         'v_phase': np.angle(network_numpy.v_res),
         'i_PQ_res': network_numpy.i_PQ_res.copy(),
-        'v_net_res': network_numpy.v_net_res.copy()
+        'v_net_res': network_numpy.v_net_res.copy(),
+        'conv_mask': conv_mask.copy()
     }
     
     return results
@@ -149,7 +150,7 @@ def run_numpy_powerflow(power_injections_dict):
 network_jax = Network_3ph_jax()
 network_jax.setup_network_ieee13()
 # JIT compile and run powerflow calculation
-zbuf_pf_fn = jax.jit(network_jax.zbus_pf)
+zbuf_pf_fn = jax.jit(network_jax.zbus_pf, static_argnames=('ret_conv',))
 
 
 def run_jax_powerflow(power_injections_dict):
@@ -177,7 +178,7 @@ def run_jax_powerflow(power_injections_dict):
     # Get inputs for JAX powerflow
     S_loads, S_PQ_wye, S_PQ_del = network_jax.get_zbus_pf_inps_from_bus_df()
     
-    v, vs, dv, di, i_PQ = zbuf_pf_fn(S_loads, S_PQ_wye, S_PQ_del)
+    v, vs, dv, di, i_PQ, conv_mask = zbuf_pf_fn(S_loads, S_PQ_wye, S_PQ_del, ret_conv=True)
     
     # Load results back to bus dataframe
     network_jax.load_zbus_pf_results_to_bus_df(v, vs, dv, di, i_PQ, S_PQ_wye, S_PQ_del)
@@ -187,8 +188,10 @@ def run_jax_powerflow(power_injections_dict):
         'v_res': np.array(network_jax.v_res),
         'v_mag': np.array(jnp.abs(network_jax.v_res)),
         'v_phase': np.array(jnp.angle(network_jax.v_res)),
+        'i_PQ_all': np.array(i_PQ),
         'i_PQ_res': np.array(network_jax.i_PQ_res),
-        'v_net_res': np.array(network_jax.v_net_res)
+        'v_net_res': np.array(network_jax.v_net_res),
+        'conv_mask': np.array(conv_mask)
     }
     
     return results
@@ -212,7 +215,12 @@ def compare_results(numpy_results, jax_results, tolerance=1e-6):
     
     all_match = True
     
+    log_message(f"JAX convergence mask: {jax_results['conv_mask']}")
+    log_message(f"NumPy convergence mask: {numpy_results['conv_mask']}")
+
     for key in numpy_results.keys():
+        if key == 'conv_mask':
+            continue
         if key in jax_results:
             numpy_val = numpy_results[key]
             jax_val = jax_results[key]
@@ -232,9 +240,10 @@ def compare_results(numpy_results, jax_results, tolerance=1e-6):
                     numpy_imags = numpy_val.imag
                     jax_reals = jax_val.real
                     jax_imags = jax_val.imag
-                real_diff = np.max(np.abs(numpy_reals - jax_reals))
-                imag_diff = np.max(np.abs(numpy_imags - jax_imags))
-                max_diff = max(real_diff, imag_diff)
+                real_diff = np.abs(numpy_reals - jax_reals)
+                imag_diff = np.abs(numpy_imags - jax_imags)
+                log_message(f"Matching percentage: {100 * (0.5 * np.mean(real_diff < tolerance) + 0.5 * np.mean(imag_diff < tolerance)):.2f}%")
+                max_diff = max(np.max(real_diff), np.max(imag_diff))
             else:
                 if MASK_DIVERGENT_RESULTS:
                     mask = (np.abs(numpy_val) < MASK_DIVERGENT_THRESHOLD) | (np.abs(jax_val) < MASK_DIVERGENT_THRESHOLD)
@@ -242,7 +251,9 @@ def compare_results(numpy_results, jax_results, tolerance=1e-6):
                     jax_val = jax_val * mask
                 else:
                     pass
-                max_diff = np.max(np.abs(numpy_val - jax_val))
+                diff = np.abs(numpy_val - jax_val)
+                log_message(f"Matching percentage: {100 * np.mean(diff < tolerance):.2f}%")
+                max_diff = np.max(diff)
             
             match = max_diff < tolerance
             all_match = all_match and match
@@ -256,8 +267,8 @@ def compare_results(numpy_results, jax_results, tolerance=1e-6):
                 if len(non_zero_idx) > 0:
                     sample_idx = non_zero_idx[:3]  # Show first 3 non-zero values
                     log_message("  Sample comparisons (first 3 non-zero indices):")
-                    log_message(f"    NumPy samples: {numpy_val[sample_idx]}")
-                    log_message(f"    JAX samples:   {jax_val[sample_idx]}")
+                    log_message(f"    NumPy samples: {numpy_val[sample_idx]} (Shape {numpy_val.shape})")
+                    log_message(f"    JAX samples:   {jax_val[sample_idx]} (Shape {jax_val.shape})")
                     log_message()
 
             if not match:
@@ -321,10 +332,10 @@ def test_random_cases(num_cases=5, seed=42, tolerance=1e-6):
         
         for bus_idx in non_slack_buses:
             # Random power injections
-            pa = np.random.uniform(-300, 300)  # kW
+            pa = np.random.uniform(-300, 300)
             pb = np.random.uniform(-300, 300)
             pc = np.random.uniform(-300, 300)
-            qa = np.random.uniform(-150, 150)  # kVAR
+            qa = np.random.uniform(-150, 150)
             qb = np.random.uniform(-150, 150)
             qc = np.random.uniform(-150, 150)
             

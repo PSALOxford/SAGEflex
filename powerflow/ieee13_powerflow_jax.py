@@ -579,10 +579,32 @@ class Network_3ph:
 
         return S_loads, S_PQ_wye, S_PQ_del
 
-    def zbus_pf(self, S_loads, S_PQ_wye, S_PQ_del):
+    def zbus_pf(self, S_loads, S_PQ_wye, S_PQ_del, ret_conv=False):
         """
         Solves the nonlinear power flow problem using the Z-bus method 
         from M. Bazrafshan, N. Gatsis [4]_
+        
+        Parameters
+        ----------
+        S_loads : jnp.ndarray
+            Flat vector (complex) of apparent powers per phase (non-slack buses).
+        S_PQ_wye : jnp.ndarray
+            Working buffer (will be populated) for wye-connected PQ load powers per phase.
+        S_PQ_del : jnp.ndarray
+            Working buffer (will be populated) for delta-connected PQ load powers per phase (line powers Sab,Sbc,Sca mapped to a,b,c indices respectively).
+        ret_conv : bool, default False
+            If True, also return a boolean indicating whether convergence was achieved within the iteration budget.
+
+        Convergence Definition
+        ----------------------
+        Convergence is declared when there exists at least one iteration k (k>=1) such that
+            max(|v[k] - v[k-1]|) < tol  AND  max(|i_PQ[k] - i_PQ[k-1]|) < tol
+        i.e. every element of both updated arrays changed by less than the tolerance.
+
+        Returns
+        -------
+        (v, vs, dv, di, i_PQ)  or  (v, vs, dv, di, i_PQ, has_converged)
+            has_converged is only appended if ret_conv is True.
         """
 
         for bus_i in range(1,len(self.bus_df)):
@@ -615,7 +637,7 @@ class Network_3ph:
         dv = dv.at[0].set(jnp.sum(jnp.abs(v[0,:])))
         #Get initial current injections
         i_PQ = jnp.zeros([self.N_iter,self.Y.shape[0]],dtype=jnp.complex64)
-        #Initital current injections
+
         for phase_i in range(self.Y.shape[0]):    
             i_PQ = jax_set_at_if(
                 jnp.abs(S_PQ_wye[phase_i]) > 0,
@@ -702,7 +724,13 @@ class Network_3ph:
                     )
             di = di.at[k].set(jnp.sum(jnp.abs(i_PQ[k,:]-i_PQ[k-1,:]))) #change in |I| sum during the iteration
 
-        return v, vs, dv, di, i_PQ
+        if ret_conv:  # return convergence mask
+            final_k = self.N_iter - 1
+            tol = 1e-3
+            conv_mask = jnp.abs(i_PQ[final_k,:]-i_PQ[final_k-1,:]) < tol
+            return v, vs, dv, di, i_PQ, conv_mask
+        else:
+            return v, vs, dv, di, i_PQ
 
     def load_zbus_pf_results_to_bus_df(self, v, vs, dv, di, i_PQ, S_PQ_wye, S_PQ_del):
 

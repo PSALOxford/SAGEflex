@@ -537,7 +537,7 @@ class Network_3ph:
                                                                         'Qb': 0, 'Qc': 100}, index=[0])], axis=0,
                                       ignore_index=True)
 
-    def zbus_pf(self):
+    def zbus_pf(self, ret_conv=False):
         """
         Solves the nonlinear power flow problem using the Z-bus method 
         from M. Bazrafshan, N. Gatsis [4]_
@@ -664,9 +664,6 @@ class Network_3ph:
                                   (v[k,phase_i]-v[k,phase_i-1]))#c,b 
             di[k] = np.sum(np.abs(i_PQ[k,:]-i_PQ[k-1,:])) #change in |I| sum during the iteration
 
-        #elapsed = time.time() - t
-        #print('Solution time: ' + str(elapsed))
-        #t = time.time() 
 
         #Results
         self.i_PQ_iter = i_PQ
@@ -700,6 +697,12 @@ class Network_3ph:
                                        'Ia':self.i_net_res[0::3],
                                        'Ib':self.i_net_res[1::3],
                                        'Ic':self.i_net_res[2::3]})     
+
+        if ret_conv:
+            last_k = self.N_iter - 1
+            tol = 1e-3
+            conv_mask = np.abs(i_PQ[last_k,:]-i_PQ[last_k-1,:]) < tol
+            return conv_mask
 
         #elapsed = time.time() - t
         #print('Results time: ' + str(elapsed))
