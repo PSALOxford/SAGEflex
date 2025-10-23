@@ -1,6 +1,6 @@
 # SAGEflex
 
-SAGEflex is a multi-agent reinforcement learning project built on top of JaxMARL, focusing on power flow analysis and smart grid applications.
+SAGEflex is a multi-agent reinforcement learning project built on top of JaxMARL, focusing on the coordination of grid-edge flexibility across system scales.
 
 ## Prerequisites
 
