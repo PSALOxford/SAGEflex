@@ -89,7 +89,7 @@ def main():
     try:
         t0 = time.time()
         runpy.run_path(main_py, run_name="__main__")
-        print(f"Training completed in {time.time() - t0:.2f} seconds.")
+        print(f"Training completed in {time.time() - t0:.2f} seconds, the number of env interaction steps is {cfg['TOTAL_TIMESTEPS']}, the number of agents is {cfg['ENV_KWARGS']['num_agents']}.")
     except Exception as e:
         print(f"An error occurred during training: {e}")
     finally:

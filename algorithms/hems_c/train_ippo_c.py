@@ -133,6 +133,8 @@ def make_train(config):
         rng, _rng = jax.random.split(rng)
         reset_rng = jax.random.split(_rng, config["NUM_ENVS"])
         obsv, env_state = jax.vmap(env.reset)(reset_rng)
+        # set the initial env_state data_idx to zero
+        env_state = env_state.replace(env_state=env_state.env_state.replace(data_idx=jnp.zeros((config["NUM_ENVS"],), dtype=jnp.int32)))
         
         # TRAIN LOOP
         def _update_step(runner_state, unused):
@@ -155,6 +157,7 @@ def make_train(config):
                 obsv, env_state, reward, done, info = jax.vmap(env.step)(
                     rng_step, env_state, env_act,
                 )
+                # jax.debug.print("done={d}, t={t}, data_idx={data_idx}", d=done["__all__"], t=env_state.env_state.t, data_idx=env_state.env_state.data_idx)
 
                 info = jax.tree.map(lambda x: x.reshape((config["NUM_ACTORS"])), info)
                 transition = Transition(
@@ -327,6 +330,8 @@ def make_train(config):
 # --- CHANGE END ---
 def main(config):
     config = OmegaConf.to_container(config) 
+    # set to train mode
+    config["ENV_KWARGS"]["mode"] = "train"
 
     wandb.init(
         entity=config["ENTITY"],

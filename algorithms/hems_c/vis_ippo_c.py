@@ -29,6 +29,8 @@ from algorithms.hems_c.train_ippo_c import ActorCritic
 @hydra.main(version_base=None, config_path=".", config_name="ippo_ff_hems_c")
 def main(config):
     config = OmegaConf.to_container(config)
+    # set to test mode
+    config["ENV_KWARGS"]["mode"] = "test"
 
     # 1. initialize the environment
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
@@ -55,16 +57,16 @@ def main(config):
     print(f"Model loaded successfully from {absolute_load_path}")
 
     # 4. run a rollout
-    key = jax.random.PRNGKey(100)
-    obs, state = env.reset(key)
+    key = jax.random.PRNGKey(0)
+    obs, state = env.reset_withid(key, data_idx=1)
 
     soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist = [], [], [], [], [], []
 
     print("Running visualization rollout...")
     for _ in range(env.episode_length):
         soc_hist.append(state.soc)
-        solar_hist.append(env.solar_profile[..., state.t])
-        demand_hist.append(env.demand_profile[..., state.t])
+        solar_hist.append(env.solar_profile[state.data_idx, ..., state.t])
+        demand_hist.append(env.demand_profile[state.data_idx, ..., state.t])
         substation_power_hist.append(state.substation_power)
 
         obs_batch = jnp.stack([obs[a] for a in env.agents])
@@ -81,7 +83,7 @@ def main(config):
         actions = {agent: actions_continuous[i] for i, agent in enumerate(env.agents)}
 
         # Manually scale up the continuous action for plotting, get the power for all agents
-        commanded_power = jnp.array([actions[agent][0] * env.max_power for agent in env.agents])
+        commanded_power = jnp.array([actions[agent][0] * env.max_power[i] for i, agent in enumerate(env.agents)])
         power_hist.append(commanded_power)
         # --- CHANGE END ---
 
@@ -99,13 +101,13 @@ def main(config):
     print("Rollout finished. Generating plot...")
     
     # 5. call the plotting function
-    soc_hist = jnp.vstack(soc_hist)
-    power_hist = jnp.vstack(power_hist)
-    reward_hist = jnp.vstack(reward_hist)
-    solar_hist = jnp.vstack(solar_hist)
-    demand_hist = jnp.vstack(demand_hist)
-    substation_power_hist = jnp.vstack(substation_power_hist)
-    env._plot_rollout(soc_hist[1:], power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist, save_path="trained_policy_rollout.png")
+    soc_hist = jnp.vstack(soc_hist)[1:].T
+    power_hist = jnp.vstack(power_hist).T
+    reward_hist = jnp.vstack(reward_hist).T
+    solar_hist = jnp.vstack(solar_hist).T
+    demand_hist = jnp.vstack(demand_hist).T
+    substation_power_hist = jnp.vstack(substation_power_hist).flatten()
+    env._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist, data_idx=state.data_idx, save_path="trained_policy_rollout.png")
 
 if __name__ == "__main__":
     main()

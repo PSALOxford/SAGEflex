@@ -16,7 +16,7 @@ RUNNER: "parallel"
 
 # --- Environment Parameters (passed to hems_d_ep.py via environment variables) ---
 ENV_KWARGS:
-  num_agents: 3
+  num_agents: 90
   hours: 24.0
   dt: 0.5  # Time step (hours)
   battery_capacity: 10.0

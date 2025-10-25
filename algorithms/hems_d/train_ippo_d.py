@@ -348,7 +348,7 @@ def main(config):
     start_time = time.time()
     train_jit = jax.jit(make_train(config))
     out = jax.vmap(train_jit)(rngs)
-    print(f"Training completed in {time.time() - start_time:.2f} seconds, the number of env interaction steps is {config['TOTAL_TIMESTEPS']}.")
+    train_end_time = time.time()
 
     # save the trained model
     final_runner_state_seed0 = jax.tree_util.tree_map(lambda x: x[0], out["runner_state"])
@@ -380,6 +380,8 @@ def main(config):
     plt.title(f"IPPO-FF on {config['ENV_NAME']}")
     print(f"Plot saved to ippo_ff_{config['ENV_NAME']}.png")
     # plt.show()
+
+    print(f"Training completed in {time.time() - start_time:.2f} seconds, the number of env interaction steps is {config['TOTAL_TIMESTEPS']}, the number of agents is {config['ENV_KWARGS']['num_agents']}.")
 
 
 if __name__ == "__main__":
