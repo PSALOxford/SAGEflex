@@ -283,7 +283,8 @@ class SimpleHEMS_d(MultiAgentEnv):
         save_path=None,
     ):
         """Visualize rollout with subplots where each column corresponds to one agent."""
-        timesteps = onp.arange(soc_hist.shape[0])
+        # timesteps = onp.arange(soc_hist.shape[0])
+        timesteps = onp.arange(len(soc_hist))
         T = len(timesteps)
         n_agents = soc_hist.shape[1]
 
@@ -494,7 +495,7 @@ def plot_main():
         # Manually convert the discrete action of agent_0 to power values for plotting
         action_0 = actions["agent_0"]
         power_control_coeff_0 = (action_0 - 2) / 2.0
-        commanded_power = power_control_coeff_0 * env.max_power
+        commanded_power = power_control_coeff_0 * env.params.max_power
         power_hist.append(commanded_power)
         # --- CHANGE END for plotting ---
 
@@ -510,7 +511,7 @@ def plot_main():
             break
 
     print("Simulation finished.")
-    env._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist)
+    env._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist)
 
 
 if __name__ == "__main__":
