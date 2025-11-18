@@ -1,26 +1,10 @@
 "RL IPPO algorithm"
 
-import os
-import time
-from typing import Sequence
-
 import jax
 import jax.numpy as jnp
-from jaxmarl.environments import MultiAgentEnv
-import numpy as np
 import optax
-import distrax
-import jaxmarl
-import wandb
-import hydra
-import flax.linen as nn
-import matplotlib.pyplot as plt
-from omegaconf import OmegaConf
-import flax.linen as nn
 from flax import struct
-from flax.linen.initializers import constant, orthogonal
 from flax.training.train_state import TrainState
-from flax.training import checkpoints
 from jaxmarl.wrappers.baselines import LogWrapper  # use the LogWrapper from jaxmarl
 
 from ..envs import make_env, make_network
@@ -323,7 +307,7 @@ class IPPO:
         return runner_state, metric
 
     @jax.jit
-    def _train(self) -> IPPORunnerState:
+    def train(self) -> IPPORunnerState:
         runner_state = self.setup()
         runner_state, _ = jax.lax.scan(
             lambda s, _: self._training_iteration(s),
