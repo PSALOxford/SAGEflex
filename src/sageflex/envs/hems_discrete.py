@@ -7,12 +7,14 @@ from functools import partial
 from typing import NamedTuple, Sequence
 
 import jax
+import distrax
 import jax.numpy as jnp
 import flax.linen as nn
-import numpy as onp
+import numpy as np
 import chex
 from jaxmarl.environments.spaces import Box, Discrete
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
+from flax.linen.initializers import constant, orthogonal
 
 from ..types import RLStep
 from ..types.hems import HEMSState, HEMSParams
