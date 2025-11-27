@@ -609,6 +609,7 @@ class Network_3ph:
 
         for bus_i in range(1,len(self.bus_df)):
 #            #not including slack bus (bus 0)
+        # def set_init_loads_iter(bus_i, S_PQ_wye, S_PQ_del):
             aph_index = (bus_i-1)*3
             bph_index = (bus_i-1)*3+1
             cph_index = (bus_i-1)*3+2
@@ -623,6 +624,11 @@ class Network_3ph:
                 S_PQ_del = S_PQ_del.at[bph_index].set(S_loads[bph_index]) #[Sbc]
                 S_PQ_del = S_PQ_del.at[cph_index].set(S_loads[cph_index]) #[Scb] 
 
+            # return S_PQ_wye, S_PQ_del
+
+        # S_PQ_wye, S_PQ_del = jax.lax.fori_loop(1, len(self.bus_df),
+        #                                        lambda bus_i, carry: set_init_loads_iter(bus_i, carry[0], carry[1]),
+        #                                        (S_PQ_wye, S_PQ_del))
         
         #Z bus method (PQ buses only)
         aaa = jnp.exp(1j*jnp.pi*2/3)
@@ -631,14 +637,21 @@ class Network_3ph:
         #slack node voltage. 
         v = jnp.zeros([self.N_iter,self.Y.shape[0]],dtype=jnp.complex64)
 
-        for phase_i in range(self.Y.shape[0]):    
+        # for phase_i in range(self.Y.shape[0]):    
+        #     v = v.at[0,phase_i].set(vs[phase_i%3])
+        # v = jax.lax.fori_loop(0, self.Y.shape[0],
+        #                      lambda phase_i, v: v.at[0,phase_i].set(vs[phase_i%3]), v)
+
+        for phase_i in range(self.Y.shape[0]):
             v = v.at[0,phase_i].set(vs[phase_i%3])
+
         dv = jnp.zeros([self.N_iter])
         dv = dv.at[0].set(jnp.sum(jnp.abs(v[0,:])))
         #Get initial current injections
         i_PQ = jnp.zeros([self.N_iter,self.Y.shape[0]],dtype=jnp.complex64)
 
-        for phase_i in range(self.Y.shape[0]):    
+        # for phase_i in range(self.Y.shape[0]):    
+        def phase_update_init(phase_i, i_PQ):
             i_PQ = jax_set_at_if(
                 jnp.abs(S_PQ_wye[phase_i]) > 0,
                 i_PQ, (0, phase_i),
@@ -665,18 +678,29 @@ class Network_3ph:
                     i_PQ, (0, phase_i),
                     -jnp.conj(S_PQ_del[phase_i] / (v[0, phase_i] - v[0, phase_i - 2]))
                 )
+            return i_PQ
+        
+        # i_PQ = jax.lax.fori_loop(0, self.Y.shape[0], phase_update_init, i_PQ)
+        for phase_i in range(self.Y.shape[0]):
+            i_PQ = phase_update_init(phase_i, i_PQ)
+
         di = jnp.zeros([self.N_iter]) 
         di = di.at[0].set(jnp.sum(jnp.abs(i_PQ[0,:])))
 
         #Iteratively:
         v0 = jnp.matmul(-self.Z,jnp.matmul(self.Yns, vs))
-        for k in range(1,self.N_iter):
+        iter_state = (v, i_PQ, dv, di)
+        # for k in range(1,self.N_iter):
             #update the bus voltages
+
+        def do_iteration(k, iter_state):
+            v, i_PQ, dv, di = iter_state
             v = v.at[k,:].set(jnp.matmul(self.Z,i_PQ[k-1,:]) + v0)
             dv = dv.at[k].set(jnp.sum(jnp.abs(v[k,:]-v[k-1,:])) )
                 #change in |V| sum during the iteration
             #update current injections
-            for phase_i in range(self.Y.shape[0]):    
+
+            def phase_update(phase_i, i_PQ):
                 i_PQ = jax_set_at_if(
                     jnp.abs(v[k, phase_i]) > 0,
                     i_PQ, (k, phase_i),
@@ -722,7 +746,24 @@ class Network_3ph:
                         i_PQ[k, phase_i] - jnp.conj(S_PQ_del[phase_i - 1] /
                                                     (v[k, phase_i] - v[k, phase_i - 1]))
                     )
+
+                return i_PQ
+
+            # i_PQ = jax.lax.fori_loop(0, self.Y.shape[0], phase_update, i_PQ)
+
+            for phase_i in range(self.Y.shape[0]):
+                i_PQ = phase_update(phase_i, i_PQ)
+
+            # for phase_i in range(self.Y.shape[0]):    
             di = di.at[k].set(jnp.sum(jnp.abs(i_PQ[k,:]-i_PQ[k-1,:]))) #change in |I| sum during the iteration
+
+            return (v, i_PQ, dv, di)
+
+        # v, i_PQ, dv, di = jax.lax.fori_loop(1, self.N_iter, do_iteration, iter_state)
+
+        for k in range(1, self.N_iter):
+            iter_state = do_iteration(k, iter_state)
+        v, i_PQ, dv, di = iter_state
 
         if ret_conv:  # return convergence mask
             final_k = self.N_iter - 1

@@ -341,7 +341,7 @@ def test_random_cases(num_cases=5, seed=42, tolerance=1e-6):
     if all_cases_pass:
         log_message("🎉 ALL RANDOM CASES PASSED!")
     else:
-        log_message("⚠️  SOME RANDOM CASES FAILED!")
+        log_message("⚠️ SOME RANDOM CASES FAILED!")
     log_message("="*80)
     
     return all_cases_pass
@@ -418,7 +418,7 @@ def main():
         log_message("⚠️  SOME TESTS FAILED! Check the implementations for differences.")
         log_message("="*80)
 
-    log_message(f"Detailed logs saved to {_LOG_FILE}")
+    print(f"Detailed logs saved to {_LOG_FILE}")
 
     return all_pass
 
