@@ -1,13 +1,15 @@
 "RL IPPO algorithm"
 
 import jax
+import wandb
 import jax.numpy as jnp
+import jax.experimental
 import optax
 from flax import struct
 from flax.training.train_state import TrainState
 from jaxmarl.wrappers.baselines import LogWrapper  # use the LogWrapper from jaxmarl
 
-from ..envs import make_env, make_network
+from ..registry import make_env
 from ..types import Transition
 from .util import batchify, linear_schedule, unbatchify
 
@@ -21,6 +23,10 @@ class IPPORunnerState(struct.PyTreeNode):
     obsv: dict[str, jnp.ndarray] = struct.field(pytree_node=True)
     rng: jnp.ndarray = struct.field(pytree_node=True)
 
+
+    def next_rng(self):
+        rng, _rng = jax.random.split(self.rng)
+        return _rng, self.replace(rng=rng)
 
 class IPPOUpdateState(struct.PyTreeNode):
     "Update state of IPPO algorithm"
@@ -36,7 +42,7 @@ class IPPO:
     def __init__(self, config: dict):
         self.config = config
         self.env = LogWrapper(make_env(config))
-        self.network = make_network(config)
+        self.network = self.env.make_network(config)
         self.rng = jax.random.PRNGKey(config["SEED"])
         config["NUM_ACTORS"] = self.env.num_agents * config["NUM_ENVS"]
         config["NUM_UPDATES"] = (
@@ -130,7 +136,7 @@ class IPPO:
         self, runner_state: IPPORunnerState
     ) -> tuple[IPPORunnerState, Transition]:
         def _env_step(
-            runner_state: IPPORunnerState,
+            runner_state: IPPORunnerState, _
         ) -> tuple[IPPORunnerState, Transition]:
             obs_batch = batchify(
                 runner_state.obsv, self.env.agents, self.config["NUM_ACTORS"]
@@ -220,7 +226,7 @@ class IPPO:
         return self._create_init_runner_state()
 
     def _update_epoch(
-        self, update_state: IPPOUpdateState
+        self, update_state: IPPOUpdateState, _
     ) -> tuple[IPPOUpdateState, dict]:
         def _update_minbatch(train_state, batch_info):
             traj_batch, advantages, targets = batch_info
@@ -287,22 +293,20 @@ class IPPO:
         update_state, loss_info = jax.lax.scan(
             self._update_epoch, init_update_state, length=self.config["UPDATE_EPOCHS"]
         )
-        train_state = update_state.train_state
         metric = traj_batch.info
-        rng = update_state.rng
 
         r0 = {"ratio0": loss_info["ratio"][0, 0].mean()}
         loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
         metric = jax.tree.map(lambda x: x.mean(), metric)
         metric = {**metric, **loss_info, **r0}
-        jax.experimental.io_callback(callback, None, metric)
+        jax.experimental.io_callback(lambda m: wandb.log(m), None, metric)
 
         runner_state = runner_state.replace(
             training_iteration=runner_state.training_iteration + 1,
-            train_state=rollout_state.train_state,
+            train_state=update_state.train_state,
             env_state=rollout_state.env_state,
             obsv=rollout_state.obsv,
-            rng=rollout_state.rng,
+            rng=update_state.rng,
         )
         return runner_state, metric
 
