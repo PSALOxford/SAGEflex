@@ -4,6 +4,7 @@ import jax
 import wandb
 import jax.numpy as jnp
 import jax.experimental
+from functools import partial
 import optax
 from flax import struct
 from flax.training.train_state import TrainState
@@ -310,7 +311,8 @@ class IPPO:
         )
         return runner_state, metric
 
-    @jax.jit
+
+    @partial(jax.jit, static_argnums=0)
     def train(self) -> IPPORunnerState:
         runner_state = self.setup()
         runner_state, _ = jax.lax.scan(
