@@ -18,13 +18,14 @@ from flax.linen.initializers import constant, orthogonal
 
 from ..types import RLStep
 from ..types.hems import HEMSState, HEMSParams
+from ..registry import register_env
 from ..data.profiles import price_profile, solar_profile, demand_profile
 import matplotlib.pyplot as plt
 
 
 # --- CHANGE START ---
 class ActorCritic(nn.Module):
-    action_dim: Sequence[int]
+    action_dim: int
     activation: str = "tanh"
 
     @nn.compact
@@ -61,7 +62,7 @@ class ActorCritic(nn.Module):
         return pi, jnp.squeeze(critic, axis=-1)
 
 
-
+@register_env("SimpleHEMS_d")
 class SimpleHEMS_d(MultiAgentEnv):
     def __init__(
         self,
@@ -102,6 +103,11 @@ class SimpleHEMS_d(MultiAgentEnv):
 
         self.soc_end_penalty_coeff = self.import_price.max() * 3
         self.soc_t_penalty_coeff = self.import_price.max() * 0
+
+    def make_network(self, config: dict) -> nn.Module:
+        return ActorCritic(
+            self.action_spaces[self.agents[0]].n, activation=config["ACTIVATION"]
+        )
 
     @partial(jax.jit, static_argnums=(0,))
     def reset(self, key: chex.PRNGKey) -> Tuple[Dict[str, chex.Array], HEMSState]:
@@ -286,9 +292,10 @@ class SimpleHEMS_d(MultiAgentEnv):
     ):
         """Visualize rollout with subplots where each column corresponds to one agent."""
         # timesteps = onp.arange(soc_hist.shape[0])
-        timesteps = onp.arange(len(soc_hist))
+        timesteps = np.arange(len(soc_hist))
+        print(soc_hist)
         T = len(timesteps)
-        n_agents = soc_hist.shape[1]
+        n_agents = len(soc_hist[0])
 
         fig, axes = plt.subplots(
             7, n_agents, figsize=(5 * n_agents, 16), sharex=True, squeeze=False
@@ -353,7 +360,7 @@ class SimpleHEMS_d(MultiAgentEnv):
             ax = axes[5, aidx]
             ax.step(
                 timesteps,
-                onp.cumsum(onp.asarray(reward_hist[:, aidx])),
+                np.cumsum(np.asarray(reward_hist[:, aidx])),
                 where="post",
                 label="Accum Reward",
             )
@@ -481,7 +488,7 @@ def plot_main():
 
     print("Running simulation with random actions...")
     for i in range(env.episode_length):
-        soc_hist.append(state.soc[0])
+        soc_hist.append([state.soc[0]])
         solar_hist.append(env.solar_profile[0, state.t])
         demand_hist.append(env.demand_profile[0, state.t])
         substation_power_hist.append(state.substation_power)
@@ -513,7 +520,14 @@ def plot_main():
             break
 
     print("Simulation finished.")
-    env._plot_rollout(soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist)
+    env._plot_rollout(
+        soc_hist,
+        power_hist,
+        reward_hist,
+        solar_hist,
+        demand_hist,
+        substation_power_hist,
+    )
 
 
 if __name__ == "__main__":
