@@ -6,7 +6,6 @@ def gather_envs() -> list[str]:
     paths = list(root.glob("*.py"))
     return [p.stem for p in paths if p.stem != "__init__"]
 
-def main() -> None:
-    for env in gather_envs():
-        importlib.import_module(f"sageflex.envs.{env}")
+for env in gather_envs():
+    importlib.import_module(f"sageflex.envs.{env}")
 

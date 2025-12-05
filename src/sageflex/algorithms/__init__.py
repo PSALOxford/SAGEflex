@@ -3,6 +3,7 @@
 import time
 import jax
 import os
+from pathlib import Path
 
 import hydra
 import wandb
@@ -10,10 +11,11 @@ import matplotlib.pyplot as plt
 from omegaconf import OmegaConf
 from flax.training import checkpoints
 
+import sageflex
 from sageflex.algorithms.ippo import IPPO
 
 
-@hydra.main(version_base=None, config_path=".", config_name="config")
+@hydra.main(version_base=None, config_path=str(Path.cwd()), config_name="config")
 def main(config):
     algorithm = config["ALGORITHM"]
     if algorithm != "IPPO":

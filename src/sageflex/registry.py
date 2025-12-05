@@ -27,4 +27,4 @@ def make_env(config: dict):
         raise NotImplementedError(
             "Not a valid SAGEflex environment, must have make_network() implemented"
         )
-    return env_cls(**config)
+    return env_cls(**config["ENV_KWARGS"])

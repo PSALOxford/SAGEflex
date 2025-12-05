@@ -62,7 +62,7 @@ class ActorCritic(nn.Module):
         return pi, jnp.squeeze(critic, axis=-1)
 
 
-@register_env("SimpleHEMS_d")
+@register_env("SimpleHEMS-d")
 class SimpleHEMS_d(MultiAgentEnv):
     def __init__(
         self,
