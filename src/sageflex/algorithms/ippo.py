@@ -278,8 +278,7 @@ class IPPO:
     def _training_iteration(
         self, runner_state: IPPORunnerState
     ) -> tuple[IPPORunnerState, dict]:
-        reset_rng, runner_state = runner_state.next_rng()
-        init_obs, env_state = self._init_env(self.config["NUM_ENVS"], reset_rng)
+        _, runner_state = runner_state.next_rng()
         rollout_state, traj_batch = self._collect_trajectories(runner_state)
         runner_state = runner_state.replace(
             train_state=rollout_state.train_state,
@@ -313,11 +312,11 @@ class IPPO:
 
 
     @partial(jax.jit, static_argnums=0)
-    def train(self) -> IPPORunnerState:
+    def train(self) -> tuple[IPPORunnerState, dict]:
         runner_state = self.setup()
-        runner_state, _ = jax.lax.scan(
+        runner_state, metrics = jax.lax.scan(
             lambda s, _: self._training_iteration(s),
             runner_state,
             length=self.config["NUM_UPDATES"],
         )
-        return runner_state
+        return runner_state, metrics

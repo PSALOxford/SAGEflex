@@ -36,16 +36,16 @@ def main(config):
     start_time = time.time()
 
     # TODO: fix this
-    out = IPPO(config).train()
+    out, metrics = IPPO(config).train()  # type: ignore
     print(
         f"Training completed in {time.time() - start_time:.2f} seconds, the number of env interaction steps is {config['TOTAL_TIMESTEPS']}."
     )
 
-    # save the trained model
-    final_runner_state_seed0 = jax.tree_util.tree_map(
-        lambda x: x[0], out["runner_state"]
-    )
-    final_train_state = final_runner_state_seed0[0]
+    # # save the trained model
+    # final_runner_state_seed0 = jax.tree_util.tree_map(
+    #     lambda x: x[0], out.train_state
+    # )
+    final_train_state = out.train_state
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     # 1. get the relative save path from the config
@@ -67,7 +67,7 @@ def main(config):
 
     # plotting the results
     plt.figure(figsize=(8, 5))
-    plt.plot(out["metrics"]["returned_episode_returns"].mean(axis=0))
+    plt.plot(metrics["returned_episode_returns"].mean(axis=0))
     plt.savefig(f"ippo_ff_{config['ENV_NAME']}.png")
     plt.xlabel("Updates")
     plt.ylabel("Returns")
