@@ -22,7 +22,7 @@ except ImportError:
 NUM_TESTS = 100          
 TOLERANCE = 1e-3         
 RANDOM_SEED = 42
-NETWORK = 'eulv_reduced'  # ieee13, eulv_reduced, ieee123
+NETWORK = 'ieee13'  # ieee13, eulv_reduced, ieee123
 
 HIGH_PRECISION = True  # Use float64 in JAX if True
 if HIGH_PRECISION:
