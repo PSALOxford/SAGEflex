@@ -131,8 +131,8 @@ def main():
     print("Compiling JAX (Warmup)...")
     S, Sw, Sd = net_jax.get_zbus_pf_inps_from_bus_df()
     t0 = time.perf_counter()
-    jax_pf_fn = jax.jit(net_jax.zbus_pf, static_argnames=('ret_conv',))
-    _ = jax_pf_fn(S, Sw, Sd, ret_conv=True) # Run once
+    jax_pf_fn = jax.jit(net_jax.zbus_pf)
+    _ = jax_pf_fn(S, Sw, Sd) # Run once
     t_compile = time.perf_counter() - t0
     print("JAX Compiled. Compilation Time: {:.4f} s".format(t_compile))
     
@@ -174,7 +174,7 @@ def main():
         
         t0 = time.perf_counter()
         # v_full contains history. Last element is result.
-        v_res_jax, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res, i_lines_res_rev, S_lines_res_rev = jax_pf_fn(S_loads, S_wye, S_del, ret_conv=True)
+        v_res_jax, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res, i_lines_res_rev, S_lines_res_rev = jax_pf_fn(S_loads, S_wye, S_del)
         S_lines_res_rev.block_until_ready() # Important for timing
         t_jax = (time.perf_counter() - t0) * 1000
         # judge whether converged

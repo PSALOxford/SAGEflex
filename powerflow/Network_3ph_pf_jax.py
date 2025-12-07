@@ -29,12 +29,13 @@ class Network_3ph_jax(Network_3ph):
         #Default constructor, which sets up the IEEE 13 bus network
         self.Vslack = 4.16e3 #slack bus line-to-line voltage
         self.Vslack_ph = self.Vslack/np.sqrt(3) #slack bus phase voltage
-        self.N_iter = 30 #Z bus power flow iterations
+        self.N_iter = 20 #Z bus power flow iterations
         self.setup_network_ieee13() #by default set up the IEEE 13 bus network
         self.update_YandZ() #setup the Z and Y bus matricies
         #set bus voltage and line current limits
         self.set_pf_limits(0.8*self.Vslack_ph,
                            1.2*self.Vslack_ph,1000e3/self.Vslack_ph) 
+        
 
         """
         Solves the nonlinear power flow problem using the Z-bus method 
@@ -289,8 +290,8 @@ class Network_3ph_jax(Network_3ph):
         
         # Convert to JAX arrays
         return jnp.array(S_loads), jnp.array(S_PQ_wye), jnp.array(S_PQ_del)
-
-    def zbus_pf(self, S_loads, S_PQ_wye, S_PQ_del, ret_conv=False):
+    
+    def zbus_pf(self, S_loads, S_PQ_wye, S_PQ_del):
         """
         Optimized Z-bus power flow (Corrected for Data Alignment).
         Identical math to original loop, just vectorized.
@@ -516,4 +517,4 @@ if __name__ == "__main__":
     # save the figure to the parent folder of the script
     import os
     path = os.path.dirname(os.path.abspath(__file__))
-    plt.savefig(os.path.join(path, 'voltage_at_buses_jax.png'))
+    plt.savefig(os.path.join(path, 'figures', 'voltage_at_buses_jax.png'))

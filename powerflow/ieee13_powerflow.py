@@ -7,6 +7,7 @@ import copy
 import importlib.resources
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
+import jax
 
 jax.config.update("jax_enable_x64", True)
 

@@ -17,6 +17,7 @@ def register_custom_envs():
     custom_envs = {
         "SimpleHEMS-d-v0": "sageflex_environments.hems_d:SimpleHEMS_d" ,
         "SimpleHEMS-c-v0": "sageflex_environments.hems_c:SimpleHEMS_c",
+        "SimpleHEMS-Network-v0": "sageflex_environments.hems_c_network:SimpleHEMS_Network",
     }
 
     # 3. Create a new, wrapped `make` function.
