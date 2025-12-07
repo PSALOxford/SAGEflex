@@ -49,7 +49,7 @@ def main(config):
     # 3. load the model parameters
     relative_load_path = config.get("SAVE_PATH", "models/hems_ppo_c")
     absolute_load_path = os.path.abspath(relative_load_path)
-    loaded_params = checkpoints.restore_checkpoint(absolute_load_path, target=None) # can set to init_params for contunuation training
+    loaded_params = checkpoints.restore_checkpoint(absolute_load_path, target=None, step=int(config["TOTAL_TIMESTEPS"])) # can set to init_params for contunuation training
 
     if loaded_params is None:
         raise FileNotFoundError(f"Could not load model checkpoint from: {absolute_load_path}. Please train the model first.")
