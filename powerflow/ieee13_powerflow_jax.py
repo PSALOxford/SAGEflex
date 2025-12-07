@@ -8,6 +8,7 @@ import importlib.resources
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
+import jax
 import jax.numpy as jnp
 
 
@@ -578,14 +579,37 @@ class Network_3ph:
 
         return S_loads, S_PQ_wye, S_PQ_del
 
-    def zbus_pf(self, S_loads, S_PQ_wye, S_PQ_del):
+    def zbus_pf(self, S_loads, S_PQ_wye, S_PQ_del, ret_conv=False):
         """
         Solves the nonlinear power flow problem using the Z-bus method 
         from M. Bazrafshan, N. Gatsis [4]_
+        
+        Parameters
+        ----------
+        S_loads : jnp.ndarray
+            Flat vector (complex) of apparent powers per phase (non-slack buses).
+        S_PQ_wye : jnp.ndarray
+            Working buffer (will be populated) for wye-connected PQ load powers per phase.
+        S_PQ_del : jnp.ndarray
+            Working buffer (will be populated) for delta-connected PQ load powers per phase (line powers Sab,Sbc,Sca mapped to a,b,c indices respectively).
+        ret_conv : bool, default False
+            If True, also return a boolean indicating whether convergence was achieved within the iteration budget.
+
+        Convergence Definition
+        ----------------------
+        Convergence is declared when there exists at least one iteration k (k>=1) such that
+            max(|v[k] - v[k-1]|) < tol  AND  max(|i_PQ[k] - i_PQ[k-1]|) < tol
+        i.e. every element of both updated arrays changed by less than the tolerance.
+
+        Returns
+        -------
+        (v, vs, dv, di, i_PQ)  or  (v, vs, dv, di, i_PQ, has_converged)
+            has_converged is only appended if ret_conv is True.
         """
 
         for bus_i in range(1,len(self.bus_df)):
 #            #not including slack bus (bus 0)
+        # def set_init_loads_iter(bus_i, S_PQ_wye, S_PQ_del):
             aph_index = (bus_i-1)*3
             bph_index = (bus_i-1)*3+1
             cph_index = (bus_i-1)*3+2
@@ -600,6 +624,11 @@ class Network_3ph:
                 S_PQ_del = S_PQ_del.at[bph_index].set(S_loads[bph_index]) #[Sbc]
                 S_PQ_del = S_PQ_del.at[cph_index].set(S_loads[cph_index]) #[Scb] 
 
+            # return S_PQ_wye, S_PQ_del
+
+        # S_PQ_wye, S_PQ_del = jax.lax.fori_loop(1, len(self.bus_df),
+        #                                        lambda bus_i, carry: set_init_loads_iter(bus_i, carry[0], carry[1]),
+        #                                        (S_PQ_wye, S_PQ_del))
         
         #Z bus method (PQ buses only)
         aaa = jnp.exp(1j*jnp.pi*2/3)
@@ -608,14 +637,21 @@ class Network_3ph:
         #slack node voltage. 
         v = jnp.zeros([self.N_iter,self.Y.shape[0]],dtype=jnp.complex64)
 
-        for phase_i in range(self.Y.shape[0]):    
+        # for phase_i in range(self.Y.shape[0]):    
+        #     v = v.at[0,phase_i].set(vs[phase_i%3])
+        # v = jax.lax.fori_loop(0, self.Y.shape[0],
+        #                      lambda phase_i, v: v.at[0,phase_i].set(vs[phase_i%3]), v)
+
+        for phase_i in range(self.Y.shape[0]):
             v = v.at[0,phase_i].set(vs[phase_i%3])
+
         dv = jnp.zeros([self.N_iter])
         dv = dv.at[0].set(jnp.sum(jnp.abs(v[0,:])))
         #Get initial current injections
         i_PQ = jnp.zeros([self.N_iter,self.Y.shape[0]],dtype=jnp.complex64)
-        #Initital current injections
-        for phase_i in range(self.Y.shape[0]):    
+
+        # for phase_i in range(self.Y.shape[0]):    
+        def phase_update_init(phase_i, i_PQ):
             i_PQ = jax_set_at_if(
                 jnp.abs(S_PQ_wye[phase_i]) > 0,
                 i_PQ, (0, phase_i),
@@ -642,18 +678,29 @@ class Network_3ph:
                     i_PQ, (0, phase_i),
                     -jnp.conj(S_PQ_del[phase_i] / (v[0, phase_i] - v[0, phase_i - 2]))
                 )
+            return i_PQ
+        
+        # i_PQ = jax.lax.fori_loop(0, self.Y.shape[0], phase_update_init, i_PQ)
+        for phase_i in range(self.Y.shape[0]):
+            i_PQ = phase_update_init(phase_i, i_PQ)
+
         di = jnp.zeros([self.N_iter]) 
         di = di.at[0].set(jnp.sum(jnp.abs(i_PQ[0,:])))
 
         #Iteratively:
         v0 = jnp.matmul(-self.Z,jnp.matmul(self.Yns, vs))
-        for k in range(1,self.N_iter):
+        iter_state = (v, i_PQ, dv, di)
+        # for k in range(1,self.N_iter):
             #update the bus voltages
+
+        def do_iteration(k, iter_state):
+            v, i_PQ, dv, di = iter_state
             v = v.at[k,:].set(jnp.matmul(self.Z,i_PQ[k-1,:]) + v0)
             dv = dv.at[k].set(jnp.sum(jnp.abs(v[k,:]-v[k-1,:])) )
                 #change in |V| sum during the iteration
             #update current injections
-            for phase_i in range(self.Y.shape[0]):    
+
+            def phase_update(phase_i, i_PQ):
                 i_PQ = jax_set_at_if(
                     jnp.abs(v[k, phase_i]) > 0,
                     i_PQ, (k, phase_i),
@@ -699,9 +746,32 @@ class Network_3ph:
                         i_PQ[k, phase_i] - jnp.conj(S_PQ_del[phase_i - 1] /
                                                     (v[k, phase_i] - v[k, phase_i - 1]))
                     )
+
+                return i_PQ
+
+            # i_PQ = jax.lax.fori_loop(0, self.Y.shape[0], phase_update, i_PQ)
+
+            for phase_i in range(self.Y.shape[0]):
+                i_PQ = phase_update(phase_i, i_PQ)
+
+            # for phase_i in range(self.Y.shape[0]):    
             di = di.at[k].set(jnp.sum(jnp.abs(i_PQ[k,:]-i_PQ[k-1,:]))) #change in |I| sum during the iteration
 
-        return v, vs, dv, di, i_PQ
+            return (v, i_PQ, dv, di)
+
+        # v, i_PQ, dv, di = jax.lax.fori_loop(1, self.N_iter, do_iteration, iter_state)
+
+        for k in range(1, self.N_iter):
+            iter_state = do_iteration(k, iter_state)
+        v, i_PQ, dv, di = iter_state
+
+        if ret_conv:  # return convergence mask
+            final_k = self.N_iter - 1
+            tol = 1e-3
+            conv_mask = jnp.abs(i_PQ[final_k,:]-i_PQ[final_k-1,:]) < tol
+            return v, vs, dv, di, i_PQ, conv_mask
+        else:
+            return v, vs, dv, di, i_PQ
 
     def load_zbus_pf_results_to_bus_df(self, v, vs, dv, di, i_PQ, S_PQ_wye, S_PQ_del):
 
@@ -740,64 +810,64 @@ class Network_3ph:
                                        'Ic':self.i_net_res[2::3]})     
 
 
-import jax
-import jax.numpy as jnp
-import chex
-from flax import struct
-from gymnax.environments.spaces import Discrete, Box
-from typing import Dict
+# import jax
+# import jax.numpy as jnp
+# import chex
+# from flax import struct
+# from gymnax.environments.spaces import Discrete, Box
+# from typing import Dict
 
-from jaxmarl.environments.multi_agent_env import MultiAgentEnv
+# from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 
 
-@struct.dataclass
-class State:
-    # latent state between 1 and n_latent_vars (inclusive)
-    z: chex.Array
+# @struct.dataclass
+# class State:
+#     # latent state between 1 and n_latent_vars (inclusive)
+#     z: chex.Array
     
-    # communication state between 1 and n_signals (inclusive)
-    # 0 means no communication (default state)
-    c: chex.Array 
+#     # communication state between 1 and n_signals (inclusive)
+#     # 0 means no communication (default state)
+#     c: chex.Array 
 
-    step: int  # current step
+#     step: int  # current step
 
 
-class MinimalPowerflowEnv(MultiAgentEnv):
+# class MinimalPowerflowEnv(MultiAgentEnv):
 
-    def __init__(self,
-                 n_actions: int = 10,
-                 external_source_prob: float = 0.5,
-                 **kwargs):
-        super().__init__(**kwargs)
+#     def __init__(self,
+#                  n_actions: int = 10,
+#                  external_source_prob: float = 0.5,
+#                  **kwargs):
+#         super().__init__(**kwargs)
 
-        self.n_agents = 2
-        self.agents = [f'agent_{i}' for i in range(self.n_agents)]
+#         self.n_agents = 2
+#         self.agents = [f'agent_{i}' for i in range(self.n_agents)]
 
-        self.action_spaces = {
-            f'agent_{i}': Discrete(n=n_actions)
-            for i in range(self.n_agents)
-        }
+#         self.action_spaces = {
+#             f'agent_{i}': Discrete(n=n_actions)
+#             for i in range(self.n_agents)
+#         }
 
-        obs, _ = self.reset(jax.random.PRNGKey(0))
+#         obs, _ = self.reset(jax.random.PRNGKey(0))
 
-        self.observation_spaces = {
-            agent: Box(-1.0, 1.0, shape=agent_obs.shape)
-            for agent, agent_obs in obs.items()
-        }
+#         self.observation_spaces = {
+#             agent: Box(-1.0, 1.0, shape=agent_obs.shape)
+#             for agent, agent_obs in obs.items()
+#         }
 
-    def get_obs(self, state: State) -> Dict[str, chex.Array]:
-        """Applies observation function to state."""
-        return {
-            f'agent_{i}': self.get_agent_obs(state)
-            for i in range(self.n_agents)
-        }
+#     def get_obs(self, state: State) -> Dict[str, chex.Array]:
+#         """Applies observation function to state."""
+#         return {
+#             f'agent_{i}': self.get_agent_obs(state)
+#             for i in range(self.n_agents)
+#         }
 
-    def get_agent_obs(self, agent_idx: int) -> chex.Array:
-        latent_var = jax.nn.one_hot(state.z - 1, self.n_latent_vars)
-        # id_vec = jnp.array([1.0])
-        # step_vec = jax.nn.one_hot(state.step, 3)
-        # return jnp.concatenate([id_vec, step_vec, latent_var.squeeze()])
-        return latent_var
+#     def get_agent_obs(self, agent_idx: int) -> chex.Array:
+#         latent_var = jax.nn.one_hot(state.z - 1, self.n_latent_vars)
+#         # id_vec = jnp.array([1.0])
+#         # step_vec = jax.nn.one_hot(state.step, 3)
+#         # return jnp.concatenate([id_vec, step_vec, latent_var.squeeze()])
+#         return latent_var
 
 if __name__ == "__main__":
     '''
