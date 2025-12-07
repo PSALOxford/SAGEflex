@@ -195,7 +195,7 @@ class Network_3ph:
         #Default constructor, which sets up the IEEE 13 bus network
         self.Vslack = 4.16e3 #slack bus line-to-line voltage
         self.Vslack_ph = self.Vslack/np.sqrt(3) #slack bus phase voltage
-        self.N_iter = 10 #Z bus power flow iterations
+        self.N_iter = 30 #Z bus power flow iterations
         self.setup_network_ieee13() #by default set up the IEEE 13 bus network
         self.update_YandZ() #setup the Z and Y bus matricies
         #set bus voltage and line current limits
@@ -229,7 +229,7 @@ class Network_3ph:
         #Matricies for delta loads
         del_mat = np.array([[1,-1,0],
                             [0,1,-1],
-                            [-1,0,1]],dtype=np.complex_)#a-b,b-c,c-a
+                            [-1,0,1]],dtype=np.complex128)#a-b,b-c,c-a
         del_blkmat = block_diag(*([del_mat]*(len(self.bus_df)-1)))
         #print(del_blkmat.shape)
         #del_blkmat = del_mat
@@ -238,9 +238,9 @@ class Network_3ph:
             
         Hv_lin0 = np.matmul(del_blkmat,-np.conj(v_lin0))
         v_lin0_diag_inv = np.zeros([v_lin0.shape[0],
-                                    v_lin0.shape[0]],dtype=np.complex_)
+                                    v_lin0.shape[0]],dtype=np.complex128)
         Hv_lin0_diag_inv = np.zeros([v_lin0.shape[0],
-                                     v_lin0.shape[0]],dtype=np.complex_)
+                                     v_lin0.shape[0]],dtype=np.complex128)
         for bus_i in range(1,len(self.bus_df)):
             aph_index = (bus_i-1)*3
             bph_index = (bus_i-1)*3+1
@@ -340,9 +340,9 @@ class Network_3ph:
             ### Yihong Modification end
 
             i_ij_lin0_inv_diag = np.zeros([i_ij_lin0.size,i_ij_lin0.size],
-                                          dtype=np.complex_)
+                                          dtype=np.complex128)
             i_ij_lin0_conj_diag = np.zeros([i_ij_lin0.size,i_ij_lin0.size],
-                                          dtype=np.complex_)
+                                          dtype=np.complex128)
             for ph_index in range(i_ij_lin0.size):
                 if np.abs(i_ij_lin0[ph_index]) > 0:
                     i_ij_lin0_inv_diag[ph_index,ph_index] \
@@ -377,11 +377,11 @@ class Network_3ph:
         Requires running ``linear_model_setup()`` first.
 
         """
-        S_loads = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_loads = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
             #S loads
-        S_PQ_wye = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_PQ_wye = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
             #S of PQ loads (wye)
-        S_PQ_del = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_PQ_del = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
             #S of PQ loads (delta)
         for bus_i in range(1,len(self.bus_df)):
             #not including slack bus (bus 0)
@@ -675,11 +675,11 @@ class Network_3ph:
         from M. Bazrafshan, N. Gatsis [4]_
         """
         
-        S_loads = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_loads = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
         #S of PQ loads (wye)
-        S_PQ_wye = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_PQ_wye = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
         #S of PQ loads (delta)
-        S_PQ_del = np.zeros([self.Y.shape[0]],dtype=np.complex_) 
+        S_PQ_del = np.zeros([self.Y.shape[0]],dtype=np.complex128) 
 
         S_loads[0::3]=(self.bus_df['Pa']+ self.bus_df['Qa']*1j)[1:].values*1e3
         S_loads[1::3]=(self.bus_df['Pb']+ self.bus_df['Qb']*1j)[1:].values*1e3
@@ -716,17 +716,17 @@ class Network_3ph:
         #Z bus method (PQ buses only)
         aaa = np.exp(1j*np.pi*2/3)
         # NB: order matters. Positive sequence order is not [1 aaa aaa**2]
-        self.vs = np.array([1,aaa**2,aaa],dtype=np.complex_)*self.Vslack_ph 
+        self.vs = np.array([1,aaa**2,aaa],dtype=np.complex128)*self.Vslack_ph 
         #slack node voltage. 
-        v = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex_)
+        v = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex128)
 
         for phase_i in range(self.Y.shape[0]):    
             v[0,phase_i] = self.vs[phase_i%3]
         dv = np.zeros([self.N_iter])
         dv[0] = np.sum(np.abs(v[0,:]))
         #Get initial current injections
-        i_PQ = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex_)
-        #del_mat = np.array([[1,-1,0],[0,1,-1],[-1,0,1]],dtype=np.complex_)
+        i_PQ = np.zeros([self.N_iter,self.Y.shape[0]],dtype=np.complex128)
+        #del_mat = np.array([[1,-1,0],[0,1,-1],[-1,0,1]],dtype=np.complex128)
         #del_blkmat = block_diag(*([del_mat]*(len(self.bus_df)-1)))
 
         #del_blkmat = del_mat
@@ -843,8 +843,9 @@ class Network_3ph:
         the results of zbus_pf().
 
         """        
-        res_lines_columns = ['busA','busB','Sa','Sb','Sc','Ia','Ib','Ic','VAa',
-                             'VAb','VAc','VBa','VBb','VBc']
+        res_lines_columns = ['busA','busB','Sa','Sb','Sc','Ia','Ib','Ic',
+                             'Sa_rev','Sb_rev','Sc_rev','Ia_rev','Ib_rev','Ic_rev',
+                             'VAa','VAb','VAc','VBa','VBb','VBc']
         self.res_lines_df = pd.DataFrame(index = range(self.N_lines),
                                          columns = res_lines_columns)
         for line_ij in range(self.N_lines):
@@ -857,8 +858,9 @@ class Network_3ph:
             Yshunt = self.list_Yshunt[line_ij]
             v_i_abc = self.v_net_res[3*bus_i_id:3*(bus_i_id+1)]
             v_j_abc = self.v_net_res[3*bus_j_id:3*(bus_j_id+1)]
-            i_ij_abc = np.matmul(Yshunt,v_i_abc)+np.matmul(Yshunt,v_j_abc)\
-                            +np.matmul(Yseries,v_i_abc-v_j_abc)
+            # NOTE: the previous OPLEM line current calculation is incorrect, which is updated to the following
+            i_ij_abc = np.matmul(Yshunt*0.5,v_i_abc)+np.matmul(Yseries,v_i_abc-v_j_abc)
+            i_ji_abc = np.matmul(Yshunt*0.5,v_j_abc)+np.matmul(Yseries,v_j_abc-v_i_abc)
             #For apparent power calculations, need to divided 
             #by 1e3 to go from current (A) * voltage (V) to S (kVA)
             self.res_lines_df.iloc[line_ij]= \
@@ -867,7 +869,11 @@ class Network_3ph:
                       'Sa':np.conj(i_ij_abc[0])*v_i_abc[0]/1e3,
                       'Sb':np.conj(i_ij_abc[1])*v_i_abc[1]/1e3,
                       'Sc':np.conj(i_ij_abc[2])*v_i_abc[2]/1e3,
+                      'Sa_rev':np.conj(i_ji_abc[0])*v_j_abc[0]/1e3,
+                      'Sb_rev':np.conj(i_ji_abc[1])*v_j_abc[1]/1e3,
+                      'Sc_rev':np.conj(i_ji_abc[2])*v_j_abc[2]/1e3,
                       'Ia':i_ij_abc[0],'Ib':i_ij_abc[1],'Ic':i_ij_abc[2],
+                      'Ia_rev':i_ji_abc[0],'Ib_rev':i_ji_abc[1],'Ic_rev':i_ji_abc[2],
                       'VAa':v_i_abc[0],'VAb':v_i_abc[1],'VAc':v_i_abc[2],
                       'VBa':v_j_abc[0],'VBb':v_j_abc[1],'VBc':v_j_abc[2]}
 
@@ -962,7 +968,7 @@ class Network_3ph:
         self.N_capacitors = len(self.capacitor_df)
         
         self.Ynet = np.zeros([(self.N_buses)*3,(self.N_buses)*3],
-                              dtype=np.complex_)
+                              dtype=np.complex128)
         self.list_Yseries = []
         self.list_Yshunt = []
         for line_ij in range(self.N_lines):
@@ -985,7 +991,7 @@ class Network_3ph:
             #i.e. for reduced Y, phase indexes depend on which are present
             Zseries_reduced = Zseries[phases,:][:,phases]
             Yseries_reduced = np.linalg.inv(Zseries_reduced)
-            Yseries = np.zeros([3,3],dtype=np.complex_)
+            Yseries = np.zeros([3,3],dtype=np.complex128)
             for phase_i in range(3):
                 for phase_j in range(3):
                     if phases[phase_i] and phases[phase_j]:
@@ -1173,7 +1179,7 @@ class Network_3ph:
             #i.e. for reduced Y, phase indexes depend on which are present
             Zmat_reduced = Zmat[phases,:][:,phases]
             Ymat_reduced = np.linalg.inv(Zmat_reduced)
-            Ymat = np.zeros([3,3],dtype=np.complex_)
+            Ymat = np.zeros([3,3],dtype=np.complex128)
             for phase_i in range(3):
                 for phase_j in range(3):
                     if phases[phase_i] and phases[phase_j]:
@@ -1925,7 +1931,7 @@ class Network_3ph:
         # fix up all of the complex numbers to be complex:
         for i in range(2,line_df.shape[1]):
             for j in range(line_df.shape[0]):
-                line_df.iloc[j,i] = np.complex_(np.complex(line_df.iloc[j,i])) 
+                line_df.iloc[j,i] = np.complex128(np.complex(line_df.iloc[j,i])) 
                 # convert to (exactly) same format
 
         # add the transformers (if there are any)
@@ -1939,7 +1945,7 @@ class Network_3ph:
 
             for i in [4,5]: # convert to (exactly) same format
                 for j in range(trn_df.shape[0]):
-                    trnNo = np.complex_(np.complex(trn_df.iloc[j,i])) 
+                    trnNo = np.complex128(np.complex(trn_df.iloc[j,i])) 
                     if i==5 and trnNo==0:
                         trn_df.iloc[j,i] = int(trnNo.real)
                     else:

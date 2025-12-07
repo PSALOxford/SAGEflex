@@ -8,6 +8,8 @@ import importlib.resources
 import warnings
 warnings.simplefilter(action='ignore', category=FutureWarning)
 
+jax.config.update("jax_enable_x64", True)
+
 class Network_3ph:
     def __init__(self):
         #Default constructor, which sets up the IEEE 13 bus network
@@ -701,7 +703,7 @@ class Network_3ph:
         if ret_conv:
             last_k = self.N_iter - 1
             tol = 1e-3
-            conv_mask = np.abs(i_PQ[last_k,:]-i_PQ[last_k-1,:]) < tol
+            conv_mask = np.abs(dv[last_k]) < tol and np.abs(di[last_k]) < tol
             return conv_mask
 
         #elapsed = time.time() - t

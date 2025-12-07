@@ -9,7 +9,7 @@ channels:
 dependencies:
   - python=3.10
   - pip
-  - numpy
+  - numpy<2.0
   - scipy
   - scikit-learn
   - pandas
@@ -22,3 +22,5 @@ dependencies:
       - gymnasium
       - jax[cuda12]==0.4.38
       - jaxmarl[algs]
+      - git+https://github.com/EsaLaboratory/OPLEM.git
+      - xlrd >= 2.0.1
