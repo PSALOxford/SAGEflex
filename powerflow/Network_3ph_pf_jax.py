@@ -115,7 +115,7 @@ def _zbus_pf_core(
     
     # Slack bus calculations (Post-convergence)
     i_slack = jnp.matmul(Ysn, v_full[-1, :]) + jnp.matmul(Yss, vs_pattern)
-    S_slack = vs_pattern * jnp.conj(i_slack) / 1e3 
+    S_slack = vs_pattern * jnp.conj(i_slack) / 1e3 # in kVA
     
     # 4. Line Flow Calculations (Vectorized)
     v_final_nonslack = v_calc[-1]
@@ -282,9 +282,7 @@ class Network_3ph_jax(Network_3ph):
         
         # Convert to JAX arrays (Input for the JIT function)
         return jnp.array(S_loads), jnp.array(S_PQ_wye), jnp.array(S_PQ_del)
-
-# ... (Main block remains similar)
-
+# ==============================================================================
 
 if __name__ == "__main__":
     '''
