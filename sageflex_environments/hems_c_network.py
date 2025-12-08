@@ -84,7 +84,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
 
         self.action_spaces = {i: Box(-1, 1, (1,)) for i in self.agents}
         # Observation: Added 1 dim for Local Voltage (p.u.), Total 6 dims
-        self.observation_spaces = {i: Box(-jnp.inf, jnp.inf, (6,)) for i in self.agents}
+        self.observation_spaces = {i: Box(-jnp.inf, jnp.inf, (5,)) for i in self.agents}
 
         # --- Data Generation (ensure float32) ---
         self.import_price, self.export_price = self.generate_price_profile_real()
@@ -112,7 +112,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
 
         # --- Penalty Coefficients (float32) ---
         self.flow_penalty_coeff = (self.import_price.max() * 0.0).astype(jnp.float32)
-        self.voltage_penalty_coeff = (self.import_price.max() * 0.0).astype(jnp.float32) # 6000
+        self.voltage_penalty_coeff = (self.import_price.max() * 6000.0).astype(jnp.float32) # 6000
         self.soc_end_penalty_coeff = (self.import_price.max() * 5).astype(jnp.float32)
         self.soc_t_penalty_coeff = (self.import_price.max() * 0).astype(jnp.float32)
 
@@ -122,24 +122,13 @@ class SimpleHEMS_Network(MultiAgentEnv):
         self.base_S_wye = self.base_S_wye * 0.3
         self.base_S_del = self.base_S_del * 0.3
 
-    def _init_network(self, seed, vmin=0.95, vmax=1.05):
+    def _init_network(self, seed, vmin=0.95, vmax=1.05, network_name = 'ieee13'):
         """Initialise IEEE 13 bus and map agents to random locations."""
-        self.network = Network_3ph_jax()
-        # Ensure network setup runs
-        self.network.setup_network_ieee13()
-        self.network.prepare_line_constants()
-        self.network.update_YandZ() # Ensure matrices are ready
+        self.network = Network_3ph_jax(network_name=network_name)
         # set vmax and vmin, only for network nodes with non-zero Ybus_diag
         self.network.vmin = vmin
         self.network.vmax = vmax
-        zero_idx = jnp.where(jnp.abs(jnp.diag(self.network.Y)) < 1e-6)[0]
         self.network.non_zero_idx = jnp.where(jnp.abs(jnp.diag(self.network.Y)) >= 1e-6)[0]
-
-        # jit power flow function and warmup
-        self.network.zbus_pf_jax = jax.jit(self.network.zbus_pf)
-        _ = self.network.zbus_pf_jax(jnp.zeros_like(jnp.diag(self.network.Y)), 
-                                 jnp.zeros_like(jnp.diag(self.network.Y)), 
-                                 jnp.zeros_like(jnp.diag(self.network.Y)))
 
         # 1. Get Base Loads (Static Background Load)
         # We perform the DataFrame operations ONCE here to avoid overhead/errors in JIT
@@ -226,7 +215,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
             max_voltage=jnp.array(1.0, dtype=jnp.float32),
             max_line_loading=jnp.array(0.0, dtype=jnp.float32)
         )
-        obs = self.get_obs(state, voltage_obs=jnp.ones(self.num_agents, dtype=jnp.float32)*1.0) # Initial Voltage 1.0 pu
+        obs = self.get_obs(state, voltage_obs=jnp.zeros(self.num_agents, dtype=jnp.float32)) # Initial Voltage 1.0 pu, but normalised to -1--1 in obs
         return obs, state
     
     @partial(jax.jit, static_argnums=(0,))
@@ -239,7 +228,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
         else:
             states_re = reset_state
             # Initial obs for reset state assumes nominal voltage
-            obs_re = self.get_obs(states_re, voltage_obs=jnp.ones(self.num_agents)) 
+            obs_re = self.get_obs(states_re, voltage_obs=jnp.zeros(self.num_agents)) # Initial Voltage 1.0 pu, but normalised to -1--1 in obs
 
         states = jax.tree.map(lambda x, y: jax.lax.select(dones["__all__"], x, y), states_re, states_st)
         obs = jax.tree.map(lambda x, y: jax.lax.select(dones["__all__"], x, y), obs_re, obs_st)
@@ -268,7 +257,8 @@ class SimpleHEMS_Network(MultiAgentEnv):
         # Note: zbus_pf_jax `S_loads` expects LOAD as positive.
         net_load_kw = demand - solar + actual_power_battery
         # Assume Unity Power Factor for simplicity (Q=0), convert to kVA (complex)
-        s_agent_injection = (net_load_kw + 1j * 0.0) * 1000.0 # Convert to VA
+        # also Explicit cast to complex128 to match Z-bus solver precision
+        s_agent_injection = (net_load_kw + 1j * 0.0).astype(jnp.complex128) * 1000.0 # Convert to VA
 
         # 3. Construct Network Input Arrays
         # Start with base loads
@@ -398,7 +388,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
                 (self.demand_profile[state.data_idx, aidx, t_safe] - self.solar_profile[state.data_idx, aidx, t_safe]) / self.max_power[aidx],
                 self.import_price[state.data_idx, aidx, t_safe],
                 self.export_price[state.data_idx, aidx, t_safe],
-                v_local # Added feature: Local Voltage in p.u.
+                # (v_local - 1)*10 # Added feature: Local Voltage in p.u., normalised around -1,1 (1.0 p.u. -> 0.0
             ])
             
         obs = _get_obs(self.agent_range, voltage_obs, state)

@@ -22,7 +22,7 @@ except ImportError:
 NUM_TESTS = 100          
 TOLERANCE = 1e-3         
 RANDOM_SEED = 42
-NETWORK = 'ieee13'  # ieee13, eulv_reduced, ieee123
+NETWORK = 'eulv_reduced'  # ieee13, eulv_reduced, ieee123
 
 HIGH_PRECISION = True  # Use float64 in JAX if True
 if HIGH_PRECISION:
@@ -101,20 +101,16 @@ def main():
     
     # --- 1. Initialize ---
     net_numpy = Network_NumPy()
-    net_jax = Network_JAX()
-    net_numpy.N_iter = net_jax.N_iter # Ensure same max iterations
+    net_jax = Network_JAX(network_name=NETWORK)
+
+    net_numpy.N_iter = net_jax.N_iter  # Sync iteration count
 
     if NETWORK == 'ieee13':
         net_numpy.setup_network_ieee13()
-        net_jax.setup_network_ieee13()
     elif NETWORK == 'eulv_reduced':
         net_numpy.setup_network_eulv_reduced()
-        net_jax.setup_network_eulv_reduced()
     elif NETWORK == 'ieee123':
         net_numpy.setup_network_ieee123()
-        net_jax.setup_network_ieee123()
-
-    net_jax.prepare_line_constants()
 
     # print network size
     print(f"Network initialized. Buses: {net_numpy.N_buses}, Lines: {net_numpy.N_lines}")
@@ -129,10 +125,11 @@ def main():
     
     # --- 3. JIT Warmup ---
     print("Compiling JAX (Warmup)...")
-    S, Sw, Sd = net_jax.get_zbus_pf_inps_from_bus_df()
+    # generate pseudo inputs to trigger compilation
+    S = Sw = Sd = jnp.zeros((net_jax.Y.shape[0],), dtype=jnp.complex128)
     t0 = time.perf_counter()
-    jax_pf_fn = jax.jit(net_jax.zbus_pf)
-    _ = jax_pf_fn(S, Sw, Sd) # Run once
+    # S, Sw, Sd = net_jax.get_zbus_pf_inps_from_bus_df()
+    _ = net_jax.zbus_pf_jax(S, Sw, Sd)  # First call to trigger compilation
     t_compile = time.perf_counter() - t0
     print("JAX Compiled. Compilation Time: {:.4f} s".format(t_compile))
     
@@ -174,7 +171,7 @@ def main():
         
         t0 = time.perf_counter()
         # v_full contains history. Last element is result.
-        v_res_jax, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res, i_lines_res_rev, S_lines_res_rev = jax_pf_fn(S_loads, S_wye, S_del)
+        v_res_jax, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res, i_lines_res_rev, S_lines_res_rev = net_jax.zbus_pf_jax(S_loads, S_wye, S_del)
         S_lines_res_rev.block_until_ready() # Important for timing
         t_jax = (time.perf_counter() - t0) * 1000
         # judge whether converged
