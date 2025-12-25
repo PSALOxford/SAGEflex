@@ -130,16 +130,17 @@ def _zbus_pf_core(
     matmul_vec = lambda M, v: jnp.matmul(M, v)
     
     I_series_ij = jax.vmap(matmul_vec)(line_Yseries, V_i - V_j)
-    I_shunt_i = jax.vmap(matmul_vec)(line_Yshunt, V_i * 0.5)
-    I_shunt_j = jax.vmap(matmul_vec)(line_Yshunt, V_j * 0.5)
+    # I_shunt_i = jax.vmap(matmul_vec)(line_Yshunt, V_i * 0.5)
+    # I_shunt_j = jax.vmap(matmul_vec)(line_Yshunt, V_j * 0.5)
     
-    i_lines_res = I_series_ij + I_shunt_i
-    i_lines_res_rev = -I_series_ij + I_shunt_j
+    # i_lines_res = I_series_ij + I_shunt_i
+    # i_lines_res_rev = -I_series_ij + I_shunt_j
+    i_lines_res = I_series_ij
     
     S_lines_res = V_i * jnp.conj(i_lines_res) / 1e3
-    S_lines_res_rev = V_j * jnp.conj(i_lines_res_rev) / 1e3
+    # S_lines_res_rev = V_j * jnp.conj(i_lines_res_rev) / 1e3
     
-    return v_total_flat, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res, i_lines_res_rev, S_lines_res_rev
+    return v_total_flat, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res
 
 
 # ==============================================================================
@@ -297,7 +298,7 @@ if __name__ == "__main__":
 
     # update environment (env step)
     S_loads, S_PQ_wye, S_PQ_del = network.get_zbus_pf_inps_from_bus_df()
-    v, dv, di, i_slack, S_slack, i_lines_res, S_lines_res, i_lines_res_rev, S_lines_res_rev = network.zbus_pf_jax(S_loads, S_PQ_wye, S_PQ_del)
+    v, dv, di, i_slack, S_slack, i_lines_res, S_lines_res = network.zbus_pf_jax(S_loads, S_PQ_wye, S_PQ_del)
 
     '''
     The following content is for visualisation and analysis of the results.

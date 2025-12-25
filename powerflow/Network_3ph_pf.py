@@ -859,8 +859,7 @@ class Network_3ph:
             v_i_abc = self.v_net_res[3*bus_i_id:3*(bus_i_id+1)]
             v_j_abc = self.v_net_res[3*bus_j_id:3*(bus_j_id+1)]
             # NOTE: the previous OPLEM line current calculation is incorrect, which is updated to the following
-            i_ij_abc = np.matmul(Yshunt*0.5,v_i_abc)+np.matmul(Yseries,v_i_abc-v_j_abc)
-            i_ji_abc = np.matmul(Yshunt*0.5,v_j_abc)+np.matmul(Yseries,v_j_abc-v_i_abc)
+            i_ij_abc = np.matmul(Yseries,v_i_abc-v_j_abc)
             #For apparent power calculations, need to divided 
             #by 1e3 to go from current (A) * voltage (V) to S (kVA)
             self.res_lines_df.iloc[line_ij]= \
@@ -869,11 +868,7 @@ class Network_3ph:
                       'Sa':np.conj(i_ij_abc[0])*v_i_abc[0]/1e3,
                       'Sb':np.conj(i_ij_abc[1])*v_i_abc[1]/1e3,
                       'Sc':np.conj(i_ij_abc[2])*v_i_abc[2]/1e3,
-                      'Sa_rev':np.conj(i_ji_abc[0])*v_j_abc[0]/1e3,
-                      'Sb_rev':np.conj(i_ji_abc[1])*v_j_abc[1]/1e3,
-                      'Sc_rev':np.conj(i_ji_abc[2])*v_j_abc[2]/1e3,
                       'Ia':i_ij_abc[0],'Ib':i_ij_abc[1],'Ic':i_ij_abc[2],
-                      'Ia_rev':i_ji_abc[0],'Ib_rev':i_ji_abc[1],'Ic_rev':i_ji_abc[2],
                       'VAa':v_i_abc[0],'VAb':v_i_abc[1],'VAc':v_i_abc[2],
                       'VBa':v_j_abc[0],'VBb':v_j_abc[1],'VBc':v_j_abc[2]}
 

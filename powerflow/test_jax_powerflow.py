@@ -171,8 +171,8 @@ def main():
         
         t0 = time.perf_counter()
         # v_full contains history. Last element is result.
-        v_res_jax, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res, i_lines_res_rev, S_lines_res_rev = net_jax.zbus_pf_jax(S_loads, S_wye, S_del)
-        S_lines_res_rev.block_until_ready() # Important for timing
+        v_res_jax, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res = net_jax.zbus_pf_jax(S_loads, S_wye, S_del)
+        S_lines_res.block_until_ready() # Important for timing
         t_jax = (time.perf_counter() - t0) * 1000
         # judge whether converged
         conv_mask_jax = jnp.abs(dv_full[-1]) < TOLERANCE and jnp.abs(di_full[-1]) < TOLERANCE
@@ -199,22 +199,16 @@ def main():
         S_slack_np = net_numpy.S_net_res[:3]  # First 3 entries for slack bus
         i_lines_res_np = net_numpy.res_lines_df[['Ia', 'Ib', 'Ic']].to_numpy()
         S_lines_res_np = net_numpy.res_lines_df[['Sa', 'Sb', 'Sc']].to_numpy()
-        i_lines_res_rev_np = net_numpy.res_lines_df[['Ia_rev', 'Ib_rev', 'Ic_rev']].to_numpy()
-        S_lines_res_rev_np = net_numpy.res_lines_df[['Sa_rev', 'Sb_rev', 'Sc_rev']].to_numpy()
 
         diff_i_slack = np.abs(i_slack_np - np.array(i_slack))
         diff_S_slack = np.abs(S_slack_np - np.array(S_slack))
         diff_i_lines = np.abs(i_lines_res_np - np.array(i_lines_res))
         diff_S_lines = np.abs(S_lines_res_np - np.array(S_lines_res))
-        diff_i_lines_rev = np.abs(i_lines_res_rev_np - np.array(i_lines_res_rev))
-        diff_S_lines_rev = np.abs(S_lines_res_rev_np - np.array(S_lines_res_rev))
         max_err = max(max_err,
                       np.max(diff_i_slack),
                       np.max(diff_S_slack),
                       np.max(diff_i_lines),
-                      np.max(diff_S_lines),
-                      np.max(diff_i_lines_rev),
-                      np.max(diff_S_lines_rev))
+                      np.max(diff_S_lines),)
         
         if max_err < TOLERANCE:
             results['passed'] += 1

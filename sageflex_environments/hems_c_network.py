@@ -282,7 +282,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
         # Use simple JIT-ed function from network class
         # (Assuming network.zbus_pf_jax is pure / self-contained except for 'self' constants)
         (v_total_flat, dv, di, i_slack, S_slack, 
-         i_lines, S_lines, i_lines_rev, S_lines_rev) = self.network.zbus_pf_jax(
+         i_lines, S_lines) = self.network.zbus_pf_jax(
             S_loads_curr, S_PQ_wye_curr, S_PQ_del_curr
         )
 
