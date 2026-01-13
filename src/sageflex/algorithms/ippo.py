@@ -15,28 +15,28 @@ from ..types import Transition
 from .util import batchify, linear_schedule, unbatchify
 
 
-class IPPORunnerState(struct.PyTreeNode):
+class IPPORolloutState(struct.PyTreeNode):
     "Runner state of the IPPO algorithm"
 
-    training_iteration: int
     train_state: TrainState = struct.field(pytree_node=True)
     env_state: struct.dataclass = struct.field(pytree_node=True)
     obsv: dict[str, jnp.ndarray] = struct.field(pytree_node=True)
     rng: jnp.ndarray = struct.field(pytree_node=True)
 
 
-    def next_rng(self):
-        rng, _rng = jax.random.split(self.rng)
-        return _rng, self.replace(rng=rng)
-
-class IPPOUpdateState(struct.PyTreeNode):
+class IPPORunnerState(struct.PyTreeNode):
     "Update state of IPPO algorithm"
 
+    training_iteration: int
     train_state: TrainState = struct.field(pytree_node=True)
     traj_batch: Transition = struct.field(pytree_node=True)
     advantages: jnp.ndarray = struct.field(pytree_node=True)
     targets: jnp.ndarray = struct.field(pytree_node=True)
     rng: jnp.ndarray = struct.field(pytree_node=True)
+
+    def next_rng(self):
+        rng, _rng = jax.random.split(self.rng)
+        return _rng, self.replace(rng=rng)
 
 
 class IPPO:
@@ -132,58 +132,57 @@ class IPPO:
         )
         return total_loss, (value_loss, loss_actor, entropy, ratio)
 
-    # TRAIN LOOP
-    def _collect_trajectories(
-        self, runner_state: IPPORunnerState
-    ) -> tuple[IPPORunnerState, Transition]:
-        def _env_step(
-            runner_state: IPPORunnerState, _
-        ) -> tuple[IPPORunnerState, Transition]:
-            obs_batch = batchify(
-                runner_state.obsv, self.env.agents, self.config["NUM_ACTORS"]
-            )
-
-            # SELECT ACTION
-            rng, _rng = jax.random.split(runner_state.rng)
-            pi, value = self.network.apply(runner_state.train_state.params, obs_batch)
-            action = pi.sample(seed=_rng)
-            log_prob = pi.log_prob(action)
-            env_act = unbatchify(
-                action, self.env.agents, self.config["NUM_ENVS"], self.env.num_agents
-            )
-
-            # STEP ENV
-            rng, _rng = jax.random.split(rng)
-            rng_step = jax.random.split(_rng, self.config["NUM_ENVS"])
-            obsv, env_state, reward, done, info = jax.vmap(self.env.step)(
-                rng_step,
-                runner_state.env_state,
-                env_act,
-            )
-
-            info = jax.tree.map(lambda x: x.reshape((self.config["NUM_ACTORS"])), info)
-            transition = Transition(
-                batchify(done, self.env.agents, self.config["NUM_ACTORS"]).squeeze(),
-                action,
-                value,
-                batchify(reward, self.env.agents, self.config["NUM_ACTORS"]).squeeze(),
-                log_prob,
-                obs_batch,
-                info,
-            )
-            # TODO: check if train state really should not be updated here!
-            runner_state = runner_state.replace(
-                train_state=runner_state.train_state,
-                env_state=env_state,
-                obsv=obsv,
-                rng=rng,
-            )
-            return runner_state, transition
-
-        runner_state, traj_batch = jax.lax.scan(
-            _env_step, runner_state, None, self.config["NUM_STEPS"]
+    def _env_step(
+        self, rollout_state: IPPORolloutState, _
+    ) -> tuple[IPPORolloutState, Transition]:
+        obs_batch = batchify(
+            rollout_state.obsv, self.env.agents, self.config["NUM_ACTORS"]
         )
-        return runner_state, traj_batch
+
+        # SELECT ACTION
+        rng, _rng = jax.random.split(rollout_state.rng)
+        pi, value = self.network.apply(rollout_state.train_state.params, obs_batch)
+        action = pi.sample(seed=_rng)
+        log_prob = pi.log_prob(action)
+        env_act = unbatchify(
+            action, self.env.agents, self.config["NUM_ENVS"], self.env.num_agents
+        )
+
+        # STEP ENV
+        rng, _rng = jax.random.split(rng)
+        rng_step = jax.random.split(_rng, self.config["NUM_ENVS"])
+        obsv, env_state, reward, done, info = jax.vmap(self.env.step)(
+            rng_step,
+            rollout_state.env_state,
+            env_act,
+        )
+
+        info = jax.tree.map(lambda x: x.reshape((self.config["NUM_ACTORS"])), info)
+        transition = Transition(
+            batchify(done, self.env.agents, self.config["NUM_ACTORS"]).squeeze(),
+            action,
+            value,
+            batchify(reward, self.env.agents, self.config["NUM_ACTORS"]).squeeze(),
+            log_prob,
+            obs_batch,
+            info,
+        )
+        # TODO: check if train state really should not be updated here!
+        rollout_state = rollout_state.replace(
+            train_state=rollout_state.train_state,
+            env_state=env_state,
+            obsv=obsv,
+            rng=rng,
+        )
+        return rollout_state, transition
+
+    def _collect_trajectories(
+        self, rollout_state: IPPORolloutState
+    ) -> tuple[IPPORolloutState, Transition]:
+        rollout_state, traj_batch = jax.lax.scan(
+            self._env_step, rollout_state, None, self.config["NUM_STEPS"]
+        )
+        return rollout_state, traj_batch
 
     def _compute_advantages(self, runner_state: IPPORunnerState, traj_batch):
         last_obs_batch = batchify(
@@ -193,6 +192,9 @@ class IPPO:
             runner_state.train_state.params, last_obs_batch
         )
 
+        gamma = self.config["GAMMA"]
+        lam = self.config["GAE_LAMBDA"]
+
         def _calculate_gae(traj_batch, last_val):
             def _get_advantages(gae_and_next_value, transition):
                 gae, next_value = gae_and_next_value
@@ -201,14 +203,8 @@ class IPPO:
                     transition.value,
                     transition.reward,
                 )
-                delta = reward + self.config["GAMMA"] * next_value * (1 - done) - value
-                gae = (
-                    delta
-                    + self.config["GAMMA"]
-                    * self.config["GAE_LAMBDA"]
-                    * (1 - done)
-                    * gae
-                )
+                delta = reward + gamma * next_value * (1 - done) - value
+                gae = delta + gamma * lam * (1 - done) * gae
                 return (gae, value), gae
 
             _, advantages = jax.lax.scan(
@@ -222,13 +218,13 @@ class IPPO:
 
         return _calculate_gae(traj_batch, last_val)
 
-    def setup(self) -> IPPORunnerState:
+    def setup(self) -> IPPORolloutState:
         self._create_init_network_states()
         return self._create_init_runner_state()
 
     def _update_epoch(
-        self, update_state: IPPOUpdateState, _
-    ) -> tuple[IPPOUpdateState, dict]:
+        self, update_state: IPPORunnerState, _
+    ) -> tuple[IPPORunnerState, dict]:
         def _update_minbatch(train_state, batch_info):
             traj_batch, advantages, targets = batch_info
             grad_fn = jax.value_and_grad(self._loss_fn, has_aux=True)
@@ -266,17 +262,11 @@ class IPPO:
         train_state, loss_info = jax.lax.scan(
             _update_minbatch, update_state.train_state, minibatches
         )
-        update_state = IPPOUpdateState(
-            train_state,
-            update_state.traj_batch,
-            update_state.advantages,
-            update_state.targets,
-            rng,
-        )
+        update_state = update_state.replace(train_state=train_state, rng=rng)
         return update_state, loss_info
 
     def _training_iteration(
-        self, runner_state: IPPORunnerState
+        self, runner_state: IPPORunnerState, _
     ) -> tuple[IPPORunnerState, dict]:
         _, runner_state = runner_state.next_rng()
         rollout_state, traj_batch = self._collect_trajectories(runner_state)
@@ -287,11 +277,16 @@ class IPPO:
             rng=rollout_state.rng,
         )
         advantages, targets = self._compute_advantages(runner_state, traj_batch)
-        init_update_state = IPPOUpdateState(
-            runner_state.train_state, traj_batch, advantages, targets, runner_state.rng
+        update_state = IPPORunnerState(
+            runner_state.training_iteration,
+            runner_state.train_state,
+            traj_batch,
+            advantages,
+            targets,
+            runner_state.rng,
         )
         update_state, loss_info = jax.lax.scan(
-            self._update_epoch, init_update_state, length=self.config["UPDATE_EPOCHS"]
+            self._update_epoch, update_state, length=self.config["UPDATE_EPOCHS"]
         )
         metric = traj_batch.info
 
@@ -310,13 +305,13 @@ class IPPO:
         )
         return runner_state, metric
 
-
     @partial(jax.jit, static_argnums=0)
     def train(self) -> tuple[IPPORunnerState, dict]:
         runner_state = self.setup()
         runner_state, metrics = jax.lax.scan(
-            lambda s, _: self._training_iteration(s),
+            self._training_iteration,
             runner_state,
+            None,
             length=self.config["NUM_UPDATES"],
         )
         return runner_state, metrics
