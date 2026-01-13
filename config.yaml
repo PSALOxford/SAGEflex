@@ -1,16 +1,16 @@
 # HEMS environment configuration for JaxMARL with IPPO
-ENV_NAME: "SimpleHEMS-d"
+ENV_NAME: "SimpleHEMS-d" 
 ALGORITHM: IPPO
 ENV_KWARGS:
-  num_agents: 3
+  num_agents: 4
   dt: 0.5 
 
 # PPO training parameters
 TOTAL_TIMESTEPS: 2e6
-NUM_ENVS: 10
-NUM_STEPS: 480 # the number of steps per environment per update
-NUM_MINIBATCHES: 10
-UPDATE_EPOCHS: 4 # the number of epochs to update the policy after collecting the NUM_STEPS data
+NUM_ENVS: 4
+NUM_STEPS: 240 # the number of steps per environment per update
+NUM_MINIBATCHES: 4
+UPDATE_EPOCHS: 10 # the number of epochs to update the policy after collecting the NUM_STEPS data
 LR: 3e-4
 ANNEAL_LR: False #
 GAMMA: 0.9999
@@ -19,7 +19,7 @@ CLIP_EPS: 0.2
 ENT_COEF: 0.01
 VF_COEF: 0.25
 MAX_GRAD_NORM: 0.5
-ACTIVATION: "relu"
+ACTIVATION: "tanh"
 SAVE_PATH: "models/hems_ppo_d"
 
 # seed and logging configuration
