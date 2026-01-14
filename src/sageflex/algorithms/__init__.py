@@ -4,6 +4,7 @@ import time
 import jax
 import os
 from pathlib import Path
+from pprint import pprint
 
 import hydra
 import wandb
@@ -40,6 +41,8 @@ def main(config):
     print(
         f"Training completed in {time.time() - start_time:.2f} seconds, the number of env interaction steps is {config['TOTAL_TIMESTEPS']}."
     )
+    print("RETURNS:")
+    print(metrics["returned_episode_returns"])
 
     # # save the trained model
     # final_runner_state_seed0 = jax.tree_util.tree_map(
@@ -67,7 +70,7 @@ def main(config):
 
     # plotting the results
     plt.figure(figsize=(8, 5))
-    plt.plot(metrics["returned_episode_returns"].mean(axis=0))
+    plt.plot(metrics["returned_episode_returns"])
     plt.savefig(f"ippo_ff_{config['ENV_NAME']}.png")
     plt.xlabel("Updates")
     plt.ylabel("Returns")
