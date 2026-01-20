@@ -12,7 +12,7 @@ from jaxmarl.wrappers.baselines import LogWrapper  # use the LogWrapper from jax
 
 from ..registry import make_env
 from ..types import Transition
-from .util import batchify, linear_schedule, unbatchify
+from .util import batchify, linear_schedule, unbatchify, gae
 
 
 class IPPORolloutState(struct.PyTreeNode):
@@ -192,32 +192,11 @@ class IPPO:
         _, last_val = self.network.apply(
             runner_state.train_state.params, last_obs_batch
         )
-
-        gamma = self.config["GAMMA"]
-        lam = self.config["GAE_LAMBDA"]
-
-        def _calculate_gae(traj_batch, last_val):
-            def _get_advantages(gae_and_next_value, transition):
-                gae, next_value = gae_and_next_value
-                done, value, reward = (
-                    transition.done,
-                    transition.value,
-                    transition.reward,
-                )
-                delta = reward + gamma * next_value * (1 - done) - value
-                gae = delta + gamma * lam * (1 - done) * gae
-                return (gae, value), gae
-
-            _, advantages = jax.lax.scan(
-                _get_advantages,
-                (jnp.zeros_like(last_val), last_val),
-                traj_batch,
-                reverse=True,
-                unroll=8,
-            )
-            return advantages, advantages + traj_batch.value  # advantages, targets
-
-        return _calculate_gae(traj_batch, last_val)
+        gamma = jnp.asarray(self.config["GAMMA"], dtype=last_val.dtype)
+        lam = jnp.asarray(self.config["GAE_LAMBDA"], dtype=last_val.dtype)
+        return gae(
+            traj_batch, last_val, gamma, lam
+        )
 
     def setup(self) -> IPPORolloutState:
         self._create_init_network_states()

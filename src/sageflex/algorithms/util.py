@@ -4,7 +4,6 @@ import jax
 import jax.numpy as jnp
 import chex
 from optax import Schedule
-from typing import Mapping
 
 
 def pad(z: jnp.ndarray, length: int) -> jnp.ndarray:
@@ -23,10 +22,54 @@ def batchify(x: dict[str, jax.Array], agent_list: list[str], num_actors: int):
 
 
 def unbatchify(
-        x: jax.Array, agent_list: list[str], num_envs: int, num_agents: int
+    x: jax.Array, agent_list: list[str], num_envs: int, num_agents: int
 ) -> dict[str, jax.Array]:
     x = x.reshape((num_agents, num_envs, -1))
     return {a: x[i] for i, a in enumerate(agent_list)}
+
+
+def gae(
+    traj_batch, last_val, gamma: float, lam: float
+) -> tuple[chex.Array, chex.Array]:
+    """Generalised Advantage Estimate computation
+
+    Parameters
+    ----------
+    traj_batch
+        Trajectory to compute GAE on
+    last_val
+        Last value
+    gamma
+        Discount factor for future awards
+    lam
+        Hyperparameter that controls the trade-off between bias
+        and variance in the advantage estimate
+
+    Returns
+    -------
+    tuple[chex.Array, chex.Array]
+        Tuple of advantages and targets
+    """
+
+    def _get_advantages(gae_and_next_value, transition):
+        gae, next_value = gae_and_next_value
+        done, value, reward = (
+            transition.done,
+            transition.value,
+            transition.reward,
+        )
+        delta = reward + gamma * next_value * (1 - done) - value
+        gae = delta + gamma * lam * (1 - done) * gae
+        return (gae, value), gae
+
+    _, advantages = jax.lax.scan(
+        _get_advantages,
+        (jnp.zeros_like(last_val), last_val),
+        traj_batch,
+        reverse=True,
+        unroll=8,
+    )
+    return advantages, advantages + traj_batch.value  # advantages, targets
 
 
 def linear_schedule(config: dict) -> Schedule:
@@ -37,4 +80,5 @@ def linear_schedule(config: dict) -> Schedule:
             / config["NUM_UPDATES"]
         )
         return config["LR"] * frac
+
     return lr
