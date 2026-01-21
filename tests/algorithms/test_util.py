@@ -3,7 +3,8 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
-from sageflex.algorithms.util import batchify, unbatchify
+from sageflex.algorithms.util import batchify, unbatchify, gae
+from sageflex.types import Transition
 
 
 def test_batchify_equal_dims():
@@ -98,3 +99,62 @@ def test_roundtrip_batchify_unbatchify_with_padding():
     # out['x'] will have been padded to feat_y; check the original part matches
     np.testing.assert_array_equal(np.asarray(out["x"])[:, :feat_x], x["x"])
     np.testing.assert_array_equal(np.asarray(out["y"]), x["y"])
+
+
+def test_gae():
+    gamma = 0.9
+    lam = 0.95
+
+    T = 3  # number of timesteps
+
+    done = jnp.array([0.0, 0.0, 1.0], dtype=jnp.float32)
+    value = jnp.array([0.5, 0.5, 0.5], dtype=jnp.float32)
+    reward = jnp.array([1.0, 1.0, 1.0], dtype=jnp.float32)
+
+    # Placeholder arrays for the other fields; shapes must be time-major.
+    action = jnp.zeros((T, 1), dtype=jnp.float32)
+    log_prob = jnp.zeros((T,), dtype=jnp.float32)
+    # obs: (T, obs_dim=3)
+    obs = jnp.zeros((T, 3), dtype=jnp.float32)
+    info = jnp.zeros((T,), dtype=jnp.float32)
+
+    traj = Transition(
+        done=done,
+        action=action,
+        value=value,
+        reward=reward,
+        log_prob=log_prob,
+        obs=obs,
+        info=info,
+    )
+
+    last_val = jnp.array(0.0, dtype=jnp.float32)
+
+    advantages, targets = gae(
+        traj,
+        last_val,
+        gamma=jnp.asarray(gamma, jnp.float32),
+        lam=jnp.asarray(lam, jnp.float32),
+    )
+
+    # t=2 (done=1):
+    #   delta2 = r2 + gamma*nextV*(1-done2) - V2 = 1 + 0 - 0.5 = 0.5
+    #   gae2   = delta2 + gamma*lam*(1-done2)*gae_next = 0.5 + 0 = 0.5
+    #
+    # t=1 (done=0), nextV = V2 = 0.5:
+    #   delta1 = 1 + 0.9*0.5 - 0.5 = 0.95
+    #   gae1   = 0.95 + 0.9*0.95*gae2 = 0.95 + 0.855*0.5 = 1.3775
+    #
+    # t=0 (done=0), nextV = V1 = 0.5:
+    #   delta0 = 1 + 0.9*0.5 - 0.5 = 0.95
+    #   gae0   = 0.95 + 0.9*0.95*gae1 = 0.95 + 0.855*1.3775 = 2.1272625
+    expected_adv = np.array([2.1277625, 1.3775, 0.5], dtype=np.float32)
+    expected_tgt = expected_adv + np.array([0.5, 0.5, 0.5], dtype=np.float32)
+
+    assert advantages.shape == (T,)
+    assert targets.shape == (T,)
+
+    np.testing.assert_allclose(
+        np.asarray(advantages), expected_adv, rtol=1e-6, atol=1e-6
+    )
+    np.testing.assert_allclose(np.asarray(targets), expected_tgt, rtol=1e-6, atol=1e-6)
