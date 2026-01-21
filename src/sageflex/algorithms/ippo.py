@@ -35,9 +35,9 @@ class IPPOUpdateState(struct.PyTreeNode):
     training_iteration: int
     train_state: TrainState = struct.field(pytree_node=True)
     traj_batch: Transition = struct.field(pytree_node=True)
-    advantages: jnp.ndarray = struct.field(pytree_node=True)
-    targets: jnp.ndarray = struct.field(pytree_node=True)
-    rng: jnp.ndarray = struct.field(pytree_node=True)
+    advantages: jax.Array = struct.field(pytree_node=True)
+    targets: jax.Array = struct.field(pytree_node=True)
+    rng: jax.Array = struct.field(pytree_node=True)
 
 
 class IPPO:
@@ -185,12 +185,12 @@ class IPPO:
         )
         return rollout_state, traj_batch
 
-    def _compute_advantages(self, runner_state: IPPOUpdateState, traj_batch):
+    def _compute_advantages(self, rollout_state: IPPORolloutState, traj_batch):
         last_obs_batch = batchify(
-            runner_state.obsv, self.env.agents, self.config["NUM_ACTORS"]
+            rollout_state.obsv, self.env.agents, self.config["NUM_ACTORS"]
         )
         _, last_val = self.network.apply(
-            runner_state.train_state.params, last_obs_batch
+            rollout_state.train_state.params, last_obs_batch
         )
         gamma = jnp.asarray(self.config["GAMMA"], dtype=last_val.dtype)
         lam = jnp.asarray(self.config["GAE_LAMBDA"], dtype=last_val.dtype)
@@ -279,7 +279,7 @@ class IPPO:
         return rollout_state, metric
 
     @partial(jax.jit, static_argnums=0)
-    def train(self) -> tuple[IPPOUpdateState, dict]:
+    def train(self) -> tuple[IPPORolloutState, dict]:
         rollout_state = self.setup()
         rollout_state, metrics = jax.lax.scan(
             self._training_iteration,

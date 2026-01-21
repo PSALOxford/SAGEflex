@@ -29,8 +29,8 @@ def unbatchify(
 
 
 def gae(
-    traj_batch, last_val, gamma: float, lam: float
-) -> tuple[chex.Array, chex.Array]:
+    traj_batch, last_val, gamma: jax.Array, lam: jax.Array
+) -> tuple[jax.Array, jax.Array]:
     """Generalised Advantage Estimate computation
 
     Parameters
@@ -40,10 +40,10 @@ def gae(
     last_val
         Last value
     gamma
-        Discount factor for future awards
+        Discount factor for future awards, scalar (0-D) array
     lam
         Hyperparameter that controls the trade-off between bias
-        and variance in the advantage estimate
+        and variance in the advantage estimate, scalar (0-D) array
 
     Returns
     -------
