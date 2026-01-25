@@ -54,9 +54,9 @@ class SimpleHEMS_Network(MultiAgentEnv):
     ):
         self.num_agents = num_agents
 
-        self.reward_scaler = 60.
+        self.reward_scaler = 200.
         battery_capacity = battery_capacity * self.reward_scaler
-        solar_capacity = solar_capacity * self.reward_scaler
+        # solar_capacity = solar_capacity * self.reward_scaler
         
         # Ensure capacity arrays match num_agents and are float32
         if len(battery_capacity) != num_agents:
@@ -87,15 +87,18 @@ class SimpleHEMS_Network(MultiAgentEnv):
         self.observation_spaces = {i: Box(-jnp.inf, jnp.inf, (5,)) for i in self.agents}
 
         # --- Data Generation (ensure float32) ---
-        self.import_price, self.export_price = self.generate_price_profile_real()
+        self.import_price, self.export_price = self.generate_price_profile_simple()
         self.solar_profile = self.generate_solar_profile_simple()
         self.demand_profile = self.generate_demand_profile_simple(self.import_price)
         
         # Cast data to float32
         self.import_price = self.import_price.astype(jnp.float32)
         self.export_price = self.export_price.astype(jnp.float32)
-        self.solar_profile = self.solar_profile.astype(jnp.float32)
-        self.demand_profile = self.demand_profile.astype(jnp.float32)
+
+        solar_demand_scaler = 0.5
+
+        self.solar_profile = self.solar_profile.astype(jnp.float32) * solar_demand_scaler
+        self.demand_profile = self.demand_profile.astype(jnp.float32) * solar_demand_scaler
 
         if mode == "train":
             self.import_price = self.import_price[:self.train_size, ...]
@@ -112,9 +115,9 @@ class SimpleHEMS_Network(MultiAgentEnv):
 
         # --- Penalty Coefficients (float32) ---
         self.flow_penalty_coeff = (self.import_price.max() * 0.0).astype(jnp.float32)
-        self.voltage_penalty_coeff = (self.import_price.max() * 6000.0).astype(jnp.float32) # 6000
+        self.voltage_penalty_coeff = (self.import_price.max() * 20000000.0).astype(jnp.float32) # 6000
         self.soc_end_penalty_coeff = (self.import_price.max() * 5).astype(jnp.float32)
-        self.soc_t_penalty_coeff = (self.import_price.max() * 0).astype(jnp.float32)
+        self.soc_t_penalty_coeff = (self.import_price.max() * 0.5).astype(jnp.float32)
 
         self._init_network(network_seed)
         # scale down the network base load
@@ -337,9 +340,9 @@ class SimpleHEMS_Network(MultiAgentEnv):
         # Voltage Penalty
         # Violation: V < 0.95 or V > 1.05
         # Sum of squared violations
-        v_lower_vio = jnp.maximum(0, self.network.vmin - v_valid)
-        v_upper_vio = jnp.maximum(0, v_valid - self.network.vmax)
-        total_v_penalty = jnp.sum(v_lower_vio + v_upper_vio) * self.voltage_penalty_coeff
+        v_lower_vio = jnp.maximum(0, jnp.min(self.network.vmin - v_valid)) # jnp.maximum(0, self.network.vmin - v_valid)
+        v_upper_vio = jnp.maximum(0, jnp.max(v_valid - self.network.vmax)) # jnp.maximum(0, v_valid - self.network.vmax)
+        total_v_penalty = jnp.sum(v_lower_vio + v_upper_vio)**2 * self.voltage_penalty_coeff
         
         # # Thermal Penalty
         # i_vio = jnp.maximum(0, i_mag - I_RATING)
@@ -434,7 +437,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
         # Fallback data
         import_price = jnp.array([0.2]*5 + [0.6]*2 + [0.9]*2 + [0.6]*3 + [0.4]*3 + [0.6]*3 + [0.9]*2 + [0.6]*2 + [0.2]*2)
         import_price = jnp.repeat(import_price, int(round(1/self.dt)))
-        import_price = import_price.reshape(1, 1, -1).repeat(self.data_size, axis=0).repeat(self.num_agents, axis=1)
+        import_price = import_price.reshape(1, 1, -1).repeat(self.data_size, axis=0).repeat(self.num_agents, axis=1) / 10
         return import_price, import_price/2
 
     def generate_solar_profile_simple(self) -> jnp.ndarray:
@@ -442,7 +445,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
                                1, 6, 10, 10, 11, 12, 11, 7,
                                2, 1, 1, 1, 1, 0.0, 0.0, 0.0]) / 3
         solar_profile = jnp.interp(jnp.linspace(0, 23, self.episode_length), jnp.arange(24), solar_profile)
-        solar_profile = solar_profile.reshape(1, -1).repeat(self.num_agents, axis=0) * self.solar_capacity.reshape([-1, 1]) / 10
+        solar_profile = solar_profile.reshape(1, -1).repeat(self.num_agents, axis=0) * self.solar_capacity.reshape([-1, 1]) * self.battery_capacity.reshape([-1, 1]) / 800
         key = jax.random.PRNGKey(0)
         random_factors = jax.random.uniform(key, shape=solar_profile.shape, minval=0.8, maxval=1.2)
         solar_profile = solar_profile * random_factors
@@ -452,7 +455,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
     def generate_demand_profile_simple(self, import_price) -> jnp.ndarray:
         # Basic approx based on price shape (high price ~ high demand)
         base_shape = import_price[0, :, :] 
-        demand_profile = base_shape * 1.5 * self.battery_capacity.reshape([-1, 1])
+        demand_profile = base_shape * .5 * self.battery_capacity.reshape([-1, 1])
         key = jax.random.PRNGKey(1)
         random_factors = jax.random.uniform(key, shape=demand_profile.shape, minval=0.8, maxval=1.2)
         demand_profile = demand_profile * random_factors

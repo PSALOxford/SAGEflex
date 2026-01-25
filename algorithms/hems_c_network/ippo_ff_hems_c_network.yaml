@@ -6,8 +6,8 @@ ENV_KWARGS:
   network_seed: 42 # Seed for fixing grid topology
 
 # PPO training parameters
-TOTAL_TIMESTEPS: 2e5
-NUM_ENVS: 4
+TOTAL_TIMESTEPS: 1e7
+NUM_ENVS: 256
 NUM_STEPS: 240 # the number of steps per environment per update
 NUM_MINIBATCHES: 4
 UPDATE_EPOCHS: 10 # the number of epochs to update the policy after collecting the NUM_STEPS data
