@@ -251,7 +251,7 @@ class IPPO(Algorithm):
         return ippo_state, loss_info
 
     def _training_iteration(
-        self, ippo_state: IPPOState, _
+        self, ippo_state: IPPOState
     ) -> tuple[IPPOState, dict]:#
         rollout_state = ippo_state.rollout_state.replace(params=ippo_state.optax_state.params)
         rollout_state, traj_batch = self._collect_trajectories(rollout_state)

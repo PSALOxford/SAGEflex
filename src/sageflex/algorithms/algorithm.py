@@ -44,20 +44,25 @@ class Algorithm(ABC):
         """Perform a single training iteration. """
         pass
 
-    @partial(jax.jit, static_argnums=0)
     def train(self) -> tuple[AlgorithmState, dict]:
         algorithm_state = self.initialise()
 
-        def _train_step_with_cbs(algorithm_state):
+        self.callbacks.on_training_start(algorithm_state)
+
+        @jax.jit
+        def _train_step_with_cbs(algorithm_state, _):
             self.callbacks.on_iteration_start(algorithm_state)
             algorithm_state, metrics = self._training_iteration(algorithm_state)
             self.callbacks.on_iteration_end(algorithm_state, metrics)
             return algorithm_state, metrics
 
         algorithm_state, metrics = jax.lax.scan(
-            self._training_iteration,
+            _train_step_with_cbs,
             algorithm_state,
             None,
             length=self.config["NUM_UPDATES"],
         )
+
+        self.callbacks.on_training_end(algorithm_state)
+
         return algorithm_state, metrics

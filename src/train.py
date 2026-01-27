@@ -9,7 +9,6 @@ Usage:
 """
 
 import argparse
-import logging
 import os
 import sys
 import time
@@ -18,20 +17,12 @@ from pprint import pprint
 
 import jax
 import matplotlib.pyplot as plt
-import wandb
 from flax.training import checkpoints
 from omegaconf import OmegaConf
 
 import sageflex
 from sageflex.algorithms.ippo import IPPO
 from sageflex.algorithms.callback.wandb_cb import WandbCallback
-
-
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s - %(levelname)s - %(message)s"
-)
-logger = logging.getLogger(__name__)
 
 
 def load_config(config_path: str) -> dict:
@@ -48,7 +39,7 @@ def load_config(config_path: str) -> dict:
     if not config_path.exists():
         raise FileNotFoundError(f"Configuration file not found: {config_path}")
     
-    logger.info(f"Loading configuration from: {config_path}")
+    print(f"Loading configuration from: {config_path}")
     config = OmegaConf.load(config_path)
     config_dict = OmegaConf.to_container(config, resolve=True)
     
@@ -80,14 +71,14 @@ def train(config: dict) -> None:
     Args:
         config: Configuration dictionary
     """
-    logger.info("Starting training...")
-    logger.info("Configuration:")
+    print("Starting training...")
+    print("Configuration:")
     pprint(config)
     
     # Initialize random number generator
     rng = jax.random.PRNGKey(config.get("SEED", 42))
     rngs = jax.random.split(rng, config.get("NUM_SEEDS", 1))
-    logger.info(f"Using seed: {config.get('SEED', 42)}")
+    print(f"Using seed: {config.get('SEED', 42)}")
     
     # Create and train IPPO agent
     start_time = time.time()
@@ -95,46 +86,7 @@ def train(config: dict) -> None:
     ippo = IPPO(config, callbacks=callbacks)
     out, metrics = ippo.train()
     elapsed_time = time.time() - start_time
-    
-    logger.info(f"Training completed in {elapsed_time:.2f} seconds")
-    logger.info(f"Total environment interaction steps: {config['TOTAL_TIMESTEPS']}")
-    logger.info(f"Average returns: {metrics['returned_episode_returns'].mean():.2f}")
-    
-    # Save trained model
-    final_train_state = out.optax_state
-    relative_save_path = config.get("SAVE_PATH", "models/hems_ppo")
-    absolute_save_path = os.path.abspath(relative_save_path)
-    os.makedirs(absolute_save_path, exist_ok=True)
-    
-    checkpoints.save_checkpoint(
-        ckpt_dir=absolute_save_path,
-        target=final_train_state.params,
-        step=int(config["TOTAL_TIMESTEPS"]),
-        overwrite=True,
-    )
-    logger.info(f"Model saved to: {absolute_save_path}")
-    
-    # Plot results
-    plot_path = f"ippo_ff_{config['ENV_NAME']}.png"
-    plt.figure(figsize=(10, 6))
-    plt.plot(metrics["returned_episode_returns"], linewidth=2)
-    plt.xlabel("Updates", fontsize=12)
-    plt.ylabel("Returns", fontsize=12)
-    plt.title(f"IPPO on {config['ENV_NAME']}", fontsize=14)
-    plt.grid(True, alpha=0.3)
-    plt.tight_layout()
-    plt.savefig(plot_path, dpi=150)
-    logger.info(f"Plot saved to: {plot_path}")
-    
-    # Log to WandB
-    wandb.log({
-        "final_returns_mean": metrics["returned_episode_returns"].mean(),
-        "training_time_seconds": elapsed_time,
-        "plot": wandb.Image(plot_path),
-    })
-    wandb.finish()
-    
-    logger.info("Training pipeline completed successfully!")
+    print(f"Training completed in {elapsed_time:.2f} seconds")
 
 
 def main():
