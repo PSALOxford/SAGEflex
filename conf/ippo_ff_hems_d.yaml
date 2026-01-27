@@ -5,6 +5,7 @@ ENV_KWARGS:
   dt: 0.5 
 
 # PPO training parameters
+ALGORITHM: "IPPO"
 TOTAL_TIMESTEPS: 2e6
 NUM_ENVS: 10
 NUM_STEPS: 480 # the number of steps per environment per update
@@ -26,6 +27,6 @@ SEED: 42
 NUM_SEEDS: 1 # set to 1 for single seed runs, above 1 for multiple seed runs
 
 # Weights & Biases (WandB) configuration
-ENTITY: "local"  # <-- wandb entity (username or team name)
+# ENTITY: "local"  # <-- wandb entity (username or team name)
 PROJECT: "jaxmarl-hems-ppo-d" # <-- project name
 WANDB_MODE: "online" # set to "offline" if you don't want to log to WandB

@@ -23,8 +23,4 @@ def make_env(config: dict):
             f"Environment {name!r} not registered, use sageflex.registry.register_env() as a decorator"
         )
     env_cls = ENVS[name]
-    if "make_network" not in dir(env_cls):
-        raise NotImplementedError(
-            "Not a valid SAGEflex environment, must have make_network() implemented"
-        )
     return env_cls(**config["ENV_KWARGS"])

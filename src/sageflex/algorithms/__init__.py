@@ -48,7 +48,7 @@ def main(config):
     # final_runner_state_seed0 = jax.tree_util.tree_map(
     #     lambda x: x[0], out.train_state
     # )
-    final_train_state = out.train_state
+    final_train_state = out.optax_state
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
     # 1. get the relative save path from the config

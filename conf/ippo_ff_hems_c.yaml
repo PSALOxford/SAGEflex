@@ -5,6 +5,7 @@ ENV_KWARGS:
   dt: 0.5 
 
 # PPO training parameters
+ALGORITHM: "IPPO"
 TOTAL_TIMESTEPS: 2e6
 NUM_ENVS: 4
 NUM_STEPS: 240 # the number of steps per environment per update

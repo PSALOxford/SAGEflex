@@ -14,7 +14,6 @@ import numpy as np
 import chex
 from jaxmarl.environments.spaces import Box, Discrete
 from jaxmarl.environments.multi_agent_env import MultiAgentEnv
-from flax.linen.initializers import constant, orthogonal
 
 from ..types import RLStep
 from ..types.hems import HEMSState, HEMSParams
@@ -23,46 +22,7 @@ from ..data.profiles import price_profile, solar_profile, demand_profile
 import matplotlib.pyplot as plt
 
 
-# --- CHANGE START ---
-class ActorCritic(nn.Module):
-    action_dim: int
-    activation: str = "tanh"
-
-    @nn.compact
-    def __call__(self, x):
-        if self.activation == "relu":
-            activation = nn.relu
-        else:
-            activation = nn.tanh
-        actor_mean = nn.Dense(
-            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
-        )(x)
-        actor_mean = activation(actor_mean)
-        actor_mean = nn.Dense(
-            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
-        )(actor_mean)
-        actor_mean = activation(actor_mean)
-        actor_mean = nn.Dense(
-            self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0)
-        )(actor_mean)
-        pi = distrax.Categorical(logits=actor_mean)
-
-        critic = nn.Dense(
-            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
-        )(x)
-        critic = activation(critic)
-        critic = nn.Dense(
-            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
-        )(critic)
-        critic = activation(critic)
-        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(
-            critic
-        )
-
-        return pi, jnp.squeeze(critic, axis=-1)
-
-
-@register_env("SimpleHEMS-d")
+@register_env("SimpleHEMS-d-v0")
 class SimpleHEMS_d(MultiAgentEnv):
     def __init__(
         self,
@@ -103,11 +63,6 @@ class SimpleHEMS_d(MultiAgentEnv):
 
         self.soc_end_penalty_coeff = self.import_price.max() * 3
         self.soc_t_penalty_coeff = self.import_price.max() * 0
-
-    def make_network(self, config: dict) -> nn.Module:
-        return ActorCritic(
-            self.action_spaces[self.agents[0]].n, activation=config["ACTIVATION"]
-        )
 
     @partial(jax.jit, static_argnums=(0,))
     def reset(self, key: chex.PRNGKey) -> Tuple[Dict[str, chex.Array], HEMSState]:
