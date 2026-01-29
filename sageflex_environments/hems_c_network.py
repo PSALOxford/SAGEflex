@@ -115,7 +115,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
 
         # --- Penalty Coefficients (float32) ---
         self.flow_penalty_coeff = (self.import_price.max() * 0.0).astype(jnp.float32)
-        self.voltage_penalty_coeff = (self.import_price.max() * 20000000.0).astype(jnp.float32) # 6000
+        self.voltage_penalty_coeff = (self.import_price.max() * 1000000.0).astype(jnp.float32) # 6000
         self.soc_end_penalty_coeff = (self.import_price.max() * 5).astype(jnp.float32)
         self.soc_t_penalty_coeff = (self.import_price.max() * 0.5).astype(jnp.float32)
 
@@ -342,7 +342,7 @@ class SimpleHEMS_Network(MultiAgentEnv):
         # Sum of squared violations
         v_lower_vio = jnp.maximum(0, jnp.min(self.network.vmin - v_valid)) # jnp.maximum(0, self.network.vmin - v_valid)
         v_upper_vio = jnp.maximum(0, jnp.max(v_valid - self.network.vmax)) # jnp.maximum(0, v_valid - self.network.vmax)
-        total_v_penalty = jnp.sum(v_lower_vio + v_upper_vio)**2 * self.voltage_penalty_coeff
+        total_v_penalty = jnp.sum(v_lower_vio + v_upper_vio) * self.voltage_penalty_coeff
         
         # # Thermal Penalty
         # i_vio = jnp.maximum(0, i_mag - I_RATING)

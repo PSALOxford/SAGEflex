@@ -94,9 +94,23 @@ def unbatchify(x: jnp.ndarray, agent_list, num_envs, num_actors):
 def make_train(config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
+
+    num_single_step_data = config['NUM_ACTORS'] * config['NUM_MINIBATCHES']
+    config['TOTAL_BATCH_SIZE'] = num_single_step_data * max(config['TARGET_TOTAL_BATCH_SIZE'] // num_single_step_data, 1)
+    config['NUM_STEPS'] = config['TOTAL_BATCH_SIZE'] // config["NUM_ACTORS"] # the number of steps per environment per update
     config["NUM_UPDATES"] = (
         config["TOTAL_TIMESTEPS"] // config["NUM_STEPS"] // config["NUM_ENVS"]
     )
+
+    # print NUM_STEPS and prompt warning if this is smaller than the environment episode length
+    jax.debug.print(f"\n*******************************************************")
+    episode_length = env.episode_length
+    jax.debug.print(f"The agents will update every {config['NUM_STEPS']} steps of interaction per environment.")
+    jax.debug.print(f"The environment episode length is {episode_length} steps.")
+    if config["NUM_STEPS"] < episode_length:
+        jax.debug.print("*** Warning: NUM_STEPS is smaller than the environment episode length. Consider increasing NUM_STEPS for better performance!!!")
+    jax.debug.print(f"*******************************************************\n")
+
     config["MINIBATCH_SIZE"] = (
         config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
     )
@@ -132,8 +146,8 @@ def make_train(config):
         rng, _rng = jax.random.split(rng)
         reset_rng = jax.random.split(_rng, config["NUM_ENVS"])
         obsv, env_state = jax.vmap(env.reset)(reset_rng)
-        # set the initial env_state data_idx to zero
-        env_state = env_state.replace(env_state=env_state.env_state.replace(data_idx=jnp.zeros((config["NUM_ENVS"],), dtype=jnp.int32)))
+        # set the initial env_state data_idx to zero, enforcing all parallel envs to start from day 0
+        # env_state = env_state.replace(env_state=env_state.env_state.replace(data_idx=jnp.zeros((config["NUM_ENVS"],), dtype=jnp.int32)))
         
         # TRAIN LOOP
         def _update_step(runner_state, unused):
@@ -304,11 +318,17 @@ def make_train(config):
             metric = traj_batch.info
             rng = update_state[-1]
 
+            # Log metrics
             r0 = {"ratio0": loss_info["ratio"][0,0].mean()}
             # jax.debug.print('ratio0 {x}', x=r0["ratio0"])
             loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
             metric = jax.tree.map(lambda x: x.mean(), metric)
             metric = {**metric, **loss_info, **r0}
+            # the return needs to be updated to be the average of those actual episode returns
+            returns = traj_batch.info["returned_episode_returns"]
+            mask = traj_batch.info["returned_episode"]
+            metric["returned_episode_returns"] = (returns * mask).sum() / (mask.sum() + 1e-9)
+
             jax.experimental.io_callback(callback, None, metric)
             runner_state = (train_state, env_state, last_obs, rng)
             return runner_state, metric
@@ -347,7 +367,9 @@ def main(config):
     start_time = time.time()
     train_jit = jax.jit(make_train(config))
     out = jax.vmap(train_jit)(rngs)
+    print(f'\n******************************************************')
     print(f"Training completed in {time.time() - start_time:.2f} seconds, the number of env interaction steps is {config['TOTAL_TIMESTEPS']}.")
+    print(f'******************************************************\n')
 
     # save the trained model
     final_runner_state_seed0 = jax.tree_util.tree_map(lambda x: x[0], out["runner_state"])
