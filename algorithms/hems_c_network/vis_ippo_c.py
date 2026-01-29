@@ -116,7 +116,7 @@ def main(config):
     # 4. Run a rollout
     key = jax.random.PRNGKey(0) # Seed for rollout
     # Choose a specific data day for consistency
-    obs, state = env.reset_withid(key, data_idx=2)
+    obs, state = env.reset(key, data_idx=2)
 
     # Initialize history lists (Including new Network/Voltage metrics)
     soc_hist = []

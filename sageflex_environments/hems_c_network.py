@@ -10,7 +10,7 @@ from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 import chex
 from jaxmarl.environments.spaces import Box
 from flax import struct
-from typing import Tuple, Optional, Dict
+from typing import Tuple, Optional, Dict, Union
 from functools import partial
 import matplotlib.pyplot as plt
 import matplotlib
@@ -100,13 +100,15 @@ class SimpleHEMS_Network(MultiAgentEnv):
         self.solar_profile = self.solar_profile.astype(jnp.float32) * solar_demand_scaler
         self.demand_profile = self.demand_profile.astype(jnp.float32) * solar_demand_scaler
 
-        if mode == "train":
+        self.mode = mode
+
+        if self.mode == "train":
             self.import_price = self.import_price[:self.train_size, ...]
             self.export_price = self.export_price[:self.train_size, ...]
             self.solar_profile = self.solar_profile[:self.train_size, ...]
             self.demand_profile = self.demand_profile[:self.train_size, ...]
             self.data_size = self.train_size
-        elif mode == "test":
+        elif self.mode == "test":
             self.import_price = self.import_price[-self.test_size:, ...]
             self.export_price = self.export_price[-self.test_size:, ...]
             self.solar_profile = self.solar_profile[-self.test_size:, ...]
@@ -201,16 +203,13 @@ class SimpleHEMS_Network(MultiAgentEnv):
 
 
     @partial(jax.jit, static_argnums=(0,))
-    def reset(self, key: chex.PRNGKey) -> Tuple[Dict[str, chex.Array], State]:
-        key, data_key = jax.random.split(key)
-        data_idx = jax.random.randint(data_key, (), 0, self.data_size)
-        return self.reset_withid(key, data_idx)
-    
-    @partial(jax.jit, static_argnums=(0,))
-    def reset_withid(self, key: chex.PRNGKey, data_idx: int) -> Tuple[Dict[str, chex.Array], State]:
-        
+    def reset(self, key: chex.PRNGKey, data_idx: Optional[Union[int, chex.Array]] = None) -> Tuple[Dict[str, chex.Array], State]:
+        if data_idx is None:
+            key, data_key = jax.random.split(key)
+            data_idx = jax.random.randint(data_key, (), 0, self.data_size)
+
         state = State(
-            data_idx = (data_idx + 1) % self.data_size,
+            data_idx = data_idx % self.data_size, # Ensure within range
             t=0,
             soc=(self.init_soc * jnp.ones((self.num_agents,))).astype(jnp.float32),
             substation_power=jnp.array(0.0, dtype=jnp.float32),
@@ -222,16 +221,11 @@ class SimpleHEMS_Network(MultiAgentEnv):
         return obs, state
     
     @partial(jax.jit, static_argnums=(0,))
-    def step(self, key: chex.PRNGKey, state: State, actions: Dict[str, chex.Array], reset_state: Optional[State] = None):
+    def step(self, key: chex.PRNGKey, state: State, actions: Dict[str, chex.Array]):
         key, key_reset = jax.random.split(key)
         obs_st, states_st, rewards, dones, infos = self.step_env(key, state, actions)
 
-        if reset_state is None:
-            obs_re, states_re = self.reset_withid(key_reset, state.data_idx)
-        else:
-            states_re = reset_state
-            # Initial obs for reset state assumes nominal voltage
-            obs_re = self.get_obs(states_re, voltage_obs=jnp.zeros(self.num_agents)) # Initial Voltage 1.0 pu, but normalised to -1--1 in obs
+        obs_re, states_re = self.reset(key_reset)
 
         states = jax.tree.map(lambda x, y: jax.lax.select(dones["__all__"], x, y), states_re, states_st)
         obs = jax.tree.map(lambda x, y: jax.lax.select(dones["__all__"], x, y), obs_re, obs_st)
@@ -572,7 +566,7 @@ def ori_main():
 
     env = SimpleHEMS_Network(num_agents=num_agents, dt=0.5)
 
-    obs, state = env.reset_withid(key, data_idx=0)
+    obs, state = env.reset(key, data_idx=0)
     
     # generate mock_action
     mock_action = jnp.array([1.0], dtype=jnp.float32)
@@ -627,7 +621,7 @@ def plot_main():
     env = SimpleHEMS_Network(num_agents=num_agents, dt=0.5, mode="test")
 
     key, reset_key = jax.random.split(key)
-    obs, state = env.reset_withid(reset_key, data_idx=env.data_idx)
+    obs, state = env.reset(reset_key, data_idx=env.data_idx)
 
     # Initialize history lists
     soc_hist = []
