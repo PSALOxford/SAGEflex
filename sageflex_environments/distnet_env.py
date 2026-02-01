@@ -31,23 +31,6 @@ except ImportError:
 # --- Configuration Handlers ---
 
 @struct.dataclass
-class BatteryConfig:
-    """用户用于指定 Battery Agent 的配置"""
-    capacity: float = 10.0
-    max_power_rate: float = 0.3 # relative to capacity 
-    init_soc_prop: float = 0.5
-    # 其他特定参数...
-
-@struct.dataclass
-class GenConfig:
-    """用户用于指定 Generator Agent 的配置"""
-    p_min: float = 0.0
-    p_max: float = 10.0
-    ramp_up: float = 5.0
-    ramp_down: float = 5.0
-    cost_coeff: float = 0.5
-
-@struct.dataclass
 class EnvParams:
     """包含了 Agent 和 Network 所需的所有超参数"""
     # Network Constraints
@@ -70,22 +53,24 @@ class EnvParams:
 
 @struct.dataclass
 class State:
+    """
+    Global System State.
+    MUST align with the definitions of agents.
+    """
     data_idx: int         
     t: int                 
     step_count: int        
     
-    # --- Split States ---
-    # 数组形状: [N_batteries]
-    bat_soc: chex.Array        
+    # --- Agent States ---
+    # 如果是纯 Battery 环境，soc 足够了。
+    # 如果混合了 Generator，你可能需要增加 gen_output: chex.Array
+    soc: chex.Array        # [N_agents] (Battery State)
     
-    # 数组形状: [N_generators]
-    gen_power: chex.Array      
-    
-    # --- Network Metrics ---
+    # --- Network Metrics (Visual/Debug) ---
     substation_power: chex.Array 
-    min_voltage: chex.Array     
-    max_voltage: chex.Array
-    max_line_loading: chex.Array
+    min_voltage: float     
+    max_voltage: float
+    max_line_loading: float 
 
 class DistNetEnv(MultiAgentEnv):
     def __init__(
@@ -340,14 +325,15 @@ class DistNetEnv(MultiAgentEnv):
         dones_dict["__all__"] = done
         
         # --- 7. NEXT STATE ---
+        v_valid = v_mag[self.network.non_zero_idx]
         next_state = self._build_state(
             data_idx=state.data_idx,
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=new_soc,
             sub_power=jnp.sum(net_load_kw),
-            v_min=jnp.min(v_mag) if self.network is not None else 0.0, # 哪怕传 float64 也没事
-            v_max=jnp.max(v_mag) if self.network is not None else 0.0,
+            v_min=jnp.min(v_valid) if self.network is not None else 0.0, # 哪怕传 float64 也没事
+            v_max=jnp.max(v_valid) if self.network is not None else 0.0,
             line_load=0.0
         )
         
