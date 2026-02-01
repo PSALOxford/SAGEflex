@@ -17,6 +17,7 @@ import matplotlib.pyplot as plt
 import os
 import sys
 import matplotlib
+import pandas as pd
 
 # --- Imports from your modular files ---
 # 假设这些文件在同一目录下
@@ -28,6 +29,23 @@ except ImportError:
     print("CRITICAL: agents.py or network.py not found. Please ensure they exist.")
 
 # --- Configuration Handlers ---
+
+@struct.dataclass
+class BatteryConfig:
+    """用户用于指定 Battery Agent 的配置"""
+    capacity: float = 10.0
+    max_power_rate: float = 0.3 # relative to capacity 
+    init_soc_prop: float = 0.5
+    # 其他特定参数...
+
+@struct.dataclass
+class GenConfig:
+    """用户用于指定 Generator Agent 的配置"""
+    p_min: float = 0.0
+    p_max: float = 10.0
+    ramp_up: float = 5.0
+    ramp_down: float = 5.0
+    cost_coeff: float = 0.5
 
 @struct.dataclass
 class EnvParams:
@@ -52,24 +70,22 @@ class EnvParams:
 
 @struct.dataclass
 class State:
-    """
-    Global System State.
-    MUST align with the definitions of agents.
-    """
     data_idx: int         
     t: int                 
     step_count: int        
     
-    # --- Agent States ---
-    # 如果是纯 Battery 环境，soc 足够了。
-    # 如果混合了 Generator，你可能需要增加 gen_output: chex.Array
-    soc: chex.Array        # [N_agents] (Battery State)
+    # --- Split States ---
+    # 数组形状: [N_batteries]
+    bat_soc: chex.Array        
     
-    # --- Network Metrics (Visual/Debug) ---
+    # 数组形状: [N_generators]
+    gen_power: chex.Array      
+    
+    # --- Network Metrics ---
     substation_power: chex.Array 
-    min_voltage: float     
-    max_voltage: float
-    max_line_loading: float 
+    min_voltage: chex.Array     
+    max_voltage: chex.Array
+    max_line_loading: chex.Array
 
 class DistNetEnv(MultiAgentEnv):
     def __init__(
@@ -243,16 +259,16 @@ class DistNetEnv(MultiAgentEnv):
         obs = self.get_obs(state, voltage_obs=jnp.ones(self.num_agents, dtype=jnp.float32))
         return obs, state
     
-    @partial(jax.jit, static_argnums=(0,))
-    def step(self, key: chex.PRNGKey, state: State, actions: Dict[str, chex.Array]):
-        key, key_reset = jax.random.split(key)
-        obs_st, states_st, rewards, dones, infos = self.step_env(key, state, actions)
+    # @partial(jax.jit, static_argnums=(0,))
+    # def step(self, key: chex.PRNGKey, state: State, actions: Dict[str, chex.Array]):
+    #     key, key_reset = jax.random.split(key)
+    #     obs_st, states_st, rewards, dones, infos = self.step_env(key, state, actions)
 
-        obs_re, states_re = self.reset(key_reset)
+    #     obs_re, states_re = self.reset(key_reset)
 
-        states = jax.tree.map(lambda x, y: jax.lax.select(dones["__all__"], x, y), states_re, states_st)
-        obs = jax.tree.map(lambda x, y: jax.lax.select(dones["__all__"], x, y), obs_re, obs_st)
-        return obs, states, rewards, dones, infos
+    #     states = jax.tree.map(lambda x, y: jax.lax.select(dones["__all__"], x, y), states_re, states_st)
+    #     obs = jax.tree.map(lambda x, y: jax.lax.select(dones["__all__"], x, y), obs_re, obs_st)
+    #     return obs, states, rewards, dones, infos
 
     @partial(jax.jit, static_argnums=(0,))
     def step_env(self, key: chex.PRNGKey, state: State, actions: Dict[str, chex.Array]):
