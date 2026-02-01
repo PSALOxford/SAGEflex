@@ -27,9 +27,6 @@ try:
 except ImportError:
     print("Warning: custom_registration not found. Ensure the environment is registered manually if needed.")
 
-# Import the environment class directly if jaxmarl.make doesn't find it easily
-# from algorithms.hems_c_network import SimpleHEMS_Network 
-
 # --- Define ActorCritic exactly as in the training script ---
 class ActorCritic(nn.Module):
     action_dim: Sequence[int]
@@ -77,12 +74,8 @@ def main(config):
 
     # 1. Initialize the environment
     print(f"Initializing Env: {config['ENV_NAME']}")
-    try:
-        env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
-    except KeyError:
-        # Fallback if custom_registration failed but file is local
-        from hems_c_network import SimpleHEMS_Network
-        env = SimpleHEMS_Network(**config["ENV_KWARGS"])
+
+    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
 
     # 2. Initialize the network
     rng = jax.random.PRNGKey(config["SEED"])
@@ -154,12 +147,12 @@ def main(config):
         actions = {agent: actions_continuous[i] for i, agent in enumerate(env.agents)}
 
         # Record commanded power (Un-normalized kW) for plotting
-        commanded_power = jnp.array([actions[agent][0] * env.max_power[i] for i, agent in enumerate(env.agents)])
+        commanded_power = env.scaleback_action(actions)
         power_hist.append(commanded_power)
 
         # 4.3 Step Environment
         key, step_key = jax.random.split(key)
-        obs, state, rewards, dones, _ = env.step_env(step_key, state, actions)
+        obs, state, rewards, dones, _ = env.step(step_key, state, actions)
         
         reward_hist.append(jnp.array([rewards[agent] for agent in env.agents]))
 

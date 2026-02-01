@@ -1,5 +1,8 @@
 import sys
 import os
+
+os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".40"
+
 # The following lines change the current working directory to the script's directory.
 script_dir = os.path.dirname(os.path.abspath(__file__))
 # Change the current working directory to the script's directory.
@@ -368,6 +371,7 @@ def main(config):
     train_jit = jax.jit(make_train(config))
     out = jax.vmap(train_jit)(rngs)
     print(f'\n******************************************************')
+    jax.tree_util.tree_map(lambda x: x.block_until_ready(), out)
     print(f"Training completed in {time.time() - start_time:.2f} seconds, the number of env interaction steps is {config['TOTAL_TIMESTEPS']}.")
     print(f'******************************************************\n')
 
