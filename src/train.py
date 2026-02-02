@@ -81,12 +81,13 @@ def train(config: dict) -> None:
     rng = jax.random.PRNGKey(config.get("SEED", 42))
     rngs = jax.random.split(rng, config.get("NUM_SEEDS", 1))
     print(f"Using seed: {config.get('SEED', 42)}")
-    
+
+    # TODO: handle using different algorithms based on config
     # Create and train IPPO agent
     start_time = time.time()
     callbacks = [WandbCallback(config)]
-    ippo = IPPO(config, callbacks=callbacks)
-    out, metrics = ippo.train()
+    algorithm = IPPO(config, callbacks=callbacks)
+    out, metrics = algorithm.train()
     elapsed_time = time.time() - start_time
     print(f"Training completed in {elapsed_time:.2f} seconds")
 
