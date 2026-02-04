@@ -24,8 +24,7 @@ import pandas as pd
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 try:
     # 确保 agents.py 中包含了 AgentBattery 和 AgentGen
-    from agents import AgentBattery, AgentGen
-    from networks import DistNetwork
+    from agents import AgentBattery, AgentGen, NetworkAgent
 except ImportError:
     print("CRITICAL: agents.py or network.py not found. Please ensure they exist.")
 
@@ -211,7 +210,7 @@ class DistNetEnv(MultiAgentEnv):
             self.batched_gens = None
 
         # --- 3. Initialize Network ---
-        self.network = DistNetwork.create(
+        self.network = NetworkAgent.create(
             network_name=network_name,
             num_agents=self.num_agents,
             seed=network_seed,
@@ -306,117 +305,127 @@ class DistNetEnv(MultiAgentEnv):
 
     @partial(jax.jit, static_argnums=(0,))
     def step_env(self, key: chex.PRNGKey, state: State, actions: Dict[str, chex.Array]):
+        """
+        Main transition function.
+        1. Context Lookup (Demand, Price, etc.)
+        2. Agent Physics Step (Battery & Gen separately)
+        3. Power Flow Solve
+        4. Global Reward & State Update
+        """
         
-        # --- 1. Flatten Actions ---
-        raw_action_batch = jnp.stack([actions[a] for a in self.agents]).squeeze().astype(jnp.float32)
+        # =====================================================================
+        # Preparation & Context Lookup
+        # =====================================================================
         
-        # Prepare arrays to collect results
+        # Flatten actions from Dict to Array (matching agent order)
+        # Assuming actions is a dict like {'agent_0': act0, 'agent_1': act1...}
+        # We stack them into shape (N_agents, Action_Dim)
+        # Note: If actions are scalars, raw_action_batch is (N_agents,)
+        raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
+        
+        # Clamp t to avoid out-of-bounds during reset logic quirks (optional safety)
+        t_idx = jnp.clip(state.t, 0, self.episode_length - 1)
+        d_idx = state.data_idx
+        
+        # Slice Global Data Arrays for current timestep
+        # Shapes: [N_agents]
+        curr_demand = self.demand_profile[d_idx, :, t_idx]
+        curr_solar  = self.solar_profile[d_idx, :, t_idx]
+        curr_imp    = self.import_price[d_idx, :, t_idx]
+        curr_exp    = self.export_price[d_idx, :, t_idx]
+        
+        # Check explicit Done conditions
+        is_last_step = (state.t >= self.episode_length - 1)
+        
+        # Prepare containers for next state (initialize with copies)
         next_soc = state.soc
         next_gen_p = state.gen_p_prev
         
-        # Aggregators for Net Load and Rewards
-        # Initialize with zeros.
-        agent_net_loads = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        # Prepare containers for results (Initialize with zeros)
+        # We will scatter updates into these arrays
         agent_rewards = jnp.zeros(self.num_agents, dtype=jnp.float32)
-        
-        # Lookups
-        t_idx = jnp.minimum(state.t, self.episode_length - 1)
-        d_idx = state.data_idx
-        
-        curr_d = self.demand_profile[d_idx, :, t_idx]
-        curr_s = self.solar_profile[d_idx, :, t_idx]
-        curr_imp = self.import_price[d_idx, :, t_idx]
-        curr_exp = self.export_price[d_idx, :, t_idx]
+        agent_net_load_contribs = jnp.zeros(self.num_agents, dtype=jnp.float32) # Watts/kW added to grid
 
-        # --- 2. BATTERY GROUP STEP ---
+        # =====================================================================
+        # Step Hierarchy 1. Agent Logic (Grouped Execution)
+        # =====================================================================
+        
+        # --- Group A: Batteries ---
         if self.batched_batteries is not None:
-            # Slicing
-            b_idxs = self.bat_indices
-            b_states = state.soc[b_idxs]
-            b_actions = raw_action_batch[b_idxs]
-            b_dem = curr_d[b_idxs]
-            b_sol = curr_s[b_idxs]
-            b_imp = curr_imp[b_idxs]
-            b_exp = curr_exp[b_idxs]
+            # Slicing inputs for batteries
+            bat_idc = self.bat_indices
+            
+            # Use vmap to parallelize over the battery batch
+            # Signature: step(self, phys_val, init_soc, act, d, s, imp, exp, done)
+            v_step_bat = jax.vmap(AgentBattery.step, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None))
+            
+            res_bat = v_step_bat(
+                self.batched_batteries,       # vmapped struct
+                state.soc[bat_idc],           # Current SoCs
+                self.init_soc[bat_idc],       # Initial SoCs (for end penalty)
+                raw_action_batch[bat_idc],    # Actions
+                curr_demand[bat_idc],         # Context
+                curr_solar[bat_idc],          # Context
+                curr_imp[bat_idc],            # Context
+                curr_exp[bat_idc],            # Context
+                is_last_step                  # Broadcasted bool
+            )
+            
+            # Scatter results back to global arrays
+            # TODO: think whether .squeeze() is the best way to handle shape mismatch, because we may have multi-dim actions/states for a single agent in future
+            next_soc = next_soc.at[bat_idc].set(res_bat.next_phys_state.squeeze())
+            agent_rewards = agent_rewards.at[bat_idc].set(res_bat.reward.squeeze())
+            agent_net_load_contribs = agent_net_load_contribs.at[bat_idc].set(res_bat.net_load_contrib.squeeze())
 
-            # Vectorized Execution
-            v_step = jax.vmap(AgentBattery.step, in_axes=(0, 0, 0))
-            new_b_soc, new_b_soc_unc, b_power_kw = v_step(self.batched_batteries, b_states, b_actions)
-            
-            # Update Global State Arrays
-            next_soc = next_soc.at[b_idxs].set(new_b_soc)
-            
-            # Net Load and Reward
-            v_load = jax.vmap(AgentBattery.compute_net_load, in_axes=(0, 0, 0, 0))
-            b_net_load = v_load(self.batched_batteries, b_dem, b_sol, b_power_kw)
-            
-            v_rew = jax.vmap(AgentBattery.compute_local_reward, in_axes=(0, 0, 0, 0, 0, 0, 0))
-            b_rewards = v_rew(self.batched_batteries, new_b_soc_unc, b_power_kw, b_dem, b_sol, b_imp, b_exp)
-            
-            # End of episode SoC penalty check
-            done_ep = (state.t >= self.episode_length - 1)
-            b_init = self.init_soc[b_idxs]
-            b_pen_coeffs = self.batched_batteries.soc_end_penalty_coeff
-            soc_end_pen = jnp.minimum(0.0, new_b_soc - b_init) * b_pen_coeffs * done_ep
-            b_rewards = b_rewards + soc_end_pen
-            
-            # Set into aggregator
-            agent_net_loads = agent_net_loads.at[b_idxs].set(b_net_load)
-            agent_rewards = agent_rewards.at[b_idxs].set(b_rewards)
-
-        # --- 3. GENERATOR GROUP STEP ---
+        # --- Group B: Generators ---
         if self.batched_gens is not None:
-            # Slicing
-            g_idxs = self.gen_indices
-            g_states = state.gen_p_prev[g_idxs]
-            g_actions = raw_action_batch[g_idxs]
-            g_dem = curr_d[g_idxs]
-            g_sol = curr_s[g_idxs]
-            g_imp = curr_imp[g_idxs]
-            g_exp = curr_exp[g_idxs]
+            # Slicing inputs for generators
+            gen_idc = self.gen_indices
             
-            # Vectorized Execution
-            v_step_g = jax.vmap(AgentGen.step, in_axes=(0, 0, 0))
-            next_p, unclipped_p, gen_power_out = v_step_g(self.batched_gens, g_states, g_actions)
+            # Generators don't use 'init_soc', so we pass a dummy array ensuring shape match
+            dummy_init = jnp.zeros_like(state.gen_p_prev[gen_idc])
             
-            # Update Global State
-            next_gen_p = next_gen_p.at[g_idxs].set(next_p)
+            # Signature matches Battery (polymorphic design largely maintained)
+            v_step_gen = jax.vmap(AgentGen.step, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None))
             
-            # Net Load (Generator reduces load)
-            v_load_g = jax.vmap(AgentGen.compute_net_load, in_axes=(0, 0, 0, 0))
-            g_net_load = v_load_g(self.batched_gens, g_dem, g_sol, gen_power_out)
+            res_gen = v_step_gen(
+                self.batched_gens,            # vmapped struct
+                state.gen_p_prev[gen_idc],    # Current Power Output
+                dummy_init,                   # Dummy
+                raw_action_batch[gen_idc],    # Actions
+                curr_demand[gen_idc],         # Gen Context
+                curr_solar[gen_idc],          # Gen Context
+                curr_imp[gen_idc],            # Gen Context
+                curr_exp[gen_idc],            # Gen Context
+                is_last_step                  # Broadcasted bool
+            )
             
-            # Reward
-            v_rew_g = jax.vmap(AgentGen.compute_local_reward, in_axes=(0, 0, 0, 0, 0, 0, 0))
-            g_rewards = v_rew_g(self.batched_gens, unclipped_p, gen_power_out, g_dem, g_sol, g_imp, g_exp)
-            
-            # Set into aggregator
-            agent_net_loads = agent_net_loads.at[g_idxs].set(g_net_load)
-            agent_rewards = agent_rewards.at[g_idxs].set(g_rewards)
+            # Scatter results
+            next_gen_p = next_gen_p.at[gen_idc].set(res_gen.next_phys_state.squeeze())
+            agent_rewards = agent_rewards.at[gen_idc].set(res_gen.reward.squeeze())
+            agent_net_load_contribs = agent_net_load_contribs.at[gen_idc].set(res_gen.net_load_contrib.squeeze())
 
-        # --- 4. NETWORK PHYSICS ---
-        # Net Load (kW) -> Injection (Watts, Complex).
-        # Injection = -NetLoad * 1000.  (Positive NetLoad = Demand)
-        injections_va = (-agent_net_loads + 1j * 0.0).astype(jnp.complex64) * 1000.0
-        v_mag, i_mag, v_agent_local = self.network.solve_power_flow(injections_va)
+        # =====================================================================
+        # Step Hierarchy 2. Network Agent Step
+        # =====================================================================
         
-        # --- 5. GLOBAL REWARDS ---
-        r_global_safety = self.network.compute_safety_reward(v_mag, i_mag)
+        # Calculate the Agent nodal power injections (in VA)
+        injections_va = (-agent_net_load_contribs + 1j * 0.0).astype(jnp.complex64) * 1000.0
         
-        # Distribution logic
-        weight_metric = jnp.abs(agent_net_loads)
-        max_ps_batch = self.max_power_all 
-        penalty_weights = jax.nn.softmax(weight_metric / (max_ps_batch + 1e-5) * self.env_params.softmax_temperature)
+        # v_mag: Voltage Mag [p.u.], i_mag: Line Current [p.u. or Amps]
+        res_network = self.network.step(injections_va)
+        v_mag, i_mag, v_local_obs = res_network.next_phys_state
+        # =====================================================================
+        # Global Reward Sharing & Finalize
+        # =====================================================================
         
-        total_rewards = agent_rewards + (r_global_safety * penalty_weights)
-        total_rewards = total_rewards / self.env_params.reward_scaler
+        total_load_mag = jnp.sum(jnp.abs(injections_va)) + 1e-4
+        safety_weights = jax.nn.softmax(jnp.abs(injections_va) / total_load_mag * self.env_params.softmax_temperature)
         
-        done = (state.t >= self.episode_length - 1)
-        rewards_dict = {a: total_rewards[i] for i, a in enumerate(self.agents)}
-        dones_dict = {a: done for a in self.agents}
-        dones_dict["__all__"] = done
+        # Combine Local Agent Reward + Global Safety Reward
+        total_rewards = (agent_rewards + res_network.reward * safety_weights) / self.env_params.reward_scaler
         
-        # --- 6. NEXT STATE ---
+        # Construct Next State
         v_valid = v_mag[self.network.non_zero_idx]
         next_state = self._build_state(
             data_idx=state.data_idx,
@@ -424,15 +433,24 @@ class DistNetEnv(MultiAgentEnv):
             step_count=state.step_count + 1,
             soc=next_soc,
             gen_p=next_gen_p,
-            sub_power=jnp.sum(agent_net_loads),
-            v_min=jnp.min(v_valid) if self.network is not None else 0.0,
-            v_max=jnp.max(v_valid) if self.network is not None else 0.0,
-            line_load=0.0
+            sub_power=0.0,
+            v_min=jnp.min(v_valid),
+            v_max=jnp.max(v_valid),
+            line_load=0.0, # not considered in the current implementation
         )
         
-        obs_dict = self.get_obs(next_state, v_agent_local)
+        # Output Parsing
+        # done_dict: true if LAST step
+        done = is_last_step
+        dones = {a: done for a in self.agents}
+        dones["__all__"] = done
         
-        return obs_dict, next_state, rewards_dict, dones_dict, {}
+        rewards_dict = {a: total_rewards[i] for i, a in enumerate(self.agents)}
+        
+        # Get Observations
+        obs_dict = self.get_obs(next_state, v_local_obs)
+        
+        return obs_dict, next_state, rewards_dict, dones, {}
 
     def get_obs(self, state: State, voltage_obs: chex.Array) -> Dict[str, chex.Array]:
         """
