@@ -1,6 +1,10 @@
 import sys
 import os
 
+# os.environ["XLA_FLAGS"] = f"--xla_force_host_platform_device_count={112}"
+# os.environ["XLA_FLAGS"] = "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=112"
+# os.environ["JAX_PLATFORM_NAME"] = "cpu" # force using CPU for better memory capacity, can be changed to "gpu" if GPU is available and has enough memory
+
 # The following lines change the current working directory to the script's directory.
 script_dir = os.path.dirname(os.path.abspath(__file__))
 # Change the current working directory to the script's directory.
@@ -15,7 +19,7 @@ if project_root not in sys.path:
 print(f"Working directory changed to: {os.getcwd()}")
 print(f"Project root '{project_root}' added to path.")
 
-
+import custom_registration # Ensure custom environments are registered before importing jaxmarl
 import jax
 import jax.numpy as jnp
 import flax.linen as nn
@@ -33,8 +37,11 @@ import hydra
 from omegaconf import OmegaConf
 import wandb
 from flax.training import checkpoints
-import os
 import time
+
+
+print(f"JAX Backend: {jax.lib.xla_bridge.get_backend().platform}")
+print(f"Devices: {jax.devices()}")
 
 
 # --- CHANGE START ---
