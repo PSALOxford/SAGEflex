@@ -12,13 +12,6 @@ import os
 import sys
 import matplotlib
 
-# --- Imports from your modular files ---
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
-try:
-    from agents import AgentBattery, AgentGen, NetworkAgent
-except ImportError:
-    print("CRITICAL: agents.py or network.py not found.")
-
 # =============================================================================
 # 1. State & Params Definition 
 # =============================================================================

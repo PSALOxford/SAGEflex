@@ -22,7 +22,7 @@ except ImportError:
 # =============================================================================
 
 @struct.dataclass
-class AgentStepResult:
+class BlockStepResult:
     """Standardized output from any agent's step function."""
     next_phys_state: chex.Array  # The new physical state value (e.g. SoC or Gen_P)
     reward: float                # The calculated local reward
@@ -30,11 +30,11 @@ class AgentStepResult:
     actual_power: float = 0.0
 
 # =============================================================================
-# Battery Agent
+# Battery Block
 # =============================================================================
 
 @struct.dataclass
-class AgentBattery:
+class BlockBattery:
     """
     Represents A SINGLE HEMS agent (Battery Storage).
     """
@@ -77,7 +77,7 @@ class AgentBattery:
              global_state: chex.Array, # Current SoC (Sliced from Global State)
              global_action: chex.Array,         # Action
              bat_idx: int,                # Battery index for context
-             ) -> AgentStepResult:
+             ) -> BlockStepResult:
         """
         All-in-one step function.
         Physics -> NetLoad -> Economy -> Penalty -> Result
@@ -130,7 +130,7 @@ class AgentBattery:
         
         total_reward = (-cost - step_penalty + end_penalty).sum().astype(jnp.float32)
         
-        return AgentStepResult(
+        return BlockStepResult(
             next_phys_state=new_soc.squeeze(),
             reward=total_reward,
             net_load_contrib=net_load_local, # Positive = Consumption
@@ -139,11 +139,11 @@ class AgentBattery:
 
 
 # =============================================================================
-# Generator Agent
+# Generator Block
 # =============================================================================
 
 @struct.dataclass
-class AgentGen:
+class BlockGen:
     """
     Represents a Dispatchable Generator (Diesel, Gas, etc.).
     state_phys_val for this agent matches 'gen_p_prev'.
@@ -189,7 +189,7 @@ class AgentGen:
             global_state: chex.Array, 
             global_action: chex.Array,
             gen_idx: int
-            ) -> AgentStepResult:
+            ) -> BlockStepResult:
         
         # 1. Physics: Calculate Next Power
         current_power = global_state.gen_p_prev[gen_idx]
@@ -236,7 +236,7 @@ class AgentGen:
         
         total_reward = (-grid_cost - fuel_cost - ramp_pen).sum().astype(jnp.float32)
         
-        return AgentStepResult(
+        return BlockStepResult(
             next_phys_state=next_p.squeeze(),
             reward=total_reward,
             net_load_contrib=-net_load_local, # Negative = Generation (Reduces Load)
@@ -246,7 +246,7 @@ class AgentGen:
 
 
 @struct.dataclass
-class NetworkAgent:
+class BlockNetwork:
     """
     Represents the Distribution Network Environment.
     Handles topology, power flow physics, and grid safety constraints.
@@ -316,7 +316,7 @@ class NetworkAgent:
         if len(valid_indices) < num_agents:
              raise ValueError(f"Network too small ({len(valid_indices)} nodes) for {num_agents} agents.")
 
-        # 4. Random Agent Placement
+        # 4. Random Placement
         rng = onp.random.RandomState(seed)
         chosen_indices = rng.choice(valid_indices, size=num_agents, replace=False)
         agent_net_indices = jax.device_put(jnp.array(chosen_indices, dtype=jnp.int32))
@@ -398,7 +398,7 @@ class NetworkAgent:
         penalty = (total_v_vio * self.voltage_penalty_coeff) + \
                   (i_vio * self.current_penalty_coeff)
         
-        return AgentStepResult(
+        return BlockStepResult(
             next_phys_state=(v_mag, i_mag, v_agent_local),
             reward=-penalty.astype(jnp.float32),
         )

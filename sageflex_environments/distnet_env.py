@@ -1,14 +1,11 @@
 """
 distnet_env.py
-The Coordinator Environment.
-Integrates agents (from agents.py) and network (from network.py).
-Supports Heterogeneous Agents (Batteries + Generators) using Stacked Vectorization.
+The Coordinator Environment that intergrates different environment blocks.
+Supports Heterogeneous blocks (Batteries + Generators) using Stacked Vectorization.
 """
 
 import jax
 import jax.numpy as jnp
-import numpy as onp
-from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 import chex
 from jaxmarl.environments.spaces import Box, Discrete
 from flax import struct
@@ -23,8 +20,8 @@ import pandas as pd
 # --- Imports from your modular files ---
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 try:
-    from agents import AgentBattery, AgentGen, NetworkAgent
-    from base_env import SAGEflexBase
+    from env_blocks import BlockBattery, BlockGen, BlockNetwork
+    from env_base import SAGEflexBase
 except ImportError:
     print("CRITICAL: agents.py or network.py not found. Please ensure they exist.")
 
@@ -49,20 +46,13 @@ class EnvParams:
 class State:
     """
     Global System State.
-    Union of all possible agent states.
     For agents that don't use a specific field, it serves as padding.
     """
     data_idx: int         
     t: int                 
     step_count: int        
-    
-    # --- Agent States (Heterogeneous Support) ---
-    # Battery specific state (shape: [num_agents]), padded with 0 for generators
     soc: chex.Array        
-    # Generator specific state (shape: [num_agents]), padded with 0 for batteries
     gen_p_prev: chex.Array 
-    
-    # --- Network Metrics (Visual/Debug) ---
     substation_power: chex.Array 
     min_voltage: float     
     max_voltage: float
@@ -100,7 +90,7 @@ class DistNetEnv(SAGEflexBase):
         self.hours = hours
         self.episode_length = int(round(hours / dt))
 
-        # --- 1. Agent Configuration Parsing ---
+        # --- 1. Block Configuration Parsing ---
         if agent_configs is None:
             agent_configs = self._get_default_configs(num_agents, action_type)
             
@@ -108,7 +98,7 @@ class DistNetEnv(SAGEflexBase):
         self.agents = [f"agent_{i}" for i in range(self.num_agents)]
         self.agent_ids = self.agents 
 
-        # Categorize Agents (Split logic)
+        # Categorize Agent blocks (Split logic)
         self.bat_indices = []
         self.gen_indices = []
         
@@ -147,7 +137,7 @@ class DistNetEnv(SAGEflexBase):
                 max_p = cfg.get('max_power', cap * 0.5)
                 
                 # Build Jax Object
-                agent = AgentBattery(
+                agent = BlockBattery(
                     battery_capacity=jnp.array(cap * scaler, dtype=jnp.float32),
                     max_power=jnp.array(max_p * scaler, dtype=jnp.float32),
                     dt=dt,
@@ -169,7 +159,7 @@ class DistNetEnv(SAGEflexBase):
                 p_max = cfg.get('p_max', 10.0)
                 
                 # Build Jax Object
-                agent = AgentGen(
+                agent = BlockGen(
                     p_min=jnp.array(cfg.get('p_min', 0.0) * scaler, dtype=jnp.float32),
                     p_max=jnp.array(p_max * scaler, dtype=jnp.float32),
                     ramp_up=jnp.array(cfg.get('ramp_up', p_max * 0.5) * scaler, dtype=jnp.float32),
@@ -207,7 +197,7 @@ class DistNetEnv(SAGEflexBase):
         self.max_power_all = jnp.array(self.max_power_list, dtype=jnp.float32)
         self.capacity_all = jnp.array(self.capacity_list, dtype=jnp.float32) 
         
-        # --- 2. Stack Agents (The Magic Step) ---
+        # --- 2. Stack Blocks (The Magic Step) ---
         if len(bat_objs) > 0:
             self.batched_batteries = jax.tree_util.tree_map(lambda *xs: jnp.stack(xs), *bat_objs)
         else:
@@ -219,7 +209,7 @@ class DistNetEnv(SAGEflexBase):
             self.batched_gens = None
 
         # --- 3. Initialize Network ---
-        self.network = NetworkAgent.create(
+        self.network = BlockNetwork.create(
             network_name=network_name,
             num_agents=self.num_agents,
             seed=network_seed,
@@ -330,7 +320,7 @@ class DistNetEnv(SAGEflexBase):
         agent_net_load_contribs = jnp.zeros(self.num_agents, dtype=jnp.float32) # Watts/kW added to grid
 
         # =====================================================================
-        # Step Hierarchy 1. Agent Logic (Grouped Execution)
+        # Step Hierarchy 1. Agent Block Env Dynamics (Grouped Execution)
         # =====================================================================
         
         # --- Group A: Batteries ---
@@ -340,7 +330,7 @@ class DistNetEnv(SAGEflexBase):
             
             # Use vmap to parallelize over the battery batch
             # Signature: step(self, phys_val, init_soc, act, d, s, imp, exp, done)
-            v_step_bat = jax.vmap(AgentBattery.step, in_axes=(0, None, None, 0))
+            v_step_bat = jax.vmap(BlockBattery.step, in_axes=(0, None, None, 0))
             
             res_bat = v_step_bat(
                 self.batched_batteries,       # vmapped struct
@@ -359,11 +349,8 @@ class DistNetEnv(SAGEflexBase):
             # Slicing inputs for generators
             gen_idc = self.gen_indices
             
-            # Generators don't use 'init_soc', so we pass a dummy array ensuring shape match
-            dummy_init = jnp.zeros_like(state.gen_p_prev[gen_idc])
-            
             # Signature matches Battery (polymorphic design largely maintained)
-            v_step_gen = jax.vmap(AgentGen.step, in_axes=(0, None, None, 0))
+            v_step_gen = jax.vmap(BlockGen.step, in_axes=(0, None, None, 0))
             
             res_gen = v_step_gen(
                 self.batched_gens,
@@ -378,10 +365,10 @@ class DistNetEnv(SAGEflexBase):
             agent_net_load_contribs = agent_net_load_contribs.at[gen_idc].set(res_gen.net_load_contrib)
 
         # =====================================================================
-        # Step Hierarchy 2. Network Agent Step
+        # Step Hierarchy 2. Network Block Dynamics
         # =====================================================================
         
-        # Calculate the Agent nodal power injections (in VA)
+        # Calculate the agent nodal power injections (in VA)
         injections_va = (-agent_net_load_contribs + 1j * 0.0).astype(jnp.complex64) * 1000.0
         
         # v_mag: Voltage Mag [p.u.], i_mag: Line Current [p.u. or Amps]
@@ -498,14 +485,14 @@ class DistNetEnv(SAGEflexBase):
         
         if self.batched_batteries is not None:
             idx = self.bat_indices
-            v_fn = jax.vmap(AgentBattery.decode_action, in_axes=(0, 0))
+            v_fn = jax.vmap(BlockBattery.decode_action, in_axes=(0, 0))
             # Bat returns Target Power (positive = charge)
             p = v_fn(self.batched_batteries, raw_action_batch[idx])
             power_vals = power_vals.at[idx].set(p)
             
         if self.batched_gens is not None:
             idx = self.gen_indices
-            v_fn = jax.vmap(AgentGen.decode_action, in_axes=(0, 0))
+            v_fn = jax.vmap(BlockGen.decode_action, in_axes=(0, 0))
             # Gen returns Target Power (positive = gen)
             p = v_fn(self.batched_gens, raw_action_batch[idx])
             # For visualization consistency with "Net Load", Gen is often positive
