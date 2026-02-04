@@ -1,8 +1,6 @@
 import sys
 import os
 
-os.environ["XLA_PYTHON_CLIENT_MEM_FRACTION"] = ".40"
-
 # The following lines change the current working directory to the script's directory.
 script_dir = os.path.dirname(os.path.abspath(__file__))
 # Change the current working directory to the script's directory.
@@ -16,8 +14,6 @@ if project_root not in sys.path:
 
 print(f"Working directory changed to: {os.getcwd()}")
 print(f"Project root '{project_root}' added to path.")
-
-import custom_registration
 
 
 import jax
