@@ -45,10 +45,6 @@ class BlockBattery:
     charge_eff: float = 0.95
     discharge_eff: float = 0.95
     
-    # --- Penalty Coefficients ---
-    soc_t_penalty_coeff: float = 0.1
-    soc_end_penalty_coeff: float = 1.0
-    
     # --- Configuration ---
     dt: float = struct.field(pytree_node=False, default=0.5)
     action_dim: int = struct.field(pytree_node=False, default=1)
@@ -90,6 +86,8 @@ class BlockBattery:
         ctx_p_imp = global_state.p_imp[bat_idx]
         ctx_p_exp = global_state.p_exp[bat_idx]
         init_soc = global_state.init_soc[bat_idx]
+        soc_t_penalty_coeff = global_state.soc_t_penalty_coeff
+        soc_end_penalty_coeff = global_state.soc_end_penalty_coeff
         
         done = (global_state.t >= global_state.episode_length - 1)
 
@@ -120,13 +118,13 @@ class BlockBattery:
         # 3.2 Step Penalty (Constraints)
         upper = jax.nn.relu(new_soc_unclipped - self.battery_capacity)
         lower = jax.nn.relu(0.0 - new_soc_unclipped)
-        step_penalty = jnp.sum(upper + lower) * self.soc_t_penalty_coeff
+        step_penalty = jnp.sum(upper + lower) * soc_t_penalty_coeff
         
         # 3.3 End of Episode Penalty
         # Penalize if final SoC is lower than initial SoC
         # Only applied if done=True
         soc_diff = new_soc - init_soc
-        end_penalty = jnp.minimum(0.0, soc_diff) * self.soc_end_penalty_coeff * done
+        end_penalty = jnp.minimum(0.0, soc_diff) * soc_end_penalty_coeff * done
         
         total_reward = (-cost - step_penalty + end_penalty).sum().astype(jnp.float32)
         
@@ -259,10 +257,6 @@ class BlockNetwork:
     v_max: float = struct.field(pytree_node=False, default=1.05)
     line_amp_limit: float = struct.field(pytree_node=False, default=300.0)
     
-    # --- Constants / Coefficients (Traced) ---
-    voltage_penalty_coeff: float = 1e4
-    current_penalty_coeff: float = 1e3
-    
     # --- Internal Physics Model ---
     pf_model: object = struct.field(pytree_node=False, default=None)
     
@@ -341,8 +335,6 @@ class BlockNetwork:
             v_min=v_min,
             v_max=v_max,
             line_amp_limit=i_limit,
-            voltage_penalty_coeff=vol_coeff, # Explicitly set coefficients
-            current_penalty_coeff=cur_coeff,
             pf_model=pf_model,
             base_sl=base_sl,
             base_sw=base_sw,
@@ -354,7 +346,7 @@ class BlockNetwork:
             non_zero_idx=non_zero_idx
         )
 
-    def step(self, agent_injections: chex.Array):
+    def step(self, state, agent_injections: chex.Array):
         """
         Runs the Physics Engine.
         Args:
@@ -364,6 +356,8 @@ class BlockNetwork:
             i_mag: Line current magnitude vector
             v_agent: Voltage magnitudes at specific agent locations
         """
+        voltage_penalty_coeff = state.voltage_penalty_coeff
+
         # 1. Update Injections
         S_L = self.base_sl.at[self.agent_net_indices].add(agent_injections).astype(jnp.complex128)
         S_W = self.base_sw.at[self.agent_net_indices].add(agent_injections * self.agent_is_wye).astype(jnp.complex128)
@@ -395,8 +389,8 @@ class BlockNetwork:
         i_vio = jnp.sum(jax.nn.relu(i_mag - self.line_amp_limit))
         i_vio = 0.0 # currently skipped
         
-        penalty = (total_v_vio * self.voltage_penalty_coeff) + \
-                  (i_vio * self.current_penalty_coeff)
+        penalty = (total_v_vio * voltage_penalty_coeff) 
+                #   + (i_vio * self.current_penalty_coeff)
         
         return BlockStepResult(
             next_phys_state=(v_mag, i_mag, v_agent_local),

@@ -31,8 +31,6 @@ except ImportError:
 class EnvParams:
     """Contain all required hyperparameters"""
     # Network Constraints
-    voltage_penalty_coeff: float = 1000
-    current_penalty_coeff: float = 0
     line_amp_limit: float = 300.0  
     v_min: float = 0.95
     v_max: float = 1.05
@@ -41,7 +39,8 @@ class EnvParams:
     softmax_temperature: float = 5.0 # used for more/less aggressive reward sharing based on net load contribution
     reward_scaler: float = 200.0
 
-# TODO: penalty needs to be included into State and learnable
+    voltage_penalty_coeff: float = 1000.0
+
 @struct.dataclass
 class State:
     """
@@ -63,6 +62,11 @@ class State:
     p_exp: chex.Array 
     init_soc: chex.Array
     episode_length: int 
+    # --- Penalty Coefficients ---
+    soc_t_penalty_coeff: float = 0.1
+    soc_end_penalty_coeff: float = 0.5
+    ramp_penalty_coeff: float = 1.0
+    voltage_penalty_coeff: float = 1000.0
 
 class DistNetEnv(SAGEflexBase):
     def __init__(
@@ -165,7 +169,6 @@ class DistNetEnv(SAGEflexBase):
                     ramp_up=jnp.array(cfg.get('ramp_up', p_max * 0.5) * scaler, dtype=jnp.float32),
                     ramp_down=jnp.array(cfg.get('ramp_down', p_max * 0.5) * scaler, dtype=jnp.float32),
                     cost_coeff_linear=cfg.get('cost_coeff', 0.5), 
-                    ramp_penalty_coeff=cfg.get('ramp_penalty_coeff', 5.0),
                     dt=dt,
                     action_type=act_type,
                     action_nbins=action_nbins,
@@ -216,8 +219,6 @@ class DistNetEnv(SAGEflexBase):
             v_min=env_params.v_min,
             v_max=env_params.v_max,
             i_limit=env_params.line_amp_limit,
-            vol_coeff=env_params.voltage_penalty_coeff,
-            cur_coeff=env_params.current_penalty_coeff
         )
 
         # --- 4. Spaces & Data ---
@@ -372,7 +373,7 @@ class DistNetEnv(SAGEflexBase):
         injections_va = (-agent_net_load_contribs + 1j * 0.0).astype(jnp.complex64) * 1000.0
         
         # v_mag: Voltage Mag [p.u.], i_mag: Line Current [p.u. or Amps]
-        res_network = self.network.step(injections_va)
+        res_network = self.network.step(state, injections_va)
         v_mag, i_mag, v_local_obs = res_network.next_phys_state
         # =====================================================================
         # Global Reward Sharing & Finalize
@@ -501,60 +502,6 @@ class DistNetEnv(SAGEflexBase):
         return power_vals
 
     
-    
-
-def ori_main():
-    # test the environment with random actions
-    num_agents = 3
-    key = jax.random.PRNGKey(42)
-
-    env = DistNetEnv(num_agents=num_agents, dt=0.5)
-
-    obs, state = env.reset(key, data_idx=0)
-    
-    # generate mock_action
-    mock_action = jnp.array([1.0], dtype=jnp.float32)
-
-    a = env.agents.copy() # use copy() to avoid modifying the original list
-    a.reverse()
-    print("Reversed agent order for action dict:", a)
-    actions = {agent: mock_action for agent in a}
-    print("Initial mock actions:", actions)
-
-    print("Initial state data_idx:", state.data_idx)
-    print("Action spaces:", env.action_spaces[env.agents[0]])
-    
-    # initialize lists to store historical data
-    soc_hist = []
-    
-    print("Running simulation with random actions...")
-    # main loop
-    for i in range(env.episode_length):
-        # record the current time step's state (for agent_0)
-        soc_hist.append(state.soc[0])
-
-        key, key_act = jax.random.split(key)
-        key_act = jax.random.split(key_act, env.num_agents)
-
-        # sample actions from the environment
-        actions = {
-            agent: env.action_space(agent).sample(key_act[i])
-            for i, agent in enumerate(env.agents)
-        }
-
-        obs, state, rew, dones, _ = env.step_env(key, state, actions)
-
-        # Print some information to verify the simulation is running
-        if i % 20 == 0:
-            print(f"Step {i+1}:")
-            print(f"  - Actions (A0): {actions['agent_0'][0]:.2f}") 
-            print(f"  - Rewards (A0): {rew['agent_0']:.3f}")
-            print(f"  - SoC (A0): {state.soc[0]:.2f}")
-            
-        if dones['__all__']:
-            break
-            
-    print("\nSimulation finished.")
 
 def plot_main():
     # --- [NEW] Define Heterogeneous Agents ---
@@ -641,11 +588,8 @@ def plot_main():
         data_idx=d_idx
     )
 
-from jax import config
+
 if __name__ == "__main__":
-    # Remove comment to run ori_main
-    # ori_main()
-    
     # Disable JIT for easier debugging if needed, though plot_main works with JIT too
     # config.update("jax_disable_jit", True) 
     plot_main()

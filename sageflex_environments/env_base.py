@@ -238,8 +238,10 @@ class SAGEflexBase(MultiAgentEnv):
 
         plt.tight_layout()
         if save_path is None:
-            plt.savefig("env_network_rollout.png")
-            print("\nPlot saved to env_network_rollout.png")
+            # save to the file directory of the script
+            save_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_network_rollout.png")
+            plt.savefig(save_path)
+            print(f"\nPlot saved to {save_path}")
         else:
             plt.savefig(save_path)
             print(f"\nPlot saved to {save_path}")
