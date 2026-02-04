@@ -51,13 +51,14 @@ class AgentBattery:
     
     # --- Configuration ---
     dt: float = struct.field(pytree_node=False, default=0.5)
-    action_dim: int = struct.field(pytree_node=False, default=5)
+    action_dim: int = struct.field(pytree_node=False, default=1)
+    action_nbins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous") 
     sim_real: str = struct.field(pytree_node=False, default="real") 
 
     def get_action_space(self):
         if self.action_type == "discrete":
-            return Discrete(self.action_dim)
+            return Discrete(self.action_nbins)
         else:
             return Box(-1, 1, (1,))
 
@@ -66,7 +67,7 @@ class AgentBattery:
             control_signal = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
             act_float = raw_action.astype(jnp.float32)
-            control_signal = (act_float / (self.action_dim - 1)) * 2.0 - 1.0
+            control_signal = (act_float / (self.action_nbins - 1)) * 2.0 - 1.0
             control_signal = jnp.clip(control_signal, -1.0, 1.0)
         else:
             control_signal = jnp.array(0.0)
@@ -157,21 +158,22 @@ class AgentGen:
     
     # --- Configuration ---
     dt: float = struct.field(pytree_node=False, default=0.5)
-    action_dim: int = struct.field(pytree_node=False, default=5)
+    action_dim: int = struct.field(pytree_node=False, default=1)
+    action_nbins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
     sim_real: str = struct.field(pytree_node=False, default="real")
-
+    # TODO: currently only supports single-dim action
     def get_action_space(self):
         if self.action_type == "discrete":
-            return Discrete(self.action_dim)
+            return Discrete(self.action_nbins)
         else:
-            return Box(-1, 1, (1,))
+            return Box(-1, 1, (self.action_dim,))
 
     def decode_action(self, raw_action: chex.Array) -> chex.Array:
         if self.action_type == "continuous":
             sig = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
-            sig = (raw_action.astype(jnp.float32) / (self.action_dim - 1)) * 2.0 - 1.0
+            sig = (raw_action.astype(jnp.float32) / (self.action_nbins - 1)) * 2.0 - 1.0
         else:
             sig = 0.0
             
