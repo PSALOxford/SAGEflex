@@ -67,6 +67,12 @@ class State:
     min_voltage: float     
     max_voltage: float
     max_line_loading: float 
+    demand: chex.Array 
+    solar: chex.Array 
+    p_imp: chex.Array 
+    p_exp: chex.Array 
+    init_soc: chex.Array
+    episode_length: int 
 
 class DistNetEnv(SAGEflexBase):
     def __init__(
@@ -132,7 +138,8 @@ class DistNetEnv(SAGEflexBase):
             
             # Default action type from global if not in config
             act_type = cfg.get('action_type', action_type)
-            action_nbins = cfg.get('action_nbins', 1)
+            act_dim = cfg.get('action_dim', 1) 
+            action_nbins = cfg.get('action_nbins', 5)
 
             if a_type == 'battery':
                 self.bat_indices.append(i)
@@ -143,11 +150,10 @@ class DistNetEnv(SAGEflexBase):
                 agent = AgentBattery(
                     battery_capacity=jnp.array(cap * scaler, dtype=jnp.float32),
                     max_power=jnp.array(max_p * scaler, dtype=jnp.float32),
-                    soc_t_penalty_coeff=cfg.get('soc_t_penalty_coeff', 0.1),
-                    soc_end_penalty_coeff=cfg.get('soc_end_penalty_coeff', 0.5),
                     dt=dt,
                     action_type=act_type,
                     action_nbins=action_nbins,
+                    action_dim=act_dim,
                     sim_real='real'
                 )
                 bat_objs.append(agent)
@@ -173,6 +179,7 @@ class DistNetEnv(SAGEflexBase):
                     dt=dt,
                     action_type=act_type,
                     action_nbins=action_nbins,
+                    action_dim=act_dim,
                     sim_real='real'
                 )
                 gen_objs.append(agent)
@@ -185,6 +192,9 @@ class DistNetEnv(SAGEflexBase):
                 
             else:
                 raise ValueError(f"Unknown agent type: {a_type}")
+        
+        # TODO: here we assume all agents have the same action_dim for simplicity
+        self.act_dim = act_dim
 
         # Convert lists to JAX Arrays / Indices
         self.bat_indices = jnp.array(self.bat_indices, dtype=jnp.int32)
@@ -255,7 +265,8 @@ class DistNetEnv(SAGEflexBase):
         self.solar_profile = self.solar_profile[s]
         self.demand_profile = self.demand_profile[s]
 
-    def _build_state(self, data_idx, t, step_count, soc, gen_p, sub_power, v_min, v_max, line_load):
+    def _build_state(self, data_idx, t, step_count, soc, gen_p, sub_power, v_min, v_max, line_load,
+                     demand, solar, p_imp, p_exp) -> State:
         dtype = jnp.float32
         return State(
             data_idx=data_idx,
@@ -266,7 +277,13 @@ class DistNetEnv(SAGEflexBase):
             substation_power=jnp.asarray(sub_power, dtype=dtype),
             min_voltage=jnp.asarray(v_min, dtype=dtype),
             max_voltage=jnp.asarray(v_max, dtype=dtype),
-            max_line_loading=jnp.asarray(line_load, dtype=dtype)
+            max_line_loading=jnp.asarray(line_load, dtype=dtype),
+            demand=jnp.asarray(demand, dtype=dtype),
+            solar=jnp.asarray(solar, dtype=dtype),
+            p_imp=jnp.asarray(p_imp, dtype=dtype),
+            p_exp=jnp.asarray(p_exp, dtype=dtype),
+            init_soc=jnp.asarray(self.init_soc, dtype=dtype),
+            episode_length=self.episode_length
         )
 
     @partial(jax.jit, static_argnums=(0,))
@@ -276,8 +293,9 @@ class DistNetEnv(SAGEflexBase):
             data_idx = jax.random.randint(data_key, (), 0, self.data_size_eff)
 
         # Build initial state using init arrays computed in __init__
+        data_idx = data_idx % self.data_size_eff  # Ensure within bounds
         state = self._build_state(
-            data_idx=data_idx % self.data_size,
+            data_idx=data_idx,
             t=0,
             step_count=0,
             soc=self.init_soc, 
@@ -285,7 +303,11 @@ class DistNetEnv(SAGEflexBase):
             sub_power=0.0,
             v_min=1.0, 
             v_max=1.0,
-            line_load=0.0
+            line_load=0.0,
+            demand=self.demand_profile[data_idx, :, 0],
+            solar=self.solar_profile[data_idx, :, 0],
+            p_imp=self.import_price[data_idx, :, 0],
+            p_exp=self.export_price[data_idx, :, 0],
         )
 
         obs = self.get_obs(state, voltage_obs=jnp.ones(self.num_agents, dtype=jnp.float32))
@@ -293,36 +315,10 @@ class DistNetEnv(SAGEflexBase):
 
     @partial(jax.jit, static_argnums=(0,))
     def step_env(self, key: chex.PRNGKey, state: State, actions: Dict[str, chex.Array]):
-        """
-        Main transition function.
-        1. Context Lookup (Demand, Price, etc.)
-        2. Agent Physics Step (Battery & Gen separately)
-        3. Power Flow Solve
-        4. Global Reward & State Update
-        """
-        
-        # =====================================================================
-        # Preparation & Context Lookup
-        # =====================================================================
-        
         # Flatten actions from Dict to Array (matching agent order)
         # Assuming actions is a dict like {'agent_0': act0, 'agent_1': act1...}
         # Note: we assume actions are scalars, raw_action_batch is (N_agents,)
         raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
-        
-        # Clamp t to avoid out-of-bounds during reset logic quirks (optional safety)
-        t_idx = jnp.clip(state.t, 0, self.episode_length - 1)
-        d_idx = state.data_idx
-        
-        # Slice Global Data Arrays for current timestep
-        # Shapes: [N_agents]
-        curr_demand = self.demand_profile[d_idx, :, t_idx]
-        curr_solar  = self.solar_profile[d_idx, :, t_idx]
-        curr_imp    = self.import_price[d_idx, :, t_idx]
-        curr_exp    = self.export_price[d_idx, :, t_idx]
-        
-        # Check explicit Done conditions
-        is_last_step = (state.t >= self.episode_length - 1)
         
         # Prepare containers for next state (initialize with copies)
         next_soc = state.soc
@@ -344,26 +340,19 @@ class DistNetEnv(SAGEflexBase):
             
             # Use vmap to parallelize over the battery batch
             # Signature: step(self, phys_val, init_soc, act, d, s, imp, exp, done)
-            v_step_bat = jax.vmap(AgentBattery.step, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None))
+            v_step_bat = jax.vmap(AgentBattery.step, in_axes=(0, None, None, 0))
             
             res_bat = v_step_bat(
                 self.batched_batteries,       # vmapped struct
-                state.soc[bat_idc],           # Current SoCs
-                self.init_soc[bat_idc],       # Initial SoCs (for end penalty)
-                raw_action_batch[bat_idc],    # Actions
-                curr_demand[bat_idc],         # Context
-                curr_solar[bat_idc],          # Context
-                curr_imp[bat_idc],            # Context
-                curr_exp[bat_idc],            # Context
-                is_last_step                  # Broadcasted bool
+                state,
+                raw_action_batch,    
+                bat_idc
             )
             
             # Scatter results back to global arrays
-            # TODO: think whether .squeeze() is the best way to handle shape mismatch, because we may have multi-dim actions/states for a single agent in future
-            # TODO: but currently we only consider 1-dim action for each agent
-            next_soc = next_soc.at[bat_idc].set(res_bat.next_phys_state.squeeze())
-            agent_rewards = agent_rewards.at[bat_idc].set(res_bat.reward.squeeze())
-            agent_net_load_contribs = agent_net_load_contribs.at[bat_idc].set(res_bat.net_load_contrib.squeeze())
+            next_soc = next_soc.at[bat_idc].set(res_bat.next_phys_state)
+            agent_rewards = agent_rewards.at[bat_idc].set(res_bat.reward)
+            agent_net_load_contribs = agent_net_load_contribs.at[bat_idc].set(res_bat.net_load_contrib)
 
         # --- Group B: Generators ---
         if self.batched_gens is not None:
@@ -374,24 +363,19 @@ class DistNetEnv(SAGEflexBase):
             dummy_init = jnp.zeros_like(state.gen_p_prev[gen_idc])
             
             # Signature matches Battery (polymorphic design largely maintained)
-            v_step_gen = jax.vmap(AgentGen.step, in_axes=(0, 0, 0, 0, 0, 0, 0, 0, None))
+            v_step_gen = jax.vmap(AgentGen.step, in_axes=(0, None, None, 0))
             
             res_gen = v_step_gen(
-                self.batched_gens,            # vmapped struct
-                state.gen_p_prev[gen_idc],    # Current Power Output
-                dummy_init,                   # Dummy
-                raw_action_batch[gen_idc],    # Actions
-                curr_demand[gen_idc],         # Gen Context
-                curr_solar[gen_idc],          # Gen Context
-                curr_imp[gen_idc],            # Gen Context
-                curr_exp[gen_idc],            # Gen Context
-                is_last_step                  # Broadcasted bool
+                self.batched_gens,
+                state,
+                raw_action_batch,
+                gen_idc,
             )
             
             # Scatter results
-            next_gen_p = next_gen_p.at[gen_idc].set(res_gen.next_phys_state.squeeze())
-            agent_rewards = agent_rewards.at[gen_idc].set(res_gen.reward.squeeze())
-            agent_net_load_contribs = agent_net_load_contribs.at[gen_idc].set(res_gen.net_load_contrib.squeeze())
+            next_gen_p = next_gen_p.at[gen_idc].set(res_gen.next_phys_state)
+            agent_rewards = agent_rewards.at[gen_idc].set(res_gen.reward)
+            agent_net_load_contribs = agent_net_load_contribs.at[gen_idc].set(res_gen.net_load_contrib)
 
         # =====================================================================
         # Step Hierarchy 2. Network Agent Step
@@ -414,6 +398,10 @@ class DistNetEnv(SAGEflexBase):
         total_rewards = (agent_rewards + res_network.reward * safety_weights) / self.env_params.reward_scaler
         
         # Construct Next State
+        # Clamp t to avoid out-of-bounds during reset logic quirks (optional safety)
+        t_safe = jnp.clip(state.t, 0, self.episode_length - 1)
+        d_safe = state.data_idx
+
         v_valid = v_mag[self.network.non_zero_idx]
         next_state = self._build_state(
             data_idx=state.data_idx,
@@ -424,12 +412,15 @@ class DistNetEnv(SAGEflexBase):
             sub_power=0.0,
             v_min=jnp.min(v_valid),
             v_max=jnp.max(v_valid),
-            line_load=0.0, # not considered in the current implementation
+            line_load=0.0, # not considered in the current implementation,
+            demand=self.demand_profile[d_safe, :, t_safe],
+            solar=self.solar_profile[d_safe, :, t_safe],
+            p_imp=self.import_price[d_safe, :, t_safe],
+            p_exp=self.export_price[d_safe, :, t_safe],
         )
         
         # Output Parsing
-        # done_dict: true if LAST step
-        done = is_last_step
+        done = next_state.t >= self.episode_length
         dones = {a: done for a in self.agents}
         dones["__all__"] = done
         
@@ -502,8 +493,8 @@ class DistNetEnv(SAGEflexBase):
         Decodes raw actions -> Physical Power (kW).
         Handles mixed types. Used primarily for plotting/debug.
         """
-        raw_action_batch = jnp.stack([actions[a] for a in self.agents]).squeeze().astype(jnp.float32)
-        power_vals = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
+        power_vals = jnp.zeros([self.num_agents, self.act_dim], dtype=jnp.float32)
         
         if self.batched_batteries is not None:
             idx = self.bat_indices
@@ -629,7 +620,7 @@ def plot_main():
         }
         
         commanded_power = env.scaleback_action(actions)
-        power_hist.append(commanded_power)
+        power_hist.append(commanded_power[...,0]) # only need the first dim
 
         key, step_key = jax.random.split(key)
         obs, state, rew, dones, _ = env.step_env(step_key, state, actions)

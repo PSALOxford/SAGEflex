@@ -46,8 +46,8 @@ class AgentBattery:
     discharge_eff: float = 0.95
     
     # --- Penalty Coefficients ---
-    soc_t_penalty_coeff: float = 5.0
-    soc_end_penalty_coeff: float = 10.0
+    soc_t_penalty_coeff: float = 0.1
+    soc_end_penalty_coeff: float = 1.0
     
     # --- Configuration ---
     dt: float = struct.field(pytree_node=False, default=0.5)
@@ -74,21 +74,25 @@ class AgentBattery:
         return control_signal * self.max_power 
 
     def step(self, 
-             state_phys_val: chex.Array, # Current SoC (Sliced from Global State)
-             init_soc: chex.Array,       # Initial SoC (For end penalty)
-             action: chex.Array,         # Action
-             ctx_demand: float,          # Context: Demand
-             ctx_solar: float,           # Context: Solar
-             ctx_p_imp: float,           # Context: Import Price
-             ctx_p_exp: float,           # Context: Export Price
-             done: bool                  # Context: Is episode done?
+             global_state: chex.Array, # Current SoC (Sliced from Global State)
+             global_action: chex.Array,         # Action
+             bat_idx: int,                # Battery index for context
              ) -> AgentStepResult:
         """
         All-in-one step function.
         Physics -> NetLoad -> Economy -> Penalty -> Result
         """
         # 1. Physics: Calculate Next SoC
-        soc = state_phys_val
+        soc = global_state.soc[bat_idx]
+        action = global_action[bat_idx]
+        ctx_demand = global_state.demand[bat_idx]
+        ctx_solar = global_state.solar[bat_idx]
+        ctx_p_imp = global_state.p_imp[bat_idx]
+        ctx_p_exp = global_state.p_exp[bat_idx]
+        init_soc = global_state.init_soc[bat_idx]
+        
+        done = (global_state.t >= global_state.episode_length - 1)
+
         target_power = self.decode_action(action)
         
         eff = jnp.where(target_power >= 0, self.charge_eff, 1.0/self.discharge_eff)
@@ -105,7 +109,7 @@ class AgentBattery:
         actual_power = (new_soc - soc) / self.dt / eff
         
         # 2. Net Load Calculation (Battery adds load when charging)
-        net_load_local = ctx_demand - ctx_solar + actual_power
+        net_load_local = ctx_demand - ctx_solar + actual_power.sum()
         
         # 3. Reward Calculation
         # 3.1 Economic Cost
@@ -124,12 +128,12 @@ class AgentBattery:
         soc_diff = new_soc - init_soc
         end_penalty = jnp.minimum(0.0, soc_diff) * self.soc_end_penalty_coeff * done
         
-        total_reward = (-cost - step_penalty + end_penalty).astype(jnp.float32)
+        total_reward = (-cost - step_penalty + end_penalty).sum().astype(jnp.float32)
         
         return AgentStepResult(
-            next_phys_state=new_soc,
+            next_phys_state=new_soc.squeeze(),
             reward=total_reward,
-            net_load_contrib=actual_power, # Positive = Consumption
+            net_load_contrib=net_load_local, # Positive = Consumption
             actual_power=actual_power
         )
 
@@ -162,7 +166,7 @@ class AgentGen:
     action_nbins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
     sim_real: str = struct.field(pytree_node=False, default="real")
-    # TODO: currently only supports single-dim action
+
     def get_action_space(self):
         if self.action_type == "discrete":
             return Discrete(self.action_nbins)
@@ -182,25 +186,29 @@ class AgentGen:
         return target_p
 
     def step(self, 
-             state_phys_val: chex.Array, # Current Power Output (Sliced)
-             init_soc: chex.Array,       # Dummy arg for consistent signature
-             action: chex.Array,
-             ctx_demand: float,
-             ctx_solar: float,
-             ctx_p_imp: float,
-             ctx_p_exp: float,
-             done: bool
-             ) -> AgentStepResult:
+            global_state: chex.Array, 
+            global_action: chex.Array,
+            gen_idx: int
+            ) -> AgentStepResult:
         
         # 1. Physics: Calculate Next Power
-        current_power = state_phys_val
+        current_power = global_state.gen_p_prev[gen_idx]
+        action = global_action[gen_idx]
+        ctx_demand = global_state.demand[gen_idx]
+        ctx_solar = global_state.solar[gen_idx]
+        ctx_p_imp = global_state.p_imp[gen_idx]
+        ctx_p_exp = global_state.p_exp[gen_idx]
+
         target_p = self.decode_action(action)
         
         delta_req = target_p - current_power
-        delta_clipped = jnp.clip(delta_req, -self.ramp_down, self.ramp_up)
         
-        next_p_phys = current_power + delta_clipped
-        next_p = jnp.clip(next_p_phys, self.p_min, self.p_max)
+        if self.sim_real == "real":
+            delta_clipped = jnp.clip(delta_req, -self.ramp_down, self.ramp_up)
+            next_p_phys = current_power + delta_clipped
+            next_p = jnp.clip(next_p_phys, self.p_min, self.p_max)
+        else:
+            next_p = target_p
         
         # Unclipped logic for penalty (simplified)
         next_p_desired = current_power + delta_req
@@ -209,7 +217,7 @@ class AgentGen:
         actual_power_gen = next_p
         # Net Load = Demand - Solar - Generation
         # Note: actual_power_gen is positive, so we subtract it
-        net_load_local = ctx_demand - ctx_solar - actual_power_gen
+        net_load_local = ctx_demand - ctx_solar - actual_power_gen.sum()
         
         # 3. Reward Calculation
         # 3.1 Grid Exchange
@@ -226,12 +234,12 @@ class AgentGen:
         violation = jnp.abs(next_p_desired - actual_power_gen)
         ramp_pen = violation * self.ramp_penalty_coeff
         
-        total_reward = (-grid_cost - fuel_cost - ramp_pen)
+        total_reward = (-grid_cost - fuel_cost - ramp_pen).sum().astype(jnp.float32)
         
         return AgentStepResult(
-            next_phys_state=next_p,
+            next_phys_state=next_p.squeeze(),
             reward=total_reward,
-            net_load_contrib=-actual_power_gen, # Negative = Generation (Reduces Load)
+            net_load_contrib=-net_load_local, # Negative = Generation (Reduces Load)
             actual_power=actual_power_gen
         )
     
@@ -245,8 +253,6 @@ class NetworkAgent:
     """
     
     # --- Static Config (Metadata) ---
-    # 【修复】所有字段都必须有默认值，或者无默认值的字段必修放在最前面。
-    # 这里我们给 network_name 加上 default，防止它跟在其它只有 default 的字段后面报错
     network_name: str = struct.field(pytree_node=False, default='ieee13')
     
     v_min: float = struct.field(pytree_node=False, default=0.95)
@@ -258,8 +264,6 @@ class NetworkAgent:
     current_penalty_coeff: float = 1e3
     
     # --- Internal Physics Model ---
-    # 【修复】这里之前报错是因为 pf_model 没有默认值，但上面的 penalty_coeff 有默认值。
-    # 我们给它加上 default=None 即可修复。
     pf_model: object = struct.field(pytree_node=False, default=None)
     
     # Base Loads (Static background loads)
@@ -277,7 +281,7 @@ class NetworkAgent:
     @classmethod
     def create(cls, network_name: str, num_agents: int, seed: int = 42, 
                v_min=0.95, v_max=1.05, i_limit=300.0,
-               vol_coeff=1e4, cur_coeff=1e3): # 增加默认值参数
+               vol_coeff=1e4, cur_coeff=1e3): 
         """
         Factory method to initialize the network and random agent placement.
         Must be called OUTSIDE of jax.jit (on CPU) during env __init__.

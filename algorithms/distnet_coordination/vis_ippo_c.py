@@ -148,7 +148,7 @@ def main(config):
 
         # Record commanded power (Un-normalized kW) for plotting
         commanded_power = env.scaleback_action(actions)
-        power_hist.append(commanded_power)
+        power_hist.append(commanded_power[...,0]) # only need the first dim
 
         # 4.3 Step Environment
         key, step_key = jax.random.split(key)

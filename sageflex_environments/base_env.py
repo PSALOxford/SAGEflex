@@ -101,7 +101,7 @@ class SAGEflexBase(MultiAgentEnv):
         
     def _get_default_configs(self, num_agents, action_type):
         """Helper to create standard homogenous battery configs"""
-        return [{'type': 'battery', 'capacity': 10.0, 'init_soc': 0.5, 'action_type': action_type} for _ in range(num_agents)]
+        return [{'type': 'battery', 'capacity': 10.0, 'init_soc': 0.5, 'action_type': action_type, 'action_dim': 1} for _ in range(num_agents)]
 
     # Common Helpers
     def action_space(self, agent: str) -> Box:
