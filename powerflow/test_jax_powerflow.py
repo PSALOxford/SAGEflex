@@ -103,6 +103,7 @@ def main():
     net_numpy = Network_NumPy()
     net_jax = Network_JAX(network_name=NETWORK)
 
+    # net_jax.N_iter = 100
     net_numpy.N_iter = net_jax.N_iter  # Sync iteration count
 
     if NETWORK == 'ieee13':
@@ -170,12 +171,12 @@ def main():
         S_loads, S_wye, S_del = net_jax.get_zbus_pf_inps_from_bus_df()
         
         t0 = time.perf_counter()
-        # v_full contains history. Last element is result.
-        v_res_jax, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res = net_jax.zbus_pf_jax(S_loads, S_wye, S_del)
+        # dv/di are final convergence metrics (scalars)
+        v_res_jax, dv_final, di_final, i_slack, S_slack, i_lines_res, S_lines_res = net_jax.zbus_pf_jax(S_loads, S_wye, S_del)
         S_lines_res.block_until_ready() # Important for timing
         t_jax = (time.perf_counter() - t0) * 1000
         # judge whether converged
-        conv_mask_jax = jnp.abs(dv_full[-1]) < TOLERANCE and jnp.abs(di_full[-1]) < TOLERANCE
+        conv_mask_jax = jnp.abs(dv_final) < TOLERANCE and jnp.abs(di_final) < TOLERANCE
         
         v_res_jax = v_res_jax[3:] # Last iteration
         

@@ -30,8 +30,11 @@ def _zbus_pf_core(
     line_idx_from, line_idx_to, 
     line_Yseries, line_Yshunt,
     N_iter,
+    tol_v, 
+    tol_i,
     # Dynamic Inputs (Arguments at runtime)
-    S_PQ_wye, S_PQ_del
+    S_PQ_wye, 
+    S_PQ_del,
 ):
     """
     Core Z-Bus Power Flow calculation.
@@ -85,41 +88,31 @@ def _zbus_pf_core(
     dv_init = jnp.sum(jnp.abs(vs_initial))
     di_init = jnp.sum(jnp.abs(i_pq_init))
 
-    # 2. Iteration Loop (lax.scan for JIT compatibility)
-    def step_fn(carry, _):
-        v_prev, i_pq_prev = carry
-        
-        # v[k] = Z * I[k-1] + v0
+    # 2. Iteration Loop (lax.while_loop for early stopping)
+    def cond_fn(carry):
+        k, _, _, dv_prev, di_prev = carry
+        not_converged = (dv_prev > tol_v) | (di_prev > tol_i)
+        return (k < N_iter) & not_converged
+
+    def body_fn(carry):
+        k, v_prev, i_pq_prev, _, _ = carry
         v_new = jnp.matmul(Z, i_pq_prev) + v0
-        
-        # I[k] = f(v[k])
         i_pq_new = calc_current_injections(v_new)
-        
-        # Convergence metrics
         dv_step = jnp.sum(jnp.abs(v_new - v_prev))
         di_step = jnp.sum(jnp.abs(i_pq_new - i_pq_prev))
-        
-        return (v_new, i_pq_new), (v_new, dv_step, di_step)
+        return (k + 1, v_new, i_pq_new, dv_step, di_step)
 
-    init_carry = (vs_initial, i_pq_init)
-    
-    # Run loop
-    _, (v_calc, dv_calc, di_calc) = jax.lax.scan(
-        step_fn, init_carry, None, length=N_iter - 1
+    init_carry = (0, vs_initial, i_pq_init, dv_init, di_init)
+    _, v_final, i_pq_final, dv_final, di_final = jax.lax.while_loop(
+        cond_fn, body_fn, init_carry
     )
     
-
-    # 3. Reconstruct Results
-    v_full = jnp.vstack([vs_initial[None, :], v_calc])
-    dv_full = jnp.concatenate([jnp.array([dv_init]), dv_calc])
-    di_full = jnp.concatenate([jnp.array([di_init]), di_calc])
-    
     # Slack bus calculations (Post-convergence)
-    i_slack = jnp.matmul(Ysn, v_full[-1, :]) + jnp.matmul(Yss, vs_pattern)
+    i_slack = jnp.matmul(Ysn, v_final) + jnp.matmul(Yss, vs_pattern)
     S_slack = vs_pattern * jnp.conj(i_slack) / 1e3 # in kVA
     
     # 4. Line Flow Calculations (Vectorized)
-    v_final_nonslack = v_calc[-1]
+    v_final_nonslack = v_final
     v_total_flat = jnp.concatenate([vs_pattern, v_final_nonslack])
     V_bus_all = v_total_flat.reshape(-1, 3)
     
@@ -141,7 +134,7 @@ def _zbus_pf_core(
     S_lines_res = V_i * jnp.conj(i_lines_res) / 1e3
     # S_lines_res_rev = V_j * jnp.conj(i_lines_res_rev) / 1e3
     
-    return v_total_flat, dv_full, di_full, i_slack, S_slack, i_lines_res, S_lines_res
+    return v_total_flat, dv_final, di_final, i_slack, S_slack, i_lines_res, S_lines_res
 
 
 # ==============================================================================
@@ -152,7 +145,10 @@ class Network_3ph_jax(Network_3ph):
         # Default construction
         self.Vslack = 4.16e3
         self.Vslack_ph = self.Vslack/np.sqrt(3)
-        self.N_iter = 20
+        self.N_iter = 50
+        self.tol_v = 1e-3 # this is generally enough because the unit is in V and A
+        self.tol_i = 1e-3
+        self.min_iter = 1
         self.setup_network_ieee13()
         if network_name == 'ieee13':
             self.setup_network_ieee13()
@@ -232,7 +228,9 @@ class Network_3ph_jax(Network_3ph):
             self.line_idx_to, 
             self.line_Yseries, 
             self.line_Yshunt,
-            self.N_iter
+            self.N_iter,
+            self.tol_v,
+            self.tol_i,
         )
         
         # JIT compile the partial function

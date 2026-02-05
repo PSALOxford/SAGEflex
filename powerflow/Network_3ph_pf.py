@@ -196,6 +196,8 @@ class Network_3ph:
         self.Vslack = 4.16e3 #slack bus line-to-line voltage
         self.Vslack_ph = self.Vslack/np.sqrt(3) #slack bus phase voltage
         self.N_iter = 30 #Z bus power flow iterations
+        self.tol_v = 1e-3
+        self.tol_i = 1e-3
         self.setup_network_ieee13() #by default set up the IEEE 13 bus network
         self.update_YandZ() #setup the Z and Y bus matricies
         #set bus voltage and line current limits
@@ -758,9 +760,6 @@ class Network_3ph:
             #update the bus voltages
             v[k,:] = np.matmul(self.Z,i_PQ[k-1,:]) + v0
             dv[k] = np.sum(np.abs(v[k,:]-v[k-1,:])) 
-            if k == self.N_iter - 1 and dv[k] > 1e-3:
-                warnings.warn(f'Warning: Voltage change at the last iteration is {dv[k]}', RuntimeWarning)
-                #change in |V| sum during the iteration
             #update current injections
             for phase_i in range(self.Y.shape[0]):    
                 if np.abs(v[k,phase_i]) > 0:
@@ -795,16 +794,21 @@ class Network_3ph:
                             - np.conj(S_PQ_del[phase_i-1]/
                                   (v[k,phase_i]-v[k,phase_i-1]))#c,b 
             di[k] = np.sum(np.abs(i_PQ[k,:]-i_PQ[k-1,:])) #change in |I| sum during the iteration
+            if dv[k] <= self.tol_v and di[k] <= self.tol_i:
+                break
+
+        if k == self.N_iter - 1 and dv[k] > self.tol_v:
+            warnings.warn(f'Warning: Voltage change at the last iteration is {dv[k]}', RuntimeWarning)
 
         #elapsed = time.time() - t
         #print('Solution time: ' + str(elapsed))
         #t = time.time() 
 
         #Results
-        self.i_PQ_iter = i_PQ
-        self.v_iter = v
-        self.dv_iter = dv
-        self.di_iter = di
+        self.i_PQ_iter = i_PQ[:k+1,:]
+        self.v_iter = v[:k+1,:]
+        self.dv_iter = dv[:k+1]
+        self.di_iter = di[:k+1]
         self.i_PQ_res = i_PQ[k,:] #current injections
         self.i_slack_res = np.matmul(self.Ysn,v[k,:]) \
                                + np.matmul(self.Yss,self.vs)
