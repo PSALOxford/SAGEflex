@@ -16,6 +16,12 @@ except ImportError:
     print("Error: Please ensure 'ieee13_powerflow.py' and 'ieee13_powerflow_jax.py' are in the same directory.")
     sys.exit(1)
 
+try:
+    import jaxopt  # noqa: F401
+    HAS_JAXOPT = True
+except ImportError:
+    HAS_JAXOPT = False
+
 # ==========================================
 # Configuration
 # ==========================================
@@ -133,6 +139,14 @@ def main():
     _ = net_jax.zbus_pf_jax(S, Sw, Sd)  # First call to trigger compilation
     t_compile = time.perf_counter() - t0
     print("JAX Compiled. Compilation Time: {:.4f} s".format(t_compile))
+    t_compile_anderson = None
+    if HAS_JAXOPT and net_jax.fast_pf_anderson is not None:
+        t0 = time.perf_counter()
+        _ = net_jax.anderson_pf_jax(S, Sw, Sd)
+        t_compile_anderson = time.perf_counter() - t0
+        print("JAX Anderson Compiled. Compilation Time: {:.4f} s".format(t_compile_anderson))
+    else:
+        print("JAX Anderson skipped: jaxopt not available.")
     
     # --- 4. Main Loop ---
     rng = np.random.default_rng(RANDOM_SEED)
@@ -140,9 +154,12 @@ def main():
     results = {
         'passed': 0,
         'failed': 0,
+        'passed_anderson': 0,
+        'failed_anderson': 0,
         'diverged_skipped': 0,
         'time_numpy': [],
         'time_jax': [],
+        'time_jax_anderson': [],
         'v_min': [],
         'v_max': []
     }
@@ -179,6 +196,20 @@ def main():
         conv_mask_jax = jnp.abs(dv_final) < TOLERANCE and jnp.abs(di_final) < TOLERANCE
         
         v_res_jax = v_res_jax[3:] # Last iteration
+
+        # C2. JAX Anderson Run (optional)
+        anderson_available = HAS_JAXOPT and net_jax.fast_pf_anderson is not None
+        if anderson_available:
+            t0 = time.perf_counter()
+            v_res_jax_aa, dv_final_aa, di_final_aa, i_slack_aa, S_slack_aa, i_lines_res_aa, S_lines_res_aa = \
+                net_jax.anderson_pf_jax(S_loads, S_wye, S_del)
+            S_lines_res_aa.block_until_ready()
+            t_jax_anderson = (time.perf_counter() - t0) * 1000
+            conv_mask_jax_aa = jnp.abs(dv_final_aa) < TOLERANCE and jnp.abs(di_final_aa) < TOLERANCE
+            v_res_jax_aa = v_res_jax_aa[3:]
+        else:
+            t_jax_anderson = None
+            conv_mask_jax_aa = False
         
         # D. Validate
         
@@ -211,15 +242,46 @@ def main():
                       np.max(diff_i_lines),
                       np.max(diff_S_lines),)
         
-        if max_err < TOLERANCE:
+        if max_err < TOLERANCE and conv_mask_jax:
             results['passed'] += 1
             results['time_numpy'].append(t_numpy)
             results['time_jax'].append(t_jax)
-            sys.stdout.write('.')
         else:
             results['failed'] += 1
+            print(f"\n[Fail Case {i}] JAX-ZBus Max Diff: {max_err:.6f}, converged={bool(conv_mask_jax)}")
+
+        anderson_case_ok = False
+        if anderson_available and conv_mask_jax_aa:
+            diff_aa = np.abs(v_res_np - v_res_jax_aa)
+            max_err_aa = np.max(diff_aa)
+            diff_i_slack_aa = np.abs(i_slack_np - np.array(i_slack_aa))
+            diff_S_slack_aa = np.abs(S_slack_np - np.array(S_slack_aa))
+            diff_i_lines_aa = np.abs(i_lines_res_np - np.array(i_lines_res_aa))
+            diff_S_lines_aa = np.abs(S_lines_res_np - np.array(S_lines_res_aa))
+            max_err_aa = max(max_err_aa,
+                             np.max(diff_i_slack_aa),
+                             np.max(diff_S_slack_aa),
+                             np.max(diff_i_lines_aa),
+                             np.max(diff_S_lines_aa),)
+            if max_err_aa < TOLERANCE:
+                results['passed_anderson'] += 1
+                results['time_jax_anderson'].append(t_jax_anderson)
+                anderson_case_ok = True
+            else:
+                results['failed_anderson'] += 1
+                print(f"\n[Fail Case {i}] JAX-Anderson Max Diff: {max_err_aa:.6f}, converged=True")
+        elif anderson_available:
+            results['failed_anderson'] += 1
+            print(f"\n[Fail Case {i}] JAX-Anderson did not converge")
+
+        if max_err < TOLERANCE and (not anderson_available or anderson_case_ok):
+            sys.stdout.write('.')
+        elif anderson_available and anderson_case_ok:
             sys.stdout.write('F')
-            print(f"\n[Fail Case {i}] Max Diff: {max_err:.6f}")
+        elif anderson_available:
+            sys.stdout.write('A')
+        else:
+            sys.stdout.write('F')
             
         sys.stdout.flush()
         
@@ -229,6 +291,9 @@ def main():
     print("="*60)
     print(f"Passed:  {results['passed']}")
     print(f"Failed:  {results['failed']}")
+    if HAS_JAXOPT:
+        print(f"Passed Anderson:  {results['passed_anderson']}")
+        print(f"Failed Anderson:  {results['failed_anderson']}")
     print(f"Skipped: {results['diverged_skipped']}")
     
     if len(results['time_jax']) > 0:
@@ -238,9 +303,13 @@ def main():
         print(f"Avg Time NumPy: {avg_np:.3f} ms")
         print(f"Avg Time JAX:   {avg_jax:.3f} ms")
         print(f"Speedup:        {avg_np / avg_jax:.2f}x")
+        if len(results['time_jax_anderson']) > 0:
+            avg_jax_aa = np.mean(results['time_jax_anderson'])
+            print(f"Avg Time JAX Anderson: {avg_jax_aa:.3f} ms")
+            print(f"Speedup Anderson:      {avg_np / avg_jax_aa:.2f}x")
     print("="*60)
     
-    if results['failed'] == 0:
+    if results['failed'] == 0 and (not HAS_JAXOPT or results['failed_anderson'] == 0):
         print("✅ PASSED")
     else:
         print("❌ FAILED")
@@ -253,8 +322,12 @@ def main():
         
         # 1. Prepare data
         df_plot = pd.DataFrame({
-            'Implementation': ['NumPy'] * len(results['time_numpy']) + ['JAX'] * len(results['time_jax']),
-            'Time (ms)': results['time_numpy'] + results['time_jax']
+            'Implementation': (
+                ['NumPy'] * len(results['time_numpy']) +
+                ['JAX-ZBus'] * len(results['time_jax']) +
+                ['JAX-Anderson'] * len(results['time_jax_anderson'])
+            ),
+            'Time (ms)': results['time_numpy'] + results['time_jax'] + results['time_jax_anderson']
         })
         
         # 2. Set plotting style
@@ -263,7 +336,7 @@ def main():
         
         # 3. Draw Boxplot
         ax = sns.boxplot(x='Implementation', y='Time (ms)', data=df_plot, 
-                         palette=["#82acef", "#93eda8"],
+                         palette=["#82acef", "#93eda8", "#f2bc6f"],
                          width=0.5, linewidth=2, 
                          showfliers=True) 
         
@@ -281,6 +354,7 @@ def main():
         avg_np = np.mean(results['time_numpy'])
         avg_jax = np.mean(results['time_jax'])
         speedup = avg_np / avg_jax
+        avg_jax_aa = np.mean(results['time_jax_anderson']) if len(results['time_jax_anderson']) > 0 else None
         
         # Annotate mean values
         plt.text(0, avg_np, f'{avg_np:.3f} ms', 
@@ -288,6 +362,9 @@ def main():
         
         plt.text(1, avg_jax, f'{avg_jax:.3f} ms', 
                  ha='center', va='bottom', color='#55a868', fontweight='bold')
+        if avg_jax_aa is not None:
+            plt.text(2, avg_jax_aa, f'{avg_jax_aa:.3f} ms',
+                     ha='center', va='bottom', color='#9a6a1f', fontweight='bold')
         
         # Speedup text (Removed Emoji to fix font warning)
         plt.text(0.95, 0.95, f'Speedup: {speedup:.1f}x', 
@@ -295,6 +372,12 @@ def main():
                  ha='right', va='top', 
                  fontsize=16,
                  bbox=dict(boxstyle='round,pad=0.5', fc='white', ec='gray', alpha=0.9))
+        if avg_jax_aa is not None:
+            plt.text(0.95, 0.86, f'Speedup (Anderson): {avg_np / avg_jax_aa:.1f}x',
+                     transform=plt.gca().transAxes,
+                     ha='right', va='top',
+                     fontsize=14,
+                     bbox=dict(boxstyle='round,pad=0.5', fc='white', ec='gray', alpha=0.9))
         
         # mark the compilation time on the plot
         plt.text(0.5, 0.5, f'JAX Compilation Time: {t_compile:.4f}s', 
@@ -302,6 +385,12 @@ def main():
                  ha='center', va='top', 
                  fontsize=15,
                  bbox=dict(boxstyle='round,pad=0.5', fc='white', ec='gray', alpha=0.9))
+        if t_compile_anderson is not None:
+            plt.text(0.5, 0.42, f'JAX Anderson Compilation Time: {t_compile_anderson:.4f}s',
+                     transform=plt.gca().transAxes,
+                     ha='center', va='top',
+                     fontsize=13,
+                     bbox=dict(boxstyle='round,pad=0.5', fc='white', ec='gray', alpha=0.9))
 
         # 6. Save figure
         folder = os.path.join(os.path.dirname(__file__), 'figures')
