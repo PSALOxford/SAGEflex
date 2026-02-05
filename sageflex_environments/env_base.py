@@ -146,7 +146,7 @@ class SAGEflexBase(MultiAgentEnv):
         # the output shape should be (Data, Agent, Time)
         solar_profile = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0,
                                1, 6, 10, 10, 11, 12, 11, 7,
-                               2, 1, 1, 1, 1, 0.0, 0.0, 0.0]) / 120
+                               2, 1, 1, 1, 1, 0.0, 0.0, 0.0]) / 12
         solar_profile = jnp.interp(jnp.linspace(0, 23, self.episode_length), jnp.arange(24), solar_profile)
         # Scale up solar to be comparable with battery max power, and add some random variation for realism
         solar_scaler = self.max_power_list.reshape([-1, 1])
@@ -161,7 +161,7 @@ class SAGEflexBase(MultiAgentEnv):
         # the output shape should be (Data, Agent, Time)
         base_shape = import_price[0, :, :] / import_price[0, :, :].max()  # shape (Agent, Time)
         
-        demand_scaler = self.solar_profile.max(axis=[0,2]) * 0.5
+        demand_scaler = self.solar_profile.max(axis=[0,2]) * 0.3
         demand_profile = base_shape * demand_scaler[..., None]
         key = jax.random.PRNGKey(1)
         random_factors = jax.random.uniform(key, shape=demand_profile.shape, minval=0.7, maxval=1.3)

@@ -64,7 +64,7 @@ class State:
     soc_t_penalty_coeff: float = 0.01
     soc_end_penalty_coeff: float = 0.5
     ramp_penalty_coeff: float = 1.0
-    voltage_penalty_coeff: float = 100.0
+    voltage_penalty_coeff: float = 1000.0
 
 class DistNetEnv(SAGEflexBase):
     def __init__(
@@ -233,8 +233,8 @@ class DistNetEnv(SAGEflexBase):
 
     def _init_data_profiles(self, test_prop, mode):
         """Load Data"""
-        self.import_price, self.export_price = self.generate_price_profile_simple()
-        # self.import_price, self.export_price = self.generate_price_profile_real()
+        # self.import_price, self.export_price = self.generate_price_profile_simple()
+        self.import_price, self.export_price = self.generate_price_profile_real()
         self.solar_profile = self.generate_solar_profile_simple()
         self.demand_profile = self.generate_demand_profile_simple(self.import_price)
         
