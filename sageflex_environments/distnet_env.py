@@ -37,9 +37,7 @@ class EnvParams:
     
     # Global Rewards
     softmax_temperature: float = 5.0 # used for more/less aggressive reward sharing based on net load contribution
-    reward_scaler: float = 200.0
-
-    voltage_penalty_coeff: float = 1000.0
+    capacity_scaler: float = 150.0
 
 @struct.dataclass
 class State:
@@ -63,10 +61,10 @@ class State:
     init_soc: chex.Array
     episode_length: int 
     # --- Penalty Coefficients ---
-    soc_t_penalty_coeff: float = 0.1
+    soc_t_penalty_coeff: float = 0.01
     soc_end_penalty_coeff: float = 0.5
     ramp_penalty_coeff: float = 1.0
-    voltage_penalty_coeff: float = 1000.0
+    voltage_penalty_coeff: float = 100.0
 
 class DistNetEnv(SAGEflexBase):
     def __init__(
@@ -124,11 +122,7 @@ class DistNetEnv(SAGEflexBase):
         for i, cfg in enumerate(agent_configs):
             a_type = cfg.get('type', 'battery')
             self.agent_types_list.append(a_type)
-            scaler = env_params.reward_scaler 
-            
-            # Common params extraction
-            base_size = cfg.get('capacity', 10.0) if a_type == 'battery' else cfg.get('p_max', 10.0)
-            self.capacity_list.append(base_size * scaler)
+            capacity_scaler = env_params.capacity_scaler 
             
             # Default action type from global if not in config
             act_type = cfg.get('action_type', action_type)
@@ -136,14 +130,14 @@ class DistNetEnv(SAGEflexBase):
             action_nbins = cfg.get('action_nbins', 5)
 
             if a_type == 'battery':
-                self.bat_indices.append(i)
-                cap = cfg.get('capacity', 10.0)
-                max_p = cfg.get('max_power', cap * 0.5)
+                cap = cfg.get('capacity', 10.0) * capacity_scaler
+                max_p = cfg.get('max_power', cfg.get('capacity', 10.0) * 0.5) * capacity_scaler
+                init_soc = cfg.get('init_soc', 0.5) * cfg.get('capacity', 10.0) * capacity_scaler
                 
                 # Build Jax Object
                 agent = BlockBattery(
-                    battery_capacity=jnp.array(cap * scaler, dtype=jnp.float32),
-                    max_power=jnp.array(max_p * scaler, dtype=jnp.float32),
+                    battery_capacity=jnp.array(cap, dtype=jnp.float32),
+                    max_power=jnp.array(max_p, dtype=jnp.float32),
                     dt=dt,
                     action_type=act_type,
                     action_nbins=action_nbins,
@@ -154,20 +148,26 @@ class DistNetEnv(SAGEflexBase):
                 self.all_agent_instances.append(agent)
                 
                 # Init State Tracking
-                self.init_soc_list.append(cfg.get('init_soc', 0.5) * cap * scaler)
+                self.init_soc_list.append(init_soc)
                 self.init_gen_p_list.append(0.0) # Dummy
-                self.max_power_list.append(max_p * scaler)
+                self.max_power_list.append(max_p)
+                self.capacity_list.append(cap)
+                self.bat_indices.append(i)
 
             elif a_type == 'gen':
-                self.gen_indices.append(i)
-                p_max = cfg.get('p_max', 10.0)
+
+                p_max = cfg.get('p_max', 10.0) * capacity_scaler
+                p_min = cfg.get('p_min', 0.0) * capacity_scaler
+                ramp_up = cfg.get('ramp_up', cfg.get('p_max', 10.0) * 1 * self.dt) * capacity_scaler
+                ramp_down = cfg.get('ramp_down', cfg.get('p_max', 10.0) * 1 * self.dt) * capacity_scaler
+                init_p = cfg.get('init_p', 0.0) * capacity_scaler
                 
                 # Build Jax Object
                 agent = BlockGen(
-                    p_min=jnp.array(cfg.get('p_min', 0.0) * scaler, dtype=jnp.float32),
-                    p_max=jnp.array(p_max * scaler, dtype=jnp.float32),
-                    ramp_up=jnp.array(cfg.get('ramp_up', p_max * 0.5) * scaler, dtype=jnp.float32),
-                    ramp_down=jnp.array(cfg.get('ramp_down', p_max * 0.5) * scaler, dtype=jnp.float32),
+                    p_min=jnp.array(p_min, dtype=jnp.float32),
+                    p_max=jnp.array(p_max, dtype=jnp.float32),
+                    ramp_up=jnp.array(ramp_up, dtype=jnp.float32),
+                    ramp_down=jnp.array(ramp_down, dtype=jnp.float32),
                     cost_coeff_linear=cfg.get('cost_coeff', 0.5), 
                     dt=dt,
                     action_type=act_type,
@@ -180,8 +180,10 @@ class DistNetEnv(SAGEflexBase):
                 
                 # Init State Tracking
                 self.init_soc_list.append(0.0) # Dummy
-                self.init_gen_p_list.append(cfg.get('init_p', 0.0) * scaler)
-                self.max_power_list.append(p_max * scaler) 
+                self.init_gen_p_list.append(init_p)
+                self.max_power_list.append(p_max) 
+                self.gen_indices.append(i)
+                self.capacity_list.append(p_max)
                 
             else:
                 raise ValueError(f"Unknown agent type: {a_type}")
@@ -197,8 +199,8 @@ class DistNetEnv(SAGEflexBase):
         self.init_gen_p = jnp.array(self.init_gen_p_list, dtype=jnp.float32)
         
         # Meta arrays for Obs/Plotting
-        self.max_power_all = jnp.array(self.max_power_list, dtype=jnp.float32)
-        self.capacity_all = jnp.array(self.capacity_list, dtype=jnp.float32) 
+        self.max_power_list = jnp.array(self.max_power_list, dtype=jnp.float32)
+        self.capacity_list = jnp.array(self.capacity_list, dtype=jnp.float32) 
         
         # --- 2. Stack Blocks (The Magic Step) ---
         if len(bat_objs) > 0:
@@ -232,6 +234,7 @@ class DistNetEnv(SAGEflexBase):
     def _init_data_profiles(self, test_prop, mode):
         """Load Data"""
         self.import_price, self.export_price = self.generate_price_profile_simple()
+        # self.import_price, self.export_price = self.generate_price_profile_real()
         self.solar_profile = self.generate_solar_profile_simple()
         self.demand_profile = self.generate_demand_profile_simple(self.import_price)
         
@@ -370,24 +373,24 @@ class DistNetEnv(SAGEflexBase):
         # =====================================================================
         
         # Calculate the agent nodal power injections (in VA)
-        injections_va = (-agent_net_load_contribs + 1j * 0.0).astype(jnp.complex64) * 1000.0
+        agent_net_load_contribs_va = (agent_net_load_contribs + 0.2j * agent_net_load_contribs).astype(jnp.complex64) * 1000.0
         
         # v_mag: Voltage Mag [p.u.], i_mag: Line Current [p.u. or Amps]
-        res_network = self.network.step(state, injections_va)
+        res_network = self.network.step(state, agent_net_load_contribs_va)
         v_mag, i_mag, v_local_obs = res_network.next_phys_state
         # =====================================================================
         # Global Reward Sharing & Finalize
         # =====================================================================
         
-        total_load_mag = jnp.sum(jnp.abs(injections_va)) + 1e-4
-        safety_weights = jax.nn.softmax(jnp.abs(injections_va) / total_load_mag * self.env_params.softmax_temperature)
+        total_load_mag = jnp.sum(jnp.abs(agent_net_load_contribs)) + 1e-4
+        safety_weights = jax.nn.softmax(jnp.abs(agent_net_load_contribs) / total_load_mag * self.env_params.softmax_temperature)
         
         # Combine Local Agent Reward + Global Safety Reward
-        total_rewards = (agent_rewards + res_network.reward * safety_weights) / self.env_params.reward_scaler
+        total_rewards = (agent_rewards + res_network.reward * safety_weights) / self.env_params.capacity_scaler
         
         # Construct Next State
         # Clamp t to avoid out-of-bounds during reset logic quirks (optional safety)
-        t_safe = jnp.clip(state.t, 0, self.episode_length - 1)
+        t_safe = jnp.clip(state.t+1, 0, self.episode_length - 1) # add one because this is the "next" state, but ensure we don't go out of bounds for data indexing
         d_safe = state.data_idx
 
         v_valid = v_mag[self.network.non_zero_idx]
@@ -435,8 +438,8 @@ class DistNetEnv(SAGEflexBase):
         # Since indices are exclusive, we can just add them up.
         
         norm_resource = jnp.zeros(self.num_agents, dtype=jnp.float32)
-        caps = self.capacity_all + 1e-5 # used for bats
-        pmaxs = self.max_power_all + 1e-5 # used for gens
+        caps = self.capacity_list + 1e-5 # used for bats
+        pmaxs = self.max_power_list + 1e-5 # used for gens
         
         if self.batched_batteries is not None:
              b_idx = self.bat_indices
@@ -469,7 +472,7 @@ class DistNetEnv(SAGEflexBase):
             norm_resource,
             curr_demand,
             curr_solar,
-            self.max_power_all,
+            self.max_power_list,
             voltage_obs,
             jnp.arange(self.num_agents)
         )

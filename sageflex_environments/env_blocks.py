@@ -123,15 +123,15 @@ class BlockBattery:
         # 3.3 End of Episode Penalty
         # Penalize if final SoC is lower than initial SoC
         # Only applied if done=True
-        soc_diff = new_soc - init_soc
-        end_penalty = jnp.minimum(0.0, soc_diff) * soc_end_penalty_coeff * done
+        soc_diff = init_soc - new_soc
+        end_penalty = jnp.maximum(0.0, soc_diff) * soc_end_penalty_coeff * done
         
-        total_reward = (-cost - step_penalty + end_penalty).sum().astype(jnp.float32)
+        total_reward = (-cost - step_penalty - end_penalty).sum().astype(jnp.float32)
         
         return BlockStepResult(
             next_phys_state=new_soc.squeeze(),
             reward=total_reward,
-            net_load_contrib=net_load_local, # Positive = Consumption
+            net_load_contrib = net_load_local, # Positive = Consumption
             actual_power=actual_power
         )
 
@@ -237,7 +237,7 @@ class BlockGen:
         return BlockStepResult(
             next_phys_state=next_p.squeeze(),
             reward=total_reward,
-            net_load_contrib=-net_load_local, # Negative = Generation (Reduces Load)
+            net_load_contrib = net_load_local, 
             actual_power=actual_power_gen
         )
     
@@ -346,11 +346,11 @@ class BlockNetwork:
             non_zero_idx=non_zero_idx
         )
 
-    def step(self, state, agent_injections: chex.Array):
+    def step(self, state, agent_loads: chex.Array):
         """
         Runs the Physics Engine.
         Args:
-            agent_injections: Complex power (VA) injected by each agent. [N_agents]
+            agent_loads: Complex power (VA) consumption of each agent. [N_agents]
         Returns:
             v_mag: Voltage magnitude vector (all nodes)
             i_mag: Line current magnitude vector
@@ -359,9 +359,9 @@ class BlockNetwork:
         voltage_penalty_coeff = state.voltage_penalty_coeff
 
         # 1. Update Injections
-        S_L = self.base_sl.at[self.agent_net_indices].add(agent_injections).astype(jnp.complex128)
-        S_W = self.base_sw.at[self.agent_net_indices].add(agent_injections * self.agent_is_wye).astype(jnp.complex128)
-        S_D = self.base_sd.at[self.agent_net_indices].add(agent_injections * self.agent_is_del).astype(jnp.complex128)
+        S_L = self.base_sl.at[self.agent_net_indices].add(agent_loads).astype(jnp.complex128)
+        S_W = self.base_sw.at[self.agent_net_indices].add(agent_loads * self.agent_is_wye).astype(jnp.complex128)
+        S_D = self.base_sd.at[self.agent_net_indices].add(agent_loads * self.agent_is_del).astype(jnp.complex128)
         
         # 2. Call Solver
         (v_flat, _, _, _, _, i_lines, _) = self.pf_model.zbus_pf_jax(S_L, S_W, S_D)

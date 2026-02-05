@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 import os
 import sys
 import matplotlib
+import pandas as pd
 
 # =============================================================================
 # 1. State & Params Definition 
@@ -19,13 +20,7 @@ import matplotlib
 @struct.dataclass
 class EnvParams:
     """Env Hyperparameters"""
-    voltage_penalty_coeff: float = 1000
-    current_penalty_coeff: float = 0
-    line_amp_limit: float = 300.0  
-    v_min: float = 0.95
-    v_max: float = 1.05
-    softmax_temperature: float = 5.0 
-    reward_scaler: float = 200.0
+    pass
 
 @struct.dataclass
 class State:
@@ -100,6 +95,47 @@ class SAGEflexBase(MultiAgentEnv):
     def action_space(self, agent: str) -> Box:
         return self.action_spaces[agent]
     
+    def generate_price_profile_real(self) -> jnp.ndarray:
+        # load the real Octopus Agile price from data/agile-half-hour-actual-rates-23-09-2025_22-10-2025.csv
+        # get the location of the current file
+        current_dir = os.path.dirname(os.path.abspath(__file__))
+        df = pd.read_csv(os.path.join(current_dir, "data", "agile-half-hour-actual-rates-23-09-2025_22-10-2025.csv"))
+        import_price = df['Agile Import price (p/kWh)'].values / 100  # convert to £/kWh
+        export_price = df['Agile Export price (p/kWh)'].values / 100  # convert to £/kWh
+        # convert to jnp array
+        import_price = jnp.array(import_price)
+        export_price = jnp.array(export_price)
+        if self.dt < 0.5:
+            # interpolate to higher resolution
+            factor = int(round(0.5 / self.dt))
+            import_price = jnp.interp(
+                jnp.linspace(0, len(import_price)-1, num=len(import_price)*factor),
+                jnp.arange(len(import_price)),
+                import_price
+            )
+            export_price = jnp.interp(
+                jnp.linspace(0, len(export_price)-1, num=len(export_price)*factor),
+                jnp.arange(len(export_price)),
+                export_price
+            )
+        elif self.dt > 0.5:
+            # downsample to lower resolution, by averaging
+            factor = int(round(self.dt / 0.5))
+            import_price = jnp.array([import_price[i:i+factor].mean() for i in range(0, len(import_price), factor)])
+            export_price = jnp.array([export_price[i:i+factor].mean() for i in range(0, len(export_price), factor)])
+
+        # reshape to (episode_length * data_size,)
+        import_price = import_price.reshape([-1, self.episode_length])
+        export_price = export_price.reshape([-1, self.episode_length])
+        # select the last self.data_size days
+        import_price = import_price[-self.data_size:]
+        export_price = export_price[-self.data_size:]
+
+        # for axis 1, we need to repeat it to the number of agents
+        import_price = import_price[:, None, :].repeat(self.num_agents, axis=1)
+        export_price = export_price[:, None, :].repeat(self.num_agents, axis=1)
+        return import_price, export_price
+    
     def generate_price_profile_simple(self) -> jnp.ndarray:
         import_price = jnp.array([0.2]*5 + [0.6]*2 + [0.9]*2 + [0.6]*3 + [0.4]*3 + [0.6]*3 + [0.9]*2 + [0.6]*2 + [0.2]*2)
         import_price = jnp.repeat(import_price, int(round(1/self.dt)))
@@ -107,28 +143,30 @@ class SAGEflexBase(MultiAgentEnv):
         return import_price, import_price/2
 
     def generate_solar_profile_simple(self) -> jnp.ndarray:
+        # the output shape should be (Data, Agent, Time)
         solar_profile = jnp.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0, 0,
                                1, 6, 10, 10, 11, 12, 11, 7,
-                               2, 1, 1, 1, 1, 0.0, 0.0, 0.0]) / 3
+                               2, 1, 1, 1, 1, 0.0, 0.0, 0.0]) / 120
         solar_profile = jnp.interp(jnp.linspace(0, 23, self.episode_length), jnp.arange(24), solar_profile)
-        # Scale based on all capacity
-        caps = self.capacity_all.reshape([-1, 1])
-        # Approx scaling
-        solar_profile = solar_profile.reshape(1, -1).repeat(self.num_agents, axis=0) * caps / 40
+        # Scale up solar to be comparable with battery max power, and add some random variation for realism
+        solar_scaler = self.max_power_list.reshape([-1, 1])
+        solar_profile = solar_profile.reshape(1, -1).repeat(self.num_agents, axis=0) * solar_scaler
         key = jax.random.PRNGKey(0)
-        random_factors = jax.random.uniform(key, shape=solar_profile.shape, minval=0.8, maxval=1.2)
+        random_factors = jax.random.uniform(key, shape=solar_profile.shape, minval=0.7, maxval=1.3)
         solar_profile = solar_profile * random_factors
         solar_profile = solar_profile[None,...].repeat(self.data_size, axis=0)
         return solar_profile
 
     def generate_demand_profile_simple(self, import_price) -> jnp.ndarray:
-        base_shape = import_price[0, :, :] 
-        caps = self.capacity_all.reshape([-1, 1])
-        demand_profile = base_shape * 0.5 * caps * 10.0 # Scaling factor
+        # the output shape should be (Data, Agent, Time)
+        base_shape = import_price[0, :, :] / import_price[0, :, :].max()  # shape (Agent, Time)
+        
+        demand_scaler = self.solar_profile.max(axis=[0,2]) * 0.5
+        demand_profile = base_shape * demand_scaler[..., None]
         key = jax.random.PRNGKey(1)
-        random_factors = jax.random.uniform(key, shape=demand_profile.shape, minval=0.8, maxval=1.2)
+        random_factors = jax.random.uniform(key, shape=demand_profile.shape, minval=0.7, maxval=1.3)
         demand_profile = demand_profile * random_factors
-        demand_profile = demand_profile[None, ...].repeat(self.data_size, axis=0) / 5
+        demand_profile = demand_profile[None, ...].repeat(self.data_size, axis=0)
         return demand_profile
     
     def _plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist, v_min_hist, v_max_hist, data_idx, save_path=None, plot_voltage=True):
@@ -171,7 +209,7 @@ class SAGEflexBase(MultiAgentEnv):
             ax = axes[2, aidx]
             if a_type == 'battery':
                 ax.step(timesteps, soc_hist[aidx, :], where="post", label="SoC")
-                cap = self.capacity_all[aidx]
+                cap = self.capacity_list[aidx]
                 ax.axhline(cap, color='r', linestyle='--', label="Max SoC")
                 ax.axhline(0, color='g', linestyle='--', label="Min SoC")
                 if aidx == 0:
@@ -187,7 +225,7 @@ class SAGEflexBase(MultiAgentEnv):
             ax = axes[3, aidx]
             ax.step(timesteps, power_hist[aidx, :], where="post", label="Cmd Power")
             
-            limit_p = self.max_power_all[aidx]
+            limit_p = self.max_power_list[aidx]
             
             ax.axhline(limit_p, color='r', linestyle='--', label="Max Power")
             ax.axhline(-limit_p, color='g', linestyle='--', label="Min Power")

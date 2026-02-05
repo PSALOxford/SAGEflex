@@ -10,7 +10,7 @@ TOTAL_TIMESTEPS: 2e7
 NUM_ENVS: 2000
 NUM_MINIBATCHES: 4
 TARGET_TOTAL_BATCH_SIZE: 300000 # the targeted total batch size per update across all environments (the actual one will be the closest divisible)
-UPDATE_EPOCHS: 10 # the number of epochs to update the policy after collecting the NUM_STEPS data
+UPDATE_EPOCHS: 30 # the number of epochs to update the policy after collecting the NUM_STEPS data
 LR: 3e-4
 ANNEAL_LR: False #
 GAMMA: 0.9999
