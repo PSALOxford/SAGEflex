@@ -1,5 +1,10 @@
 import sys
 import os
+
+# os.environ["XLA_FLAGS"] = f"--xla_force_host_platform_device_count={112}"
+# os.environ["XLA_FLAGS"] = "--xla_cpu_multi_thread_eigen=true intra_op_parallelism_threads=112"
+# os.environ["JAX_PLATFORM_NAME"] = "cpu" # force using CPU for better memory capacity, can be changed to "gpu" if GPU is available and has enough memory
+
 # The following lines change the current working directory to the script's directory.
 script_dir = os.path.dirname(os.path.abspath(__file__))
 # Change the current working directory to the script's directory.
@@ -14,9 +19,7 @@ if project_root not in sys.path:
 print(f"Working directory changed to: {os.getcwd()}")
 print(f"Project root '{project_root}' added to path.")
 
-import custom_registration
-
-
+import custom_registration # Ensure custom environments are registered before importing jaxmarl
 import jax
 import jax.numpy as jnp
 import flax.linen as nn
@@ -34,8 +37,11 @@ import hydra
 from omegaconf import OmegaConf
 import wandb
 from flax.training import checkpoints
-import os
 import time
+
+
+print(f"JAX Backend: {jax.lib.xla_bridge.get_backend().platform}")
+print(f"Devices: {jax.devices()}")
 
 
 # --- CHANGE START ---
@@ -51,21 +57,20 @@ class ActorCritic(nn.Module):
         else:
             activation = nn.tanh
         actor_mean = nn.Dense(
-            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0), dtype=jnp.float32, param_dtype=jnp.float32
         )(x)
         actor_mean = activation(actor_mean)
         actor_mean = nn.Dense(
-            self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0)
+            self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0), dtype=jnp.float32, param_dtype=jnp.float32
         )(actor_mean)
-        pi = distrax.Categorical(logits=actor_mean)
-        actor_logt_std = self.param('log_std', nn.initializers.constant(self.init_log_std), (self.action_dim,))
+        actor_logt_std = self.param('log_std', nn.initializers.constant(self.init_log_std), (self.action_dim,), jnp.float32)
         pi = distrax.MultivariateNormalDiag(loc=actor_mean, scale_diag=jnp.exp(actor_logt_std))
 
         critic = nn.Dense(
-            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
+            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0), dtype=jnp.float32, param_dtype=jnp.float32
         )(x)
         critic = activation(critic)
-        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(
+        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0), dtype=jnp.float32, param_dtype=jnp.float32)(
             critic
         )
 
@@ -83,7 +88,7 @@ class Transition(NamedTuple):
 def batchify(x: dict, agent_list, num_actors):
     max_dim = max([x[a].shape[-1] for a in agent_list])
     def pad(z, length):
-        return jnp.concatenate([z, jnp.zeros(z.shape[:-1] + [length - z.shape[-1]])], -1)
+        return jnp.concatenate([z, jnp.zeros(z.shape[:-1] + [length - z.shape[-1]], dtype=jnp.float32)], -1)
 
     x = jnp.stack([x[a] if x[a].shape[-1] == max_dim else pad(x[a]) for a in agent_list])
     return x.reshape((num_actors, -1))
@@ -95,9 +100,23 @@ def unbatchify(x: jnp.ndarray, agent_list, num_envs, num_actors):
 def make_train(config):
     env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
+
+    num_single_step_data = config['NUM_ACTORS'] * config['NUM_MINIBATCHES']
+    config['TOTAL_BATCH_SIZE'] = num_single_step_data * max(config['TARGET_TOTAL_BATCH_SIZE'] // num_single_step_data, 1)
+    config['NUM_STEPS'] = config['TOTAL_BATCH_SIZE'] // config["NUM_ACTORS"] # the number of steps per environment per update
     config["NUM_UPDATES"] = (
         config["TOTAL_TIMESTEPS"] // config["NUM_STEPS"] // config["NUM_ENVS"]
     )
+
+    # print NUM_STEPS and prompt warning if this is smaller than the environment episode length
+    jax.debug.print(f"\n*******************************************************")
+    episode_length = env.episode_length
+    jax.debug.print(f"The agents will update every {config['NUM_STEPS']} steps of interaction per environment.")
+    jax.debug.print(f"The environment episode length is {episode_length} steps.")
+    if config["NUM_STEPS"] < episode_length:
+        jax.debug.print("*** Warning: NUM_STEPS is smaller than the environment episode length. Consider increasing NUM_STEPS for better performance!!!")
+    jax.debug.print(f"*******************************************************\n")
+
     config["MINIBATCH_SIZE"] = (
         config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
     )
@@ -113,7 +132,7 @@ def make_train(config):
         # INIT NETWORK
         network = ActorCritic(env.action_space(env.agents[0]).shape[0], activation=config["ACTIVATION"], init_log_std=config["INIT_LOG_STD"])
         rng, _rng = jax.random.split(rng)
-        init_x = jnp.zeros(env.observation_space(env.agents[0]).shape)
+        init_x = jnp.zeros(env.observation_space(env.agents[0]).shape, dtype=jnp.float32)
         network_params = network.init(_rng, init_x)
         if config["ANNEAL_LR"]:
             tx = optax.chain(
@@ -133,8 +152,8 @@ def make_train(config):
         rng, _rng = jax.random.split(rng)
         reset_rng = jax.random.split(_rng, config["NUM_ENVS"])
         obsv, env_state = jax.vmap(env.reset)(reset_rng)
-        # set the initial env_state data_idx to zero
-        env_state = env_state.replace(env_state=env_state.env_state.replace(data_idx=jnp.zeros((config["NUM_ENVS"],), dtype=jnp.int32)))
+        # set the initial env_state data_idx to zero, enforcing all parallel envs to start from day 0
+        # env_state = env_state.replace(env_state=env_state.env_state.replace(data_idx=jnp.zeros((config["NUM_ENVS"],), dtype=jnp.int32)))
         
         # TRAIN LOOP
         def _update_step(runner_state, unused):
@@ -198,7 +217,7 @@ def make_train(config):
 
                 _, advantages = jax.lax.scan(
                     _get_advantages,
-                    (jnp.zeros_like(last_val), last_val),
+                    (jnp.zeros_like(last_val, dtype=jnp.float32), last_val),
                     traj_batch,
                     reverse=True,
                     unroll=8,
@@ -305,11 +324,17 @@ def make_train(config):
             metric = traj_batch.info
             rng = update_state[-1]
 
+            # Log metrics
             r0 = {"ratio0": loss_info["ratio"][0,0].mean()}
             # jax.debug.print('ratio0 {x}', x=r0["ratio0"])
             loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
             metric = jax.tree.map(lambda x: x.mean(), metric)
             metric = {**metric, **loss_info, **r0}
+            # the return needs to be updated to be the average of those actual episode returns
+            returns = traj_batch.info["returned_episode_returns"]
+            mask = traj_batch.info["returned_episode"]
+            metric["returned_episode_returns"] = (returns * mask).sum() / (mask.sum() + 1e-9)
+
             jax.experimental.io_callback(callback, None, metric)
             runner_state = (train_state, env_state, last_obs, rng)
             return runner_state, metric
@@ -325,7 +350,7 @@ def make_train(config):
 
 
 # --- CHANGE START ---
-# update the config path and name to match your new configuration file ippo_ff_hems
+# update the config path and name to match your new configuration file ippo_ff_hems_c_network
 @hydra.main(version_base=None, config_path=".", config_name="ippo_ff_hems_c")
 # --- CHANGE END ---
 def main(config):
@@ -348,7 +373,10 @@ def main(config):
     start_time = time.time()
     train_jit = jax.jit(make_train(config))
     out = jax.vmap(train_jit)(rngs)
+    print(f'\n******************************************************')
+    jax.tree_util.tree_map(lambda x: x.block_until_ready(), out)
     print(f"Training completed in {time.time() - start_time:.2f} seconds, the number of env interaction steps is {config['TOTAL_TIMESTEPS']}.")
+    print(f'******************************************************\n')
 
     # save the trained model
     final_runner_state_seed0 = jax.tree_util.tree_map(lambda x: x[0], out["runner_state"])
@@ -356,7 +384,7 @@ def main(config):
     
     script_dir = os.path.dirname(os.path.abspath(__file__))
     # 1. get the relative save path from the config
-    relative_save_path = config.get("SAVE_PATH", "models/hems_ppo")
+    relative_save_path = config.get("SAVE_PATH", "models/hems_network_ppo")
     
     # 2. convert the relative path to an absolute path
     absolute_save_path = os.path.abspath(relative_save_path)
@@ -381,6 +409,7 @@ def main(config):
     print(f"Plot saved to ippo_ff_{config['ENV_NAME']}.png")
     # plt.show()
 
-
+from jax import config
 if __name__ == "__main__":
+    # config.update("jax_disable_jit", True) # for debugging
     main()

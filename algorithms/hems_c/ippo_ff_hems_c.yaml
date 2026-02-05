@@ -1,21 +1,21 @@
 # HEMS environment configuration for JaxMARL with IPPO
-ENV_NAME: "SimpleHEMS-c-v0" 
+ENV_NAME: "HEMS-v0"
 ENV_KWARGS:
   num_agents: 3
   dt: 0.5 
 
 # PPO training parameters
-TOTAL_TIMESTEPS: 2e6
-NUM_ENVS: 4
-NUM_STEPS: 240 # the number of steps per environment per update
+TOTAL_TIMESTEPS: 2.5e7
+NUM_ENVS: 2000
 NUM_MINIBATCHES: 4
-UPDATE_EPOCHS: 10 # the number of epochs to update the policy after collecting the NUM_STEPS data
+TARGET_TOTAL_BATCH_SIZE: 300000 # the targeted total batch size per update across all environments (the actual one will be the closest divisible)
+UPDATE_EPOCHS: 30 # the number of epochs to update the policy after collecting the NUM_STEPS data
 LR: 3e-4
 ANNEAL_LR: False #
 GAMMA: 0.9999
 GAE_LAMBDA: 0.95
 CLIP_EPS: 0.2
-ENT_COEF: 0.01
+ENT_COEF: 0.0
 INIT_LOG_STD: 0.0 # Initial log standard deviation for continuous actions Gaussian policy
 VF_COEF: 0.25
 MAX_GRAD_NORM: 0.5

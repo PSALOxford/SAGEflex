@@ -398,4 +398,56 @@ class BlockNetwork:
             net_load_contrib=substation_power.astype(jnp.float32),
             actual_power=line_loading.astype(jnp.float32),
         )
+
+
+@struct.dataclass
+class BlockNetworkSimple:
+    """
+    Simplified network block for HEMS:
+    - no power-flow
+    - only aggregate active-power import/export at substation
+    - computes scalar substation capacity penalties
+    """
+    substation_cap: float = struct.field(pytree_node=False, default=0.0)
+    substation_cap_reverse: float = struct.field(pytree_node=False, default=0.0)
+    overflow_penalty_coeff: float = struct.field(pytree_node=False, default=1.0)
+    softmax_scale: float = struct.field(pytree_node=False, default=10.0)
+
+    @classmethod
+    def create(
+        cls,
+        substation_cap: float,
+        substation_cap_reverse: float,
+        overflow_penalty_coeff: float,
+        softmax_scale: float = 10.0,
+    ):
+        return cls(
+            substation_cap=float(substation_cap),
+            substation_cap_reverse=float(substation_cap_reverse),
+            overflow_penalty_coeff=float(overflow_penalty_coeff),
+            softmax_scale=float(softmax_scale),
+        )
+
+    def step(self, state, agent_loads: chex.Array) -> BlockStepResult:
+        """
+        Args:
+            state: HEMS env state (expects overflow_penalty_coeff field).
+            agent_loads: active net import of each agent (kW), shape [N_agents].
+        """
+        penalty_coeff = jnp.asarray(
+            getattr(state, "overflow_penalty_coeff", self.overflow_penalty_coeff),
+            dtype=jnp.float32,
+        )
+        substation_net_import = jnp.sum(agent_loads, axis=0)
+        substation_penalty = jnp.maximum(0.0, substation_net_import - self.substation_cap) * penalty_coeff
+        substation_reverse_penalty = jnp.maximum(
+            0.0, -substation_net_import - self.substation_cap_reverse
+        ) * penalty_coeff
+
+        return BlockStepResult(
+            next_phys_state=(substation_net_import, substation_penalty, substation_reverse_penalty),
+            reward=-(substation_penalty + substation_reverse_penalty).astype(jnp.float32),
+            net_load_contrib=substation_net_import.astype(jnp.float32),
+            actual_power=jnp.array(0.0, dtype=jnp.float32),
+        )
                   

@@ -13,10 +13,9 @@ def register_custom_envs():
     # The format is "env_id": "full.import.path.to.module:ClassName".
     # This path should be relative to your project root.
     # For example, let's assume your environment is in ./environments/hems.py
-    # and the class is named SimpleHEMS.
+    # and the class is named HEMS.
     custom_envs = {
-        "SimpleHEMS-d-v0": "sageflex_environments.hems_d:SimpleHEMS_d" ,
-        "SimpleHEMS-c-v0": "sageflex_environments.hems_c:SimpleHEMS_c",
+        "HEMS-v0": "sageflex_environments.hems:HEMS",
         "DistNet-v0": "sageflex_environments.distnet_env:DistNetEnv",
     }
 
