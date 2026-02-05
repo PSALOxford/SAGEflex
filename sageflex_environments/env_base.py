@@ -148,14 +148,23 @@ class SAGEflexBase(MultiAgentEnv):
                                1, 6, 10, 10, 11, 12, 11, 7,
                                2, 1, 1, 1, 1, 0.0, 0.0, 0.0]) / 12
         solar_profile = jnp.interp(jnp.linspace(0, 23, self.episode_length), jnp.arange(24), solar_profile)
-        # Scale up solar to be comparable with battery max power, and add some random variation for realism
-        solar_scaler = self.max_power_list.reshape([-1, 1])
-        solar_profile = solar_profile.reshape(1, -1).repeat(self.num_agents, axis=0) * solar_scaler
-        key = jax.random.PRNGKey(0)
-        random_factors = jax.random.uniform(key, shape=solar_profile.shape, minval=0.7, maxval=1.3)
-        solar_profile = solar_profile * random_factors
-        solar_profile = solar_profile[None,...].repeat(self.data_size, axis=0)
-        return solar_profile
+        solar_scaler = self.max_power_list.reshape([1, self.num_agents, 1])
+        base_curve = solar_profile.reshape([1, 1, self.episode_length])
+        solar_profile = base_curve * solar_scaler
+
+        profile_seed = int(getattr(self, "profile_seed", 42))
+        key = jax.random.PRNGKey(profile_seed + 101)
+        key_day, key_step = jax.random.split(key)
+
+        # Different weather per day and agent
+        day_scale = jax.random.uniform(
+            key_day, shape=(self.data_size, self.num_agents, 1), minval=0.6, maxval=1.4
+        )
+        # Mild intra-day fluctuation
+        step_scale = jax.random.uniform(
+            key_step, shape=(self.data_size, self.num_agents, self.episode_length), minval=0.7, maxval=1.3
+        )
+        return solar_profile * day_scale * step_scale
 
     def generate_demand_profile_simple(self, import_price) -> jnp.ndarray:
         # the output shape should be (Data, Agent, Time)
@@ -163,10 +172,15 @@ class SAGEflexBase(MultiAgentEnv):
         
         demand_scaler = self.solar_profile.max(axis=[0,2]) * 0.3
         demand_profile = base_shape * demand_scaler[..., None]
-        key = jax.random.PRNGKey(1)
+
+        profile_seed = int(getattr(self, "profile_seed", 42))
+        key = jax.random.PRNGKey(profile_seed + 202)
+
+        demand_profile = demand_profile[None, ...].repeat(self.data_size, axis=0)
+
         random_factors = jax.random.uniform(key, shape=demand_profile.shape, minval=0.7, maxval=1.3)
         demand_profile = demand_profile * random_factors
-        demand_profile = demand_profile[None, ...].repeat(self.data_size, axis=0)
+        
         return demand_profile
     
     def _plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist, v_min_hist, v_max_hist, data_idx, save_path=None, plot_voltage=True):

@@ -13,17 +13,22 @@ from typing import Tuple, Optional, Dict, Union, List, Any
 from functools import partial
 import matplotlib.pyplot as plt
 import os
-import sys
 import matplotlib
 import pandas as pd
+import sys
+from pathlib import Path
 
 # --- Imports from your modular files ---
-sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 try:
-    from env_blocks import BlockBattery, BlockGen, BlockNetwork
-    from env_base import SAGEflexBase
-except ImportError:
-    print("CRITICAL: agents.py or network.py not found. Please ensure they exist.")
+    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetwork
+    from sageflex_environments.env_base import SAGEflexBase
+except ModuleNotFoundError:
+    # Fallback when running files directly from this folder.
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetwork
+    from sageflex_environments.env_base import SAGEflexBase
 
 # --- Configuration & State Definitions ---
 
@@ -64,7 +69,7 @@ class State:
     soc_t_penalty_coeff: float = 0.01
     soc_end_penalty_coeff: float = 0.5
     ramp_penalty_coeff: float = 1.0
-    voltage_penalty_coeff: float = 1000.0
+    voltage_penalty_coeff: float = 0.0
 
 class DistNetEnv(SAGEflexBase):
     def __init__(
@@ -91,6 +96,7 @@ class DistNetEnv(SAGEflexBase):
         self.mode = mode
         self.hours = hours
         self.episode_length = int(round(hours / dt))
+        self.profile_seed = int(network_seed)
 
         # --- 1. Block Configuration Parsing ---
         if agent_configs is None:
@@ -188,8 +194,12 @@ class DistNetEnv(SAGEflexBase):
             else:
                 raise ValueError(f"Unknown agent type: {a_type}")
         
-        # TODO: here we assume all agents have the same action_dim for simplicity
-        self.act_dim = act_dim
+        action_dims = [cfg.get('action_dim', 1) for cfg in agent_configs]
+        if len(set(action_dims)) != 1:
+            raise ValueError(
+                f"All agents must currently share the same action_dim, got {action_dims}."
+            )
+        self.act_dim = action_dims[0]
 
         # Convert lists to JAX Arrays / Indices
         self.bat_indices = jnp.array(self.bat_indices, dtype=jnp.int32)
@@ -378,6 +388,8 @@ class DistNetEnv(SAGEflexBase):
         # v_mag: Voltage Mag [p.u.], i_mag: Line Current [p.u. or Amps]
         res_network = self.network.step(state, agent_net_load_contribs_va)
         v_mag, i_mag, v_local_obs = res_network.next_phys_state
+        substation_power = res_network.net_load_contrib
+        line_load = res_network.actual_power
         # =====================================================================
         # Global Reward Sharing & Finalize
         # =====================================================================
@@ -400,10 +412,10 @@ class DistNetEnv(SAGEflexBase):
             step_count=state.step_count + 1,
             soc=next_soc,
             gen_p=next_gen_p,
-            sub_power=0.0,
+            sub_power=substation_power,
             v_min=jnp.min(v_valid),
             v_max=jnp.max(v_valid),
-            line_load=0.0, # not considered in the current implementation,
+            line_load=line_load,
             demand=self.demand_profile[d_safe, :, t_safe],
             solar=self.solar_profile[d_safe, :, t_safe],
             p_imp=self.import_price[d_safe, :, t_safe],
@@ -456,8 +468,8 @@ class DistNetEnv(SAGEflexBase):
             t_norm = state.t / self.episode_length
             # Forecast net load normalized 
             net_forecast = (dem - sol) / (max_p + 1e-5)
-            p_imp = self.import_price[state.data_idx, 0, t_safe]
-            p_exp = self.export_price[state.data_idx, 0, t_safe]
+            p_imp = self.import_price[state.data_idx, idx, t_safe]
+            p_exp = self.export_price[state.data_idx, idx, t_safe]
             
             return jnp.array([
                 t_norm,

@@ -4,18 +4,16 @@ import chex
 from jaxmarl.environments.spaces import Box, Discrete
 import jax
 import sys
-import os
+from pathlib import Path
 
-# Ensure the backend power flow solver is importable
-# Assuming user's folder structure
-sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     from powerflow.Network_3ph_pf_jax import Network_3ph_jax
-except ImportError:
-    # Fallback mock for syntax check only
-    print("Warning: Network_3ph_pf_jax module not found.")
-    class Network_3ph_jax:
-        def __init__(self, network_name): pass
+except ModuleNotFoundError:
+    # Fallback when running files directly without repo root on PYTHONPATH.
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from powerflow.Network_3ph_pf_jax import Network_3ph_jax
 
 # =============================================================================
 # Helper Struct for Clean Interface
@@ -56,7 +54,7 @@ class BlockBattery:
         if self.action_type == "discrete":
             return Discrete(self.action_nbins)
         else:
-            return Box(-1, 1, (1,))
+            return Box(-1, 1, (self.action_dim,))
 
     def decode_action(self, raw_action: chex.Array) -> chex.Array:
         if self.action_type == "continuous":
@@ -364,12 +362,14 @@ class BlockNetwork:
         S_D = self.base_sd.at[self.agent_net_indices].add(agent_loads * self.agent_is_del).astype(jnp.complex128)
         
         # 2. Call Solver
-        (v_flat, _, _, _, _, i_lines, _) = self.pf_model.zbus_pf_jax(S_L, S_W, S_D)
+        (v_flat, _, _, _, S_slack, i_lines, _) = self.pf_model.zbus_pf_jax(S_L, S_W, S_D)
         
         # 3. Process Results
         v_mag = jnp.abs(v_flat[3:]) / self.v_slack 
         # 
         i_mag = jnp.abs(i_lines)
+        substation_power = jnp.sum(jnp.abs(S_slack))
+        line_loading = jnp.max(i_mag)
         
         v_agent_local = v_mag[self.agent_net_indices]
 
@@ -395,5 +395,7 @@ class BlockNetwork:
         return BlockStepResult(
             next_phys_state=(v_mag, i_mag, v_agent_local),
             reward=-penalty.astype(jnp.float32),
+            net_load_contrib=substation_power.astype(jnp.float32),
+            actual_power=line_loading.astype(jnp.float32),
         )
                   
