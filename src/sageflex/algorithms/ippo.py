@@ -8,12 +8,12 @@ from functools import partial
 import optax
 from flax import core, struct
 from flax.training.train_state import TrainState
-from jaxmarl.wrappers.baselines import LogWrapper  # use the LogWrapper from jaxmarl
 from typing import Any
 
 from ..registry import make_env
 from ..types import Transition
 from ..models.actor_critic import ActorCritic
+from ..jaxmarl_util import LogWrapper
 from .util import batchify, linear_schedule, unbatchify, gae
 from .algorithm import Algorithm, AlgorithmState
 

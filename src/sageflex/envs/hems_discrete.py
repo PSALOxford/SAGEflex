@@ -12,13 +12,13 @@ import jax.numpy as jnp
 import flax.linen as nn
 import numpy as np
 import chex
-from jaxmarl.environments.spaces import Box, Discrete
-from jaxmarl.environments.multi_agent_env import MultiAgentEnv
 
 from ..types import RLStep
 from ..types.hems import HEMSState, HEMSParams
 from ..registry import register_env
 from ..data.profiles import price_profile, solar_profile, demand_profile
+from ..jaxmarl_util import MultiAgentEnv
+from ..jaxmarl_util.spaces import Box, Discrete
 import matplotlib.pyplot as plt
 
 
