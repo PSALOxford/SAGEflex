@@ -5,7 +5,6 @@ import jax.numpy as jnp
 import numpy as np
 import hydra
 from omegaconf import OmegaConf
-import jaxmarl
 from flax.training import checkpoints
 import flax.linen as nn
 from flax.linen.initializers import constant, orthogonal
@@ -21,11 +20,7 @@ project_root = os.path.abspath(os.path.join(script_dir, '..', '..'))
 if project_root not in sys.path:
     sys.path.insert(0, project_root)
 
-# Import custom registration to ensure "SimpleHEMS-Network-v0" is found
-try:
-    import custom_registration
-except ImportError:
-    print("Warning: custom_registration not found. Ensure the environment is registered manually if needed.")
+from sageflex_environments.registry import make_env
 
 # --- Define ActorCritic exactly as in the training script ---
 from train_ippo_c import ActorCritic
@@ -43,7 +38,7 @@ def main(config):
     # 1. Initialize the environment
     print(f"Initializing Env: {config['ENV_NAME']}")
 
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    env = make_env(config["ENV_NAME"], **config["ENV_KWARGS"])
 
     # 2. Initialize the network
     rng = jax.random.PRNGKey(config["SEED"])

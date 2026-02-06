@@ -19,8 +19,8 @@ import jax.numpy as jnp
 import numpy as np  # onp is not used here, standard np is fine
 import hydra
 from omegaconf import OmegaConf
-import jaxmarl
 from flax.training import checkpoints
+from sageflex_environments.registry import make_env
 
 # --- make sure ActorCritic class is imported from your discrete version training script ---
 # suppose that IPPO.py contains the original ActorCritic for discrete actions
@@ -31,7 +31,7 @@ def main(config):
     config = OmegaConf.to_container(config)
 
     # 1. initialize the environment
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    env = make_env(config["ENV_NAME"], **config["ENV_KWARGS"])
 
     # 2. initialize the network and training state
     rng = jax.random.PRNGKey(config["SEED"])

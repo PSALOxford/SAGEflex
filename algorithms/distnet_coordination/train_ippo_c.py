@@ -19,7 +19,6 @@ if project_root not in sys.path:
 print(f"Working directory changed to: {os.getcwd()}")
 print(f"Project root '{project_root}' added to path.")
 
-import custom_registration # Ensure custom environments are registered before importing jaxmarl
 import jax
 import jax.numpy as jnp
 import flax.linen as nn
@@ -29,9 +28,9 @@ from flax.linen.initializers import constant, orthogonal
 from typing import Sequence, NamedTuple, Any
 from flax.training.train_state import TrainState
 import distrax
-import jaxmarl
 # We need to make sure jaxmarl knows about it. Assuming you've set it up as discussed earlier.
 from jaxmarl.wrappers.baselines import LogWrapper # use the LogWrapper from jaxmarl
+from sageflex_environments.registry import make_env
 import matplotlib.pyplot as plt
 import hydra
 from omegaconf import OmegaConf
@@ -98,7 +97,7 @@ def unbatchify(x: jnp.ndarray, agent_list, num_envs, num_actors):
     return {a: x[i] for i, a in enumerate(agent_list)}
 
 def make_train(config):
-    env = jaxmarl.make(config["ENV_NAME"], **config["ENV_KWARGS"])
+    env = make_env(config["ENV_NAME"], **config["ENV_KWARGS"])
     config["NUM_ACTORS"] = env.num_agents * config["NUM_ENVS"]
 
     num_single_step_data = config['NUM_ACTORS'] * config['NUM_MINIBATCHES']
