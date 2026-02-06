@@ -27,6 +27,7 @@ from sageflex.algorithms.callback.wandb_cb import WandbCallback
 
 logger = logging.getLogger(__name__)
 
+
 def load_config(config_path: str) -> dict:
     """Load configuration from YAML file and return as dictionary.
     
