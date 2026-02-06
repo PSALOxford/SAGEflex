@@ -69,7 +69,7 @@ class State:
     soc_t_penalty_coeff: float = 0.01
     soc_end_penalty_coeff: float = 0.5
     ramp_penalty_coeff: float = 1.0
-    voltage_penalty_coeff: float = 0.0
+    voltage_penalty_coeff: float = 5000.0
 
 class DistNetEnv(SAGEflexBase):
     def __init__(
@@ -92,153 +92,31 @@ class DistNetEnv(SAGEflexBase):
         num_agents: int = 3 
     ):
         self.env_params = env_params
-        self.dt = float(dt)
-        self.mode = mode
-        self.hours = hours
-        self.episode_length = int(round(hours / dt))
         self.profile_seed = int(network_seed)
 
-        # --- 1. Block Configuration Parsing ---
-        if agent_configs is None:
-            agent_configs = self._get_default_configs(num_agents, action_type)
-            
-        self.num_agents = len(agent_configs)
-        self.agents = [f"agent_{i}" for i in range(self.num_agents)]
-        self.agent_ids = self.agents 
-
-        # Categorize Agent blocks (Split logic)
-        self.bat_indices = []
-        self.gen_indices = []
-        
-        bat_objs = []
-        gen_objs = []
-        
-        # Metadata mostly for Plotting/Normalization
-        self.agent_types_list = [] 
-        self.max_power_list = [] 
-        self.capacity_list = [] # For Bats: Capacity. For Gens: P_max (used to scale demand/solar)
-        
-        # Initialization Vals
-        self.init_soc_list = []
-        self.init_gen_p_list = []
-        
-        # [NEW] store created agents instances in creator order
-        self.all_agent_instances = [] 
-
-        for i, cfg in enumerate(agent_configs):
-            a_type = cfg.get('type', 'battery')
-            self.agent_types_list.append(a_type)
-            capacity_scaler = env_params.capacity_scaler 
-            
-            # Default action type from global if not in config
-            act_type = cfg.get('action_type', action_type)
-            act_dim = cfg.get('action_dim', 1) 
-            action_nbins = cfg.get('action_nbins', 5)
-
-            if a_type == 'battery':
-                cap = cfg.get('capacity', 10.0) * capacity_scaler
-                max_p = cfg.get('max_power', cfg.get('capacity', 10.0) * 0.5) * capacity_scaler
-                init_soc = cfg.get('init_soc', 0.5) * cfg.get('capacity', 10.0) * capacity_scaler
-                
-                # Build Jax Object
-                agent = BlockBattery(
-                    battery_capacity=jnp.array(cap, dtype=jnp.float32),
-                    max_power=jnp.array(max_p, dtype=jnp.float32),
-                    dt=dt,
-                    action_type=act_type,
-                    action_nbins=action_nbins,
-                    action_dim=act_dim,
-                    sim_real='real'
-                )
-                bat_objs.append(agent)
-                self.all_agent_instances.append(agent)
-                
-                # Init State Tracking
-                self.init_soc_list.append(init_soc)
-                self.init_gen_p_list.append(0.0) # Dummy
-                self.max_power_list.append(max_p)
-                self.capacity_list.append(cap)
-                self.bat_indices.append(i)
-
-            elif a_type == 'gen':
-
-                p_max = cfg.get('p_max', 10.0) * capacity_scaler
-                p_min = cfg.get('p_min', 0.0) * capacity_scaler
-                ramp_up = cfg.get('ramp_up', cfg.get('p_max', 10.0) * 1 * self.dt) * capacity_scaler
-                ramp_down = cfg.get('ramp_down', cfg.get('p_max', 10.0) * 1 * self.dt) * capacity_scaler
-                init_p = cfg.get('init_p', 0.0) * capacity_scaler
-                
-                # Build Jax Object
-                agent = BlockGen(
-                    p_min=jnp.array(p_min, dtype=jnp.float32),
-                    p_max=jnp.array(p_max, dtype=jnp.float32),
-                    ramp_up=jnp.array(ramp_up, dtype=jnp.float32),
-                    ramp_down=jnp.array(ramp_down, dtype=jnp.float32),
-                    cost_coeff_linear=cfg.get('cost_coeff', 0.5), 
-                    dt=dt,
-                    action_type=act_type,
-                    action_nbins=action_nbins,
-                    action_dim=act_dim,
-                    sim_real='real'
-                )
-                gen_objs.append(agent)
-                self.all_agent_instances.append(agent)
-                
-                # Init State Tracking
-                self.init_soc_list.append(0.0) # Dummy
-                self.init_gen_p_list.append(init_p)
-                self.max_power_list.append(p_max) 
-                self.gen_indices.append(i)
-                self.capacity_list.append(p_max)
-                
-            else:
-                raise ValueError(f"Unknown agent type: {a_type}")
-        
-        action_dims = [cfg.get('action_dim', 1) for cfg in agent_configs]
-        if len(set(action_dims)) != 1:
-            raise ValueError(
-                f"All agents must currently share the same action_dim, got {action_dims}."
-            )
-        self.act_dim = action_dims[0]
-
-        # Convert lists to JAX Arrays / Indices
-        self.bat_indices = jnp.array(self.bat_indices, dtype=jnp.int32)
-        self.gen_indices = jnp.array(self.gen_indices, dtype=jnp.int32)
-        
-        self.init_soc = jnp.array(self.init_soc_list, dtype=jnp.float32)
-        self.init_gen_p = jnp.array(self.init_gen_p_list, dtype=jnp.float32)
-        
-        # Meta arrays for Obs/Plotting
-        self.max_power_list = jnp.array(self.max_power_list, dtype=jnp.float32)
-        self.capacity_list = jnp.array(self.capacity_list, dtype=jnp.float32) 
-        
-        # --- 2. Stack Blocks (The Magic Step) ---
-        if len(bat_objs) > 0:
-            self.batched_batteries = jax.tree_util.tree_map(lambda *xs: jnp.stack(xs), *bat_objs)
-        else:
-            self.batched_batteries = None 
-
-        if len(gen_objs) > 0:
-            self.batched_gens = jax.tree_util.tree_map(lambda *xs: jnp.stack(xs), *gen_objs)
-        else:
-            self.batched_gens = None
-
-        # --- 3. Initialize Network ---
-        self.network = BlockNetwork.create(
+        # Network config for base init_network()
+        self.network_cls = BlockNetwork
+        self.network_kwargs = dict(
             network_name=network_name,
-            num_agents=self.num_agents,
+            num_agents=len(agent_configs) if agent_configs is not None else num_agents,
             seed=network_seed,
             v_min=env_params.v_min,
             v_max=env_params.v_max,
             i_limit=env_params.line_amp_limit,
         )
 
-        # --- 4. Spaces & Data ---
-        # initialise self.action_spaces and self.observation_spaces based on the created agents
-        self._init_action_state_space()
-
-        self.data_size = data_size
-        self._init_data_profiles(test_prop, mode)
+        super().__init__(
+            agent_configs=agent_configs,
+            hours=hours,
+            dt=dt,
+            data_size=data_size,
+            test_prop=test_prop,
+            mode=mode,
+            network_seed=self.profile_seed,
+            action_type=action_type,
+            num_agents=num_agents,
+            env_params=env_params
+        )
         
 
     def _init_data_profiles(self, test_prop, mode):
@@ -490,31 +368,6 @@ class DistNetEnv(SAGEflexBase):
         )
         
         return {a: obs_vecs[i] for i, a in enumerate(self.agents)}
-    
-    def scaleback_action(self, actions: Dict[str, chex.Array]) -> chex.Array:
-        """
-        Decodes raw actions -> Physical Power (kW).
-        Handles mixed types. Used primarily for plotting/debug.
-        """
-        raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
-        power_vals = jnp.zeros([self.num_agents, self.act_dim], dtype=jnp.float32)
-        
-        if self.batched_batteries is not None:
-            idx = self.bat_indices
-            v_fn = jax.vmap(BlockBattery.decode_action, in_axes=(0, 0))
-            # Bat returns Target Power (positive = charge)
-            p = v_fn(self.batched_batteries, raw_action_batch[idx])
-            power_vals = power_vals.at[idx].set(p)
-            
-        if self.batched_gens is not None:
-            idx = self.gen_indices
-            v_fn = jax.vmap(BlockGen.decode_action, in_axes=(0, 0))
-            # Gen returns Target Power (positive = gen)
-            p = v_fn(self.batched_gens, raw_action_batch[idx])
-            # For visualization consistency with "Net Load", Gen is often positive
-            power_vals = power_vals.at[idx].set(p) 
-
-        return power_vals
 
     
 

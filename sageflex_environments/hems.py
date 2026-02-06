@@ -14,20 +14,30 @@ from pathlib import Path
 import sys
 # --- Imports from your modular files ---
 try:
-    from sageflex_environments.env_blocks import BlockBattery, BlockNetworkSimple
-    from sageflex_environments.env_base import SAGEflexBase
+    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetworkSimple
+    from sageflex_environments.env_base import SAGEflexBase, EnvParams
 except ModuleNotFoundError:
     # Fallback when running files directly from this folder.
     repo_root = Path(__file__).resolve().parents[1]
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
-    from sageflex_environments.env_blocks import BlockBattery, BlockNetworkSimple
-    from sageflex_environments.env_base import SAGEflexBase
+    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetworkSimple
+    from sageflex_environments.env_base import SAGEflexBase, EnvParams
 
 
-HEMS_SOC_T_PENALTY_COEFF_DEFAULT = 0.01
-HEMS_SOC_END_PENALTY_COEFF_DEFAULT = 0.5
-HEMS_OVERFLOW_PENALTY_COEFF_DEFAULT = 10.0
+@struct.dataclass
+class EnvParams:
+    """Contain all required hyperparameters"""
+    # Network Constraints
+    line_amp_limit: float = 300.0  
+    v_min: float = 0.95
+    v_max: float = 1.05
+    
+    # Global Rewards
+    softmax_temperature: float = 5.0 # used for more/less aggressive reward sharing based on net load contribution
+    capacity_scaler: float = 1.0
+    substation_cap: float = 10.0
+    substation_cap_reverse_cap: float = 8.0
 
 
 @struct.dataclass
@@ -36,6 +46,7 @@ class State:
     t: int
     step_count: int
     soc: chex.Array
+    gen_p_prev: chex.Array
     substation_power: chex.Array
     demand: chex.Array
     solar: chex.Array
@@ -43,9 +54,9 @@ class State:
     p_exp: chex.Array
     init_soc: chex.Array
     episode_length: int
-    soc_t_penalty_coeff: float = HEMS_SOC_T_PENALTY_COEFF_DEFAULT
-    soc_end_penalty_coeff: float = HEMS_SOC_END_PENALTY_COEFF_DEFAULT
-    overflow_penalty_coeff: float = HEMS_OVERFLOW_PENALTY_COEFF_DEFAULT
+    soc_t_penalty_coeff: float = 0.01
+    soc_end_penalty_coeff: float = 0.5
+    overflow_penalty_coeff: float = 0.0
 
 
 class HEMS(SAGEflexBase):
@@ -59,58 +70,26 @@ class HEMS(SAGEflexBase):
 
     def __init__(
         self,
-        num_agents: int,
+        agent_configs: Optional[List[dict]] = None,
         hours: int = 24,
-        battery_capacity: chex.Array = jnp.array([10.0, 7.0, 13.0]),
-        solar_capacity: chex.Array = jnp.array([10.0, 15.0, 3.0]),
-        init_soc_prop: float = 0.5,
-        charge_eff: float = 0.95,
-        discharge_eff: float = 0.95,
-        substation_cap_prop: float = 0.3,
-        substation_cap_reverse_cap_prop: float = 1.0,
         dt: float = 1.0,
         data_size: int = 30,
         test_prop: float = 0.2,
         mode: str = "train",
+        network_seed: int = 42,
         action_type: str = "continuous",
-        action_nbins: int = 5,
-        profile_seed: int = 42,
+        num_agents: int = 3,
+        env_params: EnvParams = EnvParams(),
     ):
-        self.profile_seed = int(profile_seed)
-        self.battery_capacity = jnp.asarray(battery_capacity, dtype=jnp.float32)
-        self.solar_capacity = jnp.asarray(solar_capacity, dtype=jnp.float32)
-        self.init_soc = init_soc_prop * self.battery_capacity
-        self.charge_eff = float(charge_eff)
-        self.discharge_eff = float(discharge_eff)
-        self.max_power = self.battery_capacity * 3.0 / 10.0
-
-        if self.battery_capacity.shape[0] != num_agents:
-            raise ValueError(
-                f"battery_capacity length ({self.battery_capacity.shape[0]}) must equal num_agents ({num_agents})."
-            )
-        if self.solar_capacity.shape[0] != num_agents:
-            raise ValueError(
-                f"solar_capacity length ({self.solar_capacity.shape[0]}) must equal num_agents ({num_agents})."
-            )
-
-        self.max_power_list = self.max_power
-        self.capacity_list = self.battery_capacity
-        self.agent_types_list = ["battery" for _ in range(num_agents)]
-        self.data_idx = -1
-
-        agent_configs: List[dict] = []
-        for i in range(num_agents):
-            agent_configs.append(
-                {
-                    "type": "battery",
-                    "capacity": float(self.battery_capacity[i]),
-                    "max_power": float(self.max_power[i]),
-                    "init_soc": float(init_soc_prop),
-                    "action_type": action_type,
-                    "action_nbins": int(action_nbins),
-                    "action_dim": 1,
-                }
-            )
+        self.env_params = env_params
+        self.profile_seed = int(network_seed)
+        
+        # Network config for base init_network()
+        self.network_cls = BlockNetworkSimple
+        self.network_kwargs = dict(
+            substation_cap=env_params.substation_cap * env_params.capacity_scaler,
+            substation_cap_reverse=env_params.substation_cap_reverse_cap * env_params.capacity_scaler,
+        )
 
         super().__init__(
             agent_configs=agent_configs,
@@ -122,43 +101,10 @@ class HEMS(SAGEflexBase):
             network_seed=self.profile_seed,
             action_type=action_type,
             num_agents=num_agents,
+            env_params=env_params,
         )
 
-        self.bat_indices = jnp.arange(self.num_agents, dtype=jnp.int32)
-        self.all_agent_instances = []
-        bat_objs = []
-        for i, cfg in enumerate(agent_configs):
-            bat = BlockBattery(
-                battery_capacity=self.battery_capacity[i],
-                max_power=self.max_power[i],
-                charge_eff=self.charge_eff,
-                discharge_eff=self.discharge_eff,
-                dt=self.dt,
-                action_type=cfg.get("action_type", action_type),
-                action_nbins=cfg.get("action_nbins", action_nbins),
-                action_dim=cfg.get("action_dim", 1),
-                sim_real="real",
-            )
-            self.all_agent_instances.append(bat)
-            bat_objs.append(bat)
-
-        self.batched_batteries = jax.tree_util.tree_map(lambda *xs: jnp.stack(xs), *bat_objs)
-        self._init_action_state_space()
-
-        self.substation_cap = substation_cap_prop * (
-            self.battery_capacity.mean().item()
-            + (self.demand_profile.sum(axis=1) - self.solar_profile.sum(axis=1)).max()
-        )
-        self.substation_cap_reverse = substation_cap_reverse_cap_prop * self.substation_cap
-
-        self.softmax_scale = 10.0
-
-        self.network = BlockNetworkSimple.create(
-            substation_cap=self.substation_cap,
-            substation_cap_reverse=self.substation_cap_reverse,
-            overflow_penalty_coeff=HEMS_OVERFLOW_PENALTY_COEFF_DEFAULT,
-            softmax_scale=self.softmax_scale,
-        )
+        self.data_idx = -1
 
     def _init_action_state_space(self):
         self.action_spaces = {
@@ -168,10 +114,12 @@ class HEMS(SAGEflexBase):
         self.observation_spaces = {a: Box(-jnp.inf, jnp.inf, (5,)) for a in self.agents}
 
     def _init_data_profiles(self, test_prop, mode):
+        # self.import_price, self.export_price = self.generate_price_profile_simple()
         self.import_price, self.export_price = self.generate_price_profile_real()
         self.solar_profile = self.generate_solar_profile_simple()
         self.demand_profile = self.generate_demand_profile_simple(self.import_price)
 
+        # Casting
         self.import_price = self.import_price.astype(jnp.float32)
         self.export_price = self.export_price.astype(jnp.float32)
         self.solar_profile = self.solar_profile.astype(jnp.float32)
@@ -192,43 +140,15 @@ class HEMS(SAGEflexBase):
         self.solar_profile = self.solar_profile[s]
         self.demand_profile = self.demand_profile[s]
 
-        # keep compatibility with legacy methods that read self.data_size directly
-        self.data_size = self.data_size_eff
 
-    def generate_solar_profile_simple(self) -> jnp.ndarray:
-        solar_profile = jnp.array([
-            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
-            1.0, 6.0, 10.0, 10.0, 11.0, 12.0, 11.0, 7.0,
-            2.0, 1.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0,
-        ]) / 3.0
-        solar_profile = jnp.interp(
-            jnp.linspace(0, 23, self.episode_length),
-            jnp.arange(24),
-            solar_profile,
-        )
-        solar_profile = (
-            solar_profile.reshape(1, -1).repeat(self.num_agents, axis=0)
-            * self.solar_capacity.reshape([-1, 1]) / 10.0
-        )
-
-        key = jax.random.PRNGKey(self.profile_seed + 101)
-        random_factors = jax.random.uniform(key, shape=solar_profile.shape, minval=0.8, maxval=1.2)
-        solar_profile = solar_profile * random_factors
-        return solar_profile[None, ...].repeat(self.data_size, axis=0)
-
-    def generate_demand_profile_simple(self, import_price: jnp.ndarray) -> jnp.ndarray:
-        demand_profile = import_price * 1.2 * self.battery_capacity.reshape([1, -1, 1])
-        key = jax.random.PRNGKey(self.profile_seed + 202)
-        random_factors = jax.random.uniform(key, shape=demand_profile.shape, minval=0.8, maxval=1.2)
-        return demand_profile * random_factors
-
-    def _build_state(self, data_idx, t, step_count, soc, sub_power) -> State:
+    def _build_state(self, data_idx, t, step_count, soc, gen_p, sub_power) -> State:
         t_safe = jnp.minimum(t, self.episode_length - 1)
         return State(
             data_idx=data_idx,
             t=t,
             step_count=step_count,
             soc=jnp.asarray(soc, dtype=jnp.float32),
+            gen_p_prev=jnp.asarray(gen_p, dtype=jnp.float32),
             substation_power=jnp.asarray(sub_power, dtype=jnp.float32),
             demand=jnp.asarray(self.demand_profile[data_idx, :, t_safe], dtype=jnp.float32),
             solar=jnp.asarray(self.solar_profile[data_idx, :, t_safe], dtype=jnp.float32),
@@ -251,34 +171,10 @@ class HEMS(SAGEflexBase):
             t=0,
             step_count=0,
             soc=self.init_soc,
+            gen_p=self.init_gen_p,
             sub_power=0.0,
         )
         return self.get_obs(state), state
-
-    @partial(jax.jit, static_argnums=(0,))
-    def step(
-        self,
-        key: chex.PRNGKey,
-        state: State,
-        actions: Dict[str, chex.Array],
-        reset_state: Optional[State] = None,
-    ) -> Tuple[Dict[str, chex.Array], State, Dict[str, float], Dict[str, bool], Dict]:
-        key, key_reset = jax.random.split(key)
-        obs_st, states_st, rewards, dones, infos = self.step_env(key, state, actions)
-
-        if reset_state is None:
-            obs_re, states_re = self.reset(key_reset, state.data_idx)
-        else:
-            states_re = reset_state
-            obs_re = self.get_obs(states_re)
-
-        states = jax.tree.map(
-            lambda x, y: jax.lax.select(dones["__all__"], x, y), states_re, states_st
-        )
-        obs = jax.tree.map(
-            lambda x, y: jax.lax.select(dones["__all__"], x, y), obs_re, obs_st
-        )
-        return obs, states, rewards, dones, infos
 
     @partial(jax.jit, static_argnums=(0,))
     def step_env(
@@ -290,23 +186,53 @@ class HEMS(SAGEflexBase):
         del key
         raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
 
-        v_step_bat = jax.vmap(BlockBattery.step, in_axes=(0, None, None, 0))
-        res_bat = v_step_bat(
-            self.batched_batteries,
-            state,
-            raw_action_batch,
-            self.bat_indices,
-        )
+        next_soc = state.soc
+        next_gen_p = state.gen_p_prev
+        agent_rewards = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        agent_net_load_contribs = jnp.zeros(self.num_agents, dtype=jnp.float32)
 
-        next_soc = res_bat.next_phys_state
-        agent_rewards = res_bat.reward
-        agent_net_import = res_bat.net_load_contrib
+        # =====================================================================
+        # Step Hierarchy 1. Agent Block Env Dynamics (Grouped Execution)
+        # =====================================================================
 
-        net_res = self.network.step(state, agent_net_import)
-        substation_net_import, substation_penalty, substation_reverse_penalty = net_res.next_phys_state
+        if self.batched_batteries is not None:
+            v_step_bat = jax.vmap(BlockBattery.step, in_axes=(0, None, None, 0))
+            res_bat = v_step_bat(
+                self.batched_batteries,
+                state,
+                raw_action_batch,
+                self.bat_indices,
+            )
+            next_soc = next_soc.at[self.bat_indices].set(res_bat.next_phys_state)
+            agent_rewards = agent_rewards.at[self.bat_indices].set(res_bat.reward)
+            agent_net_load_contribs = agent_net_load_contribs.at[self.bat_indices].set(res_bat.net_load_contrib)
 
-        imp_w = jax.nn.softmax(agent_net_import / (self.max_power + 1e-6) * self.softmax_scale)
-        exp_w = jax.nn.softmax(-agent_net_import / (self.max_power + 1e-6) * self.softmax_scale)
+        if self.batched_gens is not None:
+            v_step_gen = jax.vmap(BlockGen.step, in_axes=(0, None, None, 0))
+            res_gen = v_step_gen(
+                self.batched_gens,
+                state,
+                raw_action_batch,
+                self.gen_indices,
+            )
+            next_gen_p = next_gen_p.at[self.gen_indices].set(res_gen.next_phys_state)
+            agent_rewards = agent_rewards.at[self.gen_indices].set(res_gen.reward)
+            agent_net_load_contribs = agent_net_load_contribs.at[self.gen_indices].set(res_gen.net_load_contrib)
+
+        # =====================================================================
+        # Step Hierarchy 2. Network Block Dynamics
+        # =====================================================================
+
+        res_network = self.network.step(state, agent_net_load_contribs)
+        substation_net_import, substation_penalty, substation_reverse_penalty = res_network.next_phys_state
+
+        # =====================================================================
+        # Global Reward Sharing & Finalize
+        # =====================================================================
+        # we do not use the reward directly from the network block, but we use the penalties to compute a more informative global reward that is shared based on each agent's net load contribution (softmax weighting), because here the sign matters a lot.
+
+        imp_w = jax.nn.softmax(agent_net_load_contribs / (self.max_power_list + 1e-6) * self.env_params.softmax_temperature)
+        exp_w = jax.nn.softmax(-agent_net_load_contribs / (self.max_power_list + 1e-6) * self.env_params.softmax_temperature)
         total_rewards = agent_rewards - substation_penalty * imp_w - substation_reverse_penalty * exp_w
 
         next_state = self._build_state(
@@ -314,6 +240,7 @@ class HEMS(SAGEflexBase):
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=next_soc,
+            gen_p=next_gen_p,
             sub_power=substation_net_import,
         )
 
@@ -324,27 +251,38 @@ class HEMS(SAGEflexBase):
         return self.get_obs(next_state), next_state, rewards, dones, {}
 
     def get_obs(self, state: State) -> Dict[str, chex.Array]:
-        @partial(jax.vmap, in_axes=(0, None))
-        def _get_obs(aidx: int, st: State):
-            t_safe = jnp.minimum(st.t, self.episode_length - 1)
-            return jnp.array([
-                st.t / self.episode_length,
-                st.soc[aidx] / (self.battery_capacity[aidx] + 1e-6),
-                (self.demand_profile[st.data_idx, aidx, t_safe] - self.solar_profile[st.data_idx, aidx, t_safe]) / (self.max_power[aidx] + 1e-6),
-                self.import_price[st.data_idx, aidx, t_safe],
-                self.export_price[st.data_idx, aidx, t_safe],
-            ], dtype=jnp.float32)
+        t_safe = jnp.minimum(state.t, self.episode_length - 1)
+        curr_demand = self.demand_profile[state.data_idx, :, t_safe]
+        curr_solar = self.solar_profile[state.data_idx, :, t_safe]
 
-        obs = _get_obs(jnp.arange(self.num_agents), state)
+        norm_resource = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        caps = self.capacity_list + 1e-6
+        pmaxs = self.max_power_list + 1e-6
+
+        if self.batched_batteries is not None:
+            b_idx = self.bat_indices
+            norm_resource = norm_resource.at[b_idx].set(state.soc[b_idx] / caps[b_idx])
+
+        if self.batched_gens is not None:
+            g_idx = self.gen_indices
+            norm_resource = norm_resource.at[g_idx].set(state.gen_p_prev[g_idx] / pmaxs[g_idx])
+
+        @partial(jax.vmap, in_axes=(0, 0, 0, 0, 0))
+        def _build_obs_vec(res_norm, dem, sol, max_p, idx):
+            t_norm = state.t / self.episode_length
+            net_forecast = (dem - sol) / (max_p + 1e-6)
+            p_imp = self.import_price[state.data_idx, idx, t_safe]
+            p_exp = self.export_price[state.data_idx, idx, t_safe]
+            return jnp.array([t_norm, res_norm, net_forecast, p_imp, p_exp], dtype=jnp.float32)
+
+        obs = _build_obs_vec(
+            norm_resource,
+            curr_demand,
+            curr_solar,
+            self.max_power_list,
+            jnp.arange(self.num_agents),
+        )
         return {agent: obs[i] for i, agent in enumerate(self.agents)}
-
-    def scaleback_action(self, actions: Dict[str, chex.Array]) -> chex.Array:
-        """
-        Decodes raw actions -> physical power (kW), aligned with DistNetEnv utility.
-        """
-        raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
-        v_fn = jax.vmap(BlockBattery.decode_action, in_axes=(0, 0))
-        return v_fn(self.batched_batteries, raw_action_batch)
 
     def _plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist, data_idx, save_path=None):
         timesteps = onp.arange(soc_hist.shape[-1])
@@ -376,7 +314,7 @@ class HEMS(SAGEflexBase):
 
             ax = axes[2, aidx]
             ax.step(timesteps, soc_hist[aidx, :], where="post", label="SoC")
-            ax.axhline(self.battery_capacity[aidx], color='r', linestyle='--', label="Max SoC")
+            ax.axhline(self.capacity_list[aidx], color='r', linestyle='--', label="Max SoC")
             ax.axhline(0, color='g', linestyle='--', label="Min SoC")
             if aidx == 0:
                 ax.set_ylabel("SoC (kWh)")
@@ -385,8 +323,8 @@ class HEMS(SAGEflexBase):
 
             ax = axes[3, aidx]
             ax.step(timesteps, power_hist[aidx, :], where="post", label="Cmd Power")
-            ax.axhline(self.max_power[aidx], color='r', linestyle='--', label="Max Power")
-            ax.axhline(-self.max_power[aidx], color='g', linestyle='--', label="Min Power")
+            ax.axhline(self.max_power_list[aidx], color='r', linestyle='--', label="Max Power")
+            ax.axhline(-self.max_power_list[aidx], color='g', linestyle='--', label="Min Power")
             if aidx == 0:
                 ax.set_ylabel("Power (kW)")
                 ax.legend()
@@ -406,8 +344,8 @@ class HEMS(SAGEflexBase):
         gs = axes[0, 0].get_gridspec()
         ax_big = fig.add_subplot(gs[-1, :])
         ax_big.plot(timesteps, substation_power_hist[:T], label="Substation Net Import")
-        ax_big.axhline(self.substation_cap, linestyle='--', label="Substation Cap")
-        ax_big.axhline(-self.substation_cap_reverse, linestyle='--', label="Substation Reverse Cap")
+        ax_big.axhline(self.network.substation_cap, linestyle='--', label="Substation Cap")
+        ax_big.axhline(-self.network.substation_cap_reverse, linestyle='--', label="Substation Reverse Cap")
         ax_big.set_xlabel("Time step")
         ax_big.set_ylabel("Substation Net Import (kW)")
         ax_big.grid(True)

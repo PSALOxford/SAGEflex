@@ -9,9 +9,21 @@ from typing import Tuple, Optional, Dict, Union, List, Any
 from functools import partial
 import matplotlib.pyplot as plt
 import os
-import sys
 import matplotlib
 import pandas as pd
+
+import sys
+from pathlib import Path
+
+# --- Imports from your modular files ---
+try:
+    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetwork
+except ModuleNotFoundError:
+    # Fallback when running files directly from this folder.
+    repo_root = Path(__file__).resolve().parents[1]
+    if str(repo_root) not in sys.path:
+        sys.path.insert(0, str(repo_root))
+    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetwork
 
 # =============================================================================
 # 1. State & Params Definition 
@@ -59,11 +71,25 @@ class SAGEflexBase(MultiAgentEnv):
         # Fallback defaults if simple initialization is desired
         num_agents: int = 3 
     ):
+        # --- Local imports to avoid path issues when used standalone ---
+        try:
+            from sageflex_environments.env_blocks import BlockBattery, BlockGen
+        except ModuleNotFoundError:
+            repo_root = Path(__file__).resolve().parents[1]
+            if str(repo_root) not in sys.path:
+                sys.path.insert(0, str(repo_root))
+            from sageflex_environments.env_blocks import BlockBattery, BlockGen
+
+        self._BlockBattery = BlockBattery
+        self._BlockGen = BlockGen
+
         self.env_params = env_params
         self.dt = float(dt)
         self.mode = mode
         self.hours = hours
         self.episode_length = int(round(hours / dt))
+        self.network_seed = int(network_seed)
+        self.network_name = network_name
 
         # --- 1. Agent Configuration Parsing ---
         # use default configs if none provided
@@ -74,7 +100,15 @@ class SAGEflexBase(MultiAgentEnv):
         self.agents = [f"agent_{i}" for i in range(self.num_agents)]
 
         self.data_size = data_size
+        # --- 2. Devices (Agents) ---
+        self.init_devices(agent_configs, action_type)
+        self._init_action_state_space()
+
+        # --- 3. Data Profiles ---
         self._init_data_profiles(test_prop, mode)
+
+        # --- 4. Network ---
+        self.init_network()
 
     def _init_action_state_space(self):
         # --- 4. Spaces & Data ---
@@ -91,9 +125,154 @@ class SAGEflexBase(MultiAgentEnv):
         """Helper to create standard homogenous battery configs"""
         return [{'type': 'battery', 'capacity': 10.0, 'init_soc': 0.5, 'action_type': action_type, 'action_dim': 1} for _ in range(num_agents)]
 
+    def init_devices(self, agent_configs: List[Dict[str, Any]], action_type: str):
+        """
+        Build all agent devices from configs.
+        Populates:
+          - all_agent_instances, batched_batteries, batched_gens
+          - bat_indices, gen_indices
+          - init_soc, init_gen_p
+          - max_power_list, capacity_list, agent_types_list, act_dim
+        """
+        capacity_scaler = float(getattr(self.env_params, "capacity_scaler", 1.0))
+
+        self.bat_indices = []
+        self.gen_indices = []
+        bat_objs = []
+        gen_objs = []
+
+        self.agent_types_list = []
+        self.max_power_list = []
+        self.capacity_list = []
+
+        self.init_soc_list = []
+        self.init_gen_p_list = []
+
+        self.all_agent_instances = []
+
+        for i, cfg in enumerate(agent_configs):
+            a_type = cfg.get("type", "battery")
+            self.agent_types_list.append(a_type)
+
+            # Default action type from global if not in config
+            act_type = cfg.get("action_type", action_type)
+            act_dim = cfg.get("action_dim", 1)
+            action_nbins = cfg.get("action_nbins", 5)
+
+            if a_type == "battery":
+                cap = cfg.get("capacity", 10.0) * capacity_scaler
+                max_p = cfg.get("max_power", cfg.get("capacity", 10.0) * 0.5) * capacity_scaler
+                init_soc = cfg.get("init_soc", 0.5) * cfg.get("capacity", 10.0) * capacity_scaler
+
+                agent = self._BlockBattery(
+                    battery_capacity=jnp.array(cap, dtype=jnp.float32),
+                    max_power=jnp.array(max_p, dtype=jnp.float32),
+                    charge_eff=cfg.get("charge_eff", 0.95),
+                    discharge_eff=cfg.get("discharge_eff", 0.95),
+                    dt=self.dt,
+                    action_type=act_type,
+                    action_nbins=action_nbins,
+                    action_dim=act_dim,
+                    sim_real="real",
+                )
+                bat_objs.append(agent)
+                self.all_agent_instances.append(agent)
+
+                self.init_soc_list.append(init_soc)
+                self.init_gen_p_list.append(0.0)
+                self.max_power_list.append(max_p)
+                self.capacity_list.append(cap)
+                self.bat_indices.append(i)
+
+            elif a_type == "gen":
+                p_max = cfg.get("p_max", 10.0) * capacity_scaler
+                p_min = cfg.get("p_min", 0.0) * capacity_scaler
+                ramp_up = cfg.get("ramp_up", cfg.get("p_max", 10.0) * 1 * self.dt) * capacity_scaler
+                ramp_down = cfg.get("ramp_down", cfg.get("p_max", 10.0) * 1 * self.dt) * capacity_scaler
+                init_p = cfg.get("init_p", 0.0) * capacity_scaler
+
+                agent = self._BlockGen(
+                    p_min=jnp.array(p_min, dtype=jnp.float32),
+                    p_max=jnp.array(p_max, dtype=jnp.float32),
+                    ramp_up=jnp.array(ramp_up, dtype=jnp.float32),
+                    ramp_down=jnp.array(ramp_down, dtype=jnp.float32),
+                    cost_coeff_linear=cfg.get("cost_coeff", 0.5),
+                    dt=self.dt,
+                    action_type=act_type,
+                    action_nbins=action_nbins,
+                    action_dim=act_dim,
+                    sim_real="real",
+                )
+                gen_objs.append(agent)
+                self.all_agent_instances.append(agent)
+
+                self.init_soc_list.append(0.0)
+                self.init_gen_p_list.append(init_p)
+                self.max_power_list.append(p_max)
+                self.capacity_list.append(p_max)
+                self.gen_indices.append(i)
+            else:
+                raise ValueError(f"Unknown agent type: {a_type}")
+
+        self.max_power_list = jnp.array(self.max_power_list, dtype=jnp.float32)
+        self.capacity_list = jnp.array(self.capacity_list, dtype=jnp.float32)
+
+        action_dims = [cfg.get("action_dim", 1) for cfg in agent_configs]
+        if len(set(action_dims)) != 1:
+            raise ValueError(
+                f"All agents must currently share the same action_dim, got {action_dims}."
+            )
+        self.act_dim = action_dims[0]
+
+        self.bat_indices = jnp.array(self.bat_indices, dtype=jnp.int32)
+        self.gen_indices = jnp.array(self.gen_indices, dtype=jnp.int32)
+        self.init_soc = jnp.array(self.init_soc_list, dtype=jnp.float32)
+        self.init_gen_p = jnp.array(self.init_gen_p_list, dtype=jnp.float32)
+
+        if len(bat_objs) > 0:
+            self.batched_batteries = jax.tree_util.tree_map(lambda *xs: jnp.stack(xs), *bat_objs)
+        else:
+            self.batched_batteries = None
+
+        if len(gen_objs) > 0:
+            self.batched_gens = jax.tree_util.tree_map(lambda *xs: jnp.stack(xs), *gen_objs)
+        else:
+            self.batched_gens = None
+
+    def init_network(self):
+        """
+        Build network block. Subclasses can override, or set:
+          - self.network_cls
+          - self.network_kwargs
+        """
+        network_cls = getattr(self, "network_cls", None)
+        if network_cls is None:
+            raise ValueError("network_cls must be set before init_network().")
+        network_kwargs = getattr(self, "network_kwargs", {})
+        self.network = network_cls.create(**network_kwargs)
+
     # Common Helpers
     def action_space(self, agent: str) -> Box:
         return self.action_spaces[agent]
+    
+    def scaleback_action(self, actions: Dict[str, chex.Array]) -> chex.Array:
+        """
+        Decodes raw actions -> physical power (kW), aligned with DistNetEnv utility.
+        """
+        raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
+        power_vals = jnp.zeros([self.num_agents, self.act_dim], dtype=jnp.float32)
+
+        if self.batched_batteries is not None:
+            v_fn = jax.vmap(BlockBattery.decode_action, in_axes=(0, 0))
+            p = v_fn(self.batched_batteries, raw_action_batch[self.bat_indices])
+            power_vals = power_vals.at[self.bat_indices].set(p)
+
+        if self.batched_gens is not None:
+            v_fn = jax.vmap(BlockGen.decode_action, in_axes=(0, 0))
+            p = v_fn(self.batched_gens, raw_action_batch[self.gen_indices])
+            power_vals = power_vals.at[self.gen_indices].set(p)
+
+        return power_vals
     
     def generate_price_profile_real(self) -> jnp.ndarray:
         # load the real Octopus Agile price from data/agile-half-hour-actual-rates-23-09-2025_22-10-2025.csv
