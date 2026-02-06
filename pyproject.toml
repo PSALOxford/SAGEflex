@@ -18,7 +18,6 @@ dependencies = [
     "gymnax>=0.0.9",
     "hydra-core>=1.3.2",
     "jax==0.4.*",
-    "jaxmarl>=0.0.2",
     "matplotlib>=3.10.6",
     "optax>=0.2.1",
     "pandas>=2.3.3",
