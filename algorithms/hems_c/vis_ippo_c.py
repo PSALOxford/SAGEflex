@@ -77,7 +77,8 @@ def main(config):
     # 4. Run a rollout
     key = jax.random.PRNGKey(0) # Seed for rollout
     # Choose a specific data day for consistency
-    obs, state = env.reset(key, data_idx=2)
+    data_idx = 2
+    obs, state = env.reset(key, data_idx=data_idx)
 
     # Initialize history lists (Including new Network/Voltage metrics)
     soc_hist = []
@@ -91,8 +92,8 @@ def main(config):
     for _ in range(env.episode_length):
         # 4.1 Record State BEFORE action
         soc_hist.append(state.soc)
-        solar_hist.append(env.solar_profile[state.data_idx, :, state.t])
-        demand_hist.append(env.demand_profile[state.data_idx, :, state.t])
+        solar_hist.append(env.solar_profile[data_idx, :, state.t])
+        demand_hist.append(env.demand_profile[data_idx, :, state.t])
         substation_power_hist.append(state.substation_power)
         # ---------------------------
 
@@ -134,7 +135,6 @@ def main(config):
 
     save_path = "trained_policy_rollout.png"
 
-    d_idx = int(state.data_idx)
     env._plot_rollout(
         soc_hist,
         power_hist,
@@ -142,7 +142,7 @@ def main(config):
         solar_hist,
         demand_hist,
         substation_power_hist,
-        data_idx=d_idx,
+        data_idx=data_idx,
         save_path=save_path,
     )
 

@@ -390,7 +390,8 @@ def plot_main():
 
     key, reset_key = jax.random.split(key)
     # specify data_idx for comparability
-    obs, state = env.reset(reset_key, data_idx=2)
+    data_idx = 2
+    obs, state = env.reset(reset_key, data_idx=data_idx)
 
     # Initialize history lists
     soc_hist = []
@@ -406,8 +407,8 @@ def plot_main():
     for i in range(env.episode_length):
         # record the current time step's state
         soc_hist.append(state.soc)
-        solar_hist.append(env.solar_profile[state.data_idx, :, state.t])
-        demand_hist.append(env.demand_profile[state.data_idx, :, state.t])
+        solar_hist.append(env.solar_profile[data_idx, :, state.t])
+        demand_hist.append(env.demand_profile[data_idx, :, state.t])
         
         substation_power_hist.append(state.substation_power)
         v_min_hist.append(state.min_voltage)
@@ -447,17 +448,16 @@ def plot_main():
     v_min_hist = jnp.array(v_min_hist)
     v_max_hist = jnp.array(v_max_hist)
     
-    d_idx = int(state.data_idx)
-    
     # Call plot
     env._plot_rollout(
         soc_hist, power_hist, reward_hist, solar_hist, demand_hist, 
         substation_power_hist, v_min_hist, v_max_hist, 
-        data_idx=d_idx
+        data_idx=data_idx
     )
 
 
+from jax import config
 if __name__ == "__main__":
     # Disable JIT for easier debugging if needed, though plot_main works with JIT too
-    # config.update("jax_disable_jit", True) 
+    config.update("jax_disable_jit", True) 
     plot_main()

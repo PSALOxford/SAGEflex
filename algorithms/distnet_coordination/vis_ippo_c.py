@@ -28,39 +28,7 @@ except ImportError:
     print("Warning: custom_registration not found. Ensure the environment is registered manually if needed.")
 
 # --- Define ActorCritic exactly as in the training script ---
-class ActorCritic(nn.Module):
-    action_dim: Sequence[int]
-    activation: str = "tanh"
-    init_log_std: float = 0.0
-
-    @nn.compact
-    def __call__(self, x):
-        if self.activation == "relu":
-            activation = nn.relu
-        else:
-            activation = nn.tanh
-        actor_mean = nn.Dense(
-            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
-        )(x)
-        actor_mean = activation(actor_mean)
-        actor_mean = nn.Dense(
-            self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0)
-        )(actor_mean)
-        
-        # Continuous action distribution logic
-        actor_logt_std = self.param('log_std', nn.initializers.constant(self.init_log_std), (self.action_dim,))
-        pi = distrax.MultivariateNormalDiag(loc=actor_mean, scale_diag=jnp.exp(actor_logt_std))
-
-        critic = nn.Dense(
-            16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0)
-        )(x)
-        critic = activation(critic)
-        critic = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0))(
-            critic
-        )
-
-        return pi, jnp.squeeze(critic, axis=-1)
-
+from train_ippo_c import ActorCritic
 # --- Main Visualization Script ---
 
 @hydra.main(version_base=None, config_path=".", config_name="ippo_ff_hems_c_network")
@@ -109,7 +77,8 @@ def main(config):
     # 4. Run a rollout
     key = jax.random.PRNGKey(0) # Seed for rollout
     # Choose a specific data day for consistency
-    obs, state = env.reset(key, data_idx=2)
+    data_idx = 0
+    obs, state = env.reset(key, data_idx=data_idx)
 
     # Initialize history lists (Including new Network/Voltage metrics)
     soc_hist = []
@@ -125,8 +94,8 @@ def main(config):
     for _ in range(env.episode_length):
         # 4.1 Record State BEFORE action
         soc_hist.append(state.soc)
-        solar_hist.append(env.solar_profile[state.data_idx, ..., state.t])
-        demand_hist.append(env.demand_profile[state.data_idx, ..., state.t])
+        solar_hist.append(env.solar_profile[data_idx, ..., state.t])
+        demand_hist.append(env.demand_profile[data_idx, ..., state.t])
         substation_power_hist.append(state.substation_power)
         
         # --- NEW: Record Voltage ---
@@ -188,10 +157,12 @@ def main(config):
         substation_power_hist, 
         v_min_hist,     # <-- Pass new arg
         v_max_hist,     # <-- Pass new arg
-        data_idx=state.data_idx, 
+        data_idx=data_idx, 
         save_path=save_path
     )
     print(f"Done! Saved to {save_path}")
 
+from jax import config
 if __name__ == "__main__":
+    # config.update("jax_disable_jit", True) # Disable JIT for easier debugging, though plot_main works with JIT too
     main()
