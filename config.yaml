@@ -1,5 +1,5 @@
 # HEMS environment configuration for JaxMARL with IPPO
-ENV_NAME: "SimpleHEMS-d" 
+ENV_NAME: "SimpleHEMS-d-v0"
 ALGORITHM: IPPO
 ENV_KWARGS:
   num_agents: 4
@@ -19,7 +19,7 @@ CLIP_EPS: 0.2
 ENT_COEF: 0.01
 VF_COEF: 0.25
 MAX_GRAD_NORM: 0.5
-ACTIVATION: "tanh"
+ACTIVATION: "relu"
 SAVE_PATH: "models/hems_ppo_d"
 
 # seed and logging configuration
@@ -27,6 +27,6 @@ SEED: 42
 NUM_SEEDS: 1 # set to 1 for single seed runs, above 1 for multiple seed runs
 
 # Weights & Biases (WandB) configuration
-ENTITY: "local"  # <-- wandb entity (username or team name)
-PROJECT: "jaxmarl-hems-ppo-d" # <-- project name
-WANDB_MODE: "offline" # set to "offline" if you don't want to log to WandB
+ENTITY: "foo"  # change to your account
+PROJECT: "sageflex"
+WANDB_MODE: "offline"  # set to 'online' if required
