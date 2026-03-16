@@ -3,9 +3,9 @@
 Training runner script using OmegaConf for configuration management.
 
 Usage:
-    python runner.py --config-path conf/ippo_ff_hems_c.yaml
-    python runner.py --config-path conf/ippo_ff_hems_d.yaml
-    python runner.py --config-path conf/ippo_ff_hems_c.yaml algorithm=IPPO seed=123
+    python src/train.py --config-path conf/ippo_ff_hems_c.yaml
+    python src/train.py --config-path conf/ippo_ff_hems_d.yaml
+    python src/train.py --config-path conf/ippo_ff_hems_c.yaml algorithm=IPPO seed=123
 """
 
 import argparse
@@ -24,6 +24,7 @@ from omegaconf import OmegaConf
 import sageflex
 from sageflex.algorithms.ippo import IPPO
 from sageflex.algorithms.callback.wandb_cb import WandbCallback
+from sageflex.config import Config
 
 logger = logging.getLogger(__name__)
 
@@ -47,25 +48,6 @@ def load_config(config_path: str) -> dict:
     config_dict = OmegaConf.to_container(config, resolve=True)
     
     return config_dict
-
-
-def validate_config(config: dict) -> None:
-    """Validate that required configuration parameters are present.
-    
-    Args:
-        config: Configuration dictionary
-        
-    Raises:
-        ValueError: If required parameters are missing
-    """
-    required_keys = ["ALGORITHM", "ENV_NAME", "ENV_KWARGS", "TOTAL_TIMESTEPS"]
-    missing_keys = [key for key in required_keys if key not in config]
-    
-    if missing_keys:
-        raise ValueError(f"Missing required configuration keys: {missing_keys}")
-    
-    if config["ALGORITHM"] != "IPPO":
-        raise ValueError(f"Unsupported algorithm: {config['ALGORITHM']}. Only IPPO is supported.")
 
 
 def train(config: dict) -> None:
@@ -154,7 +136,7 @@ Examples:
             config.update(override_dict)
         
         # Validate configuration
-        validate_config(config)
+        Config.model_validate(config)
         
         # Run training
         train(config)
