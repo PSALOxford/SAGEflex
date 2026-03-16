@@ -5,8 +5,11 @@ ENV_KWARGS:
   dt: 0.5 
 
 # PPO training parameters
-TOTAL_TIMESTEPS: 2.5e7
-NUM_ENVS: 2000
+ALGORITHM: "IPPO"
+TOTAL_TIMESTEPS: 2e6
+NUM_ENVS: 4
+NUM_STEPS: 240 # the number of steps per environment per update
+
 NUM_MINIBATCHES: 4
 TARGET_TOTAL_BATCH_SIZE: 300000 # the targeted total batch size per update across all environments and all agents (the actual one will be the closest divisible)
 UPDATE_EPOCHS: 30 # the number of epochs to update the policy after collecting the NUM_STEPS data
