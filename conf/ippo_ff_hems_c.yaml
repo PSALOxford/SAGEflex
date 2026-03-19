@@ -1,34 +1,34 @@
 # HEMS environment configuration for JaxMARL with IPPO
-ENV_NAME: "HEMS-v0"
+ENV_NAME: "HEMS-v0" 
 ENV_KWARGS:
-  num_agents: 3
-  dt: 0.5 
+  num_agents: 90
+  dt: 0.5
+  action_type: "continuous" # "discrete" or "continuous"
 
 # PPO training parameters
 ALGORITHM: "IPPO"
 TOTAL_TIMESTEPS: 2e6
-NUM_ENVS: 4
-NUM_STEPS: 240 # the number of steps per environment per update
-
-NUM_MINIBATCHES: 4
-TARGET_TOTAL_BATCH_SIZE: 300000 # the targeted total batch size per update across all environments and all agents (the actual one will be the closest divisible)
-UPDATE_EPOCHS: 30 # the number of epochs to update the policy after collecting the NUM_STEPS data
+NUM_ENVS: 10
+NUM_STEPS: 480 # the number of steps per environment per update
+NUM_MINIBATCHES: 10
+UPDATE_EPOCHS: 4 # the number of epochs to update the policy after collecting the NUM_STEPS data
 LR: 3e-4
 ANNEAL_LR: False #
 GAMMA: 0.9999
 GAE_LAMBDA: 0.95
 CLIP_EPS: 0.2
-ENT_COEF: 0.0
-INIT_LOG_STD: 0.0 # Initial log standard deviation for continuous actions Gaussian policy
+ENT_COEF: 0.01
 VF_COEF: 0.25
 MAX_GRAD_NORM: 0.5
-ACTIVATION: "tanh"
-SAVE_PATH: "models/hems_ppo_c"
+ACTIVATION: "relu"
+SAVE_PATH: "models/hems_ppo_d"
+INDEPENDENT_PARAMS: False # whether to use independent actor and critic networks for each agent (True for IPPO, False for MAPPO)
 
 # seed and logging configuration
 SEED: 42
 NUM_SEEDS: 1 # set to 1 for single seed runs, above 1 for multiple seed runs
 
 # Weights & Biases (WandB) configuration
-PROJECT: "jaxmarl-hems-ppo-c" # <-- project name
+# ENTITY: "local"  # <-- wandb entity (username or team name)
+PROJECT: "jaxmarl-hems-ppo-d" # <-- project name
 WANDB_MODE: "online" # set to "offline" if you don't want to log to WandB

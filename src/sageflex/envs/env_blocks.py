@@ -1,7 +1,7 @@
 from flax import struct
 import jax.numpy as jnp
 import chex
-from jaxmarl.environments.spaces import Box, Discrete
+from sageflex.jaxmarl_util.spaces import Box, Discrete
 import jax
 import sys
 from pathlib import Path

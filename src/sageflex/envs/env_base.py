@@ -1,9 +1,9 @@
 import jax
 import jax.numpy as jnp
 import numpy as onp
-from jaxmarl.environments.multi_agent_env import MultiAgentEnv
+from sageflex.jaxmarl_util.multi_agent_env import MultiAgentEnv
 import chex
-from jaxmarl.environments.spaces import Box, Discrete
+from sageflex.jaxmarl_util.spaces import Box, Discrete
 from flax import struct
 from typing import Tuple, Optional, Dict, Union, List, Any
 from functools import partial

@@ -12,8 +12,9 @@ from typing import Any
 
 from sageflex.envs.registry import make_env
 from ..types import Transition
-from ..models.actor_critic import ActorCritic, Actor, Critic
+from ..models.actor_critic import ActorCritic, CategoricalHead, GaussianHead
 from ..jaxmarl_util import LogWrapper
+from ..jaxmarl_util.spaces import Box
 from .util import batchify, linear_schedule, unbatchify, gae
 from .algorithm import Algorithm, AlgorithmState
 
@@ -41,8 +42,15 @@ class IPPO(Algorithm):
     def __init__(self, config: dict, callbacks=None):
         super().__init__(config, callbacks)
         self.env = LogWrapper(make_env(config))
+        action_space = self.env.action_spaces[self.env.agents[0]]
+        if isinstance(action_space, Box):
+            import numpy as np
+            action_head = GaussianHead(int(np.prod(action_space.shape)))
+        else:
+            action_head = CategoricalHead(action_space.n)
+
         self.network = ActorCritic(
-            self.env.action_spaces[self.env.agents[0]].n,
+            action_head=action_head,
             activation=self.config.get("ACTIVATION", "tanh"),
             hidden_dim=self.config.get("HIDDEN_DIM", 16),
         )

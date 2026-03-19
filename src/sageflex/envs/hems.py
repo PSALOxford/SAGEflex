@@ -2,7 +2,7 @@ import jax
 import jax.numpy as jnp
 import numpy as onp
 import chex
-from jaxmarl.environments.spaces import Box, Discrete
+from sageflex.jaxmarl_util.spaces import Box, Discrete
 from flax import struct
 from typing import Tuple, Optional, Dict, List
 from functools import partial

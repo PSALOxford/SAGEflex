@@ -7,7 +7,6 @@ ENVS = {}
 
 def register_env(name: str):
     def decorator(cls):
-        print("Registering environment:", name)
         ENVS[name] = cls
         return cls
 
