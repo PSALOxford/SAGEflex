@@ -22,6 +22,7 @@ VF_COEF: 0.25
 MAX_GRAD_NORM: 0.5
 ACTIVATION: "relu"
 SAVE_PATH: "models/hems_ppo_d"
+INDEPENDENT_PARAMS: False # whether to use independent actor and critic networks for each agent (True for IPPO, False for MAPPO)
 
 # seed and logging configuration
 SEED: 42

@@ -1,157 +1,51 @@
 #!/usr/bin/env python3
 """
-Training runner script using OmegaConf for configuration management.
+Training runner script using Hydra for configuration management.
 
 Usage:
-    python src/train.py --config-path conf/ippo_ff_hems_c.yaml
-    python src/train.py --config-path conf/ippo_ff_hems_d.yaml
-    python src/train.py --config-path conf/ippo_ff_hems_c.yaml algorithm=IPPO seed=123
+    python src/train.py
+    python src/train.py --config-name ippo_ff_hems_c
+    python src/train.py SEED=123 WANDB_MODE=offline
+    python src/train.py --multirun SEED=1,2,3 INDEPENDENT_PARAMS=True,False
 """
 
-import argparse
-import os
-import sys
-import time
 import logging
-from pathlib import Path
+import time
 from pprint import pprint
 
+import hydra
 import jax
-import matplotlib.pyplot as plt
-from flax.training import checkpoints
-from omegaconf import OmegaConf
+from omegaconf import DictConfig, OmegaConf
 
 import sageflex
 from sageflex.algorithms.ippo import IPPO
 from sageflex.algorithms.callback.wandb_cb import WandbCallback
-from sageflex.config import Config
 
 logger = logging.getLogger(__name__)
 
 
-def load_config(config_path: str) -> dict:
-    """Load configuration from YAML file and return as dictionary.
-    
-    Args:
-        config_path: Path to the configuration YAML file
-        
-    Returns:
-        Configuration dictionary
-    """
-    config_path = Path(config_path)
-    
-    if not config_path.exists():
-        raise FileNotFoundError(f"Configuration file not found: {config_path}")
-    
-    print(f"Loading configuration from: {config_path}")
-    config = OmegaConf.load(config_path)
-    config_dict = OmegaConf.to_container(config, resolve=True)
-    
-    return config_dict
-
-
 def train(config: dict) -> None:
     """Execute training with given configuration.
-    
-    Args:
-        config: Configuration dictionary
-    """
-    print("Starting training...")
-    print("Configuration:")
-    pprint(config)
-    
-    # Initialize random number generator
-    rng = jax.random.PRNGKey(config.get("SEED", 42))
-    rngs = jax.random.split(rng, config.get("NUM_SEEDS", 1))
-    print(f"Using seed: {config.get('SEED', 42)}")
 
-    # TODO: handle using different algorithms based on config
-    # Create and train IPPO agent
+    Args:
+        config: Configuration dictionary (resolved from OmegaConf)
+    """
+    logger.info("Starting training...")
+    logger.info("Configuration:\n%s", pprint(config))
+
+    # TODO: handle dispatching to different algorithms based on config["ALGORITHM"]
     start_time = time.time()
     callbacks = [WandbCallback(config)]
     algorithm = IPPO(config, callbacks=callbacks)
     out, metrics = algorithm.train()
-    elapsed_time = time.time() - start_time
-    print(f"Training completed in {elapsed_time:.2f} seconds")
+    logger.info("Training completed in %.2f seconds", time.time() - start_time)
 
 
-def main():
-    """Main entry point for the training runner."""
-    parser = argparse.ArgumentParser(
-        description="Train RL agents using SAGEflex with OmegaConf configuration",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="""
-Examples:
-  python runner.py --config-path conf/ippo_ff_hems_d.yaml
-  python runner.py --config-path conf/ippo_ff_hems_d.yaml seed=123 total_timesteps=1e6
-  python runner.py --config-path conf/ippo_ff_hems_d.yaml wandb_mode=offline
-        """
-    )
-    
-    parser.add_argument(
-        "--config-path",
-        type=str,
-        default="conf/ippo_ff_hems_d.yaml",
-        help="Path to the configuration YAML file (default: conf/ippo_ff_hems_d.yaml)"
-    )
-    
-    parser.add_argument(
-        "--list-configs",
-        action="store_true",
-        help="List available configuration files and exit"
-    )
-    
-    args, overrides = parser.parse_known_args()
-    
-    # Handle listing available configs
-    if args.list_configs:
-        conf_dir = Path("conf")
-        if conf_dir.exists():
-            configs = list(conf_dir.glob("*.yaml"))
-            if configs:
-                logger.info("Available configurations:")
-                for config_file in sorted(configs):
-                    logger.info(f"  - {config_file}")
-            else:
-                logger.warning("No configuration files found in conf/")
-        else:
-            logger.warning("conf/ directory not found")
-        sys.exit(0)
-    
-    try:
-        # Load configuration
-        config = load_config(args.config_path)
-        
-        # Apply command-line overrides
-        if overrides:
-            logger.info(f"Applying {len(overrides)} command-line overrides")
-            override_dict = {}
-            for override in overrides:
-                key, value = override.split("=", 1)
-                # Try to parse numeric values
-                try:
-                    override_dict[key.upper()] = float(value) if "." in value else int(value)
-                except ValueError:
-                    override_dict[key.upper()] = value
-            config.update(override_dict)
-        
-        # Validate configuration
-        # TODO: I (dylan) cannot get this validation to pass. @abhidg it might be worth looking into this together. Stepping through the function the check_required_keys() function seems to run fine, but then the error is thrown immediately after.
-        # The error is:
-        # ERROR:__main__:Configuration error: 1 validation error for Config
-        # Input should be a valid dictionary or instance of Config [type=model_type, input_value=None, input_type=NoneType]
-        #     For further information visit https://errors.pydantic.dev/2.12/v/model_type
-        # Config.model_validate(config)
-
-        # Run training
-        train(config)
-        
-    except (FileNotFoundError, ValueError, KeyError) as e:
-        logger.error(f"Configuration error: {e}")
-        sys.exit(1)
-    except Exception as e:
-        logger.error(f"Training failed: {e}", exc_info=True)
-        sys.exit(1)
+@hydra.main(version_base=None, config_path="../conf", config_name="ippo_ff_hems_d")
+def main(config: DictConfig) -> None:
+    """Hydra entry point. Receives a fully-resolved DictConfig."""
+    config_dict = OmegaConf.to_container(config, resolve=True)
+    train(config_dict)
 
 
 if __name__ == "__main__":
