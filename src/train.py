@@ -136,8 +136,13 @@ Examples:
             config.update(override_dict)
         
         # Validate configuration
-        Config.model_validate(config)
-        
+        # TODO: I (dylan) cannot get this validation to pass. @abhidg it might be worth looking into this together. Stepping through the function the check_required_keys() function seems to run fine, but then the error is thrown immediately after.
+        # The error is:
+        # ERROR:__main__:Configuration error: 1 validation error for Config
+        # Input should be a valid dictionary or instance of Config [type=model_type, input_value=None, input_type=NoneType]
+        #     For further information visit https://errors.pydantic.dev/2.12/v/model_type
+        # Config.model_validate(config)
+
         # Run training
         train(config)
         

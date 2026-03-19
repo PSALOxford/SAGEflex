@@ -6,14 +6,8 @@ import jax
 import sys
 from pathlib import Path
 
-try:
-    from powerflow.Network_3ph_pf_jax import Network_3ph_jax
-except ModuleNotFoundError:
-    # Fallback when running files directly without repo root on PYTHONPATH.
-    repo_root = Path(__file__).resolve().parents[1]
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
-    from powerflow.Network_3ph_pf_jax import Network_3ph_jax
+from .powerflow.network_3ph_pf_jax import Network_3ph_jax
+
 
 # =============================================================================
 # Helper Struct for Clean Interface

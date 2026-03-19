@@ -14,6 +14,14 @@ def register_env(name: str):
     return decorator
 
 
+def deprecated(name: str):
+    def decorator(cls):
+        print(f"WARNING: Environment {name} is deprecated and should not be used.")
+        return cls
+
+    return decorator
+
+
 def make_env(config: dict):
     if "ENV_NAME" not in config:
         raise KeyError("Configuration missing ENV_NAME")
@@ -24,3 +32,5 @@ def make_env(config: dict):
         )
     env_cls = ENVS[name]
     return env_cls(**config["ENV_KWARGS"])
+
+

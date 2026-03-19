@@ -18,17 +18,9 @@ import pandas as pd
 import sys
 from pathlib import Path
 
-# --- Imports from your modular files ---
-try:
-    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetwork
-    from sageflex_environments.env_base import SAGEflexBase
-except ModuleNotFoundError:
-    # Fallback when running files directly from this folder.
-    repo_root = Path(__file__).resolve().parents[1]
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
-    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetwork
-    from sageflex_environments.env_base import SAGEflexBase
+from .env_blocks import BlockBattery, BlockGen, BlockNetwork
+from .env_base import SAGEflexBase
+from .registry import register_env
 
 # --- Configuration & State Definitions ---
 
@@ -43,6 +35,7 @@ class EnvParams:
     # Global Rewards
     softmax_temperature: float = 5.0 # used for more/less aggressive reward sharing based on net load contribution
     capacity_scaler: float = 150.0
+
 
 @struct.dataclass
 class State:
@@ -71,6 +64,8 @@ class State:
     ramp_penalty_coeff: float = 1.0
     voltage_penalty_coeff: float = 5000.0
 
+
+@register_env("DistNet-v0")
 class DistNetEnv(SAGEflexBase):
     def __init__(
         self,

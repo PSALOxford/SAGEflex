@@ -10,7 +10,7 @@ from flax import core, struct
 from flax.training.train_state import TrainState
 from typing import Any
 
-from ..registry import make_env
+from sageflex.envs.registry import make_env
 from ..types import Transition
 from ..models.actor_critic import ActorCritic
 from ..jaxmarl_util import LogWrapper

@@ -16,14 +16,8 @@ import sys
 from pathlib import Path
 
 # --- Imports from your modular files ---
-try:
-    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetwork
-except ModuleNotFoundError:
-    # Fallback when running files directly from this folder.
-    repo_root = Path(__file__).resolve().parents[1]
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
-    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetwork
+from .env_blocks import BlockBattery, BlockGen, BlockNetwork
+
 
 # =============================================================================
 # 1. State & Params Definition 
@@ -72,13 +66,7 @@ class SAGEflexBase(MultiAgentEnv):
         num_agents: int = 3 
     ):
         # --- Local imports to avoid path issues when used standalone ---
-        try:
-            from sageflex_environments.env_blocks import BlockBattery, BlockGen
-        except ModuleNotFoundError:
-            repo_root = Path(__file__).resolve().parents[1]
-            if str(repo_root) not in sys.path:
-                sys.path.insert(0, str(repo_root))
-            from sageflex_environments.env_blocks import BlockBattery, BlockGen
+        from .env_blocks import BlockBattery, BlockGen
 
         self._BlockBattery = BlockBattery
         self._BlockGen = BlockGen

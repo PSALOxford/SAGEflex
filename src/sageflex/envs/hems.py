@@ -12,17 +12,10 @@ import os
 
 from pathlib import Path
 import sys
-# --- Imports from your modular files ---
-try:
-    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetworkSimple
-    from sageflex_environments.env_base import SAGEflexBase, EnvParams
-except ModuleNotFoundError:
-    # Fallback when running files directly from this folder.
-    repo_root = Path(__file__).resolve().parents[1]
-    if str(repo_root) not in sys.path:
-        sys.path.insert(0, str(repo_root))
-    from sageflex_environments.env_blocks import BlockBattery, BlockGen, BlockNetworkSimple
-    from sageflex_environments.env_base import SAGEflexBase, EnvParams
+
+from .env_blocks import BlockBattery, BlockGen, BlockNetworkSimple
+from .env_base import SAGEflexBase, EnvParams
+from .registry import register_env
 
 
 @struct.dataclass
@@ -59,6 +52,7 @@ class State:
     overflow_penalty_coeff: float = 0.0
 
 
+@register_env("HEMS-v0")
 class HEMS(SAGEflexBase):
     """
     HEMS coordinator environment.
