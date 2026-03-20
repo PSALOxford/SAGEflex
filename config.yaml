@@ -1,5 +1,5 @@
 # HEMS environment configuration for JaxMARL with IPPO
-ENV_NAME: "SimpleHEMS-d-v0"
+ENV_NAME: "HEMS-v0"
 ALGORITHM: IPPO
 ENV_KWARGS:
   num_agents: 4
