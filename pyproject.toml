@@ -22,7 +22,9 @@ dependencies = [
     "optax>=0.2.1",
     "pandas>=2.3.3",
     "pydantic==2.*",
+    "pandas-stubs>=2.3.3",
     "scipy>=1.16.2",
+    "scipy-stubs>=1.17.1.2",
     "wandb>=0.22.1",
 ]
 
