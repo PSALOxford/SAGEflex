@@ -15,7 +15,7 @@ except ImportError:
     AndersonAcceleration = None
 
 # Assuming oplem is available in your environment
-from oplem.Network_3ph_pf import Network_3ph
+from ...networks.Network_3ph_pf import Network_3ph
 
 jax.config.update("jax_enable_x64", True)
 
