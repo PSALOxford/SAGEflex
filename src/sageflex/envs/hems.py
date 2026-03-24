@@ -2,21 +2,17 @@ import jax
 import jax.numpy as jnp
 import numpy as onp
 import chex
-from sageflex.jaxmarl_util.spaces import Box, Discrete
 from flax import struct
-from typing import Tuple, Optional, Dict, List
+from typing import Any
 from functools import partial
 import matplotlib.pyplot as plt
 import matplotlib
 import os
 
-from pathlib import Path
-import sys
-
-from .env_blocks import BlockBattery, BlockGen, BlockNetworkSimple
-from .env_base import SAGEflexBase, EnvParams
+from ..jaxmarl_util.spaces import Box
+from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockNetworkSimple
+from .env_base import SAGEflexBase
 from .registry import register_env
-
 
 @struct.dataclass
 class EnvParams:
@@ -31,6 +27,10 @@ class EnvParams:
     capacity_scaler: float = 1.0
     substation_cap: float = 10.0
     substation_cap_reverse_cap: float = 8.0
+    soc_t_penalty_coeff: float = 0.01
+    soc_end_penalty_coeff: float = 0.5
+    ramp_penalty_coeff: float = 1.0
+    temp_t_penalty_coeff: float = 1.0
 
 
 @struct.dataclass
@@ -39,16 +39,21 @@ class State:
     t: int
     step_count: int
     soc: chex.Array
+    indoor_temp: chex.Array
     gen_p_prev: chex.Array
+    outdoor_temp: chex.Array
     substation_power: chex.Array
     demand: chex.Array
     solar: chex.Array
     p_imp: chex.Array
     p_exp: chex.Array
     init_soc: chex.Array
+    init_indoor_temp: chex.Array
     episode_length: int
-    soc_t_penalty_coeff: float = 0.01
-    soc_end_penalty_coeff: float = 0.5
+    soc_t_penalty_coeff: chex.Array = 0.01
+    soc_end_penalty_coeff: chex.Array = 0.5
+    ramp_penalty_coeff: chex.Array = 1.0
+    temp_t_penalty_coeff: chex.Array = 1.0
     overflow_penalty_coeff: float = 0.0
 
 
@@ -64,7 +69,7 @@ class HEMS(SAGEflexBase):
 
     def __init__(
         self,
-        agent_configs: Optional[List[dict]] = None,
+        agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 1.0,
         data_size: int = 30,
@@ -73,16 +78,16 @@ class HEMS(SAGEflexBase):
         network_seed: int = 42,
         action_type: str = "continuous",
         num_agents: int = 3,
-        env_params: EnvParams = EnvParams(),
+        env_params: EnvParams | None = None
     ):
-        self.env_params = env_params
+        self.env_params = env_params or EnvParams()
         self.profile_seed = int(network_seed)
         
         # Network config for base init_network()
         self.network_cls = BlockNetworkSimple
-        self.network_kwargs = dict(
-            substation_cap=env_params.substation_cap * env_params.capacity_scaler,
-            substation_cap_reverse=env_params.substation_cap_reverse_cap * env_params.capacity_scaler,
+        self.network_kwargs: dict[str, float] = dict(
+            substation_cap=self.env_params.substation_cap * self.env_params.capacity_scaler,
+            substation_cap_reverse=self.env_params.substation_cap_reverse_cap * self.env_params.capacity_scaler,
         )
 
         super().__init__(
@@ -112,12 +117,14 @@ class HEMS(SAGEflexBase):
         self.import_price, self.export_price = self.generate_price_profile_real()
         self.solar_profile = self.generate_solar_profile_simple()
         self.demand_profile = self.generate_demand_profile_simple(self.import_price)
+        self.outdoor_temp_profile = self.generate_outdoor_temperature_profile_oxford()
 
         # Casting
         self.import_price = self.import_price.astype(jnp.float32)
         self.export_price = self.export_price.astype(jnp.float32)
         self.solar_profile = self.solar_profile.astype(jnp.float32)
         self.demand_profile = self.demand_profile.astype(jnp.float32)
+        self.outdoor_temp_profile = self.outdoor_temp_profile.astype(jnp.float32)
 
         self.train_size = int((1 - test_prop) * self.data_size)
         self.test_size = self.data_size - self.train_size
@@ -133,27 +140,35 @@ class HEMS(SAGEflexBase):
         self.export_price = self.export_price[s]
         self.solar_profile = self.solar_profile[s]
         self.demand_profile = self.demand_profile[s]
+        self.outdoor_temp_profile = self.outdoor_temp_profile[s]
 
 
-    def _build_state(self, data_idx, t, step_count, soc, gen_p, sub_power) -> State:
+    def _build_state(self, data_idx, t, step_count, soc, indoor_temp, gen_p, outdoor_temp, sub_power) -> State:
         t_safe = jnp.minimum(t, self.episode_length - 1)
         return State(
             data_idx=data_idx,
             t=t,
             step_count=step_count,
             soc=jnp.asarray(soc, dtype=jnp.float32),
+            indoor_temp=jnp.asarray(indoor_temp, dtype=jnp.float32),
             gen_p_prev=jnp.asarray(gen_p, dtype=jnp.float32),
+            outdoor_temp=jnp.asarray(outdoor_temp, dtype=jnp.float32),
             substation_power=jnp.asarray(sub_power, dtype=jnp.float32),
             demand=jnp.asarray(self.demand_profile[data_idx, :, t_safe], dtype=jnp.float32),
             solar=jnp.asarray(self.solar_profile[data_idx, :, t_safe], dtype=jnp.float32),
             p_imp=jnp.asarray(self.import_price[data_idx, :, t_safe], dtype=jnp.float32),
             p_exp=jnp.asarray(self.export_price[data_idx, :, t_safe], dtype=jnp.float32),
             init_soc=jnp.asarray(self.init_soc, dtype=jnp.float32),
+            init_indoor_temp=jnp.asarray(self.init_indoor_temp, dtype=jnp.float32),
             episode_length=self.episode_length,
+            soc_t_penalty_coeff=jnp.asarray(self.soc_t_penalty_coeff, dtype=jnp.float32),
+            soc_end_penalty_coeff=jnp.asarray(self.soc_end_penalty_coeff, dtype=jnp.float32),
+            ramp_penalty_coeff=jnp.asarray(self.ramp_penalty_coeff, dtype=jnp.float32),
+            temp_t_penalty_coeff=jnp.asarray(self.temp_t_penalty_coeff, dtype=jnp.float32),
         )
 
     @partial(jax.jit, static_argnums=(0,))
-    def reset(self, key: chex.PRNGKey, data_idx: int = None) -> Tuple[Dict[str, chex.Array], State]:
+    def reset(self, key: chex.PRNGKey, data_idx: int = None) -> tuple[dict[str, chex.Array], State]:
         if data_idx is None:
             key, data_key = jax.random.split(key)
             data_idx = jax.random.randint(data_key, (), 0, self.data_size_eff)
@@ -165,7 +180,9 @@ class HEMS(SAGEflexBase):
             t=0,
             step_count=0,
             soc=self.init_soc,
+            indoor_temp=self.init_indoor_temp,
             gen_p=self.init_gen_p,
+            outdoor_temp=self.outdoor_temp_profile[data_idx, :, 0],
             sub_power=0.0,
         )
         return self.get_obs(state), state
@@ -175,12 +192,13 @@ class HEMS(SAGEflexBase):
         self,
         key: chex.PRNGKey,
         state: State,
-        actions: Dict[str, chex.Array],
-    ) -> Tuple[Dict[str, chex.Array], State, Dict[str, float], Dict[str, bool], Dict]:
+        actions: dict[str, chex.Array],
+    ) -> tuple[dict[str, chex.Array], State, dict[str, float], dict[str, bool], dict[str, Any]]:
         del key
         raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
 
         next_soc = state.soc
+        next_indoor_temp = state.indoor_temp
         next_gen_p = state.gen_p_prev
         agent_rewards = jnp.zeros(self.num_agents, dtype=jnp.float32)
         agent_net_load_contribs = jnp.zeros(self.num_agents, dtype=jnp.float32)
@@ -200,6 +218,18 @@ class HEMS(SAGEflexBase):
             next_soc = next_soc.at[self.bat_indices].set(res_bat.next_phys_state)
             agent_rewards = agent_rewards.at[self.bat_indices].set(res_bat.reward)
             agent_net_load_contribs = agent_net_load_contribs.at[self.bat_indices].set(res_bat.net_load_contrib)
+
+        if self.batched_heat_pumps is not None:
+            v_step_hp = jax.vmap(BlockHeatPump.step, in_axes=(0, None, None, 0))
+            res_hp = v_step_hp(
+                self.batched_heat_pumps,
+                state,
+                raw_action_batch,
+                self.hp_indices,
+            )
+            next_indoor_temp = next_indoor_temp.at[self.hp_indices].set(res_hp.next_phys_state)
+            agent_rewards = agent_rewards.at[self.hp_indices].set(res_hp.reward)
+            agent_net_load_contribs = agent_net_load_contribs.at[self.hp_indices].set(res_hp.net_load_contrib)
 
         if self.batched_gens is not None:
             v_step_gen = jax.vmap(BlockGen.step, in_axes=(0, None, None, 0))
@@ -234,7 +264,9 @@ class HEMS(SAGEflexBase):
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=next_soc,
+            indoor_temp=next_indoor_temp,
             gen_p=next_gen_p,
+            outdoor_temp=self.outdoor_temp_profile[state.data_idx, :, jnp.minimum(state.t + 1, self.episode_length - 1)],
             sub_power=substation_net_import,
         )
 
@@ -244,7 +276,7 @@ class HEMS(SAGEflexBase):
         rewards = {a: total_rewards[i] for i, a in enumerate(self.agents)}
         return self.get_obs(next_state), next_state, rewards, dones, {}
 
-    def get_obs(self, state: State) -> Dict[str, chex.Array]:
+    def get_obs(self, state: State) -> dict[str, chex.Array]:
         t_safe = jnp.minimum(state.t, self.episode_length - 1)
         curr_demand = self.demand_profile[state.data_idx, :, t_safe]
         curr_solar = self.solar_profile[state.data_idx, :, t_safe]
@@ -256,6 +288,11 @@ class HEMS(SAGEflexBase):
         if self.batched_batteries is not None:
             b_idx = self.bat_indices
             norm_resource = norm_resource.at[b_idx].set(state.soc[b_idx] / caps[b_idx])
+
+        if self.batched_heat_pumps is not None:
+            h_idx = self.hp_indices
+            temp_dev = (state.indoor_temp[h_idx] - self.hp_setpoint_list[h_idx]) / (self.hp_deadband_list[h_idx] + 1e-6)
+            norm_resource = norm_resource.at[h_idx].set(temp_dev)
 
         if self.batched_gens is not None:
             g_idx = self.gen_indices
@@ -347,7 +384,8 @@ class HEMS(SAGEflexBase):
 
         plt.tight_layout()
         if save_path is None:
-            save_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "env_network_rollout.png")
+            save_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "figures", "env_network_rollout.png")
+            os.makedirs(os.path.dirname(save_path), exist_ok=True)
             plt.savefig(save_path)
             print(f"\nPlot saved to {save_path}")
         else:
