@@ -29,6 +29,5 @@ SEED: 42
 NUM_SEEDS: 1 # set to 1 for single seed runs, above 1 for multiple seed runs
 
 # Weights & Biases (WandB) configuration
-# ENTITY: "local"  # <-- wandb entity (username or team name)
 PROJECT: "jaxmarl-hems-ppo-d" # <-- project name
-WANDB_MODE: "online" # set to "offline" if you don't want to log to WandB
+WANDB_MODE: "offline" # set to "offline" if you don't want to log to WandB
