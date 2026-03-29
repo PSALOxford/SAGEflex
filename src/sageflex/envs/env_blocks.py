@@ -3,6 +3,7 @@ import jax.numpy as jnp
 import chex
 import jax
 from pathlib import Path
+from importlib.resources import files
 
 from ..jaxmarl_util.spaces import Box, Discrete
 from ..networks.Network_3ph_pf_jax import Network_3ph_jax
@@ -542,7 +543,7 @@ def load_oxford_outdoor_temperature(
     import pandas as pd
 
     if csv_path is None:
-        csv_path = str(Path(__file__).resolve().parent / "data" / "ninja_temp_oxford_2019.csv")
+        csv_path = Path(files("sageflex.data")) / "envs" / "ninja_temp_oxford_2019_raw.csv"
 
     df = pd.read_csv(csv_path, comment="#")
     df[time_col] = pd.to_datetime(df[time_col])

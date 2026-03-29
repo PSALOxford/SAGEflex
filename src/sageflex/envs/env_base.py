@@ -6,6 +6,7 @@ from flax import struct
 from typing import Any
 from functools import partial
 import matplotlib.pyplot as plt
+from importlib.resources import files
 import os
 import matplotlib
 import pandas as pd
@@ -390,8 +391,8 @@ class SAGEflexBase(MultiAgentEnv):
     
     def generate_price_profile_real(self) -> tuple[chex.Array, chex.Array]:
         # get the location of the current file
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        arr = onp.load(os.path.join(current_dir, "data", "processed_reshaped_agile_data.npy"))
+        file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_agile_data.npy"))
+        arr = onp.load(file_location)
         import_price = arr[0] # shape (N_day, 48)
         export_price = arr[1] # shape (N_day, 48)
         # interpolate to match episode_length
@@ -408,8 +409,8 @@ class SAGEflexBase(MultiAgentEnv):
         return import_price, export_price
     
     def generate_solar_profile_real(self) -> jnp.ndarray:
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        solar_profile = onp.load(os.path.join(current_dir, "data", "processed_reshaped_pv_data.npy")) # shape (N_day, 48)
+        file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_pv_data.npy"))
+        solar_profile = onp.load(file_location)
         solar_profile = self._interp_profile(solar_profile, axis=1)
         solar_profile = solar_profile[:self.data_size]
         solar_profile = solar_profile[:, None, :].repeat(self.num_agents, axis=1)
@@ -427,8 +428,8 @@ class SAGEflexBase(MultiAgentEnv):
         return solar_profile
     
     def generate_demand_profile_real(self) -> jnp.ndarray:
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        demand_profile = onp.load(os.path.join(current_dir, "data", "res_load_data", "processed_reshaped_res_load_data.npy")) # shape (121 days, 2310 households, 48)
+        file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_res_load_data.npy")) # shape (121 days, 2310 households, 48)
+        demand_profile = onp.load(file_location)
         # select a random subset of households for our agents
         onp.random.seed(self.network_seed) # for reproducibility
         selected_households = onp.random.choice(demand_profile.shape[1], size=self.num_agents, replace=False)
@@ -442,8 +443,8 @@ class SAGEflexBase(MultiAgentEnv):
         return demand_profile
     
     def generate_outdoor_temperature_profile_real(self) -> jnp.ndarray:
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        temp_profile = onp.load(os.path.join(current_dir, "data", "processed_reshaped_temp_data.npy")) # shape (N_day, 48)
+        file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_temp_data.npy")) # shape (N_day, 48)
+        temp_profile = onp.load(file_location)
         temp_profile = self._interp_profile(temp_profile, axis=1)
         temp_profile = temp_profile[:self.data_size]
         temp_profile = temp_profile[:, None, :].repeat(self.num_agents, axis=1)
@@ -496,14 +497,13 @@ class SAGEflexBase(MultiAgentEnv):
         
         return demand_profile
 
-    def generate_outdoor_temperature_profile_oxford(self, csv_filename: str = "ninja_temp_oxford_2019.csv") -> jnp.ndarray:
+    def generate_outdoor_temperature_profile_oxford(self, csv_filename: str = "ninja_temp_oxford_2019_raw.csv") -> jnp.ndarray:
         """
         Load Oxford outdoor temperature from CSV and build a profile tensor:
             (Data, Agent, Time).
         The hourly data are linearly interpolated to match `episode_length`.
         """
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        csv_path = os.path.join(current_dir, "data", csv_filename)
+        csv_path = Path(files("sageflex.data")) / "envs" /  csv_filename
         df = pd.read_csv(csv_path, comment="#")
         df["local_time"] = pd.to_datetime(df["local_time"])
         df = df.sort_values("local_time")
