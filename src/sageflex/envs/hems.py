@@ -100,8 +100,24 @@ class HEMS(SAGEflexBase):
             network_seed=self.profile_seed,
             action_type=action_type,
             num_agents=num_agents,
-            env_params=env_params,
+            env_params=self.env_params,
         )
+
+        # Build initial state arrays from device configs
+        init_soc = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        init_indoor_temp = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        init_gen_p = jnp.zeros(self.num_agents, dtype=jnp.float32)
+
+        if self.batched_batteries is not None:
+            init_soc = init_soc.at[self.bat_indices].set(self.batched_batteries.end_soc_target)
+        if self.batched_heat_pumps is not None:
+            init_indoor_temp = init_indoor_temp.at[self.hp_indices].set(self.batched_heat_pumps.theta_r)
+        if self.batched_gens is not None:
+            init_gen_p = init_gen_p.at[self.gen_indices].set(self.batched_gens.p_min)
+
+        self.init_soc = init_soc
+        self.init_indoor_temp = init_indoor_temp
+        self.init_gen_p = init_gen_p
 
         self.data_idx = -1
 
