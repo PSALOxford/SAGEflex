@@ -138,11 +138,11 @@ Testing uses `pytest`, ensure you have all development dependencies installed:
 
 ```shell
 uv sync --dev
-uv run pytest tests -vv
+uv run pytest -vv
 ```
 
 Using conda:
 ```shell
 conda activate sageflex  # or sageflex-nogpu
-pytest tests -vv
+pytest -vv
 ```
