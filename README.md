@@ -4,150 +4,143 @@ SAGEflex is a multi-agent reinforcement learning project built on top of JaxMARL
 
 ## Prerequisites
 
-- Docker and Docker Compose
-- NVIDIA Docker runtime (for GPU support)
-- Git
+- Python 3.12+
+- [uv](https://docs.astral.sh/uv/) (recommended) or [conda](https://docs.conda.io/)
 
-## Installation Options
+## Installation
 
-### Option 1: Docker (Recommended)
+### uv (Recommended)
 
-The easiest way to run SAGEflex is using Docker with GPU support.
+[uv](https://docs.astral.sh/uv/) is a fast Python package manager. Install it with:
 
-#### Build and Run with Docker Compose
-
-1. Clone the repository:
 ```bash
-git clone <repository-url>
+brew install uv  # macOS, using homebrew
+curl -LsSf https://astral.sh/uv/install.sh | sh  # otherwise, works everywhere
+```
+
+Then clone the repository and install dependencies:
+
+```bash
+git clone https://github.com/PSALOxford/SAGEflex
 cd SAGEflex
+uv sync
 ```
 
-2. Build and run the container:
-```bash
-docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow.py
-```
-
-This command will:
-- Build the Docker image (if not already built)
-- Run the container with GPU support
-- Execute the power flow test script
-- Remove the container after execution
-
-#### Manual Docker Commands
-
-Alternatively, you can build and run manually:
+### conda
 
 ```bash
-# Build the image
-docker-compose build sageflex-gpu
-
-# Run interactively
-docker-compose run --rm sageflex-gpu bash
-
-# Run specific scripts
-docker-compose run --rm sageflex-gpu python <script-name>
-```
-
-### Option 2: Local Installation
-
-If you prefer to install locally, create and activate the conda environment:
-```bash
+git clone https://github.com/PSALOxford/SAGEflex
+cd SAGEflex
 conda env create -f environment.yml
 conda activate sageflex
 ```
 
-## Testing installation
+## Training
 
-3. Test the installation:
-```bash
-python powerflow/test_jax_powerflow.py
-```
-
-## Testing the Installation
-
-To verify everything is working correctly, run the power flow test:
+With uv, running a simple scenario (4 agents, home energy management,
+[config.yaml](config.yaml)). Larger configurations can be found
+in the [conf](./conf) folder.
 
 ```bash
-docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow_jax.py
+uv run src/train.py --config-name config.yaml
 ```
 
-This test script validates the IEEE 13-bus power flow analysis functionality.
+This will log Weights & Biases (wandb) output to the terminal:
+```
+wandb:
+wandb: Run history:
+wandb:               actor_loss ▃▂▃▃▃▂▂▃▂▂▁▁▂▃▂▃▃▂▂▂▃▂▂▃▂▄▃▅█▅▂▃▄▃▃▂▅▄▃▃
+wandb:              critic_loss ██▅▆▄▄▃▂▂▂▃▂▃▃▂▃▁▄▃▂▃▃▅▂▃▃▁▄▂▃▃▅▅▃▃▄▃▃▆▁
+wandb:                  entropy ██▇▇▇▆▆▅▅▄▄▄▃▃▃▃▃▃▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▁▁▁▁▁
+wandb:                    ratio ▆▇▅▅▆▆█▄█▄▇▅▆▅▆▅▆▃████▆▆▄▆█▆▆▅▄▇▄█▅▅▇▆▁▆
+wandb:                   ratio0 ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
+wandb:         returned_episode ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
+wandb: returned_episode_lengths ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
+wandb: returned_episode_returns ▂▁▁▂▁▃▅▅▆▆▆▇▇▇▇▇▇▇▇▇█▆▇▇▇▇▇█▇▇██▇▇█▇▇▇█▇
+wandb:               total_loss ▆▂▃▃▁▃▅▃▃▂▄▃▃▄▂▆▅▅▆▄▅▆▄▄▄▃█▄▆▃▆▅▂▄▅▆▇▃▅▄
+wandb:
+wandb: Run summary:
+wandb:               actor_loss 0.0011
+wandb:              critic_loss 0.3185
+wandb:                  entropy -2.0238
+wandb:                    ratio 0.99981
+wandb:                   ratio0 1
+wandb:         returned_episode 0.02083
+wandb: returned_episode_lengths 48
+wandb: returned_episode_returns -0.14094
+wandb:               total_loss 0.10096
+wandb:
+wandb: You can sync this run to the cloud by running:
+wandb: wandb sync <repository root>/wandb/offline-run-20260329_191831-urkwha3i
+wandb: Find logs at: ./wandb/offline-run-20260329_191831-urkwha3i/logs
+```
 
-To check that CUDA is working correctly, you can run:
+If you have a
+[Weights & Biases](https://wandb.com) account, you can set
+it in config to visualise:
+
+```yaml
+# Weights & Biases (WandB) configuration
+ENTITY: "foo"  # change to your account
+PROJECT: "sageflex"
+WANDB_MODE: "offline"  # set to 'online' if required
+```
+
+With a specific config:
 
 ```bash
-docker-compose run --rm sageflex-gpu python -c "import jax; print(jax.devices())"
+uv run src/train.py --config-name ippo_ff_hems_c WANDB_MODE=offline
 ```
 
-You should see a list of available devices, including any GPUs detected by JAX, e.g., `[gpu(id=0)]`.
+With conda (after `conda activate sageflex`):
 
-### Locally
-
-1. Activate the conda environment if not already activated
 ```bash
-conda activate sageflex
-```
-1. Run a sample training
-```bash
-python algorithms/hems_c/train_ippo_c.py WANDB_MODE=offline
+python src/train.py WANDB_MODE=offline
 ```
 
-This should output a training progress PNG image on completion.
-
-> [!NOTE]
-> This disables [Weights & Biases](https://wandb.ai) syncing to the online
-> cloud instance. You can setup an online account to get interactive
-> visualisation of training progress; in that case, override the `WANDB_*`
-> configuration values in
-> [ippo_ff_hems_c.yaml](algorithms/hems_c/ippo_ff_hems_c.yaml), eit
-> on the command line (as above) or change the configuration in your local copy.
 
 ## Project Structure
 
-- `powerflow/` - Power flow analysis modules
-- `JaxMARL/` - Multi-agent reinforcement learning framework
-- `config/` - Configuration files for different algorithms
+- `src/sageflex/` - Core SAGEflex package
+- `tests/` - SAGEflex tests
+- `conf/` - Hydra configuration files
 - `outputs/` - Training outputs and results
-- `requirements.txt` - Python dependencies
+- `pyproject.toml` - Project and dependency specification
 - `environment.yml` - Conda environment specification
-- `docker-compose.yml` - Docker Compose configuration
 
-## Usage
+## Development
 
-### Running Power Flow Analysis
+### Pre-commit
 
-```bash
-# IEEE 13-bus power flow
-docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow.py
+It is highly recommended to use `pre-commit` to ensure essential checks before
+committing, such as removing extraneous whitespace, checking for Python
+syntax errors, and blocking large file commits. First install pre-commit:
 
-# JAX-based power flow
-docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow_jax.py
+```shell
+brew install pre-commit  # macOS
+uv tool install pre-commit  # otherwise, generally works everywhere
 ```
 
-### Development
-
-For development work, you can mount the workspace and run interactively:
-
-```bash
-docker-compose run --rm sageflex-gpu bash
+Then:
+```shell
+pre-commit install  # installs the pre-commit git hooks
 ```
 
-This will give you a shell inside the container with the project directory mounted at `/workspace`.
+After this, every subsequent git commit will be checked against the rules
+defined in [.pre-commit-config.yaml](.pre-commit-config.yaml).
 
-## Docker Configuration
+### Running tests
 
-The project uses NVIDIA's JAX Docker image as the base, which includes:
-- CUDA support
-- JAX framework
-- Python 3.x
-- Common scientific computing libraries
+Testing uses `pytest`, ensure you have all development dependencies installed:
 
-Additional dependencies are installed via `requirements.txt`.
+```shell
+uv sync --dev
+uv run pytest tests -vv
+```
 
-## GPU Support
-
-The Docker configuration is set up to use NVIDIA GPUs automatically. Ensure you have:
-- NVIDIA drivers installed
-- NVIDIA Docker runtime configured
-- Docker Compose with GPU support
-
+Using conda:
+```shell
+conda activate sageflex
+conda install pytest
+pytest tests -vv
+```
