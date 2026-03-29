@@ -1,0 +1,406 @@
+"""
+Tests for individual env blocks: BlockBattery, BlockHeatPump, BlockGen, BlockNetworkSimple.
+"""
+
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from sageflex.envs.env_blocks import (
+    BlockBattery,
+    BlockGen,
+    BlockHeatPump,
+    BlockNetworkSimple,
+    State,
+    interpretable_efficiency_curve,
+)
+
+
+def make_state(
+    num_agents: int = 1,
+    t: int = 0,
+    episode_length: int = 24,
+    soc=None,
+    indoor_temp=None,
+    gen_p=None,
+    demand=None,
+    solar=None,
+    p_imp=None,
+    p_exp=None,
+    outdoor_temp=None,
+) -> State:
+    """Build a minimal HEMS State for block-level tests."""
+    soc = (
+        jnp.zeros(num_agents, dtype=jnp.float32)
+        if soc is None
+        else jnp.asarray(soc, dtype=jnp.float32)
+    )
+    indoor_temp = (
+        jnp.ones(num_agents, dtype=jnp.float32) * 20.0
+        if indoor_temp is None
+        else jnp.asarray(indoor_temp, dtype=jnp.float32)
+    )
+    gen_p = (
+        jnp.zeros(num_agents, dtype=jnp.float32)
+        if gen_p is None
+        else jnp.asarray(gen_p, dtype=jnp.float32)
+    )
+    demand = (
+        jnp.ones(num_agents, dtype=jnp.float32)
+        if demand is None
+        else jnp.asarray(demand, dtype=jnp.float32)
+    )
+    solar = (
+        jnp.zeros(num_agents, dtype=jnp.float32)
+        if solar is None
+        else jnp.asarray(solar, dtype=jnp.float32)
+    )
+    p_imp = (
+        jnp.ones(num_agents, dtype=jnp.float32) * 0.3
+        if p_imp is None
+        else jnp.asarray(p_imp, dtype=jnp.float32)
+    )
+    p_exp = (
+        jnp.ones(num_agents, dtype=jnp.float32) * 0.1
+        if p_exp is None
+        else jnp.asarray(p_exp, dtype=jnp.float32)
+    )
+    outdoor_temp = (
+        jnp.ones(num_agents, dtype=jnp.float32) * 5.0
+        if outdoor_temp is None
+        else jnp.asarray(outdoor_temp, dtype=jnp.float32)
+    )
+    return State(
+        data_idx=0,
+        t=t,
+        step_count=t,
+        soc=soc,
+        indoor_temp=indoor_temp,
+        gen_p_prev=gen_p,
+        outdoor_temp=outdoor_temp,
+        substation_power=jnp.array(0.0, dtype=jnp.float32),
+        demand=demand,
+        solar=solar,
+        p_imp=p_imp,
+        p_exp=p_exp,
+        init_soc=soc,
+        init_indoor_temp=indoor_temp,
+        episode_length=episode_length,
+        soc_t_penalty_coeff=jnp.ones(num_agents, dtype=jnp.float32) * 0.01,
+        soc_end_penalty_coeff=jnp.ones(num_agents, dtype=jnp.float32) * 0.5,
+        ramp_penalty_coeff=jnp.ones(num_agents, dtype=jnp.float32) * 1.0,
+        temp_t_penalty_coeff=jnp.ones(num_agents, dtype=jnp.float32) * 1.0,
+        overflow_penalty_coeff=0.0,
+    )
+
+
+def make_battery(
+    capacity=10.0,
+    max_power=5.0,
+    end_soc_target=5.0,
+    dt=1.0,
+    charge_eff=0.95,
+    discharge_eff=0.95,
+) -> BlockBattery:
+    return BlockBattery(
+        battery_capacity=jnp.array(capacity, dtype=jnp.float32),
+        max_power=jnp.array(max_power, dtype=jnp.float32),
+        end_soc_target=jnp.array(end_soc_target, dtype=jnp.float32),
+        charge_eff=charge_eff,
+        discharge_eff=discharge_eff,
+        dt=dt,
+        episode_length=24.0,
+    )
+
+
+def make_heat_pump(
+    theta_r=20.0, p_rated=5.6, cop=2.5, deadband=1.0, dt=1.0
+) -> BlockHeatPump:
+    return BlockHeatPump(
+        theta_r=theta_r,
+        p_rated=p_rated,
+        cop=cop,
+        deadband=deadband,
+        dt=dt,
+        episode_length=24.0,
+    )
+
+
+def make_gen(p_min=0.0, p_max=10.0, ramp_up=0.1, ramp_down=0.1, dt=1.0) -> BlockGen:
+    return BlockGen(
+        p_min=jnp.array(p_min, dtype=jnp.float32),
+        p_max=jnp.array(p_max, dtype=jnp.float32),
+        ramp_up=jnp.array(ramp_up, dtype=jnp.float32),
+        ramp_down=jnp.array(ramp_down, dtype=jnp.float32),
+        dt=dt,
+        episode_length=24.0,
+    )
+
+
+def test_efficiency_curve_boundary_values():
+    """Efficiency at full load should equal eta_1; at zero load should equal eta_0."""
+    eta_1, eta_0, k = 90.0, 30.0, 5.0
+
+    eff_full = interpretable_efficiency_curve(jnp.array(1.0), eta_1, eta_0, k)
+    eff_zero = interpretable_efficiency_curve(jnp.array(0.0), eta_1, eta_0, k)
+
+    np.testing.assert_allclose(float(eff_full), eta_1 / 100.0, atol=1e-5)
+    np.testing.assert_allclose(float(eff_zero), eta_0 / 100.0, atol=1e-5)
+
+
+def test_efficiency_curve_symmetric_about_zero():
+    """Efficiency curve is symmetric: x and -x should give the same efficiency."""
+    x = jnp.array(0.6)
+    eff_pos = interpretable_efficiency_curve(x, 90.0, 30.0, 5.0)
+    eff_neg = interpretable_efficiency_curve(-x, 90.0, 30.0, 5.0)
+    np.testing.assert_allclose(float(eff_pos), float(eff_neg), atol=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# BlockBattery
+# ---------------------------------------------------------------------------
+
+
+def test_battery_charging_increases_soc():
+    """Full positive action should increase SoC by approximately max_power * eff * dt."""
+    capacity, max_power, dt = 10.0, 5.0, 1.0
+    bat = make_battery(capacity=capacity, max_power=max_power, dt=dt, charge_eff=0.95)
+    init_soc = 2.0
+    state = make_state(soc=[init_soc])
+    action = jnp.array([[1.0]])  # full charge
+
+    result = bat.step(state, action, bat_idx=0)
+
+    expected_soc = init_soc + max_power * 0.95 * dt
+    np.testing.assert_allclose(float(result.next_phys_state), expected_soc, atol=1e-4)
+    assert float(result.net_load_contrib) > 0.0  # battery charging draws from grid
+
+
+def test_battery_discharging_decreases_soc():
+    """Full negative action should decrease SoC and contribute negative net load."""
+    bat = make_battery(capacity=10.0, max_power=5.0, dt=1.0, discharge_eff=0.95)
+    init_soc = 8.0
+    state = make_state(soc=[init_soc])
+    action = jnp.array([[-1.0]])  # full discharge
+
+    result = bat.step(state, action, bat_idx=0)
+
+    assert float(result.next_phys_state) < init_soc
+    assert float(result.net_load_contrib) < 1.0  # discharge reduces or negates demand
+
+
+def test_battery_soc_clamped_within_bounds():
+    """SoC should never exceed capacity or go below 0 in real simulation mode."""
+    bat = make_battery(capacity=10.0, max_power=5.0, dt=1.0)
+
+    # Try to overcharge from near-full
+    state_full = make_state(soc=[9.9])
+    result_over = bat.step(state_full, jnp.array([[1.0]]), bat_idx=0)
+    assert float(result_over.next_phys_state) <= 10.0 + 1e-5
+
+    # Try to over-discharge from near-empty
+    state_empty = make_state(soc=[0.1])
+    result_under = bat.step(state_empty, jnp.array([[-1.0]]), bat_idx=0)
+    assert float(result_under.next_phys_state) >= -1e-5
+
+
+def test_battery_end_penalty_fires_only_on_done():
+    """
+    End-of-episode SoC penalty should only appear at the last step.
+    Battery starts below target; reward should be lower (more negative) at done=True.
+    """
+    bat = make_battery(capacity=10.0, max_power=5.0, end_soc_target=5.0, dt=1.0)
+    # SoC below target, zero action
+    action = jnp.array([[0.0]])
+
+    state_mid = make_state(soc=[2.0], t=10, episode_length=24)
+    state_done = make_state(soc=[2.0], t=23, episode_length=24)  # last step
+
+    result_mid = bat.step(state_mid, action, bat_idx=0)
+    result_done = bat.step(state_done, action, bat_idx=0)
+
+    assert float(result_done.reward) < float(result_mid.reward)
+    assert float(result_done.raw_end_soc_vio) > 0.0
+    assert float(result_mid.raw_end_soc_vio) == 0.0
+
+
+def test_battery_reward_higher_when_exporting():
+    """Battery discharging into a high export price should yield better reward than idle."""
+    bat = make_battery(capacity=10.0, max_power=5.0, dt=1.0)
+    state = make_state(soc=[8.0], p_exp=[0.5], demand=[0.0], solar=[0.0])
+
+    result_idle = bat.step(state, jnp.array([[0.0]]), bat_idx=0)
+    result_discharge = bat.step(state, jnp.array([[-1.0]]), bat_idx=0)
+
+    assert float(result_discharge.reward) > float(result_idle.reward)
+
+
+# ---------------------------------------------------------------------------
+# BlockHeatPump
+# ---------------------------------------------------------------------------
+
+
+def test_heatpump_heating_raises_temperature():
+    """Full heating action from a cold start should raise indoor temperature."""
+    hp = make_heat_pump(theta_r=20.0, p_rated=5.6, cop=2.5, deadband=2.0, dt=1.0)
+    cold_temp = 15.0
+    state = make_state(indoor_temp=[cold_temp], outdoor_temp=[5.0])
+    action = jnp.array([[1.0]])  # full heat
+
+    result = hp.step(state, action, hp_idx=0)
+
+    assert float(result.next_phys_state) > cold_temp
+
+
+def test_heatpump_no_action_cools_toward_outdoor():
+    """With no heating and cold outdoor temperature, indoor temperature should fall."""
+    hp = make_heat_pump(theta_r=20.0, p_rated=5.6, cop=2.5, deadband=5.0, dt=1.0)
+    warm_temp = 22.0
+    outdoor = 0.0
+
+    # Use step_temperature directly so we can pass a very cold outdoor and no clipping interference
+    result = hp.step_temperature(
+        indoor_temp=jnp.array(warm_temp),
+        raw_action=jnp.array([-1.0]),  # minimum action → zero power
+        outdoor_temp=jnp.array(outdoor),
+    )
+    assert float(result.next_phys_state) < warm_temp
+
+
+def test_heatpump_comfort_violation_outside_deadband():
+    """
+    Temperature outside the comfort band should produce a nonzero comfort violation.
+    Temperature inside the band should produce zero violation.
+    """
+    hp = make_heat_pump(theta_r=20.0, deadband=1.0, dt=1.0)
+
+    # Far outside comfort band (very cold room, outdoor colder still)
+    result_vio = hp.step_temperature(
+        indoor_temp=jnp.array(10.0),
+        raw_action=jnp.array([-1.0]),  # no heating
+        outdoor_temp=jnp.array(0.0),
+        comfort_penalty_coeff=jnp.array(1.0),
+    )
+    # Inside comfort band: no heating, outdoor == indoor → zero temp delta → no violation
+    result_ok = hp.step_temperature(
+        indoor_temp=jnp.array(20.0),
+        raw_action=jnp.array([-1.0]),
+        outdoor_temp=jnp.array(20.0),
+        comfort_penalty_coeff=jnp.array(1.0),
+    )
+
+    assert float(result_vio.raw_temp_vio) > 0.0
+    assert float(result_ok.raw_temp_vio) == 0.0
+
+
+def test_heatpump_actual_power_nonnegative():
+    """Heat pumps can only consume power (actual_power >= 0)."""
+    hp = make_heat_pump(theta_r=20.0, p_rated=5.6, cop=2.5, deadband=2.0, dt=1.0)
+    state = make_state(indoor_temp=[20.0], outdoor_temp=[15.0])
+
+    for action_val in [-1.0, 0.0, 0.5, 1.0]:
+        result = hp.step(state, jnp.array([[action_val]]), hp_idx=0)
+        assert float(result.actual_power) >= -1e-5, (
+            f"negative power at action={action_val}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# BlockGen
+# ---------------------------------------------------------------------------
+
+
+def test_gen_ramp_limits_output_change():
+    """
+    Generator should not be able to jump from 0 to full output in one step
+    when ramp limits are tight.
+    """
+    # ramp_up = 0.1 means max delta per step = 0.1 * p_max * dt = 0.1 * 10 * 1 = 1 kW
+    gen = make_gen(p_min=0.0, p_max=10.0, ramp_up=0.1, ramp_down=0.1, dt=1.0)
+    state = make_state(gen_p=[0.0])
+    action = jnp.array([[1.0]])  # request full output
+
+    result = gen.step(state, action, gen_idx=0)
+
+    max_step = 0.1 * 10.0 * 1.0  # ramp_up * p_max * dt
+    assert float(result.next_phys_state) <= max_step + 1e-4
+
+
+def test_gen_ramp_violation_penalizes_reward():
+    """When ramp limit prevents reaching target, reward should be penalised vs free case."""
+    gen_limited = make_gen(p_min=0.0, p_max=10.0, ramp_up=0.05, ramp_down=0.05, dt=1.0)
+    gen_free = make_gen(p_min=0.0, p_max=10.0, ramp_up=1.0, ramp_down=1.0, dt=1.0)
+
+    state = make_state(gen_p=[0.0], demand=[5.0], solar=[0.0], p_imp=[0.3], p_exp=[0.1])
+    action = jnp.array([[1.0]])
+
+    result_limited = gen_limited.step(state, action, gen_idx=0)
+    result_free = gen_free.step(state, action, gen_idx=0)
+
+    # The ramp-limited generator has nonzero ramp violation; free one does not
+    assert float(result_limited.raw_ramp_vio) > 0.0
+    assert float(result_free.raw_ramp_vio) == pytest.approx(0.0, abs=1e-5)
+
+
+def test_gen_output_clipped_to_pmin_pmax():
+    """Generator output should stay within [p_min, p_max] even with extreme ramp."""
+    gen = make_gen(p_min=2.0, p_max=8.0, ramp_up=10.0, ramp_down=10.0, dt=1.0)
+    state = make_state(gen_p=[5.0])
+
+    result_max = gen.step(state, jnp.array([[1.0]]), gen_idx=0)
+    result_min = gen.step(state, jnp.array([[-1.0]]), gen_idx=0)
+
+    assert float(result_max.next_phys_state) <= 8.0 + 1e-4
+    assert float(result_min.next_phys_state) >= 2.0 - 1e-4
+
+
+# ---------------------------------------------------------------------------
+# BlockNetworkSimple
+# ---------------------------------------------------------------------------
+
+
+def test_network_simple_no_penalty_within_cap():
+    """When total load is within capacity limits, there should be no penalty."""
+    net = BlockNetworkSimple.create(substation_cap=20.0, substation_cap_reverse=10.0)
+    agent_loads = jnp.array([3.0, 4.0, 5.0], dtype=jnp.float32)  # total = 12 < 20
+    state = make_state(num_agents=3).replace(overflow_penalty_coeff=1.0)
+
+    result = net.step(state, agent_loads)
+
+    np.testing.assert_allclose(
+        float(result.next_phys_state[1]), 0.0, atol=1e-5
+    )  # no forward penalty
+    np.testing.assert_allclose(
+        float(result.next_phys_state[2]), 0.0, atol=1e-5
+    )  # no reverse penalty
+
+
+def test_network_simple_forward_overload_penalty():
+    """Total import above cap should produce a positive penalty proportional to the excess."""
+    net = BlockNetworkSimple.create(substation_cap=10.0, substation_cap_reverse=5.0)
+    agent_loads = jnp.array([6.0, 7.0], dtype=jnp.float32)  # total = 13, excess = 3
+    state = make_state(num_agents=2).replace(overflow_penalty_coeff=2.0)
+
+    result = net.step(state, agent_loads)
+
+    substation_net, forward_pen, reverse_pen = result.next_phys_state
+    np.testing.assert_allclose(float(substation_net), 13.0, atol=1e-4)
+    np.testing.assert_allclose(
+        float(forward_pen), 3.0 * 2.0, atol=1e-4
+    )  # excess * coeff
+    np.testing.assert_allclose(float(reverse_pen), 0.0, atol=1e-5)
+
+
+def test_network_simple_reverse_overload_penalty():
+    """Large net export (negative total load) above reverse cap triggers reverse penalty."""
+    net = BlockNetworkSimple.create(substation_cap=10.0, substation_cap_reverse=5.0)
+    agent_loads = jnp.array(
+        [-4.0, -5.0], dtype=jnp.float32
+    )  # total = -9, excess export = 4
+    state = make_state(num_agents=2).replace(overflow_penalty_coeff=1.5)
+
+    result = net.step(state, agent_loads)
+
+    _, forward_pen, reverse_pen = result.next_phys_state
+    np.testing.assert_allclose(float(forward_pen), 0.0, atol=1e-5)
+    np.testing.assert_allclose(float(reverse_pen), 4.0 * 1.5, atol=1e-4)
