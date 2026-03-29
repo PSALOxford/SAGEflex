@@ -86,7 +86,7 @@ class Box(Space):
         self,
         low: float,
         high: float,
-        shape: Tuple[int],
+        shape: tuple[int],
         dtype: jnp.dtype = jnp.float32,
     ):
         self.low = low
