@@ -1,0 +1,23 @@
+name: sageflex-nogpu
+channels:
+  - conda-forge
+
+dependencies:
+  - python=3.12
+  - pip
+  - numpy
+  - scipy
+  - pandas
+  - matplotlib
+  - seaborn
+  - jupyter
+  - pydantic
+  - hydra-core
+  - gymnasium=1.2.3
+  - optax=0.2.8
+  - chex=0.1.88
+  - jax=0.6.2
+  - pytest
+  - wandb
+  - pip:
+      - flax==0.10.7
