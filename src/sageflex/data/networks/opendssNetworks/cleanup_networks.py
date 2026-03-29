@@ -1,4 +1,5 @@
-import os, sys
+import os
+import sys
 
 WD = os.path.dirname(sys.argv[0])
 

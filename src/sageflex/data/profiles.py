@@ -1,7 +1,6 @@
 "Generate sample price and solar profiles"
 
 import jax.numpy as jnp
-import numpy as np
 
 from ..types.data import PriceProfile
 

@@ -10,7 +10,6 @@ import chex
 from flax import struct
 from functools import partial
 
-from gymnax.environments.spaces import Box as BoxGymnax, Discrete as DiscreteGymnax
 from typing import Tuple, Union
 from .multi_agent_env import MultiAgentEnv, State
 

@@ -1,6 +1,5 @@
 from abc import ABC, abstractmethod
 from typing import Any, Dict
-from functools import partial
 
 import jax
 from flax.training.train_state import TrainState

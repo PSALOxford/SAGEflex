@@ -1,10 +1,8 @@
 "RL IPPO algorithm"
 
 import jax
-import wandb
 import jax.numpy as jnp
 import jax.experimental
-from functools import partial
 import optax
 from flax import core, struct
 from flax.training.train_state import TrainState

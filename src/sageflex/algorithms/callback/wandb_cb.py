@@ -1,7 +1,6 @@
 from .train_callback import TrainCallback
 
 import os
-import logging
 import wandb
 import jax
 from flax.training import checkpoints

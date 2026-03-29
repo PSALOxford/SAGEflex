@@ -14,10 +14,8 @@ import time
 from pprint import pprint
 
 import hydra
-import jax
 from omegaconf import DictConfig, OmegaConf
 
-import sageflex
 from sageflex.algorithms.ippo import IPPO
 from sageflex.algorithms.callback.wandb_cb import WandbCallback
 

@@ -4,7 +4,6 @@ import time
 import jax
 import os
 from pathlib import Path
-from pprint import pprint
 
 import hydra
 import wandb
@@ -12,7 +11,6 @@ import matplotlib.pyplot as plt
 from omegaconf import OmegaConf
 from flax.training import checkpoints
 
-import sageflex
 from sageflex.algorithms.ippo import IPPO
 
 

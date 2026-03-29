@@ -4,14 +4,12 @@ import numpy as onp
 import chex
 from flax import struct
 from typing import Any
-from functools import partial
 import matplotlib.pyplot as plt
 from importlib.resources import files
 import os
 import matplotlib
 import pandas as pd
 
-import sys
 from pathlib import Path
 
 from ..jaxmarl_util.spaces import Box
