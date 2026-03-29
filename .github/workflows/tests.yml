@@ -38,6 +38,6 @@ jobs:
     - name: Install dependencies
       run: uv sync
     - name: Run tests
-      run: uv run pytest tests -vv
+      run: uv run pytest -vv
     - name: Run HEMS-D training
       run: uv run -m sageflex.algorithms

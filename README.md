@@ -99,6 +99,8 @@ With conda (after `conda activate sageflex`):
 python src/train.py --config-name config.yaml
 ```
 
+Detailed documentation: [runner guide](/RUNNER_GUIDE.md)
+
 
 ## Project Structure
 
