@@ -389,7 +389,7 @@ class SAGEflexBase(MultiAgentEnv):
         interp_profile = onp.apply_along_axis(interp_fn, axis=axis, arr=raw_profile)
         return jnp.asarray(interp_profile)
     
-    def generate_price_profile_real(self) -> tuple[chex.Array, chex.Array]:
+    def generate_price_profile_real(self) -> tuple[jnp.ndarray, jnp.ndarray]:
         # get the location of the current file
         file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_agile_data.npy"))
         arr = onp.load(file_location)

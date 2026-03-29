@@ -12,21 +12,45 @@ from ..networks.Network_3ph_pf_jax import Network_3ph_jax
 # Helper Struct for Clean Interface
 # =============================================================================
 
+
+@struct.dataclass
+class State:
+    data_idx: int
+    t: int
+    step_count: int
+    soc: jnp.ndarray
+    indoor_temp: jnp.ndarray
+    gen_p_prev: jnp.ndarray
+    outdoor_temp: jnp.ndarray
+    substation_power: jnp.ndarray
+    demand: jnp.ndarray
+    solar: jnp.ndarray
+    p_imp: jnp.ndarray
+    p_exp: jnp.ndarray
+    init_soc: jnp.ndarray
+    init_indoor_temp: jnp.ndarray
+    episode_length: int
+    soc_t_penalty_coeff: chex.Numeric = 0.01
+    soc_end_penalty_coeff: chex.Numeric = 0.5
+    ramp_penalty_coeff: chex.Numeric = 1.0
+    temp_t_penalty_coeff: chex.Numeric = 1.0
+    overflow_penalty_coeff: float = 0.0
+
 @struct.dataclass
 class BlockStepResult:
     """Standardized output from any agent's step function."""
-    next_phys_state: chex.Array  # The new physical state value (e.g. SoC or Gen_P)
-    reward: float                # The calculated local reward
-    net_load_contrib: float = 0.0      # The power contribution to net load (+Cons, -Gen)
-    actual_power: float = 0.0
+    next_phys_state: jnp.ndarray  # The new physical state value (e.g. SoC or Gen_P)
+    reward: chex.Array               # The calculated local reward
+    net_load_contrib: chex.Numeric = 0.0      # The power contribution to net load (+Cons, -Gen)
+    actual_power: chex.Numeric = 0.0
     # Raw Violations for Lagrangian
-    raw_cost: float = 0.0
-    raw_soc_vio: float = 0.0      # Step SoC violation
-    raw_end_soc_vio: float = 0.0  # End of episode SoC violation
-    raw_voltage_vio: float = 0.0  # Voltage violation
-    raw_temp_vio: float = 0.0     # Heat-pump comfort violation
-    raw_end_temp_vio: float = 0.0 # Heat-pump terminal comfort violation
-    raw_ramp_vio: float = 0.0     # Generator ramp-tracking violation
+    raw_cost: chex.Numeric = 0.0
+    raw_soc_vio: chex.Numeric = 0.0      # Step SoC violation
+    raw_end_soc_vio: chex.Numeric = 0.0  # End of episode SoC violation
+    raw_voltage_vio: chex.Numeric = 0.0  # Voltage violation
+    raw_temp_vio: chex.Numeric = 0.0     # Heat-pump comfort violation
+    raw_end_temp_vio: chex.Numeric = 0.0 # Heat-pump terminal comfort violation
+    raw_ramp_vio: chex.Numeric = 0.0     # Generator ramp-tracking violation
 
 # =============================================================================
 # Battery Block
@@ -103,8 +127,8 @@ class BlockBattery:
         return control_signal * self.max_power 
 
     def step(self, 
-             global_state: chex.Array, # Current SoC (Sliced from Global State)
-             global_action: chex.Array,         # Action
+             global_state: State, # Current SoC (Sliced from Global State)
+             global_action: jnp.ndarray,         # Action
              bat_idx: int,                # Battery index for context
              ) -> BlockStepResult:
         """
@@ -255,8 +279,8 @@ class BlockGen:
         return target_p
 
     def step(self, 
-            global_state: chex.Array, 
-            global_action: chex.Array,
+            global_state: State,
+            global_action: jnp.ndarray,
             gen_idx: int
             ) -> BlockStepResult:
         
@@ -403,13 +427,13 @@ class BlockHeatPump:
         indoor_temp: chex.Array,
         raw_action: chex.Array,
         outdoor_temp: chex.Array,
-        demand: chex.Array = 0.0,
-        solar: chex.Array = 0.0,
-        p_imp: chex.Array = 0.0,
-        p_exp: chex.Array = 0.0,
-        comfort_penalty_coeff: chex.Array | None = None,
-        comfort_end_penalty_coeff: chex.Array | None = None,
-        done: chex.Array = 0.0,
+        demand: chex.Numeric = 0.0,
+        solar: chex.Numeric = 0.0,
+        p_imp: chex.Numeric = 0.0,
+        p_exp: chex.Numeric = 0.0,
+        comfort_penalty_coeff: chex.Numeric | None = None,
+        comfort_end_penalty_coeff: chex.Numeric | None = None,
+        done: chex.Numeric = 0.0,
     ) -> BlockStepResult:
         """
         One-step thermal update with the discrete RC model:
@@ -488,8 +512,8 @@ class BlockHeatPump:
 
     def step(
         self,
-        global_state: chex.Array,
-        global_action: chex.Array,
+        global_state: State,
+        global_action: jnp.ndarray,
         hp_idx: int,
     ) -> BlockStepResult:
         """
@@ -544,6 +568,7 @@ def load_oxford_outdoor_temperature(
 
     if csv_path is None:
         csv_path = Path(files("sageflex.data")) / "envs" / "ninja_temp_oxford_2019_raw.csv"
+    assert isinstance(csv_path, Path)
 
     df = pd.read_csv(csv_path, comment="#")
     df[time_col] = pd.to_datetime(df[time_col])
@@ -573,18 +598,18 @@ class BlockNetwork:
     pf_model: object = struct.field(pytree_node=False, default=None)
     
     # Base Loads (Static background loads)
-    base_sl: chex.Array = None 
-    base_sw: chex.Array = None 
-    base_sd: chex.Array = None 
-    v_slack: float = 1.0       
+    base_sl: chex.Array | None = None
+    base_sw: chex.Array | None = None
+    base_sd: chex.Array | None = None
+    v_slack: float = 1.0
 
     # Topology Indices
-    agent_net_indices: chex.Array = None 
-    agent_is_wye: chex.Array = None      
-    agent_is_del: chex.Array = None      
-    agent_connection_type: chex.Array = None
-    agent_voltage_sensitivity: chex.Array = None
-    non_zero_idx: chex.Array = None      
+    agent_net_indices: chex.Array | None = None
+    agent_is_wye: chex.Array | None = None
+    agent_is_del: chex.Array | None = None
+    agent_connection_type: chex.Array | None = None
+    agent_voltage_sensitivity: chex.Array | None = None
+    non_zero_idx: chex.Array | None = None
 
     @classmethod
     def create(cls, network_name: str, num_agents: int, seed: int = 42, 
@@ -634,7 +659,8 @@ class BlockNetwork:
         for i in range(1, len(pf_model.bus_df)):
             c = connects[i]
             b = (i-1)*3
-            for off in range(3): conn_dict[b+off] = c
+            for off in range(3):
+                conn_dict[b+off] = c
                 
         is_wye = [conn_dict.get(idx, 'Y') == 'Y' for idx in chosen_indices]
         is_del = [conn_dict.get(idx, 'Y') == 'D' for idx in chosen_indices]

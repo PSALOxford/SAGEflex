@@ -10,7 +10,7 @@ import matplotlib
 import os
 
 from ..jaxmarl_util.spaces import Box
-from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockNetworkSimple
+from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockNetworkSimple, State
 from .env_base import SAGEflexBase
 from .registry import register_env
 
@@ -31,30 +31,6 @@ class EnvParams:
     soc_end_penalty_coeff: float = 0.5
     ramp_penalty_coeff: float = 1.0
     temp_t_penalty_coeff: float = 1.0
-
-
-@struct.dataclass
-class State:
-    data_idx: int
-    t: int
-    step_count: int
-    soc: chex.Array
-    indoor_temp: chex.Array
-    gen_p_prev: chex.Array
-    outdoor_temp: chex.Array
-    substation_power: chex.Array
-    demand: chex.Array
-    solar: chex.Array
-    p_imp: chex.Array
-    p_exp: chex.Array
-    init_soc: chex.Array
-    init_indoor_temp: chex.Array
-    episode_length: int
-    soc_t_penalty_coeff: chex.Array = 0.01
-    soc_end_penalty_coeff: chex.Array = 0.5
-    ramp_penalty_coeff: chex.Array = 1.0
-    temp_t_penalty_coeff: chex.Array = 1.0
-    overflow_penalty_coeff: float = 0.0
 
 
 @register_env("HEMS-v0")
