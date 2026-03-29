@@ -23,7 +23,7 @@ Then clone the repository and install dependencies:
 ```bash
 git clone https://github.com/PSALOxford/SAGEflex
 cd SAGEflex
-uv sync
+uv sync --dev
 ```
 
 ### conda
@@ -31,8 +31,9 @@ uv sync
 ```bash
 git clone https://github.com/PSALOxford/SAGEflex
 cd SAGEflex
-conda env create -f environment.yml
+conda env create -f environment.yml  # use environment-nogpu on macOS or if no GPU
 conda activate sageflex
+pip install -e .
 ```
 
 ## Training
@@ -95,7 +96,7 @@ uv run src/train.py --config-name ippo_ff_hems_c WANDB_MODE=offline
 With conda (after `conda activate sageflex`):
 
 ```bash
-python src/train.py WANDB_MODE=offline
+python src/train.py --config-name config.yaml
 ```
 
 
@@ -140,7 +141,6 @@ uv run pytest tests -vv
 
 Using conda:
 ```shell
-conda activate sageflex
-conda install pytest
+conda activate sageflex  # or sageflex-nogpu
 pytest tests -vv
 ```
