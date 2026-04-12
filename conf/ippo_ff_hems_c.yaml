@@ -1,7 +1,7 @@
 # HEMS environment configuration for JaxMARL with IPPO
 ENV_NAME: "HEMS-v0" 
 ENV_KWARGS:
-  num_agents: 90
+  num_devices: 90
   dt: 0.5
   action_type: "continuous" # "discrete" or "continuous"
 
