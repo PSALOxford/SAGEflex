@@ -1,0 +1,605 @@
+"""
+Tests for DistNetEnv.
+
+Covers config validation, device/agent initialisation, the reset/step interface,
+observation shapes, and info dict contents.
+"""
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from sageflex.envs.distnet_env import DistNetEnv, EnvParams, _AUTO_CAPACITY_SCALER_RULES
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+OBS_DIM_PER_DEVICE = 8  # t, resource, net_demand, p_imp, p_exp, temp, urgency, voltage
+
+
+def _params(capacity_scaler: float = 1.0) -> EnvParams:
+    return EnvParams(capacity_scaler=capacity_scaler)
+
+
+def _battery_cfg(capacity: float = 10.0, end_soc_target: float = 5.0, max_power: float = 5.0) -> dict:
+    return {"type": "battery", "capacity": capacity, "end_soc_target": end_soc_target, "max_power": max_power}
+
+
+def _hp_cfg(theta_r: float = 21.0, p_rated: float = 4.0) -> dict:
+    return {"type": "heat_pump", "theta_r": theta_r, "p_rated": p_rated}
+
+
+def _single_agent_env(n_batteries: int = 1, **kwargs) -> DistNetEnv:
+    """Minimal single-agent env with n_batteries batteries."""
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [_battery_cfg() for _ in range(n_batteries)],
+        }
+    ]
+    return DistNetEnv(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        **kwargs,
+    )
+
+
+def _two_agent_battery_env() -> DistNetEnv:
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg(capacity=10.0)]},
+        {"agent_name": "home_1", "devices": [_battery_cfg(capacity=8.0)]},
+    ]
+    return DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+
+
+# ---------------------------------------------------------------------------
+# Config validation
+# ---------------------------------------------------------------------------
+
+
+def test_missing_agent_configs_raises():
+    """DistNetEnv must receive explicit agent_configs."""
+    with pytest.raises(ValueError, match="agent_configs"):
+        DistNetEnv(agent_configs=None, dt=1.0, data_size=5, env_params=_params())
+
+
+def test_missing_devices_key_raises():
+    """Each agent config must have a 'devices' key."""
+    with pytest.raises(ValueError, match="devices"):
+        DistNetEnv(
+            agent_configs=[{"agent_name": "home_0", "battery": _battery_cfg()}],
+            dt=1.0,
+            data_size=5,
+            env_params=_params(),
+        )
+
+
+def test_empty_devices_list_raises():
+    """An agent config with an empty devices list must be rejected."""
+    with pytest.raises(ValueError, match="at least one device"):
+        DistNetEnv(
+            agent_configs=[{"agent_name": "home_0", "devices": []}],
+            dt=1.0,
+            data_size=5,
+            env_params=_params(),
+        )
+
+
+def test_unsupported_device_type_raises():
+    """An unknown device type must be rejected."""
+    with pytest.raises(ValueError, match="unsupported"):
+        DistNetEnv(
+            agent_configs=[{"agent_name": "home_0", "devices": [{"type": "dishwasher"}]}],
+            dt=1.0,
+            data_size=5,
+            env_params=_params(),
+        )
+
+
+def test_duplicate_agent_name_raises():
+    """Duplicate agent names in agent_configs must be rejected."""
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg()]},
+        {"agent_name": "home_0", "devices": [_battery_cfg()]},
+    ]
+    with pytest.raises(ValueError, match="Duplicate"):
+        DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+
+
+# ---------------------------------------------------------------------------
+# _resolve_capacity_scaler
+# ---------------------------------------------------------------------------
+
+
+def test_explicit_capacity_scaler_unchanged():
+    """If capacity_scaler is already set, _resolve_capacity_scaler must not change it."""
+    params = EnvParams(capacity_scaler=42.0)
+    resolved = DistNetEnv._resolve_capacity_scaler(params, "ieee13", num_devices=10)
+    assert float(resolved.capacity_scaler) == pytest.approx(42.0)
+
+
+def test_auto_capacity_scaler_resolved_for_ieee13():
+    """capacity_scaler=None with ieee13 and default v_min should resolve from lookup table."""
+    params = EnvParams(capacity_scaler=None)
+    resolved = DistNetEnv._resolve_capacity_scaler(params, "ieee13", num_devices=10)
+    expected = _AUTO_CAPACITY_SCALER_RULES[("ieee13", round(float(params.v_min), 2), "default")]
+    assert float(resolved.capacity_scaler) == pytest.approx(float(expected))
+
+
+def test_unknown_network_raises():
+    """An unrecognised network name with capacity_scaler=None must raise."""
+    params = EnvParams(capacity_scaler=None)
+    with pytest.raises(ValueError, match="capacity_scaler"):
+        DistNetEnv._resolve_capacity_scaler(params, "nonexistent_net", num_devices=5)
+
+
+# ---------------------------------------------------------------------------
+# Initialisation
+# ---------------------------------------------------------------------------
+
+
+def test_agent_and_device_counts_single_agent():
+    """Single-agent env should expose one agent and one device."""
+    env = _single_agent_env()
+    assert env.num_agents == 1
+    assert env.num_devices == 1
+    assert env.agents == ["home_0"]
+
+
+def test_two_agent_env_counts():
+    """Two-agent env should correctly reflect both agents and devices."""
+    env = _two_agent_battery_env()
+    assert env.num_agents == 2
+    assert env.num_devices == 2
+    assert set(env.agents) == {"home_0", "home_1"}
+
+
+def test_action_space_scalar_for_single_device_agent():
+    """An agent owning one device gets a 1-D action space."""
+    env = _two_agent_battery_env()
+    for agent in env.agents:
+        assert env.action_space(agent).shape == (1,)
+
+
+def test_action_space_matches_device_count_for_multi_device_agent():
+    """An agent owning two devices gets a 2-D action space."""
+    configs = [
+        {"agent_name": "prosumer", "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)]},
+    ]
+    env = DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    assert env.num_agents == 1
+    assert env.num_devices == 2
+    assert env.action_space("prosumer").shape == (2,)
+
+
+def test_mixed_device_types_counted_correctly():
+    """Battery + heat-pump config should give correct device counts and action dims."""
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)]},
+        {"agent_name": "home_1", "devices": [_hp_cfg()]},
+    ]
+    env = DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    assert env.num_agents == 2
+    assert env.num_devices == 3
+    assert env.action_space("home_0").shape == (2,)
+    assert env.action_space("home_1").shape == (1,)
+
+
+# ---------------------------------------------------------------------------
+# Reset
+# ---------------------------------------------------------------------------
+
+
+def test_reset_obs_keys_match_agents():
+    """reset() must return observations keyed by agent names."""
+    env = _two_agent_battery_env()
+    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    assert set(obs.keys()) == set(env.agents)
+
+
+def test_reset_obs_shape_single_device_agent():
+    """Each agent observation should be OBS_DIM_PER_DEVICE wide for a single-device agent."""
+    env = _two_agent_battery_env()
+    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    for agent in env.agents:
+        assert obs[agent].shape == (OBS_DIM_PER_DEVICE,), f"shape mismatch for {agent}"
+
+
+def test_reset_obs_shape_multi_device_agent():
+    """A two-device agent should get an observation of length 2 * OBS_DIM_PER_DEVICE."""
+    configs = [
+        {"agent_name": "prosumer", "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)]},
+    ]
+    env = DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
+
+
+def test_reset_state_shapes():
+    """State arrays should have length equal to num_devices."""
+    env = _two_agent_battery_env()
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    assert state.soc.shape == (env.num_devices,)
+    assert state.indoor_temp.shape == (env.num_devices,)
+    assert int(state.t) == 0
+
+
+def test_reset_different_data_idx_gives_different_prices():
+    """Different data_idx values should produce different import price profiles."""
+    configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
+    env = DistNetEnv(agent_configs=configs, dt=1.0, data_size=10, env_params=_params())
+    prices_0 = np.asarray(env.import_price[0, :, 0])
+    prices_5 = np.asarray(env.import_price[5, :, 0])
+    assert not np.allclose(prices_0, prices_5), "Expected different prices for different data indices"
+
+
+# ---------------------------------------------------------------------------
+# Step
+# ---------------------------------------------------------------------------
+
+
+def test_step_increments_time():
+    """step_env must increment state.t by 1."""
+    env = _two_agent_battery_env()
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert int(next_state.t) == 1
+
+
+def test_step_done_at_episode_end():
+    """Done flag should become True exactly when t reaches episode_length."""
+    env = DistNetEnv(
+        agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
+        dt=1.0,
+        hours=4,
+        data_size=5,
+        env_params=_params(),
+    )
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
+
+    for _ in range(env.episode_length - 1):
+        _, state, _, dones, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert not bool(dones["__all__"]), "should not be done before episode_length"
+
+    _, _, _, dones, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert bool(dones["__all__"]), "should be done at episode_length"
+
+
+def test_step_returns_finite_infos():
+    """All scalar info values returned by step_env should be finite."""
+    env = _two_agent_battery_env()
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {a: env.action_space(a).sample(jax.random.PRNGKey(7)) for a in env.agents}
+    _, _, _, _, infos = env.step_env(jax.random.PRNGKey(0), state, actions)
+
+    scalar_keys = [
+        "raw_cost", "raw_cost_scaled", "raw_voltage_vio",
+        "raw_soc_vio_battery", "raw_end_soc_vio_battery",
+        "raw_temp_vio_heat_pump", "raw_end_temp_vio_heat_pump",
+        "raw_ramp_vio_gen",
+    ]
+    for key in scalar_keys:
+        assert np.isfinite(float(infos[key])), f"non-finite info[{key!r}]"
+
+
+def test_step_rewards_dict_empty():
+    """DistNetEnv embeds rewards in infos; the rewards dict returned by step_env is empty."""
+    env = _two_agent_battery_env()
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
+    _, _, rewards, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert rewards == {}
+
+
+def test_step_obs_keys_match_agents():
+    """Observations returned by step_env should be keyed by agent names."""
+    env = _two_agent_battery_env()
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
+    obs, _, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert set(obs.keys()) == set(env.agents)
+
+
+# ---------------------------------------------------------------------------
+# Environment evolution under actions (physics tests)
+#
+# Env layout (module-scoped to avoid repeated JAX compilation):
+#   home_0: battery (device 0) + heat pump (device 1)  → action shape (2,)
+#   home_1: battery only        (device 2)              → action shape (1,)
+#
+# Solar generation is an exogenous profile baked into the state; it is NOT a
+# controllable device type.  Tests that isolate its effect manipulate
+# state.solar directly via state.replace().
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def mixed_home_env() -> DistNetEnv:
+    """Two-agent env with mixed devices, created once per module to share JIT cache."""
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                _battery_cfg(capacity=10.0, max_power=5.0),
+                _hp_cfg(theta_r=21.0, p_rated=4.0),
+            ],
+        },
+        {
+            "agent_name": "home_1",
+            "devices": [_battery_cfg(capacity=8.0, max_power=4.0)],
+        },
+    ]
+    return DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+
+
+def _idle_actions(env: DistNetEnv) -> dict:
+    return {
+        "home_0": jnp.zeros(env.action_space("home_0").shape),
+        "home_1": jnp.zeros(env.action_space("home_1").shape),
+    }
+
+
+# --- Battery SoC ---
+
+
+def test_battery_soc_increases_when_charging(mixed_home_env):
+    """Full positive action on home_0's battery should increase its SoC."""
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    soc_before = float(state.soc[0])
+
+    actions = {"home_0": jnp.array([1.0, 0.0]), "home_1": jnp.array([0.0])}
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+
+    assert float(next_state.soc[0]) > soc_before
+
+
+def test_battery_soc_decreases_when_discharging(mixed_home_env):
+    """Full negative action on home_0's battery should decrease its SoC."""
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    state = state.replace(soc=state.soc.at[0].set(9.0))  # ensure sufficient charge
+
+    actions = {"home_0": jnp.array([-1.0, 0.0]), "home_1": jnp.array([0.0])}
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+
+    assert float(next_state.soc[0]) < 9.0
+
+
+def test_idle_battery_soc_unchanged(mixed_home_env):
+    """Zero action should leave battery SoC unchanged."""
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    soc_before = float(state.soc[0])
+
+    _, next_state, _, _, _ = env.step_env(
+        jax.random.PRNGKey(0), state, _idle_actions(env)
+    )
+
+    np.testing.assert_allclose(float(next_state.soc[0]), soc_before, atol=1e-4)
+
+
+# --- Heat pump temperature ---
+
+
+def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
+    """Full heating action should raise indoor temperature from below the setpoint."""
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))  # well below setpoint
+
+    actions = {"home_0": jnp.array([0.0, 1.0]), "home_1": jnp.array([0.0])}
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+
+    assert float(next_state.indoor_temp[1]) > 15.0
+
+
+def test_idle_heat_pump_cools_toward_outdoor_temp(mixed_home_env):
+    """
+    With no heating and a cold outdoor temperature, indoor temperature should
+    drift downward from well above the setpoint.
+    """
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    # Start very warm indoors; outdoor is cold (as stored in the loaded profile)
+    state = state.replace(
+        indoor_temp=state.indoor_temp.at[1].set(30.0),
+        outdoor_temp=state.outdoor_temp.at[1].set(0.0),
+    )
+
+    _, next_state, _, _, _ = env.step_env(
+        jax.random.PRNGKey(0), state, _idle_actions(env)
+    )
+
+    assert float(next_state.indoor_temp[1]) < 30.0
+
+
+# --- Mixed home: battery + heat pump co-evolution ---
+
+
+def test_mixed_home_battery_and_hp_evolve_simultaneously(mixed_home_env):
+    """
+    Simultaneous charging and full heating should independently change
+    both SoC and indoor temperature in a single step.
+    """
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))
+
+    actions = {"home_0": jnp.array([1.0, 1.0]), "home_1": jnp.array([0.0])}
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+
+    assert float(next_state.soc[0]) > float(state.soc[0]), "SoC should increase"
+    assert float(next_state.indoor_temp[1]) > 15.0, "indoor temp should increase"
+
+
+def test_mixed_home_battery_and_hp_independent(mixed_home_env):
+    """
+    Battery and heat-pump actions should not bleed into each other's state.
+
+    Strategy: fix one device's action and vary the other.  The fixed device's
+    state should be identical across both step calls, proving independence.
+    """
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))
+    soc_before = float(state.soc[0])
+
+    # --- Vary battery action, fix HP at max heat ---
+    # HP temp after one step must be the same regardless of what the battery does.
+    actions_bat_idle_hp_heat   = {"home_0": jnp.array([0.0, 1.0]), "home_1": jnp.array([0.0])}
+    actions_bat_charge_hp_heat = {"home_0": jnp.array([1.0, 1.0]), "home_1": jnp.array([0.0])}
+    _, state_a, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions_bat_idle_hp_heat)
+    _, state_b, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions_bat_charge_hp_heat)
+    np.testing.assert_allclose(
+        float(state_a.indoor_temp[1]), float(state_b.indoor_temp[1]), atol=1e-4,
+        err_msg="battery action must not affect HP indoor temperature",
+    )
+
+    # --- Fix battery idle, vary HP action ---
+    # Battery SoC must remain at soc_before regardless of what the HP does.
+    actions_bat_idle_hp_max  = {"home_0": jnp.array([0.0, 1.0]),  "home_1": jnp.array([0.0])}
+    actions_bat_idle_hp_off  = {"home_0": jnp.array([0.0, -1.0]), "home_1": jnp.array([0.0])}
+    _, state_c, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions_bat_idle_hp_max)
+    _, state_d, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions_bat_idle_hp_off)
+    np.testing.assert_allclose(float(state_c.soc[0]), soc_before, atol=1e-4,
+                                err_msg="HP action must not affect battery SoC")
+    np.testing.assert_allclose(float(state_d.soc[0]), soc_before, atol=1e-4,
+                                err_msg="HP action must not affect battery SoC")
+
+
+# --- Import / export ---
+
+
+def test_discharging_reduces_grid_import_cost(mixed_home_env):
+    """
+    Discharging the battery offsets grid imports.
+    raw_cost should be lower (or equal) than the idle case.
+
+    Use a high import price (£1/kWh) so that the energy saving from 5 kW
+    discharge far exceeds the battery degradation cost.
+    """
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    state = state.replace(
+        soc=state.soc.at[0].set(9.0),
+        p_imp=jnp.ones_like(state.p_imp) * 1.0,  # £1/kWh — makes energy savings dominate
+        p_exp=jnp.ones_like(state.p_exp) * 0.5,
+    )
+
+    _, _, _, _, infos_idle = env.step_env(
+        jax.random.PRNGKey(0), state, _idle_actions(env)
+    )
+    actions_discharge = {"home_0": jnp.array([-1.0, 0.0]), "home_1": jnp.array([0.0])}
+    _, _, _, _, infos_discharge = env.step_env(
+        jax.random.PRNGKey(0), state, actions_discharge
+    )
+
+    assert float(infos_discharge["raw_cost"]) <= float(infos_idle["raw_cost"])
+
+
+def test_charging_increases_grid_import_cost(mixed_home_env):
+    """
+    Charging the battery draws additional power from the grid.
+    raw_cost should be higher (or equal) than the idle case.
+    """
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    state = state.replace(soc=state.soc.at[0].set(0.0))  # empty: draws purely from grid
+
+    _, _, _, _, infos_idle = env.step_env(
+        jax.random.PRNGKey(0), state, _idle_actions(env)
+    )
+    actions_charge = {"home_0": jnp.array([1.0, 0.0]), "home_1": jnp.array([0.0])}
+    _, _, _, _, infos_charge = env.step_env(
+        jax.random.PRNGKey(0), state, actions_charge
+    )
+
+    assert float(infos_charge["raw_cost"]) >= float(infos_idle["raw_cost"])
+
+
+def test_solar_generation_reduces_grid_import_cost(mixed_home_env):
+    """
+    Solar generation offsetting household demand should reduce grid imports
+    and therefore lower raw_cost relative to a no-solar baseline.
+
+    Solar is an exogenous profile; we isolate its effect by replacing state.solar
+    with zeros (no solar) vs. state.demand (solar covers all demand).
+    """
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+
+    state_no_solar = state.replace(solar=jnp.zeros_like(state.solar))
+    state_full_solar = state.replace(solar=state.demand)  # solar satisfies all demand
+
+    actions = _idle_actions(env)
+    _, _, _, _, infos_no_solar = env.step_env(jax.random.PRNGKey(0), state_no_solar, actions)
+    _, _, _, _, infos_full_solar = env.step_env(
+        jax.random.PRNGKey(0), state_full_solar, actions
+    )
+
+    assert float(infos_full_solar["raw_cost"]) <= float(infos_no_solar["raw_cost"])
+
+
+def test_discharge_into_zero_demand_creates_export_revenue(mixed_home_env):
+    """
+    When household demand and solar are zero, discharging the battery sends
+    power to the grid (export).  Export revenue should make raw_cost lower
+    than the idle baseline.
+
+    Use a high export price (£1/kWh) so that the 5 kW export revenue clearly
+    exceeds battery degradation cost.  Both scenarios use the same HP action
+    (action=-1 → zero power) so HP costs cancel in the comparison.
+    """
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    # Force zero demand/solar → any discharge is pure grid export
+    state = state.replace(
+        soc=state.soc.at[0].set(9.0),
+        demand=jnp.zeros_like(state.demand),
+        solar=jnp.zeros_like(state.solar),
+        p_imp=jnp.ones_like(state.p_imp) * 0.5,
+        p_exp=jnp.ones_like(state.p_exp) * 1.0,  # £1/kWh — export revenue dominates degradation
+    )
+
+    # HP action=-1 → zero power consumption; both scenarios are identical for HP
+    actions_idle  = {"home_0": jnp.array([0.0, -1.0]),  "home_1": jnp.array([0.0])}
+    actions_export = {"home_0": jnp.array([-1.0, -1.0]), "home_1": jnp.array([0.0])}
+    _, _, _, _, infos_idle   = env.step_env(jax.random.PRNGKey(0), state, actions_idle)
+    _, _, _, _, infos_export = env.step_env(jax.random.PRNGKey(0), state, actions_export)
+
+    # Export revenue (5 kW × £1/kWh = £5) far exceeds degradation cost → raw_cost drops
+    assert float(infos_export["raw_cost"]) < float(infos_idle["raw_cost"])
+
+
+def test_solar_surplus_with_discharge_compounds_export(mixed_home_env):
+    """
+    Solar covering all demand plus battery discharging should push more power
+    to the grid than battery discharge alone, yielding an even lower raw_cost.
+    """
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    state = state.replace(soc=state.soc.at[0].set(9.0))
+
+    actions_discharge = {"home_0": jnp.array([-1.0, 0.0]), "home_1": jnp.array([0.0])}
+
+    # Discharge with no solar
+    state_no_solar = state.replace(solar=jnp.zeros_like(state.solar))
+    _, _, _, _, infos_no_solar = env.step_env(
+        jax.random.PRNGKey(0), state_no_solar, actions_discharge
+    )
+
+    # Discharge with solar covering all demand (extra solar also goes to grid)
+    state_with_solar = state.replace(solar=state.demand)
+    _, _, _, _, infos_with_solar = env.step_env(
+        jax.random.PRNGKey(0), state_with_solar, actions_discharge
+    )
+
+    assert float(infos_with_solar["raw_cost"]) <= float(infos_no_solar["raw_cost"])
