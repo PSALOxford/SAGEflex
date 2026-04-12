@@ -224,15 +224,22 @@ def test_battery_end_penalty_fires_only_on_done():
     assert float(result_mid.raw_end_soc_vio) == 0.0
 
 
-def test_battery_reward_higher_when_exporting():
-    """Battery discharging into a high export price should yield better reward than idle."""
+def test_battery_discharge_produces_negative_net_load_contrib():
+    """
+    Battery discharging should produce a negative net_load_contrib (export to grid).
+    The battery block reward only includes degradation cost, not export revenue —
+    export revenue is accounted for at the environment (HEMS/DistNetEnv) level.
+    """
     bat = make_battery(capacity=10.0, max_power=5.0, dt=1.0)
     state = make_state(soc=[8.0], p_exp=[0.5], demand=[0.0], solar=[0.0])
 
     result_idle = bat.step(state, jnp.array([[0.0]]), bat_idx=0)
     result_discharge = bat.step(state, jnp.array([[-1.0]]), bat_idx=0)
 
-    assert float(result_discharge.reward) > float(result_idle.reward)
+    # Discharging incurs degradation cost; idle does not
+    assert float(result_discharge.reward) < float(result_idle.reward)
+    # Discharging reduces net load (export to grid → negative contribution)
+    assert float(result_discharge.net_load_contrib) < float(result_idle.net_load_contrib)
 
 
 # ---------------------------------------------------------------------------
