@@ -38,13 +38,13 @@ def heat_pump_cfg(theta_r=21.0, p_rated=4.0):
 
 
 def test_hems_default_init_creates_correct_agent_count():
-    """HEMS with default configs should have the right number of agents and action spaces."""
-    env = HEMS(num_agents=3, dt=1.0, data_size=5)
+    """HEMS with default configs should have the right number of devices and action spaces."""
+    env = HEMS(num_devices=3, dt=1.0, data_size=5)
 
-    assert env.num_agents == 3
-    assert len(env.agents) == 3
-    assert set(env.agents) == {"agent_0", "agent_1", "agent_2"}
-    assert len(env.action_spaces) == 3
+    assert env.num_devices == 3
+    assert len(env.device_agents) == 3
+    assert set(env.device_agents) == {"device_0", "device_1", "device_2"}
+    assert len(env.device_action_spaces) == 3
 
 
 def test_hems_init_soc_matches_battery_end_soc_target():
@@ -123,13 +123,13 @@ def test_hems_capacity_scaler_applied_to_init_soc():
 
 
 def test_hems_reset_returns_correct_shapes():
-    """reset() should return observations and a state with shapes matching num_agents."""
-    env = HEMS(num_agents=2, dt=1.0, data_size=5)
+    """reset() should return observations and a state with shapes matching num_devices."""
+    env = HEMS(num_devices=2, dt=1.0, data_size=5)
     key = jax.random.PRNGKey(0)
     obs, state = env.reset(key, data_idx=0)
 
-    assert set(obs.keys()) == set(env.agents)
-    for agent in env.agents:
+    assert set(obs.keys()) == set(env.device_agents)
+    for agent in env.device_agents:
         assert obs[agent].shape == (5,), f"obs shape mismatch for {agent}"
 
     assert state.soc.shape == (2,)
@@ -154,7 +154,7 @@ def test_hems_reset_soc_initialised_from_init_soc():
 
 def test_hems_reset_different_data_idx_gives_different_prices():
     """Resetting with different data_idx values should produce different price observations."""
-    env = HEMS(num_agents=1, dt=1.0, data_size=10)
+    env = HEMS(num_devices=1, dt=1.0, data_size=10)
 
     # Import prices at t=0 for the two data indices should differ
     prices_0 = np.asarray(env.import_price[0, :, 0])
@@ -171,11 +171,11 @@ def test_hems_reset_different_data_idx_gives_different_prices():
 
 def test_hems_step_advances_time():
     """step_env should increment state.t by 1."""
-    env = HEMS(num_agents=2, dt=1.0, data_size=5)
+    env = HEMS(num_devices=2, dt=1.0, data_size=5)
     key = jax.random.PRNGKey(0)
     _, state = env.reset(key, data_idx=0)
 
-    actions = {agent: env.action_space(agent).sample(key) for agent in env.agents}
+    actions = {agent: env.action_space(agent).sample(key) for agent in env.device_agents}
     _, next_state, _, _, _ = env.step_env(key, state, actions)
 
     assert int(next_state.t) == 1
@@ -183,12 +183,12 @@ def test_hems_step_advances_time():
 
 def test_hems_step_done_at_episode_end():
     """Done flag should be True only when t reaches episode_length."""
-    env = HEMS(num_agents=2, dt=1.0, data_size=5, hours=4)
+    env = HEMS(num_devices=2, dt=1.0, data_size=5, hours=4)
     key = jax.random.PRNGKey(0)
     _, state = env.reset(key, data_idx=0)
-    actions = {agent: env.action_space(agent).sample(key) for agent in env.agents}
+    actions = {agent: env.action_space(agent).sample(key) for agent in env.device_agents}
 
-    dones: dict[str, bool] = {agent: False for agent in env.agents}
+    dones: dict[str, bool] = {agent: False for agent in env.device_agents}
     dones["__all__"] = False
     # Step through all but last step — should not be done
     for _ in range(env.episode_length - 1):
@@ -202,10 +202,10 @@ def test_hems_step_done_at_episode_end():
 
 def test_hems_rewards_are_finite():
     """All rewards returned by step_env should be finite scalars."""
-    env = HEMS(num_agents=3, dt=1.0, data_size=5)
+    env = HEMS(num_devices=3, dt=1.0, data_size=5)
     key = jax.random.PRNGKey(7)
     _, state = env.reset(key, data_idx=0)
-    actions = {agent: env.action_space(agent).sample(key) for agent in env.agents}
+    actions = {agent: env.action_space(agent).sample(key) for agent in env.device_agents}
 
     _, _, rewards, _, _ = env.step_env(key, state, actions)
 

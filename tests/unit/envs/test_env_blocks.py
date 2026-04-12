@@ -17,7 +17,7 @@ from sageflex.envs.env_blocks import (
 
 
 def make_state(
-    num_agents: int = 1,
+    num_devices: int = 1,
     t: int = 0,
     episode_length: int = 24,
     soc=None,
@@ -31,42 +31,42 @@ def make_state(
 ) -> State:
     """Build a minimal HEMS State for block-level tests."""
     soc = (
-        jnp.zeros(num_agents, dtype=jnp.float32)
+        jnp.zeros(num_devices, dtype=jnp.float32)
         if soc is None
         else jnp.asarray(soc, dtype=jnp.float32)
     )
     indoor_temp = (
-        jnp.ones(num_agents, dtype=jnp.float32) * 20.0
+        jnp.ones(num_devices, dtype=jnp.float32) * 20.0
         if indoor_temp is None
         else jnp.asarray(indoor_temp, dtype=jnp.float32)
     )
     gen_p = (
-        jnp.zeros(num_agents, dtype=jnp.float32)
+        jnp.zeros(num_devices, dtype=jnp.float32)
         if gen_p is None
         else jnp.asarray(gen_p, dtype=jnp.float32)
     )
     demand = (
-        jnp.ones(num_agents, dtype=jnp.float32)
+        jnp.ones(num_devices, dtype=jnp.float32)
         if demand is None
         else jnp.asarray(demand, dtype=jnp.float32)
     )
     solar = (
-        jnp.zeros(num_agents, dtype=jnp.float32)
+        jnp.zeros(num_devices, dtype=jnp.float32)
         if solar is None
         else jnp.asarray(solar, dtype=jnp.float32)
     )
     p_imp = (
-        jnp.ones(num_agents, dtype=jnp.float32) * 0.3
+        jnp.ones(num_devices, dtype=jnp.float32) * 0.3
         if p_imp is None
         else jnp.asarray(p_imp, dtype=jnp.float32)
     )
     p_exp = (
-        jnp.ones(num_agents, dtype=jnp.float32) * 0.1
+        jnp.ones(num_devices, dtype=jnp.float32) * 0.1
         if p_exp is None
         else jnp.asarray(p_exp, dtype=jnp.float32)
     )
     outdoor_temp = (
-        jnp.ones(num_agents, dtype=jnp.float32) * 5.0
+        jnp.ones(num_devices, dtype=jnp.float32) * 5.0
         if outdoor_temp is None
         else jnp.asarray(outdoor_temp, dtype=jnp.float32)
     )
@@ -86,10 +86,10 @@ def make_state(
         init_soc=soc,
         init_indoor_temp=indoor_temp,
         episode_length=episode_length,
-        soc_t_penalty_coeff=jnp.ones(num_agents, dtype=jnp.float32) * 0.01,
-        soc_end_penalty_coeff=jnp.ones(num_agents, dtype=jnp.float32) * 0.5,
-        ramp_penalty_coeff=jnp.ones(num_agents, dtype=jnp.float32) * 1.0,
-        temp_t_penalty_coeff=jnp.ones(num_agents, dtype=jnp.float32) * 1.0,
+        soc_t_penalty_coeff=jnp.ones(num_devices, dtype=jnp.float32) * 0.01,
+        soc_end_penalty_coeff=jnp.ones(num_devices, dtype=jnp.float32) * 0.5,
+        ramp_penalty_coeff=jnp.ones(num_devices, dtype=jnp.float32) * 1.0,
+        temp_t_penalty_coeff=jnp.ones(num_devices, dtype=jnp.float32) * 1.0,
         overflow_penalty_coeff=0.0,
     )
 
@@ -363,7 +363,7 @@ def test_network_simple_no_penalty_within_cap():
     """When total load is within capacity limits, there should be no penalty."""
     net = BlockNetworkSimple.create(substation_cap=20.0, substation_cap_reverse=10.0)
     agent_loads = jnp.array([3.0, 4.0, 5.0], dtype=jnp.float32)  # total = 12 < 20
-    state = make_state(num_agents=3).replace(overflow_penalty_coeff=1.0)
+    state = make_state(num_devices=3).replace(overflow_penalty_coeff=1.0)
 
     result = net.step(state, agent_loads)
 
@@ -379,7 +379,7 @@ def test_network_simple_forward_overload_penalty():
     """Total import above cap should produce a positive penalty proportional to the excess."""
     net = BlockNetworkSimple.create(substation_cap=10.0, substation_cap_reverse=5.0)
     agent_loads = jnp.array([6.0, 7.0], dtype=jnp.float32)  # total = 13, excess = 3
-    state = make_state(num_agents=2).replace(overflow_penalty_coeff=2.0)
+    state = make_state(num_devices=2).replace(overflow_penalty_coeff=2.0)
 
     result = net.step(state, agent_loads)
 
@@ -397,7 +397,7 @@ def test_network_simple_reverse_overload_penalty():
     agent_loads = jnp.array(
         [-4.0, -5.0], dtype=jnp.float32
     )  # total = -9, excess export = 4
-    state = make_state(num_agents=2).replace(overflow_penalty_coeff=1.5)
+    state = make_state(num_devices=2).replace(overflow_penalty_coeff=1.5)
 
     result = net.step(state, agent_loads)
 
