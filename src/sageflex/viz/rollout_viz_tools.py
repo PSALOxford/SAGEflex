@@ -1,0 +1,677 @@
+from pathlib import Path
+
+import jax
+import jax.numpy as jnp
+import matplotlib
+import matplotlib.pyplot as plt
+import numpy as np
+
+
+def _to_jax_init_state_arrays(
+    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None,
+):
+    if init_state_arrays is None:
+        return None
+    return (
+        jnp.asarray(init_state_arrays[0], dtype=jnp.float32),
+        jnp.asarray(init_state_arrays[1], dtype=jnp.float32),
+        jnp.asarray(init_state_arrays[2], dtype=jnp.float32),
+    )
+
+
+def _stack_agent_dict(values: jnp.ndarray, agent_names: list[str]):
+    return jnp.stack(
+        [jnp.asarray(values[agent], dtype=jnp.float32) for agent in agent_names],
+        axis=0,
+    )
+
+
+def _uses_grouped_device_rollout(env) -> bool:
+    return hasattr(env, "agent_device_indices") and hasattr(env, "device_display_names")
+
+
+def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: Optional[Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]] = None):
+    """
+    Collect one deterministic rollout for plotting.
+
+    Args:
+      env: environment with reset/step_env API.
+      action_fn: callable(obs_dict, state, key) -> (actions_dict, next_key).
+      key: PRNG key.
+      data_idx: dataset day index for reset.
+    """
+    agent_names = tuple(env.agents)
+    num_agents = int(env.num_agents)
+    num_devices = int(getattr(env, "num_devices", num_agents))
+    grouped_agent_env = _uses_grouped_device_rollout(env)
+    episode_length = int(env.episode_length)
+    data_idx = jnp.asarray(int(data_idx) % int(env.data_size_eff), dtype=jnp.int32)
+    init_state_arrays = _to_jax_init_state_arrays(init_state_arrays)
+
+    def _collect_rollout(rollout_key):
+        obs, state = env.reset(rollout_key, data_idx=data_idx, init_state_arrays=init_state_arrays)
+
+        def _step(step_carry, _):
+            curr_obs, curr_state, step_key = step_carry
+            actions_dict, step_key = action_fn(curr_obs, curr_state, step_key)
+            device_power, agent_power = env._compute_actual_power_from_actions(curr_state, actions_dict)
+
+            step_key, env_step_key = jax.random.split(step_key)
+            next_obs, next_state, _, _, _ = env.step_env(env_step_key, curr_state, actions_dict)
+
+            if grouped_agent_env:
+                power_hist = jnp.asarray(device_power, dtype=jnp.float32)
+                logical_power_hist = jnp.asarray(agent_power, dtype=jnp.float32)
+            else:
+                power_hist = jnp.asarray(agent_power, dtype=jnp.float32)
+                logical_power_hist = power_hist
+
+            step_out = {
+                "soc_hist": jnp.asarray(next_state.soc, dtype=jnp.float32),
+                "indoor_temp_hist": jnp.asarray(next_state.indoor_temp, dtype=jnp.float32),
+                "gen_p_hist": jnp.asarray(next_state.gen_p_prev, dtype=jnp.float32),
+                "power_hist": power_hist.reshape((num_devices if grouped_agent_env else num_agents,)),
+                "logical_power_hist": logical_power_hist.reshape((num_agents,)),
+                "solar_hist": jnp.asarray(curr_state.solar, dtype=jnp.float32),
+                "demand_hist": jnp.asarray(curr_state.demand, dtype=jnp.float32),
+                "substation_power_hist": jnp.asarray(curr_state.substation_power, dtype=jnp.float32),
+                "v_min_A_hist": jnp.asarray(curr_state.v_min_A, dtype=jnp.float32),
+                "v_max_A_hist": jnp.asarray(curr_state.v_max_A, dtype=jnp.float32),
+                "v_min_B_hist": jnp.asarray(curr_state.v_min_B, dtype=jnp.float32),
+                "v_max_B_hist": jnp.asarray(curr_state.v_max_B, dtype=jnp.float32),
+                "v_min_C_hist": jnp.asarray(curr_state.v_min_C, dtype=jnp.float32),
+                "v_max_C_hist": jnp.asarray(curr_state.v_max_C, dtype=jnp.float32),
+            }
+            return (next_obs, next_state, step_key), step_out
+
+        _, traj = jax.lax.scan(
+            _step,
+            (obs, state, rollout_key),
+            xs=None,
+            length=episode_length,
+        )
+        return traj
+
+    rollout = jax.jit(_collect_rollout)(key)
+    rollout = jax.device_get(rollout)
+
+    return {
+        "soc_hist": np.asarray(rollout["soc_hist"], dtype=np.float32).T,
+        "indoor_temp_hist": np.asarray(rollout["indoor_temp_hist"], dtype=np.float32).T,
+        "gen_p_hist": np.asarray(rollout["gen_p_hist"], dtype=np.float32).T,
+        "power_hist": np.asarray(rollout["power_hist"], dtype=np.float32).T,
+        "logical_power_hist": np.asarray(rollout["logical_power_hist"], dtype=np.float32).T,
+        "solar_hist": np.asarray(rollout["solar_hist"], dtype=np.float32).T,
+        "demand_hist": np.asarray(rollout["demand_hist"], dtype=np.float32).T,
+        "substation_power_hist": np.asarray(rollout["substation_power_hist"], dtype=np.float32),
+        "v_min_A_hist": np.asarray(rollout["v_min_A_hist"], dtype=np.float32),
+        "v_max_A_hist": np.asarray(rollout["v_max_A_hist"], dtype=np.float32),
+        "v_min_B_hist": np.asarray(rollout["v_min_B_hist"], dtype=np.float32),
+        "v_max_B_hist": np.asarray(rollout["v_max_B_hist"], dtype=np.float32),
+        "v_min_C_hist": np.asarray(rollout["v_min_C_hist"], dtype=np.float32),
+        "v_max_C_hist": np.asarray(rollout["v_max_C_hist"], dtype=np.float32),
+    }
+
+
+def print_cmd_power_ranges(env, power_hist):
+    for i, agent in enumerate(env.agents):
+        p_min = float(jnp.min(power_hist[i]))
+        p_max = float(jnp.max(power_hist[i]))
+        print(f"  {agent} ({env.agent_types_list[i]}) actual power range: [{p_min:.3f}, {p_max:.3f}]")
+
+
+def print_grouped_device_power_ranges(env, power_hist):
+    for device_idx in range(int(env.num_devices)):
+        p_min = float(jnp.min(power_hist[device_idx]))
+        p_max = float(jnp.max(power_hist[device_idx]))
+        print(
+            "  "
+            f"{env.device_display_names[device_idx]} actual power range: "
+            f"[{p_min:.3f}, {p_max:.3f}]"
+        )
+
+
+def plot_grouped_rollout(
+    env,
+    soc_hist,
+    indoor_temp_hist,
+    gen_p_hist,
+    power_hist,
+    solar_hist,
+    demand_hist,
+    substation_power_hist,
+    v_min_A_hist,
+    v_max_A_hist,
+    v_min_B_hist,
+    v_max_B_hist,
+    v_min_C_hist,
+    v_max_C_hist,
+    data_idx,
+    save_path=None,
+    plot_voltage=True,
+):
+    """Visualize grouped rollout with agent group headings and concrete-device columns."""
+    del substation_power_hist
+    timesteps = np.arange(power_hist.shape[-1])
+    T = len(timesteps)
+    n_devices = int(env.num_devices)
+
+    matplotlib.rcParams.update({"font.size": 13})
+
+    fig = plt.figure(figsize=(4.0 * n_devices, 13))
+    gs = fig.add_gridspec(5, n_devices, height_ratios=[1, 1, 1, 1, 1.2])
+    axes = np.empty((4, n_devices), dtype=object)
+
+    for row_idx in range(4):
+        for device_idx in range(n_devices):
+            axes[row_idx, device_idx] = fig.add_subplot(gs[row_idx, device_idx])
+
+    for device_idx in range(n_devices):
+        device_type = env.device_types_list[device_idx]
+        device_title = env.device_display_names[device_idx]
+
+        ax = axes[0, device_idx]
+        ax.plot(timesteps, env.import_price[data_idx, device_idx, :T], label="Import Price")
+        ax.plot(timesteps, env.export_price[data_idx, device_idx, :T], label="Export Price")
+        ax.set_title(device_title)
+        if device_idx == 0:
+            ax.set_ylabel("Price (£/kWh)")
+            ax.legend()
+        ax.grid(True)
+
+        ax = axes[1, device_idx]
+        ax.plot(timesteps, solar_hist[device_idx, :T], label="Solar")
+        ax.plot(timesteps, demand_hist[device_idx, :T], label="Demand")
+        if device_idx == 0:
+            ax.set_ylabel("Power (kW)")
+            ax.legend()
+        ax.grid(True)
+
+        ax = axes[2, device_idx]
+        if device_type == "battery":
+            ax.step(timesteps, soc_hist[device_idx, :T], where="post", label="SoC")
+            cap = float(env.capacity_list[device_idx])
+            ax.axhline(cap, color="r", linestyle="--", label="Max SoC")
+            ax.axhline(0.0, color="g", linestyle="--", label="Min SoC")
+            if device_idx == 0:
+                ax.set_ylabel("SoC (kWh)")
+        elif device_type == "heat_pump":
+            ax.step(timesteps, indoor_temp_hist[device_idx, :T], where="post", label="Indoor Temp")
+            setpoint = float(env.hp_setpoint_list[device_idx])
+            deadband = float(env.hp_deadband_list[device_idx])
+            ax.axhline(setpoint, color="r", linestyle="--", label="Setpoint")
+            ax.axhline(setpoint + deadband, color="gray", linestyle="--", label="Upper Band")
+            ax.axhline(setpoint - deadband, color="gray", linestyle="--", label="Lower Band")
+            if device_idx == 0:
+                ax.set_ylabel("Indoor Temp (degC)")
+        else:
+            ax.text(
+                0.5,
+                0.5,
+                "NA",
+                transform=ax.transAxes,
+                ha="center",
+                va="center",
+                fontsize=16,
+                color="gray",
+            )
+            ax.set_xticks([])
+            ax.set_yticks([])
+            ax.grid(False)
+        if device_type != "gen":
+            ax.grid(True)
+
+        ax = axes[3, device_idx]
+        if device_type == "battery":
+            limit_p = float(env.max_power_list[device_idx])
+            min_p = -limit_p
+            max_p = limit_p
+        elif device_type == "heat_pump":
+            max_p = float(env.max_power_list[device_idx])
+            min_p = 0.0
+        else:
+            gen_obj = env.all_device_instances[device_idx]
+            min_p = float(jnp.asarray(gen_obj.p_min).reshape(-1)[0])
+            max_p = float(jnp.asarray(gen_obj.p_max).reshape(-1)[0])
+        ax.axhline(max_p, color="r", linestyle="--", label="Max Power")
+        ax.axhline(min_p, color="g", linestyle="--", label="Min Power")
+        ax.step(timesteps, power_hist[device_idx, :T], where="post", label="Actual Power", zorder=3)
+        if device_idx == 0:
+            ax.set_ylabel("Power (kW)")
+        ax.grid(True)
+
+    for agent_idx, device_indices in enumerate(env.agent_device_indices):
+        left_ax = axes[0, int(device_indices[0])]
+        right_ax = axes[0, int(device_indices[-1])]
+        left = left_ax.get_position().x0
+        right = right_ax.get_position().x1
+        center = 0.5 * (left + right)
+        fig.text(
+            center,
+            0.985,
+            env.agents[agent_idx],
+            ha="center",
+            va="top",
+            fontsize=17,
+            fontweight="bold",
+        )
+
+    if plot_voltage:
+        voltage_gs = gs[4, :].subgridspec(1, 3)
+        ax_volt_a = fig.add_subplot(voltage_gs[0, 0])
+        ax_volt_b = fig.add_subplot(voltage_gs[0, 1])
+        ax_volt_c = fig.add_subplot(voltage_gs[0, 2])
+
+        ax_volt_a.fill_between(timesteps, v_min_A_hist[:T], v_max_A_hist[:T], color="blue", alpha=0.3, label="Voltage Range")
+        ax_volt_a.axhline(env.network.v_min, color="r", linestyle="--")
+        ax_volt_a.axhline(env.network.v_max, color="r", linestyle="--")
+        ax_volt_a.set_ylabel("Phase A (p.u.)")
+        ax_volt_a.set_xlabel("Time step")
+        ax_volt_a.grid(True)
+
+        ax_volt_b.fill_between(timesteps, v_min_B_hist[:T], v_max_B_hist[:T], color="green", alpha=0.3, label="Voltage Range")
+        ax_volt_b.axhline(env.network.v_min, color="r", linestyle="--")
+        ax_volt_b.axhline(env.network.v_max, color="r", linestyle="--")
+        ax_volt_b.set_ylabel("Phase B (p.u.)")
+        ax_volt_b.set_xlabel("Time step")
+        ax_volt_b.grid(True)
+
+        ax_volt_c.fill_between(timesteps, v_min_C_hist[:T], v_max_C_hist[:T], color="orange", alpha=0.3, label="Voltage Range")
+        ax_volt_c.axhline(env.network.v_min, color="r", linestyle="--")
+        ax_volt_c.axhline(env.network.v_max, color="r", linestyle="--")
+        ax_volt_c.set_ylabel("Phase C (p.u.)")
+        ax_volt_c.set_xlabel("Time step")
+        ax_volt_c.grid(True)
+
+    plt.tight_layout(rect=(0, 0, 1, 0.965))
+    if save_path is None:
+        save_path = Path(__file__).resolve().parent / "figures" / "env_network_rollout_grouped.png"
+        save_path.parent.mkdir(parents=True, exist_ok=True)
+    else:
+        save_path = Path(save_path)
+    plt.savefig(str(save_path))
+    print(f"\nGrouped rollout plot saved to {save_path}")
+    plt.show()
+
+
+def plot_rollout(env, rollout, data_idx, save_path):
+    if _uses_grouped_device_rollout(env):
+        plot_grouped_rollout(
+            env,
+            rollout["soc_hist"],
+            rollout["indoor_temp_hist"],
+            rollout["gen_p_hist"],
+            rollout["power_hist"],
+            rollout["solar_hist"],
+            rollout["demand_hist"],
+            rollout["substation_power_hist"],
+            rollout["v_min_A_hist"],
+            rollout["v_max_A_hist"],
+            rollout["v_min_B_hist"],
+            rollout["v_max_B_hist"],
+            rollout["v_min_C_hist"],
+            rollout["v_max_C_hist"],
+            data_idx=data_idx,
+            save_path=save_path,
+        )
+    else:
+        env._plot_rollout(
+            rollout["soc_hist"],
+            rollout["power_hist"],
+            rollout["solar_hist"],
+            rollout["demand_hist"],
+            rollout["substation_power_hist"],
+            rollout["v_min_A_hist"],
+            rollout["v_max_A_hist"],
+            rollout["v_min_B_hist"],
+            rollout["v_max_B_hist"],
+            rollout["v_min_C_hist"],
+            rollout["v_max_C_hist"],
+            data_idx=data_idx,
+            save_path=save_path,
+            indoor_temp_hist=rollout["indoor_temp_hist"],
+        )
+
+
+def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_arrays: Optional[Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]] = None):
+    data_idx = int(data_idx) % int(env.data_size_eff)
+    print("\nRunning visualization rollout...")
+    rollout = collect_rollout(env, action_fn, key, data_idx=data_idx, init_state_arrays=init_state_arrays)
+    print("Formatting data...")
+    print_cmd_power_ranges(env, rollout["logical_power_hist"])
+    if _uses_grouped_device_rollout(env):
+        print_grouped_device_power_ranges(env, rollout["power_hist"])
+    print("Generating Rollout Plot...")
+    plot_rollout(env, rollout, data_idx=data_idx, save_path=save_path)
+    return rollout
+
+
+def plot_rollout_from_cached_day(
+    cache_path: str | Path | np.lib.npyio.NpzFile,
+    day_idx: int,
+    save_path: str | Path,
+    normalize_power: bool = False,
+    figure_dpi: float = 110.0,
+    save_dpi: float = 220.0,
+    show: bool = True,
+    N_plot: int = 2,
+    max_agents_per_row: int | None = None,
+):
+    """
+    Plot rollout-style figure directly from cached npz outputs.
+    No environment construction or stepping is required.
+
+    Expected cached keys are generated by evaluate_consecutive_days.py.
+    When many agents are selected, agent subplots are wrapped into multiple rows.
+    """
+
+    if N_plot > 50:
+        save_dpi /= 3
+        figure_dpi /= 3
+
+    owned_cache = False
+    if isinstance(cache_path, (str, Path)):
+        cache = np.load(str(cache_path), allow_pickle=False)
+        owned_cache = True
+    else:  # np.lib.npyio.NpzFile
+        cache = cache_path
+
+    try:
+        required = [
+            "soc_hist",
+            "indoor_temp_hist",
+            "gen_p_hist",
+            "actual_power",
+            "solar_hist",
+            "demand_hist",
+            "substation_power_hist",
+            "v_min_A_hist",
+            "v_max_A_hist",
+            "v_min_B_hist",
+            "v_max_B_hist",
+            "v_min_C_hist",
+            "v_max_C_hist",
+            "p_imp_hist",
+            "p_exp_hist",
+            "agent_types",
+            "capacity_list",
+            "max_power_list",
+            "hp_setpoint_list",
+            "hp_deadband_list",
+            "gen_p_min_list",
+            "gen_p_max_list",
+            "network_v_min",
+            "network_v_max",
+        ]
+        missing = [k for k in required if k not in cache.files]
+        if missing:
+            raise KeyError(
+                "Missing cached keys for rollout plotting: " +
+                f"{missing}. Re-run 30-day evaluation with the current code."
+            )
+
+        power_all = np.asarray(cache["actual_power"], dtype=np.float32)  # [D, T, N]
+        D, T, N = power_all.shape
+
+        if N_plot > N:
+            print(f"Warning: N_plot ({N_plot}) > N ({N}), setting N_plot = N")
+            N_plot = N
+
+        day = int(np.clip(day_idx, 0, D - 1))
+        t = np.arange(T)
+
+        agent_types_raw = np.asarray(cache["agent_types"])
+        agent_types = []
+        for a in agent_types_raw.tolist():
+            if isinstance(a, bytes):
+                agent_types.append(a.decode("utf-8"))
+            else:
+                agent_types.append(str(a))
+        if len(agent_types) != N:
+            raise ValueError(f"agent_types length mismatch: expected {N}, got {len(agent_types)}")
+
+        capacity_list = np.asarray(cache["capacity_list"], dtype=np.float32)
+        max_power_list = np.asarray(cache["max_power_list"], dtype=np.float32)
+        hp_setpoint_list = np.asarray(cache["hp_setpoint_list"], dtype=np.float32)
+        hp_deadband_list = np.asarray(cache["hp_deadband_list"], dtype=np.float32)
+        gen_p_min_list = np.asarray(cache["gen_p_min_list"], dtype=np.float32)
+        gen_p_max_list = np.asarray(cache["gen_p_max_list"], dtype=np.float32)
+        network_v_min = float(np.asarray(cache["network_v_min"], dtype=np.float32).reshape(-1)[0])
+        network_v_max = float(np.asarray(cache["network_v_max"], dtype=np.float32).reshape(-1)[0])
+        # Filter all per-agent arrays to keep at most N_plot devices per DER type.
+        selected_indices = []
+        type_counts = {}
+        for idx, a_type in enumerate(agent_types):
+            count = type_counts.get(a_type, 0)
+            if count < N_plot:
+                selected_indices.append(idx)
+                type_counts[a_type] = count + 1
+        
+        N = len(selected_indices)
+        render_inline = bool(show and N <= 10)
+        if show and not render_inline:
+            print(
+                f"Skipping inline rendering because N={N} > 10. "
+                "The figure will still be saved to disk."
+            )
+        agent_types = [agent_types[i] for i in selected_indices]
+        capacity_list = capacity_list[selected_indices]
+        max_power_list = max_power_list[selected_indices]
+        hp_setpoint_list = hp_setpoint_list[selected_indices]
+        hp_deadband_list = hp_deadband_list[selected_indices]
+        gen_p_min_list = gen_p_min_list[selected_indices]
+        gen_p_max_list = gen_p_max_list[selected_indices]
+        
+        soc_hist = np.asarray(cache["soc_hist"][day], dtype=np.float32).T[selected_indices, :]
+        indoor_temp_hist = np.asarray(cache["indoor_temp_hist"][day], dtype=np.float32).T[selected_indices, :]
+        gen_p_hist = np.asarray(cache["gen_p_hist"][day], dtype=np.float32).T[selected_indices, :]
+        power_hist = np.asarray(cache["actual_power"][day], dtype=np.float32).T[selected_indices, :]
+        solar_hist = np.asarray(cache["solar_hist"][day], dtype=np.float32).T[selected_indices, :]
+        demand_hist = np.asarray(cache["demand_hist"][day], dtype=np.float32).T[selected_indices, :]
+        p_imp_hist = np.asarray(cache["p_imp_hist"][day], dtype=np.float32).T[selected_indices, :]
+        p_exp_hist = np.asarray(cache["p_exp_hist"][day], dtype=np.float32).T[selected_indices, :]
+        
+        # We no longer plot substation power, but we extract A/B/C voltages
+        v_min_A_hist = np.asarray(cache["v_min_A_hist"][day], dtype=np.float32)
+        v_max_A_hist = np.asarray(cache["v_max_A_hist"][day], dtype=np.float32)
+        v_min_B_hist = np.asarray(cache["v_min_B_hist"][day], dtype=np.float32)
+        v_max_B_hist = np.asarray(cache["v_max_B_hist"][day], dtype=np.float32)
+        v_min_C_hist = np.asarray(cache["v_min_C_hist"][day], dtype=np.float32)
+        v_max_C_hist = np.asarray(cache["v_max_C_hist"][day], dtype=np.float32)
+
+        power_scale = np.ones((N,), dtype=np.float32)
+        power_ylabel = "Power (kW)"
+        if max_agents_per_row is None:
+            if N <= 20:
+                max_agents_per_row = N
+            elif N <= 200:
+                max_agents_per_row = 20
+            elif N <= 600:
+                max_agents_per_row = 24
+            else:
+                max_agents_per_row = 25
+        max_agents_per_row = max(1, min(int(max_agents_per_row), N))
+        agent_row_count = int(np.ceil(N / max_agents_per_row))
+        if agent_row_count > 1:
+            print(
+                "Wrapping rollout plot across " +
+                f"{agent_row_count} rows with up to {max_agents_per_row} agents per row."
+            )
+        base_font_size = 16 if N <= 10 else 12 if N <= 40 else 10
+        title_font_size = base_font_size if N <= 40 else max(base_font_size - 1, 8)
+        title_pad = 6.0 if N <= 40 else 3.5 if N <= 120 else 2.0
+        agent_col_width = 3.0 if agent_row_count == 1 else 2.2 if N <= 200 else 2.0
+        agent_block_height = 5.4 if agent_row_count == 1 else 5.0 if N <= 200 else 5.3
+        voltage_row_height = 1.8
+        outer_hspace = 0.16 if agent_row_count == 1 else 0.24 if N <= 200 else 0.34
+        inner_hspace = 0.16 if N <= 40 else 0.18 if N <= 200 else 0.2
+        hide_intermediate_xticks = agent_row_count > 1
+
+        type_abbrev = {
+            "battery": "bat",
+            "heat_pump": "hp",
+            "gen": "gen",
+        }
+
+        def _format_agent_title(agent_idx: int, agent_type: str) -> str:
+            if N <= 80:
+                return f"agent_{agent_idx} ({agent_type})"
+            short_type = type_abbrev.get(agent_type, agent_type[:6])
+            return f"a{agent_idx} {short_type}"
+
+        with matplotlib.rc_context(
+            {
+                "font.size": base_font_size,
+                "figure.dpi": figure_dpi,
+                "path.simplify": True,
+                "path.simplify_threshold": 1.0,
+                "agg.path.chunksize": 10000,
+            }
+        ):
+            fig = plt.figure(
+                figsize=(
+                    agent_col_width * max_agents_per_row,
+                    agent_block_height * agent_row_count + voltage_row_height,
+                ),
+                dpi=figure_dpi,
+            )
+            outer_gs = fig.add_gridspec(
+                nrows=agent_row_count + 1,
+                ncols=1,
+                height_ratios=[1.0] * agent_row_count + [voltage_row_height / agent_block_height],
+                hspace=outer_hspace,
+            )
+            axes = np.empty((4, N), dtype=object)
+            agent_row_specs = [
+                outer_gs[grid_row, 0].subgridspec(
+                    4,
+                    max_agents_per_row,
+                    hspace=inner_hspace,
+                    wspace=0.18,
+                )
+                for grid_row in range(agent_row_count)
+            ]
+            for aidx in range(N):
+                grid_row = aidx // max_agents_per_row
+                grid_col = aidx % max_agents_per_row
+                for row in range(4):
+                    sharex_ax = axes[0, aidx] if row > 0 else None
+                    axes[row, aidx] = fig.add_subplot(
+                        agent_row_specs[grid_row][row, grid_col],
+                        sharex=sharex_ax,
+                    )
+                    if row < 3 or (hide_intermediate_xticks and grid_row < agent_row_count - 1):
+                        axes[row, aidx].tick_params(axis="x", labelbottom=False)
+            for aidx in range(N):
+                a_type = agent_types[aidx]
+                agent_name = _format_agent_title(aidx, a_type)
+                is_row_leader = (aidx % max_agents_per_row) == 0
+
+                ax = axes[0, aidx]
+                ax.plot(t, p_imp_hist[aidx, :], label="Import Price")
+                ax.plot(t, p_exp_hist[aidx, :], label="Export Price")
+                ax.set_title(agent_name, fontsize=title_font_size, pad=title_pad)
+                if aidx == 0:
+                    ax.legend()
+                if is_row_leader:
+                    ax.set_ylabel("Price (£/kWh)")
+                ax.grid(True)
+
+                ax = axes[1, aidx]
+                ax.plot(t, solar_hist[aidx, :], label="Solar")
+                ax.plot(t, demand_hist[aidx, :], label="Demand")
+                if aidx == 0:
+                    ax.legend()
+                if is_row_leader:
+                    ax.set_ylabel("Power (kW)")
+                ax.grid(True)
+
+                ax = axes[2, aidx]
+                if a_type == "battery":
+                    cap = float(capacity_list[aidx]) if aidx < len(capacity_list) else 1.0
+                    ax.step(t, soc_hist[aidx, :], where="post", label="SoC")
+                    ax.axhline(cap, color="r", linestyle="--")
+                    ax.axhline(0, color="g", linestyle="--")
+                    if is_row_leader:
+                        ax.set_ylabel("SoC (kWh)")
+                    ax.grid(True)
+                elif a_type == "heat_pump":
+                    setpoint = float(hp_setpoint_list[aidx]) if aidx < len(hp_setpoint_list) else 20.0
+                    deadband = float(hp_deadband_list[aidx]) if aidx < len(hp_deadband_list) else 1.0
+                    ax.step(t, indoor_temp_hist[aidx, :], where="post", label="Indoor Temp")
+                    ax.axhline(setpoint, color="r", linestyle="--")
+                    ax.axhline(setpoint + deadband, color="gray", linestyle="--")
+                    ax.axhline(setpoint - deadband, color="gray", linestyle="--")
+                    if is_row_leader:
+                        ax.set_ylabel("Indoor Temp (degC)")
+                    ax.grid(True)
+                elif a_type == "gen":
+                    pass
+
+                ax = axes[3, aidx]
+                max_p = float(max_power_list[aidx]) if aidx < len(max_power_list) else 1.0
+                if a_type == "battery":
+                    min_p = -max_p
+                elif a_type == "heat_pump":
+                    min_p = 0.0
+                elif a_type == "gen":
+                    min_p = float(gen_p_min_list[aidx])
+                    max_p = float(gen_p_max_list[aidx])
+                else:
+                    min_p = 0.0
+                max_p_n = max_p / power_scale[aidx]
+                min_p_n = min_p / power_scale[aidx]
+                ax.axhline(max_p_n, color="r", linestyle="--")
+                ax.axhline(min_p_n, color="g", linestyle="--")
+                ax.step(t, power_hist[aidx, :], where="post", label="Actual Power", zorder=3)
+                if is_row_leader:
+                    ax.set_ylabel(power_ylabel)
+                ax.grid(True)
+
+            sub_gs = outer_gs[agent_row_count, 0].subgridspec(1, 3, wspace=0.28)
+            ax_volt_a = fig.add_subplot(sub_gs[0, 0])
+            ax_volt_b = fig.add_subplot(sub_gs[0, 1])
+            ax_volt_c = fig.add_subplot(sub_gs[0, 2])
+
+            # Phase A
+            ax_volt_a.fill_between(t, v_min_A_hist, v_max_A_hist, color="blue", alpha=0.3, label="Voltage Range")
+            ax_volt_a.axhline(network_v_min, color="r", linestyle="--")
+            ax_volt_a.axhline(network_v_max, color="r", linestyle="--")
+            ax_volt_a.set_ylabel("Phase A (p.u.)")
+            ax_volt_a.set_xlabel("Time step")
+            ax_volt_a.grid(True)
+
+            # Phase B
+            ax_volt_b.fill_between(t, v_min_B_hist, v_max_B_hist, color="green", alpha=0.3, label="Voltage Range")
+            ax_volt_b.axhline(network_v_min, color="r", linestyle="--")
+            ax_volt_b.axhline(network_v_max, color="r", linestyle="--")
+            ax_volt_b.set_ylabel("Phase B (p.u.)")
+            ax_volt_b.set_xlabel("Time step")
+            ax_volt_b.grid(True)
+
+            # Phase C
+            ax_volt_c.fill_between(t, v_min_C_hist, v_max_C_hist, color="orange", alpha=0.3, label="Voltage Range")
+            ax_volt_c.axhline(network_v_min, color="r", linestyle="--")
+            ax_volt_c.axhline(network_v_max, color="r", linestyle="--")
+            ax_volt_c.set_ylabel("Phase C (p.u.)")
+            ax_volt_c.set_xlabel("Time step")
+            ax_volt_c.grid(True)
+
+            left_margin = 0.03 if N <= 120 else 0.022
+            bottom_margin = 0.055 if agent_row_count == 1 else 0.04
+            fig.subplots_adjust(
+                left=left_margin,
+                right=0.998,
+                top=0.985,
+                bottom=bottom_margin,
+            )
+            save_path = str(save_path)
+            fig.savefig(save_path, dpi=save_dpi, bbox_inches="tight", pad_inches=0.03)
+            print(f"\nPlot saved to {save_path}")
+            if render_inline:
+                plt.show()
+            else:
+                plt.close(fig)
+    finally:
+        if owned_cache:
+            _ = cache.close()
