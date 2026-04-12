@@ -24,7 +24,7 @@ class JaxMARLWrapper(object):
         return getattr(self._env, name)
 
     def _batchify_floats(self, x: dict):
-        return jnp.stack([x[a] for a in self._env.agents])
+        return jnp.stack([x[a] for a in self._env.device_agents])
 
 
 @struct.dataclass
@@ -50,10 +50,10 @@ class LogWrapper(JaxMARLWrapper):
         obs, env_state = self._env.reset(key)
         state = LogEnvState(
             env_state,
-            jnp.zeros((self._env.num_agents,)),
-            jnp.zeros((self._env.num_agents,)),
-            jnp.zeros((self._env.num_agents,)),
-            jnp.zeros((self._env.num_agents,)),
+            jnp.zeros((self._env.num_devices,)),
+            jnp.zeros((self._env.num_devices,)),
+            jnp.zeros((self._env.num_devices,)),
+            jnp.zeros((self._env.num_devices,)),
         )
         return obs, state
 
@@ -83,5 +83,5 @@ class LogWrapper(JaxMARLWrapper):
             info = {}
         info["returned_episode_returns"] = state.returned_episode_returns
         info["returned_episode_lengths"] = state.returned_episode_lengths
-        info["returned_episode"] = jnp.full((self._env.num_agents,), ep_done)
+        info["returned_episode"] = jnp.full((self._env.num_devices,), ep_done)
         return obs, state, reward, done, info
