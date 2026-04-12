@@ -53,7 +53,7 @@ class HEMS(SAGEflexBase):
         mode: str = "train",
         network_seed: int = 42,
         action_type: str = "continuous",
-        num_agents: int = 3,
+        num_devices: int = 3,
         env_params: EnvParams | None = None
     ):
         self.env_params = env_params or EnvParams()
@@ -75,14 +75,14 @@ class HEMS(SAGEflexBase):
             mode=mode,
             network_seed=self.profile_seed,
             action_type=action_type,
-            num_agents=num_agents,
+            num_devices=num_devices,
             env_params=self.env_params,
         )
 
         # Build initial state arrays from device configs
-        init_soc = jnp.zeros(self.num_agents, dtype=jnp.float32)
-        init_indoor_temp = jnp.zeros(self.num_agents, dtype=jnp.float32)
-        init_gen_p = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        init_soc = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        init_indoor_temp = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        init_gen_p = jnp.zeros(self.num_devices, dtype=jnp.float32)
 
         if self.batched_batteries is not None:
             init_soc = init_soc.at[self.bat_indices].set(self.batched_batteries.end_soc_target)
@@ -99,10 +99,11 @@ class HEMS(SAGEflexBase):
 
     def _init_action_state_space(self):
         self.action_spaces = {
-            self.agents[i]: self.all_agent_instances[i].get_action_space()
-            for i in range(self.num_agents)
+            self.device_agents[i]: self.all_device_instances[i].get_action_space()
+            for i in range(self.num_devices)
         }
-        self.observation_spaces = {a: Box(-jnp.inf, jnp.inf, (5,)) for a in self.agents}
+        self.device_action_spaces = self.action_spaces
+        self.observation_spaces = {a: Box(-jnp.inf, jnp.inf, (5,)) for a in self.device_agents}
 
     def _init_data_profiles(self, test_prop, mode):
         # self.import_price, self.export_price = self.generate_price_profile_simple()
@@ -187,13 +188,13 @@ class HEMS(SAGEflexBase):
         actions: dict[str, chex.Array],
     ) -> tuple[dict[str, chex.Array], State, dict[str, float], dict[str, bool], dict[str, Any]]:
         del key
-        raw_action_batch = jnp.stack([actions[a] for a in self.agents]).astype(jnp.float32)
+        raw_action_batch = jnp.stack([actions[a] for a in self.device_agents]).astype(jnp.float32)
 
         next_soc = state.soc
         next_indoor_temp = state.indoor_temp
         next_gen_p = state.gen_p_prev
-        agent_rewards = jnp.zeros(self.num_agents, dtype=jnp.float32)
-        agent_net_load_contribs = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        agent_rewards = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        agent_net_load_contribs = jnp.zeros(self.num_devices, dtype=jnp.float32)
 
         # =====================================================================
         # Step Hierarchy 1. Agent Block Env Dynamics (Grouped Execution)
@@ -263,9 +264,9 @@ class HEMS(SAGEflexBase):
         )
 
         done = next_state.t >= self.episode_length
-        dones = {a: done for a in self.agents}
+        dones = {a: done for a in self.device_agents}
         dones["__all__"] = done
-        rewards = {a: total_rewards[i] for i, a in enumerate(self.agents)}
+        rewards = {a: total_rewards[i] for i, a in enumerate(self.device_agents)}
         return self.get_obs(next_state), next_state, rewards, dones, {}
 
     def get_obs(self, state: State) -> dict[str, chex.Array]:
@@ -273,7 +274,7 @@ class HEMS(SAGEflexBase):
         curr_demand = self.demand_profile[state.data_idx, :, t_safe]
         curr_solar = self.solar_profile[state.data_idx, :, t_safe]
 
-        norm_resource = jnp.zeros(self.num_agents, dtype=jnp.float32)
+        norm_resource = jnp.zeros(self.num_devices, dtype=jnp.float32)
         caps = self.capacity_list + 1e-6
         pmaxs = self.max_power_list + 1e-6
 
@@ -303,9 +304,9 @@ class HEMS(SAGEflexBase):
             curr_demand,
             curr_solar,
             self.max_power_list,
-            jnp.arange(self.num_agents),
+            jnp.arange(self.num_devices),
         )
-        return {agent: obs[i] for i, agent in enumerate(self.agents)}
+        return {agent: obs[i] for i, agent in enumerate(self.device_agents)}
 
     def _plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist, data_idx, save_path=None):
         timesteps = onp.arange(soc_hist.shape[-1])
@@ -316,7 +317,7 @@ class HEMS(SAGEflexBase):
         fig, axes = plt.subplots(5, n_agents, figsize=(5 * n_agents, 12), sharex=True, squeeze=False)
 
         for aidx in range(n_agents):
-            agent_name = self.agents[aidx]
+            agent_name = self.device_agents[aidx]
 
             ax = axes[0, aidx]
             ax.plot(timesteps, self.import_price[data_idx, aidx, :T], label="Import Price")
@@ -389,7 +390,7 @@ class HEMS(SAGEflexBase):
 def plot_main():
     key = jax.random.PRNGKey(42)
 
-    env = HEMS(num_agents=3, dt=0.5, mode="test", action_type="continuous")
+    env = HEMS(num_devices=3, dt=0.5, mode="test", action_type="continuous")
 
     key, reset_key = jax.random.split(key)
     obs, state = env.reset(reset_key, data_idx=2)
