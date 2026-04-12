@@ -39,7 +39,7 @@ class State:
 @struct.dataclass
 class BlockStepResult:
     """Standardized output from any agent's step function."""
-    next_phys_state: jnp.ndarray  # The new physical state value (e.g. SoC or Gen_P)
+    next_phys_state: tuple[chex.Array, chex.Array, chex.Array] | chex.Array  # The new physical state value (e.g. SoC or Gen_P)
     reward: chex.Array               # The calculated local reward
     net_load_contrib: chex.Numeric = 0.0      # The power contribution to net load (+Cons, -Gen)
     actual_power: chex.Numeric = 0.0
@@ -58,19 +58,18 @@ class BlockStepResult:
 def interpretable_efficiency_curve(x: chex.Array, eta_1: float, eta_0: float, k: float) -> chex.Array:
     """
     Args:
-        x: normalized power [-1, 1]
+        x: normalized power in [-1, 1]
         eta_1: actual efficiency at full load (|x| = 1)
-        eta_0: actual efficiency at zero power (|x| → 0)
-        k: controls the position of the decay inflection point
-           (k > 0; the larger it is, the longer the high-efficiency range is maintained)
+        eta_0: actual efficiency close to zero power (|x| → 0)
+        k: decay-shape parameter; larger k keeps efficiency high over a wider range
 
     Returns:
         Efficiency curve
     """
-    # To avoid ambiguity in direction when x = 0, take the absolute value to enforce symmetric behavior
+    # Use the absolute value so the curve is symmetric for charge and discharge.
     x_abs = jnp.abs(x)
     
-    # Core formula (ensures eta = eta_1 when x = 1, and eta = eta_0 when x = 0)
+    # Apply the closed-form curve so x=1 maps to eta_1 and x=0 maps to eta_0.
     numerator = 1 - jnp.exp(-k * x_abs)
     denominator = 1 - jnp.exp(-k)
     
@@ -140,8 +139,6 @@ class BlockBattery:
         action = global_action[bat_idx]
         ctx_demand = global_state.demand[bat_idx]
         ctx_solar = global_state.solar[bat_idx]
-        ctx_p_imp = global_state.p_imp[bat_idx]
-        ctx_p_exp = global_state.p_exp[bat_idx]
         soc_t_source = getattr(global_state, "soc_t_penalty_coeff", 0.01)
         soc_end_source = getattr(global_state, "soc_end_penalty_coeff", 0.5)
         soc_t_penalty_coeff = jnp.asarray(soc_t_source, dtype=jnp.float32)
@@ -181,13 +178,9 @@ class BlockBattery:
         net_load_local = ctx_demand - ctx_solar + actual_power.sum()
         
         # 3. Reward Calculation
-        # 3.1 Economic Cost
-        imports = jax.nn.relu(net_load_local)
-        exports = jax.nn.relu(-net_load_local)
-        cost = (imports * ctx_p_imp - exports * ctx_p_exp) * self.dt
-        # add degradation cost proportional to energy throughput
+        # 3.1 Local Device Cost
+        # Grid import/export is accounted for once at the logical-agent meter in DistNetEnv.
         deg_cost = jnp.abs(actual_power) * self.deg_cost_coeff * self.dt
-        cost += deg_cost
         
         # 3.2 Step Penalty (Constraints)
         upper = jax.nn.relu(new_soc_unclipped - self.battery_capacity)
@@ -208,7 +201,7 @@ class BlockBattery:
         
         end_penalty = end_diff * soc_end_penalty_coeff * done
         
-        total_reward = (-cost - step_penalty - end_penalty).sum().astype(jnp.float32)
+        total_reward = (-deg_cost - step_penalty - end_penalty).sum().astype(jnp.float32)
 
         # normalise these violation so that 1 represents a 100% violation
         raw_soc_vio = raw_soc_vio / self.max_power / self.episode_length # divide by episode length to keep cumulative violation in [0, 1]
@@ -219,7 +212,7 @@ class BlockBattery:
             reward=total_reward,
             net_load_contrib = net_load_local, # Positive = Consumption
             actual_power=actual_power,
-            raw_cost=cost.astype(jnp.float32),
+            raw_cost=deg_cost.astype(jnp.float32),
             raw_soc_vio=raw_soc_vio.mean().astype(jnp.float32),
             raw_end_soc_vio=raw_end_soc_vio.mean().astype(jnp.float32),
             raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
@@ -289,8 +282,6 @@ class BlockGen:
         action = global_action[gen_idx]
         ctx_demand = global_state.demand[gen_idx]
         ctx_solar = global_state.solar[gen_idx]
-        ctx_p_imp = global_state.p_imp[gen_idx]
-        ctx_p_exp = global_state.p_exp[gen_idx]
         ramp_source = getattr(global_state, "ramp_penalty_coeff", self.ramp_penalty_coeff)
         ramp_penalty_coeff = jnp.asarray(ramp_source, dtype=jnp.float32)
         if ramp_penalty_coeff.ndim > 0:
@@ -317,22 +308,18 @@ class BlockGen:
         net_load_local = ctx_demand - ctx_solar - actual_power_gen.sum()
         
         # 3. Reward Calculation
-        # 3.1 Grid Exchange
-        imports = jnp.maximum(net_load_local, 0.0)
-        exports = -jnp.minimum(net_load_local, 0.0)
-        grid_cost = (imports * ctx_p_imp - exports * ctx_p_exp) * self.dt
-        
-        # 3.2 Fuel Cost
+        # 3.1 Fuel Cost
+        # Grid import/export is accounted for once at the logical-agent meter in DistNetEnv.
         fuel_cost = (self.cost_coeff_linear * actual_power_gen + \
                      self.cost_coeff_quad / self.p_max * (actual_power_gen**2)) * self.dt
         # jax.debug.print("{}, {}, {}", self.cost_coeff_linear, self.cost_coeff_quad, fuel_cost)
                      
-        # 3.3 Ramp Penalty (Soft constraint violation)
+        # 3.2 Ramp Penalty (Soft constraint violation)
         # Penalize if physics prevented reaching the desired target
         violation = jnp.abs(next_p_desired - actual_power_gen)
         ramp_pen = violation * ramp_penalty_coeff
         
-        total_reward = (-grid_cost - fuel_cost - ramp_pen).sum().astype(jnp.float32)
+        total_reward = (-fuel_cost - ramp_pen).sum().astype(jnp.float32)
 
         # normalise these violation so that 1 represents a 100% violation
         raw_ramp_vio = violation / ((self.ramp_up + self.ramp_down) / 2 * self.p_max * self.episode_length)
@@ -342,7 +329,7 @@ class BlockGen:
             reward=total_reward,
             net_load_contrib = net_load_local, 
             actual_power=actual_power_gen,
-            raw_cost=jnp.sum(grid_cost + fuel_cost).astype(jnp.float32),
+            raw_cost=jnp.sum(fuel_cost).astype(jnp.float32),
             raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
@@ -443,8 +430,6 @@ class BlockHeatPump:
         outdoor_temp = jnp.asarray(outdoor_temp, dtype=jnp.float32)
         demand = jnp.asarray(demand, dtype=jnp.float32)
         solar = jnp.asarray(solar, dtype=jnp.float32)
-        p_imp = jnp.asarray(p_imp, dtype=jnp.float32)
-        p_exp = jnp.asarray(p_exp, dtype=jnp.float32)
 
         power_cmd = self.decode_action(raw_action)
         power_cmd = jnp.asarray(power_cmd, dtype=jnp.float32).sum()
@@ -476,12 +461,9 @@ class BlockHeatPump:
         ) / cop_safe
 
         net_load_local = demand - solar + actual_power
-        imports = jax.nn.relu(net_load_local)
-        exports = jax.nn.relu(-net_load_local)
-        energy_cost = (imports * p_imp - exports * p_exp) * self.dt
-        # add degradation cost proportional to energy throughput
+        # Grid import/export is accounted for once at the logical-agent meter in DistNetEnv.
+        # Keep only the local heat-pump degradation term here.
         deg_cost = jnp.abs(actual_power) * self.deg_cost_coeff * self.dt
-        energy_cost += deg_cost
 
         # Keep violation logic on unclipped dynamics for optimization signal.
         comfort_vio = jax.nn.relu(comfort_lo - next_temp_unclipped) + jax.nn.relu(next_temp_unclipped - comfort_hi)
@@ -489,7 +471,7 @@ class BlockHeatPump:
         end_comfort_vio = jax.nn.relu(self.end_temp_target - next_temp) * done
         end_comfort_penalty = end_comfort_vio * comfort_end_penalty_coeff
 
-        reward = (-energy_cost - comfort_penalty - end_comfort_penalty).astype(jnp.float32)
+        reward = (-deg_cost - comfort_penalty - end_comfort_penalty).astype(jnp.float32)
 
         # normalise these violation so that 1 represents a 100% violation
         comfort_vio = comfort_vio / self.deadband / self.episode_length # divide by episode length to keep cumulative violation in [0, 1]
@@ -500,7 +482,7 @@ class BlockHeatPump:
             reward=reward.squeeze(),
             net_load_contrib=net_load_local.astype(jnp.float32),
             actual_power=actual_power.astype(jnp.float32),
-            raw_cost=energy_cost.astype(jnp.float32),
+            raw_cost=deg_cost.astype(jnp.float32),
             raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             # Keep legacy compatibility for shared violation plumbing.
             raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
@@ -604,7 +586,7 @@ class BlockNetwork:
     v_slack: float = 1.0
 
     # Topology Indices
-    agent_net_indices: chex.Array | None = None
+    agent_net_indices: chex.Array | list[int | None] | None = None
     agent_is_wye: chex.Array | None = None
     agent_is_del: chex.Array | None = None
     agent_connection_type: chex.Array | None = None
@@ -612,49 +594,88 @@ class BlockNetwork:
     non_zero_idx: chex.Array | None = None
 
     @classmethod
-    def create(cls, network_name: str, num_agents: int, seed: int = 42, 
-               v_min=0.95, v_max=1.05, i_limit=300.0,
-               vol_coeff=1e4, cur_coeff=1e3, episode_length=48.0) -> "BlockNetwork": 
+    def create(cls, network_name: str, num_devices: int, seed: int = 42, 
+               v_min: float = 0.95, v_max: float = 1.05, i_limit: float = 300.0,
+               vol_coeff: float = 1e4, cur_coeff: float = 1e3, episode_length: float = 48.0,
+               agent_net_indices: list[int | None] | None = None) -> "BlockNetwork": 
         """
-        Factory method to initialize the network and random agent placement.
+        Factory method to initialize the network and resolve agent placement.
         Must be called OUTSIDE of jax.jit (on CPU) during env __init__.
         """
-        import numpy as onp # Use numpy for one-time setup
+        # Use NumPy here because this one-time setup runs outside the JIT path.
+        import numpy as onp
         
-        # 1. Initialize Power Flow Model
+        # Build the feeder-specific three-phase power-flow model.
         pf_model = Network_3ph_jax(network_name=network_name)
+        # Apply the requested voltage bounds to the network model.
         pf_model.vmin = v_min
         pf_model.vmax = v_max
         
-        # 2. Extract Base Loads
+        # Read the base feeder load tensors from the network data.
         s_loads, s_wye, s_del = pf_model.get_zbus_pf_inps_from_bus_df()
         
-        # Scale down base load
+        # Scale down the static background load so flexible devices remain visible in the experiments.
         scale = 0.2
         base_sl = jax.device_put(s_loads * scale)
         base_sw = jax.device_put(s_wye * scale)
         base_sd = jax.device_put(s_del * scale)
         
-        # 3. Determine Valid Connections
+        # Find the phase indices that correspond to physically connected phases.
         Y_diag = pf_model.Y.diagonal()
         valid_indices = onp.where(onp.abs(Y_diag) > 1e-5)[0].tolist()
         if network_name == 'ieee123':
-            # only find indices where there are non-empty loads. This is particularly important for ieee123 as this network contains some fragile nodes
+            # Restrict placement to phases that also have non-trivial load on the fragile IEEE123 feeder.
             valid_indices = [idx for idx in valid_indices if onp.abs(s_loads[idx]) > 1e-3]
 
             print(f"Valid bus indices for agent placement: {valid_indices}, which has {len(valid_indices)} in total.")
+        # Read the bus connection type table used to derive wye/delta metadata.
         connects = pf_model.bus_df['connect'].values
         
-        # if len(valid_indices) < num_agents:
-        #      raise ValueError(f"Network too small ({len(valid_indices)} nodes) for {num_agents} agents.")
+        # Start from either user-provided placements or an all-random placeholder list.
+        if agent_net_indices is None:
+            requested_indices = [None] * num_devices
+        else:
+            # Copy the placement request so we can validate and fill it in place.
+            requested_indices = list(agent_net_indices)
+            if len(requested_indices) != num_devices:
+                raise ValueError(
+                    f"agent_net_indices must have length {num_devices}, got {len(requested_indices)}."
+                )
 
-        # 4. Random Placement
+        # Use a set for fast membership checks during explicit placement validation.
+        valid_index_set = {int(idx) for idx in valid_indices}
+        # Store the final resolved phase index for each agent/device.
+        chosen_indices: list[int | None] = [None] * num_devices
+        # Track only those positions that still need random sampling.
+        missing_positions = []
+        for agent_idx, net_idx in enumerate(requested_indices):
+            # Leave unspecified placements to the random sampler below.
+            if net_idx is None:
+                missing_positions.append(agent_idx)
+                continue
+            # Normalize any provided index to a Python int before validation.
+            net_idx = int(net_idx)
+            if net_idx not in valid_index_set:
+                raise ValueError(
+                    f"Invalid net_index={net_idx} for agent_{agent_idx} on network {network_name}. " +
+                    f"Valid indices are drawn from {valid_indices}."
+                )
+            # Accept explicit valid placements exactly as provided by the user.
+            chosen_indices[agent_idx] = net_idx
+
+        # Use the configured seed so partially random placements are reproducible.
         rng = onp.random.RandomState(seed)
-        sample_replace = True if len(valid_indices) < num_agents else False
-        chosen_indices = rng.choice(valid_indices, size=num_agents, replace=sample_replace)
+        if missing_positions:
+            # Sample with replacement only if the feeder has fewer valid indices than missing agents/devices.
+            sample_replace = len(valid_indices) < len(missing_positions)
+            sampled_indices = rng.choice(valid_indices, size=len(missing_positions), replace=sample_replace)
+            for agent_idx, net_idx in zip(missing_positions, sampled_indices):
+                chosen_indices[agent_idx] = int(net_idx)
+
+        # Convert the resolved placements to a dense integer array for JAX.
+        chosen_indices: onp.ndarray = onp.asarray(chosen_indices, dtype=onp.int32)
         agent_net_indices = jax.device_put(jnp.array(chosen_indices, dtype=jnp.int32))
-        
-        # Create Phase Masks
+        # Build a lookup from flattened phase index to bus connection type.
         conn_dict = {} 
         for i in range(1, len(pf_model.bus_df)):
             c = connects[i]
@@ -662,9 +683,11 @@ class BlockNetwork:
             for off in range(3):
                 conn_dict[b+off] = c
                 
+        # Derive per-agent/device connection flags from the resolved placements.
         is_wye = [conn_dict.get(idx, 'Y') == 'Y' for idx in chosen_indices]
         is_del = [conn_dict.get(idx, 'Y') == 'D' for idx in chosen_indices]
         
+        # Move the connection flags onto the device/JAX side.
         agent_is_wye = jax.device_put(jnp.array(is_wye, dtype=jnp.float32))
         agent_is_del = jax.device_put(jnp.array(is_del, dtype=jnp.float32))
         
@@ -725,12 +748,12 @@ class BlockNetwork:
         """
         Runs the Physics Engine.
         Args:
-            agent_loads: Complex power (VA) consumption of each agent. [N_agents]
+            agent_loads: Complex power (VA) consumption of each connected device. [N_devices]
             pf_method: 'no_grad' (Standard ZBus), 'gmres_solver' (Implicit), 'direct_unfold' (Scan Unroll), or None (Default Imp).
         Returns:
             v_mag: Voltage magnitude vector (all nodes)
             i_mag: Line current magnitude vector
-            v_agent: Voltage magnitudes at specific agent locations
+            v_agent: Voltage magnitudes at the selected device locations
         """
         voltage_penalty_coeff = state.voltage_penalty_coeff
 
