@@ -1,0 +1,14 @@
+version = 1
+
+[[annotations]]
+path = "src/sageflex/**/ninja_*"
+SPDX-FileCopyrightText = "Stefan Pfenninger and Iain Staffell, Renewables.ninja"
+SPDX-License-Identifier = "CC-BY-NC-4.0"
+
+[[annotations]]
+path = "src/sageflex/**/agile-*"
+SPDX-FileCopyrightText = "Octopus Energy Ltd"
+SPDX-License-Identifier = "LicenseRef-Octopus-Agile"
+# License terms are not formally published. Octopus Energy has indicated
+# willingness to allow re-use of Agile tariff data for non-commercial and
+# educational purposes. See: https://octopus.energy/blog/agile-smart-home-diy
