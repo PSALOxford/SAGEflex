@@ -82,7 +82,7 @@ def main():
     print("--- Preparing to launch E-PyMARL ---")
     print(f"Executing: python {' '.join(argv)}")
     print("------------------------------------")
-    
+
     sys.path.insert(0, os.path.join(repo_root, "src"))
     argv_bak = sys.argv[:]
     sys.argv = argv

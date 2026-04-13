@@ -127,11 +127,11 @@ class SimpleHEMS_d(gym.Env):
         Concatenates all agent observations along with the substation power.
         """
         t_safe = min(self.state.t, self.episode_length - 1)
-        
+
         time_step_norm = self.state.t / float(self.episode_length)
         all_soc_norm = self.state.soc / self.battery_capacity
         all_net_demand_norm = (self.demand_profile[:, t_safe] - self.solar_profile[:, t_safe]) / self.max_power
-        
+
         state = np.concatenate([
             [time_step_norm],
             all_soc_norm,
@@ -140,7 +140,7 @@ class SimpleHEMS_d(gym.Env):
             [self.export_price[t_safe]],
             [self.state.substation_power / self.substation_cap]
         ]).astype(np.float32)
-        
+
         return state
 
     def get_state_size(self) -> int:
@@ -231,7 +231,7 @@ class SimpleHEMS_d(gym.Env):
 
         if terminated and self._record and self._record_path:
             self.save_rollout()
-            
+
         return tuple(obs), reward.astype(np.float32), terminated, truncated, info
 
     # ---------- helpers ----------
@@ -266,11 +266,11 @@ class SimpleHEMS_d(gym.Env):
     def _generate_demand_profile(self, import_price: np.ndarray) -> np.ndarray:
         dem = (import_price * 4.0).astype(np.float32)
         return np.tile(dem[None, :], (self.num_agents, 1))
-        
+
     def _indices_to_power(self, indices: np.ndarray) -> np.ndarray:
         mults = SimpleHEMS_d.ACTION_MULTS[indices]  # shape (n_agents,)
         return mults * self.max_power               # kW, signed
-        
+
     def save_rollout(self):
         """Saves the recorded episode data to a file."""
         if not self._record_path:
@@ -313,7 +313,7 @@ class SimpleHEMS_d(gym.Env):
     def plot_rollout(self, soc_hist, power_hist, reward_hist, solar_hist, demand_hist, substation_power_hist, save_path="trained_policy_rollout_ep.png"):
         import numpy as _np
         import matplotlib.pyplot as plt
-        
+
         # Convert lists of arrays to single numpy arrays if they aren't already
         soc_hist = _np.asarray(soc_hist); power_hist = _np.asarray(power_hist)
         reward_hist = _np.asarray(reward_hist); solar_hist = _np.asarray(solar_hist)
@@ -380,7 +380,7 @@ class SimpleHEMS_d(gym.Env):
 
         fig.suptitle("Agent Behaviours (Discrete Actions, NumPy/Gymnasium)", y=0.98)
         plt.tight_layout(rect=(0, 0, 1, 0.96))
-        
+
         # Use the provided save_path argument
         final_save_path = save_path if save_path is not None else "trained_policy_rollout_ep.png"
         plt.savefig(final_save_path, dpi=150)
@@ -437,14 +437,14 @@ def plot_main():
             action_indices = np.where(avail_actions[agent_idx] == 1)[0]
             action_idx = rng.choice(action_indices)
             actions.append(action_idx)
-        
+
         # We need to record the commanded power for this step
         commanded_power = unwrapped_env._indices_to_power(np.array(actions, dtype=np.int64))
         power_hist.append(commanded_power)
 
         # Step the environment
         obs, reward, terminated, truncated, info = env.step(tuple(actions))
-        
+
         # Record the rewards received after the step
         reward_hist.append(reward.copy()) # reward is already a numpy array
 
@@ -453,7 +453,7 @@ def plot_main():
         if terminated or truncated:
             print("Episode finished.")
             break
-            
+
     # --- RE-ADD PLOTTING CALL ---
     print("Simulation finished. Generating plot...")
     # Convert lists of arrays into single large numpy arrays for plotting
