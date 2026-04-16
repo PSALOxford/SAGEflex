@@ -753,16 +753,6 @@ class DistNetEnv(SAGEflexBase):
         # test_prop: scalar float
         # mode: scalar string
         """Load and normalize exogenous profiles used by reset() and get_obs()."""
-        self.import_price, self.export_price = self.generate_price_profile_simple()
-        # self.solar_profile = self.generate_solar_profile_simple()
-        # self.demand_profile = self.generate_demand_profile_simple(self.import_price)
-        # self.outdoor_temp_profile = self.generate_outdoor_temperature_profile_oxford()
-
-        # self.import_price, self.export_price = self.generate_price_profile_real()
-        # self.solar_profile = self.generate_solar_profile_real()
-        # # self.demand_profile = self.generate_demand_profile_real() # need to upload a seperate large demand profile file to replace this, which is currently generated from the price profile for testing purposes
-        # self.demand_profile = self.generate_demand_profile_simple(self.import_price)
-        # self.outdoor_temp_profile = self.generate_outdoor_temperature_profile_real()
 
         provider = InMemoryEpisodeProvider(
             num_devices=self.num_devices,
