@@ -66,6 +66,8 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         export_price = export_price[: self.data_size]
 
         # for axis 1, we need to repeat it to the number of agents
+        # TODO: This seems highly inefficient. If the price is the same for all agents, we should just keep it as (Data, Time) and broadcast in the env.
+        # Is is possible that different agents have different prices? If so, this approach is fine, but we should consider generating different price profiles for each agent instead of just repeating the same one.
         import_price = import_price[:, None, :].repeat(self.num_devices, axis=1)
         export_price = export_price[:, None, :].repeat(self.num_devices, axis=1)
 
