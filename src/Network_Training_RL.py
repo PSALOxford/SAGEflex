@@ -4,7 +4,7 @@ Multi-Agent RL + Dual Ascent for HEMS with Actor-Critic Networks.
 
 Supports three algorithms:
   - ippo: Independent PPO (decentralized actor + decentralized critic)
-  -     : Multi-Agent PPO with single global value (shared by all agents)
+  - mappo_homo: Multi-Agent PPO with single global value (shared by all agents)
   - mappo_het: Multi-Agent PPO with shared critic params but agent-dependent values
 """
 
