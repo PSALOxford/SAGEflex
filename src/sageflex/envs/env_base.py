@@ -17,7 +17,7 @@ from ..jaxmarl_util.multi_agent_env import MultiAgentEnv
 from .env_blocks import BlockBattery, BlockGen, BlockHeatPump
 
 # =============================================================================
-# 1. State & Params Definition 
+# 1. State & Params Definition
 # =============================================================================
 
 @struct.dataclass
@@ -28,15 +28,15 @@ class EnvParams:
 @struct.dataclass
 class State:
     """Global System State"""
-    data_idx: int         
-    t: int                 
-    step_count: int        
+    data_idx: int
+    t: int
+    step_count: int
     soc: chex.Array        # [N]
     gen_p_prev: chex.Array # [N]
-    substation_power: float 
-    min_voltage: float     
+    substation_power: float
+    min_voltage: float
     max_voltage: float
-    max_line_loading: float 
+    max_line_loading: float
 
 # =============================================================================
 # 2. The Abstract Base Class (The Heavy Lifter)
@@ -47,18 +47,18 @@ class SAGEflexBase(MultiAgentEnv):
         self,
         # Universal Configuration Interface: List of Dicts
         agent_configs: list[dict[str, Any]] | None = None,
-        
+
         hours: int = 24,
         dt: float = 0.25,
         data_size: int = 30,
         test_prop: float = 0.2,
         mode: str = "train",
-        network_seed: int = 42, 
+        network_seed: int = 42,
         network_name: str = 'ieee13',
         env_params: EnvParams = EnvParams(),
         # Add discrete/continuous toggle as backup default if config is missing it
         action_type: str = "continuous",
-        
+
         # Fallback defaults if simple initialization is desired
         num_devices: int = 3
     ):
@@ -78,7 +78,7 @@ class SAGEflexBase(MultiAgentEnv):
         # use default configs if none provided
         if agent_configs is None:
             agent_configs = self._get_default_configs(num_devices, action_type)
-            
+
         self.num_devices = len(agent_configs)
         self.device_agents = [f"device_{i}" for i in range(self.num_devices)]
 
@@ -104,8 +104,8 @@ class SAGEflexBase(MultiAgentEnv):
             self.device_agents[i]: self.all_device_instances[i].get_action_space()
             for i in range(self.num_devices)
         }
-        
-        
+
+
     def _get_default_configs(self, num_devices, action_type):
         """Helper to create standard heterogeneous battery configs with random efficiency curves"""
         eta_1_chg_opts = onp.linspace(88, 92, 10)
@@ -355,7 +355,7 @@ class SAGEflexBase(MultiAgentEnv):
     # Common Helpers
     def action_space(self, agent: str) -> Box:
         return self.action_spaces[agent]
-    
+
     def scaleback_action(self, actions: dict[str, chex.Array]) -> chex.Array:
         """
         Decodes raw actions -> physical power (kW), aligned with DistNetEnv utility.
@@ -379,18 +379,21 @@ class SAGEflexBase(MultiAgentEnv):
             power_vals = power_vals.at[self.gen_indices].set(p)
 
         return power_vals
-    
+
     def _interp_profile(self, raw_profile: onp.ndarray, axis: int) -> jnp.ndarray:
         x_orig = onp.arange(raw_profile.shape[axis], dtype=onp.float32)
         x_target = onp.linspace(0, raw_profile.shape[axis]-1, num=self.episode_length, dtype=onp.float32)
         interp_fn = lambda d: onp.interp(x_target, x_orig, d)
         interp_profile = onp.apply_along_axis(interp_fn, axis=axis, arr=raw_profile)
         return jnp.asarray(interp_profile)
-    
+
+    def _load_data_file(self, filename: str) -> onp.ndarray:
+        file_location = Path(files("sageflex.data").joinpath("envs", filename))
+        return onp.load(file_location)
+
     def generate_price_profile_real(self) -> tuple[jnp.ndarray, jnp.ndarray]:
         # get the location of the current file
-        file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_agile_data.npy"))
-        arr = onp.load(file_location)
+        arr = self._load_data_file("processed_reshaped_agile_data.npy")
         import_price = arr[0] # shape (N_day, 48)
         export_price = arr[1] # shape (N_day, 48)
         # interpolate to match episode_length
@@ -405,10 +408,9 @@ class SAGEflexBase(MultiAgentEnv):
         export_price = export_price[:, None, :].repeat(self.num_devices, axis=1)
 
         return import_price, export_price
-    
+
     def generate_solar_profile_real(self) -> jnp.ndarray:
-        file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_pv_data.npy"))
-        solar_profile = onp.load(file_location)
+        solar_profile = self._load_data_file("processed_reshaped_pv_data.npy")
         solar_profile = self._interp_profile(solar_profile, axis=1)
         solar_profile = solar_profile[:self.data_size]
         solar_profile = solar_profile[:, None, :].repeat(self.num_devices, axis=1)
@@ -424,10 +426,9 @@ class SAGEflexBase(MultiAgentEnv):
         )
         solar_profile = solar_profile * step_scale
         return solar_profile
-    
+
     def generate_demand_profile_real(self) -> jnp.ndarray:
-        file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_res_load_data.npy")) # shape (121 days, 2310 households, 48)
-        demand_profile = onp.load(file_location)
+        demand_profile = self._load_data_file("processed_reshaped_res_load_data.npy") # shape (121 days, 2310 households, 48)
         # select a random subset of households for our agents
         onp.random.seed(self.network_seed) # for reproducibility
         selected_households = onp.random.choice(demand_profile.shape[1], size=self.num_devices, replace=False)
@@ -439,15 +440,14 @@ class SAGEflexBase(MultiAgentEnv):
         # scale by max_power_list to get physical units (kW)
         demand_profile = demand_profile * self.max_power_list.reshape([1, self.num_devices, 1])
         return demand_profile
-    
+
     def generate_outdoor_temperature_profile_real(self) -> jnp.ndarray:
-        file_location = Path(files("sageflex.data").joinpath('envs', "processed_reshaped_temp_data.npy")) # shape (N_day, 48)
-        temp_profile = onp.load(file_location)
+        temp_profile = self._load_data_file("processed_reshaped_temp_data.npy")
         temp_profile = self._interp_profile(temp_profile, axis=1)
         temp_profile = temp_profile[:self.data_size]
         temp_profile = temp_profile[:, None, :].repeat(self.num_devices, axis=1)
         return jnp.asarray(temp_profile, dtype=jnp.float32)
-    
+
     def generate_price_profile_simple(self) -> tuple[jnp.ndarray, jnp.ndarray]:
         import_price = jnp.array([0.2]*5 + [0.6]*2 + [0.9]*2 + [0.6]*3 + [0.4]*3 + [0.6]*3 + [0.9]*2 + [0.6]*2 + [0.2]*2)
         import_price = jnp.repeat(import_price, int(round(1/self.dt)))
@@ -481,8 +481,8 @@ class SAGEflexBase(MultiAgentEnv):
     def generate_demand_profile_simple(self, import_price: jnp.ndarray) -> jnp.ndarray:
         # the output shape should be (Data, Agent, Time)
         base_shape = import_price / import_price.max()  # shape (Data, Agent, Time)
-        
-        demand_scaler = self.solar_profile.max(axis=[0,2]) * 0.3
+
+        demand_scaler = self.solar_profile.max(axis=[0, 2]) * 0.3
         demand_profile = base_shape * demand_scaler[None, :, None]
 
         profile_seed = int(getattr(self, "profile_seed", 42))
@@ -490,7 +490,7 @@ class SAGEflexBase(MultiAgentEnv):
 
         random_factors = jax.random.uniform(key, shape=demand_profile.shape, minval=0.7, maxval=1.3)
         demand_profile = demand_profile * random_factors
-        
+
         return demand_profile
 
     def generate_outdoor_temperature_profile_oxford(self, csv_filename: str = "ninja_temp_oxford_2019_raw.csv") -> jnp.ndarray:
@@ -524,7 +524,7 @@ class SAGEflexBase(MultiAgentEnv):
 
         profile = interp[:, None, :].repeat(self.num_devices, axis=1)  # [Data, Device, Time]
         return jnp.asarray(profile, dtype=jnp.float32)
-    
+
     def _plot_rollout(
         self,
         soc_hist,
@@ -662,7 +662,7 @@ class SAGEflexBase(MultiAgentEnv):
             ax_volt_a.set_ylabel("Phase A (p.u.)")
             ax_volt_a.set_xlabel("Time step")
             ax_volt_a.grid(True)
-            
+
             # Phase B
             ax_volt_b.fill_between(timesteps, v_min_B_hist[:T], v_max_B_hist[:T], color='green', alpha=0.3, label="Voltage Range")
             ax_volt_b.axhline(self.network.v_min, color='r', linestyle='--')
@@ -670,7 +670,7 @@ class SAGEflexBase(MultiAgentEnv):
             ax_volt_b.set_ylabel("Phase B (p.u.)")
             ax_volt_b.set_xlabel("Time step")
             ax_volt_b.grid(True)
-            
+
             # Phase C
             ax_volt_c.fill_between(timesteps, v_min_C_hist[:T], v_max_C_hist[:T], color='orange', alpha=0.3, label="Voltage Range")
             ax_volt_c.axhline(self.network.v_min, color='r', linestyle='--')
