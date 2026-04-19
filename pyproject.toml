@@ -45,6 +45,7 @@ dev = [
 testpaths = ["tests/unit"]
 
 [tool.basedpyright]
+reportUnannotatedClassAttribute = "none"
 reportUnknownArgumentType = "none"
 reportUnknownVariableType = "none"
 reportUnknownMemberType = "none"
