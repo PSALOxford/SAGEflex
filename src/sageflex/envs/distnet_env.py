@@ -23,7 +23,7 @@ from .registry import register_env
 class EnvParams:
     """Contain all required hyperparameters"""
     # Network Constraints
-    line_amp_limit: float = 300.0  
+    line_amp_limit: float = 300.0
     v_min: float = 0.95
     v_max: float = 1.05
     capacity_scaler: float | None = None
@@ -45,26 +45,26 @@ class State:
     Global System State.
     For agents that don't use a specific field, it serves as padding.
     """
-    data_idx: int         
-    t: int                 
-    step_count: int        
-    soc: chex.Array        
+    data_idx: int
+    t: int
+    step_count: int
+    soc: chex.Array
     indoor_temp: chex.Array
-    gen_p_prev: chex.Array 
+    gen_p_prev: chex.Array
     outdoor_temp: chex.Array
-    substation_power: chex.Array 
+    substation_power: chex.Array
     v_min_A: float
     v_max_A: float
     v_min_B: float
     v_max_B: float
     v_min_C: float
     v_max_C: float
-    max_line_loading: float 
-    demand: chex.Array 
-    solar: chex.Array 
-    p_imp: chex.Array 
-    p_exp: chex.Array 
-    episode_length: int 
+    max_line_loading: float
+    demand: chex.Array
+    solar: chex.Array
+    p_imp: chex.Array
+    p_exp: chex.Array
+    episode_length: int
     # --- Penalty Coefficients ---
     soc_t_penalty_coeff: float = 0.0
     soc_end_penalty_coeff: float = 0.0
@@ -424,13 +424,13 @@ class DistNetEnv(SAGEflexBase):
         self,
         # Universal Configuration Interface: List of Dicts
         agent_configs: list[dict[str, Any]] | None = None,
-        
+
         hours: int = 24,
         dt: float = 0.25,
         data_size: int = 30,
         test_prop: float = 0.2,
         mode: str = "train",
-        network_seed: int = 42, 
+        network_seed: int = 42,
         network_name: str = 'ieee13',
         env_params: EnvParams = EnvParams(),
         # Add discrete/continuous toggle as backup default if config is missing it
@@ -596,7 +596,7 @@ class DistNetEnv(SAGEflexBase):
         if self.mode == 'train':
             # Use the default differentiable method configured in the network class
             # (or we could expose a config for this)
-            self.pf_method = None 
+            self.pf_method = None
         else:
             # Test mode: Use standard fast power flow (no gradients, while_loop)
             self.pf_method = 'no_grad'
@@ -616,7 +616,7 @@ class DistNetEnv(SAGEflexBase):
         # self.demand_profile = self.generate_demand_profile_real() # need to upload a seperate large demand profile file to replace this, which is currently generated from the price profile for testing purposes
         self.demand_profile = self.generate_demand_profile_simple(self.import_price)
         self.outdoor_temp_profile = self.generate_outdoor_temperature_profile_real()
-        
+
         # Casting
         self.import_price = self.import_price.astype(jnp.float32)
         self.export_price = self.export_price.astype(jnp.float32)
@@ -634,21 +634,21 @@ class DistNetEnv(SAGEflexBase):
         self.import_price_min = self.import_price[norm_data_id].min()
         self.export_price_max = self.export_price[norm_data_id].max()
         self.export_price_min = self.export_price[norm_data_id].min()
-        
+
         net_demand = self.demand_profile[norm_data_id] - self.solar_profile[norm_data_id]
         self.net_demand_max = net_demand.max(axis=(0,2)) # max across time and profiles, for each agent
         self.net_demand_min = net_demand.min(axis=(0,2))
 
         self.outdoor_temp_max = self.outdoor_temp_profile[norm_data_id].max()
         self.outdoor_temp_min = self.outdoor_temp_profile[norm_data_id].min()
-        
+
         if mode == "train":
             s = slice(0, self.train_size)
             self.data_size_eff = self.train_size
         else:
             s = slice(self.train_size, self.data_size)
             self.data_size_eff = self.test_size
-            
+
         self.import_price = self.import_price[s]
         self.export_price = self.export_price[s]
         self.solar_profile = self.solar_profile[s]
@@ -684,7 +684,7 @@ class DistNetEnv(SAGEflexBase):
             p_exp=jnp.asarray(p_exp, dtype=dtype),
             episode_length=self.episode_length
         )
-    
+
     def _default_init_state_arrays(
         self,
         perturb: bool = True,
@@ -701,7 +701,7 @@ class DistNetEnv(SAGEflexBase):
         init_indoor_temp = jnp.array([cfg.get("theta_r", 0) for cfg in self.device_configs], dtype=jnp.float32)
         init_gen_p = jnp.array([cfg.get("p_min", 0) * capacity_scaler for cfg in self.device_configs], dtype=jnp.float32)
         if perturb:
-            # add some perturbation to make it more interesting for training. 
+            # add some perturbation to make it more interesting for training.
             minval = -0.5 # 50%
             maxval = 0.8 # 80%
 
@@ -723,7 +723,7 @@ class DistNetEnv(SAGEflexBase):
             init_soc = jnp.clip(init_soc, bat_cap_min, bat_cap_max)
             init_indoor_temp = jnp.clip(init_indoor_temp, hp_temp_min, hp_temp_max)
             init_gen_p = jnp.clip(init_gen_p, gen_p_min, gen_p_max)
-        
+
         return (init_soc, init_indoor_temp, init_gen_p)
 
     @partial(jax.jit, static_argnums=(0,))
@@ -752,11 +752,11 @@ class DistNetEnv(SAGEflexBase):
             gen_p=init_state_arrays[2],
             outdoor_temp=self.outdoor_temp_profile[data_idx, :, 0],
             sub_power=0.0,
-            v_min_A=1.0, 
+            v_min_A=1.0,
             v_max_A=1.0,
-            v_min_B=1.0, 
+            v_min_B=1.0,
             v_max_B=1.0,
-            v_min_C=1.0, 
+            v_min_C=1.0,
             v_max_C=1.0,
             line_load=0.0,
             demand=self.demand_profile[data_idx, :, 0],
@@ -782,12 +782,12 @@ class DistNetEnv(SAGEflexBase):
         # battery block batch -> heat-pump block batch -> generator block batch -> network block.
         # Convert grouped agent actions into one flat action per concrete device.
         raw_action_batch = self._agent_actions_to_device_actions(actions)
-        
+
         # Initialize the next physical state with the current values.
         next_soc = state.soc
         next_indoor_temp = state.indoor_temp
         next_gen_p = state.gen_p_prev
-        
+
         # Prepare per-device result tensors, then aggregate them back to grouped
         # agents after the typed block updates have finished.
         device_net_load_contribs = jnp.zeros(self.num_devices, dtype=jnp.float32)
@@ -798,7 +798,7 @@ class DistNetEnv(SAGEflexBase):
         device_raw_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
         device_raw_end_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
         device_raw_ramp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        
+
         # Raw Violation Accumulators (keep float32 to avoid dtype drift into trainer dual vars)
         total_raw_cost_local = jnp.asarray(0.0, dtype=jnp.float32)
         total_raw_cost_bat = jnp.asarray(0.0, dtype=jnp.float32)
@@ -811,22 +811,22 @@ class DistNetEnv(SAGEflexBase):
         total_raw_ramp_vio_gen = jnp.asarray(0.0, dtype=jnp.float32)
 
         # ==== this block corresponds to the "Battery block batch parallel within type" step in software_structure.md
-        
+
         # Run the battery block batch in parallel over the concrete battery devices.
         if self.batched_batteries is not None:
             # Select the concrete battery indices in the flattened device list.
             bat_idc = self.bat_indices
-            
+
             # Vectorize the battery step over the battery batch while sharing the global state/actions.
             v_step_bat = jax.vmap(BlockBattery.step, in_axes=(0, None, None, 0))
-            
+
             res_bat = v_step_bat(
                 self.batched_batteries,
                 state,
                 raw_action_batch,
                 bat_idc
             )
-            
+
             # Apply the battery batch outputs to the shared device tensors and raw trainer metrics.
             (
                 next_soc,
@@ -925,17 +925,17 @@ class DistNetEnv(SAGEflexBase):
         if self.batched_gens is not None:
             # Select the concrete generator indices in the flattened device list.
             gen_idc = self.gen_indices
-            
+
             # Vectorize the generator step over the generator batch.
             v_step_gen = jax.vmap(BlockGen.step, in_axes=(0, None, None, 0))
-            
+
             res_gen = v_step_gen(
                 self.batched_gens,
                 state,
                 raw_action_batch,
                 gen_idc,
             )
-            
+
             # Apply the generator batch outputs to the shared device tensors and raw trainer metrics.
             (
                 next_gen_p,
@@ -978,16 +978,16 @@ class DistNetEnv(SAGEflexBase):
         # ==== this block corresponds to the "Network / Physics Blocks" step in software_structure.md
         # Convert active-power-like device contributions into complex nodal injections in VA.
         device_net_load_contribs_va = (device_net_load_contribs + 0.2j * device_net_load_contribs).astype(jnp.complex64) * 1000.0
-        
+
         # Run the network block once after all typed device batches have updated.
         res_network = self.network.step(state, device_net_load_contribs_va, pf_method=self.pf_method)
         v_mag, i_mag, v_local_obs = res_network.next_phys_state
         substation_power = res_network.net_load_contrib
         line_load = res_network.actual_power
-        
+
         # Keep the scalar global voltage violation as a float32 trainer signal.
         total_raw_voltage_vio = jnp.asarray(res_network.raw_voltage_vio, dtype=jnp.float32)
-        
+
         # ==== this block corresponds to the "Accounting and evaluation compute costs and violations" step in software_structure.md
         # First compute the agent meter bill from the netted home import/export power.
         agent_net_load_contribs = self._sum_devices_to_agents(device_net_load_contribs)
@@ -1010,12 +1010,12 @@ class DistNetEnv(SAGEflexBase):
         agent_raw_temp_vio = self._sum_devices_to_agents(device_raw_temp_vio)
         agent_raw_end_temp_vio = self._sum_devices_to_agents(device_raw_end_temp_vio)
         agent_raw_ramp_vio = self._sum_devices_to_agents(device_raw_ramp_vio)
-        
+
         # Clamp the next time index to stay within profile bounds when reading exogenous data.
         t_safe = jnp.clip(state.t+1, 0, self.episode_length - 1)
         # Keep the same day/profile index for the next state.
         d_safe = state.data_idx
-        
+
         # Restrict the voltage summary to valid non-zero network phases.
         v_valid = v_mag[self.network.non_zero_idx]
         # Slice phase-A voltages while masking the other phases with NaN.
@@ -1047,19 +1047,19 @@ class DistNetEnv(SAGEflexBase):
             p_imp=self.import_price[d_safe, :, t_safe],
             p_exp=self.export_price[d_safe, :, t_safe],
         )
-        
+
         # Terminate the episode once the time index reaches the configured horizon.
         done = next_state.t >= self.episode_length
         # Broadcast the same done flag to all agents for the MARL API.
         dones = {a: done for a in self.agents}
         dones["__all__"] = done
-        
+
         # Protect normalization scalars against empty typed fleets and zero mean power.
         mean_power_scale = jnp.maximum(self.max_power_list.mean(), jnp.asarray(1e-6, dtype=jnp.float32))
         bat_denom = jnp.asarray(max(1, self.n_bat), dtype=jnp.float32)
         hp_denom = jnp.asarray(max(1, self.n_hp), dtype=jnp.float32)
         gen_denom = jnp.asarray(max(1, self.n_gen), dtype=jnp.float32)
-        
+
         # ==== this block corresponds to the "Map results back to agents" step in software_structure.md
         # Populate only the trainer-facing cost and violation signals.
         infos = {
@@ -1079,11 +1079,11 @@ class DistNetEnv(SAGEflexBase):
             "agent_raw_end_temp_vio": agent_raw_end_temp_vio,  # shape: (num_agents,)
             "agent_raw_ramp_vio": agent_raw_ramp_vio,  # shape: (num_agents,)
         }
-        
+
         # ==== this block corresponds to the "Structured Step Output next observations cost terms constraint violations metrics" step in software_structure.md
         # Build the next agent observations from the concrete-device local observations.
         obs_dict = self.get_obs(next_state, v_local_obs)
-        
+
         return obs_dict, next_state, {}, dones, infos
 
     def get_obs(self, state: State, voltage_obs: chex.Array) -> dict[str, chex.Array]:
@@ -1114,11 +1114,11 @@ class DistNetEnv(SAGEflexBase):
             jnp.asarray(1.0, dtype=jnp.float32),
             jnp.asarray(self.episode_length - t_safe, dtype=jnp.float32),
         ) / self.episode_length
-        
+
         # --- Resource Normalization ---
         # Normalize fields by their respective max capacities.
         # Since indices are exclusive, we can just add them up.
-        
+
         # Allocate one normalized resource feature per concrete device.
         norm_resource = jnp.zeros(self.num_devices, dtype=jnp.float32)
         # Allocate one urgency feature per concrete device.
@@ -1129,7 +1129,7 @@ class DistNetEnv(SAGEflexBase):
         pmaxs = self.max_power_list + 1e-5
         # Compute the local net demand signal seen by each concrete device.
         net_demand_raw = curr_demand - curr_solar
-        
+
         if self.batched_batteries is not None:
             # Select the concrete battery indices.
             b_idx = self.bat_indices
@@ -1164,10 +1164,9 @@ class DistNetEnv(SAGEflexBase):
         curr_outdoor_temp_norm = (curr_outdoor_temp - self.outdoor_temp_min) / (self.outdoor_temp_max - self.outdoor_temp_min + 1e-5)
 
         # Broadcast the normalized time step to every concrete device.
-        t_norm = jnp.full(
-            (self.num_devices,),
+        t_norm = jnp.broadcast_to(
             jnp.asarray(t_safe, dtype=jnp.float32) / jnp.asarray(self.episode_length, dtype=jnp.float32),
-            dtype=jnp.float32,
+            (self.num_devices,),
         )
 
         # Use half the admissible voltage band to normalize local voltage deviations around 1.0 p.u.
@@ -1177,7 +1176,7 @@ class DistNetEnv(SAGEflexBase):
         )
         # Normalize local voltage observations on a roughly unit scale.
         v_local_norm = (jnp.asarray(voltage_obs, dtype=jnp.float32) - 1.0) / voltage_half_band
-        
+
         # Stack the per-device observation features along the feature axis.
         obs_vecs = jnp.stack(
             [
@@ -1237,7 +1236,7 @@ def plot_main():
         gen_p_hist.append(state.gen_p_prev)
         solar_hist.append(env.solar_profile[data_idx, :, state.t])
         demand_hist.append(env.demand_profile[data_idx, :, state.t])
-        
+
         substation_power_hist.append(state.substation_power)
         v_min_A_hist.append(state.v_min_A)
         v_max_A_hist.append(state.v_max_A)
@@ -1248,25 +1247,25 @@ def plot_main():
 
         key, key_act = jax.random.split(key)
         key_act = jax.random.split(key_act, env.num_agents)
-        
+
         actions = {
             agent_id: env.action_space(agent_id).sample(key_act[j])
             for j, agent_id in enumerate(env.agents)
         }
-        
+
         key, step_key = jax.random.split(key)
         device_power, _ = env._compute_actual_power_from_actions(state, actions)
         obs, state, _, dones, _ = env.step_env(step_key, state, actions)
         power_hist.append(device_power)
-        
+
         if i % 20 == 0:
             print(f"Step {state.t}/{env.episode_length}...")
 
         if dones["__all__"]:
             break
-            
+
     print("Simulation finished.")
-    
+
     # Stack lists
     soc_hist = jnp.vstack(soc_hist).T
     indoor_temp_hist = jnp.vstack(indoor_temp_hist).T
@@ -1281,7 +1280,7 @@ def plot_main():
     v_max_B_hist = jnp.array(v_max_B_hist)
     v_min_C_hist = jnp.array(v_min_C_hist)
     v_max_C_hist = jnp.array(v_max_C_hist)
-    
+
     # DistNetEnv always exposes agents as ordered device groups, even when a group has one device.
     plot_grouped_rollout(
         env,
@@ -1302,8 +1301,7 @@ def plot_main():
     )
 
 
-from jax import config
 if __name__ == "__main__":
     # Disable JIT for easier debugging if needed, though plot_main works with JIT too
-    # config.update("jax_disable_jit", True) 
+    # config.update("jax_disable_jit", True)
     plot_main()
