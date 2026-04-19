@@ -19,6 +19,6 @@ dependencies:
   - chex=0.1.88
   - wandb
   - pip:
-      - flax==0.10.7
-      - jax[cuda12]==0.6.2
+      - flax
+      - jax[cuda12]==0.9.2
       - --extra-index-url https://download.pytorch.org/whl/cu126
