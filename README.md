@@ -13,9 +13,14 @@ SAGEflex is a multi-agent reinforcement learning project built on top of JaxMARL
 
 [uv](https://docs.astral.sh/uv/) is a fast Python package manager. Install it with:
 
+**Linux or macOS:**
 ```bash
-brew install uv  # macOS, using homebrew
-curl -LsSf https://astral.sh/uv/install.sh | sh  # otherwise, works everywhere
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+**Windows (PowerShell):**
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
 Then clone the repository and install dependencies:
@@ -23,8 +28,24 @@ Then clone the repository and install dependencies:
 ```bash
 git clone https://github.com/PSALOxford/SAGEflex
 cd SAGEflex
+```
+
+**CPU (Windows / macOS / Linux):**
+```bash
 uv sync --dev
 ```
+
+**GPU — CUDA 12 (Linux only):**
+```bash
+uv sync --dev --extra cuda12
+```
+
+**TPU (Linux only):**
+```bash
+uv sync --dev --extra tpu
+```
+
+> **Note:** JAX on Windows is experimental. CPU-only usage is supported but may have limitations. GPU/TPU acceleration is only available on Linux.
 
 ### conda
 
@@ -38,12 +59,11 @@ pip install -e .
 
 ## Training
 
-With uv, running a simple scenario (4 agents, home energy management,
-[config.yaml](config.yaml)). Larger configurations can be found
+With uv, running a simple scenario with configuration names
 in the [conf](./conf) folder.
 
 ```bash
-uv run src/train.py --config-name config.yaml
+uv run src/train.py --config-name ippo_ff_hems_c
 ```
 
 This will log Weights & Biases (wandb) output to the terminal:
