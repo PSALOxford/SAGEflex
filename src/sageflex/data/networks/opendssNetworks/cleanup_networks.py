@@ -1,5 +1,4 @@
-import os
-import sys
+import os, sys
 
 WD = os.path.dirname(sys.argv[0])
 
@@ -14,13 +13,13 @@ for i in range(1,11):
             os.remove(os.path.join(DN,'masterNetwork'+str(i)+'.dss'))
         except OSError:
             pass
-        
+
         # ALSO remove rogue .dbl + DSV files
         fileList = os.listdir(DN)
         for file in fileList:
             if file.endswith(".dbl") or file.endswith(".DSV"):
                 os.remove(os.path.join(DN,file))
-        
+
         for j in range(10):
             FDN = os.path.join( DN,'Feeder_'+str(j) )
             if os.path.exists(FDN):
