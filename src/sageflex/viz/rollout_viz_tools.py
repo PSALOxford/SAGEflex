@@ -30,7 +30,7 @@ def _uses_grouped_device_rollout(env) -> bool:
     return hasattr(env, "agent_device_indices") and hasattr(env, "device_display_names")
 
 
-def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: Optional[Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]] = None):
+def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None):
     """
     Collect one deterministic rollout for plotting.
 
@@ -333,7 +333,7 @@ def plot_rollout(env, rollout, data_idx, save_path):
         )
 
 
-def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_arrays: Optional[Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]] = None):
+def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None):
     data_idx = int(data_idx) % int(env.data_size_eff)
     print("\nRunning visualization rollout...")
     rollout = collect_rollout(env, action_fn, key, data_idx=data_idx, init_state_arrays=init_state_arrays)
@@ -446,7 +446,7 @@ def plot_rollout_from_cached_day(
             if count < N_plot:
                 selected_indices.append(idx)
                 type_counts[a_type] = count + 1
-        
+
         N = len(selected_indices)
         render_inline = bool(show and N <= 10)
         if show and not render_inline:
@@ -461,7 +461,7 @@ def plot_rollout_from_cached_day(
         hp_deadband_list = hp_deadband_list[selected_indices]
         gen_p_min_list = gen_p_min_list[selected_indices]
         gen_p_max_list = gen_p_max_list[selected_indices]
-        
+
         soc_hist = np.asarray(cache["soc_hist"][day], dtype=np.float32).T[selected_indices, :]
         indoor_temp_hist = np.asarray(cache["indoor_temp_hist"][day], dtype=np.float32).T[selected_indices, :]
         gen_p_hist = np.asarray(cache["gen_p_hist"][day], dtype=np.float32).T[selected_indices, :]
@@ -470,7 +470,7 @@ def plot_rollout_from_cached_day(
         demand_hist = np.asarray(cache["demand_hist"][day], dtype=np.float32).T[selected_indices, :]
         p_imp_hist = np.asarray(cache["p_imp_hist"][day], dtype=np.float32).T[selected_indices, :]
         p_exp_hist = np.asarray(cache["p_exp_hist"][day], dtype=np.float32).T[selected_indices, :]
-        
+
         # We no longer plot substation power, but we extract A/B/C voltages
         v_min_A_hist = np.asarray(cache["v_min_A_hist"][day], dtype=np.float32)
         v_max_A_hist = np.asarray(cache["v_max_A_hist"][day], dtype=np.float32)
