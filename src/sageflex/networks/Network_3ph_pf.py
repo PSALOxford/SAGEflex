@@ -199,7 +199,9 @@ class Network_3ph:
         #Default constructor, which sets up the IEEE 13 bus network
         self.Vslack = 4.16e3 #slack bus line-to-line voltage
         self.Vslack_ph = self.Vslack/np.sqrt(3) #slack bus phase voltage
-        self.N_iter = 10 #Z bus power flow iterations
+        self.N_iter = 30 #Z bus power flow iterations
+        self.tol_v = 1e-3
+        self.tol_i = 1e-3
         self.setup_network_ieee13() #by default set up the IEEE 13 bus network
         self.update_YandZ() #setup the Z and Y bus matricies
         #set bus voltage and line current limits
@@ -762,9 +764,6 @@ class Network_3ph:
             #update the bus voltages
             v[k,:] = np.matmul(self.Z,i_PQ[k-1,:]) + v0
             dv[k] = np.sum(np.abs(v[k,:]-v[k-1,:]))
-            if k == self.N_iter - 1 and dv[k] > 1e-3:
-                warnings.warn(f'Warning: Voltage change at the last iteration is {dv[k]}', RuntimeWarning)
-                #change in |V| sum during the iteration
             #update current injections
             for phase_i in range(self.Y.shape[0]):
                 if np.abs(v[k,phase_i]) > 0:
@@ -799,16 +798,21 @@ class Network_3ph:
                             - np.conj(S_PQ_del[phase_i-1]/
                                   (v[k,phase_i]-v[k,phase_i-1]))#c,b
             di[k] = np.sum(np.abs(i_PQ[k,:]-i_PQ[k-1,:])) #change in |I| sum during the iteration
+            if dv[k] <= self.tol_v and di[k] <= self.tol_i:
+                break
+
+        if k == self.N_iter - 1 and dv[k] > self.tol_v:
+            warnings.warn(f'Warning: Voltage change at the last iteration is {dv[k]}', RuntimeWarning)
 
         #elapsed = time.time() - t
         #print('Solution time: ' + str(elapsed))
         #t = time.time()
 
         #Results
-        self.i_PQ_iter = i_PQ
-        self.v_iter = v
-        self.dv_iter = dv
-        self.di_iter = di
+        self.i_PQ_iter = i_PQ[:k+1,:]
+        self.v_iter = v[:k+1,:]
+        self.dv_iter = dv[:k+1]
+        self.di_iter = di[:k+1]
         self.i_PQ_res = i_PQ[k,:] #current injections
         self.i_slack_res = np.matmul(self.Ysn,v[k,:]) \
                                + np.matmul(self.Yss,self.vs)
@@ -847,8 +851,9 @@ class Network_3ph:
         the results of zbus_pf().
 
         """
-        res_lines_columns = ['busA','busB','Sa','Sb','Sc','Ia','Ib','Ic','VAa',
-                             'VAb','VAc','VBa','VBb','VBc']
+        res_lines_columns = ['busA','busB','Sa','Sb','Sc','Ia','Ib','Ic',
+                             'Sa_rev','Sb_rev','Sc_rev','Ia_rev','Ib_rev','Ic_rev',
+                             'VAa','VAb','VAc','VBa','VBb','VBc']
         self.res_lines_df = pd.DataFrame(index = range(self.N_lines),
                                          columns = res_lines_columns)
         for line_ij in range(self.N_lines):
@@ -861,8 +866,8 @@ class Network_3ph:
             Yshunt = self.list_Yshunt[line_ij]
             v_i_abc = self.v_net_res[3*bus_i_id:3*(bus_i_id+1)]
             v_j_abc = self.v_net_res[3*bus_j_id:3*(bus_j_id+1)]
-            i_ij_abc = np.matmul(Yshunt,v_i_abc)+np.matmul(Yshunt,v_j_abc)\
-                            +np.matmul(Yseries,v_i_abc-v_j_abc)
+            # NOTE: the previous OPLEM line current calculation is incorrect, which is updated to the following
+            i_ij_abc = np.matmul(Yseries, v_i_abc - v_j_abc)
             #For apparent power calculations, need to divided
             #by 1e3 to go from current (A) * voltage (V) to S (kVA)
             self.res_lines_df.iloc[line_ij]= \
@@ -1474,6 +1479,10 @@ class Network_3ph:
                                                                         'Qb': 0, 'Qc': 100}, index=[0])], axis=0,
                                       ignore_index=True)
 
+    def setup_network_eulv(self, updateYZ: bool = True):
+        self.loadDssNetwork('eulv', updateYZ=updateYZ)
+        self.Vslack_ph = self.Vbase
+
     def setup_network_eulv_reduced(self, updateYZ=True):
         #path = os.path.dirname(os.path.abspath(__file__))
         #path = os.path.dirname(os.path.dirname(__file__))
@@ -1706,7 +1715,7 @@ class Network_3ph:
             else:
                 self.bus_df.iloc[i] = {'name': str(bus_name), 'number': i, 'v_base': self.Vslack_ph,
                                        'load_type': 'PQ' if i > 0 else 'S',
-                                       'connect': 'D', \
+                                       'connect': 'Y', \
                                        'Pa': 0,
                                        'Pb': 0,
                                        'Pc': 0, \
@@ -1792,7 +1801,7 @@ class Network_3ph:
         ##Create line data frame
         line_columns = ['busA', 'busB', 'Zaa', 'Zbb', 'Zcc', 'Zab', 'Zac', 'Zbc', 'Baa', 'Bbb', 'Bcc', 'Bab', 'Bac',
                         'Bbc']
-        self.line_df = pd.DataFrame(columns=line_columns)
+        self.line_df = []
 
         # create list containing list of disconected buses by switch
         switch_open_list = switch_data_open[['Node A', 'Node B']].values.tolist()
@@ -1828,68 +1837,42 @@ class Network_3ph:
                 'B_conv_factor'] * line_info_i['length']
             Bbc_i = line_config_df[line_config_df['name'] == line_info_i['config']]['Bbc'].values[0] * line_info_i[
                 'B_conv_factor'] * line_info_i['length']
-            # self.line_df = self.line_df._append(
-            #     {'busA': line_info_df.iloc[i]['busA'], 'busB': line_info_df.iloc[i]['busB'], \
-            #      'Zaa': Zaa_i, 'Zbb': Zbb_i, 'Zcc': Zcc_i, 'Zab': Zab_i, 'Zac': Zac_i, 'Zbc': Zbc_i, \
-            #      'Baa': Baa_i, 'Bbb': Bbb_i, 'Bcc': Bcc_i, 'Bab': Bab_i, 'Bac': Bac_i, 'Bbc': Bbc_i}, ignore_index=True)
-            self.line_df = pd.concat([self.line_df, pd.DataFrame({'busA': line_info_df.iloc[i]['busA'],
-                                                                  'busB': line_info_df.iloc[i]['busB'], \
-                                                                  'Zaa': Zaa_i, 'Zbb': Zbb_i, 'Zcc': Zcc_i,
-                                                                  'Zab': Zab_i, 'Zac': Zac_i, 'Zbc': Zbc_i, \
-                                                                  'Baa': Baa_i, 'Bbb': Bbb_i, 'Bcc': Bcc_i,
-                                                                  'Bab': Bab_i, 'Bac': Bac_i, 'Bbc': Bbc_i},
-                                                                 index=[0])], axis=0, ignore_index=True)
+            self.line_df.append(
+                {'busA': line_info_df.iloc[i]['busA'], 'busB': line_info_df.iloc[i]['busB'],
+                 'Zaa': Zaa_i, 'Zbb': Zbb_i, 'Zcc': Zcc_i, 'Zab': Zab_i, 'Zac': Zac_i, 'Zbc': Zbc_i,
+                 'Baa': Baa_i, 'Bbb': Bbb_i, 'Bcc': Bcc_i, 'Bab': Bab_i, 'Bac': Bac_i, 'Bbc': Bbc_i})
 
         ## Add Switches that are closed. Note that, this is necessary
         ## since some buses are not connected by line but by switches
         Zswitch = 1e-6 + 0j
-        for i in range(len(switch_data_closed)):
+        for i in range(5):
             switch_data_closed_i = switch_data_closed.iloc[i]
-            # self.line_df = self.line_df._append(
-            #     {'busA': str(switch_data_closed_i['Node A']), 'busB': str(switch_data_closed_i['Node B']), \
-            #      'Zaa': Zswitch, 'Zbb': Zswitch, 'Zcc': Zswitch, 'Zab': 0, 'Zac': 0,
-            #      'Zbc': 0, \
-            #      'Baa': 0, 'Bbb': 0, 'Bcc': 0, 'Bab': 0, 'Bac': 0, 'Bbc': 0},
-            #     ignore_index=True)
-            self.line_df = pd.concat([self.line_df, pd.DataFrame({'busA': str(switch_data_closed_i['Node A']),
-                                                                  'busB': str(switch_data_closed_i['Node B']), \
-                                                                  'Zaa': Zswitch, 'Zbb': Zswitch, 'Zcc': Zswitch,
-                                                                  'Zab': 0, 'Zac': 0,
-                                                                  'Zbc': 0, \
-                                                                  'Baa': 0, 'Bbb': 0, 'Bcc': 0, 'Bab': 0,
-                                                                  'Bac': 0, 'Bbc': 0}, index=[0])], axis=0,
-                                        ignore_index=True)
-        ##Add Transformer
-        transformer_columns = ['busA', 'busB', 'typeA', 'typeB', 'Zseries', 'Zshunt']
-        self.transformer_df = pd.DataFrame(columns=transformer_columns)
-        # self.transformer_df = self.transformer_df._append(
-        #     {'busA': '61', 'busB': '610', 'typeA': 'delta', 'typeB': 'delta',
-        #      'Zseries': 1.465 + 3.138j, 'Zshunt': 0}, ignore_index=True)
-        self.transformer_df = pd.concat([self.transformer_df, pd.DataFrame({'busA': '61', 'busB': '610',
-                                                                            'typeA': 'delta', 'typeB': 'delta',
-                                                                            'Zseries': 1.465 + 3.138j,
-                                                                            'Zshunt': 0}, index=[0])], axis=0,
-                                        ignore_index=True)
+            self.line_df.append(
+                {'busA': str(switch_data_closed_i['Node A']), 'busB': str(switch_data_closed_i['Node B']),
+                 'Zaa': Zswitch, 'Zbb': Zswitch, 'Zcc': Zswitch, 'Zab': 0, 'Zac': 0,
+                 'Zbc': 0,
+                 'Baa': 0, 'Bbb': 0, 'Bcc': 0, 'Bab': 0, 'Bac': 0, 'Bbc': 0})
 
+        self.line_df = pd.DataFrame(self.line_df, columns=line_columns)
+        #Add Transformer
+        transformer_columns = ['busA', 'busB', 'typeA', 'typeB', 'Zseries', 'Zshunt']
+        self.transformer_df = [
+            {'busA': '61', 'busB': '610', 'typeA': 'delta', 'typeB': 'delta',
+             'Zseries': 1.4652074666666668+3.1380821333333335j, 'Zshunt': 0}]
+
+        self.transformer_df = pd.DataFrame(self.transformer_df, columns=transformer_columns)
         capacitor_data = pd.read_excel(file_location / 'cap data.xls', header=2).fillna(0)
         capacitor_data = capacitor_data[1:-1]
         capacitor_columns = ['name', 'number', 'bus', 'kVln', 'connect', 'Qa', 'Qb', 'Qc']
-        self.capacitor_df = pd.DataFrame(columns=capacitor_columns)
-        for i in range(1, len(capacitor_data)):
-            # self.capacitor_df = self.capacitor_df._append(
-            #     {'name': 'cap2', 'number': i - 1, 'bus': str(capacitor_data['Node'][i]), 'kVln': 2.4, 'connect': 'Y',
-            #      'Qa': capacitor_data['Ph-A'][i], 'Qb': capacitor_data['Ph-B'][i], 'Qc': capacitor_data['Ph-C'][i]},
-            #     ignore_index=True)
-            self.capacitor_df = pd.concat([self.capacitor_df, pd.DataFrame({'name': 'cap2', 'number': i - 1,
-                                                                            'bus': str(capacitor_data['Node'][i]),
-                                                                            'kVln': 2.4, 'connect': 'Y',
-                                                                            'Qa': capacitor_data['Ph-A'][i],
-                                                                            'Qb': capacitor_data['Ph-B'][i],
-                                                                            'Qc': capacitor_data['Ph-C'][i]},
-                                                                           index=[0])], axis=0, ignore_index=True)
+        self.capacitor_df = []
+        for i in range(1, len(capacitor_data) + 1):
+            self.capacitor_df.append(
+                {'name': 'cap2', 'number': i - 1, 'bus': str(capacitor_data['Node'][i]), 'kVln': 2.4, 'connect': 'Y',
+                 'Qa': capacitor_data['Ph-A'][i], 'Qb': capacitor_data['Ph-B'][i], 'Qc': capacitor_data['Ph-C'][i]})
+
+        self.capacitor_df = pd.DataFrame(self.capacitor_df, columns=capacitor_columns)
 
         if updateYZ:
-            # print('Update Y and Z...\n',time.process_time())
             print('Updating Y and Z...')
             self.update_YandZ()
 
@@ -1926,7 +1909,7 @@ class Network_3ph:
         # fix up all of the complex numbers to be complex:
         for i in range(2,line_df.shape[1]):
             for j in range(line_df.shape[0]):
-                line_df.iloc[j,i] = np.complex128(np.complex(line_df.iloc[j,i]))
+                line_df.iloc[j,i] = np.complex128(complex(line_df.iloc[j,i]))
                 # convert to (exactly) same format
 
         # add the transformers (if there are any)
@@ -1940,7 +1923,7 @@ class Network_3ph:
 
             for i in [4,5]: # convert to (exactly) same format
                 for j in range(trn_df.shape[0]):
-                    trnNo = np.complex128(np.complex(trn_df.iloc[j,i]))
+                    trnNo = np.complex128(complex(trn_df.iloc[j,i]))
                     if i==5 and trnNo==0:
                         trn_df.iloc[j,i] = int(trnNo.real)
                     else:
@@ -2180,3 +2163,27 @@ class Network_3ph:
 
             plt.tight_layout()
             if pltShow: plt.show()
+
+
+if __name__ == "__main__":
+    network = Network_3ph()
+    network.setup_network_ieee13()
+    network.zbus_pf()
+    ### get the voltage
+    v = np.abs(network.v_res)
+    non_zero_index = np.nonzero(v)[0]
+    v = v[non_zero_index]
+    v = v / network.Vslack_ph  # normalise
+    print('Voltage at buses:', v)
+    # make a strip plot of the voltage for all buses
+    plt.figure()
+    plt.plot(v, 'o')
+    plt.title('Voltage at buses')
+    plt.xlabel('Bus number')
+    plt.ylabel('Voltage (pu)')
+    plt.grid(True)
+    # save the figure to the parent folder of the script
+    import os
+    path = os.path.dirname(os.path.abspath(__file__))
+    os.makedirs(os.path.join(path, 'figures'), exist_ok=True)
+    plt.savefig(os.path.join(path, 'figures', 'voltage_at_buses.png'))
