@@ -1200,7 +1200,7 @@ class DistNetEnv(SAGEflexBase):
 def plot_main():
     # Input shapes:
     # no external inputs; this helper builds its own env, rng key, and random actions internally
-    from configs.gradmap_agent_mapping_example2 import config as plot_config
+    from ..configs.rl_agent_mapping_example2 import config as plot_config
     from ..viz.rollout_viz_tools import plot_grouped_rollout
 
     key = jax.random.PRNGKey(42)
