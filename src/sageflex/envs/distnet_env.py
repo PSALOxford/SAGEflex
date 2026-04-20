@@ -1,7 +1,16 @@
 """
-distnet_env.py
-The Coordinator Environment that intergrates different environment blocks.
-Supports Heterogeneous blocks (Batteries + Heat Pumps + Generators) using Stacked Vectorization.
+Grouped-agent distribution-network environment.
+
+Reading guide for users:
+1. Start with ``DistNetEnv.__init__`` to see the public customization surface.
+2. Use ``agent_configs`` to decide which devices each agent owns.
+3. Use ``network_name`` and ``EnvParams`` to change the feeder/network limits.
+4. Use ``_init_data_profiles`` to change exogenous data generation.
+5. Use ``get_obs`` if you want a different observation design.
+
+Internally the environment flattens concrete devices and executes typed device
+blocks (battery / heat pump / generator) with JAX vectorization, then maps the
+results back to grouped agents.
 """
 
 import jax
@@ -21,8 +30,8 @@ from .registry import register_env
 
 @struct.dataclass
 class EnvParams:
-    """Contain all required hyperparameters"""
-    # Network Constraints
+    """Network-side knobs most users tweak when changing feeder limits."""
+
     line_amp_limit: float = 300.0
     v_min: float = 0.95
     v_max: float = 1.05
@@ -75,6 +84,8 @@ class State:
 
 
 class StepBuffers(NamedTuple):
+    """Per-device step workspace accumulated before agent-level aggregation."""
+
     net_load_contribs: jnp.ndarray
     actual_power: jnp.ndarray
     local_raw_cost: jnp.ndarray
@@ -86,6 +97,8 @@ class StepBuffers(NamedTuple):
 
 
 class RawViolationBuffers(NamedTuple):
+    """Per-device raw violations used to populate infos['original']."""
+
     soc_step: jnp.ndarray
     soc_end: jnp.ndarray
     temp_step: jnp.ndarray
@@ -95,14 +108,23 @@ class RawViolationBuffers(NamedTuple):
 @register_env("DistNet-v0")
 class DistNetEnv(SAGEflexBase):
     """
-    DistNetEnv exposes agents to the algorithm, while internally batching
-    concrete device blocks by type for JAX execution.
+    Grouped-agent environment for distribution-network control.
 
-    Each agent owns a fixed list of concrete devices.
-    The agent-to-device mapping is fully resolved during
-    initialization, so step-time execution only uses precomputed index arrays.
+    Public customization surface:
+    - ``agent_configs``: choose which devices each agent owns.
+    - ``network_name`` / ``EnvParams``: choose feeder physics and limits.
+    - ``_init_data_profiles``: swap the price / solar / demand data source.
+    - ``get_obs``: change the observation design while keeping the same step
+      protocol.
+
+    Internal execution model:
+    - The public grouped-agent config is flattened into concrete devices once.
+    - Step-time execution runs typed device batches in a fixed order.
+    - Results are aggregated back to grouped-agent observations and infos.
     """
     SUPPORTED_DEVICE_TYPES: set[str] = {"battery", "heat_pump", "gen"}
+
+    # --- Configuration and grouped-agent wiring helpers ---------------------
 
     @staticmethod
     def _resolve_capacity_scaler(
@@ -369,6 +391,8 @@ class DistNetEnv(SAGEflexBase):
         agent_actual_power = self._sum_devices_to_agents(device_actual_power)
         return device_actual_power, agent_actual_power
 
+    # --- Typed-block execution helpers --------------------------------------
+
     def _init_step_buffers(self) -> StepBuffers:
         return StepBuffers(
             net_load_contribs=jnp.zeros(self.num_devices, dtype=jnp.float32),
@@ -471,9 +495,7 @@ class DistNetEnv(SAGEflexBase):
 
     def __init__(
         self,
-        # Universal Configuration Interface: List of Dicts
         agent_configs: list[dict[str, Any]] | None = None,
-
         hours: int = 24,
         dt: float = 0.25,
         data_size: int = 30,
@@ -482,10 +504,17 @@ class DistNetEnv(SAGEflexBase):
         network_seed: int = 42,
         network_name: str = 'ieee13',
         env_params: EnvParams = EnvParams(),
-        # Add discrete/continuous toggle as backup default if config is missing it
         action_type: str = "continuous",
         action_nbins: int = 5,
     ):
+        """
+        Build the grouped-agent environment.
+
+        Most users only need to touch:
+        - ``agent_configs`` to define homes and owned devices
+        - ``network_name`` / ``env_params`` to change feeder physics
+        - ``data_size`` / ``test_prop`` / ``mode`` to change dataset splits
+        """
         # Input shapes:
         # agent_configs: list with length num_agents; each item is a per-agent config dict
         # hours, dt, test_prop: scalar floats
@@ -500,9 +529,8 @@ class DistNetEnv(SAGEflexBase):
         # Copy nested configs so we can inject net indices later without aliasing caller state.
         agent_configs = copy.deepcopy(agent_configs)
 
-        # Count public agents from the grouped config list.
+        # --- 1) Resolve the public grouped-agent specification ----------------
         num_control_agents = len(agent_configs)
-        # Convert grouped configs into the flattened device representation used internally.
         (
             agent_configs_complete,
             device_configs,
@@ -513,10 +541,9 @@ class DistNetEnv(SAGEflexBase):
             agent_device_names,
             device_to_agent,
         ) = self._process_agent_configs(agent_configs, action_type, action_nbins)
-        # Count internal concrete devices after flattening.
         num_devices = len(device_configs)
 
-        # Resolve the capacity scaler using the internal device count, because scaling affects concrete blocks.
+        # --- 2) Resolve network scaling and preserve the public mapping -------
         env_params = self._resolve_capacity_scaler(
             env_params=env_params,
             network_name=network_name,
@@ -526,7 +553,6 @@ class DistNetEnv(SAGEflexBase):
         self.env_params = env_params
         # Keep the profile/network seed in a stable integer form.
         self.profile_seed = int(network_seed)
-        # ==== this block corresponds to the "Environment Core mappings, accounting protocol execution" step in software_structure.md
         # Preserve the agent config view as the public mapping contract.
         self.agent_configs_complete = agent_configs_complete
         # Reuse the traditional `agent_configs` name for the public agent interface.
@@ -558,7 +584,7 @@ class DistNetEnv(SAGEflexBase):
         # Cache the fixed number of devices controlled by each agent.
         self.agent_action_dims = tuple(len(device_indices) for device_indices in self.agent_device_indices)
 
-        # Network config for base init_network()
+        # --- 3) Configure the physical network block consumed by the base env -
         self.network_cls = BlockNetwork
         self.network_kwargs = dict(
             network_name=network_name,
@@ -571,7 +597,7 @@ class DistNetEnv(SAGEflexBase):
             agent_net_indices=self.requested_device_net_indices,
         )
 
-        # Initialize the underlying device batches using the flattened concrete-device list.
+        # --- 4) Build the concrete device-level base environment --------------
         super().__init__(
             agent_configs=self.device_configs,
             hours=hours,
@@ -594,7 +620,7 @@ class DistNetEnv(SAGEflexBase):
             dtype=jnp.int32,
         )
 
-        # Define the grouped public agent interface exposed to the trainer.
+        # --- 5) Publish the grouped-agent interface seen by algorithms --------
         self.num_agents = num_control_agents
         self.agents = list(agent_names)
         # Expose per-agent action boxes that match each agent's own device count.
@@ -635,7 +661,7 @@ class DistNetEnv(SAGEflexBase):
         self.n_hp = int(self.hp_indices.shape[0])
         self.n_gen = int(self.gen_indices.shape[0])
 
-        # Standard constraint interface — consumed by generic algorithm trainers.
+        # --- 6) Publish the standard constraint interface for trainers --------
         # agent_constraint_names must match the keys in infos["normalised"]["agent_constraints"].
         # global_constraint_names must match the keys in infos["normalised"]["global_constraints"].
         self.agent_constraint_names: list[str] = ["soc_step", "soc_end", "temp_step", "temp_end", "gen_ramp"]
@@ -664,11 +690,13 @@ class DistNetEnv(SAGEflexBase):
             # Test mode: Use standard fast power flow (no gradients, while_loop)
             self.pf_method = 'no_grad'
 
+    # --- Data/profile hooks --------------------------------------------------
+
     def _init_data_profiles(self, test_prop, mode):
         # Input shapes:
         # test_prop: scalar float
         # mode: scalar string
-        """Load Data"""
+        """Load and normalize exogenous profiles used by reset() and get_obs()."""
         self.import_price, self.export_price = self.generate_price_profile_simple()
         # self.solar_profile = self.generate_solar_profile_simple()
         # self.demand_profile = self.generate_demand_profile_simple(self.import_price)
@@ -789,6 +817,8 @@ class DistNetEnv(SAGEflexBase):
 
         return (init_soc, init_indoor_temp, init_gen_p)
 
+    # --- Public MARL interface ----------------------------------------------
+
     @partial(jax.jit, static_argnums=(0,))
     def reset(self, key: chex.PRNGKey, data_idx: int | chex.Array | None = None, init_state_arrays: tuple[chex.Array, chex.Array, chex.Array] | None = None) -> tuple[dict[str, chex.Array], State]:
         # Input shapes:
@@ -835,6 +865,15 @@ class DistNetEnv(SAGEflexBase):
 
     @partial(jax.jit, static_argnums=(0,))
     def step_env(self, key: chex.PRNGKey, state: State, actions: dict[str, chex.Array]) -> tuple[dict[str, chex.Array], State, dict, dict[str, bool], dict[str, Any]]:
+        """
+        Execute one grouped-agent environment step.
+
+        Protocol order is fixed on purpose:
+        battery batch -> heat-pump batch -> generator batch -> network block.
+        Users who want different device physics usually customize the blocks;
+        users who want a different observation or reward view usually customize
+        ``get_obs`` or the final ``infos`` assembly below.
+        """
         # Input shapes:
         # key: PRNGKey with shape (2,)
         # state.soc, state.indoor_temp, state.gen_p_prev, state.outdoor_temp,
@@ -1020,7 +1059,11 @@ class DistNetEnv(SAGEflexBase):
 
     def get_obs(self, state: State, voltage_obs: chex.Array) -> dict[str, chex.Array]:
         """
-        Universal Observation Builder.
+        Build grouped-agent observations from flattened device state.
+
+        This is the main hook to customize observation design without changing
+        the rest of the environment protocol.
+
         Input shapes:
            - state.soc, state.indoor_temp, state.gen_p_prev, state.outdoor_temp,
              state.demand, state.solar, state.p_imp, state.p_exp: (num_devices,)
@@ -1130,7 +1173,10 @@ class DistNetEnv(SAGEflexBase):
         return {a: agent_obs[i] for i, a in enumerate(self.agents)}
 
 
+# --- Demo helpers -------------------------------------------------------------
+
 def build_plot_demo_agent_configs() -> list[dict[str, Any]]:
+    """Minimal grouped-agent config template for debugging and plotting."""
     return [
         {
             "agent_name": "agent_home_0",

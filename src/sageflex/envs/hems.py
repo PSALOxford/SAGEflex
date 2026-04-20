@@ -1,9 +1,11 @@
 """
 Grouped-agent HEMS environment.
 
-This mirrors the grouped-agent execution model used by DistNetEnv, but swaps
-the three-phase power-flow network block for a simple aggregate substation
-capacity model.
+This is the lightweight specialisation of ``DistNetEnv``.
+Most grouped-agent plumbing is inherited unchanged; HEMS mainly customizes:
+- the network block (simple substation-capacity physics)
+- the global constraint namespace (``substation`` instead of ``voltage``)
+- the network/accounting part of ``step_env``
 """
 
 import copy
@@ -24,7 +26,7 @@ from .registry import register_env
 
 @struct.dataclass
 class EnvParams:
-    """Hyperparameters for the simple grouped-agent HEMS environment."""
+    """Simple-network knobs most users tweak for HEMS experiments."""
 
     line_amp_limit: float = 300.0
     v_min: float = 0.95
@@ -71,7 +73,15 @@ class State:
 @register_env("HEMS-v0")
 @register_env("hems")
 class HEMS(DistNetEnv):
-    """Grouped-agent HEMS with simple aggregate network constraints."""
+    """
+    Grouped-agent HEMS with simple aggregate network constraints.
+
+    If you already understand ``DistNetEnv``, read this file as the delta:
+    it keeps the same grouped-agent device execution path and mainly swaps in a
+    simpler network model and a different global constraint name.
+    """
+
+    # --- HEMS-specific configuration hooks ----------------------------------
 
     @staticmethod
     def _resolve_capacity_scaler(
@@ -98,12 +108,21 @@ class HEMS(DistNetEnv):
         action_type: str = "continuous",
         action_nbins: int = 5,
     ):
+        """
+        Build the grouped-agent HEMS variant.
+
+        Most users only need to touch:
+        - ``agent_configs`` to decide which devices each home owns
+        - ``env_params.substation_cap`` and ``substation_cap_reverse``
+        - ``data_size`` / ``test_prop`` / ``mode`` for dataset splits
+        """
         if agent_configs is None:
             raise ValueError(
                 "HEMS requires explicit `agent_configs` in grouped-agent format."
             )
         agent_configs = copy.deepcopy(agent_configs)
 
+        # --- 1) Resolve the grouped-agent specification ----------------------
         num_control_agents = len(agent_configs)
         (
             agent_configs_complete,
@@ -117,6 +136,7 @@ class HEMS(DistNetEnv):
         ) = self._process_agent_configs(agent_configs, action_type, action_nbins)
         num_devices = len(device_configs)
 
+        # --- 2) Configure the HEMS-specific simple network -------------------
         env_params = self._resolve_capacity_scaler(
             env_params=env_params,
             network_name=network_name,
@@ -144,6 +164,7 @@ class HEMS(DistNetEnv):
             len(device_indices) for device_indices in self.agent_device_indices
         )
 
+        # HEMS replaces the three-phase feeder with an aggregate substation cap.
         self.network_cls = BlockNetworkSimple
         self.network_kwargs = dict(
             substation_cap=float(env_params.substation_cap * env_params.capacity_scaler),
@@ -153,6 +174,7 @@ class HEMS(DistNetEnv):
             episode_length=float(int(round(hours / dt))),
         )
 
+        # --- 3) Reuse the concrete device-level base env ---------------------
         SAGEflexBase.__init__(
             self,
             agent_configs=self.device_configs,
@@ -168,6 +190,7 @@ class HEMS(DistNetEnv):
             env_params=env_params,
         )
 
+        # --- 4) Publish the grouped-agent interface seen by algorithms -------
         resolved_device_net_indices = [
             device_idx if net_idx is None else int(net_idx)
             for device_idx, net_idx in enumerate(self.requested_device_net_indices)
@@ -212,6 +235,7 @@ class HEMS(DistNetEnv):
         self.n_hp = int(self.hp_indices.shape[0])
         self.n_gen = int(self.gen_indices.shape[0])
 
+        # --- 5) Publish the trainer-facing constraint interface --------------
         self.agent_constraint_names = [
             "soc_step",
             "soc_end",
@@ -235,6 +259,8 @@ class HEMS(DistNetEnv):
                 self.agent_configs[agent_idx]["devices"][local_device_idx][
                     "net_index"
                 ] = int(self.device_net_indices[int(device_idx)])
+
+    # --- HEMS-specific state / step logic -----------------------------------
 
     def _build_state(
         self,
@@ -299,6 +325,14 @@ class HEMS(DistNetEnv):
         state: State,
         actions: dict[str, chex.Array],
     ) -> tuple[dict[str, chex.Array], State, dict, dict[str, bool], dict[str, Any]]:
+        """
+        Execute one grouped-agent HEMS step.
+
+        The typed device execution path is inherited from ``DistNetEnv``.
+        The main difference from the feeder version is the global network stage:
+        HEMS aggregates to agent net load first and then applies the simple
+        substation-capacity block.
+        """
         del key
         raw_action_batch = self._agent_actions_to_device_actions(actions)
 
@@ -541,6 +575,8 @@ class HEMS(DistNetEnv):
         agent_obs = self._build_agent_obs(obs_vecs)
         return {a: agent_obs[i] for i, a in enumerate(self.agents)}
 
+
+# --- Demo helper --------------------------------------------------------------
 
 def plot_main():
     from ..viz.rollout_viz_tools import plot_grouped_rollout
