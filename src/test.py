@@ -44,11 +44,13 @@ def main():
                         help="Path to saved model .msgpack (default: auto-derived from config)")
     parser.add_argument("--data-idx", type=int, default=0,
                         help="Test day index for rollout plot (default: 0)")
+    parser.add_argument("--force_random_policy", action="store_true",
+                        help="Skip loading checkpoint; evaluate randomly-initialised weights as baseline")
     args = parser.parse_args()
 
     config = load_config(args.config)
     print(f"Config: {args.config}")
-    print(f"Model:  {args.model}")
+    print(f"Model:  {'[random init]' if args.force_random_policy else args.model}")
 
     env = make_training_env(config, mode="test")
     agent_names = tuple(env.agents)
@@ -96,11 +98,6 @@ def main():
     os.makedirs(figures_dir, exist_ok=True)
     os.makedirs(results_dir, exist_ok=True)
 
-    model_path = args.model or os.path.join(output_dir, "checkpoints", f"{artifact_stem}.msgpack")
-    if not os.path.exists(model_path):
-        raise FileNotFoundError(f"Model not found: {model_path}\nRun train.py first.")
-    print(f"Model:  {model_path}")
-
     if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
         agent_type_signatures = tuple(env.agent_types_list)
         device_type_one_hot, _ = build_type_signature_one_hot(agent_type_signatures)
@@ -124,8 +121,19 @@ def main():
             env,
             jax.random.PRNGKey(0),
         )
-    params = load_model(model_path, params_template)
-    print("Model loaded.")
+
+    if args.force_random_policy:
+        params = params_template
+        eval_artifact_stem = f"random_{artifact_stem}"
+        print("Using randomly-initialised params.")
+    else:
+        model_path = args.model or os.path.join(output_dir, "checkpoints", f"{artifact_stem}.msgpack")
+        if not os.path.exists(model_path):
+            raise FileNotFoundError(f"Model not found: {model_path}\nRun train.py first.")
+        print(f"Model:  {model_path}")
+        params = load_model(model_path, params_template)
+        eval_artifact_stem = artifact_stem
+        print("Model loaded.")
 
     is_discrete = config.action_type == "discrete"
 
@@ -153,7 +161,7 @@ def main():
 
     # Consecutive evaluation
     print("\nRunning consecutive evaluation...")
-    eval_prefix = os.path.join(results_dir, f"consecutive_eval_{artifact_stem}")
+    eval_prefix = os.path.join(results_dir, f"consecutive_eval_{eval_artifact_stem}")
     eval_result = run_consecutive_evaluation(
         env=env,
         action_fn=action_fn,
@@ -175,7 +183,7 @@ def main():
 
     # Rollout plot
     if num_agents <= 10:
-        rollout_path = os.path.join(figures_dir, f"{artifact_stem}_rollout_day{args.data_idx}.png")
+        rollout_path = os.path.join(figures_dir, f"{eval_artifact_stem}_rollout_day{args.data_idx}.png")
         run_and_plot_rollout(
             env, action_fn,
             key=jax.random.PRNGKey(config.seed),
