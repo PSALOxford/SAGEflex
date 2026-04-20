@@ -43,14 +43,22 @@ class BlockStepResult:
     reward: chex.Array               # The calculated local reward
     net_load_contrib: chex.Numeric = 0.0      # The power contribution to net load (+Cons, -Gen)
     actual_power: chex.Numeric = 0.0
-    # Raw Violations for Lagrangian
+    # Raw Violations (physical units) and Normalised Violations (dimensionless, ∈ [0,1])
     raw_cost: chex.Numeric = 0.0
-    raw_soc_vio: chex.Numeric = 0.0      # Step SoC violation
-    raw_end_soc_vio: chex.Numeric = 0.0  # End of episode SoC violation
-    raw_voltage_vio: chex.Numeric = 0.0  # Voltage violation
-    raw_temp_vio: chex.Numeric = 0.0     # Heat-pump comfort violation
-    raw_end_temp_vio: chex.Numeric = 0.0 # Heat-pump terminal comfort violation
-    raw_ramp_vio: chex.Numeric = 0.0     # Generator ramp-tracking violation
+    raw_soc_vio: chex.Numeric = 0.0               # Step SoC violation (physical: kWh)
+    raw_end_soc_vio: chex.Numeric = 0.0           # End-of-episode SoC violation (physical: kWh)
+    raw_voltage_vio: chex.Numeric = 0.0               # Network voltage violation (physical: pu)
+    raw_substation_power_vio: chex.Numeric = 0.0      # Substation capacity violation (physical: kW)
+    raw_temp_vio: chex.Numeric = 0.0                  # Heat-pump comfort violation (physical: degC)
+    raw_end_temp_vio: chex.Numeric = 0.0          # Heat-pump terminal comfort violation (physical: degC)
+    raw_ramp_vio: chex.Numeric = 0.0              # Generator ramp-tracking violation (physical: kW)
+    normalised_soc_vio: chex.Numeric = 0.0        # Step SoC violation (normalised)
+    normalised_end_soc_vio: chex.Numeric = 0.0    # End-of-episode SoC violation (normalised)
+    normalised_voltage_vio: chex.Numeric = 0.0        # Network voltage violation (normalised)
+    normalised_substation_power_vio: chex.Numeric = 0.0  # Substation capacity violation (normalised)
+    normalised_temp_vio: chex.Numeric = 0.0       # Heat-pump comfort violation (normalised)
+    normalised_end_temp_vio: chex.Numeric = 0.0   # Heat-pump terminal comfort violation (normalised)
+    normalised_ramp_vio: chex.Numeric = 0.0       # Generator ramp-tracking violation (normalised)
 
 # =============================================================================
 # Battery Block
@@ -203,22 +211,30 @@ class BlockBattery:
         
         total_reward = (-deg_cost - step_penalty - end_penalty).sum().astype(jnp.float32)
 
+        phys_soc_vio = raw_soc_vio.mean().astype(jnp.float32)
+        phys_end_soc_vio = raw_end_soc_vio.mean().astype(jnp.float32)
         # normalise these violation so that 1 represents a 100% violation
-        raw_soc_vio = raw_soc_vio / self.max_power / self.episode_length # divide by episode length to keep cumulative violation in [0, 1]
-        raw_end_soc_vio = raw_end_soc_vio / self.end_soc_target
-        
+        norm_soc_vio = (raw_soc_vio / self.max_power / self.episode_length).mean().astype(jnp.float32)
+        norm_end_soc_vio = (raw_end_soc_vio / self.end_soc_target).mean().astype(jnp.float32)
+
         return BlockStepResult(
             next_phys_state=new_soc.squeeze(),
             reward=total_reward,
-            net_load_contrib = net_load_local, # Positive = Consumption
+            net_load_contrib=net_load_local,
             actual_power=actual_power,
             raw_cost=deg_cost.astype(jnp.float32),
-            raw_soc_vio=raw_soc_vio.mean().astype(jnp.float32),
-            raw_end_soc_vio=raw_end_soc_vio.mean().astype(jnp.float32),
+            raw_soc_vio=phys_soc_vio,
+            raw_end_soc_vio=phys_end_soc_vio,
             raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_soc_vio=norm_soc_vio,
+            normalised_end_soc_vio=norm_end_soc_vio,
+            normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
         )
 
 
@@ -321,13 +337,14 @@ class BlockGen:
         
         total_reward = (-fuel_cost - ramp_pen).sum().astype(jnp.float32)
 
+        phys_ramp_vio = violation.mean().astype(jnp.float32)
         # normalise these violation so that 1 represents a 100% violation
-        raw_ramp_vio = violation / ((self.ramp_up + self.ramp_down) / 2 * self.p_max * self.episode_length)
-        
+        norm_ramp_vio = (violation / ((self.ramp_up + self.ramp_down) / 2 * self.p_max * self.episode_length)).mean().astype(jnp.float32)
+
         return BlockStepResult(
             next_phys_state=next_p.squeeze(),
             reward=total_reward,
-            net_load_contrib = net_load_local, 
+            net_load_contrib=net_load_local,
             actual_power=actual_power_gen,
             raw_cost=jnp.sum(fuel_cost).astype(jnp.float32),
             raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
@@ -335,7 +352,13 @@ class BlockGen:
             raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_ramp_vio=raw_ramp_vio.mean().astype(jnp.float32),
+            raw_ramp_vio=phys_ramp_vio,
+            normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_ramp_vio=norm_ramp_vio,
         )
     
 
@@ -473,9 +496,11 @@ class BlockHeatPump:
 
         reward = (-deg_cost - comfort_penalty - end_comfort_penalty).astype(jnp.float32)
 
+        phys_temp_vio = comfort_vio.astype(jnp.float32)
+        phys_end_temp_vio = end_comfort_vio.astype(jnp.float32)
         # normalise these violation so that 1 represents a 100% violation
-        comfort_vio = comfort_vio / self.deadband / self.episode_length # divide by episode length to keep cumulative violation in [0, 1]
-        end_comfort_vio = end_comfort_vio / self.deadband
+        norm_temp_vio = (comfort_vio / self.deadband / self.episode_length).astype(jnp.float32)
+        norm_end_temp_vio = (end_comfort_vio / self.deadband).astype(jnp.float32)
 
         return BlockStepResult(
             next_phys_state=next_temp.squeeze(),
@@ -484,12 +509,17 @@ class BlockHeatPump:
             actual_power=actual_power.astype(jnp.float32),
             raw_cost=deg_cost.astype(jnp.float32),
             raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            # Keep legacy compatibility for shared violation plumbing.
             raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_temp_vio=comfort_vio.astype(jnp.float32),
-            raw_end_temp_vio=end_comfort_vio.astype(jnp.float32),
+            raw_temp_vio=phys_temp_vio,
+            raw_end_temp_vio=phys_end_temp_vio,
             raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_temp_vio=norm_temp_vio,
+            normalised_end_temp_vio=norm_end_temp_vio,
+            normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
         )
 
     def step(
@@ -799,21 +829,28 @@ class BlockNetwork:
         penalty = (total_v_vio * voltage_penalty_coeff) 
                 #   + (i_vio * self.current_penalty_coeff)
 
+        raw_v_vio = total_v_vio.astype(jnp.float32)
         # normalise these violation so that 1 represents a 100% violation
-        total_v_vio = total_v_vio / ((self.v_max - self.v_min)/2 * self.episode_length)
-        
+        normalised_v_vio = (total_v_vio / ((self.v_max - self.v_min)/2 * self.episode_length)).astype(jnp.float32)
+
         return BlockStepResult(
             next_phys_state=(v_mag, i_mag, v_agent_local),
-            reward= -penalty.astype(jnp.float32),
+            reward=-penalty.astype(jnp.float32),
             net_load_contrib=substation_power.astype(jnp.float32),
             actual_power=line_loading.astype(jnp.float32),
             raw_cost=jnp.asarray(0.0, dtype=jnp.float32),
             raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_voltage_vio=total_v_vio.astype(jnp.float32),
+            raw_voltage_vio=raw_v_vio,
             raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_voltage_vio=normalised_v_vio,
+            normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
         )
 
 
@@ -827,16 +864,19 @@ class BlockNetworkSimple:
     """
     substation_cap: float = struct.field(pytree_node=False, default=0.0)
     substation_cap_reverse: float = struct.field(pytree_node=False, default=0.0)
+    episode_length: float = struct.field(pytree_node=False, default=96.0)
 
     @classmethod
     def create(
         cls,
         substation_cap: float,
         substation_cap_reverse: float,
+        episode_length: float = 96.0,
     ):
         return cls(
             substation_cap=float(substation_cap),
             substation_cap_reverse=float(substation_cap_reverse),
+            episode_length=float(episode_length),
         )
 
     def step(self, state, agent_loads: chex.Array) -> BlockStepResult:
@@ -847,22 +887,36 @@ class BlockNetworkSimple:
         """
         penalty_coeff = state.overflow_penalty_coeff
         substation_net_import = jnp.sum(agent_loads, axis=0)
-        substation_penalty = jnp.maximum(0.0, substation_net_import - self.substation_cap) * penalty_coeff
-        substation_reverse_penalty = jnp.maximum(
-            0.0, -substation_net_import - self.substation_cap_reverse
-        ) * penalty_coeff
+        import_vio = jnp.maximum(0.0, substation_net_import - self.substation_cap)
+        export_vio = jnp.maximum(0.0, -substation_net_import - self.substation_cap_reverse)
+        raw_vio_kW = (import_vio + export_vio).astype(jnp.float32)
+
+        cap_scale = jnp.maximum(
+            jnp.asarray(max(self.substation_cap, self.substation_cap_reverse), dtype=jnp.float32),
+            jnp.asarray(1e-6, dtype=jnp.float32),
+        )
+        normalised_vio = (raw_vio_kW / cap_scale / self.episode_length).astype(jnp.float32)
+
+        substation_penalty = import_vio * penalty_coeff
+        substation_reverse_penalty = export_vio * penalty_coeff
 
         return BlockStepResult(
             next_phys_state=(substation_net_import, substation_penalty, substation_reverse_penalty),
-            reward= -(substation_penalty + substation_reverse_penalty).astype(jnp.float32),
+            reward=-(substation_penalty + substation_reverse_penalty).astype(jnp.float32),
             net_load_contrib=substation_net_import.astype(jnp.float32),
             actual_power=jnp.array(0.0, dtype=jnp.float32),
             raw_cost=jnp.asarray(0.0, dtype=jnp.float32),
             raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            raw_substation_power_vio=raw_vio_kW,
             raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_substation_power_vio=normalised_vio,
+            normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
         )
                   

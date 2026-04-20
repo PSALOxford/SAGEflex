@@ -358,66 +358,66 @@ class DistNetEnv(SAGEflexBase):
         device_net_load_contribs: jnp.ndarray,
         device_actual_power: jnp.ndarray,
         device_local_raw_cost: jnp.ndarray,
-        device_raw_soc_vio: jnp.ndarray,
-        device_raw_end_soc_vio: jnp.ndarray,
-        device_raw_temp_vio: jnp.ndarray,
-        device_raw_end_temp_vio: jnp.ndarray,
-        device_raw_ramp_vio: jnp.ndarray,
+        device_normalised_soc_vio: jnp.ndarray,
+        device_normalised_end_soc_vio: jnp.ndarray,
+        device_normalised_temp_vio: jnp.ndarray,
+        device_normalised_end_temp_vio: jnp.ndarray,
+        device_normalised_ramp_vio: jnp.ndarray,
         total_raw_cost_local: jnp.ndarray,
         total_raw_cost_type: jnp.ndarray,
-        total_raw_soc_vio_type: jnp.ndarray,
-        total_raw_end_soc_vio_type: jnp.ndarray,
-        total_raw_temp_vio_type: jnp.ndarray,
-        total_raw_end_temp_vio_type: jnp.ndarray,
-        total_raw_ramp_vio_type: jnp.ndarray,
+        total_normalised_soc_vio_type: jnp.ndarray,
+        total_normalised_end_soc_vio_type: jnp.ndarray,
+        total_normalised_temp_vio_type: jnp.ndarray,
+        total_normalised_end_temp_vio_type: jnp.ndarray,
+        total_normalised_ramp_vio_type: jnp.ndarray,
     ):
         # This function is for updating the accounting information over env step
         # Input shapes:
         # device_idx: (num_devices_of_this_type,)
         # result.<field>: (num_devices_of_this_type,) or (num_devices_of_this_type, 1)
         # next_state_array, device_net_load_contribs, device_actual_power, device_local_raw_cost,
-        # device_raw_soc_vio, device_raw_end_soc_vio, device_raw_temp_vio, device_raw_end_temp_vio,
-        # device_raw_ramp_vio: (num_devices,)
-        # total_raw_*_type, total_raw_cost_local: scalar accumulators
+        # device_normalised_soc_vio, device_normalised_end_soc_vio, device_normalised_temp_vio, device_normalised_end_temp_vio,
+        # device_normalised_ramp_vio: (num_devices,)
+        # total_normalised_*_type, total_raw_cost_local: scalar accumulators
         next_state_array = next_state_array.at[device_idx].set(result.next_phys_state)
         device_net_load_contribs = device_net_load_contribs.at[device_idx].set(result.net_load_contrib)
         device_actual_power = device_actual_power.at[device_idx].set(jnp.ravel(result.actual_power.astype(jnp.float32)))
         device_local_raw_cost = device_local_raw_cost.at[device_idx].set(jnp.ravel(result.raw_cost.astype(jnp.float32)))
-        device_raw_soc_vio = device_raw_soc_vio.at[device_idx].set(jnp.ravel(result.raw_soc_vio.astype(jnp.float32)))
-        device_raw_end_soc_vio = device_raw_end_soc_vio.at[device_idx].set(jnp.ravel(result.raw_end_soc_vio.astype(jnp.float32)))
-        device_raw_temp_vio = device_raw_temp_vio.at[device_idx].set(jnp.ravel(result.raw_temp_vio.astype(jnp.float32)))
-        device_raw_end_temp_vio = device_raw_end_temp_vio.at[device_idx].set(jnp.ravel(result.raw_end_temp_vio.astype(jnp.float32)))
-        device_raw_ramp_vio = device_raw_ramp_vio.at[device_idx].set(jnp.ravel(result.raw_ramp_vio.astype(jnp.float32)))
+        device_normalised_soc_vio = device_normalised_soc_vio.at[device_idx].set(jnp.ravel(result.normalised_soc_vio.astype(jnp.float32)))
+        device_normalised_end_soc_vio = device_normalised_end_soc_vio.at[device_idx].set(jnp.ravel(result.normalised_end_soc_vio.astype(jnp.float32)))
+        device_normalised_temp_vio = device_normalised_temp_vio.at[device_idx].set(jnp.ravel(result.normalised_temp_vio.astype(jnp.float32)))
+        device_normalised_end_temp_vio = device_normalised_end_temp_vio.at[device_idx].set(jnp.ravel(result.normalised_end_temp_vio.astype(jnp.float32)))
+        device_normalised_ramp_vio = device_normalised_ramp_vio.at[device_idx].set(jnp.ravel(result.normalised_ramp_vio.astype(jnp.float32)))
         block_raw_cost = jnp.asarray(jnp.sum(result.raw_cost), dtype=jnp.float32)
-        block_raw_soc_vio = jnp.asarray(jnp.sum(result.raw_soc_vio), dtype=jnp.float32)
-        block_raw_end_soc_vio = jnp.asarray(jnp.sum(result.raw_end_soc_vio), dtype=jnp.float32)
-        block_raw_temp_vio = jnp.asarray(jnp.sum(result.raw_temp_vio), dtype=jnp.float32)
-        block_raw_end_temp_vio = jnp.asarray(jnp.sum(result.raw_end_temp_vio), dtype=jnp.float32)
-        block_raw_ramp_vio = jnp.asarray(jnp.sum(result.raw_ramp_vio), dtype=jnp.float32)
+        block_raw_soc_vio = jnp.asarray(jnp.sum(result.normalised_soc_vio), dtype=jnp.float32)
+        block_raw_end_soc_vio = jnp.asarray(jnp.sum(result.normalised_end_soc_vio), dtype=jnp.float32)
+        block_raw_temp_vio = jnp.asarray(jnp.sum(result.normalised_temp_vio), dtype=jnp.float32)
+        block_raw_end_temp_vio = jnp.asarray(jnp.sum(result.normalised_end_temp_vio), dtype=jnp.float32)
+        block_normalised_ramp_vio = jnp.asarray(jnp.sum(result.normalised_ramp_vio), dtype=jnp.float32)
         total_raw_cost_local += block_raw_cost
         total_raw_cost_type += block_raw_cost
-        total_raw_soc_vio_type += block_raw_soc_vio
-        total_raw_end_soc_vio_type += block_raw_end_soc_vio
-        total_raw_temp_vio_type += block_raw_temp_vio
-        total_raw_end_temp_vio_type += block_raw_end_temp_vio
-        total_raw_ramp_vio_type += block_raw_ramp_vio
+        total_normalised_soc_vio_type += block_raw_soc_vio
+        total_normalised_end_soc_vio_type += block_raw_end_soc_vio
+        total_normalised_temp_vio_type += block_raw_temp_vio
+        total_normalised_end_temp_vio_type += block_raw_end_temp_vio
+        total_normalised_ramp_vio_type += block_normalised_ramp_vio
         return (
             next_state_array,
             device_net_load_contribs,
             device_actual_power,
             device_local_raw_cost,
-            device_raw_soc_vio,
-            device_raw_end_soc_vio,
-            device_raw_temp_vio,
-            device_raw_end_temp_vio,
-            device_raw_ramp_vio,
+            device_normalised_soc_vio,
+            device_normalised_end_soc_vio,
+            device_normalised_temp_vio,
+            device_normalised_end_temp_vio,
+            device_normalised_ramp_vio,
             total_raw_cost_local,
             total_raw_cost_type,
-            total_raw_soc_vio_type,
-            total_raw_end_soc_vio_type,
-            total_raw_temp_vio_type,
-            total_raw_end_temp_vio_type,
-            total_raw_ramp_vio_type,
+            total_normalised_soc_vio_type,
+            total_normalised_end_soc_vio_type,
+            total_normalised_temp_vio_type,
+            total_normalised_end_temp_vio_type,
+            total_normalised_ramp_vio_type,
         )
 
     def __init__(
@@ -807,22 +807,22 @@ class DistNetEnv(SAGEflexBase):
         device_net_load_contribs = jnp.zeros(self.num_devices, dtype=jnp.float32)
         device_actual_power = jnp.zeros(self.num_devices, dtype=jnp.float32)
         device_local_raw_cost = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_end_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_end_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_ramp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_normalised_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_normalised_end_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_normalised_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_normalised_end_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_normalised_ramp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
 
         # Raw Violation Accumulators (keep float32 to avoid dtype drift into trainer dual vars)
         total_raw_cost_local = jnp.asarray(0.0, dtype=jnp.float32)
         total_raw_cost_bat = jnp.asarray(0.0, dtype=jnp.float32)
         total_raw_cost_hp = jnp.asarray(0.0, dtype=jnp.float32)
         total_raw_cost_gen = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_soc_vio_bat = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_end_soc_vio_bat = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_temp_vio_hp = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_end_temp_vio_hp = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_ramp_vio_gen = jnp.asarray(0.0, dtype=jnp.float32)
+        total_normalised_soc_vio_bat = jnp.asarray(0.0, dtype=jnp.float32)
+        total_normalised_end_soc_vio_bat = jnp.asarray(0.0, dtype=jnp.float32)
+        total_normalised_temp_vio_hp = jnp.asarray(0.0, dtype=jnp.float32)
+        total_normalised_end_temp_vio_hp = jnp.asarray(0.0, dtype=jnp.float32)
+        total_normalised_ramp_vio_gen = jnp.asarray(0.0, dtype=jnp.float32)
 
         # ==== this block corresponds to the "Battery block batch parallel within type" step in software_structure.md
 
@@ -847,15 +847,15 @@ class DistNetEnv(SAGEflexBase):
                 device_net_load_contribs,
                 device_actual_power,
                 device_local_raw_cost,
-                device_raw_soc_vio,
-                device_raw_end_soc_vio,
-                device_raw_temp_vio,
-                device_raw_end_temp_vio,
-                device_raw_ramp_vio,
+                device_normalised_soc_vio,
+                device_normalised_end_soc_vio,
+                device_normalised_temp_vio,
+                device_normalised_end_temp_vio,
+                device_normalised_ramp_vio,
                 total_raw_cost_local,
                 total_raw_cost_bat,
-                total_raw_soc_vio_bat,
-                total_raw_end_soc_vio_bat,
+                total_normalised_soc_vio_bat,
+                total_normalised_end_soc_vio_bat,
                 _,
                 _,
                 _,
@@ -866,15 +866,15 @@ class DistNetEnv(SAGEflexBase):
                 device_net_load_contribs,
                 device_actual_power,
                 device_local_raw_cost,
-                device_raw_soc_vio,
-                device_raw_end_soc_vio,
-                device_raw_temp_vio,
-                device_raw_end_temp_vio,
-                device_raw_ramp_vio,
+                device_normalised_soc_vio,
+                device_normalised_end_soc_vio,
+                device_normalised_temp_vio,
+                device_normalised_end_temp_vio,
+                device_normalised_ramp_vio,
                 total_raw_cost_local,
                 total_raw_cost_bat,
-                total_raw_soc_vio_bat,
-                total_raw_end_soc_vio_bat,
+                total_normalised_soc_vio_bat,
+                total_normalised_end_soc_vio_bat,
                 jnp.asarray(0.0, dtype=jnp.float32),
                 jnp.asarray(0.0, dtype=jnp.float32),
                 jnp.asarray(0.0, dtype=jnp.float32),
@@ -901,17 +901,17 @@ class DistNetEnv(SAGEflexBase):
                 device_net_load_contribs,
                 device_actual_power,
                 device_local_raw_cost,
-                device_raw_soc_vio,
-                device_raw_end_soc_vio,
-                device_raw_temp_vio,
-                device_raw_end_temp_vio,
-                device_raw_ramp_vio,
+                device_normalised_soc_vio,
+                device_normalised_end_soc_vio,
+                device_normalised_temp_vio,
+                device_normalised_end_temp_vio,
+                device_normalised_ramp_vio,
                 total_raw_cost_local,
                 total_raw_cost_hp,
                 _,
                 _,
-                total_raw_temp_vio_hp,
-                total_raw_end_temp_vio_hp,
+                total_normalised_temp_vio_hp,
+                total_normalised_end_temp_vio_hp,
                 _,
             ) = self._apply_block_result(
                 hp_idc,
@@ -920,17 +920,17 @@ class DistNetEnv(SAGEflexBase):
                 device_net_load_contribs,
                 device_actual_power,
                 device_local_raw_cost,
-                device_raw_soc_vio,
-                device_raw_end_soc_vio,
-                device_raw_temp_vio,
-                device_raw_end_temp_vio,
-                device_raw_ramp_vio,
+                device_normalised_soc_vio,
+                device_normalised_end_soc_vio,
+                device_normalised_temp_vio,
+                device_normalised_end_temp_vio,
+                device_normalised_ramp_vio,
                 total_raw_cost_local,
                 total_raw_cost_hp,
                 jnp.asarray(0.0, dtype=jnp.float32),
                 jnp.asarray(0.0, dtype=jnp.float32),
-                total_raw_temp_vio_hp,
-                total_raw_end_temp_vio_hp,
+                total_normalised_temp_vio_hp,
+                total_normalised_end_temp_vio_hp,
                 jnp.asarray(0.0, dtype=jnp.float32),
             )
 
@@ -956,18 +956,18 @@ class DistNetEnv(SAGEflexBase):
                 device_net_load_contribs,
                 device_actual_power,
                 device_local_raw_cost,
-                device_raw_soc_vio,
-                device_raw_end_soc_vio,
-                device_raw_temp_vio,
-                device_raw_end_temp_vio,
-                device_raw_ramp_vio,
+                device_normalised_soc_vio,
+                device_normalised_end_soc_vio,
+                device_normalised_temp_vio,
+                device_normalised_end_temp_vio,
+                device_normalised_ramp_vio,
                 total_raw_cost_local,
                 total_raw_cost_gen,
                 _,
                 _,
                 _,
                 _,
-                total_raw_ramp_vio_gen,
+                total_normalised_ramp_vio_gen,
             ) = self._apply_block_result(
                 gen_idc,
                 res_gen,
@@ -975,18 +975,18 @@ class DistNetEnv(SAGEflexBase):
                 device_net_load_contribs,
                 device_actual_power,
                 device_local_raw_cost,
-                device_raw_soc_vio,
-                device_raw_end_soc_vio,
-                device_raw_temp_vio,
-                device_raw_end_temp_vio,
-                device_raw_ramp_vio,
+                device_normalised_soc_vio,
+                device_normalised_end_soc_vio,
+                device_normalised_temp_vio,
+                device_normalised_end_temp_vio,
+                device_normalised_ramp_vio,
                 total_raw_cost_local,
                 total_raw_cost_gen,
                 jnp.asarray(0.0, dtype=jnp.float32),
                 jnp.asarray(0.0, dtype=jnp.float32),
                 jnp.asarray(0.0, dtype=jnp.float32),
                 jnp.asarray(0.0, dtype=jnp.float32),
-                total_raw_ramp_vio_gen,
+                total_normalised_ramp_vio_gen,
             )
 
         # ==== this block corresponds to the "Network / Physics Blocks" step in software_structure.md
@@ -999,8 +999,8 @@ class DistNetEnv(SAGEflexBase):
         substation_power = res_network.net_load_contrib
         line_load = res_network.actual_power
 
-        # Keep the scalar global voltage violation as a float32 trainer signal.
-        total_raw_voltage_vio = jnp.asarray(res_network.raw_voltage_vio, dtype=jnp.float32)
+        total_raw_voltage_vio_pu = jnp.asarray(res_network.raw_voltage_vio, dtype=jnp.float32)
+        total_normalised_voltage_vio = jnp.asarray(res_network.normalised_voltage_vio, dtype=jnp.float32)
 
         # ==== this block corresponds to the "Accounting and evaluation compute costs and violations" step in software_structure.md
         # First compute the agent meter bill from the netted home import/export power.
@@ -1018,7 +1018,27 @@ class DistNetEnv(SAGEflexBase):
         total_raw_cost_meter = jnp.sum(agent_energy_cost).astype(jnp.float32)
         total_raw_cost = (total_raw_cost_local + total_raw_cost_meter).astype(jnp.float32)
 
-        # Aggregate all device-level outputs back to agent order.
+        # Aggregate normalised violations (used for training) to agent order.
+        agent_normalised_soc_vio = self._sum_devices_to_agents(device_normalised_soc_vio)
+        agent_normalised_end_soc_vio = self._sum_devices_to_agents(device_normalised_end_soc_vio)
+        agent_normalised_temp_vio = self._sum_devices_to_agents(device_normalised_temp_vio)
+        agent_normalised_end_temp_vio = self._sum_devices_to_agents(device_normalised_end_temp_vio)
+        agent_normalised_ramp_vio = self._sum_devices_to_agents(device_normalised_ramp_vio)
+
+        # Aggregate raw physical violations (used for logging/original info) to agent order.
+        device_raw_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_raw_end_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_raw_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_raw_end_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        device_raw_ramp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        if self.batched_batteries is not None:
+            device_raw_soc_vio = device_raw_soc_vio.at[bat_idc].set(jnp.ravel(res_bat.raw_soc_vio.astype(jnp.float32)))
+            device_raw_end_soc_vio = device_raw_end_soc_vio.at[bat_idc].set(jnp.ravel(res_bat.raw_end_soc_vio.astype(jnp.float32)))
+        if self.batched_heat_pumps is not None:
+            device_raw_temp_vio = device_raw_temp_vio.at[hp_idc].set(jnp.ravel(res_hp.raw_temp_vio.astype(jnp.float32)))
+            device_raw_end_temp_vio = device_raw_end_temp_vio.at[hp_idc].set(jnp.ravel(res_hp.raw_end_temp_vio.astype(jnp.float32)))
+        if self.batched_gens is not None:
+            device_raw_ramp_vio = device_raw_ramp_vio.at[gen_idc].set(jnp.ravel(res_gen.raw_ramp_vio.astype(jnp.float32)))
         agent_raw_soc_vio = self._sum_devices_to_agents(device_raw_soc_vio)
         agent_raw_end_soc_vio = self._sum_devices_to_agents(device_raw_end_soc_vio)
         agent_raw_temp_vio = self._sum_devices_to_agents(device_raw_temp_vio)
@@ -1076,29 +1096,29 @@ class DistNetEnv(SAGEflexBase):
             "normalised": {
                 "agent_costs": (agent_raw_cost / mean_power_scale * 200).astype(jnp.float32),
                 "agent_constraints": {
-                    "soc_step":  agent_raw_soc_vio.astype(jnp.float32),
-                    "soc_end":   agent_raw_end_soc_vio.astype(jnp.float32),
-                    "temp_step": agent_raw_temp_vio.astype(jnp.float32),
-                    "temp_end":  agent_raw_end_temp_vio.astype(jnp.float32),
-                    "gen_ramp":  agent_raw_ramp_vio.astype(jnp.float32),
+                    "soc_step":  agent_normalised_soc_vio.astype(jnp.float32),
+                    "soc_end":   agent_normalised_end_soc_vio.astype(jnp.float32),
+                    "temp_step": agent_normalised_temp_vio.astype(jnp.float32),
+                    "temp_end":  agent_normalised_end_temp_vio.astype(jnp.float32),
+                    "gen_ramp":  agent_normalised_ramp_vio.astype(jnp.float32),
                 },
                 "global_cost_extra": jnp.float32(0.0),
                 "global_constraints": {
-                    "voltage": jnp.asarray(total_raw_voltage_vio, dtype=jnp.float32),
+                    "voltage": total_normalised_voltage_vio,
                 },
             },
             "original": {
                 "agent_costs_GBP": agent_raw_cost.astype(jnp.float32),
                 "agent_constraints": {
-                    "soc_step_kWh":   agent_raw_soc_vio.astype(jnp.float32),
-                    "soc_end_kWh":    agent_raw_end_soc_vio.astype(jnp.float32),
-                    "temp_step_degC": agent_raw_temp_vio.astype(jnp.float32),
-                    "temp_end_degC":  agent_raw_end_temp_vio.astype(jnp.float32),
-                    "gen_ramp_kW":    agent_raw_ramp_vio.astype(jnp.float32),
+                    "soc_step_kWh":   agent_raw_soc_vio,
+                    "soc_end_kWh":    agent_raw_end_soc_vio,
+                    "temp_step_degC": agent_raw_temp_vio,
+                    "temp_end_degC":  agent_raw_end_temp_vio,
+                    "gen_ramp_kW":    agent_raw_ramp_vio,
                 },
                 "global_cost_extra_GBP": jnp.float32(0.0),
                 "global_constraints": {
-                    "voltage_pu": jnp.asarray(total_raw_voltage_vio, dtype=jnp.float32),
+                    "voltage_pu": total_raw_voltage_vio_pu,
                 },
             },
         }
