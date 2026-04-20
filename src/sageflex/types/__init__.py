@@ -13,7 +13,7 @@ class Transition(NamedTuple):
     reward: jnp.ndarray
     log_prob: jnp.ndarray
     obs: jnp.ndarray
-    info: jnp.ndarray
+    info: Mapping[str, jnp.ndarray] | jnp.ndarray
 
 
 @struct.dataclass
@@ -30,4 +30,3 @@ class RLStep(NamedTuple):
     rewards: Mapping[str, float | chex.Array]
     dones: dict[str, bool]
     infos: dict
-

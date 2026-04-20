@@ -3,54 +3,72 @@
 Training runner.
 
 Usage:
-    uv run src/train.py --config conf/mappo_het_ieee13.py
+    uv run src/train.py --config conf/prdl_mappo_het_ieee13.py
 """
 
 import argparse
-import importlib.util
 import os
-from dataclasses import fields
 
-from sageflex.algorithms.primal_dual_marl import MARLTrainer, TrainingConfig
+from sageflex.algorithms.ippo import (
+    IPPOTrainer,
+    TRAINER_NAME as IPPO_TRAINER_NAME,
+)
+from sageflex.algorithms.primal_dual_marl import (
+    MARLTrainer as PrimalDualTrainer,
+    TRAINER_NAME as PRIMAL_DUAL_TRAINER_NAME,
+    get_active_constraint_weights,
+)
 from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, save_history, save_model
+from sageflex.utils.config_loader import load_config
 from sageflex.viz.training_curves import plot_training_curves
 
 OUTPUT_DIR = "outputs"
 
 
-def load_config(config_path: str) -> TrainingConfig:
-    spec = importlib.util.spec_from_file_location("cfg", config_path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    config = TrainingConfig()
-    field_names = {f.name for f in fields(TrainingConfig)}
-    for k, v in mod.config.items():
-        if k in field_names:
-            setattr(config, k, v)
-
-    if config.agent_configs is None:
-        raise ValueError("config.agent_configs must be provided in the config file.")
-
-    config.num_agents = len(config.agent_configs)
-    return config
-
-
 def main():
     parser = argparse.ArgumentParser(description="SAGEflex MARL Training")
     parser.add_argument("--config", type=str, required=True,
-                        help="Path to Python config file (e.g. conf/mappo_het_ieee13.py)")
+                        help="Path to Python config file (e.g. conf/prdl_mappo_het_ieee13.py)")
     args = parser.parse_args()
 
     config = load_config(args.config)
     print(f"Using config: {args.config}")
-    print(f"Algorithm: {config.algorithm} | Network: {config.network_name} | Agents: {config.num_agents}")
+    summary = [
+        f"Algorithm: {config.algorithm}",
+        f"Network: {config.network_name}",
+        f"Agents: {config.num_agents}",
+    ]
+    if hasattr(config, "policy_variant"):
+        summary.insert(2, f"Policy: {config.policy_variant}")
+    print(" | ".join(summary))
 
-    trainer = MARLTrainer(config)
+    if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
+        trainer = PrimalDualTrainer(config)
+        constraint_weights = get_active_constraint_weights(config)
+        policy_variant = config.policy_variant
+    elif config.algorithm == IPPO_TRAINER_NAME:
+        trainer = IPPOTrainer(config)
+        constraint_weights = dict(getattr(config, "constraint_coeffs", {}))
+        policy_variant = None
+    else:
+        raise ValueError(
+            f"Unsupported algorithm={config.algorithm!r}. "
+            f"Expected one of {PRIMAL_DUAL_TRAINER_NAME!r} or {IPPO_TRAINER_NAME!r}."
+        )
+
     params, history = trainer.train()
 
-    run_tag = build_run_tag(config.network_name, config.num_agents, config.constraint_lrs)
-    artifact_stem = build_artifact_stem(config.algorithm, config.action_type, run_tag)
+    run_tag = build_run_tag(
+        config.network_name,
+        config.num_agents,
+        constraint_weights,
+    )
+    artifact_stem = build_artifact_stem(
+        config.algorithm,
+        config.action_type,
+        run_tag,
+        policy_variant=policy_variant,
+    )
     output_dir = os.path.join(OUTPUT_DIR, config.algorithm_dir)
 
     model_path, _ = save_model(params, artifact_stem, output_dir)

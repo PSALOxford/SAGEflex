@@ -1,4 +1,4 @@
-"""Primal-Dual MARL: IPPO / MAPPO-homo / MAPPO-het with dual ascent constraint handling."""
+"""Primal-Dual MARL trainer with configurable IPPO / MAPPO critic variants."""
 
 import time
 from dataclasses import dataclass, field
@@ -10,16 +10,20 @@ import optax
 import flax.linen as nn
 from flax.linen.initializers import constant, orthogonal
 
-from sageflex.envs.distnet_env import DistNetEnv
+from sageflex.envs import make_training_env
 
 DEVICE_TYPES = ("battery", "heat_pump", "gen")
+TRAINER_NAME = "primal_dual_marl"
+POLICY_VARIANTS = ("ippo", "mappo_homo", "mappo_het")
 
 
 @dataclass
 class TrainingConfig:
-    """All hyperparameters for IPPO/MAPPO training with dual ascent."""
+    """Hyperparameters for the primal-dual MARL trainer."""
 
-    algorithm: str = "mappo_het"
+    algorithm: str = TRAINER_NAME
+    policy_variant: str = "mappo_het"
+    constraint_mode: str = "dual"
     num_agents: int = 10
     network_name: str = "ieee13"
     action_type: str = "continuous"
@@ -39,6 +43,7 @@ class TrainingConfig:
     # One learning rate per constraint name; key must match env's constraint names.
     # Constraints absent from this dict default to lr=0 (frozen dual variable).
     constraint_lrs: dict = field(default_factory=dict)
+    constraint_coeffs: dict = field(default_factory=dict)
 
     gamma: float = 0.9999
     gae_lambda: float = 0.95
@@ -49,6 +54,21 @@ class TrainingConfig:
     init_log_std: float = 0.0
 
     agent_configs: object = None
+
+def get_active_constraint_weights(config: TrainingConfig) -> dict:
+    if str(config.constraint_mode).strip().lower() == "fixed":
+        return dict(config.constraint_coeffs)
+    return dict(config.constraint_lrs)
+
+
+def normalize_policy_variant(policy_variant: str) -> str:
+    normalized = str(policy_variant).strip().lower()
+    if normalized not in POLICY_VARIANTS:
+        raise ValueError(
+            f"Unsupported policy_variant={policy_variant!r}. "
+            f"Expected one of {POLICY_VARIANTS}."
+        )
+    return normalized
 
 
 # ==============================================================================
@@ -63,12 +83,12 @@ def actions_to_env_dict(agent_names, actions):
     return {name: actions[i] for i, name in enumerate(agent_names)}
 
 
-def make_critic_obs(obs_stack, algorithm, device_type_one_hot=None):
-    if algorithm == "ippo":
+def make_critic_obs(obs_stack, policy_variant, device_type_one_hot=None):
+    if policy_variant == "ippo":
         return obs_stack
-    elif algorithm == "mappo_homo":
+    if policy_variant == "mappo_homo":
         return obs_stack.flatten()
-    else:  # mappo_het
+    if policy_variant == "mappo_het":
         N = obs_stack.shape[0]
         global_obs = obs_stack.flatten()
         global_tiled = jnp.tile(global_obs, (N, 1))
@@ -76,6 +96,10 @@ def make_critic_obs(obs_stack, algorithm, device_type_one_hot=None):
         if device_type_one_hot is not None:
             parts.append(device_type_one_hot)
         return jnp.concatenate(parts, axis=-1)
+    raise ValueError(
+        f"Unsupported policy_variant={policy_variant!r}. "
+        f"Expected one of {POLICY_VARIANTS}."
+    )
 
 
 def build_type_signature_one_hot(type_labels):
@@ -130,7 +154,7 @@ class MARLPolicy(nn.Module):
     action_dim: int = 1
     action_type: str = "continuous"
     init_log_std: float = 0.0
-    algorithm: str = "ippo"
+    policy_variant: str = "ippo"
 
     @nn.compact
     def __call__(self, actor_obs_stack, critic_obs):
@@ -145,10 +169,10 @@ class MARLPolicy(nn.Module):
           init_log_std=self.init_log_std)
         actor_out = VmappedActor(actor_obs_stack)
 
-        if self.algorithm == "mappo_homo":
+        if self.policy_variant == "mappo_homo":
             value_global = Critic()(critic_obs)
             values = jnp.full((self.num_agents,), value_global)
-        elif self.algorithm == "mappo_het":
+        elif self.policy_variant == "mappo_het":
             SharedCritic = nn.vmap(
                 Critic,
                 variable_axes={"params": None},
@@ -182,19 +206,24 @@ class MARLPolicy(nn.Module):
 class MARLTrainer:
     def __init__(self, config: TrainingConfig):
         self.config = config
-        self.algorithm = config.algorithm
+        self.algorithm = str(config.algorithm).strip().lower()
+        if self.algorithm != TRAINER_NAME:
+            raise ValueError(
+                f"MARLTrainer expects algorithm={TRAINER_NAME!r}, "
+                f"got {config.algorithm!r}."
+            )
+        self.policy_variant = normalize_policy_variant(config.policy_variant)
+        self.constraint_mode = str(config.constraint_mode).strip().lower()
         self.action_type = config.action_type
         self.action_nbins = config.action_nbins
         self.num_agents = int(config.num_agents)
+        if self.constraint_mode not in {"dual", "fixed"}:
+            raise ValueError(
+                f"Unsupported constraint_mode={config.constraint_mode!r}. "
+                "Expected 'dual' or 'fixed'."
+            )
 
-        self.env = DistNetEnv(
-            agent_configs=config.agent_configs,
-            mode="train",
-            network_name=config.network_name,
-            data_size=config.data_size,
-            test_prop=config.test_prop,
-            action_type=config.action_type,
-        )
+        self.env = make_training_env(config, mode="train")
         self.num_agents = int(self.env.num_agents)
         self.agent_names = tuple(self.env.agents)
         self.episode_length = self.env.episode_length
@@ -227,6 +256,12 @@ class MARLTrainer:
             dtype=jnp.float32,
         )
 
+        # Constraint coefficients aligned to all_constraint_names.
+        coeffs = config.constraint_coeffs
+        self.constraint_coeffs = jnp.array(
+            [coeffs.get(n, 0.0) for n in self.all_constraint_names], dtype=jnp.float32
+        )
+
         # Learning rates aligned to all_constraint_names.
         lrs = config.constraint_lrs
         self.lrs = jnp.array(
@@ -243,12 +278,16 @@ class MARLTrainer:
             action_dim=action_dim,
             action_type=config.action_type,
             init_log_std=config.init_log_std,
-            algorithm=config.algorithm,
+            policy_variant=self.policy_variant,
         )
 
         self.rng = jax.random.PRNGKey(config.seed)
         dummy_obs_stack = stack_agent_obs(dummy_obs, self.agent_names)
-        dummy_critic_obs = make_critic_obs(dummy_obs_stack, self.algorithm, self.device_type_one_hot)
+        dummy_critic_obs = make_critic_obs(
+            dummy_obs_stack,
+            self.policy_variant,
+            self.device_type_one_hot,
+        )
         self.rng, init_rng = jax.random.split(self.rng)
         self.params = self.model.init(init_rng, dummy_obs_stack, dummy_critic_obs)
 
@@ -258,8 +297,12 @@ class MARLTrainer:
         )
         self.opt_state = self.tx.init(self.params)
 
-        # One lambda per constraint type (unified over agent-level and global constraints).
-        self.dual_state = {"lambdas": jnp.zeros(self.n_constraints, dtype=jnp.float32)}
+        # One coefficient per constraint type (learned duals or fixed penalties).
+        if self.constraint_mode == "fixed":
+            init_lambdas = self.constraint_coeffs
+        else:
+            init_lambdas = jnp.zeros(self.n_constraints, dtype=jnp.float32)
+        self.dual_state = {"lambdas": init_lambdas}
 
         self._collect_batch_jit = jax.jit(self._collect_batch)
         self._batch_gae_jit = jax.jit(self._batch_gae)
@@ -278,7 +321,11 @@ class MARLTrainer:
         def step_fn(carry, _):
             c_obs_stack, c_state, c_rng = carry
             c_rng, sample_rng, step_rng = jax.random.split(c_rng, 3)
-            critic_obs = make_critic_obs(c_obs_stack, self.algorithm, self.device_type_one_hot)
+            critic_obs = make_critic_obs(
+                c_obs_stack,
+                self.policy_variant,
+                self.device_type_one_hot,
+            )
 
             if is_discrete:
                 logits, values = self.model.apply(params, c_obs_stack, critic_obs)
@@ -325,7 +372,7 @@ class MARLTrainer:
             lambdas_ac = lambdas[:self.n_agent_constraints]   # (C_a,)
             lambdas_gc = lambdas[self.n_agent_constraints:]   # (C_g,)
 
-            if self.algorithm == "mappo_homo":
+            if self.policy_variant == "mappo_homo":
                 # Global Lagrangian split equally; voltage-like globals scale with N so
                 # the per-agent share equals the original per-agent global penalty.
                 total_lag = (
@@ -357,7 +404,11 @@ class MARLTrainer:
             step_fn, (obs_stack, state, k2), None, length=self.episode_length,
         )
 
-        final_critic_obs = make_critic_obs(final_obs_stack, self.algorithm, self.device_type_one_hot)
+        final_critic_obs = make_critic_obs(
+            final_obs_stack,
+            self.policy_variant,
+            self.device_type_one_hot,
+        )
         if is_discrete:
             _, final_values = self.model.apply(params, final_obs_stack, final_critic_obs)
         else:
@@ -399,7 +450,11 @@ class MARLTrainer:
 
         def _loss_fn(p, obs_mb, act_mb, old_lp_mb, adv_mb, tgt_mb, old_val_mb):
             def _apply_with_critic_obs(obs):
-                critic_obs = make_critic_obs(obs, self.algorithm, self.device_type_one_hot)
+                critic_obs = make_critic_obs(
+                    obs,
+                    self.policy_variant,
+                    self.device_type_one_hot,
+                )
                 return self.model.apply(p, obs, critic_obs)
 
             batched_apply = jax.vmap(_apply_with_critic_obs)
@@ -425,7 +480,7 @@ class MARLTrainer:
                 log_probs, entropies = jax.vmap(jax.vmap(_lp_ent))(action_means, log_stds, act_mb)
 
             ratio = jnp.exp(log_probs - old_lp_mb)
-            if self.algorithm == "mappo_homo":
+            if self.policy_variant == "mappo_homo":
                 adv_mean = adv_mb.mean()
                 adv_std = adv_mb.std()
             else:
@@ -484,6 +539,8 @@ class MARLTrainer:
 
     def _dual_update_step(self, dual_state, mean_vios):
         """Projected subgradient ascent: lambda = max(0, lambda + lr * mean_violation)."""
+        if self.constraint_mode == "fixed":
+            return dual_state
         return {"lambdas": jnp.maximum(0.0, dual_state["lambdas"] + self.lrs * mean_vios)}
 
     def _collect_batch(self, params, rng_key, dual_state):
@@ -527,9 +584,14 @@ class MARLTrainer:
             history[f"lam_{name}"] = []
 
         print(f"Starting {self.algorithm.upper()} Training:")
+        print(f"  Policy Variant: {self.policy_variant}")
         print(f"  Action Type: {self.action_type}")
+        print(f"  Constraint Mode: {self.constraint_mode}")
         print(f"  Constraints: {list(self.all_constraint_names)}")
-        print(f"  Outer Loop (Dual Updates): {config.num_dual_iterations}")
+        outer_loop_label = (
+            "Dual Updates" if self.constraint_mode == "dual" else "Training Cycles"
+        )
+        print(f"  Outer Loop ({outer_loop_label}): {config.num_dual_iterations}")
         print(f"  Inner Loop (Rollouts per Dual): {config.primal_steps_per_dual}")
         print(f"  PPO Epochs per Rollout: {config.ppo_epochs}")
         print(f"  Batch Size: {config.batch_size}")
@@ -598,8 +660,11 @@ class MARLTrainer:
                     f"λ_{n}={float(self.dual_state['lambdas'][i]):.3f}"
                     for i, n in enumerate(self.all_constraint_names)
                 )
+                update_label = (
+                    "Fixed Penalties" if self.constraint_mode == "fixed" else "Dual Update"
+                )
                 print(
-                    f"Dual Update {outer_i+1}/{config.num_dual_iterations} | "
+                    f"{update_label} {outer_i+1}/{config.num_dual_iterations} | "
                     f"Cost: {mean_cost:.4f} | {lam_str}"
                 )
 

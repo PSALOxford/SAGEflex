@@ -19,8 +19,16 @@ def build_run_tag(network_name: str, num_agents: int, constraint_lrs: dict | Non
     return f"{network_name}{cstr}_nagents{int(num_agents)}"
 
 
-def build_artifact_stem(algorithm: str, action_type: str, run_tag: str) -> str:
-    return f"rl_{algorithm}_{action_type}_{run_tag}"
+def build_artifact_stem(
+    algorithm: str,
+    action_type: str,
+    run_tag: str,
+    policy_variant: str | None = None,
+) -> str:
+    algorithm_label = str(algorithm).strip()
+    if policy_variant:
+        algorithm_label = f"{algorithm_label}_{str(policy_variant).strip()}"
+    return f"rl_{algorithm_label}_{action_type}_{run_tag}"
 
 
 def save_model(params, artifact_stem: str, output_dir: str, metadata: dict | None = None) -> tuple[str, str | None]:

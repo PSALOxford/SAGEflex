@@ -155,6 +155,12 @@ def plot_grouped_rollout(
     timesteps = np.arange(power_hist.shape[-1])
     T = len(timesteps)
     n_devices = int(env.num_devices)
+    network_v_min = float(
+        getattr(env.network, "v_min", getattr(env.env_params, "v_min", 0.95))
+    )
+    network_v_max = float(
+        getattr(env.network, "v_max", getattr(env.env_params, "v_max", 1.05))
+    )
 
     matplotlib.rcParams.update({"font.size": 13})
 
@@ -263,22 +269,22 @@ def plot_grouped_rollout(
         ax_volt_c = fig.add_subplot(voltage_gs[0, 2])
 
         ax_volt_a.fill_between(timesteps, v_min_A_hist[:T], v_max_A_hist[:T], color="blue", alpha=0.3, label="Voltage Range")
-        ax_volt_a.axhline(env.network.v_min, color="r", linestyle="--")
-        ax_volt_a.axhline(env.network.v_max, color="r", linestyle="--")
+        ax_volt_a.axhline(network_v_min, color="r", linestyle="--")
+        ax_volt_a.axhline(network_v_max, color="r", linestyle="--")
         ax_volt_a.set_ylabel("Phase A (p.u.)")
         ax_volt_a.set_xlabel("Time step")
         ax_volt_a.grid(True)
 
         ax_volt_b.fill_between(timesteps, v_min_B_hist[:T], v_max_B_hist[:T], color="green", alpha=0.3, label="Voltage Range")
-        ax_volt_b.axhline(env.network.v_min, color="r", linestyle="--")
-        ax_volt_b.axhline(env.network.v_max, color="r", linestyle="--")
+        ax_volt_b.axhline(network_v_min, color="r", linestyle="--")
+        ax_volt_b.axhline(network_v_max, color="r", linestyle="--")
         ax_volt_b.set_ylabel("Phase B (p.u.)")
         ax_volt_b.set_xlabel("Time step")
         ax_volt_b.grid(True)
 
         ax_volt_c.fill_between(timesteps, v_min_C_hist[:T], v_max_C_hist[:T], color="orange", alpha=0.3, label="Voltage Range")
-        ax_volt_c.axhline(env.network.v_min, color="r", linestyle="--")
-        ax_volt_c.axhline(env.network.v_max, color="r", linestyle="--")
+        ax_volt_c.axhline(network_v_min, color="r", linestyle="--")
+        ax_volt_c.axhline(network_v_max, color="r", linestyle="--")
         ax_volt_c.set_ylabel("Phase C (p.u.)")
         ax_volt_c.set_xlabel("Time step")
         ax_volt_c.grid(True)

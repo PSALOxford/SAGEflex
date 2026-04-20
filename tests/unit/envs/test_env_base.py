@@ -1,213 +1,270 @@
 """
-Tests for SAGEflexBase via the HEMS environment.
+Tests for the grouped-agent HEMS environment.
 
-Covers device initialisation, initial state array derivation,
-mixed agent configs, and the reset/step interface.
+Covers grouped agent/device initialisation, reset/step interface, observation
+shapes, info structure, and simple device physics checks.
 """
 
 import jax
+import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from sageflex.envs.hems import HEMS, EnvParams
 
 
-def battery_cfg(capacity=10.0, end_soc_target=5.0, max_power=5.0):
+OBS_DIM_PER_DEVICE = 8
+
+
+def _params(
+    capacity_scaler: float = 1.0,
+    overflow_penalty_coeff: float = 1.0,
+    substation_cap: float = 10.0,
+    substation_cap_reverse: float = 8.0,
+) -> EnvParams:
+    return EnvParams(
+        capacity_scaler=capacity_scaler,
+        overflow_penalty_coeff=overflow_penalty_coeff,
+        substation_cap=substation_cap,
+        substation_cap_reverse=substation_cap_reverse,
+    )
+
+
+def _battery_cfg(
+    capacity: float = 10.0,
+    end_soc_target: float = 5.0,
+    max_power: float = 5.0,
+) -> dict:
     return {
         "type": "battery",
         "capacity": capacity,
         "end_soc_target": end_soc_target,
         "max_power": max_power,
-        "action_type": "continuous",
-        "action_dim": 1,
     }
 
 
-def heat_pump_cfg(theta_r=21.0, p_rated=4.0):
+def _hp_cfg(theta_r: float = 21.0, p_rated: float = 4.0) -> dict:
     return {
         "type": "heat_pump",
         "theta_r": theta_r,
         "p_rated": p_rated,
-        "action_type": "continuous",
-        "action_dim": 1,
     }
 
 
-# ---------------------------------------------------------------------------
-# Device initialisation
-# ---------------------------------------------------------------------------
-
-
-def test_hems_default_init_creates_correct_agent_count():
-    """HEMS with default configs should have the right number of devices and action spaces."""
-    env = HEMS(num_devices=3, dt=1.0, data_size=5)
-
-    assert env.num_devices == 3
-    assert len(env.device_agents) == 3
-    assert set(env.device_agents) == {"device_0", "device_1", "device_2"}
-    assert len(env.device_action_spaces) == 3
-
-
-def test_hems_init_soc_matches_battery_end_soc_target():
-    """init_soc for each battery agent should equal that battery's end_soc_target."""
+def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
     configs = [
-        battery_cfg(capacity=10.0, end_soc_target=4.0),
-        battery_cfg(capacity=8.0, end_soc_target=6.0),
+        {
+            "agent_name": "home_0",
+            "devices": [_battery_cfg() for _ in range(n_batteries)],
+        }
     ]
-    env = HEMS(agent_configs=configs, dt=1.0, data_size=5)
-
-    np.testing.assert_allclose(float(env.init_soc[0]), 4.0, atol=1e-4)
-    np.testing.assert_allclose(float(env.init_soc[1]), 6.0, atol=1e-4)
-
-
-def test_hems_mixed_agents_init_state_arrays():
-    """
-    With a mixed battery + heat_pump setup:
-    - init_soc should be nonzero only at battery indices
-    - init_indoor_temp should be nonzero (setpoint) only at heat pump indices
-    """
-    configs = [
-        battery_cfg(capacity=10.0, end_soc_target=5.0),
-        heat_pump_cfg(theta_r=22.0),
-    ]
-    env = HEMS(agent_configs=configs, dt=1.0, data_size=5)
-
-    # Battery at index 0
-    np.testing.assert_allclose(float(env.init_soc[0]), 5.0, atol=1e-4)
-    np.testing.assert_allclose(float(env.init_soc[1]), 0.0, atol=1e-4)
-
-    # Heat pump at index 1
-    np.testing.assert_allclose(float(env.init_indoor_temp[1]), 22.0, atol=1e-4)
-    np.testing.assert_allclose(float(env.init_indoor_temp[0]), 0.0, atol=1e-4)
-
-
-def test_hems_batched_devices_stacked_correctly():
-    """
-    batched_batteries should be a single BlockBattery whose array fields have
-    length equal to the number of battery agents.
-    """
-    configs = [
-        battery_cfg(capacity=10.0),
-        battery_cfg(capacity=6.0),
-        battery_cfg(capacity=8.0),
-    ]
-    env = HEMS(agent_configs=configs, dt=1.0, data_size=5)
-
-    assert env.batched_batteries is not None
-    assert env.batched_heat_pumps is None
-    assert env.batched_batteries.battery_capacity.shape == (3,)
-    np.testing.assert_allclose(
-        np.asarray(env.batched_batteries.battery_capacity),
-        [10.0, 6.0, 8.0],
-        atol=1e-4,
+    return HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        **kwargs,
     )
 
 
-def test_hems_capacity_scaler_applied_to_init_soc():
-    """capacity_scaler in EnvParams should scale end_soc_target in init_soc."""
-    scaler = 2.0
-    configs = [battery_cfg(capacity=10.0, end_soc_target=5.0)]
+def _two_agent_battery_env() -> HEMS:
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg(capacity=10.0)]},
+        {"agent_name": "home_1", "devices": [_battery_cfg(capacity=8.0)]},
+    ]
+    return HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+
+
+def test_missing_agent_configs_raises():
+    with pytest.raises(ValueError, match="agent_configs"):
+        HEMS(agent_configs=None, dt=1.0, data_size=5, env_params=_params())
+
+
+def test_agent_and_device_counts_single_agent():
+    env = _single_agent_env()
+    assert env.num_agents == 1
+    assert env.num_devices == 1
+    assert env.agents == ["home_0"]
+
+
+def test_two_agent_env_counts():
+    env = _two_agent_battery_env()
+    assert env.num_agents == 2
+    assert env.num_devices == 2
+    assert set(env.agents) == {"home_0", "home_1"}
+
+
+def test_action_space_matches_device_count_for_multi_device_agent():
+    configs = [
+        {
+            "agent_name": "prosumer",
+            "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)],
+        },
+    ]
+    env = HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    assert env.num_agents == 1
+    assert env.num_devices == 2
+    assert env.action_space("prosumer").shape == (2,)
+
+
+def test_reset_obs_keys_match_agents():
+    env = _two_agent_battery_env()
+    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    assert set(obs.keys()) == set(env.agents)
+
+
+def test_reset_obs_shape_single_device_agent():
+    env = _two_agent_battery_env()
+    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    for agent in env.agents:
+        assert obs[agent].shape == (OBS_DIM_PER_DEVICE,)
+
+
+def test_reset_obs_shape_multi_device_agent():
+    configs = [
+        {
+            "agent_name": "prosumer",
+            "devices": [_battery_cfg(), _hp_cfg()],
+        },
+    ]
+    env = HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
+
+
+def test_reset_state_shapes_and_voltage_placeholders():
+    env = _two_agent_battery_env()
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    assert state.soc.shape == (env.num_devices,)
+    assert state.indoor_temp.shape == (env.num_devices,)
+    assert int(state.t) == 0
+    assert float(state.v_min_A) == pytest.approx(1.0)
+    assert float(state.v_max_A) == pytest.approx(1.0)
+
+
+def test_step_increments_time():
+    env = _two_agent_battery_env()
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert int(next_state.t) == 1
+
+
+def test_step_done_at_episode_end():
+    env = HEMS(
+        agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
+        dt=1.0,
+        hours=4,
+        data_size=5,
+        env_params=_params(),
+    )
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
+
+    for _ in range(env.episode_length - 1):
+        _, state, _, dones, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert not bool(dones["__all__"])
+
+    _, _, _, dones, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert bool(dones["__all__"])
+
+
+def test_step_infos_use_substation_constraint_namespace():
+    env = _two_agent_battery_env()
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {a: env.action_space(a).sample(jax.random.PRNGKey(3)) for a in env.agents}
+    _, _, _, _, infos = env.step_env(jax.random.PRNGKey(0), state, actions)
+
+    assert "substation" in infos["normalised"]["global_constraints"]
+    assert "substation_kW" in infos["original"]["global_constraints"]
+    assert np.isfinite(float(infos["normalised"]["global_constraints"]["substation"]))
+    assert np.isfinite(float(infos["original"]["global_constraints"]["substation_kW"]))
+
+
+@pytest.fixture(scope="module")
+def mixed_home_env() -> HEMS:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                _battery_cfg(capacity=10.0, max_power=5.0),
+                _hp_cfg(theta_r=21.0, p_rated=4.0),
+            ],
+        },
+        {
+            "agent_name": "home_1",
+            "devices": [
+                _battery_cfg(capacity=8.0, max_power=4.0),
+                _hp_cfg(theta_r=20.0, p_rated=3.5),
+            ],
+        },
+    ]
+    return HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+
+
+def _idle_actions(env: HEMS) -> dict:
+    return {
+        agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
+        for agent in env.agents
+    }
+
+
+def test_battery_soc_increases_when_charging(mixed_home_env):
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    soc_before = float(state.soc[0])
+
+    actions = {
+        "home_0": jnp.array([1.0, 0.0], dtype=jnp.float32),
+        "home_1": jnp.array([0.0, 0.0], dtype=jnp.float32),
+    }
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert float(next_state.soc[0]) > soc_before
+
+
+def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))
+
+    actions = {
+        "home_0": jnp.array([0.0, 1.0], dtype=jnp.float32),
+        "home_1": jnp.array([0.0, 0.0], dtype=jnp.float32),
+    }
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert float(next_state.indoor_temp[1]) > 15.0
+
+
+def test_idle_battery_soc_unchanged(mixed_home_env):
+    env = mixed_home_env
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    soc_before = float(state.soc[0])
+
+    _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, _idle_actions(env))
+    np.testing.assert_allclose(float(next_state.soc[0]), soc_before, atol=1e-4)
+
+
+def test_substation_violation_is_positive_when_capacity_is_tight():
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [_battery_cfg(max_power=8.0)],
+        },
+        {
+            "agent_name": "home_1",
+            "devices": [_battery_cfg(max_power=8.0)],
+        },
+    ]
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
-        env_params=EnvParams(capacity_scaler=scaler),
+        env_params=_params(substation_cap=0.1, substation_cap_reverse=0.1),
     )
-
-    # end_soc_target is scaled by capacity_scaler in init_devices
-    np.testing.assert_allclose(float(env.init_soc[0]), 5.0 * scaler, atol=1e-4)
-
-
-# ---------------------------------------------------------------------------
-# Reset
-# ---------------------------------------------------------------------------
-
-
-def test_hems_reset_returns_correct_shapes():
-    """reset() should return observations and a state with shapes matching num_devices."""
-    env = HEMS(num_devices=2, dt=1.0, data_size=5)
-    key = jax.random.PRNGKey(0)
-    obs, state = env.reset(key, data_idx=0)
-
-    assert set(obs.keys()) == set(env.device_agents)
-    for agent in env.device_agents:
-        assert obs[agent].shape == (5,), f"obs shape mismatch for {agent}"
-
-    assert state.soc.shape == (2,)
-    assert state.indoor_temp.shape == (2,)
-    assert int(state.t) == 0
-
-
-def test_hems_reset_soc_initialised_from_init_soc():
-    """State SoC after reset should equal env.init_soc."""
-    configs = [
-        battery_cfg(capacity=10.0, end_soc_target=3.5),
-        battery_cfg(capacity=8.0, end_soc_target=4.0),
-    ]
-    env = HEMS(agent_configs=configs, dt=1.0, data_size=5)
-    key = jax.random.PRNGKey(42)
-    _, state = env.reset(key, data_idx=0)
-
-    np.testing.assert_allclose(
-        np.asarray(state.soc), np.asarray(env.init_soc), atol=1e-4
-    )
-
-
-def test_hems_reset_different_data_idx_gives_different_prices():
-    """Resetting with different data_idx values should produce different price observations."""
-    env = HEMS(num_devices=1, dt=1.0, data_size=10)
-
-    # Import prices at t=0 for the two data indices should differ
-    prices_0 = np.asarray(env.import_price[0, :, 0])
-    prices_4 = np.asarray(env.import_price[4, :, 0])
-    assert not np.allclose(prices_0, prices_4), (
-        "Expected different prices for different data indices"
-    )
-
-
-# ---------------------------------------------------------------------------
-# Step
-# ---------------------------------------------------------------------------
-
-
-def test_hems_step_advances_time():
-    """step_env should increment state.t by 1."""
-    env = HEMS(num_devices=2, dt=1.0, data_size=5)
-    key = jax.random.PRNGKey(0)
-    _, state = env.reset(key, data_idx=0)
-
-    actions = {agent: env.action_space(agent).sample(key) for agent in env.device_agents}
-    _, next_state, _, _, _ = env.step_env(key, state, actions)
-
-    assert int(next_state.t) == 1
-
-
-def test_hems_step_done_at_episode_end():
-    """Done flag should be True only when t reaches episode_length."""
-    env = HEMS(num_devices=2, dt=1.0, data_size=5, hours=4)
-    key = jax.random.PRNGKey(0)
-    _, state = env.reset(key, data_idx=0)
-    actions = {agent: env.action_space(agent).sample(key) for agent in env.device_agents}
-
-    dones: dict[str, bool] = {agent: False for agent in env.device_agents}
-    dones["__all__"] = False
-    # Step through all but last step — should not be done
-    for _ in range(env.episode_length - 1):
-        _, state, _, dones, _ = env.step_env(key, state, actions)
-    assert not bool(dones["__all__"])
-
-    # One more step — should be done
-    _, state, _, dones, _ = env.step_env(key, state, actions)
-    assert bool(dones["__all__"])
-
-
-def test_hems_rewards_are_finite():
-    """All rewards returned by step_env should be finite scalars."""
-    env = HEMS(num_devices=3, dt=1.0, data_size=5)
-    key = jax.random.PRNGKey(7)
-    _, state = env.reset(key, data_idx=0)
-    actions = {agent: env.action_space(agent).sample(key) for agent in env.device_agents}
-
-    _, _, rewards, _, _ = env.step_env(key, state, actions)
-
-    for agent, r in rewards.items():
-        assert np.isfinite(float(r)), f"non-finite reward for {agent}"
+    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    actions = {
+        "home_0": jnp.array([1.0], dtype=jnp.float32),
+        "home_1": jnp.array([1.0], dtype=jnp.float32),
+    }
+    _, _, _, _, infos = env.step_env(jax.random.PRNGKey(0), state, actions)
+    assert float(infos["original"]["global_constraints"]["substation_kW"]) > 0.0

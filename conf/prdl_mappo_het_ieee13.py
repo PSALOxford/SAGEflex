@@ -3,7 +3,8 @@
 enable_voltage_penalty = False
 
 config = dict(
-    algorithm="mappo_het",
+    algorithm="primal_dual_marl",
+    policy_variant="mappo_het",
     network_name="ieee13",
     action_type="continuous",
     action_nbins=5,

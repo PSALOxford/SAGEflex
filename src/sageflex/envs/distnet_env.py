@@ -1220,16 +1220,97 @@ class DistNetEnv(SAGEflexBase):
         # Return observations in the standard MARL dictionary format.
         return {a: agent_obs[i] for i, a in enumerate(self.agents)}
 
+
+def build_plot_demo_agent_configs() -> list[dict[str, Any]]:
+    return [
+        {
+            "agent_name": "agent_home_0",
+            "devices": [
+                {
+                    "type": "battery",
+                    "device_name": "battery_main",
+                    "capacity": 9.0,
+                    "max_power": 4.0,
+                    "end_soc_target": 4.5,
+                    "solar_scaler": 0.8,
+                },
+                {
+                    "type": "heat_pump",
+                    "device_name": "heat_pump_main",
+                    "p_rated": 5.6,
+                    "p_rated_ref": 5.6,
+                    "c_th": 2.0,
+                    "r_th": 5.0,
+                    "cop": 2.25,
+                    "theta_r": 20.0,
+                    "end_temp_target": 20.0,
+                    "deadband": 1.0,
+                    "temp_t_penalty_coeff": 1.0,
+                    "temp_end_penalty_coeff": 2.0,
+                },
+            ],
+        },
+        {
+            "agent_name": "agent_home_1",
+            "devices": [
+                {
+                    "type": "battery",
+                    "device_name": "battery_aux",
+                    "capacity": 10.5,
+                    "max_power": 5.0,
+                    "end_soc_target": 5.25,
+                    "solar_scaler": 1.0,
+                },
+                {
+                    "type": "heat_pump",
+                    "device_name": "heat_pump_living",
+                    "p_rated": 5.2,
+                    "p_rated_ref": 5.6,
+                    "c_th": 2.1,
+                    "r_th": 5.0,
+                    "cop": 2.25,
+                    "theta_r": 20.0,
+                    "end_temp_target": 20.0,
+                    "deadband": 1.0,
+                    "temp_t_penalty_coeff": 1.0,
+                    "temp_end_penalty_coeff": 2.0,
+                },
+            ],
+        },
+        {
+            "agent_name": "agent_home_2",
+            "devices": [
+                {
+                    "type": "battery",
+                    "device_name": "battery_peak",
+                    "capacity": 11.0,
+                    "max_power": 5.5,
+                    "end_soc_target": 5.5,
+                    "solar_scaler": 1.2,
+                },
+                {
+                    "type": "gen",
+                    "device_name": "gen_roof",
+                    "p_max": 4.8,
+                    "p_min": 0.96,
+                    "ramp_up": 0.5,
+                    "ramp_down": 0.5,
+                    "solar_scaler": 0.9,
+                },
+            ],
+        },
+    ]
+
+
 def plot_main():
     # Input shapes:
     # no external inputs; this helper builds its own env, rng key, and random actions internally
-    from ..configs.rl_agent_mapping_example2 import config as plot_config
     from ..viz.rollout_viz_tools import plot_grouped_rollout
 
     key = jax.random.PRNGKey(42)
 
     # Initialize environment with configs
-    env = DistNetEnv(agent_configs=plot_config["agent_configs"], dt=0.5, mode="test")
+    env = DistNetEnv(agent_configs=build_plot_demo_agent_configs(), dt=0.5, mode="test")
 
     key, reset_key = jax.random.split(key)
     # specify data_idx for comparability

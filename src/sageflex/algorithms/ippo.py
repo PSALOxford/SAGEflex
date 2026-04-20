@@ -1,428 +1,654 @@
-"RL IPPO algorithm"
+"""Grouped-agent IPPO trainer aligned with the current Python-config workflow."""
 
+import time
+from dataclasses import dataclass, field
+
+import flax.linen as nn
 import jax
 import jax.numpy as jnp
-import jax.experimental
 import optax
-from flax import core, struct
-from flax.training.train_state import TrainState
-from typing import Any
+from flax import struct
+from flax.linen.initializers import constant, orthogonal
 
-from sageflex.envs.registry import make_env
-from ..types import Transition
-from ..models.actor_critic import ActorCritic, CategoricalHead, GaussianHead
-from ..jaxmarl_util import LogWrapper
-from ..jaxmarl_util.spaces import Box
-from .util import batchify, linear_schedule, unbatchify, gae
-from .algorithm import Algorithm, AlgorithmState
+from sageflex.envs import make_training_env
+from sageflex.types import Transition
 
+from .primal_dual_marl import (
+    actions_to_env_dict,
+    stack_agent_obs,
+)
+from .util import gae
 
-class IPPORolloutState(struct.PyTreeNode):
-    "Runner state of the IPPO algorithm"
-    params: core.FrozenDict[str, Any] = struct.field(pytree_node=True)
-    env_state: struct.dataclass = struct.field(pytree_node=True)
-    obsv: dict[str, jnp.ndarray] = struct.field(pytree_node=True)
-    rng: jnp.ndarray = struct.field(pytree_node=True)
-
-    def next_rng(self):
-        rng, _rng = jax.random.split(self.rng)
-        return _rng, self.replace(rng=rng)
+TRAINER_NAME = "ippo"
 
 
-class IPPOState(AlgorithmState):
-    "Update state of IPPO algorithm"
-    rollout_state: IPPORolloutState = struct.field(pytree_node=True)
-    rng: jax.Array = struct.field(pytree_node=True)
+@struct.dataclass
+class IPPORolloutState:
+    """State carried across IPPO updates for continuous environment rollout."""
+
+    env_state: object
+    obs_stack: jax.Array
+    rng: jax.Array
 
 
-class IPPO(Algorithm):
+@dataclass
+class TrainingConfig:
+    """Hyperparameters for the grouped-agent IPPO trainer."""
 
-    def __init__(self, config: dict, callbacks=None):
-        super().__init__(config, callbacks)
-        self.env = LogWrapper(make_env(config))
-        action_space = self.env.action_spaces[self.env.device_agents[0]]
-        if isinstance(action_space, Box):
-            import numpy as np
-            action_head = GaussianHead(int(np.prod(action_space.shape)))
-        else:
-            action_head = CategoricalHead(action_space.n)
+    algorithm: str = TRAINER_NAME
+    num_agents: int = 0
+    network_name: str = "hems"
+    action_type: str = "continuous"
+    action_nbins: int = 5
+    seed: int = 42
+    learning_rate: float = 3e-4
+    num_envs: int = 4
+    num_envstep_per_update: int = 96
+    num_primal_steps: int = 10
+    ppo_epochs: int = 4
+    num_minibatches: int = 1
+    print_every: int = 1
+    data_size: int = 30
+    test_prop: float = 0.2
+    algorithm_dir: str = "rl"
+    constraint_coeffs: dict = field(default_factory=dict)
+    gamma: float = 0.9999
+    gae_lambda: float = 0.95
+    clip_eps: float = 0.2
+    ent_coef: float = 0.003
+    vf_coef: float = 0.25
+    max_grad_norm: float = 0.5
+    init_log_std: float = 0.0
+    activation: str = "tanh"
+    hidden_dim: int = 16
+    anneal_lr: bool = False
+    agent_configs: object = None
 
-        self.network = ActorCritic(
-            action_head=action_head,
-            activation=self.config.get("ACTIVATION", "tanh"),
-            hidden_dim=self.config.get("HIDDEN_DIM", 16),
+
+class IPPOPolicy(nn.Module):
+    """Continuous actor-critic network with one policy/value pair per agent."""
+
+    action_dim: int
+    hidden_dim: int = 16
+    activation: str = "tanh"
+    init_log_std: float = 0.0
+
+    @nn.compact
+    def __call__(self, x):
+        activation_fn = nn.relu if self.activation == "relu" else nn.tanh
+
+        actor = nn.Dense(
+            self.hidden_dim,
+            kernel_init=orthogonal(jnp.sqrt(2.0)),
+            bias_init=constant(0.0),
+        )(x)
+        actor = activation_fn(actor)
+        actor = nn.Dense(
+            self.hidden_dim,
+            kernel_init=orthogonal(jnp.sqrt(2.0)),
+            bias_init=constant(0.0),
+        )(actor)
+        actor = activation_fn(actor)
+        action_mean = nn.Dense(
+            self.action_dim,
+            kernel_init=orthogonal(0.01),
+            bias_init=constant(0.0),
+        )(actor)
+        log_std = self.param(
+            "log_std",
+            nn.initializers.constant(self.init_log_std),
+            (self.action_dim,),
         )
-        self.rng = jax.random.PRNGKey(config["SEED"])
-        config["NUM_ACTORS"] = self.env.num_devices * config["NUM_ENVS"]
-        config["NUM_UPDATES"] = (
-            config["TOTAL_TIMESTEPS"] // config["NUM_STEPS"] // config["NUM_ENVS"]
+
+        critic = nn.Dense(
+            self.hidden_dim,
+            kernel_init=orthogonal(jnp.sqrt(2.0)),
+            bias_init=constant(0.0),
+        )(x)
+        critic = activation_fn(critic)
+        critic = nn.Dense(
+            self.hidden_dim,
+            kernel_init=orthogonal(jnp.sqrt(2.0)),
+            bias_init=constant(0.0),
+        )(critic)
+        critic = activation_fn(critic)
+        value = nn.Dense(
+            1,
+            kernel_init=orthogonal(1.0),
+            bias_init=constant(0.0),
+        )(critic)
+        return action_mean, jnp.squeeze(value, axis=-1), log_std
+
+def _flatten_time_env(x: jax.Array) -> jax.Array:
+    x = jnp.swapaxes(x, 0, 1)
+    return x.reshape((x.shape[0], x.shape[1] * x.shape[2]) + x.shape[3:])
+
+
+def build_policy_network(config: TrainingConfig, env) -> IPPOPolicy:
+    if str(config.action_type).strip().lower() != "continuous":
+        raise NotImplementedError(
+            "The grouped-agent IPPO trainer currently supports continuous actions only."
         )
-        config["MINIBATCH_SIZE"] = (
-            config["NUM_ACTORS"] * config["NUM_STEPS"] // config["NUM_MINIBATCHES"]
-        )
-        self.learning_rate = linear_schedule(config)
+    action_dim = int(getattr(config, "action_dim", 0) or env.action_spaces[env.agents[0]].shape[0])
+    config.action_dim = action_dim
+    return IPPOPolicy(
+        action_dim=action_dim,
+        hidden_dim=int(config.hidden_dim),
+        activation=str(config.activation),
+        init_log_std=float(config.init_log_std),
+    )
 
-    def _next_rng(self, n: int = 1):
-        self.rng, _rng = jax.random.split(self.rng)
-        if n <= 1:
-            return _rng
-        return jax.random.split(_rng, n)
 
-    def _create_init_network_states(self):
-        """Returns initial network parameters.
+def init_policy_params(
+    network: IPPOPolicy,
+    config: TrainingConfig,
+    env,
+    key: jax.Array,
+):
+    dummy_obs, _ = env.reset(key)
+    obs_dim = int(jnp.asarray(dummy_obs[env.agents[0]]).shape[-1])
+    init_x = jnp.zeros((obs_dim,), dtype=jnp.float32)
+    num_agents = int(getattr(config, "num_agents", 0) or env.num_agents)
+    config.num_agents = num_agents
+    config.obs_dim = obs_dim
+    rngs = jax.random.split(key, num_agents)
+    return jax.vmap(lambda rng: network.init(rng, init_x))(rngs)
 
-        In independent mode (``INDEPENDENT_PARAMS: true``) a separate
-        parameter set is created for every agent; the returned pytree has
-        a leading ``num_devices`` axis so it can be consumed directly by
-        ``jax.vmap``.
-        """
-        init_x = jnp.zeros(self.env.observation_space(self.env.device_agents[0]).shape)
-        if self.config.get("INDEPENDENT_PARAMS", False):
-            _rngs = self._next_rng(self.env.num_devices)
-            return jax.vmap(lambda rng: self.network.init(rng, init_x))(_rngs)
-        _rng = self._next_rng()
-        return self.network.init(_rng, init_x)
 
-    def _create_optax_state(self) -> TrainState:
-        network_params = self._create_init_network_states()
-        if self.config["ANNEAL_LR"]:
-            tx = optax.chain(
-                optax.clip_by_global_norm(self.config["MAX_GRAD_NORM"]),
-                optax.adam(learning_rate=self.learning_rate, eps=1e-5),
+def apply_policy(network: IPPOPolicy, params, obs_stack: jax.Array):
+    return jax.vmap(network.apply)(params, obs_stack)
+
+
+class IPPOTrainer:
+    def __init__(self, config: TrainingConfig):
+        self.config = config
+        self.algorithm = str(config.algorithm).strip().lower()
+        if self.algorithm != TRAINER_NAME:
+            raise ValueError(
+                f"IPPOTrainer expects algorithm={TRAINER_NAME!r}, "
+                f"got {config.algorithm!r}."
             )
-        else:
-            tx = optax.chain(
-                optax.clip_by_global_norm(self.config["MAX_GRAD_NORM"]),
-                optax.adam(self.config["LR"], eps=1e-5),
+
+        self.env = make_training_env(config, mode="train")
+        self.num_agents = int(self.env.num_agents)
+        self.agent_names = tuple(self.env.agents)
+        self.agent_constraint_names = tuple(getattr(self.env, "agent_constraint_names", ()))
+        self.global_constraint_names = tuple(getattr(self.env, "global_constraint_names", ()))
+        self.all_constraint_names = (
+            *self.agent_constraint_names,
+            *self.global_constraint_names,
+        )
+        self.constraint_denoms = jnp.asarray(
+            [self.env.agent_constraint_denoms[name] for name in self.agent_constraint_names]
+            + [1.0] * len(self.global_constraint_names),
+            dtype=jnp.float32,
+        )
+        self.agent_constraint_coeffs = jnp.asarray(
+            [config.constraint_coeffs.get(name, 0.0) for name in self.agent_constraint_names],
+            dtype=jnp.float32,
+        )
+        self.global_constraint_coeffs = jnp.asarray(
+            [config.constraint_coeffs.get(name, 0.0) for name in self.global_constraint_names],
+            dtype=jnp.float32,
+        )
+
+        dummy_obs, _ = self.env.reset(jax.random.PRNGKey(config.seed))
+        self.agent_obs_dims = tuple(
+            int(jnp.asarray(dummy_obs[name]).shape[-1]) for name in self.agent_names
+        )
+        self.agent_action_dims = tuple(
+            int(self.env.action_spaces[name].shape[0]) for name in self.agent_names
+        )
+        if len(set(self.agent_obs_dims)) != 1 or len(set(self.agent_action_dims)) != 1:
+            raise ValueError("IPPOTrainer requires all agents to share the same obs/action dims.")
+
+        self.config.num_agents = self.num_agents
+        self.config.obs_dim = self.agent_obs_dims[0]
+        self.config.action_dim = self.agent_action_dims[0]
+
+        self.network = build_policy_network(self.config, self.env)
+        self.rng = jax.random.PRNGKey(config.seed)
+        self.rng, init_rng = jax.random.split(self.rng)
+        self.params = init_policy_params(self.network, self.config, self.env, init_rng)
+
+        learning_rate = float(config.learning_rate)
+        if config.anneal_lr:
+            schedule = optax.linear_schedule(
+                init_value=learning_rate,
+                end_value=0.0,
+                transition_steps=max(
+                    1,
+                    int(config.num_primal_steps)
+                    * int(config.ppo_epochs)
+                    * int(config.num_minibatches),
+                ),
             )
+            optimizer = optax.adam(schedule, eps=1e-5)
+        else:
+            optimizer = optax.adam(learning_rate, eps=1e-5)
 
-        return TrainState.create(
-            apply_fn=self.network.apply,
-            params=network_params,
-            tx=tx,
+        self.tx = optax.chain(
+            optax.clip_by_global_norm(config.max_grad_norm),
+            optimizer,
+        )
+        self.opt_state = self.tx.init(self.params)
+
+        self._collect_trajectories_jit = jax.jit(self._collect_trajectories)
+        self._compute_advantages_jit = jax.jit(self._compute_advantages)
+        self._prepare_agent_batches_jit = jax.jit(self._prepare_agent_batches)
+        self._update_epochs_jit = jax.jit(self._update_epochs)
+        self._init_rollout_state_jit = jax.jit(self._init_rollout_state)
+
+    def _sample_actions(self, policy_dist, rng: jax.Array):
+        agent_rngs = jax.random.split(rng, self.num_agents)
+        action_means, _, log_stds = policy_dist
+
+        def _sample_gaussian(mean, log_std, key):
+            std = jnp.exp(log_std)
+            action = mean + std * jax.random.normal(key, shape=mean.shape)
+            log_prob = -0.5 * jnp.sum(
+                ((action - mean) / std) ** 2
+                + jnp.log(2 * jnp.pi)
+                + 2.0 * log_std,
+                axis=-1,
+            )
+            return action, log_prob
+
+        return jax.vmap(_sample_gaussian)(action_means, log_stds, agent_rngs)
+
+    def _loss_fn(self, params, traj_batch: Transition, advantages, targets):
+        action_means, values, log_stds = self.network.apply(params, traj_batch.obs)
+        stds = jnp.exp(log_stds)
+        log_probs = -0.5 * jnp.sum(
+            ((traj_batch.action - action_means) / stds) ** 2
+            + jnp.log(2 * jnp.pi)
+            + 2.0 * log_stds,
+            axis=-1,
         )
 
-    def _init_env(self, rng):
-        reset_rng = jax.random.split(rng, self.config["NUM_ENVS"])
-        init_obs, env_state = jax.vmap(self.env.reset)(reset_rng)
-        return init_obs, env_state
-
-    def _create_init_rollout_state(self, params) -> IPPORolloutState:
-        rng = self._next_rng()
-        init_obs, env_state = self._init_env(rng)
-        return IPPORolloutState(params, env_state, init_obs, self._next_rng())
-
-    def _loss_fn(self, params, traj_batch, gae, targets):
-        # RERUN NETWORK
-        pi, value = self.network.apply(params, traj_batch.obs)
-        log_prob = pi.log_prob(traj_batch.action)
-
-        # CALCULATE VALUE LOSS
-        value_pred_clipped = traj_batch.value + (value - traj_batch.value).clip(
-            -self.config["CLIP_EPS"], self.config["CLIP_EPS"]
+        value_pred_clipped = traj_batch.value + (values - traj_batch.value).clip(
+            -self.config.clip_eps,
+            self.config.clip_eps,
         )
-        value_losses = jnp.square(value - targets)
+        value_losses = jnp.square(values - targets)
         value_losses_clipped = jnp.square(value_pred_clipped - targets)
         value_loss = 0.5 * jnp.maximum(value_losses, value_losses_clipped).mean()
 
-        # CALCULATE ACTOR LOSS
-        ratio = jnp.exp(log_prob - traj_batch.log_prob)
-        gae = (gae - gae.mean()) / (gae.std() + 1e-8)
-        loss_actor1 = ratio * gae
-        loss_actor2 = (
-            jnp.clip(
-                ratio,
-                1.0 - self.config["CLIP_EPS"],
-                1.0 + self.config["CLIP_EPS"],
-            )
-            * gae
-        )
-        loss_actor = -jnp.minimum(loss_actor1, loss_actor2)
-        loss_actor = loss_actor.mean()
-        entropy = pi.entropy().mean()
+        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
+        ratio = jnp.exp(log_probs - traj_batch.log_prob)
+        loss_actor_1 = ratio * advantages
+        loss_actor_2 = jnp.clip(
+            ratio,
+            1.0 - self.config.clip_eps,
+            1.0 + self.config.clip_eps,
+        ) * advantages
+        actor_loss = -jnp.minimum(loss_actor_1, loss_actor_2).mean()
 
+        entropy = jnp.sum(
+            log_stds + 0.5 * jnp.log(2.0 * jnp.pi * jnp.e),
+            axis=-1,
+        ).mean()
         total_loss = (
-            loss_actor
-            + self.config["VF_COEF"] * value_loss
-            - self.config["ENT_COEF"] * entropy
+            actor_loss
+            + self.config.vf_coef * value_loss
+            - self.config.ent_coef * entropy
         )
-        return total_loss, (value_loss, loss_actor, entropy, ratio)
+        return total_loss, {
+            "actor_loss": actor_loss,
+            "critic_loss": value_loss,
+            "entropy": entropy,
+            "ratio": ratio.mean(),
+        }
 
-    def _env_step(
-        self, rollout_state: IPPORolloutState, _
-    ) -> tuple[IPPORolloutState, Transition]:
-        obs_batch = batchify(
-            rollout_state.obsv, self.env.device_agents, self.config["NUM_ACTORS"]
-        )
-
-        # SELECT ACTION
-        rng, _rng = jax.random.split(rollout_state.rng)
-        if self.config.get("INDEPENDENT_PARAMS", False):
-            # Reshape to (num_devices, NUM_ENVS, obs_dim) for per-agent forward pass.
-            # batchify lays agents out contiguously: [agent0_envs, agent1_envs, ...].
-            per_agent_obs = obs_batch.reshape(
-                (self.env.num_devices, self.config["NUM_ENVS"], -1)
-            )
-            pi, value = jax.vmap(self.network.apply)(rollout_state.params, per_agent_obs)
-            # pi batch shape: (num_devices, NUM_ENVS); value: (num_devices, NUM_ENVS)
-            action = pi.sample(seed=_rng)        # (num_devices, NUM_ENVS)
-            log_prob = pi.log_prob(action)        # (num_devices, NUM_ENVS)
-            # Flatten back to (NUM_ACTORS, ...) for uniform Transition storage.
-            action = action.reshape((self.config["NUM_ACTORS"],) + action.shape[2:])
-            log_prob = log_prob.reshape(self.config["NUM_ACTORS"])
-            value = value.reshape(self.config["NUM_ACTORS"])
-        else:
-            pi, value = self.network.apply(rollout_state.params, obs_batch)
-            action = pi.sample(seed=_rng)
-            log_prob = pi.log_prob(action)
-        env_act = unbatchify(
-            action, self.env.device_agents, self.config["NUM_ENVS"], self.env.num_devices
-        )
-
-        # STEP ENV
-        rng, _rng = jax.random.split(rng)
-        rng_step = jax.random.split(_rng, self.config["NUM_ENVS"])
-        obsv, env_state, reward, done, info = jax.vmap(self.env.step)(
-            rng_step,
-            rollout_state.env_state,
-            env_act,
-        )
-
-        info = jax.tree.map(lambda x: x.reshape((self.config["NUM_ACTORS"])), info)
-        transition = Transition(
-            batchify(done, self.env.device_agents, self.config["NUM_ACTORS"]).squeeze(),
-            action,
-            value,
-            batchify(reward, self.env.device_agents, self.config["NUM_ACTORS"]).squeeze(),
-            log_prob,
-            obs_batch,
-            info,
-        )
-        # TODO: check if train state really should not be updated here!
-        rollout_state = rollout_state.replace(
+    def _init_rollout_state(self, rng: jax.Array) -> IPPORolloutState:
+        rng, reset_rng = jax.random.split(rng)
+        reset_keys = jax.random.split(reset_rng, self.config.num_envs)
+        obs_dict, env_state = jax.vmap(self.env.reset)(reset_keys)
+        obs_stack = stack_agent_obs(obs_dict, self.agent_names)
+        return IPPORolloutState(
             env_state=env_state,
-            obsv=obsv,
+            obs_stack=obs_stack,
             rng=rng,
         )
-        return rollout_state, transition
 
-    def _collect_trajectories(
-        self, rollout_state: IPPORolloutState
-    ) -> tuple[IPPORolloutState, Transition]:
-        _, rollout_state = rollout_state.next_rng()
-        rollout_state, traj_batch = jax.lax.scan(
-            self._env_step, rollout_state, None, self.config["NUM_STEPS"]
-        )
-        return rollout_state, traj_batch
+    def _collect_trajectories(self, params, rollout_state: IPPORolloutState):
 
-    def _compute_advantages(self, rollout_state: IPPORolloutState, traj_batch):
-        if self.config.get("INDEPENDENT_PARAMS", False):
-            per_agent_obs = jnp.stack(
-                [rollout_state.obsv[a] for a in self.env.device_agents]
-            )  # (num_devices, NUM_ENVS, obs_dim)
-            _, last_val = jax.vmap(self.network.apply)(
-                rollout_state.params, per_agent_obs
-            )  # (num_devices, NUM_ENVS)
-            last_val = last_val.reshape(self.config["NUM_ACTORS"])
-        else:
-            last_obs_batch = batchify(
-                rollout_state.obsv, self.env.device_agents, self.config["NUM_ACTORS"]
+        def step_fn(carry, _):
+            curr_rollout_state = carry
+            next_rng, sample_rng, step_rng = jax.random.split(curr_rollout_state.rng, 3)
+
+            action_means, values, log_stds = apply_policy(
+                self.network,
+                params,
+                curr_rollout_state.obs_stack,
             )
-            _, last_val = self.network.apply(rollout_state.params, last_obs_batch)
-        gamma = jnp.asarray(self.config["GAMMA"], dtype=last_val.dtype)
-        lam = jnp.asarray(self.config["GAE_LAMBDA"], dtype=last_val.dtype)
-        return gae(traj_batch, last_val, gamma, lam)
-
-    def initialise(self) -> AlgorithmState:
-        self._create_init_network_states()
-        optax_state = self._create_optax_state()
-        rollout_state = self._create_init_rollout_state(optax_state.params)
-        return IPPOState(
-            training_iteration=0,
-            optax_state=optax_state,
-            rollout_state=rollout_state,
-            rng=self._next_rng(),
-        )
-
-    def _update_epoch(
-        self, batch: tuple, ippo_state: IPPOState, _
-    ) -> tuple[IPPOState, dict]:
-        rng, _rng = jax.random.split(ippo_state.rng)
-        ippo_state = ippo_state.replace(rng=rng)
-
-        if self.config.get("INDEPENDENT_PARAMS", False):
-            return self._update_epoch_independent(batch, ippo_state, _rng)
-
-        # --- Shared params path ---
-        def _update_minbatch(optax_state, batch_info):
-            traj_batch, advantages, targets = batch_info
-            grad_fn = jax.value_and_grad(self._loss_fn, has_aux=True)
-            total_loss, grads = grad_fn(
-                optax_state.params, traj_batch, advantages, targets
+            actions, log_probs = self._sample_actions(
+                (action_means, values, log_stds),
+                sample_rng,
             )
-            optax_state = optax_state.apply_gradients(grads=grads)
+            env_actions = actions_to_env_dict(self.agent_names, actions)
 
-            loss_info = {
-                "total_loss": total_loss[0],
-                "actor_loss": total_loss[1][1],
-                "critic_loss": total_loss[1][0],
-                "entropy": total_loss[1][2],
-                "ratio": total_loss[1][3],
-            }
+            step_keys = jax.random.split(step_rng, self.config.num_envs)
+            next_obs_dict, next_env_state, rewards, dones, infos = jax.vmap(self.env.step)(
+                step_keys,
+                curr_rollout_state.env_state,
+                env_actions,
+            )
+            del rewards
 
-            return optax_state, loss_info
+            next_obs_stack = stack_agent_obs(next_obs_dict, self.agent_names)
+            normalised_infos = infos["normalised"]
+            agent_costs = jnp.asarray(
+                normalised_infos["agent_costs"],
+                dtype=jnp.float32,
+            )
+            local_lag = agent_costs
 
-        batch_size = self.config["MINIBATCH_SIZE"] * self.config["NUM_MINIBATCHES"]
-        assert batch_size == self.config["NUM_STEPS"] * self.config["NUM_ACTORS"], (
-            "batch size must be equal to number of steps * number of actors"
+            if self.agent_constraint_names:
+                agent_constraints = jnp.stack(
+                    [
+                        jnp.asarray(
+                            normalised_infos["agent_constraints"][name],
+                            dtype=jnp.float32,
+                        )
+                        for name in self.agent_constraint_names
+                    ],
+                    axis=-1,
+                )
+                local_lag = local_lag + jnp.tensordot(
+                    agent_constraints,
+                    self.agent_constraint_coeffs,
+                    axes=([-1], [0]),
+                )
+
+            if self.global_constraint_names:
+                global_constraints = jnp.stack(
+                    [
+                        jnp.asarray(
+                            normalised_infos["global_constraints"][name],
+                            dtype=jnp.float32,
+                        )
+                        for name in self.global_constraint_names
+                    ],
+                    axis=-1,
+                )
+                global_penalty = global_constraints @ self.global_constraint_coeffs
+                local_lag = local_lag + global_penalty[:, None]
+
+            reward_stack = -jnp.swapaxes(
+                jax.lax.stop_gradient(local_lag),
+                0,
+                1,
+            ) / 1000.0
+            done_env = jnp.asarray(dones["__all__"], dtype=jnp.float32)
+            done_stack = jnp.broadcast_to(done_env, reward_stack.shape)
+            step_cost = jnp.sum(
+                jnp.asarray(infos["original"]["agent_costs_GBP"], dtype=jnp.float32),
+                axis=-1,
+            )
+            all_vio_parts = []
+            if self.agent_constraint_names:
+                all_vio_parts.append(jnp.sum(agent_constraints, axis=1))
+            if self.global_constraint_names:
+                all_vio_parts.append(global_constraints)
+            all_vio = (
+                jnp.concatenate(all_vio_parts, axis=-1)
+                if all_vio_parts
+                else jnp.zeros((self.config.num_envs, 0), dtype=jnp.float32)
+            )
+
+            transition = Transition(
+                done=done_stack,
+                action=actions,
+                value=values,
+                reward=reward_stack,
+                log_prob=log_probs,
+                obs=curr_rollout_state.obs_stack,
+                info={
+                    "cost": step_cost,
+                    "all_vio": all_vio,
+                },
+            )
+            next_rollout_state = curr_rollout_state.replace(
+                env_state=next_env_state,
+                obs_stack=next_obs_stack,
+                rng=next_rng,
+            )
+            return next_rollout_state, transition
+
+        final_rollout_state, traj_batch = jax.lax.scan(
+            step_fn,
+            rollout_state,
+            None,
+            length=self.config.num_envstep_per_update,
         )
-        permutation = jax.random.permutation(_rng, batch_size)
-        flat_batch = jax.tree.map(
-            lambda x: x.reshape((batch_size,) + x.shape[2:]), batch
-        )
-        shuffled_batch = jax.tree.map(
-            lambda x: jnp.take(x, permutation, axis=0), flat_batch
-        )
-        minibatches = jax.tree.map(
-            lambda x: jnp.reshape(
-                x, [self.config["NUM_MINIBATCHES"], -1] + list(x.shape[1:])
+
+        _, final_values, _ = apply_policy(self.network, params, final_rollout_state.obs_stack)
+        return final_rollout_state, traj_batch, final_values
+
+    def _compute_advantages(self, traj_batch: Transition, final_values: jax.Array):
+        gamma = jnp.asarray(self.config.gamma, dtype=jnp.float32)
+        lam = jnp.asarray(self.config.gae_lambda, dtype=jnp.float32)
+        return gae(traj_batch, final_values, gamma, lam)
+
+    def _prepare_agent_batches(self, traj_batch: Transition, advantages, targets):
+        return (
+            Transition(
+                done=_flatten_time_env(traj_batch.done),
+                action=_flatten_time_env(traj_batch.action),
+                value=_flatten_time_env(traj_batch.value),
+                reward=_flatten_time_env(traj_batch.reward),
+                log_prob=_flatten_time_env(traj_batch.log_prob),
+                obs=_flatten_time_env(traj_batch.obs),
+                info=jnp.zeros_like(_flatten_time_env(advantages)),
             ),
-            shuffled_batch,
+            _flatten_time_env(advantages),
+            _flatten_time_env(targets),
         )
-        optax_state, loss_info = jax.lax.scan(
-            _update_minbatch, ippo_state.optax_state, minibatches
-        )
-        return ippo_state.replace(optax_state=optax_state), loss_info
 
-    def _update_epoch_independent(
-        self, batch: tuple, ippo_state: IPPOState, _rng: jax.Array
-    ) -> tuple[IPPOState, dict]:
-        """Per-agent update using stacked params and ``jax.vmap``.
-
-        Each agent's minibatch is shuffled independently and its gradient
-        is computed via a vmapped ``value_and_grad`` call.  A single
-        ``apply_gradients`` then updates all stacked per-agent params at once.
-        """
-        num_devices = self.env.num_devices
-        num_envs = self.config["NUM_ENVS"]
-        num_steps = self.config["NUM_STEPS"]
-        num_minibatches = self.config["NUM_MINIBATCHES"]
-        per_agent_batch_size = num_steps * num_envs
-        per_agent_mb_size = per_agent_batch_size // num_minibatches
-
-        traj_batch, advantages, targets = batch
-
-        # Reshape (NUM_STEPS, NUM_ACTORS, ...) -> (num_devices, per_agent_batch_size, ...)
-        # batchify lays agents contiguously: rows 0..NUM_ENVS-1 = agent 0, etc.
-        def _split_obs(x):
-            s = x.shape  # (NUM_STEPS, NUM_ACTORS, obs_dim)
-            return (
-                x.reshape((s[0], num_devices, num_envs) + s[2:])
-                .swapaxes(0, 1)
-                .reshape((num_devices, per_agent_batch_size) + s[2:])
+    def _update_epoch(self, params, opt_state, rng: jax.Array, agent_batch, agent_adv, agent_tgt):
+        per_agent_batch_size = agent_batch.done.shape[1]
+        if per_agent_batch_size % self.config.num_minibatches != 0:
+            raise ValueError(
+                "num_envstep_per_update * num_envs must be divisible by num_minibatches."
             )
+        per_agent_mb_size = per_agent_batch_size // self.config.num_minibatches
+        agent_rngs = jax.random.split(rng, self.num_agents)
 
-        def _split_scalar(x):
-            # x: (NUM_STEPS, NUM_ACTORS)
+        def _shuffle_agent(agent_rng, traj_i, adv_i, tgt_i):
+            permutation = jax.random.permutation(agent_rng, per_agent_batch_size)
             return (
-                x.reshape((num_steps, num_devices, num_envs))
-                .swapaxes(0, 1)
-                .reshape((num_devices, per_agent_batch_size))
-            )
-
-        agent_traj = Transition(
-            done=_split_scalar(traj_batch.done),
-            action=_split_scalar(traj_batch.action),
-            value=_split_scalar(traj_batch.value),
-            reward=_split_scalar(traj_batch.reward),
-            log_prob=_split_scalar(traj_batch.log_prob),
-            obs=_split_obs(traj_batch.obs),
-            info=jax.tree.map(_split_scalar, traj_batch.info),
-        )
-        agent_advantages = _split_scalar(advantages)  # (num_devices, per_agent_batch_size)
-        agent_targets = _split_scalar(targets)         # (num_devices, per_agent_batch_size)
-
-        # Shuffle each agent's data independently.
-        agent_rngs = jax.random.split(_rng, num_devices)  # (num_devices, 2)
-
-        def _shuffle_agent(rng, traj_i, adv_i, tgt_i):
-            perm = jax.random.permutation(rng, per_agent_batch_size)
-            return (
-                jax.tree.map(lambda x: jnp.take(x, perm, axis=0), traj_i),
-                jnp.take(adv_i, perm, axis=0),
-                jnp.take(tgt_i, perm, axis=0),
+                jax.tree.map(lambda x: jnp.take(x, permutation, axis=0), traj_i),
+                jnp.take(adv_i, permutation, axis=0),
+                jnp.take(tgt_i, permutation, axis=0),
             )
 
         shuffled_traj, shuffled_adv, shuffled_tgt = jax.vmap(_shuffle_agent)(
-            agent_rngs, agent_traj, agent_advantages, agent_targets
+            agent_rngs,
+            agent_batch,
+            agent_adv,
+            agent_tgt,
         )
 
-        # Build minibatches: (num_devices, num_minibatches, per_agent_mb_size, ...)
-        def _minibatch(x):
-            s = x.shape  # (num_devices, per_agent_batch_size, ...)
-            return x.reshape((num_devices, num_minibatches, per_agent_mb_size) + s[2:])
-
-        mb_traj = jax.tree.map(_minibatch, shuffled_traj)
-        mb_adv = shuffled_adv.reshape((num_devices, num_minibatches, per_agent_mb_size))
-        mb_tgt = shuffled_tgt.reshape((num_devices, num_minibatches, per_agent_mb_size))
-
-        # Transpose to (num_minibatches, num_devices, ...) so lax.scan iterates minibatches.
-        mb_traj_t = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), mb_traj)
-        mb_adv_t = jnp.swapaxes(mb_adv, 0, 1)
-        mb_tgt_t = jnp.swapaxes(mb_tgt, 0, 1)
-
-        def _update_minbatch_independent(optax_state, mb_data):
-            mb_traj, mb_adv, mb_tgt = mb_data
-            # Each field has leading num_devices dim; vmap grad over that axis.
-            per_agent_grad_fn = jax.vmap(
-                jax.value_and_grad(self._loss_fn, has_aux=True)
+        def _make_minibatches(x):
+            return x.reshape(
+                (self.num_agents, self.config.num_minibatches, per_agent_mb_size)
+                + x.shape[2:]
             )
-            total_loss, grads = per_agent_grad_fn(
-                optax_state.params, mb_traj, mb_adv, mb_tgt
+
+        mb_traj = jax.tree.map(_make_minibatches, shuffled_traj)
+        mb_adv = shuffled_adv.reshape(
+            (self.num_agents, self.config.num_minibatches, per_agent_mb_size)
+        )
+        mb_tgt = shuffled_tgt.reshape(
+            (self.num_agents, self.config.num_minibatches, per_agent_mb_size)
+        )
+
+        mb_traj = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), mb_traj)
+        mb_adv = jnp.swapaxes(mb_adv, 0, 1)
+        mb_tgt = jnp.swapaxes(mb_tgt, 0, 1)
+
+        def _update_minibatch(carry, mb_data):
+            params_inner, opt_state_inner = carry
+            traj_mb, adv_mb, tgt_mb = mb_data
+            grad_fn = jax.vmap(jax.value_and_grad(self._loss_fn, has_aux=True))
+            (total_loss, aux_metrics), grads = grad_fn(
+                params_inner,
+                traj_mb,
+                adv_mb,
+                tgt_mb,
             )
-            # grads has the same stacked shape as optax_state.params -> one update call.
-            optax_state = optax_state.apply_gradients(grads=grads)
-            loss_info = {
-                "total_loss": total_loss[0],   # (num_devices,)
-                "actor_loss": total_loss[1][1],
-                "critic_loss": total_loss[1][0],
-                "entropy": total_loss[1][2],
-                "ratio": total_loss[1][3],
+            updates, new_opt_state = self.tx.update(grads, opt_state_inner, params_inner)
+            new_params = optax.apply_updates(params_inner, updates)
+            metrics = {
+                "total_loss": total_loss.mean(),
+                "actor_loss": aux_metrics["actor_loss"].mean(),
+                "critic_loss": aux_metrics["critic_loss"].mean(),
+                "entropy": aux_metrics["entropy"].mean(),
+                "ratio": aux_metrics["ratio"].mean(),
             }
-            return optax_state, loss_info
+            return (new_params, new_opt_state), metrics
 
-        optax_state, loss_info = jax.lax.scan(
-            _update_minbatch_independent,
-            ippo_state.optax_state,
-            (mb_traj_t, mb_adv_t, mb_tgt_t),
+        (params_out, opt_state_out), mb_metrics = jax.lax.scan(
+            _update_minibatch,
+            (params, opt_state),
+            (mb_traj, mb_adv, mb_tgt),
         )
-        return ippo_state.replace(optax_state=optax_state), loss_info
+        return params_out, opt_state_out, jax.tree.map(jnp.mean, mb_metrics)
 
-    def _training_iteration(
-        self, ippo_state: IPPOState
-    ) -> tuple[IPPOState, dict]:#
-        rollout_state = ippo_state.rollout_state.replace(params=ippo_state.optax_state.params)
-        rollout_state, traj_batch = self._collect_trajectories(rollout_state)
-        advantages, targets = self._compute_advantages(rollout_state, traj_batch)
+    def _update_epochs(self, params, opt_state, rng: jax.Array, agent_batch, agent_adv, agent_tgt):
+        epoch_rngs = jax.random.split(rng, self.config.ppo_epochs)
 
-        ippo_state = ippo_state.replace(
-            rollout_state=rollout_state,
-            rng=rollout_state.rng,
+        def _scan_epoch(carry, epoch_rng):
+            params_inner, opt_state_inner = carry
+            params_inner, opt_state_inner, metrics = self._update_epoch(
+                params_inner,
+                opt_state_inner,
+                epoch_rng,
+                agent_batch,
+                agent_adv,
+                agent_tgt,
+            )
+            return (params_inner, opt_state_inner), metrics
+
+        (params_out, opt_state_out), epoch_metrics = jax.lax.scan(
+            _scan_epoch,
+            (params, opt_state),
+            epoch_rngs,
         )
-        batch = (traj_batch, advantages, targets)
-        ippo_state, loss_info = jax.lax.scan(
-            lambda ippo_state, _: self._update_epoch(batch, ippo_state, _),
-            ippo_state,
-            length=self.config["UPDATE_EPOCHS"]
-        )
-        ippo_state = ippo_state.replace(
-            training_iteration=ippo_state.training_iteration + 1
-        )
+        return params_out, opt_state_out, jax.tree.map(jnp.mean, epoch_metrics)
 
-        metric = traj_batch.info
-        r0 = {"ratio0": loss_info["ratio"][0, 0].mean()}
-        loss_info = jax.tree.map(lambda x: x.mean(), loss_info)
-        metric = jax.tree.map(lambda x: x.mean(), metric)
-        metric = {**metric, **loss_info, **r0}
+    def train(self):
+        history = {
+            "cost": [],
+            "actor_loss": [],
+            "critic_loss": [],
+            "entropy": [],
+            "ratio": [],
+        }
+        for name in self.all_constraint_names:
+            history[f"vio_{name}"] = []
 
-        return ippo_state, metric
+        print("Warming up JIT compilation...")
+        warmup_start = time.time()
+        self.rng, warmup_rollout_rng, warmup_update_rng = jax.random.split(self.rng, 3)
+        warmup_rollout_state = self._init_rollout_state_jit(warmup_rollout_rng)
+        warmup_rollout_state, warmup_traj, warmup_final_values = self._collect_trajectories_jit(
+            self.params,
+            warmup_rollout_state,
+        )
+        warmup_adv, warmup_tgt = self._compute_advantages_jit(
+            warmup_traj,
+            warmup_final_values,
+        )
+        warmup_agent_batch, warmup_agent_adv, warmup_agent_tgt = self._prepare_agent_batches_jit(
+            warmup_traj,
+            warmup_adv,
+            warmup_tgt,
+        )
+        _, _, warmup_metrics = self._update_epochs_jit(
+            self.params,
+            self.opt_state,
+            warmup_update_rng,
+            warmup_agent_batch,
+            warmup_agent_adv,
+            warmup_agent_tgt,
+        )
+        jax.block_until_ready(warmup_metrics)
+        print(f"JIT compilation: {time.time() - warmup_start:.2f}s")
+
+        print("Starting IPPO Training:")
+        print(f"  Network: {self.config.network_name}")
+        print(f"  Action Type: {self.config.action_type}")
+        print(f"  Agents: {self.num_agents}")
+        print(f"  Parallel Envs: {self.config.num_envs}")
+        print(f"  Env Steps Per Update: {self.config.num_envstep_per_update}")
+        print(f"  PPO Epochs: {self.config.ppo_epochs}")
+        print(f"  Num Primal Steps: {self.config.num_primal_steps}")
+
+        training_start = time.time()
+        self.rng, rollout_init_rng = jax.random.split(self.rng)
+        rollout_state = self._init_rollout_state_jit(rollout_init_rng)
+        try:
+            for update_idx in range(int(self.config.num_primal_steps)):
+                self.rng, update_rng = jax.random.split(self.rng)
+                rollout_state, traj_batch, final_values = self._collect_trajectories_jit(
+                    self.params,
+                    rollout_state,
+                )
+                advantages, targets = self._compute_advantages_jit(
+                    traj_batch,
+                    final_values,
+                )
+                agent_batch, agent_adv, agent_tgt = self._prepare_agent_batches_jit(
+                    traj_batch,
+                    advantages,
+                    targets,
+                )
+                self.params, self.opt_state, metrics = self._update_epochs_jit(
+                    self.params,
+                    self.opt_state,
+                    update_rng,
+                    agent_batch,
+                    agent_adv,
+                    agent_tgt,
+                )
+
+                mean_cost = jnp.mean(jnp.sum(traj_batch.info["cost"], axis=0))
+                mean_vios = jnp.mean(
+                    jnp.sum(traj_batch.info["all_vio"], axis=0),
+                    axis=0,
+                )
+                if self.all_constraint_names:
+                    mean_vios = mean_vios / self.constraint_denoms
+                history["cost"].append(mean_cost)
+                history["actor_loss"].append(metrics["actor_loss"])
+                history["critic_loss"].append(metrics["critic_loss"])
+                history["entropy"].append(metrics["entropy"])
+                history["ratio"].append(metrics["ratio"])
+                for idx, name in enumerate(self.all_constraint_names):
+                    history[f"vio_{name}"].append(mean_vios[idx])
+
+                if (update_idx + 1) % int(self.config.print_every) == 0:
+                    if self.all_constraint_names:
+                        vio_str = " | ".join(
+                            f"{name}={float(mean_vios[idx]):.4f}"
+                            for idx, name in enumerate(self.all_constraint_names)
+                        )
+                    else:
+                        vio_str = ""
+                    print(
+                        f"  Update {update_idx + 1}/{self.config.num_primal_steps} | "
+                        f"Cost: {float(mean_cost):.4f} | "
+                        f"{vio_str} | "
+                        f"Loss: {float(metrics['total_loss']):.4f} | "
+                        f"Actor: {float(metrics['actor_loss']):.4f} | "
+                        f"Critic: {float(metrics['critic_loss']):.4f} | "
+                        f"Entropy: {float(metrics['entropy']):.4f}"
+                    )
+        except KeyboardInterrupt:
+            print("\nTraining interrupted. Returning current params.")
+
+        jax.tree_util.tree_leaves(self.params)[0].block_until_ready()
+        print(f"Training time (excl. JIT): {time.time() - training_start:.2f}s")
+        return self.params, history

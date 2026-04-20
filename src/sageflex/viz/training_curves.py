@@ -19,18 +19,29 @@ def plot_training_curves(history: dict, save_path: str) -> None:
     ax1.set_ylabel("Cost")
     ax1.legend(loc="upper left")
     ax1b = ax1.twinx()
-    for key, color in zip(vio_keys, cmap):
-        ax1b.plot(history[key], label=key.removeprefix("vio_"), linestyle="--", alpha=0.7, color=color)
-    ax1b.set_ylabel("Violation Magnitude")
-    ax1b.legend(loc="upper right")
-    ax1.set_title("Primal Metrics")
+    if vio_keys:
+        for key, color in zip(vio_keys, cmap):
+            ax1b.plot(history[key], label=key.removeprefix("vio_"), linestyle="--", alpha=0.7, color=color)
+        ax1b.set_ylabel("Violation Magnitude")
+        ax1b.legend(loc="upper right")
+        ax1.set_title("Primal Metrics")
+    else:
+        ax1b.set_yticks([])
+        ax1.set_title("Training Cost")
 
     ax2 = axes[1]
-    for key, color in zip(lam_keys, cmap):
-        ax2.plot(history[key], label=key.removeprefix("lam_"), color=color)
-    ax2.set_ylabel("Dual Value")
-    ax2.set_title("Dual Variables")
-    ax2.legend()
+    if lam_keys:
+        for key, color in zip(lam_keys, cmap):
+            ax2.plot(history[key], label=key.removeprefix("lam_"), color=color)
+        ax2.set_ylabel("Dual Value")
+        ax2.set_title("Dual Variables")
+        ax2.legend()
+    else:
+        if "ratio" in history:
+            ax2.plot(history["ratio"], label="Policy Ratio", color="purple")
+            ax2.legend()
+        ax2.set_ylabel("Ratio")
+        ax2.set_title("Policy Stability")
 
     ax3 = axes[2]
     ax3.plot(history["actor_loss"], label="Actor Loss", color="blue")
