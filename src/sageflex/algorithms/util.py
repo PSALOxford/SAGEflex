@@ -82,3 +82,48 @@ def linear_schedule(config: dict) -> Schedule:
         return config["LR"] * frac
 
     return lr
+
+
+# ---------------------------------------------------------------------------
+# Shared agent-dict helpers
+# ---------------------------------------------------------------------------
+
+def stack_agent_obs(obs_dict: dict, agent_names) -> jax.Array:
+    """Stack per-agent observations from a dict into a single array (agents, obs_dim)."""
+    return jnp.stack([jnp.asarray(obs_dict[name], dtype=jnp.float32) for name in agent_names])
+
+
+def actions_to_env_dict(agent_names, actions: jax.Array) -> dict:
+    """Convert a stacked actions array (agents, action_dim) back to an agent-keyed dict."""
+    return {name: actions[i] for i, name in enumerate(agent_names)}
+
+
+# ---------------------------------------------------------------------------
+# Gaussian policy helpers
+# ---------------------------------------------------------------------------
+
+def gaussian_log_prob(action: jax.Array, mean: jax.Array, log_std: jax.Array) -> jax.Array:
+    """Diagonal-Gaussian log-probability, summed over the last (action) axis."""
+    return -0.5 * jnp.sum(
+        ((action - mean) / jnp.exp(log_std)) ** 2 + jnp.log(2.0 * jnp.pi) + 2.0 * log_std,
+        axis=-1,
+    )
+
+
+def gaussian_entropy(log_std: jax.Array) -> jax.Array:
+    """Differential entropy of a diagonal Gaussian, summed over the last axis."""
+    return jnp.sum(log_std + 0.5 * jnp.log(2.0 * jnp.pi * jnp.e), axis=-1)
+
+
+def sample_gaussian(mean: jax.Array, log_std: jax.Array, key: jax.Array):
+    """Sample from a diagonal Gaussian and return (action, log_prob).
+
+    Designed to be called inside ``jax.vmap`` over the agent axis; operates on
+    single-agent vectors so no explicit axis argument is needed.
+    """
+    std = jnp.exp(log_std)
+    action = mean + std * jax.random.normal(key, shape=mean.shape)
+    log_prob = -0.5 * jnp.sum(
+        ((action - mean) / std) ** 2 + jnp.log(2.0 * jnp.pi) + 2.0 * log_std
+    )
+    return action, log_prob

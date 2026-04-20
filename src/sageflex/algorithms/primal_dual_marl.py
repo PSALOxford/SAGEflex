@@ -11,6 +11,14 @@ import flax.linen as nn
 from flax.linen.initializers import constant, orthogonal
 
 from sageflex.envs import make_training_env
+from sageflex.algorithms.config import BaseTrainingConfig
+from sageflex.algorithms.util import (
+    actions_to_env_dict,
+    gaussian_entropy,
+    gaussian_log_prob,
+    sample_gaussian,
+    stack_agent_obs,
+)
 
 DEVICE_TYPES = ("battery", "heat_pump", "gen")
 TRAINER_NAME = "primal_dual_marl"
@@ -18,42 +26,29 @@ POLICY_VARIANTS = ("ippo", "mappo_homo", "mappo_het")
 
 
 @dataclass
-class TrainingConfig:
+class TrainingConfig(BaseTrainingConfig):
     """Hyperparameters for the primal-dual MARL trainer."""
 
     algorithm: str = TRAINER_NAME
     policy_variant: str = "mappo_het"
     constraint_mode: str = "dual"
-    num_agents: int = 10
     network_name: str = "ieee13"
-    action_type: str = "continuous"
-    action_nbins: int = 5
-    seed: int = 42
+    # Override base defaults that differ for this trainer.
+    num_agents: int = 10
     learning_rate: float = 5e-4
-    batch_size: int = 500
-    num_dual_iterations: int = 40
-    primal_steps_per_dual: int = 30
     ppo_epochs: int = 80
-    num_minibatches: int = 1
     print_every: int = 5
     data_size: int = 396
     test_prop: float = 31 / 396
-    algorithm_dir: str = "rl"
+    ent_coef: float = 0.005
+
+    batch_size: int = 500
+    num_dual_iterations: int = 40
+    primal_steps_per_dual: int = 30
 
     # One learning rate per constraint name; key must match env's constraint names.
     # Constraints absent from this dict default to lr=0 (frozen dual variable).
     constraint_lrs: dict = field(default_factory=dict)
-    constraint_coeffs: dict = field(default_factory=dict)
-
-    gamma: float = 0.9999
-    gae_lambda: float = 0.95
-    clip_eps: float = 0.2
-    ent_coef: float = 0.005
-    vf_coef: float = 0.25
-    max_grad_norm: float = 0.5
-    init_log_std: float = 0.0
-
-    agent_configs: object = None
 
 def get_active_constraint_weights(config: TrainingConfig) -> dict:
     if str(config.constraint_mode).strip().lower() == "fixed":
@@ -74,14 +69,6 @@ def normalize_policy_variant(policy_variant: str) -> str:
 # ==============================================================================
 # Helper functions
 # ==============================================================================
-
-def stack_agent_obs(obs_dict, agent_names):
-    return jnp.stack([jnp.asarray(obs_dict[name], dtype=jnp.float32) for name in agent_names])
-
-
-def actions_to_env_dict(agent_names, actions):
-    return {name: actions[i] for i, name in enumerate(agent_names)}
-
 
 def make_critic_obs(obs_stack, policy_variant, device_type_one_hot=None):
     if policy_variant == "ippo":
@@ -340,13 +327,6 @@ class MARLTrainer:
             else:
                 action_means, values, log_stds = self.model.apply(params, c_obs_stack, critic_obs)
                 agent_rngs = jax.random.split(sample_rng, self.num_agents)
-
-                def sample_gaussian(mean, log_std, rng):
-                    std = jnp.exp(log_std)
-                    action = mean + std * jax.random.normal(rng, mean.shape)
-                    log_prob = -0.5 * jnp.sum(((action - mean) / std) ** 2 + jnp.log(2 * jnp.pi) + 2 * log_std)
-                    return action, log_prob
-
                 actions, log_probs = jax.vmap(sample_gaussian)(action_means, log_stds, agent_rngs)
 
             actions_dict = actions_to_env_dict(self.agent_names, actions)
@@ -472,10 +452,10 @@ class MARLTrainer:
                 action_means, values, log_stds = batched_apply(obs_mb)
 
                 def _lp_ent(mean, log_std, action):
-                    std = jnp.exp(log_std)
-                    log_prob = -0.5 * jnp.sum(((action - mean) / std) ** 2 + jnp.log(2 * jnp.pi) + 2 * log_std)
-                    entropy = jnp.sum(log_std + 0.5 * jnp.log(2 * jnp.pi * jnp.e))
-                    return log_prob, entropy
+                    return (
+                        gaussian_log_prob(action, mean, log_std),
+                        gaussian_entropy(log_std),
+                    )
 
                 log_probs, entropies = jax.vmap(jax.vmap(_lp_ent))(action_means, log_stds, act_mb)
 

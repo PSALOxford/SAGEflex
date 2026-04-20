@@ -11,13 +11,17 @@ from flax import struct
 from flax.linen.initializers import constant, orthogonal
 
 from sageflex.envs import make_training_env
+from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.types import Transition
 
-from .primal_dual_marl import (
+from .util import (
     actions_to_env_dict,
+    gae,
+    gaussian_entropy,
+    gaussian_log_prob,
+    sample_gaussian,
     stack_agent_obs,
 )
-from .util import gae
 
 TRAINER_NAME = "ippo"
 
@@ -32,37 +36,17 @@ class IPPORolloutState:
 
 
 @dataclass
-class TrainingConfig:
+class TrainingConfig(BaseTrainingConfig):
     """Hyperparameters for the grouped-agent IPPO trainer."""
 
     algorithm: str = TRAINER_NAME
-    num_agents: int = 0
     network_name: str = "hems"
-    action_type: str = "continuous"
-    action_nbins: int = 5
-    seed: int = 42
-    learning_rate: float = 3e-4
     num_envs: int = 4
     num_envstep_per_update: int = 96
     num_primal_steps: int = 10
-    ppo_epochs: int = 4
-    num_minibatches: int = 1
-    print_every: int = 1
-    data_size: int = 30
-    test_prop: float = 0.2
-    algorithm_dir: str = "rl"
-    constraint_coeffs: dict = field(default_factory=dict)
-    gamma: float = 0.9999
-    gae_lambda: float = 0.95
-    clip_eps: float = 0.2
-    ent_coef: float = 0.003
-    vf_coef: float = 0.25
-    max_grad_norm: float = 0.5
-    init_log_std: float = 0.0
     activation: str = "tanh"
     hidden_dim: int = 16
     anneal_lr: bool = False
-    agent_configs: object = None
 
 
 class IPPOPolicy(nn.Module):
@@ -172,8 +156,8 @@ class IPPOTrainer:
         self.env = make_training_env(config, mode="train")
         self.num_agents = int(self.env.num_agents)
         self.agent_names = tuple(self.env.agents)
-        self.agent_constraint_names = tuple(getattr(self.env, "agent_constraint_names", ()))
-        self.global_constraint_names = tuple(getattr(self.env, "global_constraint_names", ()))
+        self.agent_constraint_names = tuple(self.env.agent_constraint_names)
+        self.global_constraint_names = tuple(self.env.global_constraint_names)
         self.all_constraint_names = (
             *self.agent_constraint_names,
             *self.global_constraint_names,
@@ -242,29 +226,11 @@ class IPPOTrainer:
     def _sample_actions(self, policy_dist, rng: jax.Array):
         agent_rngs = jax.random.split(rng, self.num_agents)
         action_means, _, log_stds = policy_dist
-
-        def _sample_gaussian(mean, log_std, key):
-            std = jnp.exp(log_std)
-            action = mean + std * jax.random.normal(key, shape=mean.shape)
-            log_prob = -0.5 * jnp.sum(
-                ((action - mean) / std) ** 2
-                + jnp.log(2 * jnp.pi)
-                + 2.0 * log_std,
-                axis=-1,
-            )
-            return action, log_prob
-
-        return jax.vmap(_sample_gaussian)(action_means, log_stds, agent_rngs)
+        return jax.vmap(sample_gaussian)(action_means, log_stds, agent_rngs)
 
     def _loss_fn(self, params, traj_batch: Transition, advantages, targets):
         action_means, values, log_stds = self.network.apply(params, traj_batch.obs)
-        stds = jnp.exp(log_stds)
-        log_probs = -0.5 * jnp.sum(
-            ((traj_batch.action - action_means) / stds) ** 2
-            + jnp.log(2 * jnp.pi)
-            + 2.0 * log_stds,
-            axis=-1,
-        )
+        log_probs = gaussian_log_prob(traj_batch.action, action_means, log_stds)
 
         value_pred_clipped = traj_batch.value + (values - traj_batch.value).clip(
             -self.config.clip_eps,
@@ -284,10 +250,7 @@ class IPPOTrainer:
         ) * advantages
         actor_loss = -jnp.minimum(loss_actor_1, loss_actor_2).mean()
 
-        entropy = jnp.sum(
-            log_stds + 0.5 * jnp.log(2.0 * jnp.pi * jnp.e),
-            axis=-1,
-        ).mean()
+        entropy = gaussian_entropy(log_stds).mean()
         total_loss = (
             actor_loss
             + self.config.vf_coef * value_loss

@@ -69,6 +69,7 @@ class State:
 
 
 @register_env("HEMS-v0")
+@register_env("hems")
 class HEMS(DistNetEnv):
     """Grouped-agent HEMS with simple aggregate network constraints."""
 
