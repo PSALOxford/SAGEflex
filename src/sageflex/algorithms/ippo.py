@@ -103,18 +103,76 @@ class IPPOPolicy(nn.Module):
         )(critic)
         return action_mean, jnp.squeeze(value, axis=-1), log_std
 
+
+class IPPODiscretePolicy(nn.Module):
+    """Factored-categorical actor-critic: each action dimension is sampled independently."""
+
+    action_dim: int
+    action_nbins: int
+    hidden_dim: int = 16
+    activation: str = "tanh"
+
+    @nn.compact
+    def __call__(self, x):
+        activation_fn = nn.relu if self.activation == "relu" else nn.tanh
+
+        actor = nn.Dense(
+            self.hidden_dim,
+            kernel_init=orthogonal(jnp.sqrt(2.0)),
+            bias_init=constant(0.0),
+        )(x)
+        actor = activation_fn(actor)
+        actor = nn.Dense(
+            self.hidden_dim,
+            kernel_init=orthogonal(jnp.sqrt(2.0)),
+            bias_init=constant(0.0),
+        )(actor)
+        actor = activation_fn(actor)
+        logits_flat = nn.Dense(
+            self.action_dim * self.action_nbins,
+            kernel_init=orthogonal(0.01),
+            bias_init=constant(0.0),
+        )(actor)
+        # Works for both single obs (obs_dim,) and batched (batch, obs_dim).
+        logits = logits_flat.reshape(
+            logits_flat.shape[:-1] + (self.action_dim, self.action_nbins)
+        )
+
+        critic = nn.Dense(
+            self.hidden_dim,
+            kernel_init=orthogonal(jnp.sqrt(2.0)),
+            bias_init=constant(0.0),
+        )(x)
+        critic = activation_fn(critic)
+        critic = nn.Dense(
+            self.hidden_dim,
+            kernel_init=orthogonal(jnp.sqrt(2.0)),
+            bias_init=constant(0.0),
+        )(critic)
+        critic = activation_fn(critic)
+        value = nn.Dense(
+            1,
+            kernel_init=orthogonal(1.0),
+            bias_init=constant(0.0),
+        )(critic)
+        return logits, jnp.squeeze(value, axis=-1)
+
+
 def _flatten_time_env(x: jax.Array) -> jax.Array:
     x = jnp.swapaxes(x, 0, 1)
     return x.reshape((x.shape[0], x.shape[1] * x.shape[2]) + x.shape[3:])
 
 
-def build_policy_network(config: TrainingConfig, env) -> IPPOPolicy:
-    if str(config.action_type).strip().lower() != "continuous":
-        raise NotImplementedError(
-            "The grouped-agent IPPO trainer currently supports continuous actions only."
-        )
+def build_policy_network(config: TrainingConfig, env):
     action_dim = int(getattr(config, "action_dim", 0) or env.action_spaces[env.agents[0]].shape[0])
     config.action_dim = action_dim
+    if str(config.action_type).strip().lower() == "discrete":
+        return IPPODiscretePolicy(
+            action_dim=action_dim,
+            action_nbins=int(config.action_nbins),
+            hidden_dim=int(config.hidden_dim),
+            activation=str(config.activation),
+        )
     return IPPOPolicy(
         action_dim=action_dim,
         hidden_dim=int(config.hidden_dim),
@@ -190,6 +248,7 @@ class IPPOTrainer:
         self.config.obs_dim = self.agent_obs_dims[0]
         self.config.action_dim = self.agent_action_dims[0]
 
+        self.is_discrete = str(config.action_type).strip().lower() == "discrete"
         self.network = build_policy_network(self.config, self.env)
         self.rng = jax.random.PRNGKey(config.seed)
         self.rng, init_rng = jax.random.split(self.rng)
@@ -223,22 +282,52 @@ class IPPOTrainer:
         self._update_epochs_jit = jax.jit(self._update_epochs)
         self._init_rollout_state_jit = jax.jit(self._init_rollout_state)
 
-    def _sample_actions(self, policy_dist, rng: jax.Array):
-        agent_rngs = jax.random.split(rng, self.num_agents)
-        action_means, _, log_stds = policy_dist
-        return jax.vmap(sample_gaussian)(action_means, log_stds, agent_rngs)
+    def _sample_actions(self, policy_out, rng: jax.Array):
+        if self.is_discrete:
+            logits, _ = policy_out  # (num_agents, num_envs, action_dim, action_nbins)
+            na, ne, ad, nb = logits.shape
+            flat_keys = jax.random.split(rng, na * ne * ad).reshape(na, ne, ad, 2)
+            flat_logits = logits.reshape(na * ne * ad, nb)
+            flat_keys_2d = flat_keys.reshape(na * ne * ad, 2)
+            flat_actions = jax.vmap(
+                lambda l, k: jax.random.categorical(k, l)
+            )(flat_logits, flat_keys_2d)
+            flat_lp = jax.nn.log_softmax(flat_logits, axis=-1)
+            flat_log_probs = flat_lp[jnp.arange(na * ne * ad), flat_actions]
+            actions = flat_actions.reshape(na, ne, ad)
+            log_probs = flat_log_probs.reshape(na, ne, ad).sum(axis=-1)
+            return actions, log_probs
+        else:
+            agent_rngs = jax.random.split(rng, self.num_agents)
+            action_means, _, log_stds = policy_out
+            return jax.vmap(sample_gaussian)(action_means, log_stds, agent_rngs)
 
     def _loss_fn(self, params, traj_batch: Transition, advantages, targets):
-        action_means, values, log_stds = self.network.apply(params, traj_batch.obs)
-        log_probs = gaussian_log_prob(traj_batch.action, action_means, log_stds)
+        policy_out = self.network.apply(params, traj_batch.obs)
+        values = policy_out[1]
+
+        if self.is_discrete:
+            logits = policy_out[0]  # (mb, action_dim, action_nbins)
+            log_sm = jax.nn.log_softmax(logits, axis=-1)
+            actions_idx = traj_batch.action.astype(jnp.int32)  # (mb, action_dim)
+            log_prob_per_dim = jnp.take_along_axis(
+                log_sm, actions_idx[..., None], axis=-1
+            ).squeeze(-1)
+            log_probs = log_prob_per_dim.sum(axis=-1)  # (mb,)
+            entropy = -(jax.nn.softmax(logits, axis=-1) * log_sm).sum(axis=-1).sum(axis=-1).mean()
+        else:
+            action_means, _, log_stds = policy_out
+            log_probs = gaussian_log_prob(traj_batch.action, action_means, log_stds)
+            entropy = gaussian_entropy(log_stds).mean()
 
         value_pred_clipped = traj_batch.value + (values - traj_batch.value).clip(
             -self.config.clip_eps,
             self.config.clip_eps,
         )
-        value_losses = jnp.square(values - targets)
-        value_losses_clipped = jnp.square(value_pred_clipped - targets)
-        value_loss = 0.5 * jnp.maximum(value_losses, value_losses_clipped).mean()
+        value_loss = 0.5 * jnp.maximum(
+            jnp.square(values - targets),
+            jnp.square(value_pred_clipped - targets),
+        ).mean()
 
         advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
         ratio = jnp.exp(log_probs - traj_batch.log_prob)
@@ -250,7 +339,6 @@ class IPPOTrainer:
         ) * advantages
         actor_loss = -jnp.minimum(loss_actor_1, loss_actor_2).mean()
 
-        entropy = gaussian_entropy(log_stds).mean()
         total_loss = (
             actor_loss
             + self.config.vf_coef * value_loss
@@ -280,15 +368,13 @@ class IPPOTrainer:
             curr_rollout_state = carry
             next_rng, sample_rng, step_rng = jax.random.split(curr_rollout_state.rng, 3)
 
-            action_means, values, log_stds = apply_policy(
+            policy_out = apply_policy(
                 self.network,
                 params,
                 curr_rollout_state.obs_stack,
             )
-            actions, log_probs = self._sample_actions(
-                (action_means, values, log_stds),
-                sample_rng,
-            )
+            values = policy_out[1]
+            actions, log_probs = self._sample_actions(policy_out, sample_rng)
             env_actions = actions_to_env_dict(self.agent_names, actions)
 
             step_keys = jax.random.split(step_rng, self.config.num_envs)
@@ -386,7 +472,7 @@ class IPPOTrainer:
             length=self.config.num_envstep_per_update,
         )
 
-        _, final_values, _ = apply_policy(self.network, params, final_rollout_state.obs_stack)
+        final_values = apply_policy(self.network, params, final_rollout_state.obs_stack)[1]
         return final_rollout_state, traj_batch, final_values
 
     def _compute_advantages(self, traj_batch: Transition, final_values: jax.Array):

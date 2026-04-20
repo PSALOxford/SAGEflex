@@ -142,8 +142,13 @@ def main():
                 action_means, _, _ = model.apply(params, obs_stack, critic_obs)
                 actions = jnp.clip(action_means, -1.0, 1.0)
         else:
-            action_means, _, _ = apply_ippo_policy(model, params, obs_stack)
-            actions = jnp.clip(action_means, -1.0, 1.0)
+            policy_out = apply_ippo_policy(model, params, obs_stack)
+            if is_discrete:
+                logits = policy_out[0]  # (num_agents, action_dim, action_nbins)
+                actions = jnp.argmax(logits, axis=-1)
+            else:
+                action_means = policy_out[0]
+                actions = jnp.clip(action_means, -1.0, 1.0)
         return actions_to_env_dict(agent_names, actions), subkey
 
     # Consecutive evaluation
