@@ -10,7 +10,7 @@ import chex
 import copy
 from flax import struct
 from functools import partial
-from typing import Any
+from typing import Any, NamedTuple
 
 
 from ..jaxmarl_util.spaces import Box
@@ -72,6 +72,25 @@ class State:
     temp_t_penalty_coeff: float = 0.0
     temp_end_penalty_coeff: float = 0.0
     voltage_penalty_coeff: float = 0.0
+
+
+class StepBuffers(NamedTuple):
+    net_load_contribs: jnp.ndarray
+    actual_power: jnp.ndarray
+    local_raw_cost: jnp.ndarray
+    normalised_soc_vio: jnp.ndarray
+    normalised_end_soc_vio: jnp.ndarray
+    normalised_temp_vio: jnp.ndarray
+    normalised_end_temp_vio: jnp.ndarray
+    normalised_ramp_vio: jnp.ndarray
+
+
+class RawViolationBuffers(NamedTuple):
+    soc_step: jnp.ndarray
+    soc_end: jnp.ndarray
+    temp_step: jnp.ndarray
+    temp_end: jnp.ndarray
+    ramp: jnp.ndarray
 
 @register_env("DistNet-v0")
 class DistNetEnv(SAGEflexBase):
@@ -350,75 +369,105 @@ class DistNetEnv(SAGEflexBase):
         agent_actual_power = self._sum_devices_to_agents(device_actual_power)
         return device_actual_power, agent_actual_power
 
+    def _init_step_buffers(self) -> StepBuffers:
+        return StepBuffers(
+            net_load_contribs=jnp.zeros(self.num_devices, dtype=jnp.float32),
+            actual_power=jnp.zeros(self.num_devices, dtype=jnp.float32),
+            local_raw_cost=jnp.zeros(self.num_devices, dtype=jnp.float32),
+            normalised_soc_vio=jnp.zeros(self.num_devices, dtype=jnp.float32),
+            normalised_end_soc_vio=jnp.zeros(self.num_devices, dtype=jnp.float32),
+            normalised_temp_vio=jnp.zeros(self.num_devices, dtype=jnp.float32),
+            normalised_end_temp_vio=jnp.zeros(self.num_devices, dtype=jnp.float32),
+            normalised_ramp_vio=jnp.zeros(self.num_devices, dtype=jnp.float32),
+        )
+
+    def _run_typed_block(
+        self,
+        batched_block,
+        block_cls,
+        device_idx: chex.Array | None,
+        next_state_array: jnp.ndarray,
+        state: State,
+        raw_action_batch: jnp.ndarray,
+        buffers: StepBuffers,
+    ) -> tuple[jnp.ndarray, StepBuffers, Any | None]:
+        if batched_block is None or device_idx is None:
+            return next_state_array, buffers, None
+
+        v_step = jax.vmap(block_cls.step, in_axes=(0, None, None, 0))
+        result = v_step(batched_block, state, raw_action_batch, device_idx)
+        next_state_array, buffers = self._apply_block_result(
+            device_idx=device_idx,
+            result=result,
+            next_state_array=next_state_array,
+            buffers=buffers,
+        )
+        return next_state_array, buffers, result
+
+    def _scatter_result_field(
+        self,
+        target: jnp.ndarray,
+        device_idx: chex.Array | None,
+        result: Any | None,
+        field_name: str,
+    ) -> jnp.ndarray:
+        if result is None or device_idx is None:
+            return target
+        return target.at[device_idx].set(
+            jnp.ravel(getattr(result, field_name).astype(jnp.float32))
+        )
+
+    def _build_raw_violation_buffers(
+        self,
+        bat_idx: chex.Array | None,
+        bat_result: Any | None,
+        hp_idx: chex.Array | None,
+        hp_result: Any | None,
+        gen_idx: chex.Array | None,
+        gen_result: Any | None,
+    ) -> RawViolationBuffers:
+        zero = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        return RawViolationBuffers(
+            soc_step=self._scatter_result_field(zero, bat_idx, bat_result, "raw_soc_vio"),
+            soc_end=self._scatter_result_field(zero, bat_idx, bat_result, "raw_end_soc_vio"),
+            temp_step=self._scatter_result_field(zero, hp_idx, hp_result, "raw_temp_vio"),
+            temp_end=self._scatter_result_field(zero, hp_idx, hp_result, "raw_end_temp_vio"),
+            ramp=self._scatter_result_field(zero, gen_idx, gen_result, "raw_ramp_vio"),
+        )
+
     def _apply_block_result(
         self,
         device_idx: chex.Array,
         result,
         next_state_array: jnp.ndarray,
-        device_net_load_contribs: jnp.ndarray,
-        device_actual_power: jnp.ndarray,
-        device_local_raw_cost: jnp.ndarray,
-        device_normalised_soc_vio: jnp.ndarray,
-        device_normalised_end_soc_vio: jnp.ndarray,
-        device_normalised_temp_vio: jnp.ndarray,
-        device_normalised_end_temp_vio: jnp.ndarray,
-        device_normalised_ramp_vio: jnp.ndarray,
-        total_raw_cost_local: jnp.ndarray,
-        total_raw_cost_type: jnp.ndarray,
-        total_normalised_soc_vio_type: jnp.ndarray,
-        total_normalised_end_soc_vio_type: jnp.ndarray,
-        total_normalised_temp_vio_type: jnp.ndarray,
-        total_normalised_end_temp_vio_type: jnp.ndarray,
-        total_normalised_ramp_vio_type: jnp.ndarray,
-    ):
-        # This function is for updating the accounting information over env step
-        # Input shapes:
-        # device_idx: (num_devices_of_this_type,)
-        # result.<field>: (num_devices_of_this_type,) or (num_devices_of_this_type, 1)
-        # next_state_array, device_net_load_contribs, device_actual_power, device_local_raw_cost,
-        # device_normalised_soc_vio, device_normalised_end_soc_vio, device_normalised_temp_vio, device_normalised_end_temp_vio,
-        # device_normalised_ramp_vio: (num_devices,)
-        # total_normalised_*_type, total_raw_cost_local: scalar accumulators
+        buffers: StepBuffers,
+    ) -> tuple[jnp.ndarray, StepBuffers]:
         next_state_array = next_state_array.at[device_idx].set(result.next_phys_state)
-        device_net_load_contribs = device_net_load_contribs.at[device_idx].set(result.net_load_contrib)
-        device_actual_power = device_actual_power.at[device_idx].set(jnp.ravel(result.actual_power.astype(jnp.float32)))
-        device_local_raw_cost = device_local_raw_cost.at[device_idx].set(jnp.ravel(result.raw_cost.astype(jnp.float32)))
-        device_normalised_soc_vio = device_normalised_soc_vio.at[device_idx].set(jnp.ravel(result.normalised_soc_vio.astype(jnp.float32)))
-        device_normalised_end_soc_vio = device_normalised_end_soc_vio.at[device_idx].set(jnp.ravel(result.normalised_end_soc_vio.astype(jnp.float32)))
-        device_normalised_temp_vio = device_normalised_temp_vio.at[device_idx].set(jnp.ravel(result.normalised_temp_vio.astype(jnp.float32)))
-        device_normalised_end_temp_vio = device_normalised_end_temp_vio.at[device_idx].set(jnp.ravel(result.normalised_end_temp_vio.astype(jnp.float32)))
-        device_normalised_ramp_vio = device_normalised_ramp_vio.at[device_idx].set(jnp.ravel(result.normalised_ramp_vio.astype(jnp.float32)))
-        block_raw_cost = jnp.asarray(jnp.sum(result.raw_cost), dtype=jnp.float32)
-        block_raw_soc_vio = jnp.asarray(jnp.sum(result.normalised_soc_vio), dtype=jnp.float32)
-        block_raw_end_soc_vio = jnp.asarray(jnp.sum(result.normalised_end_soc_vio), dtype=jnp.float32)
-        block_raw_temp_vio = jnp.asarray(jnp.sum(result.normalised_temp_vio), dtype=jnp.float32)
-        block_raw_end_temp_vio = jnp.asarray(jnp.sum(result.normalised_end_temp_vio), dtype=jnp.float32)
-        block_normalised_ramp_vio = jnp.asarray(jnp.sum(result.normalised_ramp_vio), dtype=jnp.float32)
-        total_raw_cost_local += block_raw_cost
-        total_raw_cost_type += block_raw_cost
-        total_normalised_soc_vio_type += block_raw_soc_vio
-        total_normalised_end_soc_vio_type += block_raw_end_soc_vio
-        total_normalised_temp_vio_type += block_raw_temp_vio
-        total_normalised_end_temp_vio_type += block_raw_end_temp_vio
-        total_normalised_ramp_vio_type += block_normalised_ramp_vio
-        return (
-            next_state_array,
-            device_net_load_contribs,
-            device_actual_power,
-            device_local_raw_cost,
-            device_normalised_soc_vio,
-            device_normalised_end_soc_vio,
-            device_normalised_temp_vio,
-            device_normalised_end_temp_vio,
-            device_normalised_ramp_vio,
-            total_raw_cost_local,
-            total_raw_cost_type,
-            total_normalised_soc_vio_type,
-            total_normalised_end_soc_vio_type,
-            total_normalised_temp_vio_type,
-            total_normalised_end_temp_vio_type,
-            total_normalised_ramp_vio_type,
+        updated_buffers = StepBuffers(
+            net_load_contribs=buffers.net_load_contribs.at[device_idx].set(result.net_load_contrib),
+            actual_power=buffers.actual_power.at[device_idx].set(
+                jnp.ravel(result.actual_power.astype(jnp.float32))
+            ),
+            local_raw_cost=buffers.local_raw_cost.at[device_idx].set(
+                jnp.ravel(result.raw_cost.astype(jnp.float32))
+            ),
+            normalised_soc_vio=buffers.normalised_soc_vio.at[device_idx].set(
+                jnp.ravel(result.normalised_soc_vio.astype(jnp.float32))
+            ),
+            normalised_end_soc_vio=buffers.normalised_end_soc_vio.at[device_idx].set(
+                jnp.ravel(result.normalised_end_soc_vio.astype(jnp.float32))
+            ),
+            normalised_temp_vio=buffers.normalised_temp_vio.at[device_idx].set(
+                jnp.ravel(result.normalised_temp_vio.astype(jnp.float32))
+            ),
+            normalised_end_temp_vio=buffers.normalised_end_temp_vio.at[device_idx].set(
+                jnp.ravel(result.normalised_end_temp_vio.astype(jnp.float32))
+            ),
+            normalised_ramp_vio=buffers.normalised_ramp_vio.at[device_idx].set(
+                jnp.ravel(result.normalised_ramp_vio.astype(jnp.float32))
+            ),
         )
+        return next_state_array, updated_buffers
 
     def __init__(
         self,
@@ -801,197 +850,44 @@ class DistNetEnv(SAGEflexBase):
         next_soc = state.soc
         next_indoor_temp = state.indoor_temp
         next_gen_p = state.gen_p_prev
+        buffers = self._init_step_buffers()
+        bat_idc = self.bat_indices if self.batched_batteries is not None else None
+        hp_idc = self.hp_indices if self.batched_heat_pumps is not None else None
+        gen_idc = self.gen_indices if self.batched_gens is not None else None
 
-        # Prepare per-device result tensors, then aggregate them back to grouped
-        # agents after the typed block updates have finished.
-        device_net_load_contribs = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_actual_power = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_local_raw_cost = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_end_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_end_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_ramp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-
-        # Raw Violation Accumulators (keep float32 to avoid dtype drift into trainer dual vars)
-        total_raw_cost_local = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_cost_bat = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_cost_hp = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_cost_gen = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_soc_vio_bat = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_end_soc_vio_bat = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_temp_vio_hp = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_end_temp_vio_hp = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_ramp_vio_gen = jnp.asarray(0.0, dtype=jnp.float32)
-
-        # ==== this block corresponds to the "Battery block batch parallel within type" step in software_structure.md
-
-        # Run the battery block batch in parallel over the concrete battery devices.
-        if self.batched_batteries is not None:
-            # Select the concrete battery indices in the flattened device list.
-            bat_idc = self.bat_indices
-
-            # Vectorize the battery step over the battery batch while sharing the global state/actions.
-            v_step_bat = jax.vmap(BlockBattery.step, in_axes=(0, None, None, 0))
-
-            res_bat = v_step_bat(
-                self.batched_batteries,
-                state,
-                raw_action_batch,
-                bat_idc
-            )
-
-            # Apply the battery batch outputs to the shared device tensors and raw trainer metrics.
-            (
-                next_soc,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_bat,
-                total_normalised_soc_vio_bat,
-                total_normalised_end_soc_vio_bat,
-                _,
-                _,
-                _,
-            ) = self._apply_block_result(
-                bat_idc,
-                res_bat,
-                next_soc,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_bat,
-                total_normalised_soc_vio_bat,
-                total_normalised_end_soc_vio_bat,
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-            )
-
-        # ==== this block corresponds to the "Heat Pump Block Batch parallel within type" step in software_structure.md
-        # Run the heat-pump block batch in parallel over the concrete heat pumps.
-        if self.batched_heat_pumps is not None:
-            # Select the concrete heat-pump indices in the flattened device list.
-            hp_idc = self.hp_indices
-            # Vectorize the heat-pump step over the heat-pump batch.
-            v_step_hp = jax.vmap(BlockHeatPump.step, in_axes=(0, None, None, 0))
-
-            res_hp = v_step_hp(
-                self.batched_heat_pumps,
-                state,
-                raw_action_batch,
-                hp_idc,
-            )
-
-            # Apply the heat-pump batch outputs to the shared device tensors and raw trainer metrics.
-            (
-                next_indoor_temp,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_hp,
-                _,
-                _,
-                total_normalised_temp_vio_hp,
-                total_normalised_end_temp_vio_hp,
-                _,
-            ) = self._apply_block_result(
-                hp_idc,
-                res_hp,
-                next_indoor_temp,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_hp,
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                total_normalised_temp_vio_hp,
-                total_normalised_end_temp_vio_hp,
-                jnp.asarray(0.0, dtype=jnp.float32),
-            )
-
-        # ==== this block corresponds to the "Generator block batch parallel within type" step in software_structure.md
-        # Run the generator block batch in parallel over the concrete generators.
-        if self.batched_gens is not None:
-            # Select the concrete generator indices in the flattened device list.
-            gen_idc = self.gen_indices
-
-            # Vectorize the generator step over the generator batch.
-            v_step_gen = jax.vmap(BlockGen.step, in_axes=(0, None, None, 0))
-
-            res_gen = v_step_gen(
-                self.batched_gens,
-                state,
-                raw_action_batch,
-                gen_idc,
-            )
-
-            # Apply the generator batch outputs to the shared device tensors and raw trainer metrics.
-            (
-                next_gen_p,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_gen,
-                _,
-                _,
-                _,
-                _,
-                total_normalised_ramp_vio_gen,
-            ) = self._apply_block_result(
-                gen_idc,
-                res_gen,
-                next_gen_p,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_gen,
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                total_normalised_ramp_vio_gen,
-            )
+        next_soc, buffers, res_bat = self._run_typed_block(
+            batched_block=self.batched_batteries,
+            block_cls=BlockBattery,
+            device_idx=bat_idc,
+            next_state_array=next_soc,
+            state=state,
+            raw_action_batch=raw_action_batch,
+            buffers=buffers,
+        )
+        next_indoor_temp, buffers, res_hp = self._run_typed_block(
+            batched_block=self.batched_heat_pumps,
+            block_cls=BlockHeatPump,
+            device_idx=hp_idc,
+            next_state_array=next_indoor_temp,
+            state=state,
+            raw_action_batch=raw_action_batch,
+            buffers=buffers,
+        )
+        next_gen_p, buffers, res_gen = self._run_typed_block(
+            batched_block=self.batched_gens,
+            block_cls=BlockGen,
+            device_idx=gen_idc,
+            next_state_array=next_gen_p,
+            state=state,
+            raw_action_batch=raw_action_batch,
+            buffers=buffers,
+        )
 
         # ==== this block corresponds to the "Network / Physics Blocks" step in software_structure.md
         # Convert active-power-like device contributions into complex nodal injections in VA.
-        device_net_load_contribs_va = (device_net_load_contribs + 0.2j * device_net_load_contribs).astype(jnp.complex64) * 1000.0
+        device_net_load_contribs_va = (
+            buffers.net_load_contribs + 0.2j * buffers.net_load_contribs
+        ).astype(jnp.complex64) * 1000.0
 
         # Run the network block once after all typed device batches have updated.
         res_network = self.network.step(state, device_net_load_contribs_va, pf_method=self.pf_method)
@@ -1004,7 +900,7 @@ class DistNetEnv(SAGEflexBase):
 
         # ==== this block corresponds to the "Accounting and evaluation compute costs and violations" step in software_structure.md
         # First compute the agent meter bill from the netted home import/export power.
-        agent_net_load_contribs = self._sum_devices_to_agents(device_net_load_contribs)
+        agent_net_load_contribs = self._sum_devices_to_agents(buffers.net_load_contribs)
         agent_meter_imports = jax.nn.relu(agent_net_load_contribs)
         agent_meter_exports = jax.nn.relu(-agent_net_load_contribs)
         # The prototype assumes one shared tariff per agent/home.
@@ -1013,37 +909,30 @@ class DistNetEnv(SAGEflexBase):
         agent_p_imp = state.p_imp[self.agent_meter_device_idx]
         agent_p_exp = state.p_exp[self.agent_meter_device_idx]
         agent_energy_cost = (agent_meter_imports * agent_p_imp - agent_meter_exports * agent_p_exp) * self.dt
-        agent_local_raw_cost = self._sum_devices_to_agents(device_local_raw_cost)
+        agent_local_raw_cost = self._sum_devices_to_agents(buffers.local_raw_cost)
         agent_raw_cost = (agent_local_raw_cost + agent_energy_cost).astype(jnp.float32)
-        total_raw_cost_meter = jnp.sum(agent_energy_cost).astype(jnp.float32)
-        total_raw_cost = (total_raw_cost_local + total_raw_cost_meter).astype(jnp.float32)
 
         # Aggregate normalised violations (used for training) to agent order.
-        agent_normalised_soc_vio = self._sum_devices_to_agents(device_normalised_soc_vio)
-        agent_normalised_end_soc_vio = self._sum_devices_to_agents(device_normalised_end_soc_vio)
-        agent_normalised_temp_vio = self._sum_devices_to_agents(device_normalised_temp_vio)
-        agent_normalised_end_temp_vio = self._sum_devices_to_agents(device_normalised_end_temp_vio)
-        agent_normalised_ramp_vio = self._sum_devices_to_agents(device_normalised_ramp_vio)
+        agent_normalised_soc_vio = self._sum_devices_to_agents(buffers.normalised_soc_vio)
+        agent_normalised_end_soc_vio = self._sum_devices_to_agents(buffers.normalised_end_soc_vio)
+        agent_normalised_temp_vio = self._sum_devices_to_agents(buffers.normalised_temp_vio)
+        agent_normalised_end_temp_vio = self._sum_devices_to_agents(buffers.normalised_end_temp_vio)
+        agent_normalised_ramp_vio = self._sum_devices_to_agents(buffers.normalised_ramp_vio)
 
         # Aggregate raw physical violations (used for logging/original info) to agent order.
-        device_raw_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_end_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_end_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_ramp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        if self.batched_batteries is not None:
-            device_raw_soc_vio = device_raw_soc_vio.at[bat_idc].set(jnp.ravel(res_bat.raw_soc_vio.astype(jnp.float32)))
-            device_raw_end_soc_vio = device_raw_end_soc_vio.at[bat_idc].set(jnp.ravel(res_bat.raw_end_soc_vio.astype(jnp.float32)))
-        if self.batched_heat_pumps is not None:
-            device_raw_temp_vio = device_raw_temp_vio.at[hp_idc].set(jnp.ravel(res_hp.raw_temp_vio.astype(jnp.float32)))
-            device_raw_end_temp_vio = device_raw_end_temp_vio.at[hp_idc].set(jnp.ravel(res_hp.raw_end_temp_vio.astype(jnp.float32)))
-        if self.batched_gens is not None:
-            device_raw_ramp_vio = device_raw_ramp_vio.at[gen_idc].set(jnp.ravel(res_gen.raw_ramp_vio.astype(jnp.float32)))
-        agent_raw_soc_vio = self._sum_devices_to_agents(device_raw_soc_vio)
-        agent_raw_end_soc_vio = self._sum_devices_to_agents(device_raw_end_soc_vio)
-        agent_raw_temp_vio = self._sum_devices_to_agents(device_raw_temp_vio)
-        agent_raw_end_temp_vio = self._sum_devices_to_agents(device_raw_end_temp_vio)
-        agent_raw_ramp_vio = self._sum_devices_to_agents(device_raw_ramp_vio)
+        raw_vios = self._build_raw_violation_buffers(
+            bat_idx=bat_idc,
+            bat_result=res_bat,
+            hp_idx=hp_idc,
+            hp_result=res_hp,
+            gen_idx=gen_idc,
+            gen_result=res_gen,
+        )
+        agent_raw_soc_vio = self._sum_devices_to_agents(raw_vios.soc_step)
+        agent_raw_end_soc_vio = self._sum_devices_to_agents(raw_vios.soc_end)
+        agent_raw_temp_vio = self._sum_devices_to_agents(raw_vios.temp_step)
+        agent_raw_end_temp_vio = self._sum_devices_to_agents(raw_vios.temp_end)
+        agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
 
         # Clamp the next time index to stay within profile bounds when reading exogenous data.
         t_safe = jnp.clip(state.t+1, 0, self.episode_length - 1)

@@ -305,168 +305,40 @@ class HEMS(DistNetEnv):
         next_soc = state.soc
         next_indoor_temp = state.indoor_temp
         next_gen_p = state.gen_p_prev
+        buffers = self._init_step_buffers()
+        bat_idc = self.bat_indices if self.batched_batteries is not None else None
+        hp_idc = self.hp_indices if self.batched_heat_pumps is not None else None
+        gen_idc = self.gen_indices if self.batched_gens is not None else None
 
-        device_net_load_contribs = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_actual_power = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_local_raw_cost = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_end_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_end_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_normalised_ramp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
+        next_soc, buffers, res_bat = self._run_typed_block(
+            batched_block=self.batched_batteries,
+            block_cls=BlockBattery,
+            device_idx=bat_idc,
+            next_state_array=next_soc,
+            state=state,
+            raw_action_batch=raw_action_batch,
+            buffers=buffers,
+        )
+        next_indoor_temp, buffers, res_hp = self._run_typed_block(
+            batched_block=self.batched_heat_pumps,
+            block_cls=BlockHeatPump,
+            device_idx=hp_idc,
+            next_state_array=next_indoor_temp,
+            state=state,
+            raw_action_batch=raw_action_batch,
+            buffers=buffers,
+        )
+        next_gen_p, buffers, res_gen = self._run_typed_block(
+            batched_block=self.batched_gens,
+            block_cls=BlockGen,
+            device_idx=gen_idc,
+            next_state_array=next_gen_p,
+            state=state,
+            raw_action_batch=raw_action_batch,
+            buffers=buffers,
+        )
 
-        total_raw_cost_local = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_cost_bat = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_cost_hp = jnp.asarray(0.0, dtype=jnp.float32)
-        total_raw_cost_gen = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_soc_vio_bat = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_end_soc_vio_bat = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_temp_vio_hp = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_end_temp_vio_hp = jnp.asarray(0.0, dtype=jnp.float32)
-        total_normalised_ramp_vio_gen = jnp.asarray(0.0, dtype=jnp.float32)
-
-        if self.batched_batteries is not None:
-            bat_idc = self.bat_indices
-            v_step_bat = jax.vmap(BlockBattery.step, in_axes=(0, None, None, 0))
-            res_bat = v_step_bat(
-                self.batched_batteries,
-                state,
-                raw_action_batch,
-                bat_idc,
-            )
-            (
-                next_soc,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_bat,
-                total_normalised_soc_vio_bat,
-                total_normalised_end_soc_vio_bat,
-                _,
-                _,
-                _,
-            ) = self._apply_block_result(
-                bat_idc,
-                res_bat,
-                next_soc,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_bat,
-                total_normalised_soc_vio_bat,
-                total_normalised_end_soc_vio_bat,
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-            )
-
-        if self.batched_heat_pumps is not None:
-            hp_idc = self.hp_indices
-            v_step_hp = jax.vmap(BlockHeatPump.step, in_axes=(0, None, None, 0))
-            res_hp = v_step_hp(
-                self.batched_heat_pumps,
-                state,
-                raw_action_batch,
-                hp_idc,
-            )
-            (
-                next_indoor_temp,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_hp,
-                _,
-                _,
-                total_normalised_temp_vio_hp,
-                total_normalised_end_temp_vio_hp,
-                _,
-            ) = self._apply_block_result(
-                hp_idc,
-                res_hp,
-                next_indoor_temp,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_hp,
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                total_normalised_temp_vio_hp,
-                total_normalised_end_temp_vio_hp,
-                jnp.asarray(0.0, dtype=jnp.float32),
-            )
-
-        if self.batched_gens is not None:
-            gen_idc = self.gen_indices
-            v_step_gen = jax.vmap(BlockGen.step, in_axes=(0, None, None, 0))
-            res_gen = v_step_gen(
-                self.batched_gens,
-                state,
-                raw_action_batch,
-                gen_idc,
-            )
-            (
-                next_gen_p,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_gen,
-                _,
-                _,
-                _,
-                _,
-                total_normalised_ramp_vio_gen,
-            ) = self._apply_block_result(
-                gen_idc,
-                res_gen,
-                next_gen_p,
-                device_net_load_contribs,
-                device_actual_power,
-                device_local_raw_cost,
-                device_normalised_soc_vio,
-                device_normalised_end_soc_vio,
-                device_normalised_temp_vio,
-                device_normalised_end_temp_vio,
-                device_normalised_ramp_vio,
-                total_raw_cost_local,
-                total_raw_cost_gen,
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                jnp.asarray(0.0, dtype=jnp.float32),
-                total_normalised_ramp_vio_gen,
-            )
-
-        agent_net_load_contribs = self._sum_devices_to_agents(device_net_load_contribs)
+        agent_net_load_contribs = self._sum_devices_to_agents(buffers.net_load_contribs)
         res_network = self.network.step(state, agent_net_load_contribs)
         substation_power, _, _ = res_network.next_phys_state
         total_raw_substation_vio_kW = res_network.raw_substation_power_vio
@@ -479,36 +351,28 @@ class HEMS(DistNetEnv):
         agent_energy_cost = (
             agent_meter_imports * agent_p_imp - agent_meter_exports * agent_p_exp
         ) * self.dt
-        agent_local_raw_cost = self._sum_devices_to_agents(device_local_raw_cost)
+        agent_local_raw_cost = self._sum_devices_to_agents(buffers.local_raw_cost)
         agent_raw_cost = (agent_local_raw_cost + agent_energy_cost).astype(jnp.float32)
-        total_raw_cost_meter = jnp.sum(agent_energy_cost).astype(jnp.float32)
-        total_raw_cost = (total_raw_cost_local + total_raw_cost_meter).astype(jnp.float32)
 
-        agent_normalised_soc_vio = self._sum_devices_to_agents(device_normalised_soc_vio)
-        agent_normalised_end_soc_vio = self._sum_devices_to_agents(device_normalised_end_soc_vio)
-        agent_normalised_temp_vio = self._sum_devices_to_agents(device_normalised_temp_vio)
-        agent_normalised_end_temp_vio = self._sum_devices_to_agents(device_normalised_end_temp_vio)
-        agent_normalised_ramp_vio = self._sum_devices_to_agents(device_normalised_ramp_vio)
+        agent_normalised_soc_vio = self._sum_devices_to_agents(buffers.normalised_soc_vio)
+        agent_normalised_end_soc_vio = self._sum_devices_to_agents(buffers.normalised_end_soc_vio)
+        agent_normalised_temp_vio = self._sum_devices_to_agents(buffers.normalised_temp_vio)
+        agent_normalised_end_temp_vio = self._sum_devices_to_agents(buffers.normalised_end_temp_vio)
+        agent_normalised_ramp_vio = self._sum_devices_to_agents(buffers.normalised_ramp_vio)
 
-        # Aggregate raw physical violations (used for logging/original info) to agent order.
-        device_raw_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_end_soc_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_end_temp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        device_raw_ramp_vio = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        if self.batched_batteries is not None:
-            device_raw_soc_vio = device_raw_soc_vio.at[bat_idc].set(jnp.ravel(res_bat.raw_soc_vio.astype(jnp.float32)))
-            device_raw_end_soc_vio = device_raw_end_soc_vio.at[bat_idc].set(jnp.ravel(res_bat.raw_end_soc_vio.astype(jnp.float32)))
-        if self.batched_heat_pumps is not None:
-            device_raw_temp_vio = device_raw_temp_vio.at[hp_idc].set(jnp.ravel(res_hp.raw_temp_vio.astype(jnp.float32)))
-            device_raw_end_temp_vio = device_raw_end_temp_vio.at[hp_idc].set(jnp.ravel(res_hp.raw_end_temp_vio.astype(jnp.float32)))
-        if self.batched_gens is not None:
-            device_raw_ramp_vio = device_raw_ramp_vio.at[gen_idc].set(jnp.ravel(res_gen.raw_ramp_vio.astype(jnp.float32)))
-        agent_raw_soc_vio = self._sum_devices_to_agents(device_raw_soc_vio)
-        agent_raw_end_soc_vio = self._sum_devices_to_agents(device_raw_end_soc_vio)
-        agent_raw_temp_vio = self._sum_devices_to_agents(device_raw_temp_vio)
-        agent_raw_end_temp_vio = self._sum_devices_to_agents(device_raw_end_temp_vio)
-        agent_raw_ramp_vio = self._sum_devices_to_agents(device_raw_ramp_vio)
+        raw_vios = self._build_raw_violation_buffers(
+            bat_idx=bat_idc,
+            bat_result=res_bat,
+            hp_idx=hp_idc,
+            hp_result=res_hp,
+            gen_idx=gen_idc,
+            gen_result=res_gen,
+        )
+        agent_raw_soc_vio = self._sum_devices_to_agents(raw_vios.soc_step)
+        agent_raw_end_soc_vio = self._sum_devices_to_agents(raw_vios.soc_end)
+        agent_raw_temp_vio = self._sum_devices_to_agents(raw_vios.temp_step)
+        agent_raw_end_temp_vio = self._sum_devices_to_agents(raw_vios.temp_end)
+        agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
 
         t_safe = jnp.clip(state.t + 1, 0, self.episode_length - 1)
         d_safe = state.data_idx
