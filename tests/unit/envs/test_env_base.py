@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from sageflex.envs.hems import HEMS, EnvParams
+from ._info_schema import assert_standard_info_schema
 
 
 OBS_DIM_PER_DEVICE = 8
@@ -154,7 +155,6 @@ def test_step_done_at_episode_end():
     env = HEMS(
         agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
         dt=1.0,
-        hours=4,
         data_size=5,
         env_params=_params(),
     )
@@ -175,10 +175,11 @@ def test_step_infos_use_substation_constraint_namespace():
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(3)) for a in env.agents}
     _, _, _, _, infos = env.step_env(jax.random.PRNGKey(0), state, actions)
 
+    assert_standard_info_schema(env, infos)
     assert "substation" in infos["normalised"]["global_constraints"]
-    assert "substation_kW" in infos["original"]["global_constraints"]
     assert np.isfinite(float(infos["normalised"]["global_constraints"]["substation"]))
-    assert np.isfinite(float(infos["original"]["global_constraints"]["substation_kW"]))
+    assert len(infos["original"]["global_constraints"]) == 1
+    assert np.isfinite(float(next(iter(infos["original"]["global_constraints"].values()))))
 
 
 @pytest.fixture(scope="module")
@@ -267,4 +268,4 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
         "home_1": jnp.array([1.0], dtype=jnp.float32),
     }
     _, _, _, _, infos = env.step_env(jax.random.PRNGKey(0), state, actions)
-    assert float(infos["original"]["global_constraints"]["substation_kW"]) > 0.0
+    assert float(next(iter(infos["original"]["global_constraints"].values()))) > 0.0
