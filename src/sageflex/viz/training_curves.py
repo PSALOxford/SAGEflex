@@ -2,33 +2,32 @@
 
 import os
 import matplotlib.pyplot as plt
+import numpy as np
 
 
 def plot_training_curves(history: dict, save_path: str) -> None:
     os.makedirs(os.path.dirname(save_path), exist_ok=True)
 
+    vio_keys = sorted(k for k in history if k.startswith("vio_"))
+    lam_keys = sorted(k for k in history if k.startswith("lam_"))
+
     fig, axes = plt.subplots(3, 1, figsize=(10, 12), sharex=True)
+    cmap = plt.cm.tab10(np.linspace(0, 1, max(len(vio_keys), 1)))
 
     ax1 = axes[0]
     ax1.plot(history["cost"], label="Economic Cost", color="blue")
     ax1.set_ylabel("Cost")
     ax1.legend(loc="upper left")
     ax1b = ax1.twinx()
-    ax1b.plot(history["v_vio"], label="Voltage Vio", color="red", linestyle="--", alpha=0.7)
-    ax1b.plot(history["bat_vio"], label="Battery Vio", color="orange", linestyle="--", alpha=0.7)
-    ax1b.plot(history["hp_vio"], label="HP Temp Vio", color="green", linestyle="--", alpha=0.7)
-    ax1b.plot(history["gen_vio"], label="Gen Ramp Vio", color="purple", linestyle="--", alpha=0.7)
+    for key, color in zip(vio_keys, cmap):
+        ax1b.plot(history[key], label=key.removeprefix("vio_"), linestyle="--", alpha=0.7, color=color)
     ax1b.set_ylabel("Violation Magnitude")
     ax1b.legend(loc="upper right")
     ax1.set_title("Primal Metrics")
 
     ax2 = axes[1]
-    ax2.plot(history["lam_v"], label="λ Voltage", color="red")
-    ax2.plot(history["lam_bat_t"], label="λ Battery Step", color="orange")
-    ax2.plot(history["lam_bat_e"], label="λ Battery End", color="brown")
-    ax2.plot(history["lam_hp_t"], label="λ HP Step", color="green")
-    ax2.plot(history["lam_hp_e"], label="λ HP End", color="olive")
-    ax2.plot(history["lam_gen"], label="λ Gen", color="purple")
+    for key, color in zip(lam_keys, cmap):
+        ax2.plot(history[key], label=key.removeprefix("lam_"), color=color)
     ax2.set_ylabel("Dual Value")
     ax2.set_title("Dual Variables")
     ax2.legend()

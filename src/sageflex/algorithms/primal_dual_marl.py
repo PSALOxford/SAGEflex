@@ -1,14 +1,13 @@
 """Primal-Dual MARL: IPPO / MAPPO-homo / MAPPO-het with dual ascent constraint handling."""
 
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
 import flax.linen as nn
-from flax import struct
 from flax.linen.initializers import constant, orthogonal
 
 from sageflex.envs.distnet_env import DistNetEnv
@@ -37,18 +36,9 @@ class TrainingConfig:
     test_prop: float = 31 / 396
     algorithm_dir: str = "rl"
 
-    lambda_voltage_init: float = 0.0
-    lambda_soc_init: float = 0.0
-    lambda_soc_end_init: float = 0.0
-    lambda_heat_pump_init: float = 0.0
-    lambda_heat_pump_end_init: float = 0.0
-    lambda_gen_init: float = 0.0
-    lr_voltage: float = 0.0
-    lr_soc: float = 150.0
-    lr_soc_end: float = 150.0
-    lr_heat_pump: float = 150.0
-    lr_heat_pump_end: float = 150.0
-    lr_gen: float = 150.0
+    # One learning rate per constraint name; key must match env's constraint names.
+    # Constraints absent from this dict default to lr=0 (frozen dual variable).
+    constraint_lrs: dict = field(default_factory=dict)
 
     gamma: float = 0.9999
     gae_lambda: float = 0.95
@@ -186,27 +176,6 @@ class MARLPolicy(nn.Module):
 
 
 # ==============================================================================
-# Dual variables
-# ==============================================================================
-
-@struct.dataclass
-class DualState:
-    lambda_voltage: jnp.ndarray
-    lambda_battery_t: jnp.ndarray
-    lambda_battery_end: jnp.ndarray
-    lambda_heat_pump_t: jnp.ndarray
-    lambda_heat_pump_end: jnp.ndarray
-    lambda_gen: jnp.ndarray
-
-    lr_voltage: float = 0.0
-    lr_battery_t: float = 150.0
-    lr_battery_end: float = 150.0
-    lr_heat_pump_t: float = 150.0
-    lr_heat_pump_end: float = 150.0
-    lr_gen: float = 150.0
-
-
-# ==============================================================================
 # Trainer
 # ==============================================================================
 
@@ -240,12 +209,29 @@ class MARLTrainer:
         self.agent_type_signatures = tuple(self.env.agent_types_list)
         self.device_type_one_hot, _ = build_type_signature_one_hot(self.agent_type_signatures)
 
-        self.bat_mask = jnp.asarray(
-            [1.0 if "battery" in dt else 0.0 for dt in self.env.agent_device_types], dtype=jnp.float32)
-        self.hp_mask = jnp.asarray(
-            [1.0 if "heat_pump" in dt else 0.0 for dt in self.env.agent_device_types], dtype=jnp.float32)
-        self.gen_mask = jnp.asarray(
-            [1.0 if "gen" in dt else 0.0 for dt in self.env.agent_device_types], dtype=jnp.float32)
+        # Unified constraint list: agent-level first, then global.
+        # One dual variable per entry — no distinction in the lambda structure.
+        self.agent_constraint_names: tuple[str, ...] = tuple(self.env.agent_constraint_names)
+        self.global_constraint_names: tuple[str, ...] = tuple(self.env.global_constraint_names)
+        self.n_agent_constraints = len(self.agent_constraint_names)
+        self.n_global_constraints = len(self.global_constraint_names)
+        self.all_constraint_names: tuple[str, ...] = (
+            *self.agent_constraint_names, *self.global_constraint_names
+        )
+        self.n_constraints = len(self.all_constraint_names)
+
+        # Normalizer per constraint: device count for agent constraints, 1 for global.
+        self.constraint_denoms = jnp.array(
+            [self.env.agent_constraint_denoms[n] for n in self.agent_constraint_names]
+            + [1.0] * self.n_global_constraints,
+            dtype=jnp.float32,
+        )
+
+        # Learning rates aligned to all_constraint_names.
+        lrs = config.constraint_lrs
+        self.lrs = jnp.array(
+            [lrs.get(n, 0.0) for n in self.all_constraint_names], dtype=jnp.float32
+        )
 
         if config.action_type == "discrete":
             action_dim = config.action_nbins
@@ -272,20 +258,8 @@ class MARLTrainer:
         )
         self.opt_state = self.tx.init(self.params)
 
-        self.dual_state = DualState(
-            lambda_voltage=jnp.array(config.lambda_voltage_init),
-            lambda_battery_t=jnp.array(config.lambda_soc_init),
-            lambda_battery_end=jnp.array(config.lambda_soc_end_init),
-            lambda_heat_pump_t=jnp.array(config.lambda_heat_pump_init),
-            lambda_heat_pump_end=jnp.array(config.lambda_heat_pump_end_init),
-            lambda_gen=jnp.array(config.lambda_gen_init),
-            lr_voltage=config.lr_voltage,
-            lr_battery_t=config.lr_soc,
-            lr_battery_end=config.lr_soc_end,
-            lr_heat_pump_t=config.lr_heat_pump,
-            lr_heat_pump_end=config.lr_heat_pump_end,
-            lr_gen=config.lr_gen,
-        )
+        # One lambda per constraint type (unified over agent-level and global constraints).
+        self.dual_state = {"lambdas": jnp.zeros(self.n_constraints, dtype=jnp.float32)}
 
         self._collect_batch_jit = jax.jit(self._collect_batch)
         self._batch_gae_jit = jax.jit(self._batch_gae)
@@ -298,6 +272,8 @@ class MARLTrainer:
         k1, k2 = jax.random.split(rng_key)
         obs, state = self.env.reset(k1)
         obs_stack = stack_agent_obs(obs, self.agent_names)
+
+        lambdas = dual_state["lambdas"]  # (n_constraints,) — one per constraint type
 
         def step_fn(carry, _):
             c_obs_stack, c_state, c_rng = carry
@@ -329,40 +305,52 @@ class MARLTrainer:
             actions_dict = actions_to_env_dict(self.agent_names, actions)
             next_obs, next_state, _, dones, infos = self.env.step_env(step_rng, c_state, actions_dict)
 
+            n  = infos["normalised"]
+            ac = n["agent_constraints"]
+            gc = n["global_constraints"]
+
+            # Stack per-agent constraint violations — shape (N, C_a).
+            ac_stack = jnp.stack([ac[k] for k in self.agent_constraint_names], axis=-1)
+            # Global constraint values — shape (C_g,).
+            gc_stack = jnp.stack([gc[k] for k in self.global_constraint_names])
+
+            # Aggregate same-type constraints across all agents for the dual update signal.
+            # all_vio[c] = total violation for constraint type c — shape (n_constraints,)
+            all_vio = jnp.concatenate([
+                jnp.sum(ac_stack, axis=0),  # (C_a,)
+                gc_stack,                   # (C_g,)
+            ])
+
+            # Split unified lambdas back into agent-level and global parts for reward shaping.
+            lambdas_ac = lambdas[:self.n_agent_constraints]   # (C_a,)
+            lambdas_gc = lambdas[self.n_agent_constraints:]   # (C_g,)
+
             if self.algorithm == "mappo_homo":
-                lagrangian_cost = (
-                    infos["raw_cost_scaled"]
-                    + dual_state.lambda_voltage * infos["raw_voltage_vio"] * self.num_agents
-                    + dual_state.lambda_battery_t * infos["raw_soc_vio_battery"] * self.env.n_bat
-                    + dual_state.lambda_battery_end * infos["raw_end_soc_vio_battery"] * self.env.n_bat
-                    + dual_state.lambda_heat_pump_t * infos["raw_temp_vio_heat_pump"] * self.env.n_hp
-                    + dual_state.lambda_heat_pump_end * infos["raw_end_temp_vio_heat_pump"] * self.env.n_hp
-                    + dual_state.lambda_gen * infos["raw_ramp_vio_gen"] * self.env.n_gen
+                # Global Lagrangian split equally; voltage-like globals scale with N so
+                # the per-agent share equals the original per-agent global penalty.
+                total_lag = (
+                    jnp.sum(n["agent_costs"])
+                    + jnp.dot(lambdas_ac, jnp.sum(ac_stack, axis=0))
+                    + jnp.dot(lambdas_gc, gc_stack) * self.num_agents
                 )
-                shaped_reward = jnp.full((self.num_agents,), -lagrangian_cost / self.num_agents, dtype=jnp.float32)
+                shaped_reward = jnp.full((self.num_agents,), -total_lag / self.num_agents, dtype=jnp.float32)
             else:
-                local_lagrangian = (
-                    infos["agent_raw_cost_scaled"]
-                    + dual_state.lambda_battery_t * (infos["agent_raw_soc_vio"] * self.bat_mask)
-                    + dual_state.lambda_battery_end * (infos["agent_raw_end_soc_vio"] * self.bat_mask)
-                    + dual_state.lambda_heat_pump_t * (infos["agent_raw_temp_vio"] * self.hp_mask)
-                    + dual_state.lambda_heat_pump_end * (infos["agent_raw_end_temp_vio"] * self.hp_mask)
-                    + dual_state.lambda_gen * (infos["agent_raw_ramp_vio"] * self.gen_mask)
+                # Per-agent local Lagrangian: each agent penalised for its own constraint
+                # violations only (credit assignment), with shared lambda per type.
+                local_lag = (
+                    n["agent_costs"]
+                    + ac_stack @ lambdas_ac          # (N,)
+                    + jnp.dot(lambdas_gc, gc_stack)  # scalar broadcast to all agents
                 )
-                shaped_reward = -(local_lagrangian + dual_state.lambda_voltage * infos["raw_voltage_vio"])
+                shaped_reward = -local_lag
 
             shaped_reward = jax.lax.stop_gradient(shaped_reward) / 1000.0
             next_obs_stack = stack_agent_obs(next_obs, self.agent_names)
             transition = (c_obs_stack, actions, log_probs, shaped_reward, values, dones["__all__"])
-            info_data = (
-                infos["raw_cost"],
-                infos["raw_voltage_vio"],
-                infos["raw_soc_vio_battery"],
-                infos["raw_end_soc_vio_battery"],
-                infos["raw_temp_vio_heat_pump"],
-                infos["raw_end_temp_vio_heat_pump"],
-                infos["raw_ramp_vio_gen"],
-            )
+            info_data = {
+                "total_cost_GBP": jnp.sum(infos["original"]["agent_costs_GBP"]),
+                "all_vio":        all_vio,  # (n_constraints,)
+            }
             return (next_obs_stack, next_state, c_rng), (transition, info_data)
 
         (final_obs_stack, _, _), (transitions, info_data) = jax.lax.scan(
@@ -494,16 +482,9 @@ class MARLTrainer:
         total_loss, actor_loss, critic_loss, entropy, ratio = last
         return final_params, final_opt_state, total_loss, actor_loss, critic_loss, entropy, ratio
 
-    def _dual_update_step(self, dual_state, mean_v_vio, mean_bat_s_vio, mean_bat_e_vio,
-                          mean_hp_t_vio, mean_hp_e_vio, mean_gen_vio):
-        return dual_state.replace(
-            lambda_voltage=jnp.maximum(0.0, dual_state.lambda_voltage + dual_state.lr_voltage * mean_v_vio),
-            lambda_battery_t=jnp.maximum(0.0, dual_state.lambda_battery_t + dual_state.lr_battery_t * mean_bat_s_vio),
-            lambda_battery_end=jnp.maximum(0.0, dual_state.lambda_battery_end + dual_state.lr_battery_end * mean_bat_e_vio),
-            lambda_heat_pump_t=jnp.maximum(0.0, dual_state.lambda_heat_pump_t + dual_state.lr_heat_pump_t * mean_hp_t_vio),
-            lambda_heat_pump_end=jnp.maximum(0.0, dual_state.lambda_heat_pump_end + dual_state.lr_heat_pump_end * mean_hp_e_vio),
-            lambda_gen=jnp.maximum(0.0, dual_state.lambda_gen + dual_state.lr_gen * mean_gen_vio),
-        )
+    def _dual_update_step(self, dual_state, mean_vios):
+        """Projected subgradient ascent: lambda = max(0, lambda + lr * mean_violation)."""
+        return {"lambdas": jnp.maximum(0.0, dual_state["lambdas"] + self.lrs * mean_vios)}
 
     def _collect_batch(self, params, rng_key, dual_state):
         batch_keys = jax.random.split(rng_key, self.config.batch_size)
@@ -534,21 +515,20 @@ class MARLTrainer:
         )
         warmup_result = self._dual_update_step_jit(
             self.dual_state,
-            jnp.array(0.0), jnp.array(0.0), jnp.array(0.0),
-            jnp.array(0.0), jnp.array(0.0), jnp.array(0.0),
+            jnp.zeros(self.n_constraints),
         )
         jax.block_until_ready(warmup_result)
         print(f"JIT compilation: {time.time() - warmup_start:.2f}s")
 
-        history = {
-            "cost": [], "v_vio": [], "bat_s_vio": [], "bat_e_vio": [], "bat_vio": [],
-            "hp_t_vio": [], "hp_e_vio": [], "hp_vio": [], "gen_vio": [],
-            "lam_v": [], "lam_bat_t": [], "lam_bat_e": [], "lam_hp_t": [], "lam_hp_e": [], "lam_gen": [],
-            "actor_loss": [], "critic_loss": [], "entropy": [],
-        }
+        # Build history dict dynamically from all constraint names.
+        history: dict[str, list] = {"cost": [], "actor_loss": [], "critic_loss": [], "entropy": []}
+        for name in self.all_constraint_names:
+            history[f"vio_{name}"] = []
+            history[f"lam_{name}"] = []
 
         print(f"Starting {self.algorithm.upper()} Training:")
         print(f"  Action Type: {self.action_type}")
+        print(f"  Constraints: {list(self.all_constraint_names)}")
         print(f"  Outer Loop (Dual Updates): {config.num_dual_iterations}")
         print(f"  Inner Loop (Rollouts per Dual): {config.primal_steps_per_dual}")
         print(f"  PPO Epochs per Rollout: {config.ppo_epochs}")
@@ -563,17 +543,16 @@ class MARLTrainer:
                      values_traj, dones_traj, final_values, info_data) = self._collect_batch_jit(
                         self.params, collect_rng, self.dual_state
                     )
-                    cost_traj, v_vio_traj, bat_s_vio_traj, bat_e_vio_traj, hp_t_vio_traj, hp_e_vio_traj, gen_vio_traj = info_data
+
+                    # info_data shapes after vmap+scan: (batch, episode) or (batch, episode, C)
+                    cost_traj    = info_data["total_cost_GBP"]  # (batch, episode)
+                    all_vio_traj = info_data["all_vio"]         # (batch, episode, n_constraints)
 
                     mean_cost = jnp.mean(jnp.sum(cost_traj, axis=1))
-                    mean_v_vio = jnp.mean(jnp.sum(v_vio_traj, axis=1))
-                    mean_bat_s_vio = jnp.mean(jnp.sum(bat_s_vio_traj, axis=1))
-                    mean_bat_e_vio = jnp.mean(jnp.sum(bat_e_vio_traj, axis=1))
-                    mean_bat_vio = mean_bat_s_vio + mean_bat_e_vio
-                    mean_hp_t_vio = jnp.mean(jnp.sum(hp_t_vio_traj, axis=1))
-                    mean_hp_e_vio = jnp.mean(jnp.sum(hp_e_vio_traj, axis=1))
-                    mean_hp_vio = mean_hp_t_vio + mean_hp_e_vio
-                    mean_gen_vio = jnp.mean(jnp.sum(gen_vio_traj, axis=1))
+                    # Sum over episode, mean over batch, normalize by device count.
+                    mean_vios = (
+                        jnp.mean(jnp.sum(all_vio_traj, axis=1), axis=0) / self.constraint_denoms
+                    )  # (n_constraints,)
 
                     advantages, targets = self._batch_gae_jit(rewards_traj, values_traj, dones_traj, final_values)
 
@@ -594,49 +573,34 @@ class MARLTrainer:
                     )
 
                     history["cost"].append(mean_cost)
-                    history["v_vio"].append(mean_v_vio)
-                    history["bat_s_vio"].append(mean_bat_s_vio)
-                    history["bat_e_vio"].append(mean_bat_e_vio)
-                    history["bat_vio"].append(mean_bat_vio)
-                    history["hp_t_vio"].append(mean_hp_t_vio)
-                    history["hp_e_vio"].append(mean_hp_e_vio)
-                    history["hp_vio"].append(mean_hp_vio)
-                    history["gen_vio"].append(mean_gen_vio)
-                    history["lam_v"].append(self.dual_state.lambda_voltage)
-                    history["lam_bat_t"].append(self.dual_state.lambda_battery_t)
-                    history["lam_bat_e"].append(self.dual_state.lambda_battery_end)
-                    history["lam_hp_t"].append(self.dual_state.lambda_heat_pump_t)
-                    history["lam_hp_e"].append(self.dual_state.lambda_heat_pump_end)
-                    history["lam_gen"].append(self.dual_state.lambda_gen)
                     history["actor_loss"].append(actor_loss)
                     history["critic_loss"].append(critic_loss)
                     history["entropy"].append(entropy)
+                    for i, name in enumerate(self.all_constraint_names):
+                        history[f"vio_{name}"].append(mean_vios[i])
+                        history[f"lam_{name}"].append(self.dual_state["lambdas"][i])
 
                     if (inner_j + 1) % config.print_every == 0 or inner_j == config.primal_steps_per_dual - 1:
+                        vio_str = " | ".join(
+                            f"{n}={float(mean_vios[i]):.4f}"
+                            for i, n in enumerate(self.all_constraint_names)
+                        )
                         print(
                             f"  Primal [{outer_i+1}/{config.num_dual_iterations}] "
                             f"Step {inner_j+1}/{config.primal_steps_per_dual} | "
-                            f"Cost: {mean_cost:.4f} | V_Vio: {mean_v_vio:.4f} | "
-                            f"Bat_Vio: {mean_bat_vio:.4f} | HP_Vio: {mean_hp_vio:.4f} | "
-                            f"Gen_Vio: {mean_gen_vio:.4f} | "
+                            f"Cost: {mean_cost:.4f} | {vio_str} | "
                             f"Loss: {total_loss:.4f} | Actor: {actor_loss:.4f} | "
                             f"Critic: {critic_loss:.4f} | Entropy: {entropy:.4f}"
                         )
 
-                self.dual_state = self._dual_update_step_jit(
-                    self.dual_state,
-                    mean_v_vio, mean_bat_s_vio, mean_bat_e_vio,
-                    mean_hp_t_vio, mean_hp_e_vio, mean_gen_vio,
+                self.dual_state = self._dual_update_step_jit(self.dual_state, mean_vios)
+                lam_str = " | ".join(
+                    f"λ_{n}={float(self.dual_state['lambdas'][i]):.3f}"
+                    for i, n in enumerate(self.all_constraint_names)
                 )
                 print(
                     f"Dual Update {outer_i+1}/{config.num_dual_iterations} | "
-                    f"Cost: {mean_cost:.4f} | "
-                    f"λ_v={self.dual_state.lambda_voltage:.3f} | "
-                    f"λ_bat_t={self.dual_state.lambda_battery_t:.3f} | "
-                    f"λ_bat_e={self.dual_state.lambda_battery_end:.3f} | "
-                    f"λ_hp_t={self.dual_state.lambda_heat_pump_t:.3f} | "
-                    f"λ_hp_e={self.dual_state.lambda_heat_pump_end:.3f} | "
-                    f"λ_gen={self.dual_state.lambda_gen:.3f}"
+                    f"Cost: {mean_cost:.4f} | {lam_str}"
                 )
 
         except KeyboardInterrupt:

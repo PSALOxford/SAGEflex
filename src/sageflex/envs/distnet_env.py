@@ -585,6 +585,20 @@ class DistNetEnv(SAGEflexBase):
         self.n_bat = int(self.bat_indices.shape[0])
         self.n_hp = int(self.hp_indices.shape[0])
         self.n_gen = int(self.gen_indices.shape[0])
+
+        # Standard constraint interface — consumed by generic algorithm trainers.
+        # agent_constraint_names must match the keys in infos["normalised"]["agent_constraints"].
+        # global_constraint_names must match the keys in infos["normalised"]["global_constraints"].
+        self.agent_constraint_names: list[str] = ["soc_step", "soc_end", "temp_step", "temp_end", "gen_ramp"]
+        self.global_constraint_names: list[str] = ["voltage"]
+        # Per-constraint normalizer: total violation is divided by this before dual update.
+        self.agent_constraint_denoms: dict[str, int] = {
+            "soc_step":  max(1, self.n_bat),
+            "soc_end":   max(1, self.n_bat),
+            "temp_step": max(1, self.n_hp),
+            "temp_end":  max(1, self.n_hp),
+            "gen_ramp":  max(1, self.n_gen),
+        }
         # Write the placements back into the public config for reproducibility and test-env reuse.
         for agent_idx in range(self.num_agents):
             for local_device_idx, device_idx in enumerate(self.agent_device_indices[agent_idx]):
@@ -1056,28 +1070,37 @@ class DistNetEnv(SAGEflexBase):
 
         # Protect normalization scalars against empty typed fleets and zero mean power.
         mean_power_scale = jnp.maximum(self.max_power_list.mean(), jnp.asarray(1e-6, dtype=jnp.float32))
-        bat_denom = jnp.asarray(max(1, self.n_bat), dtype=jnp.float32)
-        hp_denom = jnp.asarray(max(1, self.n_hp), dtype=jnp.float32)
-        gen_denom = jnp.asarray(max(1, self.n_gen), dtype=jnp.float32)
 
         # ==== this block corresponds to the "Map results back to agents" step in software_structure.md
-        # Populate only the trainer-facing cost and violation signals.
         infos = {
-            # Global scalar totals used directly by the current GradMAP trainer.
-            "raw_cost": jnp.asarray(total_raw_cost, dtype=jnp.float32),  # shape: ()
-            "raw_cost_scaled": jnp.asarray(total_raw_cost / mean_power_scale * 200, dtype=jnp.float32),  # shape: ()
-            "raw_voltage_vio": jnp.asarray(total_raw_voltage_vio, dtype=jnp.float32),  # shape: ()
-            "raw_soc_vio_battery": jnp.asarray(total_raw_soc_vio_bat / bat_denom, dtype=jnp.float32),  # shape: ()
-            "raw_end_soc_vio_battery": jnp.asarray(total_raw_end_soc_vio_bat / bat_denom, dtype=jnp.float32),  # shape: ()
-            "raw_temp_vio_heat_pump": jnp.asarray(total_raw_temp_vio_hp / hp_denom, dtype=jnp.float32),  # shape: ()
-            "raw_end_temp_vio_heat_pump": jnp.asarray(total_raw_end_temp_vio_hp / hp_denom, dtype=jnp.float32),  # shape: ()
-            "raw_ramp_vio_gen": jnp.asarray(total_raw_ramp_vio_gen / gen_denom, dtype=jnp.float32),  # shape: ()
-            "agent_raw_cost_scaled": agent_raw_cost / mean_power_scale * 200,  # shape: (num_agents,)
-            "agent_raw_soc_vio": agent_raw_soc_vio,  # shape: (num_agents,)
-            "agent_raw_end_soc_vio": agent_raw_end_soc_vio,  # shape: (num_agents,)
-            "agent_raw_temp_vio": agent_raw_temp_vio,  # shape: (num_agents,)
-            "agent_raw_end_temp_vio": agent_raw_end_temp_vio,  # shape: (num_agents,)
-            "agent_raw_ramp_vio": agent_raw_ramp_vio,  # shape: (num_agents,)
+            "normalised": {
+                "agent_costs": (agent_raw_cost / mean_power_scale * 200).astype(jnp.float32),
+                "agent_constraints": {
+                    "soc_step":  agent_raw_soc_vio.astype(jnp.float32),
+                    "soc_end":   agent_raw_end_soc_vio.astype(jnp.float32),
+                    "temp_step": agent_raw_temp_vio.astype(jnp.float32),
+                    "temp_end":  agent_raw_end_temp_vio.astype(jnp.float32),
+                    "gen_ramp":  agent_raw_ramp_vio.astype(jnp.float32),
+                },
+                "global_cost_extra": jnp.float32(0.0),
+                "global_constraints": {
+                    "voltage": jnp.asarray(total_raw_voltage_vio, dtype=jnp.float32),
+                },
+            },
+            "original": {
+                "agent_costs_GBP": agent_raw_cost.astype(jnp.float32),
+                "agent_constraints": {
+                    "soc_step_kWh":   agent_raw_soc_vio.astype(jnp.float32),
+                    "soc_end_kWh":    agent_raw_end_soc_vio.astype(jnp.float32),
+                    "temp_step_degC": agent_raw_temp_vio.astype(jnp.float32),
+                    "temp_end_degC":  agent_raw_end_temp_vio.astype(jnp.float32),
+                    "gen_ramp_kW":    agent_raw_ramp_vio.astype(jnp.float32),
+                },
+                "global_cost_extra_GBP": jnp.float32(0.0),
+                "global_constraints": {
+                    "voltage_pu": jnp.asarray(total_raw_voltage_vio, dtype=jnp.float32),
+                },
+            },
         }
 
         # ==== this block corresponds to the "Structured Step Output next observations cost terms constraint violations metrics" step in software_structure.md

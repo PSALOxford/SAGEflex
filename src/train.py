@@ -49,7 +49,7 @@ def main():
     trainer = MARLTrainer(config)
     params, history = trainer.train()
 
-    run_tag = build_run_tag(config.network_name, config.lr_voltage, config.num_agents)
+    run_tag = build_run_tag(config.network_name, config.num_agents, config.constraint_lrs)
     artifact_stem = build_artifact_stem(config.algorithm, config.action_type, run_tag)
     output_dir = os.path.join(OUTPUT_DIR, config.algorithm_dir)
 

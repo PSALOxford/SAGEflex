@@ -117,10 +117,10 @@ def run_consecutive_evaluation(
                     "v_max_B": jnp.asarray(curr_state.v_max_B, dtype=jnp.float32),
                     "v_min_C": jnp.asarray(curr_state.v_min_C, dtype=jnp.float32),
                     "v_max_C": jnp.asarray(curr_state.v_max_C, dtype=jnp.float32),
-                    "step_cost": jnp.asarray(infos["raw_cost"], dtype=jnp.float32),
-                    "step_voltage_vio": jnp.asarray(infos["raw_voltage_vio"], dtype=jnp.float32),
-                    "step_end_battery_vio": jnp.asarray(infos["raw_end_soc_vio_battery"], dtype=jnp.float32),
-                    "step_end_hp_vio": jnp.asarray(infos["raw_end_temp_vio_heat_pump"], dtype=jnp.float32),
+                    "step_cost": jnp.sum(infos["original"]["agent_costs_GBP"]),
+                    "step_voltage_vio": infos["original"]["global_constraints"]["voltage_pu"],
+                    "step_end_battery_vio": jnp.sum(infos["original"]["agent_constraints"]["soc_end_kWh"]),
+                    "step_end_hp_vio": jnp.sum(infos["original"]["agent_constraints"]["temp_end_degC"]),
                 }
                 return (next_obs, next_state, step_key), step_out
 

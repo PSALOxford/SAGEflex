@@ -1,7 +1,6 @@
 """Config for MAPPO-het on IEEE13 network with 3 heterogeneous agents."""
 
 enable_voltage_penalty = False
-voltage_dual_lr = 150.0 if enable_voltage_penalty else 0.0
 
 config = dict(
     algorithm="mappo_het",
@@ -19,22 +18,18 @@ config = dict(
     data_size=396,
     test_prop=31 / 396,
     algorithm_dir="rl",
-    lambda_voltage_init=0.0,
-    lambda_soc_init=0.0,
-    lambda_soc_end_init=0.0,
-    lambda_heat_pump_init=0.0,
-    lambda_heat_pump_end_init=0.0,
-    lambda_gen_init=0.0,
-    lr_voltage=voltage_dual_lr,
-    lr_soc=150.0,
-    lr_soc_end=150.0,
-    lr_heat_pump=150.0,
-    lr_heat_pump_end=150.0,
-    lr_gen=150.0,
+    constraint_lrs={
+        "soc_step":  150.0,
+        "soc_end":   150.0,
+        "temp_step": 150.0,
+        "temp_end":  150.0,
+        "gen_ramp":  150.0,
+        "voltage":   150.0 if enable_voltage_penalty else 0.0,
+    },
     gamma=0.9999,
     gae_lambda=0.95,
     clip_eps=0.2,
-    ent_coef=0.005,
+    ent_coef=0.003,
     vf_coef=0.25,
     max_grad_norm=0.5,
     init_log_std=0.0,

@@ -13,9 +13,10 @@ def _ensure_dir(path: str) -> str:
     return path
 
 
-def build_run_tag(network_name: str, lr_voltage: float, num_agents: int) -> str:
-    vpen = "vpen_on" if float(lr_voltage) > 0.0 else "vpen_off"
-    return f"{network_name}_{vpen}_nagents{int(num_agents)}"
+def build_run_tag(network_name: str, num_agents: int, constraint_lrs: dict | None = None) -> str:
+    active = "+".join(k for k, v in sorted((constraint_lrs or {}).items()) if v > 0)
+    cstr = f"_{active}" if active else "_unconstrained"
+    return f"{network_name}{cstr}_nagents{int(num_agents)}"
 
 
 def build_artifact_stem(algorithm: str, action_type: str, run_tag: str) -> str:
