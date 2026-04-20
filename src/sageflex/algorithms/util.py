@@ -118,12 +118,13 @@ def gaussian_entropy(log_std: jax.Array) -> jax.Array:
 def sample_gaussian(mean: jax.Array, log_std: jax.Array, key: jax.Array):
     """Sample from a diagonal Gaussian and return (action, log_prob).
 
-    Designed to be called inside ``jax.vmap`` over the agent axis; operates on
-    single-agent vectors so no explicit axis argument is needed.
+    Sums over the last (action) axis so the function works correctly whether
+    ``mean`` is a 1-D vector (double-vmap) or a 2-D batch (single-vmap over agents).
     """
     std = jnp.exp(log_std)
     action = mean + std * jax.random.normal(key, shape=mean.shape)
     log_prob = -0.5 * jnp.sum(
-        ((action - mean) / std) ** 2 + jnp.log(2.0 * jnp.pi) + 2.0 * log_std
+        ((action - mean) / std) ** 2 + jnp.log(2.0 * jnp.pi) + 2.0 * log_std,
+        axis=-1,
     )
     return action, log_prob

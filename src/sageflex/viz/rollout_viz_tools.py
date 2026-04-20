@@ -151,10 +151,10 @@ def plot_grouped_rollout(
     plot_voltage=True,
 ):
     """Visualize grouped rollout with agent group headings and concrete-device columns."""
-    del substation_power_hist
     timesteps = np.arange(power_hist.shape[-1])
     T = len(timesteps)
     n_devices = int(env.num_devices)
+    is_hems = hasattr(env.network, "substation_cap")
     network_v_min = float(
         getattr(env.network, "v_min", getattr(env.env_params, "v_min", 0.95))
     )
@@ -262,7 +262,20 @@ def plot_grouped_rollout(
             fontweight="bold",
         )
 
-    if plot_voltage:
+    if is_hems:
+        ax_sub = fig.add_subplot(gs[4, :])
+        ax_sub.step(timesteps, substation_power_hist[:T], where="post",
+                    color="steelblue", label="Substation Power")
+        sub_cap = float(env.network.substation_cap)
+        sub_cap_rev = float(env.network.substation_cap_reverse)
+        ax_sub.axhline(sub_cap, color="r", linestyle="--", label=f"Max Import ({sub_cap:.1f} kW)")
+        ax_sub.axhline(-sub_cap_rev, color="g", linestyle="--", label=f"Max Export ({sub_cap_rev:.1f} kW)")
+        ax_sub.axhline(0, color="gray", linestyle=":", linewidth=0.8)
+        ax_sub.set_ylabel("Substation Power (kW)")
+        ax_sub.set_xlabel("Time step")
+        ax_sub.legend(loc="upper right")
+        ax_sub.grid(True)
+    elif plot_voltage:
         voltage_gs = gs[4, :].subgridspec(1, 3)
         ax_volt_a = fig.add_subplot(voltage_gs[0, 0])
         ax_volt_b = fig.add_subplot(voltage_gs[0, 1])
