@@ -1,49 +1,67 @@
 #!/usr/bin/env python3
 """
-Training runner script using Hydra for configuration management.
+Training runner.
 
 Usage:
-    python src/train.py
-    python src/train.py --config-name ippo_ff_hems_c
-    python src/train.py SEED=123 WANDB_MODE=offline
-    python src/train.py --multirun SEED=1,2,3 INDEPENDENT_PARAMS=True,False
+    uv run src/train.py --config conf/mappo_het_ieee13.py
 """
 
-import logging
-import time
-from pprint import pprint
+import argparse
+import importlib.util
+import os
+from dataclasses import fields
 
-import hydra
-from omegaconf import DictConfig, OmegaConf
+from sageflex.algorithms.primal_dual_marl import MARLTrainer, TrainingConfig
+from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, save_history, save_model
+from sageflex.viz.training_curves import plot_training_curves
 
-from sageflex.algorithms.ippo import IPPO
-from sageflex.algorithms.callback.wandb_cb import WandbCallback
-
-logger = logging.getLogger(__name__)
-
-
-def train(config: dict) -> None:
-    """Execute training with given configuration.
-
-    Args:
-        config: Configuration dictionary (resolved from OmegaConf)
-    """
-    logger.info("Starting training...")
-    logger.info("Configuration:\n%s", pprint(config))
-
-    # TODO: handle dispatching to different algorithms based on config["ALGORITHM"]
-    start_time = time.time()
-    callbacks = [WandbCallback(config)]
-    algorithm = IPPO(config, callbacks=callbacks)
-    out, metrics = algorithm.train()
-    logger.info("Training completed in %.2f seconds", time.time() - start_time)
+OUTPUT_DIR = "outputs"
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="ippo_ff_hems_d")
-def main(config: DictConfig) -> None:
-    """Hydra entry point. Receives a fully-resolved DictConfig."""
-    config_dict = OmegaConf.to_container(config, resolve=True)
-    train(config_dict)
+def load_config(config_path: str) -> TrainingConfig:
+    spec = importlib.util.spec_from_file_location("cfg", config_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    config = TrainingConfig()
+    field_names = {f.name for f in fields(TrainingConfig)}
+    for k, v in mod.config.items():
+        if k in field_names:
+            setattr(config, k, v)
+
+    if config.agent_configs is None:
+        raise ValueError("config.agent_configs must be provided in the config file.")
+
+    config.num_agents = len(config.agent_configs)
+    return config
+
+
+def main():
+    parser = argparse.ArgumentParser(description="SAGEflex MARL Training")
+    parser.add_argument("--config", type=str, required=True,
+                        help="Path to Python config file (e.g. conf/mappo_het_ieee13.py)")
+    args = parser.parse_args()
+
+    config = load_config(args.config)
+    print(f"Using config: {args.config}")
+    print(f"Algorithm: {config.algorithm} | Network: {config.network_name} | Agents: {config.num_agents}")
+
+    trainer = MARLTrainer(config)
+    params, history = trainer.train()
+
+    run_tag = build_run_tag(config.network_name, config.lr_voltage, config.num_agents)
+    artifact_stem = build_artifact_stem(config.algorithm, config.action_type, run_tag)
+    output_dir = os.path.join(OUTPUT_DIR, config.algorithm_dir)
+
+    model_path, _ = save_model(params, artifact_stem, output_dir)
+    print(f"Model saved to {model_path}")
+
+    history_path = save_history(history, artifact_stem, output_dir)
+    print(f"History saved to {history_path}")
+
+    figures_dir = os.path.join(output_dir, "figures")
+    curves_path = os.path.join(figures_dir, f"{artifact_stem}_training_curves.png")
+    plot_training_curves(history, save_path=curves_path)
 
 
 if __name__ == "__main__":
