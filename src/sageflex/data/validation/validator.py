@@ -1,0 +1,568 @@
+#!/usr/bin/env python3
+"""Standalone dataset validator for SAGEflex multi-file manifest uploads."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+from typing import Any
+
+import pandas as pd
+from jsonschema import Draft202012Validator, FormatChecker
+from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
+
+
+@dataclass
+class ValidationReport:
+    errors: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    summary: dict[str, Any] = field(default_factory=dict)
+
+    def add_error(self, message: str) -> None:
+        self.errors.append(message)
+
+    @property
+    def ok(self) -> bool:
+        return not self.errors
+
+
+SCHEMA_DIR = Path(__file__).resolve().parent / "schemas"
+MANIFEST_SCHEMA_FILE = "dataset-manifest-v0.1.schema.json"
+
+SIGNAL_CONFIG = {
+    "price": {
+        "schema": "price-v0.1.schema.json",
+        "mapping_keys": {
+            "time": "time_col",
+            "device_id": "device_id_col",
+            "import_price": "import_price_col",
+            "export_price": "export_price_col",
+        },
+        "numeric_columns": ["import_price", "export_price"],
+    },
+    "demand": {
+        "schema": "demand-v0.1.schema.json",
+        "mapping_keys": {
+            "time": "time_col",
+            "device_id": "device_id_col",
+            "demand": "demand_col",
+        },
+        "numeric_columns": ["demand"],
+    },
+    "solar": {
+        "schema": "solar-v0.1.schema.json",
+        "mapping_keys": {
+            "time": "time_col",
+            "device_id": "device_id_col",
+            "solar": "solar_col",
+        },
+        "numeric_columns": ["solar"],
+    },
+    "temperature": {
+        "schema": "temperature-v0.1.schema.json",
+        "mapping_keys": {
+            "time": "time_col",
+            "device_id": "device_id_col",  # optional for temperature (site-level)
+            "outdoor_temp": "temperature_col",
+        },
+        "numeric_columns": ["outdoor_temp"],
+    },
+}
+
+
+def _load_json(path: Path) -> Any:
+    with path.open("r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+@lru_cache(maxsize=1)
+def _build_schema_registry() -> Registry:
+    pairs: list[tuple[str, Resource]] = []
+    for schema_file in sorted(SCHEMA_DIR.glob("*.json")):
+        contents = _load_json(schema_file)
+        schema_id = contents.get("$id")
+        if not isinstance(schema_id, str) or not schema_id:
+            raise ValueError(
+                f"Schema file [{schema_file.name}] is missing required string $id"
+            )
+        resource = Resource.from_contents(contents, default_specification=DRAFT202012)
+        pairs.append((schema_id, resource))
+    return Registry().with_resources(pairs)
+
+
+def _build_validator(schema_path: Path) -> Draft202012Validator:
+    schema = _load_json(schema_path)
+    return Draft202012Validator(
+        schema, registry=_build_schema_registry(), format_checker=FormatChecker()
+    )
+
+
+def _validate_manifest_schema(manifest: dict[str, Any], report: ValidationReport) -> None:
+    validator = _build_validator(SCHEMA_DIR / MANIFEST_SCHEMA_FILE)
+    for err in validator.iter_errors(manifest):
+        path = ".".join(str(p) for p in err.absolute_path) or "<root>"
+        report.add_error(f"Manifest schema error at [{path}]: {err.message}")
+
+
+def _parse_datetime(value: Any, timezone: str) -> pd.Timestamp:
+    ts = pd.Timestamp(value)
+    if ts.tzinfo is None:
+        return ts.tz_localize(timezone, ambiguous="raise", nonexistent="raise")
+    return ts.tz_convert(timezone)
+
+
+def _parse_index(value: Any) -> int:
+    num = pd.to_numeric(pd.Series([value]), errors="coerce").iloc[0]
+    if pd.isna(num):
+        raise ValueError("not a numeric index")
+    if isinstance(num, float) and not float(num).is_integer():
+        raise ValueError("index must be an integer value")
+    idx = int(num)
+    if idx < 0:
+        raise ValueError("index must be >= 0")
+    return idx
+
+
+def _canonicalize_signal_df(
+    dataset_dir: Path,
+    signal_name: str,
+    manifest: dict[str, Any],
+    report: ValidationReport,
+) -> pd.DataFrame | None:
+    files: dict[str, str] = manifest.get("files", {})
+    mappings: dict[str, dict[str, str]] = manifest.get("signal_mappings", {})
+
+    file_name = files.get(signal_name)
+    if not file_name:
+        report.add_error(f"Missing file entry for signal [{signal_name}] in manifest.files")
+        return None
+
+    csv_path = dataset_dir / file_name
+    if not csv_path.exists():
+        report.add_error(f"Missing CSV file [{file_name}] for signal [{signal_name}]")
+        return None
+
+    try:
+        raw_df = pd.read_csv(csv_path)
+    except Exception as exc:
+        report.add_error(f"Could not read CSV [{file_name}]: {exc}")
+        return None
+
+    if raw_df.empty:
+        report.add_error(f"CSV file [{file_name}] is empty")
+        return None
+
+    signal_mapping = mappings.get(signal_name, {})
+    if not isinstance(signal_mapping, dict):
+        report.add_error(f"signal_mappings[{signal_name}] must be an object")
+        return None
+
+    rename_map: dict[str, str] = {}
+    for canonical_col, mapping_key in SIGNAL_CONFIG[signal_name]["mapping_keys"].items():
+        src_col = signal_mapping.get(mapping_key)
+        if src_col is None:
+            if signal_name == "temperature" and mapping_key == "device_id_col":
+                continue
+            report.add_error(
+                f"Missing mapping key [{mapping_key}] in signal_mappings[{signal_name}]"
+            )
+            continue
+        if src_col not in raw_df.columns:
+            report.add_error(
+                f"Missing column [{src_col}] in file [{file_name}] for mapping key [{mapping_key}]"
+            )
+            continue
+        rename_map[src_col] = canonical_col
+
+    required_canonical = {"time", *SIGNAL_CONFIG[signal_name]["numeric_columns"]}
+    if signal_name != "temperature":
+        required_canonical.add("device_id")
+
+    canonical_df = raw_df.rename(columns=rename_map)
+    missing_canonical = [c for c in required_canonical if c not in canonical_df.columns]
+    if missing_canonical:
+        report.add_error(
+            f"Canonical columns missing after mapping for signal [{signal_name}] in file [{file_name}]: {missing_canonical}"
+        )
+        return None
+
+    keep_cols = ["time"]
+    if "device_id" in canonical_df.columns:
+        keep_cols.append("device_id")
+    keep_cols.extend(SIGNAL_CONFIG[signal_name]["numeric_columns"])
+    canonical_df = canonical_df[keep_cols].copy()
+
+    canonical_df.attrs["file_name"] = file_name
+    return canonical_df
+
+
+def _validate_rows_against_schema(
+    signal_name: str,
+    df: pd.DataFrame,
+    report: ValidationReport,
+) -> None:
+    validator = _build_validator(SCHEMA_DIR / SIGNAL_CONFIG[signal_name]["schema"])
+    file_name = str(df.attrs.get("file_name", f"{signal_name}.csv"))
+
+    for ridx, row in df.iterrows():
+        row_dict = row.to_dict()
+        for err in validator.iter_errors(row_dict):
+            path = ".".join(str(p) for p in err.absolute_path) or "<row>"
+            report.add_error(
+                f"Schema error in file [{file_name}] signal [{signal_name}] row [{ridx}] at [{path}]: {err.message}"
+            )
+
+
+def _parse_and_validate_time_axis(
+    signal_name: str,
+    df: pd.DataFrame,
+    time_axis_type: str,
+    timezone: str | None,
+    report: ValidationReport,
+) -> None:
+    file_name = str(df.attrs.get("file_name", f"{signal_name}.csv"))
+    parsed: list[pd.Timestamp | int | None] = []
+
+    for ridx, raw in df["time"].items():
+        try:
+            if time_axis_type == "datetime":
+                if timezone is None:
+                    raise ValueError("timezone is required for datetime axis")
+                parsed.append(_parse_datetime(raw, timezone))
+            else:
+                parsed.append(_parse_index(raw))
+        except Exception as exc:
+            parsed.append(None)
+            report.add_error(
+                f"Time parse error in file [{file_name}] row [{ridx}] value [{raw}]: {exc}"
+            )
+
+    df["time_parsed"] = pd.Series(parsed, index=df.index)
+
+
+def _validate_numeric_columns(signal_name: str, df: pd.DataFrame, report: ValidationReport) -> None:
+    file_name = str(df.attrs.get("file_name", f"{signal_name}.csv"))
+
+    for col in SIGNAL_CONFIG[signal_name]["numeric_columns"]:
+        series = pd.to_numeric(df[col], errors="coerce")
+        bad_idx = series[series.isna()].index.tolist()
+        for ridx in bad_idx:
+            report.add_error(
+                f"Non-numeric/NaN value in file [{file_name}] signal [{signal_name}] column [{col}] row [{ridx}]"
+            )
+
+        inf_idx = series[series.apply(lambda v: isinstance(v, float) and math.isinf(v))].index.tolist()
+        for ridx in inf_idx:
+            report.add_error(
+                f"Infinite value in file [{file_name}] signal [{signal_name}] column [{col}] row [{ridx}]"
+            )
+
+        if signal_name in {"solar", "demand"}:
+            neg_idx = series[series < 0].index.tolist()
+            for ridx in neg_idx:
+                report.add_error(
+                    f"Negative value in file [{file_name}] signal [{signal_name}] column [{col}] row [{ridx}]"
+                )
+
+        df[col] = series
+
+
+def _validate_monotonic_per_device(
+    signal_name: str,
+    df: pd.DataFrame,
+    time_axis_type: str,
+    report: ValidationReport,
+) -> None:
+    file_name = str(df.attrs.get("file_name", f"{signal_name}.csv"))
+    zero = pd.Timedelta(0) if time_axis_type == "datetime" else 0
+
+    if "device_id" not in df.columns:
+        ts = df["time_parsed"].dropna()
+        diffs = ts.diff().dropna()
+        bad = diffs[diffs <= zero]
+        if not bad.empty:
+            bad_row = bad.index[0]
+            report.add_error(
+                f"Non-monotonic time in file [{file_name}] signal [{signal_name}] at row [{bad_row}]"
+            )
+        return
+
+    for device_id, grp in df.groupby("device_id", sort=False):
+        ts = grp["time_parsed"].dropna()
+        if ts.empty:
+            continue
+        diffs = ts.diff().dropna()
+        bad = diffs[diffs <= zero]
+        if not bad.empty:
+            bad_row = bad.index[0]
+            report.add_error(
+                f"Non-monotonic time in file [{file_name}] signal [{signal_name}] device [{device_id}] at row [{bad_row}]"
+            )
+
+
+def _validate_device_sets(
+    signal_dfs: dict[str, pd.DataFrame], report: ValidationReport
+) -> list[str]:
+    base_signals = [sig for sig in SIGNAL_CONFIG.keys() if sig != "temperature"]
+    device_sets: dict[str, set[str]] = {}
+
+    for sig in base_signals:
+        df = signal_dfs.get(sig)
+        if df is None or "device_id" not in df.columns:
+            report.add_error(f"Missing device_id column for required signal [{sig}]")
+            continue
+        devices = set(df["device_id"].astype(str).unique().tolist())
+        if not devices:
+            report.add_error(f"No devices found in signal [{sig}]")
+        device_sets[sig] = devices
+
+    if base_signals and all(sig in device_sets for sig in base_signals):
+        ref_signal = base_signals[0]
+        ref = device_sets[ref_signal]
+        for sig in base_signals[1:]:
+            if device_sets[sig] != ref:
+                report.add_error(
+                    f"Inconsistent device_id set between [{ref_signal}] and [{sig}]"
+                )
+
+    canonical_devices = sorted(device_sets.get(base_signals[0], set())) if base_signals else []
+
+    temp_df = signal_dfs.get("temperature")
+    if temp_df is not None and "device_id" in temp_df.columns:
+        temp_devices = set(temp_df["device_id"].astype(str).unique().tolist())
+        if canonical_devices and temp_devices != set(canonical_devices):
+            report.add_error(
+                "Inconsistent device_id set between [temperature] and required signals"
+            )
+
+    return canonical_devices
+
+
+def _has_contiguous_run_datetime(index: pd.DatetimeIndex, freq: pd.Timedelta, n: int) -> bool:
+    if len(index) < n:
+        return False
+    run = 1
+    diffs = index.to_series().diff().iloc[1:]
+    for delta in diffs:
+        if delta == freq:
+            run += 1
+            if run >= n:
+                return True
+        else:
+            run = 1
+    return False
+
+
+def _has_contiguous_run_index(index: pd.Index, step: int, n: int) -> bool:
+    if len(index) < n:
+        return False
+    run = 1
+    diffs = index.to_series().diff().iloc[1:]
+    for delta in diffs:
+        if int(delta) == step:
+            run += 1
+            if run >= n:
+                return True
+        else:
+            run = 1
+    return False
+
+
+def _format_time_value(value: Any) -> str | int | None:
+    if value is None:
+        return None
+    if isinstance(value, pd.Timestamp):
+        return value.isoformat()
+    return int(value) if isinstance(value, (int, float)) else str(value)
+
+
+def _validate_overlap_and_episode_coverage(
+    signal_dfs: dict[str, pd.DataFrame],
+    devices: list[str],
+    episode_length: int,
+    time_axis_type: str,
+    cadence: int,
+    report: ValidationReport,
+) -> dict[str, Any]:
+    required_signals = list(SIGNAL_CONFIG.keys())
+
+    def times_for(signal: str, device: str) -> pd.Index:
+        df = signal_dfs[signal]
+        if "device_id" not in df.columns:
+            return pd.Index(df["time_parsed"].dropna().unique()).sort_values()
+
+        out = (
+            df[df["device_id"].astype(str) == device]["time_parsed"]
+            .dropna()
+            .unique()
+        )
+        return pd.Index(out).sort_values()
+
+    overlap_starts: list[Any] = []
+    overlap_ends: list[Any] = []
+
+    for device in devices:
+        signal_indexes = [times_for(sig, device) for sig in required_signals]
+        common = signal_indexes[0]
+        for idx in signal_indexes[1:]:
+            common = common.intersection(idx)
+
+        if len(common) == 0:
+            report.add_error(
+                f"No overlapping time keys across signals for device [{device}]"
+            )
+            continue
+
+        overlap_starts.append(common.min())
+        overlap_ends.append(common.max())
+
+        if time_axis_type == "datetime":
+            common_dt = pd.DatetimeIndex(common).sort_values()
+            ok = _has_contiguous_run_datetime(
+                common_dt, freq=pd.Timedelta(minutes=cadence), n=episode_length
+            )
+            cadence_text = f"{cadence} minute resolution"
+        else:
+            common_idx = pd.Index(common).astype(int).sort_values()
+            ok = _has_contiguous_run_index(common_idx, step=cadence, n=episode_length)
+            cadence_text = f"index step={cadence}"
+
+        if not ok:
+            report.add_error(
+                f"Insufficient contiguous overlap for device [{device}] to form one full episode of length [{episode_length}] at [{cadence_text}]"
+            )
+
+    return {
+        "overlap_start": _format_time_value(min(overlap_starts) if overlap_starts else None),
+        "overlap_end": _format_time_value(max(overlap_ends) if overlap_ends else None),
+    }
+
+
+def validate_dataset(dataset_dir: Path) -> ValidationReport:
+    report = ValidationReport()
+
+    manifest_path = dataset_dir / "manifest.json"
+    if not manifest_path.exists():
+        report.add_error("Missing required file [manifest.json]")
+        return report
+
+    try:
+        manifest = _load_json(manifest_path)
+    except Exception as exc:
+        report.add_error(f"Could not parse manifest.json: {exc}")
+        return report
+
+    _validate_manifest_schema(manifest, report)
+    if report.errors:
+        return report
+
+    time_axis = manifest["time_axis"]
+    time_axis_type = str(time_axis["type"])
+    episode_length = int(manifest["episode_length"])
+
+    timezone: str | None = str(manifest.get("timezone")) if "timezone" in manifest else None
+    if time_axis_type == "datetime":
+        cadence = int(time_axis["frequency_minutes"])
+    else:
+        cadence = int(time_axis["step"])
+
+    signal_dfs: dict[str, pd.DataFrame] = {}
+
+    for signal in SIGNAL_CONFIG.keys():
+        df = _canonicalize_signal_df(dataset_dir, signal, manifest, report)
+        if df is None:
+            continue
+
+        _validate_rows_against_schema(signal, df, report)
+        _validate_numeric_columns(signal, df, report)
+        _parse_and_validate_time_axis(signal, df, time_axis_type, timezone, report)
+        _validate_monotonic_per_device(signal, df, time_axis_type, report)
+
+        signal_dfs[signal] = df
+
+    required = set(SIGNAL_CONFIG.keys())
+    if not required.issubset(set(signal_dfs.keys())):
+        missing = sorted(required.difference(set(signal_dfs.keys())))
+        report.add_error(
+            f"Validation aborted: missing validated dataframes for signals {missing}"
+        )
+        return report
+
+    devices = _validate_device_sets(signal_dfs, report)
+    if not devices:
+        report.add_error("No valid canonical device_id set derived from required signals")
+
+    overlap_summary = _validate_overlap_and_episode_coverage(
+        signal_dfs,
+        devices,
+        episode_length=episode_length,
+        time_axis_type=time_axis_type,
+        cadence=cadence,
+        report=report,
+    )
+
+    all_times: list[Any] = []
+    for df in signal_dfs.values():
+        all_times.extend(df["time_parsed"].dropna().tolist())
+
+    report.summary = {
+        "dataset_id": manifest.get("dataset_id"),
+        "time_axis_type": time_axis_type,
+        "timezone": timezone,
+        "cadence": cadence,
+        "episode_length": episode_length,
+        "signals_checked": sorted(signal_dfs.keys()),
+        "total_devices": len(devices),
+        "devices": devices,
+        "time_range_start": _format_time_value(min(all_times) if all_times else None),
+        "time_range_end": _format_time_value(max(all_times) if all_times else None),
+        "overlap_start": overlap_summary["overlap_start"],
+        "overlap_end": overlap_summary["overlap_end"],
+    }
+
+    return report
+
+
+def _print_report(report: ValidationReport) -> None:
+    if report.ok:
+        print("Validation Successful")
+        print("Summary:")
+        for k, v in report.summary.items():
+            print(f"  - {k}: {v}")
+        return
+
+    print("Validation Failed")
+    print("Errors:")
+    for err in report.errors:
+        print(f"  - {err}")
+    if report.summary:
+        print("Partial Summary:")
+        for k, v in report.summary.items():
+            print(f"  - {k}: {v}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description="Validate a SAGEflex multi-file dataset folder with manifest + CSV signals."
+    )
+    parser.add_argument(
+        "dataset_dir",
+        type=Path,
+        help="Path to folder containing manifest.json and CSV signal files",
+    )
+    args = parser.parse_args()
+
+    dataset_dir = args.dataset_dir.resolve()
+    report = validate_dataset(dataset_dir)
+    _print_report(report)
+    return 0 if report.ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

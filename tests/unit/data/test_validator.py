@@ -1,0 +1,166 @@
+"""Integration-style tests for the dataset validation framework."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import pandas as pd
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+VALIDATOR_PATH = REPO_ROOT / "src/sageflex/data/validation/validator.py"
+TOY_DATETIME = REPO_ROOT / "src/sageflex/data/validation/toy_data"
+TOY_INDEX = REPO_ROOT / "src/sageflex/data/validation/toy_data_index"
+
+
+def _load_validator_module():
+    spec = importlib.util.spec_from_file_location("sageflex_data_validator", VALIDATOR_PATH)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not load validator module spec")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def _copy_dataset(src_dir: Path, tmp_path: Path, name: str) -> Path:
+    dst = tmp_path / name
+    shutil.copytree(src_dir, dst)
+    return dst
+
+
+def _load_json(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _write_json(path: Path, data: dict) -> None:
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
+validator = _load_validator_module()
+
+
+def test_validator_accepts_datetime_toy_dataset(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "datetime_ok")
+    report = validator.validate_dataset(dataset)
+
+    assert report.ok
+    assert report.summary["time_axis_type"] == "datetime"
+    assert report.summary["timezone"] == "Europe/London"
+    assert report.summary["total_devices"] == 2
+    assert report.summary["overlap_start"] == "2026-01-01T00:00:00+00:00"
+
+
+def test_validator_accepts_index_toy_dataset(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "index_ok")
+    report = validator.validate_dataset(dataset)
+
+    assert report.ok
+    assert report.summary["time_axis_type"] == "index"
+    assert report.summary["cadence"] == 1
+    assert report.summary["time_range_start"] == 0
+    assert report.summary["time_range_end"] == 3
+
+
+def test_validator_reports_missing_signal_file(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_file")
+    (dataset / "solar.csv").unlink()
+
+    report = validator.validate_dataset(dataset)
+
+    assert not report.ok
+    assert any("Missing CSV file [solar.csv]" in e for e in report.errors)
+
+
+def test_validator_reports_missing_mapped_column(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_column")
+    price_path = dataset / "price.csv"
+    price_df = pd.read_csv(price_path)
+    price_df = price_df.rename(columns={"import_price": "import_tariff"})
+    price_df.to_csv(price_path, index=False)
+
+    report = validator.validate_dataset(dataset)
+
+    assert not report.ok
+    assert any(
+        "Missing column [import_price] in file [price.csv]" in e for e in report.errors
+    )
+
+
+def test_validator_reports_non_monotonic_time_per_device(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "non_monotonic")
+    demand_path = dataset / "demand.csv"
+    demand_df = pd.read_csv(demand_path)
+
+    house1_idx = demand_df.index[demand_df["device_id"] == "house_1"].tolist()
+    demand_df.loc[house1_idx[1], "time_idx"] = 2
+    demand_df.loc[house1_idx[2], "time_idx"] = 1
+    demand_df.to_csv(demand_path, index=False)
+
+    report = validator.validate_dataset(dataset)
+
+    assert not report.ok
+    assert any(
+        "Non-monotonic time in file [demand.csv] signal [demand] device [house_1]"
+        in e
+        for e in report.errors
+    )
+
+
+def test_validator_reports_negative_solar_value(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "negative_solar")
+    solar_path = dataset / "solar.csv"
+    solar_df = pd.read_csv(solar_path)
+    solar_df.loc[0, "solar"] = -0.01
+    solar_df.to_csv(solar_path, index=False)
+
+    report = validator.validate_dataset(dataset)
+
+    assert not report.ok
+    assert any(
+        "Negative value in file [solar.csv] signal [solar] column [solar]" in e
+        for e in report.errors
+    )
+
+
+def test_validator_reports_device_set_mismatch(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "device_mismatch")
+    demand_path = dataset / "demand.csv"
+    demand_df = pd.read_csv(demand_path)
+    demand_df = demand_df[demand_df["device_id"] == "house_1"]
+    demand_df.to_csv(demand_path, index=False)
+
+    report = validator.validate_dataset(dataset)
+
+    assert not report.ok
+    assert any("Inconsistent device_id set" in e for e in report.errors)
+
+
+def test_validator_reports_insufficient_contiguous_overlap(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "episode_too_long")
+    manifest_path = dataset / "manifest.json"
+    manifest = _load_json(manifest_path)
+    manifest["episode_length"] = 5
+    _write_json(manifest_path, manifest)
+
+    report = validator.validate_dataset(dataset)
+
+    assert not report.ok
+    assert any("Insufficient contiguous overlap" in e for e in report.errors)
+
+
+def test_validator_manifest_schema_failure_short_circuits(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "bad_manifest")
+    manifest_path = dataset / "manifest.json"
+    manifest = _load_json(manifest_path)
+    manifest.pop("time_axis")
+    _write_json(manifest_path, manifest)
+
+    report = validator.validate_dataset(dataset)
+
+    assert not report.ok
+    assert any("Manifest schema error" in e for e in report.errors)
