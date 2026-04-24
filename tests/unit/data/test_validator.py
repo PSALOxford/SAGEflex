@@ -15,6 +15,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 VALIDATOR_PATH = REPO_ROOT / "src/sageflex/data/validation/validator.py"
 TOY_DATETIME = REPO_ROOT / "src/sageflex/data/validation/toy_data"
 TOY_INDEX = REPO_ROOT / "src/sageflex/data/validation/toy_data_index"
+TOY_INVALID_ROOT = REPO_ROOT / "src/sageflex/data/validation"
 
 
 def _load_validator_module():
@@ -164,3 +165,20 @@ def test_validator_manifest_schema_failure_short_circuits(tmp_path: Path):
 
     assert not report.ok
     assert any("Manifest schema error" in e for e in report.errors)
+
+
+def test_validator_invalid_examples_fail_with_expected_reason():
+    invalid_dirs = sorted(TOY_INVALID_ROOT.glob("toy_data_invalid_*"))
+    assert invalid_dirs, "No invalid toy datasets found"
+
+    for dataset in invalid_dirs:
+        expected_path = dataset / "EXPECTED_ERROR.txt"
+        assert expected_path.exists(), f"Missing EXPECTED_ERROR.txt in {dataset}"
+        expected_substring = expected_path.read_text(encoding="utf-8").strip()
+
+        report = validator.validate_dataset(dataset)
+
+        assert not report.ok, f"{dataset.name} unexpectedly passed validation"
+        assert any(
+            expected_substring in err for err in report.errors
+        ), f"{dataset.name} did not report expected error: {expected_substring}"
