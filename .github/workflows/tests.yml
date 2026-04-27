@@ -39,5 +39,5 @@ jobs:
       run: uv sync
     - name: Run tests
       run: uv run pytest -vv
-    - name: Run HEMS-D training
-      run: uv run -m sageflex.algorithms
+    - name: Run HEMS smoke training
+      run: uv run src/train.py --config conf/ippo_hems_smoke.py

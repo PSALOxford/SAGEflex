@@ -5,7 +5,7 @@
 [![tests](https://github.com/PSALOxford/SAGEflex/actions/workflows/tests.yml/badge.svg)](https://github.com/PSALOxford/SAGEflex/actions/workflows/tests.yml)
 ![platforms](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue)
 
-SAGEflex is a multi-agent reinforcement learning project built on top of JaxMARL, focusing on the coordination of grid-edge flexibility across system scales.
+SAGEflex is a multi-agent reinforcement learning platform built on JAX, targeting the coordination of grid-edge flexibility resources (batteries, heat pumps, generators) at distribution network scale.
 
 ## Prerequisites
 
@@ -15,8 +15,6 @@ SAGEflex is a multi-agent reinforcement learning project built on top of JaxMARL
 ## Installation
 
 ### uv (Recommended)
-
-[uv](https://docs.astral.sh/uv/) is a fast Python package manager. Install it with:
 
 **Linux or macOS:**
 ```bash
@@ -28,7 +26,7 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-Then clone the repository and install dependencies:
+Clone and install:
 
 ```bash
 git clone https://github.com/PSALOxford/SAGEflex
@@ -50,7 +48,7 @@ uv sync --dev --extra cuda12
 uv sync --dev --extra tpu
 ```
 
-> **Note:** JAX on Windows is experimental. CPU-only usage is supported but may have limitations. GPU/TPU acceleration is only available on Linux.
+> **Note:** JAX on Windows is experimental. GPU/TPU acceleration is only available on Linux.
 
 ### conda
 
@@ -62,104 +60,137 @@ conda activate sageflex
 pip install -e .
 ```
 
+## Configuration
+
+Experiments are configured via plain Python files in [`conf/`](./conf/). Each file exposes a `config` dict with all hyperparameters, environment topology, and agent device specs. Two configs are provided out of the box:
+
+| Config file | Algorithm | Environment |
+|---|---|---|
+| `conf/ippo_hems.py` | IPPO | HEMS (grouped households, substation constraint) |
+| `conf/primal_dual_mappo_het_ieee13.py` | Primal-Dual MAPPO | IEEE-13 distribution network, 3 heterogeneous agents |
+
+Key fields in every config:
+
+```python
+config = dict(
+    algorithm="ippo",            # "ippo" or "primal_dual_marl"
+    network_name="hems",         # environment selector
+    action_type="discrete",      # "discrete" or "continuous"
+    action_nbins=5,              # bins per action (discrete only)
+    data_size=396,               # total days in dataset
+    test_prop=31 / 396,          # fraction held out for evaluation
+    agent_configs=[...],         # per-agent device specifications
+    # ... PPO / Lagrangian hyperparameters
+)
+```
+
 ## Training
 
-With uv, running a simple scenario with configuration names
-in the [conf](./conf) folder.
+```bash
+uv run src/train.py --config conf/ippo_hems.py
+```
+
+Training prints a progress line every `print_every` updates, e.g.:
+
+```
+Algorithm: ippo | Network: hems | Agents: 3
+JIT compilation: 8.21s
+Step  10/600 | Cost: 241.33 | soc_step=0.142 | ... | Loss: 0.021
+Step  20/600 | Cost: 198.57 | soc_step=0.089 | ... | Loss: 0.018
+...
+Model saved to outputs/rl/checkpoints/rl_ippo_discrete_hems_...msgpack
+```
+
+Outputs are written under `outputs/rl/`:
+
+```
+outputs/rl/
+  checkpoints/   ← saved model (.msgpack)
+  figures/       ← training curves (.png)
+  results/       ← evaluation CSVs and JSON summaries
+```
+
+## Evaluation
+
+### Trained policy
 
 ```bash
-uv run src/train.py --config-name ippo_ff_hems_c
+uv run src/test.py --config conf/ippo_hems.py
 ```
 
-This will log Weights & Biases (wandb) output to the terminal:
-```
-wandb:
-wandb: Run history:
-wandb:               actor_loss ▃▂▃▃▃▂▂▃▂▂▁▁▂▃▂▃▃▂▂▂▃▂▂▃▂▄▃▅█▅▂▃▄▃▃▂▅▄▃▃
-wandb:              critic_loss ██▅▆▄▄▃▂▂▂▃▂▃▃▂▃▁▄▃▂▃▃▅▂▃▃▁▄▂▃▃▅▅▃▃▄▃▃▆▁
-wandb:                  entropy ██▇▇▇▆▆▅▅▄▄▄▃▃▃▃▃▃▃▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▁▁▁▁▁
-wandb:                    ratio ▆▇▅▅▆▆█▄█▄▇▅▆▅▆▅▆▃████▆▆▄▆█▆▆▅▄▇▄█▅▅▇▆▁▆
-wandb:                   ratio0 ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
-wandb:         returned_episode ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
-wandb: returned_episode_lengths ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁
-wandb: returned_episode_returns ▂▁▁▂▁▃▅▅▆▆▆▇▇▇▇▇▇▇▇▇█▆▇▇▇▇▇█▇▇██▇▇█▇▇▇█▇
-wandb:               total_loss ▆▂▃▃▁▃▅▃▃▂▄▃▃▄▂▆▅▅▆▄▅▆▄▄▄▃█▄▆▃▆▅▂▄▅▆▇▃▅▄
-wandb:
-wandb: Run summary:
-wandb:               actor_loss 0.0011
-wandb:              critic_loss 0.3185
-wandb:                  entropy -2.0238
-wandb:                    ratio 0.99981
-wandb:                   ratio0 1
-wandb:         returned_episode 0.02083
-wandb: returned_episode_lengths 48
-wandb: returned_episode_returns -0.14094
-wandb:               total_loss 0.10096
-wandb:
-wandb: You can sync this run to the cloud by running:
-wandb: wandb sync <repository root>/wandb/offline-run-20260329_191831-urkwha3i
-wandb: Find logs at: ./wandb/offline-run-20260329_191831-urkwha3i/logs
-```
-
-If you have a
-[Weights & Biases](https://wandb.com) account, you can set
-it in config to visualise:
-
-```yaml
-# Weights & Biases (WandB) configuration
-ENTITY: "foo"  # change to your account
-PROJECT: "sageflex"
-WANDB_MODE: "offline"  # set to 'online' if required
-```
-
-With a specific config:
+The checkpoint path is auto-derived from the config. To specify one explicitly:
 
 ```bash
-uv run src/train.py --config-name ippo_ff_hems_c WANDB_MODE=offline
+uv run src/test.py --config conf/ippo_hems.py --model outputs/rl/checkpoints/<stem>.msgpack
 ```
 
-With conda (after `conda activate sageflex`):
+### Random policy baseline
 
 ```bash
-python src/train.py --config-name config.yaml
+uv run src/test.py --config conf/ippo_hems.py --force_random_policy
 ```
 
-Detailed documentation: [runner guide](/RUNNER_GUIDE.md)
+Uses randomly-initialised network weights instead of loading a checkpoint. Outputs are saved with a `random_` prefix so they do not overwrite trained-policy results. Useful for sanity-checking that the trained policy meaningfully outperforms chance.
 
+### Evaluation output
+
+Both modes print a summary and save results to `outputs/rl/results/`:
+
+```
+Evaluation summary | substationFreq: 0.12 | substationMag: 0.03 | EndFreq: 0.06 | EndMag: 0.01 | MeanDailyCost: 312.4
+```
+
+A rollout plot for a specific test day is saved to `outputs/rl/figures/` (skipped if `num_agents > 10`):
+
+```bash
+uv run src/test.py --config conf/ippo_hems.py --data-idx 5
+```
 
 ## Project Structure
 
-- `src/sageflex/` - Core SAGEflex package
-- `tests/` - SAGEflex tests
-- `conf/` - Hydra configuration files
-- `outputs/` - Training outputs and results
-- `pyproject.toml` - Project and dependency specification
-- `environment.yml` - Conda environment specification
+```
+conf/                          Python config files
+src/
+  train.py                     Training entry point
+  test.py                      Evaluation entry point
+  sageflex/
+    algorithms/
+      ippo.py                  Independent PPO trainer
+      primal_dual_marl.py      Primal-Dual MARL trainer
+      config.py                BaseTrainingConfig and shared fields
+      util.py                  Shared JAX utilities (GAE, Gaussian helpers, etc.)
+    envs/
+      distnet_env.py           Distribution network environment (IEEE-13, etc.)
+      hems.py                  HEMS grouped-household environment
+      env_base.py              Base environment class
+      env_blocks.py            Device blocks (battery, heat pump, generator)
+      registry.py              Environment registry (@register_env)
+      interface.py             Environment interface validation
+    utils/
+      config_loader.py         Python config file loader
+      artifacts.py             Checkpoint save/load helpers
+      evaluate_consecutive_days.py  Multi-day evaluation with state carry-over
+    viz/
+      rollout_viz_tools.py     Rollout plotting
+      training_curves.py       Training curve plotting
+outputs/                       Generated training and evaluation outputs
+tests/                         pytest test suite
+pyproject.toml                 Project and dependency specification
+environment.yml                Conda environment specification
+```
 
 ## Development
 
 ### Pre-commit
 
-It is highly recommended to use `pre-commit` to ensure essential checks before
-committing, such as removing extraneous whitespace, checking for Python
-syntax errors, and blocking large file commits. First install pre-commit:
-
 ```shell
-brew install pre-commit  # macOS
-uv tool install pre-commit  # otherwise, generally works everywhere
+uv tool install pre-commit
+pre-commit install
 ```
 
-Then:
-```shell
-pre-commit install  # installs the pre-commit git hooks
-```
-
-After this, every subsequent git commit will be checked against the rules
-defined in [.pre-commit-config.yaml](.pre-commit-config.yaml).
+Every subsequent `git commit` will be checked against [.pre-commit-config.yaml](.pre-commit-config.yaml).
 
 ### Running tests
-
-Testing uses `pytest`, ensure you have all development dependencies installed:
 
 ```shell
 uv sync --dev
@@ -168,6 +199,6 @@ uv run pytest -vv
 
 Using conda:
 ```shell
-conda activate sageflex  # or sageflex-nogpu
+conda activate sageflex
 pytest -vv
 ```

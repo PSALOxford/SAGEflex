@@ -26,6 +26,7 @@ share/python-wheels/
 .installed.cfg
 *.egg
 MANIFEST
+SAGEflex-v2/
 
 # PyInstaller
 #  Usually these files are written by a python script from a template
@@ -217,3 +218,7 @@ outputs/
 
 # Hydra
 multirun/
+
+# Miscellaneous
+CLAUDE.md
+updates.md

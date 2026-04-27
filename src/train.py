@@ -1,49 +1,85 @@
 #!/usr/bin/env python3
 """
-Training runner script using Hydra for configuration management.
+Training runner.
 
 Usage:
-    python src/train.py
-    python src/train.py --config-name ippo_ff_hems_c
-    python src/train.py SEED=123 WANDB_MODE=offline
-    python src/train.py --multirun SEED=1,2,3 INDEPENDENT_PARAMS=True,False
+    uv run src/train.py --config conf/prdl_mappo_het_ieee13.py
 """
 
-import logging
-import time
-from pprint import pprint
+import argparse
+import os
 
-import hydra
-from omegaconf import DictConfig, OmegaConf
+from sageflex.algorithms.ippo import (
+    IPPOTrainer,
+    TRAINER_NAME as IPPO_TRAINER_NAME,
+)
+from sageflex.algorithms.primal_dual_marl import (
+    MARLTrainer as PrimalDualTrainer,
+    TRAINER_NAME as PRIMAL_DUAL_TRAINER_NAME,
+    get_active_constraint_weights,
+)
+from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, save_history, save_model
+from sageflex.utils.config_loader import load_config
+from sageflex.viz.training_curves import plot_training_curves
 
-from sageflex.algorithms.ippo import IPPO
-from sageflex.algorithms.callback.wandb_cb import WandbCallback
-
-logger = logging.getLogger(__name__)
-
-
-def train(config: dict) -> None:
-    """Execute training with given configuration.
-
-    Args:
-        config: Configuration dictionary (resolved from OmegaConf)
-    """
-    logger.info("Starting training...")
-    logger.info("Configuration:\n%s", pprint(config))
-
-    # TODO: handle dispatching to different algorithms based on config["ALGORITHM"]
-    start_time = time.time()
-    callbacks = [WandbCallback(config)]
-    algorithm = IPPO(config, callbacks=callbacks)
-    out, metrics = algorithm.train()
-    logger.info("Training completed in %.2f seconds", time.time() - start_time)
+OUTPUT_DIR = "outputs"
 
 
-@hydra.main(version_base=None, config_path="../conf", config_name="ippo_ff_hems_d")
-def main(config: DictConfig) -> None:
-    """Hydra entry point. Receives a fully-resolved DictConfig."""
-    config_dict = OmegaConf.to_container(config, resolve=True)
-    train(config_dict)
+def main():
+    parser = argparse.ArgumentParser(description="SAGEflex MARL Training")
+    parser.add_argument("--config", type=str, required=True,
+                        help="Path to Python config file (e.g. conf/prdl_mappo_het_ieee13.py)")
+    args = parser.parse_args()
+
+    config = load_config(args.config)
+    print(f"Using config: {args.config}")
+    summary = [
+        f"Algorithm: {config.algorithm}",
+        f"Network: {config.network_name}",
+        f"Agents: {config.num_agents}",
+    ]
+    if hasattr(config, "policy_variant"):
+        summary.insert(2, f"Policy: {config.policy_variant}")
+    print(" | ".join(summary))
+
+    if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
+        trainer = PrimalDualTrainer(config)
+        constraint_weights = get_active_constraint_weights(config)
+        policy_variant = config.policy_variant
+    elif config.algorithm == IPPO_TRAINER_NAME:
+        trainer = IPPOTrainer(config)
+        constraint_weights = dict(getattr(config, "constraint_coeffs", {}))
+        policy_variant = None
+    else:
+        raise ValueError(
+            f"Unsupported algorithm={config.algorithm!r}. "
+            f"Expected one of {PRIMAL_DUAL_TRAINER_NAME!r} or {IPPO_TRAINER_NAME!r}."
+        )
+
+    params, history = trainer.train()
+
+    run_tag = build_run_tag(
+        config.network_name,
+        config.num_agents,
+        constraint_weights,
+    )
+    artifact_stem = build_artifact_stem(
+        config.algorithm,
+        config.action_type,
+        run_tag,
+        policy_variant=policy_variant,
+    )
+    output_dir = os.path.join(OUTPUT_DIR, config.algorithm_dir)
+
+    model_path, _ = save_model(params, artifact_stem, output_dir)
+    print(f"Model saved to {model_path}")
+
+    history_path = save_history(history, artifact_stem, output_dir)
+    print(f"History saved to {history_path}")
+
+    figures_dir = os.path.join(output_dir, "figures")
+    curves_path = os.path.join(figures_dir, f"{artifact_stem}_training_curves.png")
+    plot_training_curves(history, save_path=curves_path)
 
 
 if __name__ == "__main__":
