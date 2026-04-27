@@ -12,7 +12,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "chex==0.1.91",
-    "distrax",
+    "distrax==0.1.7",
     "flax",
     "gymnasium>=1.2.1",
     "gymnax>=0.0.9",
