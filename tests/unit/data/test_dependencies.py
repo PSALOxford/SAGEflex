@@ -326,3 +326,67 @@ def test_resolver_empty_names_warn_and_fallback_to_defaults():
     assert len(record) == 2
     assert "empty agent_name" in str(record[0].message)
     assert "empty device_name" in str(record[1].message)
+
+
+def test_resolver_explicit_contract_version_selects_provider_contract():
+    provider = RegistryBlockSignalContractProvider(
+        registry={
+            "cfg-v1": BlockSignalContractSet(
+                version="cfg-v1",
+                contracts={
+                    "battery": BlockSignalContract(
+                        block_type="battery",
+                        required_signals=("import_price",),
+                    )
+                },
+            )
+        }
+    )
+    agent_configs = [
+        {"agent_name": "home_0", "devices": [{"type": "battery", "device_name": "bat_0"}]}
+    ]
+    resolved = resolve_block_signal_requirements(
+        agent_configs,
+        contract_version="cfg-v1",
+        provider=provider,
+    )
+
+    assert resolved.contract_version == "cfg-v1"
+    assert resolved.required_signals_by_device[0] == frozenset({"import_price"})
+
+
+def test_resolver_explicit_contract_version_can_be_switched():
+    provider = RegistryBlockSignalContractProvider(
+        registry={
+            "cfg-v1": BlockSignalContractSet(
+                version="cfg-v1",
+                contracts={
+                    "battery": BlockSignalContract(
+                        block_type="battery",
+                        required_signals=("import_price",),
+                    )
+                },
+            ),
+            "cfg-v2": BlockSignalContractSet(
+                version="cfg-v2",
+                contracts={
+                    "battery": BlockSignalContract(
+                        block_type="battery",
+                        required_signals=("import_price", "solar"),
+                    )
+                },
+            ),
+        }
+    )
+    agent_configs = [
+        {"agent_name": "home_0", "devices": [{"type": "battery", "device_name": "bat_0"}]}
+    ]
+
+    resolved = resolve_block_signal_requirements(
+        agent_configs,
+        contract_version="cfg-v2",
+        provider=provider,
+    )
+
+    assert resolved.contract_version == "cfg-v2"
+    assert resolved.required_signals_by_device[0] == frozenset({"import_price", "solar"})
