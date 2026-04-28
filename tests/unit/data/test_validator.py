@@ -16,6 +16,7 @@ VALIDATOR_PATH = REPO_ROOT / "src/sageflex/data/validation/validator.py"
 TOY_DATETIME = REPO_ROOT / "src/sageflex/data/validation/toy_data"
 TOY_INDEX = REPO_ROOT / "src/sageflex/data/validation/toy_data_index"
 TOY_INVALID_ROOT = REPO_ROOT / "src/sageflex/data/validation"
+TOY_AGENT_CONFIG = TOY_DATETIME / "agent_config.py"
 
 
 def _load_validator_module():
@@ -41,13 +42,31 @@ def _load_json(path: Path) -> dict:
 def _write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
+def _default_agent_configs() -> list[dict]:
+    return _load_agent_configs(TOY_AGENT_CONFIG)
+
+
+def _load_agent_configs(config_path: Path) -> list[dict]:
+    spec = importlib.util.spec_from_file_location("toy_agent_config", config_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load toy agent config module spec: {config_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    config = getattr(module, "config", None)
+    if not isinstance(config, dict) or not isinstance(config.get("agent_configs"), list):
+        raise RuntimeError(
+            f"{config_path} must define config['agent_configs'] as a list"
+        )
+    return config["agent_configs"]
+
 
 validator = _load_validator_module()
 
 
 def test_validator_accepts_datetime_toy_dataset(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "datetime_ok")
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert report.ok
     assert report.summary["time_axis_type"] == "datetime"
@@ -58,7 +77,7 @@ def test_validator_accepts_datetime_toy_dataset(tmp_path: Path):
 
 def test_validator_accepts_index_toy_dataset(tmp_path: Path):
     dataset = _copy_dataset(TOY_INDEX, tmp_path, "index_ok")
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert report.ok
     assert report.summary["time_axis_type"] == "index"
@@ -71,7 +90,7 @@ def test_validator_reports_missing_signal_file(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_file")
     (dataset / "solar.csv").unlink()
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert not report.ok
     assert any("Missing CSV file [solar.csv]" in e for e in report.errors)
@@ -84,7 +103,7 @@ def test_validator_reports_missing_mapped_column(tmp_path: Path):
     price_df = price_df.rename(columns={"import_price": "import_tariff"})
     price_df.to_csv(price_path, index=False)
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert not report.ok
     assert any(
@@ -102,7 +121,7 @@ def test_validator_reports_non_monotonic_time_per_device(tmp_path: Path):
     demand_df.loc[house1_idx[2], "time_idx"] = 1
     demand_df.to_csv(demand_path, index=False)
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert not report.ok
     assert any(
@@ -119,7 +138,7 @@ def test_validator_reports_negative_solar_value(tmp_path: Path):
     solar_df.loc[0, "solar"] = -0.01
     solar_df.to_csv(solar_path, index=False)
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert not report.ok
     assert any(
@@ -135,7 +154,7 @@ def test_validator_reports_device_set_mismatch(tmp_path: Path):
     demand_df = demand_df[demand_df["device_id"] == "house_1"]
     demand_df.to_csv(demand_path, index=False)
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert not report.ok
     assert any("Inconsistent device_id set" in e for e in report.errors)
@@ -148,7 +167,7 @@ def test_validator_reports_insufficient_contiguous_overlap(tmp_path: Path):
     manifest["episode_length"] = 5
     _write_json(manifest_path, manifest)
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert not report.ok
     assert any("Insufficient contiguous overlap" in e for e in report.errors)
@@ -161,10 +180,39 @@ def test_validator_manifest_schema_failure_short_circuits(tmp_path: Path):
     manifest.pop("time_axis")
     _write_json(manifest_path, manifest)
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
 
     assert not report.ok
     assert any("Manifest schema error" in e for e in report.errors)
+
+
+def test_validator_rejects_agent_configs_in_manifest(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "manifest_with_agent_configs")
+    manifest_path = dataset / "manifest.json"
+    manifest = _load_json(manifest_path)
+    manifest["agent_configs"] = _default_agent_configs()
+    _write_json(manifest_path, manifest)
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+    assert not report.ok
+    assert any("Manifest schema error" in e for e in report.errors)
+
+
+def test_validator_requires_external_agent_configs(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_external_agent_configs")
+    report = validator.validate_dataset(dataset, agent_configs=[])
+    assert not report.ok
+    assert any("requires non-empty external agent_configs" in e for e in report.errors)
+
+
+def test_each_toy_dataset_has_standalone_agent_config() -> None:
+    for dataset in sorted(TOY_INVALID_ROOT.glob("toy_data*")):
+        if not dataset.is_dir():
+            continue
+        config_path = dataset / "agent_config.py"
+        assert config_path.exists(), f"Missing standalone agent config: {config_path}"
+        configs = _load_agent_configs(config_path)
+        assert len(configs) > 0, f"agent_configs list is empty in {config_path}"
 
 
 def test_validator_invalid_examples_fail_with_expected_reason():
@@ -176,7 +224,9 @@ def test_validator_invalid_examples_fail_with_expected_reason():
         assert expected_path.exists(), f"Missing EXPECTED_ERROR.txt in {dataset}"
         expected_substring = expected_path.read_text(encoding="utf-8").strip()
 
-        report = validator.validate_dataset(dataset)
+        report = validator.validate_dataset(
+            dataset, agent_configs=_load_agent_configs(dataset / "agent_config.py")
+        )
 
         assert not report.ok, f"{dataset.name} unexpectedly passed validation"
         assert any(

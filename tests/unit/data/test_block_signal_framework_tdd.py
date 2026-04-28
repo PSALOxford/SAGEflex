@@ -84,10 +84,6 @@ def _battery_hp_agent_configs() -> list[dict]:
 validator = _load_validator_module()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Manifest v0.1 schema does not yet require block_contract_version/signal_units.",
-)
 def test_manifest_schema_requires_block_contract_metadata(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_contract_metadata")
     manifest_path = dataset / "manifest.json"
@@ -98,16 +94,15 @@ def test_manifest_schema_requires_block_contract_metadata(tmp_path: Path):
     manifest.pop("signal_units", None)
     _write_json(manifest_path, manifest)
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(
+        dataset,
+        agent_configs=_battery_hp_agent_configs(),
+    )
     assert not report.ok
     assert any("block_contract_version" in err for err in report.errors)
     assert any("signal_units" in err for err in report.errors)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Validator still enforces global temperature presence instead of block-aware requirements.",
-)
 def test_block_aware_validation_allows_missing_temperature_for_non_hp_devices(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "no_hp_missing_temperature")
     manifest_path = dataset / "manifest.json"
@@ -115,7 +110,6 @@ def test_block_aware_validation_allows_missing_temperature_for_non_hp_devices(tm
 
     manifest["block_contract_version"] = "hems-block-signals-v1"
     manifest["signal_units"] = _base_signal_units()
-    manifest["agent_configs"] = _battery_gen_agent_configs()
     manifest["files"].pop("temperature", None)
     manifest["signal_mappings"].pop("temperature", None)
     _write_json(manifest_path, manifest)
@@ -123,14 +117,13 @@ def test_block_aware_validation_allows_missing_temperature_for_non_hp_devices(tm
     (dataset / "temperature.csv").unlink(missing_ok=True)
 
     # Target behavior: should pass because no device requires outdoor_temp.
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(
+        dataset,
+        agent_configs=_battery_gen_agent_configs(),
+    )
     assert report.ok
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Validator does not yet derive required signals from block contracts + agent_configs.",
-)
 def test_block_aware_validation_requires_temperature_for_heat_pumps(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "hp_missing_temperature")
     manifest_path = dataset / "manifest.json"
@@ -138,14 +131,16 @@ def test_block_aware_validation_requires_temperature_for_heat_pumps(tmp_path: Pa
 
     manifest["block_contract_version"] = "hems-block-signals-v1"
     manifest["signal_units"] = _base_signal_units()
-    manifest["agent_configs"] = _battery_hp_agent_configs()
     manifest["files"].pop("temperature", None)
     manifest["signal_mappings"].pop("temperature", None)
     _write_json(manifest_path, manifest)
 
     (dataset / "temperature.csv").unlink(missing_ok=True)
 
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(
+        dataset,
+        agent_configs=_battery_hp_agent_configs(),
+    )
     assert not report.ok
     assert any(
         "required signal [outdoor_temp]" in err and "heat_pump" in err
@@ -153,17 +148,12 @@ def test_block_aware_validation_requires_temperature_for_heat_pumps(tmp_path: Pa
     )
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Overlap checks are still global-signal based, not required-subset based.",
-)
 def test_overlap_checks_ignore_non_required_temperature_signal(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "no_hp_temperature_out_of_overlap")
     manifest_path = dataset / "manifest.json"
     manifest = _load_json(manifest_path)
     manifest["block_contract_version"] = "hems-block-signals-v1"
     manifest["signal_units"] = _base_signal_units()
-    manifest["agent_configs"] = _battery_gen_agent_configs()
     _write_json(manifest_path, manifest)
 
     temp_path = dataset / "temperature.csv"
@@ -173,7 +163,10 @@ def test_overlap_checks_ignore_non_required_temperature_signal(tmp_path: Path):
     temp_df.to_csv(temp_path, index=False)
 
     # Target behavior: should still pass because no device requires outdoor_temp.
-    report = validator.validate_dataset(dataset)
+    report = validator.validate_dataset(
+        dataset,
+        agent_configs=_battery_gen_agent_configs(),
+    )
     assert report.ok
 
 
