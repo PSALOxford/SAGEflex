@@ -2,6 +2,8 @@
 
 from .block_contracts import (
     DEFAULT_CONTRACT_VERSION,
+    EnvClassBlockSignalContractProvider,
+    JsonBlockSignalContractProvider,
     RegistryBlockSignalContractProvider,
     get_contract_set,
     list_contract_versions,
@@ -24,6 +26,8 @@ from .types import (
 
 __all__ = [
     "DEFAULT_CONTRACT_VERSION",
+    "EnvClassBlockSignalContractProvider",
+    "JsonBlockSignalContractProvider",
     "RegistryBlockSignalContractProvider",
     "get_contract_set",
     "list_contract_versions",
