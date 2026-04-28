@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import math
 import sys
@@ -17,6 +18,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
+from sageflex.data.dependencies import resolve_block_signal_requirements
 
 @dataclass
 class ValidationReport:
@@ -75,10 +77,32 @@ SIGNAL_CONFIG = {
     },
 }
 
+SIGNAL_TO_DATASET_SIGNAL = {
+    "import_price": "price",
+    "export_price": "price",
+    "demand": "demand",
+    "solar": "solar",
+    "outdoor_temp": "temperature",
+}
+
 
 def _load_json(path: Path) -> Any:
     with path.open("r", encoding="utf-8") as f:
         return json.load(f)
+
+
+def _load_python_config_dict(config_path: Path) -> dict[str, Any]:
+    spec = importlib.util.spec_from_file_location("sageflex_validation_cfg", config_path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"Could not load config module from [{config_path}]")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    cfg = getattr(module, "config", None)
+    if not isinstance(cfg, dict):
+        raise ValueError(
+            f"Config file [{config_path}] must define a dict variable named `config`."
+        )
+    return cfg
 
 
 @lru_cache(maxsize=1)
@@ -307,9 +331,11 @@ def _validate_monotonic_per_device(
 
 
 def _validate_device_sets(
-    signal_dfs: dict[str, pd.DataFrame], report: ValidationReport
+    signal_dfs: dict[str, pd.DataFrame],
+    required_signals: list[str],
+    report: ValidationReport,
 ) -> list[str]:
-    base_signals = [sig for sig in SIGNAL_CONFIG.keys() if sig != "temperature"]
+    base_signals = [sig for sig in required_signals if sig != "temperature"]
     device_sets: dict[str, set[str]] = {}
 
     for sig in base_signals:
@@ -384,14 +410,13 @@ def _format_time_value(value: Any) -> str | int | None:
 
 def _validate_overlap_and_episode_coverage(
     signal_dfs: dict[str, pd.DataFrame],
+    required_signals: list[str],
     devices: list[str],
     episode_length: int,
     time_axis_type: str,
     cadence: int,
     report: ValidationReport,
 ) -> dict[str, Any]:
-    required_signals = list(SIGNAL_CONFIG.keys())
-
     def times_for(signal: str, device: str) -> pd.Index:
         df = signal_dfs[signal]
         if "device_id" not in df.columns:
@@ -444,7 +469,12 @@ def _validate_overlap_and_episode_coverage(
     }
 
 
-def validate_dataset(dataset_dir: Path) -> ValidationReport:
+def validate_dataset(
+    dataset_dir: Path,
+    *,
+    agent_configs: list[dict[str, Any]],
+    contract_version: str | None = None,
+) -> ValidationReport:
     report = ValidationReport()
 
     manifest_path = dataset_dir / "manifest.json"
@@ -472,9 +502,63 @@ def validate_dataset(dataset_dir: Path) -> ValidationReport:
     else:
         cadence = int(time_axis["step"])
 
+    if not isinstance(agent_configs, list) or len(agent_configs) == 0:
+        report.add_error(
+            "Validation requires non-empty external agent_configs (e.g. from a conf file)."
+        )
+        return report
+
+    resolved_contract_version = (
+        str(contract_version).strip()
+        if contract_version is not None
+        else str(manifest["block_contract_version"]).strip()
+    )
+    if not resolved_contract_version:
+        report.add_error("Resolved block contract version must be non-empty.")
+        return report
+
+    try:
+        requirements = resolve_block_signal_requirements(
+            agent_configs,
+            contract_version=resolved_contract_version,
+        )
+    except Exception as exc:
+        report.add_error(f"Could not resolve block signal requirements: {exc}")
+        return report
+
+    required_signal_names = sorted(
+        signal
+        for signal, device_ids in requirements.required_devices_by_signal.items()
+        if len(device_ids) > 0
+    )
+    required_block_types_by_signal: dict[str, list[str]] = {}
+    for signal in required_signal_names:
+        device_ids = requirements.required_devices_by_signal[signal]
+        required_block_types_by_signal[signal] = sorted(
+            {requirements.devices[idx].block_type for idx in device_ids}
+        )
+    required_dataset_signals = sorted(
+        {SIGNAL_TO_DATASET_SIGNAL[signal] for signal in required_signal_names}
+    )
+    for signal in required_signal_names:
+        dataset_signal = SIGNAL_TO_DATASET_SIGNAL[signal]
+        block_types = required_block_types_by_signal[signal]
+        if dataset_signal not in manifest.get("files", {}):
+            report.add_error(
+                f"Manifest missing dataset signal [{dataset_signal}] for required signal [{signal}] "
+                f"needed by block types {block_types}."
+            )
+        if dataset_signal not in manifest.get("signal_mappings", {}):
+            report.add_error(
+                f"Manifest missing signal_mappings entry [{dataset_signal}] for required signal [{signal}] "
+                f"needed by block types {block_types}."
+            )
+    if report.errors:
+        return report
+
     signal_dfs: dict[str, pd.DataFrame] = {}
 
-    for signal in SIGNAL_CONFIG.keys():
+    for signal in required_dataset_signals:
         df = _canonicalize_signal_df(dataset_dir, signal, manifest, report)
         if df is None:
             continue
@@ -486,7 +570,7 @@ def validate_dataset(dataset_dir: Path) -> ValidationReport:
 
         signal_dfs[signal] = df
 
-    required = set(SIGNAL_CONFIG.keys())
+    required = set(required_dataset_signals)
     if not required.issubset(set(signal_dfs.keys())):
         missing = sorted(required.difference(set(signal_dfs.keys())))
         report.add_error(
@@ -494,12 +578,13 @@ def validate_dataset(dataset_dir: Path) -> ValidationReport:
         )
         return report
 
-    devices = _validate_device_sets(signal_dfs, report)
+    devices = _validate_device_sets(signal_dfs, required_dataset_signals, report)
     if not devices:
         report.add_error("No valid canonical device_id set derived from required signals")
 
     overlap_summary = _validate_overlap_and_episode_coverage(
         signal_dfs,
+        required_dataset_signals,
         devices,
         episode_length=episode_length,
         time_axis_type=time_axis_type,
@@ -556,10 +641,34 @@ def main() -> int:
         type=Path,
         help="Path to folder containing manifest.json and CSV signal files",
     )
+    parser.add_argument(
+        "--config",
+        type=Path,
+        required=True,
+        help="Path to Python config file containing config['agent_configs']",
+    )
+    parser.add_argument(
+        "--contract-version",
+        type=str,
+        default=None,
+        help="Optional override for block contract version (defaults to manifest value).",
+    )
     args = parser.parse_args()
 
     dataset_dir = args.dataset_dir.resolve()
-    report = validate_dataset(dataset_dir)
+    config = _load_python_config_dict(args.config.resolve())
+    agent_configs = config.get("agent_configs")
+    if not isinstance(agent_configs, list):
+        print(
+            f"Validation Failed\nErrors:\n  - Config [{args.config}] missing list field config['agent_configs']"
+        )
+        return 1
+
+    report = validate_dataset(
+        dataset_dir,
+        agent_configs=agent_configs,
+        contract_version=args.contract_version,
+    )
     _print_report(report)
     return 0 if report.ok else 1
 
