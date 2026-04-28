@@ -10,6 +10,7 @@ from .types import (
     CANONICAL_BLOCK_TYPES,
     CANONICAL_SIGNALS,
     BlockType,
+    BlockSignalContractProvider,
     BlockSignalContractSet,
     DeviceRef,
     ResolvedSignalRequirements,
@@ -112,6 +113,7 @@ def resolve_block_signal_requirements(
     agent_configs: list[dict[str, Any]],
     *,  # makes contract_version a keyword-only argument to avoid accidental misplacement
     contract_version: str = DEFAULT_CONTRACT_VERSION,
+    provider: BlockSignalContractProvider | None = None,
 ) -> ResolvedSignalRequirements:
     """Resolve required signals for each device in ``agent_configs``.
 
@@ -122,7 +124,7 @@ def resolve_block_signal_requirements(
         A ResolvedSignalRequirements instance containing the resolved signal requirements for each device based on the specified contract version.
     """
 
-    contract_set = get_contract_set(contract_version)
+    contract_set = get_contract_set(contract_version, provider=provider)
     return resolve_block_signal_requirements_for_contract(agent_configs, contract_set)
 
 
