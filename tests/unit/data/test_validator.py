@@ -242,3 +242,90 @@ def test_validator_invalid_examples_fail_with_expected_reason():
         assert any(
             expected_substring in err for err in report.errors
         ), f"{dataset.name} did not report expected error: {expected_substring}"
+
+
+def test_validator_preprocess_resample_before_validation(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "preprocess_resample")
+    manifest_path = dataset / "manifest.json"
+    manifest = _load_json(manifest_path)
+    manifest["episode_length"] = 8
+    manifest["preprocessing"] = {
+        "resample_to_episode_length": {
+            "enabled": True,
+            "target_steps_per_day": 8,
+            "source_steps_per_day": {
+                "price": 4,
+                "demand": 4,
+                "solar": 4,
+                "temperature": 4,
+            },
+        }
+    }
+    _write_json(manifest_path, manifest)
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+    assert report.ok
+    assert report.summary["episode_length"] == 8
+
+
+def test_validator_preprocess_synthesises_demand_before_schema_checks(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "preprocess_synth_demand")
+    manifest_path = dataset / "manifest.json"
+    manifest = _load_json(manifest_path)
+    manifest["preprocessing"] = {
+        "synthesize_demand_from_price_solar": {
+            "enabled": True,
+            "seed": 42,
+            "randomize": True,
+            "min_factor": 0.7,
+            "max_factor": 1.3,
+            "clip_nonnegative": True,
+        }
+    }
+    _write_json(manifest_path, manifest)
+
+    demand_path = dataset / "demand.csv"
+    demand_df = pd.read_csv(demand_path)
+    demand_df["demand"] = -1.0
+    demand_df.to_csv(demand_path, index=False)
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+    assert report.ok
+
+
+def test_validator_preprocess_pipeline_list_form(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "preprocess_pipeline_list")
+    manifest_path = dataset / "manifest.json"
+    manifest = _load_json(manifest_path)
+    manifest["episode_length"] = 8
+    manifest["preprocessing"] = {
+        "pipeline": [
+            {
+                "name": "resample_to_episode_length",
+                "target_steps_per_day": 8,
+                "source_steps_per_day": {
+                    "price": 4,
+                    "demand": 4,
+                    "solar": 4,
+                    "temperature": 4,
+                },
+            },
+            {
+                "name": "synthesize_demand_from_price_solar",
+                "seed": 42,
+                "randomize": True,
+                "min_factor": 0.7,
+                "max_factor": 1.3,
+                "clip_nonnegative": True,
+            },
+        ]
+    }
+    _write_json(manifest_path, manifest)
+
+    demand_path = dataset / "demand.csv"
+    demand_df = pd.read_csv(demand_path)
+    demand_df["demand"] = -1.0
+    demand_df.to_csv(demand_path, index=False)
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+    assert report.ok
