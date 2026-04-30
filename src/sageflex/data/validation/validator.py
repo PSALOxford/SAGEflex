@@ -19,6 +19,7 @@ from referencing import Registry, Resource
 from referencing.jsonschema import DRAFT202012
 
 from sageflex.data.dependencies import resolve_block_signal_requirements
+from sageflex.data.validation.preprocessing import apply_preprocessing_pipeline
 
 @dataclass
 class ValidationReport:
@@ -566,19 +567,29 @@ def validate_dataset(
     if report.errors:
         return report
 
-    signal_dfs: dict[str, pd.DataFrame] = {}
+    raw_signal_dfs: dict[str, pd.DataFrame] = {}
 
     for signal in required_dataset_signals:
         df = _canonicalize_signal_df(dataset_dir, signal, manifest, report)
         if df is None:
             continue
+        raw_signal_dfs[signal] = df
 
+    signal_dfs = apply_preprocessing_pipeline(
+        raw_signal_dfs,
+        manifest,
+        time_axis_type=time_axis_type,
+        signal_config=SIGNAL_CONFIG,
+        report=report,
+    )
+    if report.errors:
+        return report
+
+    for signal, df in signal_dfs.items():
         _validate_rows_against_schema(signal, df, report)
         _validate_numeric_columns(signal, df, report)
         _parse_and_validate_time_axis(signal, df, time_axis_type, timezone, report)
         _validate_monotonic_per_device(signal, df, time_axis_type, report)
-
-        signal_dfs[signal] = df
 
     required = set(required_dataset_signals)
     if not required.issubset(set(signal_dfs.keys())):
