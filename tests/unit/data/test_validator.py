@@ -205,6 +205,16 @@ def test_validator_requires_external_agent_configs(tmp_path: Path):
     assert any("requires non-empty external agent_configs" in e for e in report.errors)
 
 
+def test_validator_uses_default_manifest_when_missing(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "uses_default_manifest")
+    (dataset / "manifest.json").unlink()
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+
+    assert not any("Missing required file [manifest.json]" in e for e in report.errors)
+    assert any("using fallback" in w for w in report.warnings)
+
+
 def test_each_toy_dataset_has_standalone_agent_config() -> None:
     for dataset in sorted(TOY_INVALID_ROOT.glob("toy_data*")):
         if not dataset.is_dir():

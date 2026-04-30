@@ -6,33 +6,36 @@ import pytest
 
 from sageflex.data.dependencies import (
     CANONICAL_SIGNALS,
-    DEFAULT_CONTRACT_VERSION,
+    DEFAULT_CONTRACT_VARIANT,
     BlockSignalContract,
     BlockSignalContractSet,
     RegistryBlockSignalContractProvider,
-    get_contract_set,
-    list_contract_versions,
+    get_contract_set_for_variant,
+    list_contract_set_variants,
     resolve_block_signal_requirements,
     resolve_block_signal_requirements_for_contract,
 )
 
 
-def test_contract_registry_exposes_default_version():
-    versions = list_contract_versions()
-    assert DEFAULT_CONTRACT_VERSION in versions
-    assert versions == tuple(sorted(versions))
+def test_contract_registry_exposes_default_variant():
+    variants = list_contract_set_variants()
+    assert DEFAULT_CONTRACT_VARIANT in variants
+    assert variants == tuple(sorted(variants))
 
 
 def test_registry_provider_implements_protocol_surface():
     provider = RegistryBlockSignalContractProvider()
-    versions = provider.list_versions()
+    variants = provider.list_contract_set_variants()
 
-    assert versions == list_contract_versions()
-    assert provider.get_contract(DEFAULT_CONTRACT_VERSION).version == DEFAULT_CONTRACT_VERSION
+    assert variants == list_contract_set_variants()
+    assert (
+        provider.get_contract_set_for_variant(DEFAULT_CONTRACT_VARIANT).variant
+        == DEFAULT_CONTRACT_VARIANT
+    )
 
 
 def test_default_contract_has_expected_required_signals():
-    contract_set = get_contract_set()
+    contract_set = get_contract_set_for_variant()
 
     assert set(contract_set.contracts["battery"].required_signals) == {
         "import_price",
@@ -55,23 +58,23 @@ def test_default_contract_has_expected_required_signals():
     }
 
 
-def test_get_contract_set_returns_defensive_copy():
-    contract_a = get_contract_set()
-    contract_b = get_contract_set()
+def test_get_contract_set_for_variant_returns_defensive_copy():
+    contract_a = get_contract_set_for_variant()
+    contract_b = get_contract_set_for_variant()
 
     assert contract_a is not contract_b
     assert contract_a.contracts is not contract_b.contracts
     assert contract_a.contracts["battery"] is not contract_b.contracts["battery"]
 
 
-def test_get_contract_set_mutation_does_not_affect_registry_state():
-    contract = get_contract_set()
+def test_get_contract_set_for_variant_mutation_does_not_affect_registry_state():
+    contract = get_contract_set_for_variant()
     contract.contracts["battery"] = BlockSignalContract(
         block_type="battery",
         required_signals=("import_price",),
     )
 
-    fresh = get_contract_set()
+    fresh = get_contract_set_for_variant()
     assert set(fresh.contracts["battery"].required_signals) == {
         "import_price",
         "export_price",
@@ -80,9 +83,9 @@ def test_get_contract_set_mutation_does_not_affect_registry_state():
     }
 
 
-def test_get_contract_set_unknown_version_lists_supported_versions():
-    with pytest.raises(ValueError, match="Supported versions"):
-        get_contract_set("unknown-version")
+def test_get_contract_set_for_variant_unknown_value_lists_supported_variants():
+    with pytest.raises(ValueError, match="Supported variants"):
+        get_contract_set_for_variant("unknown-variant")
 
 
 def test_resolver_battery_gen_mix_does_not_require_outdoor_temperature():
@@ -167,7 +170,7 @@ def test_resolver_rejects_heatpump_alias_without_underscore():
 
 def test_partial_contract_set_is_allowed_for_used_block_types():
     contract_set = BlockSignalContractSet(
-        version="test-v1",
+        variant="test-v1",
         contracts={
             "battery": BlockSignalContract(
                 block_type="battery",
@@ -182,15 +185,19 @@ def test_partial_contract_set_is_allowed_for_used_block_types():
         }
     ]
 
-    resolved = resolve_block_signal_requirements_for_contract(agent_configs, contract_set)
+    resolved = resolve_block_signal_requirements_for_contract(
+        agent_configs, contract_set
+    )
 
-    assert resolved.contract_version == "test-v1"
-    assert resolved.required_signals_by_device[0] == frozenset({"import_price", "demand"})
+    assert resolved.contract_variant == "test-v1"
+    assert resolved.required_signals_by_device[0] == frozenset(
+        {"import_price", "demand"}
+    )
 
 
 def test_resolver_errors_when_used_block_type_missing_from_contract_set():
     contract_set = BlockSignalContractSet(
-        version="test-v1",
+        variant="test-v1",
         contracts={
             "battery": BlockSignalContract(
                 block_type="battery",
@@ -211,7 +218,7 @@ def test_resolver_errors_when_used_block_type_missing_from_contract_set():
 
 def test_contract_shape_rejects_unknown_block_type_key():
     contract_set = BlockSignalContractSet(
-        version="test-v1",
+        variant="test-v1",
         contracts={
             "ev_charger": BlockSignalContract(
                 block_type="ev_charger",
@@ -222,13 +229,19 @@ def test_contract_shape_rejects_unknown_block_type_key():
 
     with pytest.raises(ValueError, match="unknown block types"):
         resolve_block_signal_requirements_for_contract(
-            [{"agent_name": "home_0", "devices": [{"type": "battery", "device_name": "bat_0"}]}], contract_set
+            [
+                {
+                    "agent_name": "home_0",
+                    "devices": [{"type": "battery", "device_name": "bat_0"}],
+                }
+            ],
+            contract_set,
         )
 
 
 def test_contract_shape_rejects_mismatched_contract_key_and_block_type():
     contract_set = BlockSignalContractSet(
-        version="test-v1",
+        variant="test-v1",
         contracts={
             "battery": BlockSignalContract(
                 block_type="gen",
@@ -239,13 +252,19 @@ def test_contract_shape_rejects_mismatched_contract_key_and_block_type():
 
     with pytest.raises(ValueError, match="mismatched block_type"):
         resolve_block_signal_requirements_for_contract(
-            [{"agent_name": "home_0", "devices": [{"type": "battery", "device_name": "bat_0"}]}], contract_set
+            [
+                {
+                    "agent_name": "home_0",
+                    "devices": [{"type": "battery", "device_name": "bat_0"}],
+                }
+            ],
+            contract_set,
         )
 
 
 def test_contract_shape_rejects_unknown_signal_name():
     contract_set = BlockSignalContractSet(
-        version="test-v1",
+        variant="test-v1",
         contracts={
             "battery": BlockSignalContract(
                 block_type="battery",
@@ -256,13 +275,24 @@ def test_contract_shape_rejects_unknown_signal_name():
 
     with pytest.raises(ValueError, match="unknown signals"):
         resolve_block_signal_requirements_for_contract(
-            [{"agent_name": "home_0", "devices": [{"type": "battery", "device_name": "bat_0"}]}], contract_set
+            [
+                {
+                    "agent_name": "home_0",
+                    "devices": [{"type": "battery", "device_name": "bat_0"}],
+                }
+            ],
+            contract_set,
         )
 
 
 def test_resolver_output_includes_all_canonical_signals_as_keys():
     resolved = resolve_block_signal_requirements(
-        [{"agent_name": "home_0", "devices": [{"type": "battery", "device_name": "bat_0"}]}]
+        [
+            {
+                "agent_name": "home_0",
+                "devices": [{"type": "battery", "device_name": "bat_0"}],
+            }
+        ]
     )
 
     assert set(resolved.required_devices_by_signal) == set(CANONICAL_SIGNALS)
@@ -328,11 +358,11 @@ def test_resolver_empty_names_warn_and_fallback_to_defaults():
     assert "empty device_name" in str(record[1].message)
 
 
-def test_resolver_explicit_contract_version_selects_provider_contract():
+def test_resolver_explicit_contract_variant_selects_provider_contract():
     provider = RegistryBlockSignalContractProvider(
         registry={
             "cfg-v1": BlockSignalContractSet(
-                version="cfg-v1",
+                variant="cfg-v1",
                 contracts={
                     "battery": BlockSignalContract(
                         block_type="battery",
@@ -343,23 +373,26 @@ def test_resolver_explicit_contract_version_selects_provider_contract():
         }
     )
     agent_configs = [
-        {"agent_name": "home_0", "devices": [{"type": "battery", "device_name": "bat_0"}]}
+        {
+            "agent_name": "home_0",
+            "devices": [{"type": "battery", "device_name": "bat_0"}],
+        }
     ]
     resolved = resolve_block_signal_requirements(
         agent_configs,
-        contract_version="cfg-v1",
+        contract_variant="cfg-v1",
         provider=provider,
     )
 
-    assert resolved.contract_version == "cfg-v1"
+    assert resolved.contract_variant == "cfg-v1"
     assert resolved.required_signals_by_device[0] == frozenset({"import_price"})
 
 
-def test_resolver_explicit_contract_version_can_be_switched():
+def test_resolver_explicit_contract_variant_can_be_switched():
     provider = RegistryBlockSignalContractProvider(
         registry={
             "cfg-v1": BlockSignalContractSet(
-                version="cfg-v1",
+                variant="cfg-v1",
                 contracts={
                     "battery": BlockSignalContract(
                         block_type="battery",
@@ -368,7 +401,7 @@ def test_resolver_explicit_contract_version_can_be_switched():
                 },
             ),
             "cfg-v2": BlockSignalContractSet(
-                version="cfg-v2",
+                variant="cfg-v2",
                 contracts={
                     "battery": BlockSignalContract(
                         block_type="battery",
@@ -379,14 +412,69 @@ def test_resolver_explicit_contract_version_can_be_switched():
         }
     )
     agent_configs = [
-        {"agent_name": "home_0", "devices": [{"type": "battery", "device_name": "bat_0"}]}
+        {
+            "agent_name": "home_0",
+            "devices": [{"type": "battery", "device_name": "bat_0"}],
+        }
     ]
 
     resolved = resolve_block_signal_requirements(
         agent_configs,
-        contract_version="cfg-v2",
+        contract_variant="cfg-v2",
         provider=provider,
     )
 
-    assert resolved.contract_version == "cfg-v2"
-    assert resolved.required_signals_by_device[0] == frozenset({"import_price", "solar"})
+    assert resolved.contract_variant == "cfg-v2"
+    assert resolved.required_signals_by_device[0] == frozenset(
+        {"import_price", "solar"}
+    )
+
+
+def test_resolver_supports_per_block_variant_overrides():
+    provider = RegistryBlockSignalContractProvider(
+        registry={
+            "base": BlockSignalContractSet(
+                variant="base",
+                contracts={
+                    "battery": BlockSignalContract(
+                        block_type="battery",
+                        required_signals=("import_price", "demand"),
+                    ),
+                    "heat_pump": BlockSignalContract(
+                        block_type="heat_pump",
+                        required_signals=("import_price", "demand", "outdoor_temp"),
+                    ),
+                },
+            ),
+            "battery-min": BlockSignalContractSet(
+                variant="battery-min",
+                contracts={
+                    "battery": BlockSignalContract(
+                        block_type="battery",
+                        required_signals=("import_price",),
+                    ),
+                },
+            ),
+        }
+    )
+    agent_configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {"type": "battery", "device_name": "bat_0"},
+                {"type": "heat_pump", "device_name": "hp_0"},
+            ],
+        }
+    ]
+    resolved = resolve_block_signal_requirements(
+        agent_configs,
+        contract_variant="base",
+        block_contract_variants={"battery": "battery-min"},
+        provider=provider,
+    )
+
+    assert resolved.required_signals_by_device[0] == frozenset({"import_price"})
+    assert resolved.required_signals_by_device[1] == frozenset(
+        {"import_price", "demand", "outdoor_temp"}
+    )
+    assert resolved.contract_variant.startswith("composed[")

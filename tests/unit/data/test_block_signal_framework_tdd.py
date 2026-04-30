@@ -90,7 +90,7 @@ def test_manifest_schema_requires_block_contract_metadata(tmp_path: Path):
     manifest = _load_json(manifest_path)
 
     # Target behavior: these fields are required by the new schema.
-    manifest.pop("block_contract_version", None)
+    manifest.pop("block_contract_variant", None)
     manifest.pop("signal_units", None)
     _write_json(manifest_path, manifest)
 
@@ -99,7 +99,7 @@ def test_manifest_schema_requires_block_contract_metadata(tmp_path: Path):
         agent_configs=_battery_hp_agent_configs(),
     )
     assert not report.ok
-    assert any("block_contract_version" in err for err in report.errors)
+    assert any("block_contract_variant" in err for err in report.errors)
     assert any("signal_units" in err for err in report.errors)
 
 
@@ -108,7 +108,7 @@ def test_block_aware_validation_allows_missing_temperature_for_non_hp_devices(tm
     manifest_path = dataset / "manifest.json"
     manifest = _load_json(manifest_path)
 
-    manifest["block_contract_version"] = "hems-block-signals-v1"
+    manifest["block_contract_variant"] = "hems-block-signals-v1"
     manifest["signal_units"] = _base_signal_units()
     manifest["files"].pop("temperature", None)
     manifest["signal_mappings"].pop("temperature", None)
@@ -129,7 +129,7 @@ def test_block_aware_validation_requires_temperature_for_heat_pumps(tmp_path: Pa
     manifest_path = dataset / "manifest.json"
     manifest = _load_json(manifest_path)
 
-    manifest["block_contract_version"] = "hems-block-signals-v1"
+    manifest["block_contract_variant"] = "hems-block-signals-v1"
     manifest["signal_units"] = _base_signal_units()
     manifest["files"].pop("temperature", None)
     manifest["signal_mappings"].pop("temperature", None)
@@ -152,7 +152,7 @@ def test_overlap_checks_ignore_non_required_temperature_signal(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "no_hp_temperature_out_of_overlap")
     manifest_path = dataset / "manifest.json"
     manifest = _load_json(manifest_path)
-    manifest["block_contract_version"] = "hems-block-signals-v1"
+    manifest["block_contract_variant"] = "hems-block-signals-v1"
     manifest["signal_units"] = _base_signal_units()
     _write_json(manifest_path, manifest)
 
