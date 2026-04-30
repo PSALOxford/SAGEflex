@@ -39,6 +39,31 @@ Use this checklist to prepare data so it passes validation and is ready for SAGE
   - [ ] `config["block_contract_variant"]`
   - [ ] `config["block_contract_variants"]` for per-block overrides
 
+Example A: override the default contract variant globally
+
+```python
+config = {
+    "agent_configs": [...],
+    # Replaces the default for all block types (unless per-block overrides are also set)
+    "block_contract_variant": "hems-block-signals-v2",
+}
+```
+
+Example B: override only part of the default variant (per-block)
+
+```python
+config = {
+    "agent_configs": [...],
+    # Base/default for all blocks
+    "block_contract_variant": "hems-block-signals",
+    # Override specific block types only; others keep v1
+    "block_contract_variants": {
+        "battery": "hems-block-signals-v2",
+        "heat_pump": "hems-block-signals-v3",
+    },
+}
+```
+
 ## 4) (Optional) Configure Preprocessing Pipeline
 
 If raw CSV cadence differs from target runtime cadence, configure in `manifest.json`:

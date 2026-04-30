@@ -16,7 +16,7 @@ from .types import (
     SignalName,
 )
 
-DEFAULT_CONTRACT_VARIANT = "hems-block-signals-v1"
+DEFAULT_CONTRACT_VARIANT = "hems-block-signals"
 
 _CANONICAL_BLOCK_TYPE_SET = frozenset(CANONICAL_BLOCK_TYPES)
 _CANONICAL_SIGNAL_SET = frozenset(CANONICAL_SIGNALS)
@@ -77,7 +77,9 @@ def _normalize_required_signals(raw: Any, *, context: str) -> tuple[str, ...]:
     deduped = tuple(dict.fromkeys(str(signal).strip() for signal in raw))
     if not deduped:
         raise ValueError(f"{context} required_signals must not be empty.")
-    unknown = sorted(signal for signal in deduped if signal not in _CANONICAL_SIGNAL_SET)
+    unknown = sorted(
+        signal for signal in deduped if signal not in _CANONICAL_SIGNAL_SET
+    )
     if unknown:
         raise ValueError(f"{context} defines unknown signals: {unknown}")
     return deduped
@@ -99,7 +101,9 @@ def _coerce_contract_entry(
         contract = raw_contract
     elif isinstance(raw_contract, dict):
         raw_block_type = str(raw_contract.get("block_type", block_type)).strip()
-        required_signals = raw_contract.get("required_signals", raw_contract.get("signals"))
+        required_signals = raw_contract.get(
+            "required_signals", raw_contract.get("signals")
+        )
         if required_signals is None:
             raise ValueError(
                 f"{context} block {block_type!r} must define required_signals."
@@ -128,7 +132,9 @@ def _coerce_contract_entry(
         raise ValueError(
             f"{context} block {block_type!r} has mismatched block_type {contract.block_type!r}."
         )
-    return replace(contract, required_signals=tuple(dict.fromkeys(contract.required_signals)))
+    return replace(
+        contract, required_signals=tuple(dict.fromkeys(contract.required_signals))
+    )
 
 
 def _coerce_contract_set(
@@ -196,7 +202,9 @@ class RegistryBlockSignalContractProvider(BlockSignalContractProvider):
 class JsonBlockSignalContractProvider(BlockSignalContractProvider):
     """Provider that loads contracts from JSON files on disk."""
 
-    def __init__(self, contracts_dir: str | Path, *, glob_pattern: str = "*.json") -> None:
+    def __init__(
+        self, contracts_dir: str | Path, *, glob_pattern: str = "*.json"
+    ) -> None:
         self._contracts_dir = Path(contracts_dir)
         self._glob_pattern = glob_pattern
 

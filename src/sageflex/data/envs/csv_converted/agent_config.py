@@ -19,5 +19,5 @@ config = {
             ],
         }
     ],
-    "block_contract_variant": "hems-block-signals-v1",
+    "block_contract_variant": "hems-block-signals",
 }

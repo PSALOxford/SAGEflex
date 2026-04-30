@@ -12,7 +12,7 @@ OUTDIR = ROOT / "csv_converted"
 
 # Keep raw source cadence in CSV; preprocessing in validator upsamples to this target.
 TARGET_EPISODE_LENGTH = 96
-DEFAULT_CONTRACT_VARIANT = "hems-block-signals-v1"
+DEFAULT_CONTRACT_VARIANT = "hems-block-signals"
 
 DEVICE_CONFIGS: list[dict[str, Any]] = [
     {
@@ -64,19 +64,30 @@ def _load_arrays() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     return agile, pv, temp, wind
 
 
-def _days_available(agile: np.ndarray, pv: np.ndarray, temp: np.ndarray, wind: np.ndarray) -> int:
-    day_counts = [int(agile.shape[1]), int(pv.shape[0]), int(temp.shape[0]), int(wind.shape[0])]
+def _days_available(
+    agile: np.ndarray, pv: np.ndarray, temp: np.ndarray, wind: np.ndarray
+) -> int:
+    day_counts = [
+        int(agile.shape[1]),
+        int(pv.shape[0]),
+        int(temp.shape[0]),
+        int(wind.shape[0]),
+    ]
     days = min(day_counts)
     if days < 1:
         raise ValueError("No overlapping days across source arrays.")
     return days
 
 
-def _per_device_df(values: np.ndarray, column: str, device_names: list[str], steps_per_day: int) -> pd.DataFrame:
+def _per_device_df(
+    values: np.ndarray, column: str, device_names: list[str], steps_per_day: int
+) -> pd.DataFrame:
     # values shape: [day, step]
     days, steps = values.shape
     if steps != steps_per_day:
-        raise ValueError(f"Expected {steps_per_day} steps/day for [{column}] but found {steps}.")
+        raise ValueError(
+            f"Expected {steps_per_day} steps/day for [{column}] but found {steps}."
+        )
 
     total_rows = days * steps
     time_idx = np.arange(total_rows, dtype=int)
@@ -214,7 +225,7 @@ def _write_manifest(path: Path, *, days_used: int, n_devices: int) -> None:
 
 
 def _write_agent_config(path: Path) -> None:
-    config_py = '''config = {
+    config_py = """config = {
     "agent_configs": [
         {
             "agent_name": "site_0",
@@ -235,9 +246,9 @@ def _write_agent_config(path: Path) -> None:
             ],
         }
     ],
-    "block_contract_variant": "hems-block-signals-v1",
+    "block_contract_variant": "hems-block-signals",
 }
-'''
+"""
     path.write_text(config_py, encoding="utf-8")
 
 
@@ -337,7 +348,9 @@ def main() -> int:
     price_df = _price_df(agile, device_names)
     solar_df = _per_device_df(pv, "solar", device_names, steps_per_day=24)
     # Placeholder raw demand (wind-derived, non-negative). Validation preprocessing can override this.
-    demand_df = _per_device_df(np.maximum(0.0, 0.6 + 1.8 * wind), "demand", device_names, steps_per_day=24)
+    demand_df = _per_device_df(
+        np.maximum(0.0, 0.6 + 1.8 * wind), "demand", device_names, steps_per_day=24
+    )
     temp_df = _temperature_df(temp)
 
     price_df.to_csv(OUTDIR / "price.csv", index=False)
@@ -345,9 +358,13 @@ def main() -> int:
     demand_df.to_csv(OUTDIR / "demand.csv", index=False)
     temp_df.to_csv(OUTDIR / "temperature.csv", index=False)
 
-    _write_manifest(OUTDIR / "manifest.json", days_used=days_used, n_devices=len(device_names))
+    _write_manifest(
+        OUTDIR / "manifest.json", days_used=days_used, n_devices=len(device_names)
+    )
     _write_agent_config(OUTDIR / "agent_config.py")
-    _write_readme(OUTDIR / "README.md", days_used=days_used, n_devices=len(device_names))
+    _write_readme(
+        OUTDIR / "README.md", days_used=days_used, n_devices=len(device_names)
+    )
     _write_alignment_notes(OUTDIR / "PIPELINE_ALIGNMENT.md")
 
     print(f"Wrote raw-cadence csv dataset to: {OUTDIR}")

@@ -24,7 +24,9 @@ TOY_DATETIME = REPO_ROOT / "src/sageflex/data/validation/toy_data"
 
 
 def _load_validator_module():
-    spec = importlib.util.spec_from_file_location("sageflex_data_validator", VALIDATOR_PATH)
+    spec = importlib.util.spec_from_file_location(
+        "sageflex_data_validator", VALIDATOR_PATH
+    )
     if spec is None or spec.loader is None:
         raise RuntimeError("Could not load validator module spec")
     module = importlib.util.module_from_spec(spec)
@@ -103,12 +105,14 @@ def test_manifest_schema_requires_block_contract_metadata(tmp_path: Path):
     assert any("signal_units" in err for err in report.errors)
 
 
-def test_block_aware_validation_allows_missing_temperature_for_non_hp_devices(tmp_path: Path):
+def test_block_aware_validation_allows_missing_temperature_for_non_hp_devices(
+    tmp_path: Path,
+):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "no_hp_missing_temperature")
     manifest_path = dataset / "manifest.json"
     manifest = _load_json(manifest_path)
 
-    manifest["block_contract_variant"] = "hems-block-signals-v1"
+    manifest["block_contract_variant"] = "hems-block-signals"
     manifest["signal_units"] = _base_signal_units()
     manifest["files"].pop("temperature", None)
     manifest["signal_mappings"].pop("temperature", None)
@@ -129,7 +133,7 @@ def test_block_aware_validation_requires_temperature_for_heat_pumps(tmp_path: Pa
     manifest_path = dataset / "manifest.json"
     manifest = _load_json(manifest_path)
 
-    manifest["block_contract_variant"] = "hems-block-signals-v1"
+    manifest["block_contract_variant"] = "hems-block-signals"
     manifest["signal_units"] = _base_signal_units()
     manifest["files"].pop("temperature", None)
     manifest["signal_mappings"].pop("temperature", None)
@@ -152,7 +156,7 @@ def test_overlap_checks_ignore_non_required_temperature_signal(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "no_hp_temperature_out_of_overlap")
     manifest_path = dataset / "manifest.json"
     manifest = _load_json(manifest_path)
-    manifest["block_contract_variant"] = "hems-block-signals-v1"
+    manifest["block_contract_variant"] = "hems-block-signals"
     manifest["signal_units"] = _base_signal_units()
     _write_json(manifest_path, manifest)
 
@@ -180,5 +184,11 @@ def test_provider_exposes_required_signal_device_mask_api():
 
     # Target behavior: provider exposes an explicit mask-building helper.
     mask = provider.build_required_signal_device_mask(req)
-    assert set(mask) == {"import_price", "export_price", "demand", "solar", "outdoor_temp"}
+    assert set(mask) == {
+        "import_price",
+        "export_price",
+        "demand",
+        "solar",
+        "outdoor_temp",
+    }
     assert tuple(mask["outdoor_temp"].tolist()) == (False, True)
