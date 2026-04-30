@@ -29,21 +29,21 @@ class BlockSignalContract:
 
 @dataclass(frozen=True)
 class BlockSignalContractSet:
-    """Versioned set of block signal contracts."""
+    """Variant set of block signal contracts."""
 
-    version: str
+    variant: str
     contracts: dict[BlockType, BlockSignalContract]
 
 
 class BlockSignalContractProvider(Protocol):
-    """Interface for retrieving versioned block signal contracts."""
+    """Interface for retrieving variant-keyed block signal contracts."""
 
-    def get_contract(self, version: str) -> BlockSignalContractSet:
-        """Return a defensive copy of a contract set for ``version``."""
+    def get_contract_set_for_variant(self, variant: str) -> BlockSignalContractSet:
+        """Return a defensive copy of a contract set for ``variant``."""
         ...
 
-    def list_versions(self) -> tuple[str, ...]:
-        """Return supported contract versions in deterministic order."""
+    def list_contract_set_variants(self) -> tuple[str, ...]:
+        """Return supported variants in deterministic order."""
         ...
 
 
@@ -61,7 +61,7 @@ class DeviceRef:
 class ResolvedSignalRequirements:
     """Resolved signal requirements over concrete devices for one env config."""
 
-    contract_version: str
+    contract_variant: str
     devices: tuple[DeviceRef, ...]
     required_signals_by_device: dict[int, frozenset[SignalName]]
     required_devices_by_signal: dict[SignalName, frozenset[int]]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from typing import Any
 
-from .block_contracts import DEFAULT_CONTRACT_VERSION, get_contract_set
+from .block_contracts import DEFAULT_CONTRACT_VARIANT, get_contract_set_for_variant
 from .types import (
     CANONICAL_BLOCK_TYPES,
     CANONICAL_SIGNALS,
@@ -84,7 +84,7 @@ def _validate_contract_shape(contract_set: BlockSignalContractSet) -> None:
     # if non-empty, raise error
     if unknown_block_types:
         raise ValueError(
-            f"Contract version {contract_set.version!r} defines unknown block types: {unknown_block_types}"
+            f"Contract variant {contract_set.variant!r} defines unknown block types: {unknown_block_types}"
         )
 
     # iterate over contracts
@@ -92,7 +92,7 @@ def _validate_contract_shape(contract_set: BlockSignalContractSet) -> None:
         # Check that contract.block_type matches the key
         if contract.block_type != key:
             raise ValueError(
-                f"Contract version {contract_set.version!r} has mismatched block_type for key {key!r}: "
+                f"Contract variant {contract_set.variant!r} has mismatched block_type for key {key!r}: "
                 f"{contract.block_type!r}"
             )
 
@@ -105,26 +105,122 @@ def _validate_contract_shape(contract_set: BlockSignalContractSet) -> None:
         # if non-empty, raise error with contract version and block type context
         if unknown_signals:
             raise ValueError(
-                f"Contract version {contract_set.version!r} block {key!r} defines unknown signals: {unknown_signals}"
+                f"Contract variant {contract_set.variant!r} block {key!r} defines unknown signals: {unknown_signals}"
             )
+
+
+def _extract_used_block_types(agent_configs: list[dict[str, Any]]) -> set[BlockType]:
+    used: set[BlockType] = set()
+
+    # iterate over agents
+    for agent_idx, agent_cfg in enumerate(agent_configs):
+        if not isinstance(agent_cfg, dict):
+            raise TypeError(f"agent_configs[{agent_idx}] must be a dict.")
+        if "devices" not in agent_cfg:
+            raise ValueError(
+                f"agent_configs[{agent_idx}] must define a 'devices' list."
+            )
+        raw_devices = agent_cfg["devices"]
+        if not isinstance(raw_devices, list) or len(raw_devices) == 0:
+            raise ValueError(
+                f"agent_configs[{agent_idx}]['devices'] must be a non-empty list."
+            )
+
+        # iterate over devices for this agent
+        for local_idx, device_cfg in enumerate(raw_devices):
+            if not isinstance(device_cfg, dict):
+                raise TypeError(
+                    f"agent_configs[{agent_idx}]['devices'][{local_idx}] must be a dict."
+                )
+            # Extract and validate block type, adding to used set
+            used.add(_parse_block_type(device_cfg.get("type")))
+    return used
+
+
+def _compose_contract_set_for_block_variants(
+    agent_configs: list[dict[str, Any]],
+    *,
+    default_contract_variant: str,
+    block_contract_variants: dict[str, str] | None,
+    provider: BlockSignalContractProvider | None,
+) -> BlockSignalContractSet:
+    # sort alphanumerically by block type
+    used_block_types = sorted(_extract_used_block_types(agent_configs))
+    base_variant = str(default_contract_variant).strip()
+    if not base_variant:
+        raise ValueError("Default contract variant must be non-empty.")
+
+    # load contract set for the default variant
+    base_contract_set = get_contract_set_for_variant(base_variant, provider=provider)
+    composed_contracts = dict(base_contract_set.contracts)
+
+    # apply any per-block overrides
+    overrides: dict[str, str] = {}
+    if block_contract_variants is not None:
+        if not isinstance(block_contract_variants, dict):
+            raise TypeError("block_contract_variants must be a dict[str, str].")
+
+        # Validate that all keys in block_contract_variants are valid block types
+        for raw_block_type, raw_variant in block_contract_variants.items():
+            # validate
+            block_type = _parse_block_type(raw_block_type)
+            variant = str(raw_variant).strip()
+            if not variant:
+                raise ValueError(
+                    f"block_contract_variants[{block_type!r}] must be non-empty."
+                )
+            overrides[block_type] = variant
+
+    selected_by_block: dict[str, str] = {}
+    # Iterate over used block types and determine which variant to use for each, applying overrides as needed
+    for block_type in used_block_types:
+        selected_variant = overrides.get(block_type, base_variant)
+        selected_by_block[block_type] = selected_variant
+        selected_set = get_contract_set_for_variant(selected_variant, provider=provider)
+        contract = selected_set.contracts.get(block_type)
+        if contract is None:
+            raise ValueError(
+                f"Contract variant {selected_variant!r} does not define block type {block_type!r}."
+            )
+        composed_contracts[block_type] = contract
+
+    # Create a composed variant name that reflects the overrides
+    if any(v != base_variant for v in selected_by_block.values()):
+        parts = ", ".join(
+            f"{block}={selected_by_block[block]}" for block in sorted(selected_by_block)
+        )
+        composed_variant = f"composed[{parts}]"
+    else:
+        composed_variant = base_variant
+
+    return BlockSignalContractSet(
+        variant=composed_variant, contracts=composed_contracts
+    )
 
 
 def resolve_block_signal_requirements(
     agent_configs: list[dict[str, Any]],
-    *,  # makes contract_version a keyword-only argument to avoid accidental misplacement
-    contract_version: str = DEFAULT_CONTRACT_VERSION,
+    *,  # makes contract selectors keyword-only to avoid accidental misplacement
+    contract_variant: str = DEFAULT_CONTRACT_VARIANT,
+    block_contract_variants: dict[str, str] | None = None,
     provider: BlockSignalContractProvider | None = None,
 ) -> ResolvedSignalRequirements:
     """Resolve required signals for each device in ``agent_configs``.
 
     Args:
         agent_configs: List of agent configuration dicts, each containing an "agent_name" and a "devices" list. Each device dict must contain a "type" (block type) and may optionally contain a "device_name".
-        contract_version: The version string of the block signal contract set to use for resolution. Must be a key in the contract registry.
+        contract_variant: Default variant of the block signal contract set.
+        block_contract_variants: Optional per-block override map, e.g.
+            {"battery": "battery-v2", "heat_pump": "hp-v3"}.
     Returns:
-        A ResolvedSignalRequirements instance containing the resolved signal requirements for each device based on the specified contract version.
+        A ResolvedSignalRequirements instance containing resolved per-device requirements.
     """
-
-    contract_set = get_contract_set(contract_version, provider=provider)
+    contract_set = _compose_contract_set_for_block_variants(
+        agent_configs,
+        default_contract_variant=contract_variant,
+        block_contract_variants=block_contract_variants,
+        provider=provider,
+    )
     return resolve_block_signal_requirements_for_contract(agent_configs, contract_set)
 
 
@@ -210,7 +306,7 @@ def resolve_block_signal_requirements_for_contract(
             contract = contract_set.contracts.get(block_type)
             if contract is None:
                 raise ValueError(
-                    f"Contract version {contract_set.version!r} does not define signal requirements "
+                    f"Contract variant {contract_set.variant!r} does not define signal requirements "
                     f"for block type {block_type!r}."
                 )
 
@@ -221,7 +317,7 @@ def resolve_block_signal_requirements_for_contract(
                 required_devices_by_signal[signal].add(flat_index)
 
     return ResolvedSignalRequirements(
-        contract_version=contract_set.version,
+        contract_variant=contract_set.variant,
         devices=tuple(devices),
         required_signals_by_device=required_signals_by_device,
         required_devices_by_signal={

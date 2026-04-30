@@ -36,6 +36,7 @@ class ValidationReport:
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schemas"
 MANIFEST_SCHEMA_FILE = "dataset-manifest-v0.1.schema.json"
+DEFAULT_MANIFEST_FILE = "default-manifest-v0.1.json"
 
 SIGNAL_CONFIG = {
     "price": {
@@ -473,14 +474,21 @@ def validate_dataset(
     dataset_dir: Path,
     *,
     agent_configs: list[dict[str, Any]],
-    contract_version: str | None = None,
+    contract_variant: str | None = None,
+    block_contract_variants: dict[str, str] | None = None,
 ) -> ValidationReport:
     report = ValidationReport()
 
     manifest_path = dataset_dir / "manifest.json"
+    default_manifest_path = Path(__file__).resolve().parent / DEFAULT_MANIFEST_FILE
     if not manifest_path.exists():
-        report.add_error("Missing required file [manifest.json]")
-        return report
+        if not default_manifest_path.exists():
+            report.add_error("Missing required file [manifest.json]")
+            return report
+        manifest_path = default_manifest_path
+        report.warnings.append(
+            f"manifest.json not found in dataset; using fallback [{default_manifest_path}]."
+        )
 
     try:
         manifest = _load_json(manifest_path)
@@ -508,19 +516,21 @@ def validate_dataset(
         )
         return report
 
-    resolved_contract_version = (
-        str(contract_version).strip()
-        if contract_version is not None
-        else str(manifest["block_contract_version"]).strip()
+    manifest_variant_raw = manifest.get("block_contract_variant")
+    resolved_contract_variant = (
+        str(contract_variant).strip()
+        if contract_variant is not None
+        else str(manifest_variant_raw).strip()
     )
-    if not resolved_contract_version:
-        report.add_error("Resolved block contract version must be non-empty.")
+    if not resolved_contract_variant:
+        report.add_error("Resolved block contract variant must be non-empty.")
         return report
 
     try:
         requirements = resolve_block_signal_requirements(
             agent_configs,
-            contract_version=resolved_contract_version,
+            contract_variant=resolved_contract_variant,
+            block_contract_variants=block_contract_variants,
         )
     except Exception as exc:
         report.add_error(f"Could not resolve block signal requirements: {exc}")
@@ -617,6 +627,10 @@ def validate_dataset(
 def _print_report(report: ValidationReport) -> None:
     if report.ok:
         print("Validation Successful")
+        if report.warnings:
+            print("Warnings:")
+            for w in report.warnings:
+                print(f"  - {w}")
         print("Summary:")
         for k, v in report.summary.items():
             print(f"  - {k}: {v}")
@@ -630,6 +644,10 @@ def _print_report(report: ValidationReport) -> None:
         print("Partial Summary:")
         for k, v in report.summary.items():
             print(f"  - {k}: {v}")
+    if report.warnings:
+        print("Warnings:")
+        for w in report.warnings:
+            print(f"  - {w}")
 
 
 def main() -> int:
@@ -648,16 +666,18 @@ def main() -> int:
         help="Path to Python config file containing config['agent_configs']",
     )
     parser.add_argument(
-        "--contract-version",
+        "--contract-variant",
         type=str,
         default=None,
-        help="Optional override for block contract version (defaults to manifest value).",
+        help="Optional override for default block contract variant (defaults to manifest value).",
     )
     args = parser.parse_args()
 
     dataset_dir = args.dataset_dir.resolve()
     config = _load_python_config_dict(args.config.resolve())
     agent_configs = config.get("agent_configs")
+    config_contract_variant = config.get("block_contract_variant")
+    config_block_contract_variants = config.get("block_contract_variants")
     if not isinstance(agent_configs, list):
         print(
             f"Validation Failed\nErrors:\n  - Config [{args.config}] missing list field config['agent_configs']"
@@ -667,7 +687,20 @@ def main() -> int:
     report = validate_dataset(
         dataset_dir,
         agent_configs=agent_configs,
-        contract_version=args.contract_version,
+        contract_variant=(
+            args.contract_variant
+            if args.contract_variant is not None
+            else (
+                str(config_contract_variant).strip()
+                if config_contract_variant is not None
+                else None
+            )
+        ),
+        block_contract_variants=(
+            config_block_contract_variants
+            if isinstance(config_block_contract_variants, dict)
+            else None
+        ),
     )
     _print_report(report)
     return 0 if report.ok else 1

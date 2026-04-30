@@ -1,12 +1,12 @@
 """Block-aware signal dependency framework."""
 
 from .block_contracts import (
-    DEFAULT_CONTRACT_VERSION,
+    DEFAULT_CONTRACT_VARIANT,
     EnvClassBlockSignalContractProvider,
     JsonBlockSignalContractProvider,
     RegistryBlockSignalContractProvider,
-    get_contract_set,
-    list_contract_versions,
+    get_contract_set_for_variant,
+    list_contract_set_variants,
 )
 from .resolver import (
     resolve_block_signal_requirements,
@@ -25,12 +25,12 @@ from .types import (
 )
 
 __all__ = [
-    "DEFAULT_CONTRACT_VERSION",
+    "DEFAULT_CONTRACT_VARIANT",
     "EnvClassBlockSignalContractProvider",
     "JsonBlockSignalContractProvider",
     "RegistryBlockSignalContractProvider",
-    "get_contract_set",
-    "list_contract_versions",
+    "get_contract_set_for_variant",
+    "list_contract_set_variants",
     "resolve_block_signal_requirements",
     "resolve_block_signal_requirements_for_contract",
     "CANONICAL_BLOCK_TYPES",

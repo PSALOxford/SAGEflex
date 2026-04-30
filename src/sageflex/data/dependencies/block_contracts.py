@@ -1,4 +1,4 @@
-"""Providers and helpers for versioned block signal contracts."""
+"""Providers and helpers for variant-keyed block signal contracts."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from .types import (
     SignalName,
 )
 
-DEFAULT_CONTRACT_VERSION = "hems-block-signals-v1"
+DEFAULT_CONTRACT_VARIANT = "hems-block-signals-v1"
 
 _CANONICAL_BLOCK_TYPE_SET = frozenset(CANONICAL_BLOCK_TYPES)
 _CANONICAL_SIGNAL_SET = frozenset(CANONICAL_SIGNALS)
@@ -28,8 +28,8 @@ def _signal_tuple(*signals: SignalName) -> tuple[SignalName, ...]:
 
 
 _CONTRACT_REGISTRY: dict[str, BlockSignalContractSet] = {
-    DEFAULT_CONTRACT_VERSION: BlockSignalContractSet(
-        version=DEFAULT_CONTRACT_VERSION,
+    DEFAULT_CONTRACT_VARIANT: BlockSignalContractSet(
+        variant=DEFAULT_CONTRACT_VARIANT,
         contracts={
             "battery": BlockSignalContract(
                 block_type="battery",
@@ -132,7 +132,7 @@ def _coerce_contract_entry(
 
 
 def _coerce_contract_set(
-    version: str,
+    variant: str,
     raw_contract_set: Any,
     *,
     context: str,
@@ -142,11 +142,12 @@ def _coerce_contract_set(
     elif isinstance(raw_contract_set, dict):
         if "contracts" in raw_contract_set:
             contracts_raw = raw_contract_set["contracts"]
-            version = str(raw_contract_set.get("version", version)).strip()
+            raw_variant = raw_contract_set.get("variant", variant)
+            variant = str(raw_variant).strip()
         else:
             contracts_raw = raw_contract_set
-        if not version:
-            raise ValueError(f"{context} must define a non-empty version.")
+        if not variant:
+            raise ValueError(f"{context} must define a non-empty variant.")
         if not isinstance(contracts_raw, dict):
             raise TypeError(f"{context} contracts must be a dict.")
         contracts: dict[str, BlockSignalContract] = {}
@@ -157,14 +158,14 @@ def _coerce_contract_set(
                 raw_contract,
                 context=context,
             )
-        contract_set = BlockSignalContractSet(version=version, contracts=contracts)
+        contract_set = BlockSignalContractSet(variant=variant, contracts=contracts)
     else:
         raise TypeError(f"{context} must be a BlockSignalContractSet or dict.")
 
-    resolved_version = str(contract_set.version).strip()
-    if not resolved_version:
-        raise ValueError(f"{context} must define a non-empty version.")
-    return replace(contract_set, version=resolved_version)
+    resolved_variant = str(contract_set.variant).strip()
+    if not resolved_variant:
+        raise ValueError(f"{context} must define a non-empty variant.")
+    return replace(contract_set, variant=resolved_variant)
 
 
 class RegistryBlockSignalContractProvider(BlockSignalContractProvider):
@@ -175,19 +176,19 @@ class RegistryBlockSignalContractProvider(BlockSignalContractProvider):
     ) -> None:
         self._registry = dict(_CONTRACT_REGISTRY if registry is None else registry)
 
-    def list_versions(self) -> tuple[str, ...]:
+    def list_contract_set_variants(self) -> tuple[str, ...]:
         return tuple(sorted(self._registry))
 
-    def get_contract(self, version: str) -> BlockSignalContractSet:
-        if version not in self._registry:
+    def get_contract_set_for_variant(self, variant: str) -> BlockSignalContractSet:
+        if variant not in self._registry:
             raise ValueError(
-                f"Unsupported block contract version {version!r}. "
-                f"Supported versions: {self.list_versions()}"
+                f"Unsupported block contract variant {variant!r}. "
+                f"Supported variants: {self.list_contract_set_variants()}"
             )
         contract = _coerce_contract_set(
-            version,
-            self._registry[version],
-            context=f"Registry contract {version!r}",
+            variant,
+            self._registry[variant],
+            context=f"Registry contract {variant!r}",
         )
         return _defensive_copy(contract)
 
@@ -199,41 +200,44 @@ class JsonBlockSignalContractProvider(BlockSignalContractProvider):
         self._contracts_dir = Path(contracts_dir)
         self._glob_pattern = glob_pattern
 
-    def _version_to_path_map(self) -> dict[str, Path]:
+    def _variant_to_path_map(self) -> dict[str, Path]:
         if not self._contracts_dir.exists():
             raise ValueError(
                 f"Contracts directory does not exist: {self._contracts_dir}"
             )
-        version_to_path: dict[str, Path] = {}
+        variant_to_path: dict[str, Path] = {}
         for path in sorted(self._contracts_dir.glob(self._glob_pattern)):
             raw = json.loads(path.read_text(encoding="utf-8"))
             if not isinstance(raw, dict):
                 raise TypeError(f"Contract file {path} must contain a JSON object.")
-            version = str(raw.get("version", "")).strip()
-            if not version:
-                raise ValueError(f"Contract file {path} is missing non-empty 'version'.")
-            if version in version_to_path:
+            raw_variant = raw.get("variant", "")
+            variant = str(raw_variant).strip()
+            if not variant:
                 raise ValueError(
-                    f"Duplicate contract version {version!r} in files "
-                    f"{version_to_path[version]} and {path}."
+                    f"Contract file {path} is missing non-empty 'variant'."
                 )
-            version_to_path[version] = path
-        return version_to_path
+            if variant in variant_to_path:
+                raise ValueError(
+                    f"Duplicate contract variant {variant!r} in files "
+                    f"{variant_to_path[variant]} and {path}."
+                )
+            variant_to_path[variant] = path
+        return variant_to_path
 
-    def list_versions(self) -> tuple[str, ...]:
-        return tuple(sorted(self._version_to_path_map()))
+    def list_contract_set_variants(self) -> tuple[str, ...]:
+        return tuple(sorted(self._variant_to_path_map()))
 
-    def get_contract(self, version: str) -> BlockSignalContractSet:
-        version_to_path = self._version_to_path_map()
-        if version not in version_to_path:
+    def get_contract_set_for_variant(self, variant: str) -> BlockSignalContractSet:
+        variant_to_path = self._variant_to_path_map()
+        if variant not in variant_to_path:
             raise ValueError(
-                f"Unsupported block contract version {version!r}. "
-                f"Supported versions: {tuple(sorted(version_to_path))}"
+                f"Unsupported block contract variant {variant!r}. "
+                f"Supported variants: {tuple(sorted(variant_to_path))}"
             )
-        path = version_to_path[version]
+        path = variant_to_path[variant]
         raw = json.loads(path.read_text(encoding="utf-8"))
         contract = _coerce_contract_set(
-            version,
+            variant,
             raw,
             context=f"JSON contract file {path}",
         )
@@ -241,7 +245,7 @@ class JsonBlockSignalContractProvider(BlockSignalContractProvider):
 
 
 class EnvClassBlockSignalContractProvider(BlockSignalContractProvider):
-    """Provider that reads versioned contract sets from an environment class."""
+    """Provider that reads variant-keyed contract sets from an environment class."""
 
     def __init__(self, env_class: type[Any]) -> None:
         self._env_class = env_class
@@ -259,54 +263,54 @@ class EnvClassBlockSignalContractProvider(BlockSignalContractProvider):
 
         if not isinstance(raw_map, dict):
             raise TypeError(
-                f"{self._env_class.__name__} contract map must be a dict[version, contract_set]."
+                f"{self._env_class.__name__} contract map must be a dict[variant, contract_set]."
             )
 
         contracts: dict[str, BlockSignalContractSet] = {}
-        for raw_version, raw_contract_set in raw_map.items():
-            version = str(raw_version).strip()
-            if not version:
+        for raw_variant, raw_contract_set in raw_map.items():
+            variant = str(raw_variant).strip()
+            if not variant:
                 raise ValueError(
-                    f"{self._env_class.__name__} defines an empty contract version key."
+                    f"{self._env_class.__name__} defines an empty contract variant key."
                 )
-            contracts[version] = _coerce_contract_set(
-                version,
+            contracts[variant] = _coerce_contract_set(
+                variant,
                 raw_contract_set,
-                context=f"{self._env_class.__name__} contract {version!r}",
+                context=f"{self._env_class.__name__} contract {variant!r}",
             )
         return contracts
 
-    def list_versions(self) -> tuple[str, ...]:
+    def list_contract_set_variants(self) -> tuple[str, ...]:
         return tuple(sorted(self._load_contract_map()))
 
-    def get_contract(self, version: str) -> BlockSignalContractSet:
+    def get_contract_set_for_variant(self, variant: str) -> BlockSignalContractSet:
         contracts = self._load_contract_map()
-        if version not in contracts:
+        if variant not in contracts:
             raise ValueError(
-                f"Unsupported block contract version {version!r}. "
-                f"Supported versions: {tuple(sorted(contracts))}"
+                f"Unsupported block contract variant {variant!r}. "
+                f"Supported variants: {tuple(sorted(contracts))}"
             )
-        return _defensive_copy(contracts[version])
+        return _defensive_copy(contracts[variant])
 
 
 _DEFAULT_PROVIDER = RegistryBlockSignalContractProvider()
 
 
-def list_contract_versions(
+def list_contract_set_variants(
     provider: BlockSignalContractProvider | None = None,
 ) -> tuple[str, ...]:
-    """Return supported versions from the given provider."""
+    """Return supported variants from the given provider."""
 
     resolved_provider = _DEFAULT_PROVIDER if provider is None else provider
-    return tuple(sorted(resolved_provider.list_versions()))
+    return tuple(sorted(resolved_provider.list_contract_set_variants()))
 
 
-def get_contract_set(
-    version: str = DEFAULT_CONTRACT_VERSION,
+def get_contract_set_for_variant(
+    variant: str = DEFAULT_CONTRACT_VARIANT,
     *,
     provider: BlockSignalContractProvider | None = None,
 ) -> BlockSignalContractSet:
-    """Resolve one contract set by version from the given provider."""
+    """Resolve one contract set by variant from the given provider."""
 
     resolved_provider = _DEFAULT_PROVIDER if provider is None else provider
-    return resolved_provider.get_contract(version)
+    return resolved_provider.get_contract_set_for_variant(variant)
