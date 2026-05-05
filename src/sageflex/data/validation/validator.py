@@ -20,6 +20,11 @@ from referencing.jsonschema import DRAFT202012
 
 from sageflex.data.dependencies import resolve_block_signal_requirements
 from sageflex.data.validation.preprocessing import apply_preprocessing_pipeline
+from sageflex.data.validation.schema_versions import (
+    SUPPORTED_SCHEMA_VERSIONS,
+    is_supported_schema_version,
+)
+
 
 @dataclass
 class ValidationReport:
@@ -94,7 +99,9 @@ def _load_json(path: Path) -> Any:
 
 
 def _load_python_config_dict(config_path: Path) -> dict[str, Any]:
-    spec = importlib.util.spec_from_file_location("sageflex_validation_cfg", config_path)
+    spec = importlib.util.spec_from_file_location(
+        "sageflex_validation_cfg", config_path
+    )
     if spec is None or spec.loader is None:
         raise ValueError(f"Could not load config module from [{config_path}]")
     module = importlib.util.module_from_spec(spec)
@@ -129,7 +136,9 @@ def _build_validator(schema_path: Path) -> Draft202012Validator:
     )
 
 
-def _validate_manifest_schema(manifest: dict[str, Any], report: ValidationReport) -> None:
+def _validate_manifest_schema(
+    manifest: dict[str, Any], report: ValidationReport
+) -> None:
     validator = _build_validator(SCHEMA_DIR / MANIFEST_SCHEMA_FILE)
     for err in validator.iter_errors(manifest):
         path = ".".join(str(p) for p in err.absolute_path) or "<root>"
@@ -166,7 +175,9 @@ def _canonicalize_signal_df(
 
     file_name = files.get(signal_name)
     if not file_name:
-        report.add_error(f"Missing file entry for signal [{signal_name}] in manifest.files")
+        report.add_error(
+            f"Missing file entry for signal [{signal_name}] in manifest.files"
+        )
         return None
 
     csv_path = dataset_dir / file_name
@@ -190,7 +201,9 @@ def _canonicalize_signal_df(
         return None
 
     rename_map: dict[str, str] = {}
-    for canonical_col, mapping_key in SIGNAL_CONFIG[signal_name]["mapping_keys"].items():
+    for canonical_col, mapping_key in SIGNAL_CONFIG[signal_name][
+        "mapping_keys"
+    ].items():
         src_col = signal_mapping.get(mapping_key)
         if src_col is None:
             if signal_name == "temperature" and mapping_key == "device_id_col":
@@ -272,7 +285,9 @@ def _parse_and_validate_time_axis(
     df["time_parsed"] = pd.Series(parsed, index=df.index)
 
 
-def _validate_numeric_columns(signal_name: str, df: pd.DataFrame, report: ValidationReport) -> None:
+def _validate_numeric_columns(
+    signal_name: str, df: pd.DataFrame, report: ValidationReport
+) -> None:
     file_name = str(df.attrs.get("file_name", f"{signal_name}.csv"))
 
     for col in SIGNAL_CONFIG[signal_name]["numeric_columns"]:
@@ -283,7 +298,9 @@ def _validate_numeric_columns(signal_name: str, df: pd.DataFrame, report: Valida
                 f"Non-numeric/NaN value in file [{file_name}] signal [{signal_name}] column [{col}] row [{ridx}]"
             )
 
-        inf_idx = series[series.apply(lambda v: isinstance(v, float) and math.isinf(v))].index.tolist()
+        inf_idx = series[
+            series.apply(lambda v: isinstance(v, float) and math.isinf(v))
+        ].index.tolist()
         for ridx in inf_idx:
             report.add_error(
                 f"Infinite value in file [{file_name}] signal [{signal_name}] column [{col}] row [{ridx}]"
@@ -359,7 +376,9 @@ def _validate_device_sets(
                     f"Inconsistent device_id set between [{ref_signal}] and [{sig}]"
                 )
 
-    canonical_devices = sorted(device_sets.get(base_signals[0], set())) if base_signals else []
+    canonical_devices = (
+        sorted(device_sets.get(base_signals[0], set())) if base_signals else []
+    )
 
     temp_df = signal_dfs.get("temperature")
     if temp_df is not None and "device_id" in temp_df.columns:
@@ -372,7 +391,9 @@ def _validate_device_sets(
     return canonical_devices
 
 
-def _has_contiguous_run_datetime(index: pd.DatetimeIndex, freq: pd.Timedelta, n: int) -> bool:
+def _has_contiguous_run_datetime(
+    index: pd.DatetimeIndex, freq: pd.Timedelta, n: int
+) -> bool:
     if len(index) < n:
         return False
     run = 1
@@ -424,11 +445,7 @@ def _validate_overlap_and_episode_coverage(
         if "device_id" not in df.columns:
             return pd.Index(df["time_parsed"].dropna().unique()).sort_values()
 
-        out = (
-            df[df["device_id"].astype(str) == device]["time_parsed"]
-            .dropna()
-            .unique()
-        )
+        out = df[df["device_id"].astype(str) == device]["time_parsed"].dropna().unique()
         return pd.Index(out).sort_values()
 
     overlap_starts: list[Any] = []
@@ -466,7 +483,9 @@ def _validate_overlap_and_episode_coverage(
             )
 
     return {
-        "overlap_start": _format_time_value(min(overlap_starts) if overlap_starts else None),
+        "overlap_start": _format_time_value(
+            min(overlap_starts) if overlap_starts else None
+        ),
         "overlap_end": _format_time_value(max(overlap_ends) if overlap_ends else None),
     }
 
@@ -501,11 +520,21 @@ def validate_dataset(
     if report.errors:
         return report
 
+    schema_version = str(manifest.get("schema_version", "")).strip()
+    if not is_supported_schema_version(schema_version):
+        supported = ", ".join(SUPPORTED_SCHEMA_VERSIONS)
+        report.add_error(
+            f"Unsupported schema_version [{schema_version}]. Supported versions: {supported}"
+        )
+        return report
+
     time_axis = manifest["time_axis"]
     time_axis_type = str(time_axis["type"])
     episode_length = int(manifest["episode_length"])
 
-    timezone: str | None = str(manifest.get("timezone")) if "timezone" in manifest else None
+    timezone: str | None = (
+        str(manifest.get("timezone")) if "timezone" in manifest else None
+    )
     if time_axis_type == "datetime":
         cadence = int(time_axis["frequency_minutes"])
     else:
@@ -601,7 +630,9 @@ def validate_dataset(
 
     devices = _validate_device_sets(signal_dfs, required_dataset_signals, report)
     if not devices:
-        report.add_error("No valid canonical device_id set derived from required signals")
+        report.add_error(
+            "No valid canonical device_id set derived from required signals"
+        )
 
     overlap_summary = _validate_overlap_and_episode_coverage(
         signal_dfs,
