@@ -295,42 +295,6 @@ uv run python src/sageflex/data/validation/validator.py \
     )
 
 
-def _write_alignment_notes(path: Path) -> None:
-    path.write_text(
-        """# Pipeline Alignment Findings
-
-## Change implemented
-
-Interpolation and demand synthesis have been moved from conversion time to validation-time preprocessing.
-
-This means:
-
-- CSV files stay close to raw source cadence (48/day for price, 24/day for solar/temp)
-- Manifest `preprocessing` toggles control transformation behavior before schema/inter-file checks
-
-## Why interpolation still exists
-
-SAGEflex runtime uses variable `episode_length` via `hours` and `dt`.
-Raw sources are fixed cadence, so interpolation is the current bridge to runtime cadence.
-
-## Current demand behavior
-
-Runtime currently synthesizes demand from import price and solar with randomness in `generate_demand_profile_simple`.
-The validator preprocessing mirrors that behavior (with optional non-negative clipping for schema compatibility).
-
-## Toggle points
-
-In `manifest.json`:
-
-- `preprocessing.pipeline[...].name == "resample_to_episode_length"`
-- `preprocessing.pipeline[...].name == "synthesize_demand_from_price_solar"`
-
-so these can be turned on/off without rewriting raw CSV files.
-""",
-        encoding="utf-8",
-    )
-
-
 def main() -> int:
     _ensure_dir(OUTDIR)
     _clear_previous_outputs(OUTDIR)
@@ -365,7 +329,6 @@ def main() -> int:
     _write_readme(
         OUTDIR / "README.md", days_used=days_used, n_devices=len(device_names)
     )
-    _write_alignment_notes(OUTDIR / "PIPELINE_ALIGNMENT.md")
 
     print(f"Wrote raw-cadence csv dataset to: {OUTDIR}")
     print(f"- days used: {days_used}")
