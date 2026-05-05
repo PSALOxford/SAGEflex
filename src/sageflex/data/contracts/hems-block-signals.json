@@ -1,0 +1,8 @@
+{
+  "variant": "hems-block-signals",
+  "contracts": {
+    "battery": ["import_price", "export_price", "demand", "solar"],
+    "heat_pump": ["import_price", "export_price", "demand", "solar", "outdoor_temp"],
+    "gen": ["import_price", "export_price", "demand", "solar"]
+  }
+}
