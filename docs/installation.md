@@ -1,55 +1,46 @@
 # Installation
 
-Installation requires `conda` to be installed. You can also
-use `mamba` instead.
+SAGEflex requires Python 3.12+ and uses [uv](https://docs.astral.sh/uv/) for dependency management.
 
-All commands should be run within a clone of the repository:
+Clone the repository and move into it:
 
 ```shell
 git clone https://github.com/PSALOxford/SAGEflex
 cd SAGEflex
 ```
 
-Create and activate the conda environment:
-```shell
-# if you are installing SAGEflex only
-conda env create -f environment.yml
-# if you want development addons, such as pytest and mkdocs-material
-conda env create -f environment-dev.yml
-# activate the environment
-conda activate sageflex
-```
-
-## Docker
-
-There is a supplied Dockerfile that you can use to run SAGEflex within
-a containerised environment. This helps in reproducibility and portability.
-
-Build and run the container:
-```bash
-docker-compose build
-```
-
-Then you can run scripts within the container:
-```bash
-docker-compose run --rm sageflex-gpu python powerflow/ieee13_powerflow.py
-```
-
-This command will:
-- Build the Docker image (if not already built)
-- Run the container with GPU support
-- Execute the power flow test script
-- Remove the container after execution
-
-You can get an interactive shell, or run specific scripts in the container:
+Install the package and its dependencies:
 
 ```shell
-# Get interactive shell
-docker-compose run --rm sageflex-gpu bash
-# Run specific scripts
-docker-compose run --rm sageflex-gpu python <script-name>
+uv sync
+```
+
+For GPU support, install the appropriate JAX backend as an extra:
+
+```shell
+uv sync --extra cuda12   # NVIDIA GPU (CUDA 12)
+uv sync --extra tpu      # Google TPU
+```
+
+To include development dependencies (pytest, etc.):
+
+```shell
+uv sync --group dev
 ```
 
 ## Testing
 
-To run tests, activate the conda environment, or within the container, run `pytest`
+Run the test suite with:
+
+```shell
+uv run pytest -vv
+```
+
+The test suite should pass without any errors -- if you encounter any errors, have a look at
+https://github.com/PSALOxford/SAGEflex/issues to see if this is a known issue. Otherwise,
+report a new issue with your OS, Python version, and the configuration files used along with
+the error message obtained.
+
+## Next steps
+
+See the {doc}`training` page to run your first experiment.

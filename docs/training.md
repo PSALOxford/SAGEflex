@@ -1,70 +1,148 @@
-# Training the model
+# Training
 
-The train script is located at `src/train.py`. The script uses [hydra](https://hydra.cc) and OmegaConf to provide configuration and override parameters. Example invocations:
+The training runner is at `src/train.py`. It takes a single `--config` argument pointing to a Python config file:
 
 ```shell
-python src/train.py --config-path conf/ippo_ff_hems_c.yaml
-python src/train.py --config-path conf/ippo_ff_hems_d.yaml
-python src/train.py --config-path conf/ippo_ff_hems_c.yaml algorithm=IPPO seed=123
+uv run src/train.py --config conf/ippo_hems.py
+uv run src/train.py --config conf/primal_dual_mappo_het_ieee13.py
 ```
 
-The training process can also log to a [Weights & Biases](https://wandb.ai) account. This is recommended, particularly if you are implementing a new environment and want to see training progress. The training process can be run without a W&B account, in which case it will log basic statistics to the standard output.
+## Configuration files
 
-The primary method of passing the suite of parameters that are needed for MARL training is via a YAML file, with the `--config-path` option to the training script as shown in the above example.
+Configuration is a plain Python file that exposes a `config` dictionary. The loader reads `config` from the module and maps keys to the appropriate `TrainingConfig` dataclass for the chosen algorithm. Any key not recognised by the dataclass is silently ignored, so helper variables can sit alongside the dict.
 
-## Configuration
+```python
+# conf/my_experiment.py
+config = dict(
+    algorithm="ippo",          # "ippo" or "primal_dual_marl"
+    network_name="hems",
+    action_type="discrete",    # "discrete" or "continuous"
+    seed=42,
+    learning_rate=3e-4,
+    # ... other fields
+    agent_configs=[...],       # required — see Agent configuration below
+)
+```
 
-SAGEflex experiments are configured via YAML files that specify the environment, algorithm, training hyperparameters, and logging settings.
+The `algorithm` key selects the trainer. Setting `algorithm="primal_dual_marl"` with `policy_variant="mappo_homo"` or `policy_variant="mappo_het"` selects the corresponding MAPPO critic variant inside the primal-dual trainer.
 
-### Environment Configuration
+The following configuration files are provided with SAGEflex:
 
-These parameters define which environment is used and how it is instantiated.
+| Config file | Algorithm | Environment |
+|---|---|---|
+| `conf/ippo_hems.py` | IPPO | HEMS (grouped households, substation constraint) |
+| `conf/primal_dual_mappo_het_ieee13.py` | Primal-Dual MAPPO | IEEE-13 distribution network, 3 heterogeneous agents |
 
-- **ENV_NAME**: String identifier of the environment to load. This should
-  correspond to a registered JaxMARL-compatible environment.
-- **ENV_KWARGS**: Dictionary of keyword arguments passed directly to the
-environment constructor. Common parameters include: **num_agents** (number of agents) and **dt** (simulation time step)
+## Configuration reference
 
-### Algorithm Selection
+All configuration parameters are documented on the `TrainingConfig` dataclass for each algorithm:
 
-- **ALGORITHM**: Specifies the training algorithm, currently only `IPPO` is supported.
+- {class}`sageflex.algorithms.config.BaseTrainingConfig` — fields shared by all trainers (optimisation, PPO, agent configs)
+- {class}`sageflex.algorithms.ippo.TrainingConfig` — IPPO-specific fields
+- {class}`sageflex.algorithms.primal_dual_marl.TrainingConfig` — primal-dual-specific fields (policy variant, dual iterations, constraint learning rates)
 
-### Training Configuration
+### Constraints
 
-- **TOTAL_TIMESTEPS**:
-Total number of environment interaction steps across all environments and updates.
-- **NUM_ENVS**: Number of parallel environments run in vectorised form
-- **NUM_STEPS**: Number of steps collected per environment before policy update
-- **NUM_MINIBATCHES**: Number of minibatches used when updating policy
-- **UPDATE_EPOCHS**: Number of optimisation epochs
+Constraints are specified as a dictionary mapping constraint names to scalar values.
 
-### Optimisation and PPO parameters
+**`constraint_coeffs`** — fixed penalty coefficients used by IPPO, and by the primal-dual trainer when `constraint_mode="fixed"`:
 
-- **LR**: Learning rate for the optimiser
-- **ANNEAL_LR**: Whether to anneal the learning rate
-- **GAMMA**: Discount factor for future rewards
-- **GAE_LAMBDA**: Lambda parameter for Generalised Advantage Estimation (GAE)
-- **CLIP_EPS**: PPO clipping parameter controlling the size of policy updates
-- **ENT_COEFF**: Entropy regularisation coefficient
-- **VF_COEF**: Weight of value function loss term
-- **MAX_GRAD_NORM**: Maximum norm for gradient clipping
+```python
+constraint_coeffs={
+    "soc_step":  50.0,
+    "soc_end":   50.0,
+    "temp_step": 50.0,
+    "temp_end":  50.0,
+    "gen_ramp":   0.0,
+    "substation": 50.0,
+},
+```
 
-### Policy Architecture
+**`constraint_lrs`** — per-constraint dual variable learning rates for the primal-dual trainer when `constraint_mode="dual"`. A rate of `0.0` freezes that multiplier:
 
-- **ACTIVATION**: Activation function used in neural network layers, such as `tanh` or `relu`
-- **INIT_LOG_STD**: Initial log standard deviation for Gaussian policies in continuous action spaces. Only relevant for continuous-control environments.
+```python
+constraint_lrs={
+    "soc_step":  150.0,
+    "soc_end":   150.0,
+    "temp_step": 150.0,
+    "temp_end":  150.0,
+    "gen_ramp":  150.0,
+    "voltage":     0.0,   # frozen — not enforced this run
+},
+```
 
-### Model Saving
+### Agent configuration
 
-- **SAVE_PATH**: Directory where trained models and checkpoints are stored
+`agent_configs` is a required list of per-agent dictionaries. Each entry names an agent and lists its devices. The number of agents is derived from the length of this list.
 
-### Reproducibility
+Each device dictionary must include a `type` field (`"battery"`, `"heat_pump"`, or `"gen"`) and a `device_name`, followed by device-specific parameters:
 
-- **SEED**: Base random seed used for environment initialisation and training
-- **NUM_SEEDS**: Number of independent runs with different random seeds
+```python
+agent_configs=[
+    dict(
+        agent_name="agent_home_0",
+        devices=[
+            dict(type="battery", device_name="battery_main",
+                 capacity=9.0, max_power=4.0, end_soc_target=4.5,
+                 solar_scaler=0.8, net_index=0),
+            dict(type="heat_pump", device_name="heat_pump_main",
+                 p_rated=5.6, p_rated_ref=5.6, c_th=2.0, r_th=5.0,
+                 cop=2.25, theta_r=20.0, end_temp_target=20.0,
+                 deadband=1.0, temp_t_penalty_coeff=1.0,
+                 temp_end_penalty_coeff=2.0),
+            dict(type="gen", device_name="gen_main",
+                 p_max=4.5, p_min=0.9, ramp_up=0.5, ramp_down=0.5,
+                 solar_scaler=1.0, net_index=14),
+        ],
+    ),
+    # ... more agents
+],
+```
 
-### Logging using WandB
+`net_index` (optional) connects a device to a node in the distribution network model.
 
-- **ENTITY**: WandB entity name
-- **PROJECT**: WandB project name under which runs will be grouped
-- **WANDB_MODE**: One of `online` or `offline`. If `offline` only local logs are kept
+## Outputs
+
+After training completes, the runner saves artefacts under `outputs/<algorithm_dir>/`:
+
+- **Model parameters** (`checkpoints`) — a serialised Flax parameter tree (`.msgpack`)
+- **Training history** (`results`) — a JSON file containing per-step metrics (cost, losses, constraint violations, dual variable values)
+- **Training curves** — a PNG figure plotted from the history, saved under `outputs/<algorithm_dir>/figures/`
+
+## Evaluation
+
+### Trained policy
+
+```bash
+uv run src/test.py --config conf/ippo_hems.py
+```
+
+The checkpoint path is auto-derived from the config. To specify one explicitly:
+
+```bash
+uv run src/test.py --config conf/ippo_hems.py --model outputs/rl/checkpoints/<stem>.msgpack
+```
+
+### Random policy baseline
+
+```bash
+uv run src/test.py --config conf/ippo_hems.py --force_random_policy
+```
+
+Uses randomly-initialised network weights instead of loading a checkpoint. Outputs are saved with a `random_` prefix so they do not overwrite trained-policy results. Useful for sanity-checking that the trained policy meaningfully outperforms chance.
+
+### Evaluation output
+
+Both modes print a summary and save results to `outputs/rl/results/`:
+
+```
+Evaluation summary | substationFreq: 0.12 | substationMag: 0.03 | EndFreq: 0.06 | EndMag: 0.01 | MeanDailyCost: 312.4
+```
+
+A rollout plot for a specific test day is saved to `outputs/rl/figures/` (skipped if `num_agents > 10`):
+
+```bash
+uv run src/test.py --config conf/ippo_hems.py --data-idx 5
+```
+
+

@@ -1,7 +1,0 @@
-site_name: SAGEflex
-theme:
-  name: material
-nav:
-  - Introduction: index.md
-  - installation.md
-  - training.md
