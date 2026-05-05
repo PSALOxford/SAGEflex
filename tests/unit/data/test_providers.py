@@ -52,10 +52,20 @@ def test_generate_price_profile_real_shape_and_device_repeat():
     assert import_price.shape == (6, 3, 24)
     assert export_price.shape == (6, 3, 24)
 
-    # Price is repeated across devices by construction beca
+    # Price is repeated across devices by construction
     np.testing.assert_allclose(
         np.asarray(import_price[:, 0, :]),
         np.asarray(import_price[:, 1, :]),
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(import_price[:, 0, :]),
+        np.asarray(import_price[:, 2, :]),
+        atol=1e-6,
+    )
+    np.testing.assert_allclose(
+        np.asarray(export_price[:, 0, :]),
+        np.asarray(export_price[:, 1, :]),
         atol=1e-6,
     )
     np.testing.assert_allclose(
@@ -65,7 +75,8 @@ def test_generate_price_profile_real_shape_and_device_repeat():
     )
 
 
-def test_generate_solar_profile_real_shape_nonnegative_and_scaled():
+@pytest.mark.parametrize("max_factor", [1.3])
+def test_generate_solar_profile_real_shape_nonnegative_and_scaled(max_factor):
     provider = _provider(num_devices=3, episode_length=24, data_size=8)
     max_power = jnp.asarray([2.0, 4.0, 6.0], dtype=jnp.float32)
     solar_scaler = jnp.asarray([0.5, 1.0, 1.5], dtype=jnp.float32)
@@ -77,12 +88,13 @@ def test_generate_solar_profile_real_shape_nonnegative_and_scaled():
     assert (np.asarray(solar) >= 0.0).all()
 
     # The post-scale random factor is in [0.7, 1.3], so profile max should be bounded.
-    per_device_upper = np.asarray(max_power * solar_scaler * 1.3)
+    per_device_upper = np.asarray(max_power * solar_scaler * max_factor)
     per_device_observed = np.asarray(solar).max(axis=(0, 2))
     assert np.all(per_device_observed <= per_device_upper + 1e-5)
 
 
 def test_generate_demand_profile_simple_shape_and_determinism():
+    # generate_demand_profile_simple is stochastic, check the fixed seed gives deterministic output
     provider_a = _provider(num_devices=2, episode_length=12, data_size=5)
     provider_b = _provider(num_devices=2, episode_length=12, data_size=5)
 
@@ -116,13 +128,3 @@ def test_generate_outdoor_temperature_profile_oxford_shape_dtype_and_device_repe
     np.testing.assert_allclose(
         np.asarray(temp[:, 0, :]), np.asarray(temp[:, 2, :]), atol=1e-6
     )
-
-
-def test_generate_demand_profile_real_raises_when_source_file_missing():
-    provider = _provider(num_devices=2, episode_length=24, data_size=5)
-    max_power = jnp.asarray([3.0, 4.0], dtype=jnp.float32)
-
-    # TODO: This is checking to make sure the method fails because a file is missing - this is very silly.
-    # Either add the data file and update this test or remove the method.
-    with pytest.raises(FileNotFoundError):
-        provider.generate_demand_profile_real(max_power)
