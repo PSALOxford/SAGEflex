@@ -37,16 +37,34 @@ class IPPORolloutState:
 
 @dataclass
 class TrainingConfig(BaseTrainingConfig):
-    """Hyperparameters for the grouped-agent IPPO trainer."""
+    """Hyperparameters for the grouped-agent IPPO trainer.
+
+    Inherits all fields from :class:`~sageflex.algorithms.config.BaseTrainingConfig`.
+    """
 
     algorithm: str = TRAINER_NAME
+    """Trainer identifier. Always ``"ippo"``."""
+
     network_name: str = "hems"
+    """Environment network to load (e.g. ``"hems"``)."""
+
     num_envs: int = 4
+    """Number of parallel environments run in vectorised form."""
+
     num_envstep_per_update: int = 96
+    """Steps collected per environment before each policy update."""
+
     num_primal_steps: int = 10
+    """Total number of policy update iterations."""
+
     activation: str = "tanh"
+    """Activation function for hidden layers — ``"tanh"`` or ``"relu"``."""
+
     hidden_dim: int = 16
+    """Width of each hidden layer in the actor-critic network."""
+
     anneal_lr: bool = False
+    """Whether to linearly anneal the learning rate to zero over training."""
 
 
 class IPPOPolicy(nn.Module):

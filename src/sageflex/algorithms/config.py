@@ -13,27 +13,67 @@ class BaseTrainingConfig:
     """
 
     num_agents: int = 0
+    """Number of agents. Derived automatically from the length of
+    ``agent_configs`` by the config loader; does not need to be set explicitly."""
+
     action_type: str = "continuous"
+    """Action space type — ``"continuous"`` or ``"discrete"``."""
+
     action_nbins: int = 5
+    """Number of discrete bins per action dimension. Only used when
+    ``action_type="discrete"``."""
+
     seed: int = 42
+    """Base random seed for environment initialisation and training."""
 
     learning_rate: float = 3e-4
+    """Adam optimiser learning rate."""
+
     num_minibatches: int = 1
+    """Number of minibatches per PPO epoch."""
+
     ppo_epochs: int = 4
+    """Number of PPO optimisation epochs per rollout."""
+
     print_every: int = 1
+    """How often (in steps) to print training progress."""
 
     data_size: int = 30
+    """Total number of data episodes available."""
+
     test_prop: float = 0.2
+    """Fraction of episodes held out for evaluation."""
+
     algorithm_dir: str = "rl"
+    """Subdirectory under ``outputs/`` where artefacts are saved."""
 
     constraint_coeffs: dict = field(default_factory=dict)
+    """Fixed penalty coefficients keyed by constraint name. Used by IPPO and
+    by the primal-dual trainer when ``constraint_mode="fixed"``."""
 
     gamma: float = 0.9999
+    """Discount factor for future rewards."""
+
     gae_lambda: float = 0.95
+    """Lambda parameter for Generalised Advantage Estimation."""
+
     clip_eps: float = 0.2
+    """PPO clipping parameter controlling the size of policy updates."""
+
     ent_coef: float = 0.003
+    """Entropy regularisation coefficient."""
+
     vf_coef: float = 0.25
+    """Weight of the value function loss term."""
+
     max_grad_norm: float = 0.5
+    """Maximum norm for gradient clipping."""
+
     init_log_std: float = 0.0
+    """Initial log standard deviation for Gaussian policies. Only relevant for
+    continuous action spaces."""
 
     agent_configs: object = None
+    """Required list of per-agent configuration dictionaries. Each entry must
+    include an ``agent_name`` and a ``devices`` list. See :doc:`/training` for
+    the full device schema."""

@@ -27,12 +27,27 @@ POLICY_VARIANTS = ("ippo", "mappo_homo", "mappo_het")
 
 @dataclass
 class TrainingConfig(BaseTrainingConfig):
-    """Hyperparameters for the primal-dual MARL trainer."""
+    """Hyperparameters for the primal-dual MARL trainer.
+
+    Inherits all fields from :class:`~sageflex.algorithms.config.BaseTrainingConfig`.
+    """
 
     algorithm: str = TRAINER_NAME
+    """Trainer identifier. Always ``"primal_dual_marl"``."""
+
     policy_variant: str = "mappo_het"
+    """Critic architecture — ``"ippo"`` (independent critics),
+    ``"mappo_homo"`` (single shared global critic), or ``"mappo_het"``
+    (shared-weight per-agent critic with device-type one-hot input)."""
+
     constraint_mode: str = "dual"
+    """How constraint penalties are applied. ``"dual"`` learns Lagrange
+    multipliers via projected subgradient ascent. ``"fixed"`` uses the
+    constant coefficients in ``constraint_coeffs`` throughout training."""
+
     network_name: str = "ieee13"
+    """Distribution network to load (e.g. ``"ieee13"``)."""
+
     # Override base defaults that differ for this trainer.
     num_agents: int = 10
     learning_rate: float = 5e-4
@@ -43,12 +58,20 @@ class TrainingConfig(BaseTrainingConfig):
     ent_coef: float = 0.005
 
     batch_size: int = 500
-    num_dual_iterations: int = 40
-    primal_steps_per_dual: int = 30
+    """Number of episodes collected per primal step."""
 
-    # One learning rate per constraint name; key must match env's constraint names.
-    # Constraints absent from this dict default to lr=0 (frozen dual variable).
+    num_dual_iterations: int = 40
+    """Number of outer loop iterations (dual variable updates). Each iteration
+    runs ``primal_steps_per_dual`` inner primal steps before updating the
+    multipliers."""
+
+    primal_steps_per_dual: int = 30
+    """Number of PPO rollout-and-update steps between each dual variable update."""
+
     constraint_lrs: dict = field(default_factory=dict)
+    """Per-constraint dual variable learning rates, keyed by constraint name.
+    Constraints absent from this dict (or with rate ``0.0``) have their
+    multiplier frozen. Only used when ``constraint_mode="dual"``."""
 
 def get_active_constraint_weights(config: TrainingConfig) -> dict:
     if str(config.constraint_mode).strip().lower() == "fixed":
