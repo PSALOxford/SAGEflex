@@ -74,7 +74,7 @@ def _defensive_copy(contract: BlockSignalContractSet) -> BlockSignalContractSet:
 def _normalize_required_signals(raw: Any, *, context: str) -> tuple[str, ...]:
     if not isinstance(raw, (list, tuple)):
         raise TypeError(f"{context} required_signals must be a list or tuple.")
-    deduped = tuple(dict.fromkeys(str(signal).strip() for signal in raw))
+    deduped = tuple(dict.fromkeys(str(signal) for signal in raw))
     if not deduped:
         raise ValueError(f"{context} required_signals must not be empty.")
     unknown = sorted(
@@ -100,7 +100,7 @@ def _coerce_contract_entry(
     if isinstance(raw_contract, BlockSignalContract):
         contract = raw_contract
     elif isinstance(raw_contract, dict):
-        raw_block_type = str(raw_contract.get("block_type", block_type)).strip()
+        raw_block_type = str(raw_contract.get("block_type", block_type))
         required_signals = raw_contract.get(
             "required_signals", raw_contract.get("signals")
         )
@@ -137,8 +137,7 @@ def _coerce_contract_entry(
     )
 
 
-def _coerce_contract_set(
-    variant: str,
+def _parse_contract_set_payload(
     raw_contract_set: Any,
     *,
     context: str,
@@ -146,12 +145,13 @@ def _coerce_contract_set(
     if isinstance(raw_contract_set, BlockSignalContractSet):
         contract_set = raw_contract_set
     elif isinstance(raw_contract_set, dict):
-        if "contracts" in raw_contract_set:
-            contracts_raw = raw_contract_set["contracts"]
-            raw_variant = raw_contract_set.get("variant", variant)
-            variant = str(raw_variant).strip()
-        else:
-            contracts_raw = raw_contract_set
+        if "variant" not in raw_contract_set:
+            raise ValueError(f"{context} must define a non-empty variant.")
+        if "contracts" not in raw_contract_set:
+            raise ValueError(f"{context} must define a contracts object.")
+        raw_variant = raw_contract_set["variant"]
+        variant = str(raw_variant).strip()
+        contracts_raw = raw_contract_set["contracts"]
         if not variant:
             raise ValueError(f"{context} must define a non-empty variant.")
         if not isinstance(contracts_raw, dict):
@@ -191,11 +191,14 @@ class RegistryBlockSignalContractProvider(BlockSignalContractProvider):
                 f"Unsupported block contract variant {variant!r}. "
                 f"Supported variants: {self.list_contract_set_variants()}"
             )
-        contract = _coerce_contract_set(
-            variant,
+        contract = _parse_contract_set_payload(
             self._registry[variant],
             context=f"Registry contract {variant!r}",
         )
+        if contract.variant != variant:
+            raise ValueError(
+                f"Registry contract key {variant!r} does not match payload variant {contract.variant!r}."
+            )
         return _defensive_copy(contract)
 
 
@@ -219,7 +222,7 @@ class JsonBlockSignalContractProvider(BlockSignalContractProvider):
             if not isinstance(raw, dict):
                 raise TypeError(f"Contract file {path} must contain a JSON object.")
             raw_variant = raw.get("variant", "")
-            variant = str(raw_variant).strip()
+            variant = str(raw_variant)
             if not variant:
                 raise ValueError(
                     f"Contract file {path} is missing non-empty 'variant'."
@@ -244,11 +247,14 @@ class JsonBlockSignalContractProvider(BlockSignalContractProvider):
             )
         path = variant_to_path[variant]
         raw = json.loads(path.read_text(encoding="utf-8"))
-        contract = _coerce_contract_set(
-            variant,
+        contract = _parse_contract_set_payload(
             raw,
             context=f"JSON contract file {path}",
         )
+        if contract.variant != variant:
+            raise ValueError(
+                f"JSON contract file {path} variant {contract.variant!r} does not match requested variant {variant!r}."
+            )
         return _defensive_copy(contract)
 
 
@@ -276,16 +282,20 @@ class EnvClassBlockSignalContractProvider(BlockSignalContractProvider):
 
         contracts: dict[str, BlockSignalContractSet] = {}
         for raw_variant, raw_contract_set in raw_map.items():
-            variant = str(raw_variant).strip()
+            variant = str(raw_variant)
             if not variant:
                 raise ValueError(
                     f"{self._env_class.__name__} defines an empty contract variant key."
                 )
-            contracts[variant] = _coerce_contract_set(
-                variant,
+            contract_set = _parse_contract_set_payload(
                 raw_contract_set,
                 context=f"{self._env_class.__name__} contract {variant!r}",
             )
+            if contract_set.variant != variant:
+                raise ValueError(
+                    f"{self._env_class.__name__} contract key {variant!r} does not match payload variant {contract_set.variant!r}."
+                )
+            contracts[variant] = contract_set
         return contracts
 
     def list_contract_set_variants(self) -> tuple[str, ...]:
