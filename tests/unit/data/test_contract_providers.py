@@ -17,9 +17,9 @@ from sageflex.data.dependencies import (
 )
 
 
-def _contract_set(version: str, required_signals: tuple[str, ...]) -> BlockSignalContractSet:
+def _contract_set(variant: str, required_signals: tuple[str, ...]) -> BlockSignalContractSet:
     return BlockSignalContractSet(
-        variant=version,
+        variant=variant,
         contracts={
             "battery": BlockSignalContract(
                 block_type="battery",
@@ -130,7 +130,10 @@ def test_json_provider_rejects_unknown_signal(tmp_path):
 def test_env_class_provider_reads_block_signal_contracts_attribute():
     class DummyEnv:
         BLOCK_SIGNAL_CONTRACTS = {
-            "v1": {"contracts": {"battery": ["import_price", "demand"]}},
+            "v1": {
+                "variant": "v1",
+                "contracts": {"battery": ["import_price", "demand"]},
+            },
         }
 
     provider = EnvClassBlockSignalContractProvider(DummyEnv)
@@ -160,4 +163,43 @@ def test_env_class_provider_missing_contract_map_raises():
 
     provider = EnvClassBlockSignalContractProvider(DummyEnv)
     with pytest.raises(ValueError, match="must define BLOCK_SIGNAL_CONTRACTS"):
+        provider.list_contract_set_variants()
+
+
+def test_json_provider_requires_variant_key(tmp_path):
+    (tmp_path / "v1.json").write_text(
+        json.dumps(
+            {
+                "contracts": {"battery": ["import_price", "demand"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    provider = JsonBlockSignalContractProvider(tmp_path)
+    with pytest.raises(ValueError, match="missing non-empty 'variant'"):
+        provider.list_contract_set_variants()
+
+
+def test_env_class_provider_requires_strict_contract_payload_shape():
+    class DummyEnv:
+        BLOCK_SIGNAL_CONTRACTS = {
+            "v1": {"battery": ["import_price", "demand"]},
+        }
+
+    provider = EnvClassBlockSignalContractProvider(DummyEnv)
+    with pytest.raises(ValueError, match="must define a non-empty variant"):
+        provider.list_contract_set_variants()
+
+
+def test_env_class_provider_rejects_variant_key_payload_mismatch():
+    class DummyEnv:
+        BLOCK_SIGNAL_CONTRACTS = {
+            "v1": {
+                "variant": "v2",
+                "contracts": {"battery": ["import_price", "demand"]},
+            },
+        }
+
+    provider = EnvClassBlockSignalContractProvider(DummyEnv)
+    with pytest.raises(ValueError, match="does not match payload variant"):
         provider.list_contract_set_variants()
