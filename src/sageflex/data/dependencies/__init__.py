@@ -5,8 +5,8 @@ from .block_contracts import (
     EnvClassBlockSignalContractProvider,
     JsonBlockSignalContractProvider,
     RegistryBlockSignalContractProvider,
-    get_contract_set_for_variant,
-    list_contract_set_variants,
+    get_contract_set,
+    list_contract_sets,
 )
 from .resolver import (
     resolve_block_signal_requirements,
@@ -29,8 +29,8 @@ __all__ = [
     "EnvClassBlockSignalContractProvider",
     "JsonBlockSignalContractProvider",
     "RegistryBlockSignalContractProvider",
-    "get_contract_set_for_variant",
-    "list_contract_set_variants",
+    "get_contract_set",
+    "list_contract_sets",
     "resolve_block_signal_requirements",
     "resolve_block_signal_requirements_for_contract",
     "CANONICAL_BLOCK_TYPES",

@@ -5,7 +5,7 @@ from __future__ import annotations
 import warnings
 from typing import Any
 
-from .block_contracts import DEFAULT_CONTRACT_VARIANT, get_contract_set_for_variant
+from .block_contracts import DEFAULT_CONTRACT_VARIANT, get_contract_set
 from .types import (
     CANONICAL_BLOCK_TYPES,
     CANONICAL_SIGNALS,
@@ -151,7 +151,7 @@ def _compose_contract_set_for_block_variants(
         raise ValueError("Default contract variant must be non-empty.")
 
     # load contract set for the default variant
-    base_contract_set = get_contract_set_for_variant(base_variant, provider=provider)
+    base_contract_set = get_contract_set(base_variant, provider=provider)
     composed_contracts = dict(base_contract_set.contracts)
 
     # apply any per-block overrides
@@ -176,7 +176,7 @@ def _compose_contract_set_for_block_variants(
     for block_type in used_block_types:
         selected_variant = overrides.get(block_type, base_variant)
         selected_by_block[block_type] = selected_variant
-        selected_set = get_contract_set_for_variant(selected_variant, provider=provider)
+        selected_set = get_contract_set(selected_variant, provider=provider)
         contract = selected_set.contracts.get(block_type)
         if contract is None:
             raise ValueError(

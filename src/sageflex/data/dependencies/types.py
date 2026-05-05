@@ -38,11 +38,11 @@ class BlockSignalContractSet:
 class BlockSignalContractProvider(Protocol):
     """Interface for retrieving variant-keyed block signal contracts."""
 
-    def get_contract_set_for_variant(self, variant: str) -> BlockSignalContractSet:
+    def get_contract_set(self, variant: str) -> BlockSignalContractSet:
         """Return a defensive copy of a contract set for ``variant``."""
         ...
 
-    def list_contract_set_variants(self) -> tuple[str, ...]:
+    def list_contract_sets(self) -> tuple[str, ...]:
         """Return supported variants in deterministic order."""
         ...
 

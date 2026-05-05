@@ -10,32 +10,32 @@ from sageflex.data.dependencies import (
     BlockSignalContract,
     BlockSignalContractSet,
     RegistryBlockSignalContractProvider,
-    get_contract_set_for_variant,
-    list_contract_set_variants,
+    get_contract_set,
+    list_contract_sets,
     resolve_block_signal_requirements,
     resolve_block_signal_requirements_for_contract,
 )
 
 
 def test_contract_registry_exposes_default_variant():
-    variants = list_contract_set_variants()
+    variants = list_contract_sets()
     assert DEFAULT_CONTRACT_VARIANT in variants
     assert variants == tuple(sorted(variants))
 
 
 def test_registry_provider_implements_protocol_surface():
     provider = RegistryBlockSignalContractProvider()
-    variants = provider.list_contract_set_variants()
+    variants = provider.list_contract_sets()
 
-    assert variants == list_contract_set_variants()
+    assert variants == list_contract_sets()
     assert (
-        provider.get_contract_set_for_variant(DEFAULT_CONTRACT_VARIANT).variant
+        provider.get_contract_set(DEFAULT_CONTRACT_VARIANT).variant
         == DEFAULT_CONTRACT_VARIANT
     )
 
 
 def test_default_contract_has_expected_required_signals():
-    contract_set = get_contract_set_for_variant()
+    contract_set = get_contract_set()
 
     assert set(contract_set.contracts["battery"].required_signals) == {
         "import_price",
@@ -58,23 +58,23 @@ def test_default_contract_has_expected_required_signals():
     }
 
 
-def test_get_contract_set_for_variant_returns_defensive_copy():
-    contract_a = get_contract_set_for_variant()
-    contract_b = get_contract_set_for_variant()
+def test_get_contract_set_returns_defensive_copy():
+    contract_a = get_contract_set()
+    contract_b = get_contract_set()
 
     assert contract_a is not contract_b
     assert contract_a.contracts is not contract_b.contracts
     assert contract_a.contracts["battery"] is not contract_b.contracts["battery"]
 
 
-def test_get_contract_set_for_variant_mutation_does_not_affect_registry_state():
-    contract = get_contract_set_for_variant()
+def test_get_contract_set_mutation_does_not_affect_registry_state():
+    contract = get_contract_set()
     contract.contracts["battery"] = BlockSignalContract(
         block_type="battery",
         required_signals=("import_price",),
     )
 
-    fresh = get_contract_set_for_variant()
+    fresh = get_contract_set()
     assert set(fresh.contracts["battery"].required_signals) == {
         "import_price",
         "export_price",
@@ -83,9 +83,9 @@ def test_get_contract_set_for_variant_mutation_does_not_affect_registry_state():
     }
 
 
-def test_get_contract_set_for_variant_unknown_value_lists_supported_variants():
+def test_get_contract_set_unknown_value_lists_supported_variants():
     with pytest.raises(ValueError, match="Supported variants"):
-        get_contract_set_for_variant("unknown-variant")
+        get_contract_set("unknown-variant")
 
 
 def test_resolver_battery_gen_mix_does_not_require_outdoor_temperature():

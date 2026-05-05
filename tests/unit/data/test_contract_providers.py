@@ -12,8 +12,8 @@ from sageflex.data.dependencies import (
     EnvClassBlockSignalContractProvider,
     JsonBlockSignalContractProvider,
     RegistryBlockSignalContractProvider,
-    get_contract_set_for_variant,
-    list_contract_set_variants,
+    get_contract_set,
+    list_contract_sets,
 )
 
 
@@ -36,20 +36,20 @@ def test_registry_provider_custom_registry_supports_sorted_variants():
             "v2": _contract_set("v2", ("import_price", "solar")),
         }
     )
-    assert provider.list_contract_set_variants() == ("v10", "v2")
-    assert list_contract_set_variants(provider=provider) == ("v10", "v2")
-    assert get_contract_set_for_variant("v2", provider=provider).variant == "v2"
+    assert provider.list_contract_sets() == ("v10", "v2")
+    assert list_contract_sets(provider=provider) == ("v10", "v2")
+    assert get_contract_set("v2", provider=provider).variant == "v2"
 
 
 def test_registry_provider_returns_defensive_copy():
     provider = RegistryBlockSignalContractProvider(
         registry={"v1": _contract_set("v1", ("import_price", "demand"))}
     )
-    contract = provider.get_contract_set_for_variant("v1")
+    contract = provider.get_contract_set("v1")
     contract.contracts["battery"] = BlockSignalContract(
         block_type="battery", required_signals=("import_price",)
     )
-    fresh = provider.get_contract_set_for_variant("v1")
+    fresh = provider.get_contract_set("v1")
     assert fresh.contracts["battery"].required_signals == ("import_price", "demand")
 
 
@@ -74,8 +74,8 @@ def test_json_provider_lists_variants_and_gets_contract(tmp_path):
     )
 
     provider = JsonBlockSignalContractProvider(tmp_path)
-    assert provider.list_contract_set_variants() == ("v1", "v2")
-    assert provider.get_contract_set_for_variant("v1").contracts["battery"].required_signals == (
+    assert provider.list_contract_sets() == ("v1", "v2")
+    assert provider.get_contract_set("v1").contracts["battery"].required_signals == (
         "import_price",
         "demand",
     )
@@ -93,7 +93,7 @@ def test_json_provider_unknown_variant_lists_supported_variants(tmp_path):
     )
     provider = JsonBlockSignalContractProvider(tmp_path)
     with pytest.raises(ValueError, match="Supported variants"):
-        provider.get_contract_set_for_variant("v999")
+        provider.get_contract_set("v999")
 
 
 def test_json_provider_duplicate_variants_raise(tmp_path):
@@ -109,7 +109,7 @@ def test_json_provider_duplicate_variants_raise(tmp_path):
     )
     provider = JsonBlockSignalContractProvider(tmp_path)
     with pytest.raises(ValueError, match="Duplicate contract variant"):
-        provider.list_contract_set_variants()
+        provider.list_contract_sets()
 
 
 def test_json_provider_rejects_unknown_signal(tmp_path):
@@ -124,7 +124,7 @@ def test_json_provider_rejects_unknown_signal(tmp_path):
     )
     provider = JsonBlockSignalContractProvider(tmp_path)
     with pytest.raises(ValueError, match="unknown signals"):
-        provider.get_contract_set_for_variant("v1")
+        provider.get_contract_set("v1")
 
 
 def test_env_class_provider_reads_block_signal_contracts_attribute():
@@ -137,8 +137,8 @@ def test_env_class_provider_reads_block_signal_contracts_attribute():
         }
 
     provider = EnvClassBlockSignalContractProvider(DummyEnv)
-    assert provider.list_contract_set_variants() == ("v1",)
-    assert provider.get_contract_set_for_variant("v1").contracts["battery"].required_signals == (
+    assert provider.list_contract_sets() == ("v1",)
+    assert provider.get_contract_set("v1").contracts["battery"].required_signals == (
         "import_price",
         "demand",
     )
@@ -153,8 +153,8 @@ def test_env_class_provider_uses_getter_if_present():
             }
 
     provider = EnvClassBlockSignalContractProvider(DummyEnv)
-    assert provider.list_contract_set_variants() == ("v2",)
-    assert provider.get_contract_set_for_variant("v2").variant == "v2"
+    assert provider.list_contract_sets() == ("v2",)
+    assert provider.get_contract_set("v2").variant == "v2"
 
 
 def test_env_class_provider_missing_contract_map_raises():
@@ -163,7 +163,7 @@ def test_env_class_provider_missing_contract_map_raises():
 
     provider = EnvClassBlockSignalContractProvider(DummyEnv)
     with pytest.raises(ValueError, match="must define BLOCK_SIGNAL_CONTRACTS"):
-        provider.list_contract_set_variants()
+        provider.list_contract_sets()
 
 
 def test_json_provider_requires_variant_key(tmp_path):
@@ -177,7 +177,7 @@ def test_json_provider_requires_variant_key(tmp_path):
     )
     provider = JsonBlockSignalContractProvider(tmp_path)
     with pytest.raises(ValueError, match="missing non-empty 'variant'"):
-        provider.list_contract_set_variants()
+        provider.list_contract_sets()
 
 
 def test_env_class_provider_requires_strict_contract_payload_shape():
@@ -188,7 +188,7 @@ def test_env_class_provider_requires_strict_contract_payload_shape():
 
     provider = EnvClassBlockSignalContractProvider(DummyEnv)
     with pytest.raises(ValueError, match="must define a non-empty variant"):
-        provider.list_contract_set_variants()
+        provider.list_contract_sets()
 
 
 def test_env_class_provider_rejects_variant_key_payload_mismatch():
@@ -202,4 +202,4 @@ def test_env_class_provider_rejects_variant_key_payload_mismatch():
 
     provider = EnvClassBlockSignalContractProvider(DummyEnv)
     with pytest.raises(ValueError, match="does not match payload variant"):
-        provider.list_contract_set_variants()
+        provider.list_contract_sets()

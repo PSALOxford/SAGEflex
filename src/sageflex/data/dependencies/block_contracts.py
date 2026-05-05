@@ -182,14 +182,14 @@ class RegistryBlockSignalContractProvider(BlockSignalContractProvider):
     ) -> None:
         self._registry = dict(_CONTRACT_REGISTRY if registry is None else registry)
 
-    def list_contract_set_variants(self) -> tuple[str, ...]:
+    def list_contract_sets(self) -> tuple[str, ...]:
         return tuple(sorted(self._registry))
 
-    def get_contract_set_for_variant(self, variant: str) -> BlockSignalContractSet:
+    def get_contract_set(self, variant: str) -> BlockSignalContractSet:
         if variant not in self._registry:
             raise ValueError(
                 f"Unsupported block contract variant {variant!r}. "
-                f"Supported variants: {self.list_contract_set_variants()}"
+                f"Supported variants: {self.list_contract_sets()}"
             )
         contract = _parse_contract_set_payload(
             self._registry[variant],
@@ -235,10 +235,10 @@ class JsonBlockSignalContractProvider(BlockSignalContractProvider):
             variant_to_path[variant] = path
         return variant_to_path
 
-    def list_contract_set_variants(self) -> tuple[str, ...]:
+    def list_contract_sets(self) -> tuple[str, ...]:
         return tuple(sorted(self._variant_to_path_map()))
 
-    def get_contract_set_for_variant(self, variant: str) -> BlockSignalContractSet:
+    def get_contract_set(self, variant: str) -> BlockSignalContractSet:
         variant_to_path = self._variant_to_path_map()
         if variant not in variant_to_path:
             raise ValueError(
@@ -298,10 +298,10 @@ class EnvClassBlockSignalContractProvider(BlockSignalContractProvider):
             contracts[variant] = contract_set
         return contracts
 
-    def list_contract_set_variants(self) -> tuple[str, ...]:
+    def list_contract_sets(self) -> tuple[str, ...]:
         return tuple(sorted(self._load_contract_map()))
 
-    def get_contract_set_for_variant(self, variant: str) -> BlockSignalContractSet:
+    def get_contract_set(self, variant: str) -> BlockSignalContractSet:
         contracts = self._load_contract_map()
         if variant not in contracts:
             raise ValueError(
@@ -314,16 +314,16 @@ class EnvClassBlockSignalContractProvider(BlockSignalContractProvider):
 _DEFAULT_PROVIDER = RegistryBlockSignalContractProvider()
 
 
-def list_contract_set_variants(
+def list_contract_sets(
     provider: BlockSignalContractProvider | None = None,
 ) -> tuple[str, ...]:
     """Return supported variants from the given provider."""
 
     resolved_provider = _DEFAULT_PROVIDER if provider is None else provider
-    return tuple(sorted(resolved_provider.list_contract_set_variants()))
+    return tuple(sorted(resolved_provider.list_contract_sets()))
 
 
-def get_contract_set_for_variant(
+def get_contract_set(
     variant: str = DEFAULT_CONTRACT_VARIANT,
     *,
     provider: BlockSignalContractProvider | None = None,
@@ -331,4 +331,4 @@ def get_contract_set_for_variant(
     """Resolve one contract set by variant from the given provider."""
 
     resolved_provider = _DEFAULT_PROVIDER if provider is None else provider
-    return resolved_provider.get_contract_set_for_variant(variant)
+    return resolved_provider.get_contract_set(variant)
