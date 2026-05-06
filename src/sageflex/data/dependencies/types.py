@@ -19,6 +19,8 @@ CANONICAL_SIGNALS: Final[tuple[SignalName, ...]] = (
 CANONICAL_BLOCK_TYPES: Final[tuple[BlockType, ...]] = ("battery", "heat_pump", "gen")
 
 
+# Note: dataclasses are frozen to ensure immutability and
+# to allow `_defensive_copy()`ing without worrying about nested mutability.
 @dataclass(frozen=True)
 class BlockSignalContract:
     """Signal requirements for one block type."""
