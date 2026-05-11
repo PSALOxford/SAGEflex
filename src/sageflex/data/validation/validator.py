@@ -432,9 +432,9 @@ def _validate_overlap_and_episode_coverage(
     signal_dfs: dict[str, pd.DataFrame],
     required_signals: list[str],
     devices: list[str],
-    episode_length: int,
-    time_axis_type: str,
-    cadence: int,
+    episode_length: int,  # number of time steps required for one episode
+    time_axis_type: str,  # either "datetime" or "index"
+    cadence: int,  # can be minutes for datetime axis or index step for index axis
     report: ValidationReport,
 ) -> dict[str, Any]:
     def times_for(signal: str, device: str) -> pd.Index:
