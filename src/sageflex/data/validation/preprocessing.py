@@ -10,8 +10,7 @@ import pandas as pd
 
 
 class ReportLike(Protocol):
-    def add_error(self, message: str) -> None:
-        ...
+    def add_error(self, message: str) -> None: ...
 
 
 SignalDataFrames = dict[str, pd.DataFrame]
@@ -33,8 +32,7 @@ class PreprocessStep(Protocol):
         step_config: dict[str, Any],
         ctx: PreprocessContext,
         report: ReportLike,
-    ) -> SignalDataFrames:
-        ...
+    ) -> SignalDataFrames: ...
 
 
 StepRegistry = dict[str, PreprocessStep]
@@ -90,10 +88,14 @@ def _resample_index_signal_df(
             "time": np.arange(n_days * target_steps_per_day, dtype=int),
         }
         if device_id != "__site__":
-            out_data["device_id"] = np.array([device_id] * (n_days * target_steps_per_day))
+            out_data["device_id"] = np.array(
+                [device_id] * (n_days * target_steps_per_day)
+            )
 
         for value_col in value_cols:
-            values = pd.to_numeric(grp[value_col], errors="coerce").to_numpy(dtype=float)
+            values = pd.to_numeric(grp[value_col], errors="coerce").to_numpy(
+                dtype=float
+            )
             if np.isnan(values).any():
                 report.add_error(
                     f"Preprocessing error in file [{file_name}] signal [{signal_name}] device [{device_id}]: "
@@ -196,7 +198,9 @@ def _step_synthesize_demand_from_price_solar(
         return signal_dfs
 
     base_shape = merged["import_price"].to_numpy(dtype=float) / max_import
-    solar_max_by_device = merged.groupby("device_id", sort=False)["solar"].transform("max")
+    solar_max_by_device = merged.groupby("device_id", sort=False)["solar"].transform(
+        "max"
+    )
     demand_scaler = solar_max_by_device.to_numpy(dtype=float) * 0.3
     demand = base_shape * demand_scaler
 
@@ -253,15 +257,23 @@ def _normalize_pipeline(
     report: ReportLike,
 ) -> list[dict[str, Any]]:
     pipeline = preprocessing.get("pipeline")
+    normalized: list[dict[str, Any]] = []
+
+    if pipeline is None:
+        report.add_error(
+            "manifest.preprocessing.pipeline is required when manifest.preprocessing is provided."
+        )
+        return []
+
     if pipeline is not None:
         if not isinstance(pipeline, list):
             report.add_error("manifest.preprocessing.pipeline must be a list.")
             return []
-        normalized: list[dict[str, Any]] = []
+
         for idx, raw_step in enumerate(pipeline):
             if not isinstance(raw_step, dict):
                 report.add_error(
-                    f"manifest.preprocessing.pipeline[{idx}] must be an object."
+                    f"manifest.preprocessing.pipeline[{idx}] must be a dictionary."
                 )
                 continue
             step_name = str(raw_step.get("name", "")).strip()
@@ -272,17 +284,6 @@ def _normalize_pipeline(
                 continue
             step_cfg = {k: v for k, v in raw_step.items() if k != "name"}
             normalized.append({"name": step_name, "config": step_cfg})
-        return normalized
-
-    # Backward-compatible shape:
-    # preprocessing: {resample_to_episode_length: {...}, synthesize_demand_from_price_solar: {...}}
-    normalized = []
-    for key in ("resample_to_episode_length", "synthesize_demand_from_price_solar"):
-        cfg = preprocessing.get(key)
-        if isinstance(cfg, dict) and bool(cfg.get("enabled", False)):
-            step_cfg = dict(cfg)
-            step_cfg.pop("enabled", None)
-            normalized.append({"name": key, "config": step_cfg})
     return normalized
 
 
