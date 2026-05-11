@@ -2,36 +2,28 @@
 
 from __future__ import annotations
 
-import importlib.util
+from importlib.resources import as_file, files
 import json
+import runpy
 import shutil
-import sys
 from pathlib import Path
+from typing import Any
 
 import pandas as pd
 
+from sageflex.data.validation import validator as validator_module
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-VALIDATOR_PATH = REPO_ROOT / "src/sageflex/data/validation/validator.py"
-TOY_DATETIME = REPO_ROOT / "src/sageflex/data/validation/toy_data"
-TOY_INDEX = REPO_ROOT / "src/sageflex/data/validation/toy_data_index"
-TOY_INVALID_ROOT = REPO_ROOT / "src/sageflex/data/validation"
+VALIDATION_RESOURCES = files("sageflex.data.validation")
+TOY_DATETIME = VALIDATION_RESOURCES.joinpath("toy_data")
+TOY_INDEX = VALIDATION_RESOURCES.joinpath("toy_data_index")
+TOY_INVALID_ROOT = VALIDATION_RESOURCES
 TOY_AGENT_CONFIG = TOY_DATETIME / "agent_config.py"
 
 
-def _load_validator_module():
-    spec = importlib.util.spec_from_file_location("sageflex_data_validator", VALIDATOR_PATH)
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Could not load validator module spec")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-def _copy_dataset(src_dir: Path, tmp_path: Path, name: str) -> Path:
+def _copy_dataset(src_dir: Any, tmp_path: Path, name: str) -> Path:
     dst = tmp_path / name
-    shutil.copytree(src_dir, dst)
+    with as_file(src_dir) as src_path:
+        shutil.copytree(src_path, dst)
     return dst
 
 
@@ -42,18 +34,15 @@ def _load_json(path: Path) -> dict:
 def _write_json(path: Path, data: dict) -> None:
     path.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
+
 def _default_agent_configs() -> list[dict]:
     return _load_agent_configs(TOY_AGENT_CONFIG)
 
 
-def _load_agent_configs(config_path: Path) -> list[dict]:
-    spec = importlib.util.spec_from_file_location("toy_agent_config", config_path)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"Could not load toy agent config module spec: {config_path}")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    config = getattr(module, "config", None)
+def _load_agent_configs(config_path: Any) -> list[dict]:
+    with as_file(config_path) as local_config_path:
+        module_ns = runpy.run_path(str(local_config_path))
+    config = module_ns.get("config")
     if not isinstance(config, dict) or not isinstance(config.get("agent_configs"), list):
         raise RuntimeError(
             f"{config_path} must define config['agent_configs'] as a list"
@@ -61,7 +50,7 @@ def _load_agent_configs(config_path: Path) -> list[dict]:
     return config["agent_configs"]
 
 
-validator = _load_validator_module()
+validator = validator_module
 
 
 def test_validator_accepts_datetime_toy_dataset(tmp_path: Path):
@@ -216,32 +205,34 @@ def test_validator_uses_default_manifest_when_missing(tmp_path: Path):
 
 
 def test_each_toy_dataset_has_standalone_agent_config() -> None:
-    for dataset in sorted(TOY_INVALID_ROOT.glob("toy_data*")):
-        if not dataset.is_dir():
-            continue
-        config_path = dataset / "agent_config.py"
-        assert config_path.exists(), f"Missing standalone agent config: {config_path}"
-        configs = _load_agent_configs(config_path)
-        assert len(configs) > 0, f"agent_configs list is empty in {config_path}"
+    with as_file(TOY_INVALID_ROOT) as root_dir:
+        for dataset in sorted(root_dir.glob("toy_data*")):
+            if not dataset.is_dir():
+                continue
+            config_path = dataset / "agent_config.py"
+            assert config_path.exists(), f"Missing standalone agent config: {config_path}"
+            configs = _load_agent_configs(config_path)
+            assert len(configs) > 0, f"agent_configs list is empty in {config_path}"
 
 
 def test_validator_invalid_examples_fail_with_expected_reason():
-    invalid_dirs = sorted(TOY_INVALID_ROOT.glob("toy_data_invalid_*"))
-    assert invalid_dirs, "No invalid toy datasets found"
+    with as_file(TOY_INVALID_ROOT) as root_dir:
+        invalid_dirs = sorted(root_dir.glob("toy_data_invalid_*"))
+        assert invalid_dirs, "No invalid toy datasets found"
 
-    for dataset in invalid_dirs:
-        expected_path = dataset / "EXPECTED_ERROR.txt"
-        assert expected_path.exists(), f"Missing EXPECTED_ERROR.txt in {dataset}"
-        expected_substring = expected_path.read_text(encoding="utf-8").strip()
+        for dataset in invalid_dirs:
+            expected_path = dataset / "EXPECTED_ERROR.txt"
+            assert expected_path.exists(), f"Missing EXPECTED_ERROR.txt in {dataset}"
+            expected_substring = expected_path.read_text(encoding="utf-8").strip()
 
-        report = validator.validate_dataset(
-            dataset, agent_configs=_load_agent_configs(dataset / "agent_config.py")
-        )
+            report = validator.validate_dataset(
+                dataset, agent_configs=_load_agent_configs(dataset / "agent_config.py")
+            )
 
-        assert not report.ok, f"{dataset.name} unexpectedly passed validation"
-        assert any(
-            expected_substring in err for err in report.errors
-        ), f"{dataset.name} did not report expected error: {expected_substring}"
+            assert not report.ok, f"{dataset.name} unexpectedly passed validation"
+            assert any(
+                expected_substring in err for err in report.errors
+            ), f"{dataset.name} did not report expected error: {expected_substring}"
 
 
 def test_validator_preprocess_resample_before_validation(tmp_path: Path):
