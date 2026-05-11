@@ -213,8 +213,8 @@ class JsonBlockSignalContractProvider(BlockSignalContractProvider):
 
     def _variant_to_path_map(self) -> dict[str, Path]:
         if not self._contracts_dir.exists():
-            raise ValueError(
-                f"Contracts directory does not exist: {self._contracts_dir}"
+            raise FileNotFoundError(
+                f"Contracts directory {self._contracts_dir} does not exist."
             )
         variant_to_path: dict[str, Path] = {}
         for path in sorted(self._contracts_dir.glob(self._glob_pattern)):
