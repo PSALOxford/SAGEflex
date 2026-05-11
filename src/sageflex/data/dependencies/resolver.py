@@ -249,24 +249,9 @@ def resolve_block_signal_requirements_for_contract(
     # This implementation assumes there is no formal definition (e.g. classes or type hints)
     # for the structure of agent_configs.
     for agent_idx, agent_cfg in enumerate(agent_configs):
-        # TODO: Are these checks performed somewhere else?? If so, this is redundant
-        # Check that agent_cfg is a dict
-        if not isinstance(agent_cfg, dict):
-            raise TypeError(f"agent_configs[{agent_idx}] must be a dict.")
-
         # Extract agent name and default with warning when missing/empty.
         agent_name = _resolve_agent_name(agent_cfg, agent_idx)
-
-        # Check that "devices" exists and is a non-empty list
-        if "devices" not in agent_cfg:
-            raise ValueError(
-                f"agent_configs[{agent_idx}] must define a 'devices' list."
-            )
         raw_devices = agent_cfg["devices"]
-        if not isinstance(raw_devices, list) or len(raw_devices) == 0:
-            raise ValueError(
-                f"agent_configs[{agent_idx}]['devices'] must be a non-empty list."
-            )
 
         # Track counts of each block type for default device naming
         per_type_counts: dict[BlockType, int] = {
@@ -276,11 +261,6 @@ def resolve_block_signal_requirements_for_contract(
         }
         # Iterate over devices for this agent
         for local_idx, device_cfg in enumerate(raw_devices):
-            if not isinstance(device_cfg, dict):
-                raise TypeError(
-                    f"agent_configs[{agent_idx}]['devices'][{local_idx}] must be a dict."
-                )
-
             # Extract and validate block type
             block_type = _parse_block_type(device_cfg.get("type"))
             default_name = f"{block_type}_{per_type_counts[block_type]}"  # e.g. "battery_0", "heat_pump_1", etc.
