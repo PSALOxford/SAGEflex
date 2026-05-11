@@ -250,16 +250,18 @@ def test_validator_preprocess_resample_before_validation(tmp_path: Path):
     manifest = _load_json(manifest_path)
     manifest["episode_length"] = 8
     manifest["preprocessing"] = {
-        "resample_to_episode_length": {
-            "enabled": True,
-            "target_steps_per_day": 8,
-            "source_steps_per_day": {
-                "price": 4,
-                "demand": 4,
-                "solar": 4,
-                "temperature": 4,
-            },
-        }
+        "pipeline": [
+            {
+                "name": "resample_to_episode_length",
+                "target_steps_per_day": 8,
+                "source_steps_per_day": {
+                    "price": 4,
+                    "demand": 4,
+                    "solar": 4,
+                    "temperature": 4,
+                },
+            }
+        ]
     }
     _write_json(manifest_path, manifest)
 
@@ -273,14 +275,16 @@ def test_validator_preprocess_synthesises_demand_before_schema_checks(tmp_path: 
     manifest_path = dataset / "manifest.json"
     manifest = _load_json(manifest_path)
     manifest["preprocessing"] = {
-        "synthesize_demand_from_price_solar": {
-            "enabled": True,
-            "seed": 42,
-            "randomize": True,
-            "min_factor": 0.7,
-            "max_factor": 1.3,
-            "clip_nonnegative": True,
-        }
+        "pipeline": [
+            {
+                "name": "synthesize_demand_from_price_solar",
+                "seed": 42,
+                "randomize": True,
+                "min_factor": 0.7,
+                "max_factor": 1.3,
+                "clip_nonnegative": True,
+            }
+        ]
     }
     _write_json(manifest_path, manifest)
 
@@ -329,3 +333,66 @@ def test_validator_preprocess_pipeline_list_form(tmp_path: Path):
 
     report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
     assert report.ok
+
+
+def test_validator_preprocess_pipeline_order_is_semantic(tmp_path: Path):
+    dataset_ok = _copy_dataset(TOY_INDEX, tmp_path, "pipeline_order_ok")
+    manifest_ok_path = dataset_ok / "manifest.json"
+    manifest_ok = _load_json(manifest_ok_path)
+    manifest_ok["episode_length"] = 8
+    manifest_ok["preprocessing"] = {
+        "pipeline": [
+            {
+                "name": "resample_to_episode_length",
+                "target_steps_per_day": 8,
+                "source_steps_per_day": {
+                    "price": 4,
+                    "solar": 4,
+                    "temperature": 4,
+                },
+            },
+            {
+                "name": "synthesize_demand_from_price_solar",
+                "seed": 42,
+                "randomize": True,
+                "min_factor": 0.7,
+                "max_factor": 1.3,
+                "clip_nonnegative": True,
+            },
+        ]
+    }
+    _write_json(manifest_ok_path, manifest_ok)
+    report_ok = validator.validate_dataset(dataset_ok, agent_configs=_default_agent_configs())
+    assert report_ok.ok
+
+    dataset_bad = _copy_dataset(TOY_INDEX, tmp_path, "pipeline_order_bad")
+    manifest_bad_path = dataset_bad / "manifest.json"
+    manifest_bad = _load_json(manifest_bad_path)
+    manifest_bad["episode_length"] = 8
+    manifest_bad["preprocessing"] = {
+        "pipeline": [
+            {
+                "name": "synthesize_demand_from_price_solar",
+                "seed": 42,
+                "randomize": True,
+                "min_factor": 0.7,
+                "max_factor": 1.3,
+                "clip_nonnegative": True,
+            },
+            {
+                "name": "resample_to_episode_length",
+                "target_steps_per_day": 8,
+                "source_steps_per_day": {
+                    "price": 4,
+                    "solar": 4,
+                    "temperature": 4,
+                },
+            },
+        ]
+    }
+    _write_json(manifest_bad_path, manifest_bad)
+    report_bad = validator.validate_dataset(
+        dataset_bad, agent_configs=_default_agent_configs()
+    )
+    assert not report_bad.ok
+    assert any("Insufficient contiguous overlap" in e for e in report_bad.errors)
