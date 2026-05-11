@@ -13,6 +13,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
@@ -391,36 +392,32 @@ def _validate_device_sets(
     return canonical_devices
 
 
-def _has_contiguous_run_datetime(
-    index: pd.DatetimeIndex, freq: pd.Timedelta, n: int
-) -> bool:
-    if len(index) < n:
+def _has_n_consecutive_true(mask: Any, run_len: int) -> bool:
+    arr = np.asarray(mask, dtype=np.bool_)
+    if run_len <= 0:
+        return True
+    if arr.size < run_len:
         return False
-    run = 1
-    diffs = index.to_series().diff().iloc[1:]
-    for delta in diffs:
-        if delta == freq:
-            run += 1
-            if run >= n:
-                return True
-        else:
-            run = 1
-    return False
+
+    # Find starts/ends of True runs via transitions in a padded boolean array.
+    padded = np.concatenate(([False], arr, [False]))
+    transitions = np.diff(padded.astype(np.int8))
+    starts = np.flatnonzero(transitions == 1)
+    ends = np.flatnonzero(transitions == -1)
+    return bool(np.any((ends - starts) >= run_len))
 
 
-def _has_contiguous_run_index(index: pd.Index, step: int, n: int) -> bool:
-    if len(index) < n:
+def _has_contiguous_run(index: pd.Index, *, expected_delta: Any, n_points: int) -> bool:
+    if n_points <= 0:
+        return True
+    if len(index) < n_points:
         return False
-    run = 1
+    if n_points == 1:
+        return True
+
     diffs = index.to_series().diff().iloc[1:]
-    for delta in diffs:
-        if int(delta) == step:
-            run += 1
-            if run >= n:
-                return True
-        else:
-            run = 1
-    return False
+    matches = diffs == expected_delta
+    return _has_n_consecutive_true(matches.to_numpy(), run_len=n_points - 1)
 
 
 def _format_time_value(value: Any) -> str | int | None:
@@ -468,13 +465,17 @@ def _validate_overlap_and_episode_coverage(
 
         if time_axis_type == "datetime":
             common_dt = pd.DatetimeIndex(common).sort_values()
-            ok = _has_contiguous_run_datetime(
-                common_dt, freq=pd.Timedelta(minutes=cadence), n=episode_length
+            ok = _has_contiguous_run(
+                common_dt,
+                expected_delta=pd.Timedelta(minutes=cadence),
+                n_points=episode_length,
             )
             cadence_text = f"{cadence} minute resolution"
         else:
             common_idx = pd.Index(common).astype(int).sort_values()
-            ok = _has_contiguous_run_index(common_idx, step=cadence, n=episode_length)
+            ok = _has_contiguous_run(
+                common_idx, expected_delta=cadence, n_points=episode_length
+            )
             cadence_text = f"index step={cadence}"
 
         if not ok:
