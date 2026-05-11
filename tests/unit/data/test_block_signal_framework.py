@@ -6,10 +6,9 @@ They are marked xfail because the current validator/provider path is still v0.1/
 
 from __future__ import annotations
 
-import importlib.util
+from importlib.resources import as_file, files
 import json
 import shutil
-import sys
 from pathlib import Path
 
 import pandas as pd
@@ -17,27 +16,15 @@ import pytest
 
 from sageflex.data.dependencies import resolve_block_signal_requirements
 from sageflex.data.providers import InMemoryEpisodeProvider
+from sageflex.data.validation import validator as validator_module
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-VALIDATOR_PATH = REPO_ROOT / "src/sageflex/data/validation/validator.py"
-TOY_DATETIME = REPO_ROOT / "src/sageflex/data/validation/toy_data"
-
-
-def _load_validator_module():
-    spec = importlib.util.spec_from_file_location(
-        "sageflex_data_validator", VALIDATOR_PATH
-    )
-    if spec is None or spec.loader is None:
-        raise RuntimeError("Could not load validator module spec")
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+TOY_DATETIME = files("sageflex.data.validation").joinpath("toy_data")
 
 
-def _copy_dataset(src_dir: Path, tmp_path: Path, name: str) -> Path:
+def _copy_dataset(src_dir, tmp_path: Path, name: str) -> Path:
     dst = tmp_path / name
-    shutil.copytree(src_dir, dst)
+    with as_file(src_dir) as src_path:
+        shutil.copytree(src_path, dst)
     return dst
 
 
@@ -83,9 +70,6 @@ def _battery_hp_agent_configs() -> list[dict]:
     ]
 
 
-validator = _load_validator_module()
-
-
 def test_manifest_schema_requires_block_contract_metadata(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_contract_metadata")
     manifest_path = dataset / "manifest.json"
@@ -96,7 +80,7 @@ def test_manifest_schema_requires_block_contract_metadata(tmp_path: Path):
     manifest.pop("signal_units", None)
     _write_json(manifest_path, manifest)
 
-    report = validator.validate_dataset(
+    report = validator_module.validate_dataset(
         dataset,
         agent_configs=_battery_hp_agent_configs(),
     )
@@ -121,7 +105,7 @@ def test_block_aware_validation_allows_missing_temperature_for_non_hp_devices(
     (dataset / "temperature.csv").unlink(missing_ok=True)
 
     # Target behavior: should pass because no device requires outdoor_temp.
-    report = validator.validate_dataset(
+    report = validator_module.validate_dataset(
         dataset,
         agent_configs=_battery_gen_agent_configs(),
     )
@@ -141,7 +125,7 @@ def test_block_aware_validation_requires_temperature_for_heat_pumps(tmp_path: Pa
 
     (dataset / "temperature.csv").unlink(missing_ok=True)
 
-    report = validator.validate_dataset(
+    report = validator_module.validate_dataset(
         dataset,
         agent_configs=_battery_hp_agent_configs(),
     )
@@ -167,7 +151,7 @@ def test_overlap_checks_ignore_non_required_temperature_signal(tmp_path: Path):
     temp_df.to_csv(temp_path, index=False)
 
     # Target behavior: should still pass because no device requires outdoor_temp.
-    report = validator.validate_dataset(
+    report = validator_module.validate_dataset(
         dataset,
         agent_configs=_battery_gen_agent_configs(),
     )
