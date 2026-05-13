@@ -6,6 +6,7 @@ release = "0.1.0"
 extensions = [
     "autoapi.extension",
     "myst_nb",
+    "sphinxcontrib.mermaid",
     "sphinx.ext.intersphinx",
     "sphinx.ext.mathjax",
     "sphinx.ext.napoleon",
@@ -33,10 +34,10 @@ autoapi_options = [
 ]
 autoapi_own_page_level = "module"
 autoapi_ignore = [
-    "*/src/test.py",        # top-level script, not public API
-    "*/src/train.py",       # top-level script, not public API
-    "*/networks/*",         # internal power-flow implementation with cross-package relative imports
-    "*/envs/powerflow/*",   # wraps networks with deep relative imports autoapi can't resolve
+    "*/src/test.py",  # top-level script, not public API
+    "*/src/train.py",  # top-level script, not public API
+    "*/networks/*",  # internal power-flow implementation with cross-package relative imports
+    "*/envs/powerflow/*",  # wraps networks with deep relative imports autoapi can't resolve
 ]
 
 # myst-nb: notebooks already have output, skip re-execution
