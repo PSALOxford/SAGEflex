@@ -101,6 +101,9 @@ agent_configs=[
 
 `net_index` (optional) connects a device to a node in the distribution network model.
 
+If you are supplying custom time-series data, run the validation workflow before training:
+see [Data Validation](data-validation.md).
+
 ## Outputs
 
 After training completes, the runner saves artefacts under `outputs/<algorithm_dir>/`:
@@ -144,5 +147,3 @@ A rollout plot for a specific test day is saved to `outputs/rl/figures/` (skippe
 ```bash
 uv run src/test.py --config conf/ippo_hems.py --data-idx 5
 ```
-
-

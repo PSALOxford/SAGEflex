@@ -62,6 +62,7 @@ SAGEflex is under active development. APIs, environments, and experiment configu
 
 installation
 training
+data-validation
 ```
 
 ```{toctree}
