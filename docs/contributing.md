@@ -110,3 +110,77 @@ The port can be overridden with the `PORT` environment variable:
 ```shell
 PORT=9000 ./ci/preview_docs.sh
 ```
+
+## Preparing a release
+
+1. Update the version in `pyproject.toml` and `docs/conf.py` to the new version
+   string (e.g. `0.2.0`).
+
+2. Commit the version bump:
+
+   ```shell
+   git commit -m "Bump version to 0.2.0"
+   ```
+
+3. Tag the commit and push both the commit and the tag:
+
+   ```shell
+   git tag v0.2.0
+   git push origin main --tags
+   ```
+
+   Pushing a `v*` tag triggers the **Publish to TestPyPI** workflow automatically.
+   Check the Actions tab to confirm it completes successfully and that the package
+   installs cleanly from TestPyPI before proceeding.
+
+4. Create a GitHub release from the tag:
+
+   ```shell
+   gh release create v0.2.0 --title "v0.2.0" --generate-notes
+   ```
+
+   `--generate-notes` populates the release body with an auto-generated changelog
+   based on merged pull requests since the previous release. Edit the release on
+   GitHub afterwards if you want to add a summary or highlight breaking changes.
+
+5. When ready to publish to PyPI, manually dispatch the **Publish to PyPI** workflow.
+
+## Updating dependencies
+
+To update a single package without touching anything else:
+
+```shell
+uv lock --upgrade-package <package>
+```
+
+To upgrade all dependencies to their latest allowed versions:
+
+```shell
+uv lock --upgrade
+```
+
+### Upgrading JAX
+
+JAX releases frequently and Flax must be updated in lockstep — Flax pins tightly
+to specific JAX versions and will silently misbehave or error if the versions are
+mismatched.
+
+`pyproject.toml` pins JAX with a minor-version constraint (e.g. `jax==0.9.*`).
+When moving to a new minor version:
+
+1. Update the JAX constraint in `pyproject.toml` (e.g. `jax==0.10.*`).
+2. Check the [Flax changelog](https://github.com/google/flax/blob/main/CHANGELOG.md)
+   for the minimum Flax version that supports the new JAX release, and add an
+   explicit lower-bound pin for Flax (e.g. `flax>=0.10.2`).
+3. Regenerate the lockfile:
+
+   ```shell
+   uv lock
+   ```
+
+4. Run the full test suite and smoke training run to catch any API changes:
+
+   ```shell
+   bash ci/tests.sh
+   uv run src/train.py --config conf/ippo_hems_smoke.py
+   ```
