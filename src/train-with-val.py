@@ -49,6 +49,12 @@ def main():
         required=True,
         help="Path to dataset directory containing training and evaluation data.",
     )
+    parser.add_argument(
+        "--no-validate",
+        action="store_true",
+        default=False,
+        help="Skip dataset validation before training (not recommended)",
+    )
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -63,23 +69,26 @@ def main():
     print(" | ".join(summary))
 
     # Validate dataset before training
-    print(f"Validating dataset at {args.dataset}...")
-    val_t0 = time.perf_counter()
-    report = validate_dataset(args.dataset, agent_configs=config.agent_configs)
-    val_secs = time.perf_counter() - val_t0
-    if report.ok:
-        print(f"Dataset validation passed. ({val_secs:.2f}s)")
-        if report.warnings:
-            print("Validation warnings:")
-            for warning in report.warnings:
-                print(f"  - {warning}")
+    if not args.no_validate:
+        print(f"Validating dataset at {args.dataset}...")
+        val_t0 = time.perf_counter()
+        report = validate_dataset(args.dataset, agent_configs=config.agent_configs)
+        val_secs = time.perf_counter() - val_t0
+        if report.ok:
+            print(f"Dataset validation passed. ({val_secs:.2f}s)")
+            if report.warnings:
+                print("Validation warnings:")
+                for warning in report.warnings:
+                    print(f"  - {warning}")
+        else:
+            print(f"Dataset validation failed after {val_secs:.2f}s with errors:")
+            for error in report.errors:
+                print(f"  - {error}")
+            raise ValueError(
+                "Dataset validation failed. Please fix the errors and try again."
+            )
     else:
-        print(f"Dataset validation failed after {val_secs:.2f}s with errors:")
-        for error in report.errors:
-            print(f"  - {error}")
-        raise ValueError(
-            "Dataset validation failed. Please fix the errors and try again."
-        )
+        print("Skipping dataset validation as per --no-validate flag (not recommended)")
 
     # Build trainer
     if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
