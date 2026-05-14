@@ -616,6 +616,7 @@ def validate_dataset(
         return report
 
     for signal, df in signal_dfs.items():
+        print(f"    Validating signal [{signal}] with {len(df)} rows...")
         _validate_rows_against_schema(signal, df, report)
         _validate_numeric_columns(signal, df, report)
         _parse_and_validate_time_axis(signal, df, time_axis_type, timezone, report)
