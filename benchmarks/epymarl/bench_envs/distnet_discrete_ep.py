@@ -2,9 +2,10 @@
 Discrete-action IEEE13 DistNet battery environment for EPyMARL.
 
 This is a small CPU/Gymnasium mirror of the SAGEflex DistNet battery setup:
-  - 5 agents, one battery per agent
+  - N agents, one battery per agent
   - IEEE13 three-phase feeder power flow via Network_3ph_pf.py
   - 5 discrete battery actions {-1, -0.5, 0, 0.5, 1.0} x max_power
+  - Per-device power scales as 80 * 5 / N to keep total flexible load stable
 
 The NumPy power-flow module is imported by file path so the EPyMARL conda
 environment does not need JAX or the full sageflex package import side effects.
@@ -22,6 +23,7 @@ from gymnasium.envs.registration import register
 from .hems_discrete_ep import (
     ACTION_MULTS,
     CHARGE_EFF,
+    DATA_SIZE,
     DEG_COST_COEFF,
     DISCHARGE_EFF,
     DT,
@@ -34,6 +36,7 @@ NETWORK_PF_PATH = REPO_ROOT / "src" / "sageflex" / "networks" / "Network_3ph_pf.
 
 DEFAULT_NET_INDICES = [0, 5, 14, 23, 31]
 BASE_LOAD_SCALE = 0.2
+BASE_N_AGENTS = 5
 CAPACITY_SCALER = 80.0
 V_MIN = 0.95
 V_MAX = 1.05
@@ -60,6 +63,21 @@ def _scale_batteries(bat_params: list[dict], capacity_scaler: float) -> list[dic
     return scaled
 
 
+def _tile_batteries(n_agents: int) -> list[dict]:
+    return [dict(_BAT_5[i % len(_BAT_5)]) for i in range(int(n_agents))]
+
+
+def _tile_net_indices(n_agents: int) -> np.ndarray:
+    return np.asarray(
+        [DEFAULT_NET_INDICES[i % len(DEFAULT_NET_INDICES)] for i in range(int(n_agents))],
+        dtype=np.int32,
+    )
+
+
+def _default_capacity_scaler(n_agents: int) -> float:
+    return CAPACITY_SCALER * BASE_N_AGENTS / max(int(n_agents), 1)
+
+
 def _load_network_cls():
     os.environ.setdefault("MPLCONFIGDIR", "/tmp/matplotlib")
     Path(os.environ["MPLCONFIGDIR"]).mkdir(parents=True, exist_ok=True)
@@ -73,7 +91,7 @@ def _load_network_cls():
 
 class DistNetBatteryEnv(HEMSBatteryEnv):
     """
-    5-battery IEEE13 environment compatible with EPyMARL's gymma wrapper.
+    IEEE13 battery environment compatible with EPyMARL's gymma wrapper.
     """
 
     def __init__(
@@ -87,10 +105,11 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
         v_min: float = V_MIN,
         v_max: float = V_MAX,
         base_load_scale: float = BASE_LOAD_SCALE,
-        capacity_scaler: float = CAPACITY_SCALER,
+        capacity_scaler: float | None = None,
+        data_size: int = DATA_SIZE,
     ):
         self.net_indices = np.asarray(
-            net_indices if net_indices is not None else DEFAULT_NET_INDICES,
+            net_indices if net_indices is not None else _tile_net_indices(n_agents),
             dtype=np.int32,
         )
         if len(self.net_indices) != int(n_agents):
@@ -98,9 +117,13 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
         self.v_min = float(v_min)
         self.v_max = float(v_max)
         self.base_load_scale = float(base_load_scale)
-        self.capacity_scaler = float(capacity_scaler)
+        self.capacity_scaler = (
+            float(capacity_scaler)
+            if capacity_scaler is not None
+            else _default_capacity_scaler(n_agents)
+        )
         self._v_local_pu = np.ones(int(n_agents), dtype=np.float32)
-        raw_bat_params = bat_params if bat_params is not None else _BAT_5[:n_agents]
+        raw_bat_params = bat_params if bat_params is not None else _tile_batteries(n_agents)
 
         super().__init__(
             data_dir=data_dir,
@@ -109,6 +132,7 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
             mode=mode,
             bat_params=_scale_batteries(raw_bat_params, self.capacity_scaler),
             perturb_init=True,
+            data_size=data_size,
         )
 
         network_cls = _load_network_cls()

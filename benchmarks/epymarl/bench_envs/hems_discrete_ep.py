@@ -67,23 +67,29 @@ def _interp_to(arr: np.ndarray, n: int, axis: int = 1) -> np.ndarray:
     return np.apply_along_axis(lambda x: np.interp(tgt, src, x), axis, arr).astype(np.float32)
 
 
-def _load_all_profiles(data_dir: Path, n_agents: int, solar_scalers: np.ndarray,
-                       max_powers: np.ndarray, seed: int = 0):
+def _load_all_profiles(
+    data_dir: Path,
+    n_agents: int,
+    solar_scalers: np.ndarray,
+    max_powers: np.ndarray,
+    seed: int = 0,
+    data_size: int = DATA_SIZE,
+):
     solar_rng = np.random.default_rng(seed + 303)
     demand_rng = np.random.default_rng(seed + 202)
 
     # price (2, D, 48)
     raw = np.load(data_dir / "processed_reshaped_agile_data.npy")
-    imp = _interp_to(raw[0][:DATA_SIZE], EPISODE_LENGTH)   # (D, 96)
-    exp = _interp_to(raw[1][:DATA_SIZE], EPISODE_LENGTH)
-    import_price = np.broadcast_to(imp[:, None, :], (DATA_SIZE, n_agents, EPISODE_LENGTH)).copy()
-    export_price = np.broadcast_to(exp[:, None, :], (DATA_SIZE, n_agents, EPISODE_LENGTH)).copy()
+    imp = _interp_to(raw[0][:data_size], EPISODE_LENGTH)   # (D, 96)
+    exp = _interp_to(raw[1][:data_size], EPISODE_LENGTH)
+    import_price = np.broadcast_to(imp[:, None, :], (data_size, n_agents, EPISODE_LENGTH)).copy()
+    export_price = np.broadcast_to(exp[:, None, :], (data_size, n_agents, EPISODE_LENGTH)).copy()
 
     # solar (D, 24) → scale per agent
     raw_pv = np.load(data_dir / "processed_reshaped_pv_data.npy")
-    pv = _interp_to(raw_pv[:DATA_SIZE], EPISODE_LENGTH)    # (D, 96)
+    pv = _interp_to(raw_pv[:data_size], EPISODE_LENGTH)    # (D, 96)
     pv /= (pv.max() + 1e-8)
-    solar = np.broadcast_to(pv[:, None, :], (DATA_SIZE, n_agents, EPISODE_LENGTH)).copy()
+    solar = np.broadcast_to(pv[:, None, :], (data_size, n_agents, EPISODE_LENGTH)).copy()
     solar = solar * max_powers[None, :, None] * solar_scalers[None, :, None]
     solar = (solar * solar_rng.uniform(0.7, 1.3, solar.shape)).astype(np.float32)
 
@@ -95,8 +101,8 @@ def _load_all_profiles(data_dir: Path, n_agents: int, solar_scalers: np.ndarray,
 
     # outdoor temp (D, 24)
     raw_tmp = np.load(data_dir / "processed_reshaped_temp_data.npy")
-    tmp = _interp_to(raw_tmp[:DATA_SIZE], EPISODE_LENGTH)
-    outdoor_temp = np.broadcast_to(tmp[:, None, :], (DATA_SIZE, n_agents, EPISODE_LENGTH)).copy().astype(np.float32)
+    tmp = _interp_to(raw_tmp[:data_size], EPISODE_LENGTH)
+    outdoor_temp = np.broadcast_to(tmp[:, None, :], (data_size, n_agents, EPISODE_LENGTH)).copy().astype(np.float32)
 
     return import_price, export_price, solar, demand, outdoor_temp
 
@@ -122,10 +128,12 @@ class HEMSBatteryEnv(gym.Env):
         substation_cap: float = SUBSTATION_CAP,
         substation_cap_reverse: float = SUBSTATION_CAP_REVERSE,
         perturb_init: bool = True,
+        data_size: int = DATA_SIZE,
     ):
         super().__init__()
 
         self.n_agents = n_agents
+        self.data_size = int(data_size)
         self.n_actions = N_ACTIONS
         self.episode_limit = EPISODE_LENGTH
 
@@ -171,9 +179,14 @@ class HEMSBatteryEnv(gym.Env):
         self._use_synthetic = False
 
         imp, exp, solar, demand, temp = _load_all_profiles(
-            self._data_dir, self.n_agents, self.bat_scaler, self.bat_pmax, seed
+            self._data_dir,
+            self.n_agents,
+            self.bat_scaler,
+            self.bat_pmax,
+            seed,
+            self.data_size,
         )
-        tr = DATA_SIZE - round(TEST_PROP * DATA_SIZE)
+        tr = self.data_size - round(TEST_PROP * self.data_size)
         if mode == "train":
             self.import_price = imp[:tr]
             self.export_price = exp[:tr]

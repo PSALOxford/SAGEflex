@@ -22,8 +22,16 @@ os.chdir(str(REPO_ROOT))
 # set data dir env var so gym env can find .npy files
 data_dir = str(REPO_ROOT / "src" / "sageflex" / "data" / "envs")
 import json as _json
-os.environ["HEMS_BATTERY_KWARGS_JSON"]    = _json.dumps({"data_dir": data_dir})
-os.environ["DISTNET_BATTERY_KWARGS_JSON"] = _json.dumps({"data_dir": data_dir})
+
+
+def _merge_env_kwargs(name):
+    raw = _json.loads(os.environ.get(name, "{}"))
+    raw.setdefault("data_dir", data_dir)
+    os.environ[name] = _json.dumps(raw)
+
+
+_merge_env_kwargs("HEMS_BATTERY_KWARGS_JSON")
+_merge_env_kwargs("DISTNET_BATTERY_KWARGS_JSON")
 
 # register gym envs (import triggers gymnasium.register side effects)
 import bench_envs.hems_discrete_ep    # noqa: F401 – registers HEMSBattery-v0

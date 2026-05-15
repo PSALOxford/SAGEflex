@@ -25,6 +25,7 @@ Main files:
 benchmarks/epymarl/bench_envs/distnet_discrete_ep.py
 conf/ippo_ieee13_d5.py
 benchmarks/epymarl/compare.py
+benchmarks/epymarl/scale_distnet.py
 benchmarks/epymarl/plot_ieee13_n5.py
 benchmarks/epymarl/run_benchmark.py
 ```
@@ -389,6 +390,128 @@ For 300 updates:
 ```bash
 python benchmarks/epymarl/compare.py --network ieee13 --n-agents 5 --n-updates 300
 ```
+
+## Scaling To More Agents
+
+Use `scale_distnet.py` for throughput scaling across many agent counts. The
+main knobs are network, agent list, update count, and EPyMARL timeout:
+
+```bash
+python benchmarks/epymarl/scale_distnet.py \
+  --network ieee13 \
+  --agents 5,10,30,100,300,1000 \
+  --n-updates 30 \
+  --epymarl-timeout-sec 300 \
+  --sageflex-timeout-sec 600 \
+  --fixed-agent 300 \
+  --jax-envs 10,60,120,240,480 \
+  --data-size 32
+```
+
+This script automatically:
+
+```text
+1. scales single-device capacity/power as 80 * 5 / n_agents,
+2. runs EPyMARL with a wall-clock timeout,
+3. runs SAGEflex with a wall-clock timeout and records train/JIT time separately,
+4. computes agent-env-steps/sec for both frameworks,
+5. estimates speedup as SAGEflex throughput / EPyMARL throughput,
+6. writes CSV, JSON, and a 2x2 PNG summary.
+```
+
+Outputs:
+
+```text
+benchmarks/epymarl/results/distnet_scaling_ieee13.csv
+benchmarks/epymarl/results/distnet_scaling_ieee13.json
+benchmarks/epymarl/results/distnet_scaling_ieee13.png
+```
+
+The PNG contains:
+
+```text
+Top-left panel:
+    SAGEflex / EPyMARL speedup as n_agents increases.
+    Both frameworks use 10 parallel envs and 96 env steps per update.
+    SAGEflex compilation/JIT time is excluded from this speedup.
+
+Top-right panel:
+    Fixed-agent SAGEflex env parallelism sweep.
+    The example above uses fixed-agent N=300.
+    EPyMARL baseline stays at 10 parallel envs.
+    SAGEflex changes num_envs and uses:
+        num_envstep_per_update = ceil(960 / num_envs)
+    So examples are:
+        10 envs  -> 96 steps/env/update  -> 960 env steps/update
+        60 envs  -> 16 steps/env/update  -> 960 env steps/update
+        120 envs -> 8 steps/env/update   -> 960 env steps/update
+        240 envs -> 4 steps/env/update   -> 960 env steps/update
+        480 envs -> 2 steps/env/update   -> 960 env steps/update
+    SAGEflex compilation/JIT time is excluded from this speedup.
+
+Bottom-left panel:
+    SAGEflex compilation/JIT time as n_agents increases.
+
+Bottom-right panel:
+    SAGEflex compilation/JIT time as JAX parallel env count increases.
+```
+
+Important scaling arguments:
+
+```text
+--agents
+    Comma-separated agent counts for the left speedup panel.
+
+--fixed-agent
+    Agent count used in the right env-parallelism panel.
+
+--jax-envs
+    Comma-separated SAGEflex parallel-env counts for the right panel.
+    Every value must divide 960, because the script keeps total env steps per
+    update fixed at 960.
+
+--n-updates
+    Number of PPO gradient updates for both panels.
+
+--epymarl-timeout-sec
+    Wall-clock cap for each EPyMARL run. If it times out, the script estimates
+    throughput from completed logged updates.
+
+--sageflex-timeout-sec
+    Wall-clock cap for each SAGEflex run. If it times out before writing a
+    result, the script records status=timeout and leaves speedup as NaN.
+
+speedup_excl_jit
+    CSV/JSON field used by the top row of the PNG. It is computed using only
+    SAGEflex train_only_time.
+
+speedup_estimate
+    CSV/JSON field for end-to-end speedup including SAGEflex compilation/JIT.
+```
+
+For a quick smoke test:
+
+```bash
+python benchmarks/epymarl/scale_distnet.py \
+  --agents 5,10 \
+  --fixed-agent 10 \
+  --jax-envs 10,20 \
+  --n-updates 1 \
+  --data-size 4 \
+  --epymarl-timeout-sec 60 \
+  --sageflex-timeout-sec 120 \
+  --out-prefix distnet_scaling_smoke_n5_n10
+```
+
+The scaling benchmark uses `agent env-steps/sec`:
+
+```text
+agent_env_steps = completed_env_steps * n_agents
+```
+
+For each fixed `n_agents`, multiplying by `n_agents` does not change the
+SAGEflex/EPyMARL speedup ratio, but it makes throughput across different agent
+counts easier to interpret.
 
 ## Common Pitfalls
 
