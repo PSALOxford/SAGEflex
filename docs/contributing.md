@@ -190,4 +190,5 @@ When moving to a new minor version:
 :hidden:
 
 custom-environment
+custom-algorithm
 ```
