@@ -42,6 +42,11 @@ def _populate_dataclass(config_cls: type[ConfigT], raw_config: dict[str, Any]) -
     if getattr(config, "agent_configs", None) is None:
         raise ValueError("config.agent_configs must be provided in the config file.")
 
+    if config.episodes_per_batch < 1:
+        if config.episodes_per_batch == 0:
+            raise ValueError("config.episodes_per_batch must be set by the user.")
+        raise ValueError("config.episodes_per_batch must be a positive integer.")
+
     config.algorithm = _normalize_algorithm_name(config.algorithm)
     if hasattr(config, "policy_variant"):
         config.policy_variant = str(config.policy_variant).strip().lower()

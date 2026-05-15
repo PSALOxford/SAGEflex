@@ -29,6 +29,9 @@ class BaseTrainingConfig:
     learning_rate: float = 3e-4
     """Adam optimiser learning rate."""
 
+    episodes_per_batch: int = 0
+    """Number of episodes per batch for training and/or evaluation."""
+
     num_minibatches: int = 1
     """Number of minibatches per PPO epoch."""
 

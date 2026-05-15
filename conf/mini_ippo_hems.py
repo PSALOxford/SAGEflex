@@ -3,11 +3,12 @@
 config = dict(
     algorithm="ippo",
     network_name="hems",
-    action_type="discrete", # 'continuous' or 'discrete'
+    action_type="discrete",  # 'continuous' or 'discrete'
     action_nbins=5,
     seed=42,
     learning_rate=3e-4,
     num_envs=5,
+    episodes_per_batch=5,  # is this the same as num_envs?
     num_envstep_per_update=96,
     num_primal_steps=100,
     ppo_epochs=80,
