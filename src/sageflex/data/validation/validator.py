@@ -32,6 +32,7 @@ class ValidationReport:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     summary: dict[str, Any] = field(default_factory=dict)
+    # manifest: dict[str, Any] = field(default_factory=dict)
 
     def add_error(self, message: str) -> None:
         self.errors.append(message)
