@@ -21,12 +21,11 @@ from flax import struct
 from functools import partial
 from typing import Any, NamedTuple
 
-
+from ..data.providers import BaseEpisodeProvider
 from ..jaxmarl_util.spaces import Box
 from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockNetwork
 from .env_base import SAGEflexBase
 from .registry import register_env
-from ..data.providers import InMemoryEpisodeProvider
 
 
 @struct.dataclass
@@ -547,6 +546,7 @@ class DistNetEnv(SAGEflexBase):
         env_params: EnvParams = EnvParams(),
         action_type: str = "continuous",
         action_nbins: int = 5,
+        episode_provider: BaseEpisodeProvider | None = None,
     ):
         """
         Build the grouped-agent environment.
@@ -652,6 +652,7 @@ class DistNetEnv(SAGEflexBase):
             action_type=action_type,
             num_devices=num_devices,
             env_params=env_params,
+            episode_provider=episode_provider,
         )
 
         # Cache concrete-device network indices from the created network.
@@ -754,11 +755,7 @@ class DistNetEnv(SAGEflexBase):
         # mode: scalar string
         """Load and normalize exogenous profiles used by reset() and get_obs()."""
 
-        provider = InMemoryEpisodeProvider(
-            num_devices=self.num_devices,
-            episode_length=self.episode_length,
-            data_size=self.data_size,
-        )
+        provider = self.episode_provider
         self.import_price, self.export_price = provider.generate_price_profile_real()
         self.solar_profile = provider.generate_solar_profile_real(
             max_power_list=self.max_power_list,

@@ -1,17 +1,15 @@
+import os
+from typing import Any
+
 import jax
 import jax.numpy as jnp
 import numpy as onp
 import chex
 from flax import struct
-from typing import Any
 import matplotlib.pyplot as plt
-from importlib.resources import files
-import os
 import matplotlib
-import pandas as pd
 
-from pathlib import Path
-
+from ..data.providers import BaseEpisodeProvider
 from ..jaxmarl_util.spaces import Box
 from ..jaxmarl_util.multi_agent_env import MultiAgentEnv
 from .env_blocks import BlockBattery, BlockGen, BlockHeatPump
@@ -65,6 +63,7 @@ class SAGEflexBase(MultiAgentEnv):
         action_type: str = "continuous",
         # Fallback defaults if simple initialization is desired
         num_devices: int = 3,
+        episode_provider: BaseEpisodeProvider | None = None,
     ):
         self._BlockBattery = BlockBattery
         self._BlockGen = BlockGen
@@ -77,6 +76,7 @@ class SAGEflexBase(MultiAgentEnv):
         self.episode_length = int(round(hours / dt))
         self.network_seed = int(network_seed)
         self.network_name = network_name
+        self.episode_provider = episode_provider
 
         # --- 1. Device Configuration Parsing ---
         # use default configs if none provided
@@ -87,6 +87,12 @@ class SAGEflexBase(MultiAgentEnv):
         self.device_agents = [f"device_{i}" for i in range(self.num_devices)]
 
         self.data_size = data_size
+
+        if self.episode_provider is None:
+            raise ValueError(
+                "SAGEflexBase environments require an injected episode_provider of type BaseEpisodeProvider. "
+                "Set config.episode_provider before creating the trainer/env."
+            )
 
         # --- 2. Device Blocks ---
         self.init_devices(agent_configs, action_type)
