@@ -184,3 +184,10 @@ When moving to a new minor version:
    bash ci/tests.sh
    uv run src/train.py --config conf/ippo_hems_smoke.py
    ```
+
+```{toctree}
+:maxdepth: 1
+:hidden:
+
+custom-environment
+```
