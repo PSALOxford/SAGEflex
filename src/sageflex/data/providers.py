@@ -16,9 +16,27 @@ class BaseEpisodeProvider:
 class InMemoryEpisodeProvider(BaseEpisodeProvider):
     """Episode provider that generates data in memory."""
 
-    def __init__(self, num_devices: int, episode_length: int, data_size: int):
+    def __init__(
+        self,
+        data_path: Path,
+        num_devices: int,
+        episode_length: int,
+        episodes_per_batch: int,
+        data_size: int,
+    ):
+        """Episode provider that generates data in memory.
+
+        Args:
+            data_path: Path to data directory containing manifest.json and timeseries files.
+            num_devices: Number of devices (agents) in the environment.
+            episode_length: Number of timesteps per episode.
+            episodes_per_batch: Number of episodes per training batch.
+            data_size: Total number of episodes available in the dataset.
+        """
+        self.data_path = data_path
         self.num_devices = num_devices
         self.episode_length = episode_length
+        self.episodes_per_batch = episodes_per_batch
         self.data_size = data_size
 
     #################################################
