@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 
+from ..data.providers import BaseEpisodeProvider
+
 
 @dataclass
 class BaseTrainingConfig:
@@ -90,3 +92,7 @@ class BaseTrainingConfig:
     """Required list of per-agent configuration dictionaries. Each entry must
     include an ``agent_name`` and a ``devices`` list. See :doc:`/training` for
     the full device schema."""
+
+    episode_provider: BaseEpisodeProvider = None
+    """EpisodeProvider instance responsible for loading and serving timeseries data
+    in batches during training and evaluation."""
