@@ -41,6 +41,7 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.0.2",
+    "pytest-cov>=6.0",
 ]
 docs = [
     "myst-nb>=1.1",
@@ -51,6 +52,19 @@ docs = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
+
+[tool.coverage.run]
+branch = true
+source = ["sageflex"]
+
+[tool.coverage.report]
+show_missing = true
+skip_covered = false
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
 
 [tool.basedpyright]
 reportUnannotatedClassAttribute = "none"
