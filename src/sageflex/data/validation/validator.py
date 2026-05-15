@@ -137,7 +137,7 @@ def _build_validator(schema_path: Path) -> Draft202012Validator:
     )
 
 
-def _validate_manifest_schema(
+def validate_manifest_schema(
     manifest: dict[str, Any], report: ValidationReport
 ) -> None:
     validator = _build_validator(SCHEMA_DIR / MANIFEST_SCHEMA_FILE)
@@ -517,7 +517,7 @@ def validate_dataset(
         report.add_error(f"Could not parse manifest.json: {exc}")
         return report
 
-    _validate_manifest_schema(manifest, report)
+    validate_manifest_schema(manifest, report)
     if report.errors:
         return report
 
