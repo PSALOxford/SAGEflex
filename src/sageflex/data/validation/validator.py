@@ -32,7 +32,7 @@ class ValidationReport:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     summary: dict[str, Any] = field(default_factory=dict)
-    # manifest: dict[str, Any] = field(default_factory=dict)
+    manifest: dict[str, Any] = field(default_factory=dict)
 
     def add_error(self, message: str) -> None:
         self.errors.append(message)
@@ -145,6 +145,7 @@ def validate_manifest_schema(
     for err in validator.iter_errors(manifest):
         path = ".".join(str(p) for p in err.absolute_path) or "<root>"
         report.add_error(f"Manifest schema error at [{path}]: {err.message}")
+    report.manifest = manifest
 
 
 def _parse_datetime(value: Any, timezone: str) -> pd.Timestamp:
