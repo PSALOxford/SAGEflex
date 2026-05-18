@@ -47,8 +47,10 @@ jobs:
         name: coverage-${{ matrix.os }}
         path: htmlcov/
         retention-days: 14
-    - name: Run HEMS smoke training
-      run: uv run src/train.py --config conf/ippo_hems_smoke.py
+    # - name: Run HEMS smoke training
+    #   run: uv run src/train.py --config conf/ippo_hems_smoke.py
+    - name: Run HEMS smoke training with validation
+      run: uv run src/train-with-val.py --config conf/ippo_hems_smoke.py
 
   notebooks:
     runs-on: ubuntu-latest
