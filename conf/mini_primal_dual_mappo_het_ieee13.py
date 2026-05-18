@@ -1,4 +1,7 @@
 """Config for MAPPO-het on IEEE13 network with 3 heterogeneous agents."""
+from pathlib import Path
+
+from sageflex.data.providers import InMemoryEpisodeProvider
 
 enable_voltage_penalty = False
 
@@ -150,4 +153,12 @@ config = dict(
             ],
         ),
     ],
+)
+
+config["episode_provider"] = InMemoryEpisodeProvider(
+    data_path=Path("src/sageflex/data/envs"),
+    num_devices=9,
+    episode_length=96,
+    episodes_per_batch=int(config["episodes_per_batch"]),
+    data_size=int(config["data_size"]),
 )
