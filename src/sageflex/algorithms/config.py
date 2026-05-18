@@ -1,6 +1,7 @@
 """Shared training configuration base for all SAGEflex algorithm trainers."""
 
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from ..data.providers import BaseEpisodeProvider
 
@@ -96,3 +97,6 @@ class BaseTrainingConfig:
     episode_provider: BaseEpisodeProvider = None
     """EpisodeProvider instance responsible for loading and serving timeseries data
     in batches during training and evaluation."""
+
+    data_path: Path | str = None
+    """Path to directory containing training data."""
