@@ -5,16 +5,29 @@ Covers grouped agent/device initialisation, reset/step interface, observation
 shapes, info structure, and simple device physics checks.
 """
 
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from sageflex.data.providers import InMemoryEpisodeProvider
 from sageflex.envs.hems import HEMS, EnvParams
 from ._info_schema import assert_standard_info_schema
 
 
 OBS_DIM_PER_DEVICE = 8
+
+
+def _provider(num_devices: int, data_size: int = 5, episode_length: int = 24) -> InMemoryEpisodeProvider:
+    return InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs"),
+        num_devices=num_devices,
+        episode_length=episode_length,
+        episodes_per_batch=1,
+        data_size=data_size,
+    )
 
 
 def _params(
@@ -64,6 +77,7 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
         dt=1.0,
         data_size=5,
         env_params=_params(),
+        episode_provider=_provider(num_devices=n_batteries),
         **kwargs,
     )
 
@@ -73,12 +87,24 @@ def _two_agent_battery_env() -> HEMS:
         {"agent_name": "home_0", "devices": [_battery_cfg(capacity=10.0)]},
         {"agent_name": "home_1", "devices": [_battery_cfg(capacity=8.0)]},
     ]
-    return HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    return HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    )
 
 
 def test_missing_agent_configs_raises():
     with pytest.raises(ValueError, match="agent_configs"):
-        HEMS(agent_configs=None, dt=1.0, data_size=5, env_params=_params())
+        HEMS(
+            agent_configs=None,
+            dt=1.0,
+            data_size=5,
+            env_params=_params(),
+            episode_provider=_provider(num_devices=1),
+        )
 
 
 def test_agent_and_device_counts_single_agent():
@@ -102,7 +128,13 @@ def test_action_space_matches_device_count_for_multi_device_agent():
             "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)],
         },
     ]
-    env = HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    )
     assert env.num_agents == 1
     assert env.num_devices == 2
     assert env.action_space("prosumer").shape == (2,)
@@ -128,7 +160,13 @@ def test_reset_obs_shape_multi_device_agent():
             "devices": [_battery_cfg(), _hp_cfg()],
         },
     ]
-    env = HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    )
     obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
     assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
 
@@ -157,6 +195,7 @@ def test_step_done_at_episode_end():
         dt=1.0,
         data_size=5,
         env_params=_params(),
+        episode_provider=_provider(num_devices=1),
     )
     _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
@@ -200,7 +239,13 @@ def mixed_home_env() -> HEMS:
             ],
         },
     ]
-    return HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    return HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=4),
+    )
 
 
 def _idle_actions(env: HEMS) -> dict:
@@ -261,6 +306,7 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
         dt=1.0,
         data_size=5,
         env_params=_params(substation_cap=0.1, substation_cap_reverse=0.1),
+        episode_provider=_provider(num_devices=2),
     )
     _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
     actions = {

@@ -10,7 +10,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 import warnings
+from pathlib import Path
 
+from sageflex.data.providers import InMemoryEpisodeProvider
 from sageflex.envs.distnet_env import DistNetEnv, EnvParams, _AUTO_CAPACITY_SCALER_RULES
 from ._info_schema import assert_standard_info_schema
 
@@ -20,6 +22,16 @@ from ._info_schema import assert_standard_info_schema
 # ---------------------------------------------------------------------------
 
 OBS_DIM_PER_DEVICE = 8  # t, resource, net_demand, p_imp, p_exp, temp, urgency, voltage
+
+
+def _provider(num_devices: int, data_size: int = 5, episode_length: int = 24) -> InMemoryEpisodeProvider:
+    return InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs"),
+        num_devices=num_devices,
+        episode_length=episode_length,
+        episodes_per_batch=1,
+        data_size=data_size,
+    )
 
 
 def _params(capacity_scaler: float = 1.0) -> EnvParams:
@@ -47,6 +59,7 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> DistNetEnv:
         dt=1.0,
         data_size=5,
         env_params=_params(),
+        episode_provider=_provider(num_devices=n_batteries),
         **kwargs,
     )
 
@@ -56,7 +69,13 @@ def _two_agent_battery_env() -> DistNetEnv:
         {"agent_name": "home_0", "devices": [_battery_cfg(capacity=10.0)]},
         {"agent_name": "home_1", "devices": [_battery_cfg(capacity=8.0)]},
     ]
-    return DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    return DistNetEnv(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    )
 
 
 def _sum_agent_raw_cost(infos: dict) -> float:
@@ -71,7 +90,13 @@ def _sum_agent_raw_cost(infos: dict) -> float:
 def test_missing_agent_configs_raises():
     """DistNetEnv must receive explicit agent_configs."""
     with pytest.raises(ValueError, match="agent_configs"):
-        DistNetEnv(agent_configs=None, dt=1.0, data_size=5, env_params=_params())
+        DistNetEnv(
+            agent_configs=None,
+            dt=1.0,
+            data_size=5,
+            env_params=_params(),
+            episode_provider=_provider(num_devices=1),
+        )
 
 
 def test_missing_devices_key_raises():
@@ -82,6 +107,7 @@ def test_missing_devices_key_raises():
             dt=1.0,
             data_size=5,
             env_params=_params(),
+            episode_provider=_provider(num_devices=1),
         )
 
 
@@ -93,6 +119,7 @@ def test_empty_devices_list_raises():
             dt=1.0,
             data_size=5,
             env_params=_params(),
+            episode_provider=_provider(num_devices=1),
         )
 
 
@@ -104,6 +131,7 @@ def test_unsupported_device_type_raises():
             dt=1.0,
             data_size=5,
             env_params=_params(),
+            episode_provider=_provider(num_devices=1),
         )
 
 
@@ -114,7 +142,13 @@ def test_duplicate_agent_name_raises():
         {"agent_name": "home_0", "devices": [_battery_cfg()]},
     ]
     with pytest.raises(ValueError, match="Duplicate"):
-        DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+        DistNetEnv(
+            agent_configs=configs,
+            dt=1.0,
+            data_size=5,
+            env_params=_params(),
+            episode_provider=_provider(num_devices=2),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -177,7 +211,13 @@ def test_action_space_matches_device_count_for_multi_device_agent():
     configs = [
         {"agent_name": "prosumer", "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)]},
     ]
-    env = DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    env = DistNetEnv(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    )
     assert env.num_agents == 1
     assert env.num_devices == 2
     assert env.action_space("prosumer").shape == (2,)
@@ -189,7 +229,13 @@ def test_mixed_device_types_counted_correctly():
         {"agent_name": "home_0", "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)]},
         {"agent_name": "home_1", "devices": [_hp_cfg()]},
     ]
-    env = DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    env = DistNetEnv(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=3),
+    )
     assert env.num_agents == 2
     assert env.num_devices == 3
     assert env.action_space("home_0").shape == (2,)
@@ -221,7 +267,13 @@ def test_reset_obs_shape_multi_device_agent():
     configs = [
         {"agent_name": "prosumer", "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)]},
     ]
-    env = DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    env = DistNetEnv(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    )
     obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
     assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
 
@@ -238,7 +290,13 @@ def test_reset_state_shapes():
 def test_reset_different_data_idx_gives_different_prices():
     """Different data_idx values may produce different import prices, but fixed tariffs are allowed."""
     configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
-    env = DistNetEnv(agent_configs=configs, dt=1.0, data_size=10, env_params=_params())
+    env = DistNetEnv(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=10,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=1, data_size=10),
+    )
     prices_0 = np.asarray(env.import_price[0, :, 0])
     prices_5 = np.asarray(env.import_price[5, :, 0])
     if np.allclose(prices_0, prices_5):
@@ -272,6 +330,7 @@ def test_step_done_at_episode_end():
         dt=1.0,
         data_size=5,
         env_params=_params(),
+        episode_provider=_provider(num_devices=1),
     )
     _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
@@ -340,7 +399,13 @@ def mixed_home_env() -> DistNetEnv:
             "devices": [_battery_cfg(capacity=8.0, max_power=4.0)],
         },
     ]
-    return DistNetEnv(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    return DistNetEnv(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=3),
+    )
 
 
 def _idle_actions(env: DistNetEnv) -> dict:

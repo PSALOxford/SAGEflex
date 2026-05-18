@@ -1,6 +1,7 @@
 import pytest
 import numpy as np
 import jax.numpy as jnp
+from pathlib import Path
 
 from sageflex.algorithms.primal_dual_marl import (
     MARLTrainer,
@@ -10,6 +11,7 @@ from sageflex.algorithms.primal_dual_marl import (
     make_critic_obs,
     build_type_signature_one_hot,
 )
+from sageflex.data.providers import InMemoryEpisodeProvider
 
 
 def _agent_configs():
@@ -63,6 +65,16 @@ def minimal_dual_trainer():
     return MARLTrainer(config)
 
 
+def _provider(data_size: int = 5, episode_length: int = 96) -> InMemoryEpisodeProvider:
+    return InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs"),
+        num_devices=2,
+        episode_length=episode_length,
+        episodes_per_batch=1,
+        data_size=data_size,
+    )
+
+
 def test_get_active_constraint_weights_uses_fixed_coeffs_for_fixed_mode():
     config = TrainingConfig(
         constraint_mode="fixed",
@@ -85,6 +97,7 @@ def test_fixed_constraint_mode_keeps_penalties_constant():
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
         constraint_coeffs={
             "soc_step": 1.5,
             "soc_end": 2.5,
@@ -122,6 +135,7 @@ def test_dual_constraint_mode_updates_lambdas():
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
         constraint_lrs={
             "soc_step": 2.0,
             "soc_end": 0.0,
@@ -147,6 +161,7 @@ def test_dual_constraint_mode_updates_lambdas():
 # normalize_policy_variant
 # ==============================================================================
 
+
 def test_normalize_policy_variant_accepts_all_valid_variants():
     for v in ("ippo", "mappo_homo", "mappo_het"):
         assert normalize_policy_variant(v) == v
@@ -164,6 +179,7 @@ def test_normalize_policy_variant_invalid_raises():
 # ==============================================================================
 # make_critic_obs
 # ==============================================================================
+
 
 def test_make_critic_obs_ippo_returns_obs_unchanged():
     obs = jnp.ones((3, 4))
@@ -202,6 +218,7 @@ def test_make_critic_obs_invalid_variant_raises():
 # build_type_signature_one_hot
 # ==============================================================================
 
+
 def test_build_type_signature_one_hot_single_type():
     one_hot, order = build_type_signature_one_hot(["battery", "battery", "battery"])
     assert order == ("battery",)
@@ -226,6 +243,7 @@ def test_build_type_signature_one_hot_ordering_follows_first_seen():
 # get_active_constraint_weights — dual mode
 # ==============================================================================
 
+
 def test_get_active_constraint_weights_uses_lrs_for_dual_mode():
     config = TrainingConfig(
         constraint_mode="dual",
@@ -238,6 +256,7 @@ def test_get_active_constraint_weights_uses_lrs_for_dual_mode():
 # ==============================================================================
 # _dual_update_step — edge cases
 # ==============================================================================
+
 
 def test_dual_update_step_negative_violations_clamped_to_zero(minimal_dual_trainer):
     trainer = minimal_dual_trainer
@@ -252,7 +271,9 @@ def test_dual_update_step_negative_violations_clamped_to_zero(minimal_dual_train
     )
 
 
-def test_dual_update_step_zero_violations_leaves_lambdas_unchanged(minimal_dual_trainer):
+def test_dual_update_step_zero_violations_leaves_lambdas_unchanged(
+    minimal_dual_trainer,
+):
     trainer = minimal_dual_trainer
     updated = trainer._dual_update_step(
         trainer.dual_state,
@@ -268,20 +289,21 @@ def test_dual_update_step_zero_violations_leaves_lambdas_unchanged(minimal_dual_
 # _compute_gae — numerical correctness
 # ==============================================================================
 
+
 def test_compute_gae_terminal_done_ignores_final_value(minimal_dual_trainer):
     trainer = minimal_dual_trainer
     # A single terminal timestep: done=True must zero out the bootstrap term,
     # making advantage == reward - value regardless of final_value.
     f32 = jnp.float32
-    rewards = jnp.array([[2.0]], dtype=f32)       # (T=1, N=1)
+    rewards = jnp.array([[2.0]], dtype=f32)  # (T=1, N=1)
     values = jnp.array([[1.0]], dtype=f32)
     dones = jnp.array([True])
     final_values = jnp.array([999.0], dtype=f32)  # multiplied by (1 - done) = 0
 
     adv, tgt = trainer._compute_gae(rewards, values, dones, final_values)
 
-    np.testing.assert_allclose(float(adv[0, 0]), 1.0, rtol=1e-5)   # reward - value
-    np.testing.assert_allclose(float(tgt[0, 0]), 2.0, rtol=1e-5)   # reward
+    np.testing.assert_allclose(float(adv[0, 0]), 1.0, rtol=1e-5)  # reward - value
+    np.testing.assert_allclose(float(tgt[0, 0]), 2.0, rtol=1e-5)  # reward
 
 
 def test_compute_gae_nonterminal_bootstraps_final_value(minimal_dual_trainer):

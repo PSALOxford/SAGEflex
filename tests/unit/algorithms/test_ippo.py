@@ -1,5 +1,6 @@
 import jax
 import numpy as np
+from pathlib import Path
 
 from sageflex.algorithms.ippo import (
     IPPOTrainer,
@@ -9,6 +10,7 @@ from sageflex.algorithms.ippo import (
     init_policy_params,
 )
 from sageflex.algorithms.primal_dual_marl import stack_agent_obs
+from sageflex.data.providers import InMemoryEpisodeProvider
 from sageflex.envs import make_training_env
 
 
@@ -38,6 +40,16 @@ def _agent_configs():
     ]
 
 
+def _provider(data_size: int = 5, episode_length: int = 96) -> InMemoryEpisodeProvider:
+    return InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs"),
+        num_devices=2,
+        episode_length=episode_length,
+        episodes_per_batch=1,
+        data_size=data_size,
+    )
+
+
 def test_ippo_policy_builds_for_grouped_hems_env():
     config = TrainingConfig(
         network_name="hems",
@@ -48,6 +60,7 @@ def test_ippo_policy_builds_for_grouped_hems_env():
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
     )
     env = make_training_env(config, mode="test")
     model = build_policy_network(config, env)
@@ -80,6 +93,7 @@ def test_ippo_trainer_runs_single_update():
             "substation": 5.5,
         },
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
     )
     trainer = IPPOTrainer(config)
     np.testing.assert_allclose(
@@ -116,6 +130,7 @@ def test_ippo_rollout_state_persists_across_updates():
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
     )
     trainer = IPPOTrainer(config)
     rollout_state = trainer._init_rollout_state(jax.random.PRNGKey(123))

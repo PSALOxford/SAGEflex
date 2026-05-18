@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import jax.numpy as jnp
+from pathlib import Path
 
 from sageflex.data.providers import (
     BaseEpisodeProvider,
@@ -17,8 +18,10 @@ def _provider(
     num_devices: int = 4, episode_length: int = 24, data_size: int = 7
 ) -> InMemoryEpisodeProvider:
     return InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs"),
         num_devices=num_devices,
         episode_length=episode_length,
+        episodes_per_batch=1,
         data_size=data_size,
     )
 
