@@ -2,11 +2,11 @@
 
 Use this checklist to prepare data so it passes validation and is ready for SAGEflex runs.
 
-> Note: the docs-site canonical version of this setup now lives at `docs/data-validation.md`.
+> Note: the docs-site canonical version of this setup now lives at [`/docs/data-validation.md`](/docs/data-validation.md).
 
 ## 1) Provide Dataset Files
 
-- [ ] Create a dataset folder (example: `src/sageflex/data/envs/my_dataset/`)
+- [ ] Create a dataset folder (example: `/src/sageflex/data/envs/my_dataset/`)
 - [ ] Add `manifest.json`
 - [ ] Add CSV files referenced by `manifest.files`:
   - [ ] `price` CSV
@@ -103,6 +103,6 @@ uv run src/train.py --config conf/ippo_hems_smoke.py
 
 - Validation entrypoint: `src/sageflex/data/validation/validator.py`
 - Preprocessing pipeline: `src/sageflex/data/validation/preprocessing.py`
-- Workflow diagram: `src/sageflex/data/validation/docs/workflow.md`
+- Workflow diagram: [`src/sageflex/data/validation/docs/workflow.md`](/src/sageflex/data/validation/docs/workflow.md)
 - Example contracts: `src/sageflex/data/contracts/`
 - Example validated dataset: `src/sageflex/data/envs/csv_converted/`
