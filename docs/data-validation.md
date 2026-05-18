@@ -221,6 +221,13 @@ Semantics:
 - Step order is strict: output of step `i` is input of step `i+1`.
 - Unknown step names and malformed pipeline items raise validation errors.
 
+### Valid Preprocessing Steps
+
+The `StepRegistry` in `~/Documents/SAGEflex/src/sageflex/data/validation/preprocessing.py` contains the valid preprocessing step names and their implementations. Current steps include:
+
+- `resample_to_episode_length`: resamples all signals to a common episode-aligned cadence.
+- `synthesize_demand_from_price_solar`: creates synthetic demand signal based on price and solar with optional randomization.
+
 ## Execution
 
 SAGEflex supports two input styles for `agent_configs`:
