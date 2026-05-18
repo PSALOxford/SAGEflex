@@ -6,6 +6,8 @@ Usage:
     uv run src/train.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/
 e.g.
     uv run src/train.py --config conf/ippo_hems.py --data-path src/sageflex/data/envs/csv_converted/
+or (if data_path is specified in config):
+    uv run src/train.py --config conf/ippo_hems.py
 """
 
 import argparse
@@ -54,8 +56,9 @@ def main():
     parser.add_argument(
         "--data-path",
         type=Path,
-        required=True,
-        help="Path to directory containing training and evaluation data.",
+        required=False,
+        default=None,
+        help="Path to directory containing training and evaluation data. Overrides any data_path specified in the config file.",
     )
     parser.add_argument(
         "--no-validate",
@@ -76,12 +79,29 @@ def main():
         summary.insert(2, f"Policy: {config.policy_variant}")
     print(" | ".join(summary))
 
+    # Override data_path in config if specified via command-line argument
+    if args.data_path is not None:
+        config.data_path = args.data_path
+        print(
+            f"Overriding config data_path with command-line argument: {config.data_path}"
+        )
+    if config.data_path is None:
+        raise ValueError(
+            "Data path must be specified either in the config file or via --data-path argument."
+        )
+    if isinstance(config.data_path, str):
+        config.data_path = Path(config.data_path)
+    if not Path(config.data_path).is_dir():
+        raise NotADirectoryError(
+            f"Data path {config.data_path} does not exist or is not a directory."
+        )
+
     # Validate timeseries data before training
     if not args.no_validate:
-        print(f"Validating timeseries data at {args.data_path}...")
+        print(f"Validating timeseries data at {config.data_path}...")
         val_t0 = time.perf_counter()
         report = validate_dataset(
-            args.data_path,
+            config.data_path,
             agent_configs=config.agent_configs,
         )
         val_secs = time.perf_counter() - val_t0
@@ -104,7 +124,7 @@ def main():
         )
         print("Still validating manifest.json schema...")
         report = ValidationReport()
-        manifest_path = args.data_path / "manifest.json"
+        manifest_path = config.data_path / "manifest.json"
 
         if not manifest_path.is_file():
             raise FileNotFoundError(f"Manifest file not found at {manifest_path}")
@@ -137,7 +157,7 @@ def main():
         episodes_per_batch=config.episodes_per_batch,
         episode_length=int(manifest["episode_length"]),
         data_size=config.data_size,
-        data_path=args.data_path,
+        data_path=config.data_path,
     )
     print(f"Using EpisodeProvider: {type(config.episode_provider).__name__}")
 
