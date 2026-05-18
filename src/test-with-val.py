@@ -3,9 +3,9 @@
 Evaluation runner: loads a trained model, runs consecutive-day evaluation, and plots a rollout.
 
 Usage:
-    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --model outputs/rl/checkpoints/<stem>.msgpack
+    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/ --model outputs/rl/checkpoints/<stem>.msgpack
 e.g.
-    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --dataset src/sageflex/data/envs/csv_converted/ --model outputs/rl/checkpoints/<stem>.msgpack
+    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path src/sageflex/data/envs/csv_converted/ --model outputs/rl/checkpoints/<stem>.msgpack
 """
 
 import argparse
@@ -31,7 +31,15 @@ from sageflex.algorithms.primal_dual_marl import (
     stack_agent_obs,
     actions_to_env_dict,
 )
-from sageflex.data.validation.validator import validate_dataset
+from sageflex.data.providers import (
+    InMemoryEpisodeProvider,
+    # GrainEpisodeProvider,
+)
+from sageflex.data.validation.validator import (
+    ValidationReport,
+    validate_dataset,
+    validate_manifest_schema,
+)
 from sageflex.envs import make_training_env
 from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, load_model
 from sageflex.utils.config_loader import load_config
@@ -50,10 +58,10 @@ def main():
         help="Path to Python config file used for training",
     )
     parser.add_argument(
-        "--dataset",
+        "--data-path",
         type=Path,
         required=True,
-        help="Path to dataset directory containing training and evaluation data.",
+        help="Path to directory containing training and evaluation data.",
     )
     parser.add_argument(
         "--model",
@@ -76,7 +84,7 @@ def main():
         "--no-validate",
         action="store_true",
         default=False,
-        help="Skip dataset validation before testing (not recommended)",
+        help="Skip timseries data validation before testing (not recommended)",
     )
     args = parser.parse_args()
 
@@ -84,11 +92,11 @@ def main():
     print(f"Config: {args.config}")
     print(f"Model:  {'[random init]' if args.force_random_policy else args.model}")
 
-    # Validate dataset before testing
+    # Validate timeseries data before testing
     if not args.no_validate:
-        print(f"Validating dataset at {args.dataset}...")
+        print(f"Validating timeseries data at {args.data_path}...")
         val_t0 = time.perf_counter()
-        report = validate_dataset(args.dataset, agent_configs=config.agent_configs)
+        report = validate_dataset(args.data_path, agent_configs=config.agent_configs)
         val_secs = time.perf_counter() - val_t0
         if report.ok:
             print(f"Dataset validation passed. ({val_secs:.2f}s)")
@@ -104,7 +112,46 @@ def main():
                 "Dataset validation failed. Please fix the errors and try again."
             )
     else:
-        print("Skipping dataset validation as per --no-validate flag (not recommended)")
+        print(
+            "Skipping timeseries data validation as per --no-validate flag (not recommended)"
+        )
+        print("Still validating manifest.json schema...")
+        report = ValidationReport()
+        manifest_path = args.data_path / "manifest.json"
+
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Manifest file not found at {manifest_path}")
+
+        with manifest_path.open("r", encoding="utf-8") as f:
+            import json
+
+            manifest_dict = json.load(f)
+
+        validate_manifest_schema(report=report, manifest=manifest_dict)
+
+        if report.errors:
+            print("Manifest validation failed with errors:")
+            for error in report.errors:
+                print(f"  - {error}")
+            raise ValueError(
+                "Manifest validation failed. Please fix the errors and try again."
+            )
+        else:
+            print("Manifest validation passed.")
+
+    manifest = report.manifest
+
+    # Setup EpisodeProver and add to ``config``
+    num_devices = sum(
+        len(agent_cfg.get("devices", [])) for agent_cfg in config.agent_configs
+    )
+    config.episode_provider = InMemoryEpisodeProvider(
+        num_devices=num_devices,
+        episodes_per_batch=config.episodes_per_batch,
+        episode_length=int(manifest["episode_length"]),
+        data_size=config.data_size,
+        data_path=args.data_path,
+    )
 
     env = make_training_env(config, mode="test")
     agent_names = tuple(env.agents)
