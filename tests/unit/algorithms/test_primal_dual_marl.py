@@ -50,9 +50,11 @@ def minimal_dual_trainer():
         num_dual_iterations=1,
         primal_steps_per_dual=1,
         ppo_epochs=1,
+        episodes_per_batch=1,
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
         constraint_lrs={
             "soc_step": 1.0,
             "soc_end": 1.0,

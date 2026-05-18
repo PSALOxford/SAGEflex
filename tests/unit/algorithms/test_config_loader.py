@@ -59,6 +59,7 @@ def test_populate_dataclass_sets_fields_and_normalizes_algorithm():
     raw = {
         "algorithm": "  PRIMAL_DUAL_MARL  ",
         "agent_configs": [{"agent_name": "a", "devices": []}],
+        "episodes_per_batch": 1,
         "seed": 99,
     }
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
@@ -71,6 +72,7 @@ def test_populate_dataclass_normalizes_policy_variant():
         "algorithm": "primal_dual_marl",
         "policy_variant": "  MAPPO_HET  ",
         "agent_configs": [{"agent_name": "a", "devices": []}],
+        "episodes_per_batch": 1,
     }
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
     assert config.policy_variant == "mappo_het"
@@ -78,7 +80,10 @@ def test_populate_dataclass_normalizes_policy_variant():
 
 def test_populate_dataclass_counts_agents_from_agent_configs():
     agents = [{"agent_name": f"a{i}", "devices": []} for i in range(3)]
-    config = _populate_dataclass(IPPOTrainingConfig, {"algorithm": "ippo", "agent_configs": agents})
+    config = _populate_dataclass(
+        IPPOTrainingConfig,
+        {"algorithm": "ippo", "agent_configs": agents, "episodes_per_batch": 1},
+    )
     assert config.num_agents == 3
 
 
@@ -86,6 +91,7 @@ def test_populate_dataclass_ignores_unknown_keys():
     raw = {
         "algorithm": "ippo",
         "agent_configs": [{"agent_name": "a", "devices": []}],
+        "episodes_per_batch": 1,
         "nonexistent_field": "ignored",
     }
     config = _populate_dataclass(IPPOTrainingConfig, raw)
@@ -101,6 +107,7 @@ def test_load_config_dispatches_to_primal_dual(tmp_path):
         config = {
             "algorithm": "primal_dual_marl",
             "agent_configs": [{"agent_name": "a", "devices": []}],
+            "episodes_per_batch": 1,
         }
     """)
     assert isinstance(load_config(str(cfg)), PrimalDualTrainingConfig)
@@ -111,6 +118,7 @@ def test_load_config_dispatches_to_ippo(tmp_path):
         config = {
             "algorithm": "ippo",
             "agent_configs": [{"agent_name": "a", "devices": []}],
+            "episodes_per_batch": 1,
         }
     """)
     assert isinstance(load_config(str(cfg)), IPPOTrainingConfig)
