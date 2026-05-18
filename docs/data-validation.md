@@ -52,6 +52,8 @@ flowchart TB
 5. **Requirement Resolver**: `resolve_block_signal_requirements(...)` determines which `(signal, device)` pairs are required.
 6. **CSV loader**: `_canonicalize_signal_df(...)` reads required CSVs and applies mappings into canonical columns.
 
+Block Signal Contracts define the input signal for each device block type (e.g. `battery`, `heat_pump`, `gen`). A contract set (e.g. `hems-block-signals`) is a collection of contracts, one for each block type, and is selected via `manifest["block_contract_variant"]` (with optional overrides in `config["block_contract_variants"]`). This framework streamlines the data loading and validation process ensuring that all required signal are declared in the manifest, present in the CSV data files and are correctly mapped to the expected column names.
+
 ### Preprocessing (green):
 
 7. **Preprocessing pipeline**: `apply_preprocessing_pipeline(...)` runs ordered steps from `manifest["preprocessing"]["pipeline"]`.
