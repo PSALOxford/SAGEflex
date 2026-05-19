@@ -1,9 +1,17 @@
-"""Pre-validation data preprocessing pipeline for mapped signal DataFrames."""
+"""
+Pre-validation Data Preprocessing
+
+Optional manifest-defined pipeline of transformations on the raw
+signal data frames loaded from CSVs. Implemented routines are available in
+the `StepRegistry`. They inlcude:
+- `resample_to_episode_length`: resamples all signals to a common episode-aligned cadence.
+- `synthesize_demand_from_price_solar`: creates synthetic demand signal based on price and solar with optional randomization.
+"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeAlias
 
 import numpy as np
 import pandas as pd
@@ -35,7 +43,8 @@ class PreprocessStep(Protocol):
     ) -> SignalDataFrames: ...
 
 
-StepRegistry = dict[str, PreprocessStep]
+#: A registry mapping valid preprocessing step names to their functions.
+StepRegistry: TypeAlias = dict[str, PreprocessStep]
 
 
 def _resample_index_signal_df(
