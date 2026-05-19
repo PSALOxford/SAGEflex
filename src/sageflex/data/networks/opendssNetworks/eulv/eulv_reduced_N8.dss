@@ -1,0 +1,40 @@
+clear
+Set DefaultBaseFrequency=50  ! for European system
+!New circuit.LVTest
+!Edit Vsource.Source BasekV=11 pu=1.05  !ISC3=3000  ISC1=5
+!~ R1=0.0001 X1=0.0001 R0=0.0001 X0=0.0001
+New circuit.LVTest
+Edit Vsource.Source BasekV=0.416 pu=1.05  !ISC3=3000  ISC1=5
+~ R1=0.0000001 X1=0.0000001 R0=0.0000001 X0=0.0000001
+!new line.sourceZ bus1=SourceBus bus2=SourceBusZ phases=3 R1=0.51344 X1=2.0537 R0=1203.7 X0=3611
+new line.sourceZ bus1=SourceBus bus2=SourceBusZ phases=3 R1=0.000734 X1=0.002937 R0=1.72155 X0=5.164506
+new line.sourceZ_dup1 bus1=SourceBus bus2=SourceBusZ_dup1 phases=3 R1=0.000734 X1=0.002937 R0=1.72155 X0=5.164506
+new line.sourceZ_dup2 bus1=SourceBus bus2=SourceBusZ_dup2 phases=3 R1=0.000734 X1=0.002937 R0=1.72155 X0=5.164506
+new line.sourceZ_dup3 bus1=SourceBus bus2=SourceBusZ_dup3 phases=3 R1=0.000734 X1=0.002937 R0=1.72155 X0=5.164506
+new line.sourceZ_dup4 bus1=SourceBus bus2=SourceBusZ_dup4 phases=3 R1=0.000734 X1=0.002937 R0=1.72155 X0=5.164506
+new line.sourceZ_dup5 bus1=SourceBus bus2=SourceBusZ_dup5 phases=3 R1=0.000734 X1=0.002937 R0=1.72155 X0=5.164506
+new line.sourceZ_dup6 bus1=SourceBus bus2=SourceBusZ_dup6 phases=3 R1=0.000734 X1=0.002937 R0=1.72155 X0=5.164506
+new line.sourceZ_dup7 bus1=SourceBus bus2=SourceBusZ_dup7 phases=3 R1=0.000734 X1=0.002937 R0=1.72155 X0=5.164506
+Redirect Transformers_z_oxemf.txt
+!Redirect Transformers_z.txt
+Redirect LineCode.txt
+Redirect LoadShapes.txt
+batchedit loadshape..* useactual=no
+Redirect Lines.txt
+Redirect Monitors.txt
+Redirect Loads.txt
+New energymeter.m1 LINE.LINE1 1
+New energymeter.m1_dup1 LINE.LINE1 1
+New energymeter.m1_dup2 LINE.LINE1 1
+New energymeter.m1_dup3 LINE.LINE1 1
+New energymeter.m1_dup4 LINE.LINE1 1
+New energymeter.m1_dup5 LINE.LINE1 1
+New energymeter.m1_dup6 LINE.LINE1 1
+New energymeter.m1_dup7 LINE.LINE1 1
+!Set voltagebases=[11 .416]
+Set voltagebases=[.416]
+Calcvoltagebases
+buscoords buscoords.txt
+solve
+!show voltages
+!plot profile phases=all
