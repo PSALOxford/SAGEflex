@@ -6,7 +6,7 @@ from sageflex.envs.trans_distnet_env import EnvParams
 
 # The primal-dual trainer vmaps rollouts over batch_size, so this is the
 # number of parallel environment episodes collected per primal update.
-parallel_envs = 200
+parallel_envs = 500
 profile_days = 396
 test_days = 31
 constraint_lrs = {
@@ -32,7 +32,7 @@ config = dict(
     batch_size=parallel_envs,
     num_dual_iterations=10,
     primal_steps_per_dual=5,
-    ppo_epochs=20,
+    ppo_epochs=40,
     num_minibatches=1,
     print_every=5,
     data_size=profile_days,

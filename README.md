@@ -72,3 +72,5 @@ uv run src/train.py --config conf/ippo_hems.py
 
 [Developer documentation](./docs/contributing.md)
 
+Optional long-running/manual checks are documented in
+[tests/manual/README.md](./tests/manual/README.md).

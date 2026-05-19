@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 from copy import deepcopy
 from dataclasses import fields
+import importlib.util
 import time
 from pathlib import Path
 
@@ -17,7 +18,25 @@ import numpy as np
 import pandas as pd
 
 from sageflex.algorithms.primal_dual_marl import MARLTrainer, TrainingConfig
-from conf.primal_dual_mappo_het_trans_distnet import config as BASE_CONFIG
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+BASE_CONFIG_PATH = REPO_ROOT / "conf" / "primal_dual_mappo_het_trans_distnet.py"
+
+
+def load_base_config() -> dict:
+    spec = importlib.util.spec_from_file_location(
+        "primal_dual_mappo_het_trans_distnet",
+        BASE_CONFIG_PATH,
+    )
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Could not load config from {BASE_CONFIG_PATH}.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return dict(module.config)
+
+
+BASE_CONFIG = load_base_config()
 
 
 BASE_ENV_PARAMS = BASE_CONFIG["env_kwargs"]["env_params"]
@@ -157,24 +176,22 @@ def run_training(args) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def add_physical_unit_columns(df: pd.DataFrame, line_mva_limit: float) -> pd.DataFrame:
+def add_plot_unit_columns(df: pd.DataFrame) -> pd.DataFrame:
     out = df.copy()
-    # History stores episode-summed normalised violations. Convert back to
-    # episode-average physical violations for plotting.
+    # History stores episode-summed normalised violations. Voltage panels are
+    # plotted in physical pu; non-voltage violation panels are plotted as %.
     out["vio_distribution_voltage_pu"] = out["vio_distribution_voltage"] * 0.05
     out["vio_transmission_voltage_pu"] = out["vio_transmission_voltage"] * 0.06
-    out["vio_transmission_lineflow_mva"] = (
-        out["vio_transmission_lineflow"] * line_mva_limit
-    )
+    out["vio_transmission_lineflow_pct"] = out["vio_transmission_lineflow"] * 100.0
     out["lam_distribution_voltage_per_pu"] = out["lam_distribution_voltage"] / 0.05
-    out["lam_transmission_lineflow_per_mva"] = (
-        out["lam_transmission_lineflow"] / line_mva_limit
+    out["lam_transmission_lineflow_per_pct"] = (
+        out["lam_transmission_lineflow"] / 100.0
     )
     return out
 
 
 def plot_history(df: pd.DataFrame, args, fig_path: Path):
-    plot_df = add_physical_unit_columns(df, args.line_mva_limit)
+    plot_df = add_plot_unit_columns(df)
     fig, axes = plt.subplots(3, 2, figsize=(12, 9), sharex=True)
     plots = [
         ("cost", "Episode Cost", "GBP / episode"),
@@ -189,9 +206,9 @@ def plot_history(df: pd.DataFrame, args, fig_path: Path):
             "episode-average violation (pu)",
         ),
         (
-            "vio_transmission_lineflow_mva",
+            "vio_transmission_lineflow_pct",
             "Transmission Lineflow Violation",
-            "episode-average violation (MVA)",
+            "episode-average violation (%)",
         ),
         (
             "lam_distribution_voltage_per_pu",
@@ -199,9 +216,9 @@ def plot_history(df: pd.DataFrame, args, fig_path: Path):
             "dual multiplier per pu violation",
         ),
         (
-            "lam_transmission_lineflow_per_mva",
+            "lam_transmission_lineflow_per_pct",
             "Lambda: Transmission Lineflow",
-            "dual multiplier per MVA violation",
+            "dual multiplier per % violation",
         ),
     ]
     colors = {
@@ -241,7 +258,7 @@ def main():
     figure_dir.mkdir(parents=True, exist_ok=True)
 
     csv_path = output_dir / f"{args.out_prefix}_history.csv"
-    fig_path = figure_dir / f"{args.out_prefix}_clean_pu_mva.png"
+    fig_path = figure_dir / f"{args.out_prefix}_clean_pu_pct.png"
 
     history = run_training(args)
     history.to_csv(csv_path, index=False)
