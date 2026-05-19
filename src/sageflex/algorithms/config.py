@@ -94,9 +94,9 @@ class BaseTrainingConfig:
     include an ``agent_name`` and a ``devices`` list. See :doc:`/training` for
     the full device schema."""
 
-    episode_provider: BaseEpisodeProvider = None
+    episode_provider: BaseEpisodeProvider | None = None
     """EpisodeProvider instance responsible for loading and serving timeseries data
     in batches during training and evaluation."""
 
-    data_path: Path | str = None
+    data_path: Path | str | None = None
     """Path to directory containing training data."""
