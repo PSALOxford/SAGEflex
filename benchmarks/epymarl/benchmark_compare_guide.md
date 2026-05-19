@@ -19,7 +19,15 @@ Run all commands from the repo root:
 cd ~/JAX
 ```
 
-If the EPyMARL submodule is missing after a fresh clone, initialize it first:
+If the EPyMARL code is missing after a fresh clone, clone it into the benchmark
+directory:
+
+```bash
+git clone https://github.com/uoe-agents/epymarl.git benchmarks/epymarl/epymarl
+```
+
+[optional] If your checkout has `.gitmodules` metadata for that path, the equivalent
+submodule command is:
 
 ```bash
 git submodule update --init benchmarks/epymarl/epymarl
