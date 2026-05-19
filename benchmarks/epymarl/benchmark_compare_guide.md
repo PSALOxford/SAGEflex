@@ -89,8 +89,8 @@ python benchmarks/epymarl/scale_distnet.py \
   --agents 5,10,30,100,300,1000 \
   --n-updates 30 \
   --epymarl-timeout-sec 300 \
-  --sageflex-timeout-sec 600 \
-  --fixed-agent 300 \
+  --sageflex-timeout-sec 300 \
+  --fixed-agent 1000 \
   --jax-envs 10,60,120,240,480 \
   --data-size 32
 ```
