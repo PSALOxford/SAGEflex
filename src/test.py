@@ -66,19 +66,23 @@ def main():
             init_log_std=config.init_log_std,
             policy_variant=policy_variant,
         )
+        artifact_network_name = getattr(config, "env_name", None) or config.network_name
         run_tag = build_run_tag(
-            config.network_name,
+            artifact_network_name,
             num_agents,
             get_active_constraint_weights(config),
+            artifact_tag=getattr(config, "artifact_tag", None),
         )
     elif config.algorithm == IPPO_TRAINER_NAME:
         config.num_agents = num_agents
         config.action_dim = int(env.action_spaces[agent_names[0]].shape[0])
         model = build_policy_network(config, env)
+        artifact_network_name = getattr(config, "env_name", None) or config.network_name
         run_tag = build_run_tag(
-            config.network_name,
+            artifact_network_name,
             num_agents,
             dict(getattr(config, "constraint_coeffs", {})),
+            artifact_tag=getattr(config, "artifact_tag", None),
         )
     else:
         raise ValueError(
@@ -171,11 +175,25 @@ def main():
         save_prefix=eval_prefix,
     )
     summary = eval_result["summary_metrics"]
-    global_name = str(summary["global_constraint_name"])
+    global_parts = []
+    for global_name in getattr(env, "global_constraint_names", ()):
+        freq_key = f"{global_name}_step_violation_frequency"
+        mag_key = f"{global_name}_violation_magnitude"
+        if freq_key in summary and mag_key in summary:
+            global_parts.append(
+                f"{global_name}Freq: {summary[freq_key]:.4f} | "
+                f"{global_name}Mag: {summary[mag_key]:.4f}"
+            )
+    if not global_parts:
+        global_name = str(summary["global_constraint_name"])
+        global_parts.append(
+            f"{global_name}Freq: {summary['global_step_violation_frequency']:.4f} | "
+            f"{global_name}Mag: {summary['global_violation_magnitude']:.4f}"
+        )
     print(
         "Evaluation summary | "
-        f"{global_name}Freq: {summary['global_step_violation_frequency']:.4f} | "
-        f"{global_name}Mag: {summary['global_violation_magnitude']:.4f} | "
+        + " | ".join(global_parts)
+        + " | "
         f"EndFreq: {summary['end_state_violation_frequency']:.4f} | "
         f"EndMag: {summary['end_state_violation_magnitude']:.4f} | "
         f"MeanDailyCost: {summary['mean_daily_cost']:.4f}"

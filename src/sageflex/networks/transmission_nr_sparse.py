@@ -353,7 +353,6 @@ class TransmissionCase:
     branch_yft: np.ndarray
     branch_ytf: np.ndarray
     branch_ytt: np.ndarray
-    branch_rate_mva: np.ndarray
 
 
 def _case14_raw() -> tuple[float, np.ndarray, np.ndarray, np.ndarray]:
@@ -489,7 +488,6 @@ def load_transmission_case(case_name: str = "case14") -> TransmissionCase:
         branch_yft=yft,
         branch_ytf=ytf,
         branch_ytt=ytt,
-        branch_rate_mva=branch[:, 5],
     )
 
 

@@ -211,6 +211,7 @@ def benchmark_case(pp, nw, case_name: str, batch_sizes, num_iterations: int, see
             "jax_time_excl_jit={jax_ms:>10.2f} ms "
             "jax_jit_time={jax_jit_ms:>10.2f} ms "
             "jax_speedup_excl_jit={speedup_excl:>8.2f}x "
+            "jax_speedup_incl_jit={speedup_incl:>8.2f}x "
             "conv={conv}/{total} "
             "max|dV|={dv:.3e} max|dTheta|={dt:.3e} max_mismatch={mis:.3e}".format(
                 batch=batch_size,

@@ -1,0 +1,255 @@
+"""Manual TransDistNet primal-dual MAPPO constraint comparison.
+
+Run from the repository root:
+    uv run python tests/manual/run_trans_distnet_constraint_training.py
+"""
+
+from __future__ import annotations
+
+import argparse
+from copy import deepcopy
+from dataclasses import fields
+import time
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+from sageflex.algorithms.primal_dual_marl import MARLTrainer, TrainingConfig
+from conf.primal_dual_mappo_het_trans_distnet import config as BASE_CONFIG
+
+
+BASE_ENV_PARAMS = BASE_CONFIG["env_kwargs"]["env_params"]
+BASE_TEST_DAYS = int(round(BASE_CONFIG["data_size"] * BASE_CONFIG["test_prop"]))
+BASE_LINE_MVA_LIMIT = float(BASE_ENV_PARAMS.transmission_line_mva_limit)
+NETWORK_CONSTRAINT_NAMES = (
+    "distribution_voltage",
+    "transmission_voltage",
+    "transmission_lineflow",
+)
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Train TransDistNet with network constraints off/on and plot the comparison."
+    )
+    parser.add_argument("--seed", type=int, default=BASE_CONFIG["seed"])
+    parser.add_argument(
+        "--data-size",
+        type=int,
+        default=BASE_CONFIG["data_size"],
+        help="Number of profile episodes; defaults to the TransDistNet train config.",
+    )
+    parser.add_argument(
+        "--test-days",
+        type=int,
+        default=BASE_TEST_DAYS,
+        help="Number of held-out profile episodes for the train/test split.",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=BASE_CONFIG["batch_size"],
+        help="Number of parallel rollout episodes per primal update.",
+    )
+    parser.add_argument(
+        "--num-dual-iterations",
+        type=int,
+        default=BASE_CONFIG["num_dual_iterations"],
+    )
+    parser.add_argument(
+        "--primal-steps-per-dual",
+        type=int,
+        default=BASE_CONFIG["primal_steps_per_dual"],
+    )
+    parser.add_argument("--ppo-epochs", type=int, default=BASE_CONFIG["ppo_epochs"])
+    parser.add_argument("--print-every", type=int, default=BASE_CONFIG["print_every"])
+    parser.add_argument(
+        "--learning-rate",
+        type=float,
+        default=BASE_CONFIG["learning_rate"],
+    )
+    parser.add_argument("--ent-coef", type=float, default=BASE_CONFIG["ent_coef"])
+    parser.add_argument("--line-mva-limit", type=float, default=BASE_LINE_MVA_LIMIT)
+    parser.add_argument("--rolling-window", type=int, default=16)
+    parser.add_argument(
+        "--out-prefix",
+        default="trans_distnet_constraint_on_off_long",
+        help="Output filename prefix under outputs/rl and outputs/rl/figures.",
+    )
+    return parser.parse_args()
+
+
+def training_config_from_dict(raw_config: dict) -> TrainingConfig:
+    config = TrainingConfig()
+    field_names = {field.name for field in fields(TrainingConfig)}
+    for key, value in raw_config.items():
+        if key in field_names:
+            setattr(config, key, value)
+    return config
+
+
+def make_config(args, constraint_lrs: dict[str, float]) -> TrainingConfig:
+    raw_config = deepcopy(BASE_CONFIG)
+    env_kwargs = deepcopy(raw_config["env_kwargs"])
+    env_kwargs["env_params"] = env_kwargs["env_params"].replace(
+        transmission_line_mva_limit=args.line_mva_limit
+    )
+    raw_config.update(
+        seed=args.seed,
+        data_size=args.data_size,
+        test_prop=args.test_days / args.data_size,
+        batch_size=args.batch_size,
+        num_dual_iterations=args.num_dual_iterations,
+        primal_steps_per_dual=args.primal_steps_per_dual,
+        ppo_epochs=args.ppo_epochs,
+        print_every=args.print_every,
+        learning_rate=args.learning_rate,
+        ent_coef=args.ent_coef,
+        constraint_lrs=constraint_lrs,
+        env_kwargs=env_kwargs,
+    )
+    return training_config_from_dict(raw_config)
+
+
+def disable_network_constraint_lrs(constraint_lrs: dict[str, float]) -> dict[str, float]:
+    updated = dict(constraint_lrs)
+    for name in NETWORK_CONSTRAINT_NAMES:
+        updated[name] = 0.0
+    return updated
+
+
+def run_training(args) -> pd.DataFrame:
+    runs = {
+        "network_constraints_off": disable_network_constraint_lrs(
+            BASE_CONFIG["constraint_lrs"]
+        ),
+        "network_constraints_on": dict(BASE_CONFIG["constraint_lrs"]),
+    }
+    frames = []
+
+    for run_name, constraint_lrs in runs.items():
+        print(f"\n=== {run_name} ===")
+        trainer = MARLTrainer(make_config(args, constraint_lrs))
+        start = time.time()
+        _, history = trainer.train()
+        elapsed = time.time() - start
+
+        df = pd.DataFrame({k: np.asarray(v, dtype=float) for k, v in history.items()})
+        df.insert(0, "step", np.arange(1, len(df) + 1))
+        df.insert(0, "run", run_name)
+        df["wall_time_s"] = elapsed
+        frames.append(df)
+
+        tail = df.tail(args.rolling_window)
+        last = df.iloc[-1]
+        print(
+            f"FINAL {run_name}: "
+            f"cost={last.cost:.4f}, "
+            f"dist_vio={last.vio_distribution_voltage:.6f}, "
+            f"dist_vio_last{args.rolling_window}={tail.vio_distribution_voltage.mean():.6f}, "
+            f"trans_vio={last.vio_transmission_voltage:.6f}, "
+            f"line_vio={last.vio_transmission_lineflow:.6f}, "
+            f"line_vio_last{args.rolling_window}={tail.vio_transmission_lineflow.mean():.6f}"
+        )
+
+    return pd.concat(frames, ignore_index=True)
+
+
+def add_physical_unit_columns(df: pd.DataFrame, line_mva_limit: float) -> pd.DataFrame:
+    out = df.copy()
+    # History stores episode-summed normalised violations. Convert back to
+    # episode-average physical violations for plotting.
+    out["vio_distribution_voltage_pu"] = out["vio_distribution_voltage"] * 0.05
+    out["vio_transmission_voltage_pu"] = out["vio_transmission_voltage"] * 0.06
+    out["vio_transmission_lineflow_mva"] = (
+        out["vio_transmission_lineflow"] * line_mva_limit
+    )
+    out["lam_distribution_voltage_per_pu"] = out["lam_distribution_voltage"] / 0.05
+    out["lam_transmission_lineflow_per_mva"] = (
+        out["lam_transmission_lineflow"] / line_mva_limit
+    )
+    return out
+
+
+def plot_history(df: pd.DataFrame, args, fig_path: Path):
+    plot_df = add_physical_unit_columns(df, args.line_mva_limit)
+    fig, axes = plt.subplots(3, 2, figsize=(12, 9), sharex=True)
+    plots = [
+        ("cost", "Episode Cost", "GBP / episode"),
+        (
+            "vio_distribution_voltage_pu",
+            "Distribution Voltage Violation",
+            "episode-average violation (pu)",
+        ),
+        (
+            "vio_transmission_voltage_pu",
+            "Transmission PQ Voltage Violation",
+            "episode-average violation (pu)",
+        ),
+        (
+            "vio_transmission_lineflow_mva",
+            "Transmission Lineflow Violation",
+            "episode-average violation (MVA)",
+        ),
+        (
+            "lam_distribution_voltage_per_pu",
+            "Lambda: Distribution Voltage",
+            "dual multiplier per pu violation",
+        ),
+        (
+            "lam_transmission_lineflow_per_mva",
+            "Lambda: Transmission Lineflow",
+            "dual multiplier per MVA violation",
+        ),
+    ]
+    colors = {
+        "network_constraints_off": "#4C78A8",
+        "network_constraints_on": "#F58518",
+    }
+
+    for ax, (col, title, ylabel) in zip(axes.ravel(), plots):
+        for run_name, group in plot_df.groupby("run", sort=False):
+            color = colors.get(run_name)
+            ax.scatter(group["step"], group[col], s=7, alpha=0.14, color=color)
+            smooth = group[col].rolling(args.rolling_window, min_periods=1).mean()
+            ax.plot(
+                group["step"],
+                smooth,
+                label=f"{run_name} rolling-{args.rolling_window}",
+                color=color,
+                linewidth=2.5,
+            )
+        ax.set_title(title)
+        ax.set_ylabel(ylabel)
+        ax.grid(True, alpha=0.3)
+
+    axes[0, 0].legend(loc="best")
+    axes[-1, 0].set_xlabel("Primal update")
+    axes[-1, 1].set_xlabel("Primal update")
+    fig.tight_layout()
+    fig.savefig(fig_path, dpi=180)
+    plt.close(fig)
+
+
+def main():
+    args = parse_args()
+    output_dir = Path("outputs/rl")
+    figure_dir = output_dir / "figures"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    figure_dir.mkdir(parents=True, exist_ok=True)
+
+    csv_path = output_dir / f"{args.out_prefix}_history.csv"
+    fig_path = figure_dir / f"{args.out_prefix}_clean_pu_mva.png"
+
+    history = run_training(args)
+    history.to_csv(csv_path, index=False)
+    plot_history(history, args, fig_path)
+
+    print(f"CSV saved to {csv_path}")
+    print(f"Figure saved to {fig_path}")
+
+
+if __name__ == "__main__":
+    main()

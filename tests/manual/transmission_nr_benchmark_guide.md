@@ -15,7 +15,7 @@ uv run --with pandapower python tests/manual/test_transmission_nr_pandapower.py 
 ```
 
 Default cases are `case14`, `case24_ieee_rts`, and `case118`.
-Default batch sizes are `1`, `100`, `1000`, and `10000`.
+Default batch sizes are `1`, `100`, `500`, and `1000`.
 
 If you run without pandapower installed, the script will skip:
 

@@ -591,13 +591,18 @@ class MARLTrainer:
         print(f"  Action Type: {self.action_type}")
         print(f"  Constraint Mode: {self.constraint_mode}")
         print(f"  Constraints: {list(self.all_constraint_names)}")
+        lr_str = ", ".join(
+            f"{name}={float(self.lrs[i]):g}"
+            for i, name in enumerate(self.all_constraint_names)
+        )
+        print(f"  Constraint LRs: {lr_str}")
         outer_loop_label = (
             "Dual Updates" if self.constraint_mode == "dual" else "Training Cycles"
         )
         print(f"  Outer Loop ({outer_loop_label}): {config.num_dual_iterations}")
         print(f"  Inner Loop (Rollouts per Dual): {config.primal_steps_per_dual}")
         print(f"  PPO Epochs per Rollout: {config.ppo_epochs}")
-        print(f"  Batch Size: {config.batch_size}")
+        print(f"  Parallel Envs (Batch Size): {config.batch_size}")
 
         training_start = time.time()
         try:

@@ -47,6 +47,16 @@ class BaseTrainingConfig:
     algorithm_dir: str = "rl"
     """Subdirectory under ``outputs/`` where artefacts are saved."""
 
+    artifact_tag: str | None = None
+    """Optional short label used in saved checkpoint/result filenames."""
+
+    env_name: str | None = None
+    """Optional registered environment name. If unset, ``network_name`` is used
+    for backwards-compatible environment selection."""
+
+    env_kwargs: dict = field(default_factory=dict)
+    """Optional keyword arguments passed through to the selected environment."""
+
     constraint_coeffs: dict = field(default_factory=dict)
     """Fixed penalty coefficients keyed by constraint name. Used by IPPO and
     by the primal-dual trainer when ``constraint_mode="fixed"``."""
