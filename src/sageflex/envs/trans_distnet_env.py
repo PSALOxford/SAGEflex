@@ -55,6 +55,8 @@ class TransDistNetEnv(DistNetEnv):
         transmission_num_iterations: int = 10,
         transmission_power_scale: float | None = None,
     ):
+        # DistNetEnv builds the device blocks, distribution PF block, profiles,
+        # and grouped-agent interface. This env then attaches transmission PF.
         super().__init__(
             agent_configs=agent_configs,
             hours=hours,
@@ -73,6 +75,8 @@ class TransDistNetEnv(DistNetEnv):
         self.transmission_connection_bus = int(transmission_connection_bus)
         self.transmission_num_iterations = int(transmission_num_iterations)
 
+        # Use the no-action feeder slack import as the reference for automatic
+        # transmission scaling when no explicit scale is supplied.
         baseline_dist_p_mw = self._estimate_distribution_baseline_p_mw()
         self.transmission_network = BlockTransmissionNetwork.create(
             case_name=self.transmission_case,
@@ -96,6 +100,7 @@ class TransDistNetEnv(DistNetEnv):
         }
 
     def _estimate_distribution_baseline_p_mw(self) -> float:
+        """Estimate feeder baseline import used to scale against transmission load."""
         dummy_state = SimpleNamespace(voltage_penalty_coeff=0.0)
         zero_loads = jnp.zeros((self.num_devices,), dtype=jnp.complex128)
         res_network = self.distribution_network.step(
@@ -110,6 +115,7 @@ class TransDistNetEnv(DistNetEnv):
         del key
         raw_action_batch = self._agent_actions_to_device_actions(actions)
 
+        # 1) Run device physics blocks and collect their net-load contributions.
         next_soc = state.soc
         next_indoor_temp = state.indoor_temp
         next_gen_p = state.gen_p_prev
@@ -146,6 +152,7 @@ class TransDistNetEnv(DistNetEnv):
             buffers=buffers,
         )
 
+        # 2) Solve distribution PF with device net loads.
         device_net_load_contribs_va = (
             buffers.net_load_contribs + 0.2j * buffers.net_load_contribs
         ).astype(jnp.complex64) * 1000.0
@@ -157,6 +164,7 @@ class TransDistNetEnv(DistNetEnv):
         substation_power = res_distribution.net_load_contrib
         line_load = res_distribution.actual_power
 
+        # 3) Feed distribution slack real power into transmission PF.
         res_transmission = self.transmission_network.step(
             distribution_slack_p_kw=res_distribution.slack_p_kw,
             num_iterations=self.transmission_num_iterations,
@@ -171,6 +179,7 @@ class TransDistNetEnv(DistNetEnv):
         agent_meter_exports = jax.nn.relu(-agent_net_load_contribs)
         agent_p_imp = state.p_imp[self.agent_meter_device_idx]
         agent_p_exp = state.p_exp[self.agent_meter_device_idx]
+        # Agent rewards use the same local device and tariff accounting as DistNetEnv.
         agent_energy_cost = (
             agent_meter_imports * agent_p_imp - agent_meter_exports * agent_p_exp
         ) * self.dt
@@ -239,6 +248,7 @@ class TransDistNetEnv(DistNetEnv):
         mean_power_scale = jnp.maximum(
             self.max_power_list.mean(), jnp.asarray(1e-6, dtype=jnp.float32)
         )
+        # 4) Publish separate distribution and transmission global constraints.
         infos = {
             "normalised": {
                 "agent_costs": (agent_raw_cost / mean_power_scale * 200).astype(

@@ -8,8 +8,8 @@ from sageflex.envs.trans_distnet_env import TransDistNetEnv
 
 
 def make_training_env(config, mode: str):
-    env_name = getattr(config, "env_name", None)
-    env_key = str(env_name if env_name is not None else config.network_name).strip().lower()
+    env_name = getattr(config, "env_name", None) or config.network_name
+    env_key = str(env_name).strip().lower()
     network_name = str(config.network_name).strip()
     if not env_key:
         raise ValueError("config.env_name or config.network_name must be provided.")
@@ -25,7 +25,7 @@ def make_training_env(config, mode: str):
     common_kwargs = dict(
         agent_configs=config.agent_configs,
         mode=mode,
-        network_name=config.network_name,
+        network_name=network_name,
         data_size=config.data_size,
         test_prop=config.test_prop,
         action_type=config.action_type,

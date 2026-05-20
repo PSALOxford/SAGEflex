@@ -860,7 +860,12 @@ class BlockNetwork:
 
 @struct.dataclass
 class BlockTransmissionNetwork:
-    """Single-phase AC transmission PF block driven by a distribution feeder P import."""
+    """Transmission AC PF block coupled to one distribution feeder.
+
+    The feeder slack real-power import is scaled and applied at one transmission
+    bus. The connected bus is treated as PV: P is specified by the feeder, while
+    transmission-side Q remains part of the sparse Newton solve.
+    """
 
     case_name: str = struct.field(pytree_node=False, default="case14")
     connection_bus: int = struct.field(pytree_node=False, default=10)
@@ -896,13 +901,17 @@ class BlockTransmissionNetwork:
         line_mva_limit: float | None = None,
         episode_length: float = 48.0,
     ) -> "BlockTransmissionNetwork":
+        # Build a MATPOWER-style case with the connection bus moved from PQ to PV.
         case = make_pv_connection_case(case_name, int(connection_bus))
         fixed_load_mw = float(case.bus[int(connection_bus), 2])
         if distribution_power_scale is None:
             if distribution_base_p_mw <= 0:
                 raise ValueError("distribution_base_p_mw must be positive for automatic scaling.")
+            # Match the feeder baseline import to the fixed load originally at the bus.
             distribution_power_scale = fixed_load_mw / float(distribution_base_p_mw)
 
+        # The sparse NR solver owns the transmission voltage solve; branch
+        # admittances are cached below for post-solve line-flow constraints.
         solver = TransmissionNRSparse(
             Ybus=case.ybus,
             P_inj=case.p_inj,
@@ -949,10 +958,14 @@ class BlockTransmissionNetwork:
         return jnp.maximum(jnp.abs(s_from), jnp.abs(s_to)).astype(jnp.float32)
 
     def step(self, distribution_slack_p_kw: chex.Array, num_iterations: int = 10) -> BlockStepResult:
+        # Convert feeder slack import from kW to scaled MW before applying it to
+        # transmission P injection.
         distribution_p_mw = jnp.asarray(distribution_slack_p_kw, dtype=jnp.float64) / 1000.0
         scaled_distribution_p_mw = distribution_p_mw * self.distribution_power_scale
         p_inj = self.p_inj_base
-        # The feeder replaces the selected fixed load. Remove the case load, then add the dynamic feeder import.
+        # Solver convention is P_inj = generation - load. The feeder replaces
+        # the selected fixed load, so first remove that fixed load from the base
+        # case, then subtract the dynamic feeder import.
         p_inj = p_inj.at[self.connection_bus].add(self.fixed_load_mw / self.base_mva)
         p_inj = p_inj.at[self.connection_bus].add(-scaled_distribution_p_mw / self.base_mva)
 
@@ -967,8 +980,8 @@ class BlockTransmissionNetwork:
         branch_mva = self._branch_mva(v_mag, theta)
         max_line_mva = jnp.max(branch_mva)
 
-        # PV/slack voltage magnitudes are fixed by transmission setpoints, so the
-        # RL-facing voltage safety signal only includes controllable PQ buses.
+        # PV/slack voltage magnitudes are fixed by transmission setpoints; only
+        # PQ buses contribute to the RL-facing voltage safety signal.
         v_constraint = v_mag[self.voltage_constraint_idx]
         voltage_vio = (
             jnp.max(jax.nn.relu(self.v_min - v_constraint))
@@ -981,6 +994,7 @@ class BlockTransmissionNetwork:
         normalised_voltage_vio = (voltage_vio / voltage_den).astype(jnp.float32)
 
         if self.line_mva_limit > 0:
+            # Lineflow violation is reported in MVA and normalised over one episode.
             line_vio = jax.nn.relu(max_line_mva - self.line_mva_limit).astype(jnp.float32)
             normalised_line_vio = (
                 line_vio
