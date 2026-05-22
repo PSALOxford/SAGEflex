@@ -387,3 +387,43 @@ def test_validator_preprocess_pipeline_order_is_semantic(tmp_path: Path):
     )
     assert not report_bad.ok
     assert any("Insufficient contiguous overlap" in e for e in report_bad.errors)
+
+
+def test_load_and_preprocess_dataset_uses_manifest_signals_by_default(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "load_preprocess_manifest_default")
+
+    manifest, signal_dfs, report = validator.load_and_preprocess_dataset(dataset)
+
+    assert report.ok
+    assert manifest is not None
+    assert set(signal_dfs.keys()) == {"price", "demand", "solar", "temperature"}
+
+
+def test_load_and_preprocess_dataset_with_agent_configs_filters_required_signals(
+    tmp_path: Path,
+):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "load_preprocess_agent_filtered")
+    manifest_path = dataset / "manifest.json"
+    manifest = _load_json(manifest_path)
+    manifest["block_contract_variant"] = "hems-block-signals"
+    _write_json(manifest_path, manifest)
+
+    agent_configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {"type": "battery", "device_name": "bat_1"},
+                {"type": "gen", "device_name": "gen_1"},
+            ],
+        }
+    ]
+
+    manifest_out, signal_dfs, report = validator.load_and_preprocess_dataset(
+        dataset,
+        agent_configs=agent_configs,
+    )
+
+    assert report.ok
+    assert manifest_out is not None
+    assert "temperature" not in signal_dfs
+    assert set(signal_dfs.keys()) == {"price", "demand", "solar"}
