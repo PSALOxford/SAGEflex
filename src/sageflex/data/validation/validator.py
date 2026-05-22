@@ -493,21 +493,16 @@ def _validate_overlap_and_episode_coverage(
     }
 
 
-def validate_dataset(
+def load_dataset_manifest(
     dataset_dir: Path,
-    *,
-    agent_configs: list[dict[str, Any]],
-    contract_variant: str | None = None,
-    block_contract_variants: dict[str, str] | None = None,
-) -> ValidationReport:
-    report = ValidationReport()
-
+    report: ValidationReport,
+) -> dict[str, Any] | None:
     manifest_path = dataset_dir / "manifest.json"
     default_manifest_path = Path(__file__).resolve().parent / DEFAULT_MANIFEST_FILE
     if not manifest_path.exists():
         if not default_manifest_path.exists():
             report.add_error("Missing required file [manifest.json]")
-            return report
+            return None
         manifest_path = default_manifest_path
         report.warnings.append(
             f"manifest.json not found in dataset; using fallback [{default_manifest_path}]."
@@ -517,11 +512,11 @@ def validate_dataset(
         manifest = _load_json(manifest_path)
     except Exception as exc:
         report.add_error(f"Could not parse manifest.json: {exc}")
-        return report
+        return None
 
     validate_manifest_schema(manifest, report)
     if report.errors:
-        return report
+        return None
 
     schema_version = str(manifest.get("schema_version", "")).strip()
     if not is_supported_schema_version(schema_version):
@@ -529,26 +524,35 @@ def validate_dataset(
         report.add_error(
             f"Unsupported schema_version [{schema_version}]. Supported versions: {supported}"
         )
-        return report
+        return None
 
+    return manifest
+
+
+def _resolve_time_axis_settings(
+    manifest: dict[str, Any],
+) -> tuple[str, str | None, int]:
     time_axis = manifest["time_axis"]
     time_axis_type = str(time_axis["type"])
-    episode_length = int(manifest["episode_length"])
-
     timezone: str | None = (
         str(manifest.get("timezone")) if "timezone" in manifest else None
     )
-    if time_axis_type == "datetime":
-        cadence = int(time_axis["frequency_minutes"])
-    else:
-        cadence = int(time_axis["step"])
+    cadence = (
+        int(time_axis["frequency_minutes"])
+        if time_axis_type == "datetime"
+        else int(time_axis["step"])
+    )
+    return time_axis_type, timezone, cadence
 
-    if not isinstance(agent_configs, list) or len(agent_configs) == 0:
-        report.add_error(
-            "Validation requires non-empty external agent_configs (e.g. from a conf file)."
-        )
-        return report
 
+def _resolve_required_signals_from_agents(
+    manifest: dict[str, Any],
+    *,
+    agent_configs: list[dict[str, Any]],
+    contract_variant: str | None = None,
+    block_contract_variants: dict[str, str] | None = None,
+    report: ValidationReport,
+) -> tuple[list[str], list[str]]:
     manifest_variant_raw = manifest.get("block_contract_variant")
     resolved_contract_variant = (
         str(contract_variant).strip()
@@ -557,7 +561,7 @@ def validate_dataset(
     )
     if not resolved_contract_variant:
         report.add_error("Resolved block contract variant must be non-empty.")
-        return report
+        return [], []
 
     try:
         requirements = resolve_block_signal_requirements(
@@ -567,7 +571,7 @@ def validate_dataset(
         )
     except Exception as exc:
         report.add_error(f"Could not resolve block signal requirements: {exc}")
-        return report
+        return [], []
 
     required_signal_names = sorted(
         signal
@@ -596,24 +600,121 @@ def validate_dataset(
                 f"Manifest missing signal_mappings entry [{dataset_signal}] for required signal [{signal}] "
                 f"needed by block types {block_types}."
             )
-    if report.errors:
-        return report
 
+    return required_signal_names, required_dataset_signals
+
+
+def _resolve_required_dataset_signals_from_manifest(
+    manifest: dict[str, Any],
+) -> list[str]:
+    return sorted(signal for signal in manifest.get("files", {}) if signal in SIGNAL_CONFIG)
+
+
+def _load_and_preprocess_signals(
+    dataset_dir: Path,
+    manifest: dict[str, Any],
+    required_dataset_signals: list[str],
+    report: ValidationReport,
+) -> dict[str, pd.DataFrame]:
     raw_signal_dfs: dict[str, pd.DataFrame] = {}
-
     for signal in required_dataset_signals:
         df = _canonicalize_signal_df(dataset_dir, signal, manifest, report)
         if df is None:
             continue
         raw_signal_dfs[signal] = df
 
-    signal_dfs = apply_preprocessing_pipeline(
+    time_axis_type, _, _ = _resolve_time_axis_settings(manifest)
+    return apply_preprocessing_pipeline(
         raw_signal_dfs,
         manifest,
         time_axis_type=time_axis_type,
         signal_config=SIGNAL_CONFIG,
         report=report,
     )
+
+
+def load_and_preprocess_dataset(
+    dataset_dir: Path,
+    *,
+    agent_configs: list[dict[str, Any]] | None = None,
+    contract_variant: str | None = None,
+    block_contract_variants: dict[str, str] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, pd.DataFrame], ValidationReport]:
+    report = ValidationReport()
+    manifest = load_dataset_manifest(dataset_dir, report)
+    if manifest is None:
+        return None, {}, report
+
+    if agent_configs is None:
+        required_dataset_signals = _resolve_required_dataset_signals_from_manifest(
+            manifest
+        )
+    else:
+        if not isinstance(agent_configs, list) or len(agent_configs) == 0:
+            report.add_error(
+                "Loading/preprocessing with agent_configs requires a non-empty list."
+            )
+            return manifest, {}, report
+        _, required_dataset_signals = _resolve_required_signals_from_agents(
+            manifest,
+            agent_configs=agent_configs,
+            contract_variant=contract_variant,
+            block_contract_variants=block_contract_variants,
+            report=report,
+        )
+        if report.errors:
+            return manifest, {}, report
+
+    signal_dfs = _load_and_preprocess_signals(
+        dataset_dir,
+        manifest,
+        required_dataset_signals,
+        report,
+    )
+    return manifest, signal_dfs, report
+
+
+def validate_dataset(
+    dataset_dir: Path,
+    *,
+    agent_configs: list[dict[str, Any]],
+    contract_variant: str | None = None,
+    block_contract_variants: dict[str, str] | None = None,
+) -> ValidationReport:
+    report = ValidationReport()
+
+    manifest = load_dataset_manifest(dataset_dir, report)
+    if manifest is None:
+        return report
+
+    time_axis_type, timezone, cadence = _resolve_time_axis_settings(manifest)
+    episode_length = int(manifest["episode_length"])
+
+    if not isinstance(agent_configs, list) or len(agent_configs) == 0:
+        report.add_error(
+            "Validation requires non-empty external agent_configs (e.g. from a conf file)."
+        )
+        return report
+
+    _, required_dataset_signals = _resolve_required_signals_from_agents(
+        manifest,
+        agent_configs=agent_configs,
+        contract_variant=contract_variant,
+        block_contract_variants=block_contract_variants,
+        report=report,
+    )
+    if report.errors:
+        return report
+
+    preproc_report = ValidationReport()
+    signal_dfs = _load_and_preprocess_signals(
+        dataset_dir,
+        manifest,
+        required_dataset_signals,
+        preproc_report,
+    )
+    report.errors.extend(preproc_report.errors)
+    report.warnings.extend(preproc_report.warnings)
     if report.errors:
         return report
 
