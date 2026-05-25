@@ -15,9 +15,9 @@ constraint_lrs = {
     "temp_step": 150.0,
     "temp_end": 150.0,
     "gen_ramp": 150.0,
-    "distribution_voltage": 150.0,
-    "transmission_voltage": 150.0,
-    "transmission_lineflow": 150.0,
+    "distribution_voltage": 500.0,
+    "transmission_voltage": 500000.0,
+    "transmission_lineflow": 300000.0,
 }
 
 config = dict(
@@ -49,10 +49,18 @@ config = dict(
     init_log_std=0.0,
     env_kwargs={
         "env_params": EnvParams(
-            transmission_v_min=0.94,
-            transmission_v_max=1.06,
+            # Stress a controllable transmission operating margin for the
+            # manual on/off comparison. The case14 base point has a tiny
+            # fixed over-voltage that is mostly insensitive to feeder actions;
+            # this lower-bound margin makes the violation depend on feeder
+            # import instead of the static base-case voltage.
+            transmission_v_min=1.0178,
+            transmission_v_max=1.07,
             transmission_line_mva_limit=158.0,
         ),
+        # Scale the IEEE-13 feeder above the case14 bus-10 fixed load so the
+        # transmission constraints are visible and policy-controllable.
+        "transmission_power_scale": 15.0,
     },
     agent_configs=build_plot_demo_agent_configs(),
 )

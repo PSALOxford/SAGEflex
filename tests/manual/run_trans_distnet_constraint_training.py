@@ -42,6 +42,11 @@ BASE_CONFIG = load_base_config()
 BASE_ENV_PARAMS = BASE_CONFIG["env_kwargs"]["env_params"]
 BASE_TEST_DAYS = int(round(BASE_CONFIG["data_size"] * BASE_CONFIG["test_prop"]))
 BASE_LINE_MVA_LIMIT = float(BASE_ENV_PARAMS.transmission_line_mva_limit)
+BASE_TRANSMISSION_V_MIN = float(BASE_ENV_PARAMS.transmission_v_min)
+BASE_TRANSMISSION_V_MAX = float(BASE_ENV_PARAMS.transmission_v_max)
+BASE_TRANSMISSION_POWER_SCALE = BASE_CONFIG["env_kwargs"].get(
+    "transmission_power_scale"
+)
 NETWORK_CONSTRAINT_NAMES = (
     "distribution_voltage",
     "transmission_voltage",
@@ -91,6 +96,24 @@ def parse_args():
     )
     parser.add_argument("--ent-coef", type=float, default=BASE_CONFIG["ent_coef"])
     parser.add_argument("--line-mva-limit", type=float, default=BASE_LINE_MVA_LIMIT)
+    parser.add_argument(
+        "--transmission-v-min",
+        type=float,
+        default=BASE_TRANSMISSION_V_MIN,
+        help="Lower PQ-bus transmission voltage limit used for the comparison.",
+    )
+    parser.add_argument(
+        "--transmission-v-max",
+        type=float,
+        default=BASE_TRANSMISSION_V_MAX,
+        help="Upper PQ-bus transmission voltage limit used for the comparison.",
+    )
+    parser.add_argument(
+        "--transmission-power-scale",
+        type=float,
+        default=BASE_TRANSMISSION_POWER_SCALE,
+        help="Explicit MW scale applied to feeder slack power before transmission PF.",
+    )
     parser.add_argument("--rolling-window", type=int, default=16)
     parser.add_argument(
         "--out-prefix",
@@ -113,8 +136,12 @@ def make_config(args, constraint_lrs: dict[str, float]) -> TrainingConfig:
     raw_config = deepcopy(BASE_CONFIG)
     env_kwargs = deepcopy(raw_config["env_kwargs"])
     env_kwargs["env_params"] = env_kwargs["env_params"].replace(
-        transmission_line_mva_limit=args.line_mva_limit
+        transmission_v_min=args.transmission_v_min,
+        transmission_v_max=args.transmission_v_max,
+        transmission_line_mva_limit=args.line_mva_limit,
     )
+    if args.transmission_power_scale is not None:
+        env_kwargs["transmission_power_scale"] = args.transmission_power_scale
     raw_config.update(
         seed=args.seed,
         data_size=args.data_size,
@@ -176,12 +203,18 @@ def run_training(args) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def add_plot_unit_columns(df: pd.DataFrame) -> pd.DataFrame:
+def add_plot_unit_columns(df: pd.DataFrame, args) -> pd.DataFrame:
     out = df.copy()
     # History stores episode-summed normalised violations. Voltage panels are
     # plotted in physical pu; non-voltage violation panels are plotted as %.
-    out["vio_distribution_voltage_pu"] = out["vio_distribution_voltage"] * 0.05
-    out["vio_transmission_voltage_pu"] = out["vio_transmission_voltage"] * 0.06
+    dist_voltage_unit = (BASE_ENV_PARAMS.v_max - BASE_ENV_PARAMS.v_min) / 2.0
+    trans_voltage_unit = (args.transmission_v_max - args.transmission_v_min) / 2.0
+    out["vio_distribution_voltage_pu"] = (
+        out["vio_distribution_voltage"] * dist_voltage_unit
+    )
+    out["vio_transmission_voltage_pu"] = (
+        out["vio_transmission_voltage"] * trans_voltage_unit
+    )
     out["vio_transmission_lineflow_pct"] = out["vio_transmission_lineflow"] * 100.0
     out["lam_distribution_voltage_per_pu"] = out["lam_distribution_voltage"] / 0.05
     out["lam_transmission_lineflow_per_pct"] = (
@@ -191,7 +224,7 @@ def add_plot_unit_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def plot_history(df: pd.DataFrame, args, fig_path: Path):
-    plot_df = add_plot_unit_columns(df)
+    plot_df = add_plot_unit_columns(df, args)
     fig, axes = plt.subplots(3, 2, figsize=(12, 9), sharex=True)
     plots = [
         ("cost", "Episode Cost", "GBP / episode"),
