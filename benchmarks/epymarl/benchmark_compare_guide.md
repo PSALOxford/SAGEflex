@@ -16,14 +16,16 @@ as the number of agents grows.
 Run all commands from the repo root:
 
 ```bash
-cd ~/JAX
+cd repo_root # e.g., SAGEflex
 ```
 
 If the EPyMARL code is missing after a fresh clone, clone it into the benchmark
-directory:
+directory and check out the pinned revision used for this benchmark:
 
 ```bash
+EPYMARL_COMMIT=cbc38c09588064eab978501d0f12c2cf58fa7fc2
 git clone https://github.com/uoe-agents/epymarl.git benchmarks/epymarl/epymarl
+git -C benchmarks/epymarl/epymarl checkout "$EPYMARL_COMMIT"
 ```
 
 [optional] If your checkout has `.gitmodules` metadata for that path, the equivalent
@@ -110,6 +112,8 @@ benchmarks/epymarl/results/distnet_scaling_ieee13.csv
 benchmarks/epymarl/results/distnet_scaling_ieee13.json
 benchmarks/epymarl/results/distnet_scaling_ieee13.png
 ```
+
+![DistNet scaling benchmark](results/distnet_scaling_ieee13.png)
 
 What this figure means:
 

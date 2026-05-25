@@ -144,7 +144,7 @@ class HEMSBatteryEnv(gym.Env):
         self.bat_esoc    = np.array([b["end_soc_target"] for b in bat], np.float32)
         self.bat_scaler  = np.array([b["solar_scaler"]   for b in bat], np.float32)
         self.mean_power_scale = max(float(np.mean(self.bat_pmax)), 1e-6)
-        self.perturb_init = bool(perturb_init)
+        self.perturb_init = perturb_init
 
         self.substation_cap         = substation_cap
         self.substation_cap_reverse = substation_cap_reverse

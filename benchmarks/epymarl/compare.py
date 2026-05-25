@@ -36,7 +36,9 @@ SUPPORTED = {
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run EPyMARL, run SAGEflex, and plot a matched comparison."
+        description="Run EPyMARL, run SAGEflex, and plot a matched comparison.",
+        epilog="Supported combinations:\n" + _supported_text(),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--network", required=True, help="Benchmark network name, e.g. ieee13.")
     parser.add_argument("--n-agents", type=int, required=True, help="Number of agents.")
