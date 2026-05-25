@@ -292,12 +292,16 @@ class TransDistNetEnv(DistNetEnv):
                     "transmission_voltage_pu": jnp.asarray(
                         res_transmission.raw_voltage_vio, dtype=jnp.float32
                     ),
-                    "transmission_lineflow_mva": jnp.max(transmission_branch_mva).astype(
-                        jnp.float32
+                    "transmission_lineflow_mva": jnp.asarray(
+                        res_transmission.raw_substation_power_vio,
+                        dtype=jnp.float32,
                     ),
                     "distribution_slack_p_kw": jnp.asarray(
                         res_distribution.slack_p_kw, dtype=jnp.float32
                     ),
+                    "transmission_lineflow_actual_mva": jnp.max(
+                        transmission_branch_mva
+                    ).astype(jnp.float32),
                     "transmission_constraint_voltage_min_pu": jnp.min(
                         transmission_constraint_v_mag
                     ).astype(jnp.float32),

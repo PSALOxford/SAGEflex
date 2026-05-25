@@ -6,6 +6,7 @@ import jax.numpy as jnp
 from sageflex.envs.env_blocks import BlockTransmissionNetwork
 from sageflex.envs import make_training_env
 from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
+from sageflex.utils.evaluate_consecutive_days import run_consecutive_evaluation
 
 
 def _battery_cfg():
@@ -48,20 +49,26 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
         "transmission_lineflow": "transmission_lineflow_mva",
     }
     original_global = infos["original"]["global_constraints"]
+    assert "distribution_voltage_pu" in original_global
+    assert "transmission_voltage_pu" in original_global
+    assert "transmission_lineflow_mva" in original_global
+    assert "transmission_lineflow_actual_mva" in original_global
     assert "transmission_constraint_voltage_min_pu" in original_global
     assert "transmission_constraint_voltage_max_pu" in original_global
+    assert float(original_global["transmission_lineflow_mva"]) == pytest.approx(0.0)
+    assert float(original_global["transmission_lineflow_actual_mva"]) > 0.0
 
 
 def test_transmission_connection_bus_must_have_existing_load():
     with pytest.raises(ValueError, match="no fixed load"):
         BlockTransmissionNetwork.create(
             case_name="case14",
-            connection_bus=6,
+            connection_bus=7,
             distribution_base_p_mw=1.0,
         )
 
 
-def test_transmission_connection_bus_is_converted_from_pq_to_pv():
+def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     distribution_base_p_mw = 0.6588236165889044
     block = BlockTransmissionNetwork.create(
         case_name="case14",
@@ -69,12 +76,14 @@ def test_transmission_connection_bus_is_converted_from_pq_to_pv():
         distribution_base_p_mw=distribution_base_p_mw,
     )
 
-    assert 10 in set(np.asarray(block.pv_idx))
-    assert 10 not in set(np.asarray(block.pq_idx))
-    assert 10 not in set(np.asarray(block.voltage_constraint_idx))
+    assert block.connection_bus == 10
+    assert block.connection_bus_idx == 9
+    assert 9 in set(np.asarray(block.pv_idx))
+    assert 9 not in set(np.asarray(block.pq_idx))
+    assert 9 not in set(np.asarray(block.voltage_constraint_idx))
     assert set(np.asarray(block.voltage_constraint_idx)) == set(np.asarray(block.pq_idx))
-    assert block.fixed_load_mw == pytest.approx(3.5)
-    assert block.distribution_power_scale == pytest.approx(3.5 / distribution_base_p_mw)
+    assert block.fixed_load_mw == pytest.approx(9.0)
+    assert block.distribution_power_scale == pytest.approx(9.0 / distribution_base_p_mw)
 
     result = block.step(distribution_base_p_mw * 1000.0)
     assert float(result.normalised_voltage_vio) < 0.01

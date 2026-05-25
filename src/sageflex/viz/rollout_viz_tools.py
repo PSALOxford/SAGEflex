@@ -105,8 +105,8 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                             global_constraints["transmission_voltage_pu"],
                             dtype=jnp.float32,
                         ),
-                        "transmission_lineflow_mva_hist": jnp.asarray(
-                            global_constraints["transmission_lineflow_mva"],
+                        "transmission_lineflow_actual_mva_hist": jnp.asarray(
+                            global_constraints["transmission_lineflow_actual_mva"],
                             dtype=jnp.float32,
                         ),
                     }
@@ -152,8 +152,8 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                 "transmission_voltage_vio_hist": np.asarray(
                     rollout["transmission_voltage_vio_hist"], dtype=np.float32
                 ),
-                "transmission_lineflow_mva_hist": np.asarray(
-                    rollout["transmission_lineflow_mva_hist"], dtype=np.float32
+                "transmission_lineflow_actual_mva_hist": np.asarray(
+                    rollout["transmission_lineflow_actual_mva_hist"], dtype=np.float32
                 ),
             }
         )
@@ -199,7 +199,7 @@ def plot_grouped_rollout(
     transmission_voltage_min_hist=None,
     transmission_voltage_max_hist=None,
     transmission_voltage_vio_hist=None,
-    transmission_lineflow_mva_hist=None,
+    transmission_lineflow_actual_mva_hist=None,
 ):
     """Visualize grouped rollout with agent group headings and concrete-device columns."""
     timesteps = np.arange(power_hist.shape[-1])
@@ -209,7 +209,7 @@ def plot_grouped_rollout(
     has_transmission_panel = (
         transmission_voltage_min_hist is not None
         and transmission_voltage_max_hist is not None
-        and transmission_lineflow_mva_hist is not None
+        and transmission_lineflow_actual_mva_hist is not None
     )
     network_v_min = float(
         getattr(env.network, "v_min", getattr(env.env_params, "v_min", 0.95))
@@ -381,12 +381,12 @@ def plot_grouped_rollout(
         )
         if line_mva_limit > 0:
             transmission_lineflow_vio = np.maximum(
-                transmission_lineflow_mva_hist[:T] - line_mva_limit,
+                transmission_lineflow_actual_mva_hist[:T] - line_mva_limit,
                 0.0,
             )
         else:
             transmission_lineflow_vio = np.zeros_like(
-                transmission_lineflow_mva_hist[:T]
+                transmission_lineflow_actual_mva_hist[:T]
             )
 
         ax_trans_v.fill_between(
@@ -407,7 +407,7 @@ def plot_grouped_rollout(
 
         ax_trans_flow.step(
             timesteps,
-            transmission_lineflow_mva_hist[:T],
+            transmission_lineflow_actual_mva_hist[:T],
             where="post",
             color="teal",
             label="Max lineflow",
@@ -484,7 +484,9 @@ def plot_rollout(env, rollout, data_idx, save_path):
             transmission_voltage_min_hist=rollout.get("transmission_voltage_min_hist"),
             transmission_voltage_max_hist=rollout.get("transmission_voltage_max_hist"),
             transmission_voltage_vio_hist=rollout.get("transmission_voltage_vio_hist"),
-            transmission_lineflow_mva_hist=rollout.get("transmission_lineflow_mva_hist"),
+            transmission_lineflow_actual_mva_hist=rollout.get(
+                "transmission_lineflow_actual_mva_hist"
+            ),
         )
     else:
         env._plot_rollout(

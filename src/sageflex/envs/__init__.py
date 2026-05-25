@@ -8,19 +8,24 @@ from sageflex.envs.trans_distnet_env import TransDistNetEnv
 
 
 def make_training_env(config, mode: str):
-    env_name = getattr(config, "env_name", None) or config.network_name
-    env_key = str(env_name).strip().lower()
+    env_name = getattr(config, "env_name", None)
     network_name = str(config.network_name).strip()
-    if not env_key:
-        raise ValueError("config.env_name or config.network_name must be provided.")
     if not network_name:
         raise ValueError("config.network_name must be provided.")
 
-    # Look up a registered env class by name; unknown feeder names (e.g. "ieee13")
-    # fall through to DistNetEnv, which receives network_name as the topology
-    # selector. Custom envs can use config.env_name while network_name keeps its
-    # feeder/topology meaning.
-    env_cls = ENVS.get(env_key, DistNetEnv)
+    if env_name is None:
+        env_key = network_name.lower()
+        env_cls = ENVS.get(env_key, DistNetEnv)
+    else:
+        env_key = str(env_name).strip().lower()
+        if not env_key:
+            raise ValueError("config.env_name must not be empty when provided.")
+        if env_key not in ENVS:
+            registered = ", ".join(sorted(ENVS))
+            raise ValueError(
+                f"Unknown config.env_name={env_name!r}. Registered environments: {registered}"
+            )
+        env_cls = ENVS[env_key]
 
     common_kwargs = dict(
         agent_configs=config.agent_configs,

@@ -491,24 +491,38 @@ def load_transmission_case(case_name: str = "case14") -> TransmissionCase:
     )
 
 
+def _resolve_case_bus_idx(case: TransmissionCase, connection_bus: int, case_name: str) -> int:
+    """Return the row index for a case bus id."""
+    bus_id = int(connection_bus)
+    bus_ids = case.bus[:, 0].astype(np.int32)
+    matches = np.where(bus_ids == bus_id)[0]
+    if matches.size != 1:
+        available = ", ".join(str(int(bus_id)) for bus_id in bus_ids)
+        raise ValueError(
+            f"connection_bus={bus_id} is not a bus id in {case_name}. "
+            f"Available bus ids: {available}."
+        )
+    return int(matches[0])
+
+
 def make_pv_connection_case(case_name: str, connection_bus: int) -> TransmissionCase:
     case = load_transmission_case(case_name)
-    connection_bus = int(connection_bus)
-    if connection_bus < 0 or connection_bus >= case.bus.shape[0]:
-        raise ValueError(f"connection_bus={connection_bus} is outside {case_name}.")
-    if connection_bus in set(int(i) for i in case.slack_idx):
+    connection_bus_idx = _resolve_case_bus_idx(case, connection_bus, case_name)
+    if connection_bus_idx in set(int(i) for i in case.slack_idx):
         raise ValueError("The hierarchical connection bus cannot be the slack bus.")
-    load_mw = float(case.bus[connection_bus, 2])
-    load_mvar = float(case.bus[connection_bus, 3])
+    load_mw = float(case.bus[connection_bus_idx, 2])
+    load_mvar = float(case.bus[connection_bus_idx, 3])
     if abs(load_mw) <= 1e-9 and abs(load_mvar) <= 1e-9:
         raise ValueError(
             f"connection_bus={connection_bus} has no fixed load in {case_name}; choose an existing load bus."
         )
 
-    pv_idx = np.unique(np.concatenate([case.pv_idx, np.array([connection_bus], dtype=np.int32)])).astype(np.int32)
-    pq_idx = case.pq_idx[case.pq_idx != connection_bus].astype(np.int32)
+    pv_idx = np.unique(
+        np.concatenate([case.pv_idx, np.array([connection_bus_idx], dtype=np.int32)])
+    ).astype(np.int32)
+    pq_idx = case.pq_idx[case.pq_idx != connection_bus_idx].astype(np.int32)
     v_mag_init = case.v_mag_init.copy()
-    v_mag_init[connection_bus] = case.bus[connection_bus, 7]
+    v_mag_init[connection_bus_idx] = case.bus[connection_bus_idx, 7]
     return TransmissionCase(
         **{
             **case.__dict__,

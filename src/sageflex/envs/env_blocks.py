@@ -7,7 +7,11 @@ from importlib.resources import files
 
 from ..jaxmarl_util.spaces import Box, Discrete
 from ..networks.Network_3ph_pf_jax import Network_3ph_jax
-from ..networks.transmission_nr_sparse import TransmissionNRSparse, make_pv_connection_case
+from ..networks.transmission_nr_sparse import (
+    TransmissionNRSparse,
+    _resolve_case_bus_idx,
+    make_pv_connection_case,
+)
 
 # =============================================================================
 # Helper Struct for Clean Interface
@@ -869,6 +873,7 @@ class BlockTransmissionNetwork:
 
     case_name: str = struct.field(pytree_node=False, default="case14")
     connection_bus: int = struct.field(pytree_node=False, default=10)
+    connection_bus_idx: int = struct.field(pytree_node=False, default=9)
     base_mva: float = struct.field(pytree_node=False, default=100.0)
     fixed_load_mw: float = struct.field(pytree_node=False, default=0.0)
     distribution_power_scale: float = struct.field(pytree_node=False, default=1.0)
@@ -901,9 +906,10 @@ class BlockTransmissionNetwork:
         line_mva_limit: float | None = None,
         episode_length: float = 48.0,
     ) -> "BlockTransmissionNetwork":
-        # Build a MATPOWER-style case with the connection bus moved from PQ to PV.
         case = make_pv_connection_case(case_name, int(connection_bus))
-        fixed_load_mw = float(case.bus[int(connection_bus), 2])
+        connection_bus_id = int(connection_bus)
+        connection_bus_idx = _resolve_case_bus_idx(case, connection_bus_id, str(case_name))
+        fixed_load_mw = float(case.bus[connection_bus_idx, 2])
         if distribution_power_scale is None:
             if distribution_base_p_mw <= 0:
                 raise ValueError("distribution_base_p_mw must be positive for automatic scaling.")
@@ -925,7 +931,8 @@ class BlockTransmissionNetwork:
         line_limit = 0.0 if line_mva_limit is None else float(line_mva_limit)
         return cls(
             case_name=str(case_name),
-            connection_bus=int(connection_bus),
+            connection_bus=connection_bus_id,
+            connection_bus_idx=connection_bus_idx,
             base_mva=float(case.base_mva),
             fixed_load_mw=fixed_load_mw,
             distribution_power_scale=float(distribution_power_scale),
@@ -966,8 +973,8 @@ class BlockTransmissionNetwork:
         # Solver convention is P_inj = generation - load. The feeder replaces
         # the selected fixed load, so first remove that fixed load from the base
         # case, then subtract the dynamic feeder import.
-        p_inj = p_inj.at[self.connection_bus].add(self.fixed_load_mw / self.base_mva)
-        p_inj = p_inj.at[self.connection_bus].add(-scaled_distribution_p_mw / self.base_mva)
+        p_inj = p_inj.at[self.connection_bus_idx].add(self.fixed_load_mw / self.base_mva)
+        p_inj = p_inj.at[self.connection_bus_idx].add(-scaled_distribution_p_mw / self.base_mva)
 
         v_batch, theta_batch, _ = self.solver.solve_batch(
             p_inj[jnp.newaxis, :],
