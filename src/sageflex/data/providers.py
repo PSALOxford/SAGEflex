@@ -24,6 +24,30 @@ class BaseEpisodeProvider:
     def __next__(self) -> EpisodeBatch:
         raise NotImplementedError("Subclasses must implement __next__() method.")
 
+    @staticmethod
+    def resolve_time_axis_type_and_cadence(
+        manifest: dict[str, Any],
+    ) -> tuple[str, int | pd.Timedelta]:
+        time_axis = manifest["time_axis"]
+        time_axis_type = str(time_axis["type"])
+        if time_axis_type == "index":
+            return time_axis_type, int(time_axis["step"])
+        if time_axis_type == "datetime":
+            return time_axis_type, pd.Timedelta(
+                minutes=int(time_axis["frequency_minutes"])
+            )
+        raise ValueError(f"Unsupported time_axis.type [{time_axis_type}]")
+
+    @staticmethod
+    def normalize_time_index(time_index: pd.Index, *, time_axis_type: str) -> pd.Index:
+        if time_axis_type == "index":
+            return pd.Index(pd.to_numeric(time_index, errors="raise").astype(int))
+        if time_axis_type == "datetime":
+            return pd.DatetimeIndex(
+                pd.to_datetime(time_index, format="ISO8601", errors="raise")
+            )
+        raise ValueError(f"Unsupported time_axis.type [{time_axis_type}]")
+
 
 class InMemoryEpisodeProvider(BaseEpisodeProvider):
     """Episode provider that generates data in memory."""
@@ -51,9 +75,18 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         self.episodes_per_batch = episodes_per_batch
 
         self._load_timeseries_data()
+        self.time_axis_type, self.cadence = self.resolve_time_axis_type_and_cadence(
+            self.manifest
+        )
+        for signal_name, df in self.signal_data.items():
+            normalized_idx = self.normalize_time_index(
+                pd.Index(df.index), time_axis_type=self.time_axis_type
+            )
+            df.index = normalized_idx
+            self.signal_data[signal_name] = df
         self.shared_index, self.episode_blocks = find_common_contiguous_blocks(
             time_cols=[df.index for df in self.signal_data.values()],
-            cadence=self.manifest["time_axis"]["step"],
+            cadence=self.cadence,
             min_episode_length=self.episode_length,
         )
         self.num_episode_blocks = len(self.episode_blocks)
@@ -73,11 +106,6 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         self.manifest = manifest
         self.validation_report = report
         self.signal_data = signal_dfs
-
-        # split "price" into import_price and export_price
-        price_df = self.signal_data.pop("price")
-        self.signal_data["import_price"] = price_df.drop(columns=["export_price"])
-        self.signal_data["export_price"] = price_df.drop(columns=["import_price"])
 
         for signal, df in self.signal_data.items():
             if "device_id" not in df.columns:

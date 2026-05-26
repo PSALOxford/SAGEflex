@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from importlib.resources import as_file, files
+import json
 import shutil
 from pathlib import Path
 
@@ -19,6 +20,7 @@ from sageflex.data.providers import (
 )
 
 TOY_INDEX = files("sageflex.data.validation").joinpath("toy_data_index")
+TOY_DATETIME = files("sageflex.data.validation").joinpath("toy_data")
 
 
 class _DummyProvider(BaseEpisodeProvider):
@@ -31,6 +33,11 @@ def _copy_dataset(src_dir, tmp_path: Path, name: str) -> Path:
     with as_file(src_dir) as src_path:
         shutil.copytree(src_path, dst)
     return dst
+
+
+def _load_resource_manifest(resource_path) -> dict:
+    with as_file(resource_path) as local_manifest_path:
+        return json.loads(Path(local_manifest_path).read_text(encoding="utf-8"))
 
 
 # ---------------------------------------------------------------------------
@@ -46,6 +53,76 @@ def test_base_provider_iter_returns_self():
 def test_grain_provider_is_base_provider_subclass():
     grain = GrainEpisodeProvider()
     assert isinstance(grain, BaseEpisodeProvider)
+
+
+def test_resolve_time_axis_type_and_cadence_from_toy_index_manifest():
+    manifest = _load_resource_manifest(TOY_INDEX / "manifest.json")
+    time_axis_type, cadence = BaseEpisodeProvider.resolve_time_axis_type_and_cadence(
+        manifest
+    )
+    assert time_axis_type == "index"
+    assert cadence == 1
+
+
+def test_resolve_time_axis_type_and_cadence_from_toy_datetime_manifest():
+    manifest = _load_resource_manifest(TOY_DATETIME / "manifest.json")
+    time_axis_type, cadence = BaseEpisodeProvider.resolve_time_axis_type_and_cadence(
+        manifest
+    )
+    assert time_axis_type == "datetime"
+    assert cadence == pd.Timedelta(minutes=30)
+
+
+def test_resolve_time_axis_type_and_cadence_raises_for_unknown_type():
+    manifest = {
+        "time_axis": {"type": "custom_axis", "step": 1},
+    }
+    with pytest.raises(ValueError, match="Unsupported time_axis.type"):
+        BaseEpisodeProvider.resolve_time_axis_type_and_cadence(manifest)
+
+
+def test_resolve_time_axis_type_and_cadence_raises_when_index_step_missing():
+    manifest = {"time_axis": {"type": "index"}}
+    with pytest.raises(KeyError):
+        BaseEpisodeProvider.resolve_time_axis_type_and_cadence(manifest)
+
+
+def test_resolve_time_axis_type_and_cadence_raises_when_datetime_frequency_missing():
+    manifest = {"time_axis": {"type": "datetime"}}
+    with pytest.raises(KeyError):
+        BaseEpisodeProvider.resolve_time_axis_type_and_cadence(manifest)
+
+
+def test_normalize_time_index_index_axis_from_string_numbers():
+    idx = pd.Index(["0", "1", "2"])
+    out = BaseEpisodeProvider.normalize_time_index(idx, time_axis_type="index")
+    assert list(out) == [0, 1, 2]
+    assert pd.api.types.is_integer_dtype(out.dtype)
+
+
+def test_normalize_time_index_datetime_axis_from_iso_strings():
+    idx = pd.Index(["2026-01-01T00:00:00+00:00", "2026-01-01T00:30:00+00:00"])
+    out = BaseEpisodeProvider.normalize_time_index(idx, time_axis_type="datetime")
+    assert isinstance(out, pd.DatetimeIndex)
+    assert out[1] - out[0] == pd.Timedelta(minutes=30)
+
+
+def test_normalize_time_index_raises_for_invalid_index_values():
+    idx = pd.Index(["a", "b"])
+    with pytest.raises(Exception):
+        BaseEpisodeProvider.normalize_time_index(idx, time_axis_type="index")
+
+
+def test_normalize_time_index_raises_for_invalid_datetime_values():
+    idx = pd.Index(["not-a-date", "still-not-a-date"])
+    with pytest.raises(Exception):
+        BaseEpisodeProvider.normalize_time_index(idx, time_axis_type="datetime")
+
+
+def test_normalize_time_index_raises_for_unknown_axis_type():
+    idx = pd.Index([0, 1, 2])
+    with pytest.raises(ValueError, match="Unsupported time_axis.type"):
+        BaseEpisodeProvider.normalize_time_index(idx, time_axis_type="bad_type")
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +238,25 @@ def test_inmemory_provider_builds_episode_blocks_and_yields_batches(tmp_path: Pa
 
 def test_inmemory_provider_stop_iteration_when_batch_cannot_be_filled(tmp_path: Path):
     dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_stop")
+    for csv_name in (
+        "import_price.csv",
+        "export_price.csv",
+        "demand.csv",
+        "solar.csv",
+        "temperature.csv",
+    ):
+        csv_path = dataset / csv_name
+        df = pd.read_csv(csv_path)
+        # Keep only one contiguous episode window worth of rows.
+        if "device_id" in df.columns:
+            trimmed = (
+                df.groupby("device_id", sort=False)
+                .head(4)
+                .reset_index(drop=True)
+            )
+        else:
+            trimmed = df.head(4).reset_index(drop=True)
+        trimmed.to_csv(csv_path, index=False)
 
     provider = InMemoryEpisodeProvider(
         data_path=dataset,
@@ -170,13 +266,7 @@ def test_inmemory_provider_stop_iteration_when_batch_cannot_be_filled(tmp_path: 
         seed=0,
     )
 
+    assert provider.num_episode_blocks == 1
     it = iter(provider)
-    # Consume one batch if possible, then expect natural StopIteration when exhausted.
-    try:
-        next(it)
-    except StopIteration:
-        pytest.skip("Dataset too small for one full batch with current block partitioning")
-
     with pytest.raises(StopIteration):
-        while True:
-            next(it)
+        next(it)
