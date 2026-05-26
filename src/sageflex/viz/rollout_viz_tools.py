@@ -365,6 +365,73 @@ def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_ar
     return rollout
 
 
+def animate_rollout(
+    env,
+    rollout,
+    data_idx,
+    save_path=None,
+    fps: int = 4,
+    dpi: int = 140,
+    show: bool = True,
+    show_bus_labels: bool = True,
+    show_device_labels: bool = False,
+):
+    from .rollout_grid_animation import animate_rollout_grid
+
+    return animate_rollout_grid(
+        env,
+        rollout,
+        data_idx=int(data_idx),
+        save_path=save_path,
+        fps=int(fps),
+        dpi=int(dpi),
+        show=show,
+        show_bus_labels=show_bus_labels,
+        show_device_labels=show_device_labels,
+    )
+
+
+def run_and_animate_rollout(
+    env,
+    action_fn,
+    key,
+    data_idx,
+    save_path,
+    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
+    fps: int = 4,
+    dpi: int = 140,
+    show: bool = True,
+    show_bus_labels: bool = True,
+    show_device_labels: bool = False,
+):
+    data_idx = int(data_idx) % int(env.data_size_eff)
+    print("\nRunning visualization rollout for animation...")
+    rollout = collect_rollout(
+        env,
+        action_fn,
+        key,
+        data_idx=data_idx,
+        init_state_arrays=init_state_arrays,
+    )
+    print("Formatting data...")
+    print_cmd_power_ranges(env, rollout["logical_power_hist"])
+    if _uses_grouped_device_rollout(env):
+        print_grouped_device_power_ranges(env, rollout["power_hist"])
+    print("Generating Rollout Animation...")
+    animate_rollout(
+        env,
+        rollout,
+        data_idx=data_idx,
+        save_path=save_path,
+        fps=fps,
+        dpi=dpi,
+        show=show,
+        show_bus_labels=show_bus_labels,
+        show_device_labels=show_device_labels,
+    )
+    return rollout
+
+
 def plot_rollout_from_cached_day(
     cache_path: str | Path | np.lib.npyio.NpzFile,
     day_idx: int,
