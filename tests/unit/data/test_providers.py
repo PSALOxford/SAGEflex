@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from importlib.resources import as_file, files
-import json
 import shutil
 from pathlib import Path
 
@@ -32,35 +31,6 @@ def _copy_dataset(src_dir, tmp_path: Path, name: str) -> Path:
     with as_file(src_dir) as src_path:
         shutil.copytree(src_path, dst)
     return dst
-
-
-def _load_json(path: Path) -> dict:
-    return json.loads(path.read_text(encoding="utf-8"))
-
-
-def _write_json(path: Path, data: dict) -> None:
-    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-
-
-def _prepare_provider_compatible_manifest(dataset: Path) -> None:
-    """Add temporary split-price mapping entries expected by current provider code."""
-    manifest_path = dataset / "manifest.json"
-    manifest = _load_json(manifest_path)
-    signal_mappings = dict(manifest["signal_mappings"])
-    for signal in ["demand", "solar", "temperature"]:
-        if signal in signal_mappings:
-            signal_mappings[signal]["time_col"] = "time"
-            signal_mappings[signal]["device_id_col"] = "device_id"
-    signal_mappings["import_price"] = {
-        "time_col": "time",
-        "device_id_col": "device_id",
-    }
-    signal_mappings["export_price"] = {
-        "time_col": "time",
-        "device_id_col": "device_id",
-    }
-    manifest["signal_mappings"] = signal_mappings
-    _write_json(manifest_path, manifest)
 
 
 # ---------------------------------------------------------------------------
@@ -162,16 +132,8 @@ def test_find_common_contiguous_blocks_datetime_axis():
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "InMemoryEpisodeProvider currently mixes canonicalized DataFrame columns "
-        "with manifest source-column names during reshape."
-    ),
-)
 def test_inmemory_provider_builds_episode_blocks_and_yields_batches(tmp_path: Path):
     dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_ok")
-    _prepare_provider_compatible_manifest(dataset)
 
     provider = InMemoryEpisodeProvider(
         data_path=dataset,
@@ -185,22 +147,20 @@ def test_inmemory_provider_builds_episode_blocks_and_yields_batches(tmp_path: Pa
 
     batch = next(iter(provider))
 
-    assert set(batch.keys()) == {"import_price", "export_price", "demand", "solar"}
+    assert set(batch.keys()) == {
+        "import_price",
+        "export_price",
+        "demand",
+        "solar",
+        "temperature",
+    }
     for key, arr in batch.items():
         assert arr.shape == (1, 2, 4)
         assert np.isfinite(np.asarray(arr)).all()
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "InMemoryEpisodeProvider currently mixes canonicalized DataFrame columns "
-        "with manifest source-column names during reshape."
-    ),
-)
 def test_inmemory_provider_stop_iteration_when_batch_cannot_be_filled(tmp_path: Path):
     dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_stop")
-    _prepare_provider_compatible_manifest(dataset)
 
     provider = InMemoryEpisodeProvider(
         data_path=dataset,

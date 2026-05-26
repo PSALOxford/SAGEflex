@@ -87,7 +87,7 @@ def test_validator_reports_missing_signal_file(tmp_path: Path):
 
 def test_validator_reports_missing_mapped_column(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_column")
-    price_path = dataset / "price.csv"
+    price_path = dataset / "import_price.csv"
     price_df = pd.read_csv(price_path)
     price_df = price_df.rename(columns={"import_price": "import_tariff"})
     price_df.to_csv(price_path, index=False)
@@ -96,7 +96,8 @@ def test_validator_reports_missing_mapped_column(tmp_path: Path):
 
     assert not report.ok
     assert any(
-        "Missing column [import_price] in file [price.csv]" in e for e in report.errors
+        "Missing column [import_price] in file [import_price.csv]" in e
+        for e in report.errors
     )
 
 
@@ -246,7 +247,8 @@ def test_validator_preprocess_resample_before_validation(tmp_path: Path):
                 "name": "resample_to_episode_length",
                 "target_steps_per_day": 8,
                 "source_steps_per_day": {
-                    "price": 4,
+                    "import_price": 4,
+                    "export_price": 4,
                     "demand": 4,
                     "solar": 4,
                     "temperature": 4,
@@ -299,7 +301,8 @@ def test_validator_preprocess_pipeline_list_form(tmp_path: Path):
                 "name": "resample_to_episode_length",
                 "target_steps_per_day": 8,
                 "source_steps_per_day": {
-                    "price": 4,
+                    "import_price": 4,
+                    "export_price": 4,
                     "demand": 4,
                     "solar": 4,
                     "temperature": 4,
@@ -337,7 +340,8 @@ def test_validator_preprocess_pipeline_order_is_semantic(tmp_path: Path):
                 "name": "resample_to_episode_length",
                 "target_steps_per_day": 8,
                 "source_steps_per_day": {
-                    "price": 4,
+                    "import_price": 4,
+                    "export_price": 4,
                     "solar": 4,
                     "temperature": 4,
                 },
@@ -374,7 +378,8 @@ def test_validator_preprocess_pipeline_order_is_semantic(tmp_path: Path):
                 "name": "resample_to_episode_length",
                 "target_steps_per_day": 8,
                 "source_steps_per_day": {
-                    "price": 4,
+                    "import_price": 4,
+                    "export_price": 4,
                     "solar": 4,
                     "temperature": 4,
                 },
@@ -396,7 +401,13 @@ def test_load_and_preprocess_dataset_uses_manifest_signals_by_default(tmp_path: 
 
     assert report.ok
     assert manifest is not None
-    assert set(signal_dfs.keys()) == {"price", "demand", "solar", "temperature"}
+    assert set(signal_dfs.keys()) == {
+        "import_price",
+        "export_price",
+        "demand",
+        "solar",
+        "temperature",
+    }
 
 
 def test_load_and_preprocess_dataset_with_agent_configs_filters_required_signals(
@@ -426,4 +437,4 @@ def test_load_and_preprocess_dataset_with_agent_configs_filters_required_signals
     assert report.ok
     assert manifest_out is not None
     assert "temperature" not in signal_dfs
-    assert set(signal_dfs.keys()) == {"price", "demand", "solar"}
+    assert set(signal_dfs.keys()) == {"import_price", "export_price", "demand", "solar"}
