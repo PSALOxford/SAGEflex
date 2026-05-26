@@ -47,15 +47,23 @@ MANIFEST_SCHEMA_FILE = "dataset-manifest-v0.1.schema.json"
 DEFAULT_MANIFEST_FILE = "default-manifest-v0.1.json"
 
 SIGNAL_CONFIG = {
-    "price": {
-        "schema": "price-v0.1.schema.json",
+    "import_price": {
+        "schema": "import-price-v0.1.schema.json",
         "mapping_keys": {
             "time": "time_col",
             "device_id": "device_id_col",
             "import_price": "import_price_col",
+        },
+        "numeric_columns": ["import_price"],
+    },
+    "export_price": {
+        "schema": "export-price-v0.1.schema.json",
+        "mapping_keys": {
+            "time": "time_col",
+            "device_id": "device_id_col",
             "export_price": "export_price_col",
         },
-        "numeric_columns": ["import_price", "export_price"],
+        "numeric_columns": ["export_price"],
     },
     "demand": {
         "schema": "demand-v0.1.schema.json",
@@ -87,8 +95,8 @@ SIGNAL_CONFIG = {
 }
 
 SIGNAL_TO_DATASET_SIGNAL = {
-    "import_price": "price",
-    "export_price": "price",
+    "import_price": "import_price",
+    "export_price": "export_price",
     "demand": "demand",
     "solar": "solar",
     "outdoor_temp": "temperature",

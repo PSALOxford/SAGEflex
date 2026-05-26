@@ -165,17 +165,17 @@ def _step_synthesize_demand_from_price_solar(
     report: ReportLike,
 ) -> SignalDataFrames:
     del ctx
-    price_df = signal_dfs.get("price")
+    price_df = signal_dfs.get("import_price")
     solar_df = signal_dfs.get("solar")
     if price_df is None or solar_df is None:
         report.add_error(
-            "Preprocessing synthesize_demand_from_price_solar requires both [price] and [solar] signals."
+            "Preprocessing synthesize_demand_from_price_solar requires both [import_price] and [solar] signals."
         )
         return signal_dfs
 
     if "device_id" not in price_df.columns or "device_id" not in solar_df.columns:
         report.add_error(
-            "Preprocessing synthesize_demand_from_price_solar requires device_id columns in price and solar."
+            "Preprocessing synthesize_demand_from_price_solar requires device_id columns in import_price and solar."
         )
         return signal_dfs
 
