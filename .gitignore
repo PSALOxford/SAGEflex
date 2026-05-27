@@ -220,6 +220,11 @@ models/
 outputs/
 docs/tutorials/outputs/
 
+# Keep benchmark figures trackable, but not raw benchmark/model outputs.
+!benchmarks/epymarl/results/
+benchmarks/epymarl/results/*
+!benchmarks/epymarl/results/*.png
+
 # Hydra
 multirun/
 

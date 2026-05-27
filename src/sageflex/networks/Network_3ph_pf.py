@@ -199,7 +199,7 @@ class Network_3ph:
         #Default constructor, which sets up the IEEE 13 bus network
         self.Vslack = 4.16e3 #slack bus line-to-line voltage
         self.Vslack_ph = self.Vslack/np.sqrt(3) #slack bus phase voltage
-        self.N_iter = 30 #Z bus power flow iterations
+        self.N_iter = 100 #Z bus power flow iterations
         self.tol_v = 1e-3
         self.tol_i = 1e-3
         self.setup_network_ieee13() #by default set up the IEEE 13 bus network
