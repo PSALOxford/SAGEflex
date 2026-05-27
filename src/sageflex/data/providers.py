@@ -18,11 +18,106 @@ EpisodeBatch: TypeAlias = dict[str, chex.Array]
 class BaseEpisodeProvider:
     """Base class for episode providers."""
 
+    def __init__(self):
+        self.split = "train"
+        self._active_epoch = 0
+
     def __iter__(self):
         return self
 
     def __next__(self) -> EpisodeBatch:
         raise NotImplementedError("Subclasses must implement __next__() method.")
+
+    @staticmethod
+    def _normalize_split_name(split: str) -> str:
+        split_normalized = str(split).strip().lower()
+        if split_normalized == "eval":
+            split_normalized = "validation"
+        if split_normalized not in {"train", "test", "validation"}:
+            raise ValueError(
+                f"Unsupported split {split!r}. Expected one of: train, test, validation."
+            )
+        return split_normalized
+
+    def set_split(self, split: str) -> None:
+        self.split = self._normalize_split_name(split)
+
+    @staticmethod
+    def build_fixed_length_episode_blocks(
+        contiguous_blocks: list[tuple[int, int]], episode_length: int
+    ) -> list[tuple[int, int]]:
+        """Split each contiguous range into non-overlapping fixed-length windows."""
+        windows: list[tuple[int, int]] = []
+        ep_len = int(episode_length)
+        for start_pos, end_pos in contiguous_blocks:
+            block_len = int(end_pos - start_pos)
+            n_windows = block_len // ep_len
+            for w in range(n_windows):
+                w_start = int(start_pos + w * ep_len)
+                windows.append((w_start, w_start + ep_len))
+        return windows
+
+    @staticmethod
+    def build_split_epoch_blocks(
+        *,
+        num_episode_blocks: int,
+        test_prop: float,
+        validation_prop: float,
+        rng: np.random.Generator,
+    ) -> dict[str, np.ndarray]:
+        if test_prop < 0.0 or validation_prop < 0.0:
+            raise ValueError("test_prop and validation_prop must be non-negative.")
+        if test_prop + validation_prop >= 1.0:
+            raise ValueError("test_prop + validation_prop must be < 1.0.")
+
+        block_ids = np.arange(num_episode_blocks, dtype=np.int32)
+        rng.shuffle(block_ids)
+        n_total = int(block_ids.shape[0])
+        n_test = int(np.floor(n_total * test_prop))
+        n_val = int(np.floor(n_total * validation_prop))
+        n_train = n_total - n_test - n_val
+        if n_train <= 0:
+            raise ValueError(
+                "Split configuration leaves no train episodes. Adjust test/validation proportions."
+            )
+
+        train_ids = block_ids[:n_train]
+        test_ids = block_ids[n_train : n_train + n_test]
+        val_ids = block_ids[n_train + n_test :]
+        return {
+            "train": train_ids,
+            "test": test_ids,
+            "validation": val_ids,
+        }
+
+    def initialize_epoch_state(
+        self, split_epoch_blocks: dict[str, np.ndarray]
+    ) -> None:
+        self._split_epoch_blocks = split_epoch_blocks
+        self._split_orders = {
+            split: np.array(blocks, dtype=np.int32)
+            for split, blocks in self._split_epoch_blocks.items()
+        }
+        self._split_ptrs = {split: 0 for split in self._split_orders}
+
+    def begin_epoch(self, *, rng: np.random.Generator) -> None:
+        split = self.split
+        order = np.array(self._split_epoch_blocks[split], dtype=np.int32)
+        if order.size > 0:
+            rng.shuffle(order)
+        self._split_orders[split] = order
+        self._split_ptrs[split] = 0
+        self._active_epoch += 1
+
+    def get_normalization_stats(self, split: str | None = None) -> dict[str, chex.Array]:
+        raise NotImplementedError(
+            "Subclasses must implement get_normalization_stats(split=...)."
+        )
+
+    def configure_splits(self, *, test_prop: float, validation_prop: float = 0.0) -> None:
+        raise NotImplementedError(
+            "Subclasses must implement configure_splits(test_prop=..., validation_prop=...)."
+        )
 
     @staticmethod
     def resolve_time_axis_type_and_cadence(
@@ -58,6 +153,8 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         num_devices: int,
         episode_length: int,
         episodes_per_batch: int,
+        test_prop: float = 0.2,
+        validation_prop: float = 0.0,
         seed: int = 42,
     ):
         """Episode provider that generates data in memory.
@@ -69,10 +166,13 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
             episodes_per_batch: Number of episodes per training batch.
             seed: Random seed for sampling reproducibility.
         """
+        super().__init__()
         self.data_path = Path(data_path)
         self.num_devices = num_devices
         self.episode_length = episode_length
         self.episodes_per_batch = episodes_per_batch
+        self.test_prop = float(test_prop)
+        self.validation_prop = float(validation_prop)
 
         self._load_timeseries_data()
         self.time_axis_type, self.cadence = self.resolve_time_axis_type_and_cadence(
@@ -84,16 +184,30 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
             )
             df.index = normalized_idx
             self.signal_data[signal_name] = df
-        self.shared_index, self.episode_blocks = find_common_contiguous_blocks(
+        self.shared_index, contiguous_blocks = find_common_contiguous_blocks(
             time_cols=[df.index for df in self.signal_data.values()],
             cadence=self.cadence,
             min_episode_length=self.episode_length,
         )
+        self.contiguous_blocks = contiguous_blocks
+        self.episode_blocks = self.build_fixed_length_episode_blocks(
+            self.contiguous_blocks, self.episode_length
+        )
         self.num_episode_blocks = len(self.episode_blocks)
+        if self.num_episode_blocks <= 0:
+            raise ValueError(
+                "No contiguous episode blocks found for the requested episode length."
+            )
 
-        # randomise the order of valid blocks to ensure variety in training batches.
-        # Then just iterate through them sequentially, reshuffling when we reach the end.
         self.rng = np.random.default_rng(seed)
+        self.initialize_epoch_state(self._build_split_epoch_blocks())
+        self._normalization_stats = self._build_normalization_stats()
+
+    def configure_splits(self, *, test_prop: float, validation_prop: float = 0.0) -> None:
+        self.test_prop = float(test_prop)
+        self.validation_prop = float(validation_prop)
+        self.initialize_epoch_state(self._build_split_epoch_blocks())
+        self._normalization_stats = self._build_normalization_stats()
 
     def _load_timeseries_data(self):
         manifest, signal_dfs, report = load_and_preprocess_dataset(self.data_path)
@@ -117,12 +231,112 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
                 device_col="device_id",
             )
 
+    def _align_devices(self, signal_2d: np.ndarray) -> np.ndarray:
+        """Align signal device axis to provider num_devices."""
+        signal_2d = np.asarray(signal_2d, dtype=np.float32)
+        available = int(signal_2d.shape[0])
+        if available >= self.num_devices:
+            return signal_2d[: self.num_devices]
+        repeats = (self.num_devices + available - 1) // available
+        tiled = np.tile(signal_2d, (repeats, 1))
+        return tiled[: self.num_devices]
+
+    def _build_fixed_length_episode_blocks(
+        self, contiguous_blocks: list[tuple[int, int]]
+    ) -> list[tuple[int, int]]:
+        return self.build_fixed_length_episode_blocks(
+            contiguous_blocks, self.episode_length
+        )
+
+    def _build_split_epoch_blocks(self) -> dict[str, np.ndarray]:
+        return self.build_split_epoch_blocks(
+            num_episode_blocks=self.num_episode_blocks,
+            test_prop=self.test_prop,
+            validation_prop=self.validation_prop,
+            rng=self.rng,
+        )
+
+    def _iter_split_block_ids(self, split: str):
+        block_ids = self._split_epoch_blocks[split]
+        for block_id in block_ids:
+            yield self.episode_blocks[int(block_id)]
+
+    def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
+        stats_by_split: dict[str, dict[str, chex.Array]] = {}
+        for split in ("train", "test", "validation"):
+            block_ids = self._split_epoch_blocks[split]
+            if block_ids.size == 0:
+                stats_by_split[split] = {
+                    "import_price_min": jnp.zeros((self.num_devices,), dtype=jnp.float32),
+                    "import_price_max": jnp.ones((self.num_devices,), dtype=jnp.float32),
+                    "export_price_min": jnp.zeros((self.num_devices,), dtype=jnp.float32),
+                    "export_price_max": jnp.ones((self.num_devices,), dtype=jnp.float32),
+                    "net_demand_min": jnp.zeros((self.num_devices,), dtype=jnp.float32),
+                    "net_demand_max": jnp.ones((self.num_devices,), dtype=jnp.float32),
+                    "outdoor_temp_min": jnp.zeros((self.num_devices,), dtype=jnp.float32),
+                    "outdoor_temp_max": jnp.ones((self.num_devices,), dtype=jnp.float32),
+                }
+                continue
+
+            imp_min = np.full((self.num_devices,), np.inf, dtype=np.float32)
+            imp_max = np.full((self.num_devices,), -np.inf, dtype=np.float32)
+            exp_min = np.full((self.num_devices,), np.inf, dtype=np.float32)
+            exp_max = np.full((self.num_devices,), -np.inf, dtype=np.float32)
+            net_min = np.full((self.num_devices,), np.inf, dtype=np.float32)
+            net_max = np.full((self.num_devices,), -np.inf, dtype=np.float32)
+            temp_min = np.full((self.num_devices,), np.inf, dtype=np.float32)
+            temp_max = np.full((self.num_devices,), -np.inf, dtype=np.float32)
+
+            for block_id in block_ids:
+                start_pos, end_pos = self.episode_blocks[int(block_id)]
+                timeline = self.shared_index[start_pos:end_pos]
+                imp = self._align_devices(
+                    self.signal_data["import_price"].loc[timeline].to_numpy(dtype=np.float32).T
+                )
+                exp = self._align_devices(
+                    self.signal_data["export_price"].loc[timeline].to_numpy(dtype=np.float32).T
+                )
+                dem = self._align_devices(
+                    self.signal_data["demand"].loc[timeline].to_numpy(dtype=np.float32).T
+                )
+                sol = self._align_devices(
+                    self.signal_data["solar"].loc[timeline].to_numpy(dtype=np.float32).T
+                )
+                tmp = self._align_devices(
+                    self.signal_data["temperature"].loc[timeline].to_numpy(dtype=np.float32).T
+                )
+                net = dem - sol
+
+                imp_min = np.minimum(imp_min, imp.min(axis=1))
+                imp_max = np.maximum(imp_max, imp.max(axis=1))
+                exp_min = np.minimum(exp_min, exp.min(axis=1))
+                exp_max = np.maximum(exp_max, exp.max(axis=1))
+                net_min = np.minimum(net_min, net.min(axis=1))
+                net_max = np.maximum(net_max, net.max(axis=1))
+                temp_min = np.minimum(temp_min, tmp.min(axis=1))
+                temp_max = np.maximum(temp_max, tmp.max(axis=1))
+
+            stats_by_split[split] = {
+                "import_price_min": jnp.asarray(imp_min, dtype=jnp.float32),
+                "import_price_max": jnp.asarray(imp_max, dtype=jnp.float32),
+                "export_price_min": jnp.asarray(exp_min, dtype=jnp.float32),
+                "export_price_max": jnp.asarray(exp_max, dtype=jnp.float32),
+                "net_demand_min": jnp.asarray(net_min, dtype=jnp.float32),
+                "net_demand_max": jnp.asarray(net_max, dtype=jnp.float32),
+                "outdoor_temp_min": jnp.asarray(temp_min, dtype=jnp.float32),
+                "outdoor_temp_max": jnp.asarray(temp_max, dtype=jnp.float32),
+            }
+        return stats_by_split
+
     def __iter__(self):
-        self.rng.shuffle(self.episode_blocks)
-        self._current_block_idx = 0
+        self.begin_epoch(rng=self.rng)
         return self
 
     def __next__(self) -> EpisodeBatch:
+        split = self.split
+        block_order = self._split_orders[split]
+        block_ptr = self._split_ptrs[split]
+
         # Temporary storage to accumulate episodes for this batch
         accumulated_data = {name: [] for name in self.signal_data.keys()}
 
@@ -130,15 +344,12 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         first_signal = list(accumulated_data.keys())[0]
 
         while len(accumulated_data[first_signal]) < self.episodes_per_batch:
-            # --- END OF EPOCH CHECK ---
-            if self._current_block_idx >= len(self.episode_blocks):
-                # Stop if we run out of episodes before filling the batch.
-                # Keeps JAX array shapes perfectly static across epochs.
+            if block_ptr >= len(block_order):
                 raise StopIteration
 
-            # Pull the next sequential block (the exact episode range)
-            start_pos, end_pos = self.episode_blocks[self._current_block_idx]
-            self._current_block_idx += 1
+            block_id = int(block_order[block_ptr])
+            start_pos, end_pos = self.episode_blocks[block_id]
+            block_ptr += 1
 
             # Slice the entire timeline for this pre-carved episode block
             target_timeline = self.shared_index[start_pos:end_pos]
@@ -146,6 +357,7 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
             # Extract slices directly using the full target timeline
             for signal_name, df in self.signal_data.items():
                 time_slice = df.loc[target_timeline].to_numpy()  # Shape: (Time, Device)
+                time_slice = self._align_devices(time_slice.T).T
                 accumulated_data[signal_name].append(time_slice)
 
         # Vectorized batch assembly for JAX
@@ -157,7 +369,14 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
 
             batch[signal_name] = jax.device_put(jnp.asarray(contiguous_numpy))
 
+        self._split_ptrs[split] = block_ptr
         return batch
+
+    def get_normalization_stats(
+        self, split: str | None = None
+    ) -> dict[str, chex.Array]:
+        selected_split = self._normalize_split_name(split or self.split)
+        return self._normalization_stats[selected_split]
 
 
 # class InMemoryEpisodeProvider(BaseEpisodeProvider):
