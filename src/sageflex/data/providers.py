@@ -26,7 +26,49 @@ class BaseEpisodeProvider:
         return self
 
     def __next__(self) -> EpisodeBatch:
-        raise NotImplementedError("Subclasses must implement __next__() method.")
+        if not hasattr(self, "episodes_per_batch"):
+            raise AttributeError(
+                "episodes_per_batch must be defined by provider subclasses."
+            )
+        split = self.split
+        block_order = self._split_orders[split]
+        block_ptr = self._split_ptrs[split]
+
+        accumulated_data: dict[str, list[np.ndarray]] = {}
+
+        while True:
+            if len(accumulated_data) > 0:
+                first_signal = next(iter(accumulated_data.keys()))
+                if len(accumulated_data[first_signal]) >= int(self.episodes_per_batch):
+                    break
+
+            if block_ptr >= len(block_order):
+                raise StopIteration
+
+            block_id = int(block_order[block_ptr])
+            block_ptr += 1
+            episode = self.read_episode_by_block_id(block_id)
+            for signal_name, time_slice in episode.items():
+                if signal_name not in accumulated_data:
+                    accumulated_data[signal_name] = []
+                accumulated_data[signal_name].append(time_slice)
+
+        batch: EpisodeBatch = {}
+        for signal_name, episodes_list in accumulated_data.items():
+            stacked = np.stack(episodes_list, axis=0)
+            if stacked.ndim == 3:
+                transposed = np.transpose(stacked, (0, 2, 1))
+                contiguous_numpy = np.ascontiguousarray(transposed, dtype=np.float32)
+            elif stacked.ndim == 2:
+                contiguous_numpy = np.ascontiguousarray(stacked, dtype=np.float32)
+            else:
+                raise ValueError(
+                    f"Unsupported episode tensor rank for [{signal_name}]: {stacked.ndim}"
+                )
+            batch[signal_name] = jax.device_put(jnp.asarray(contiguous_numpy))
+
+        self._split_ptrs[split] = block_ptr
+        return batch
 
     def read_episode_by_block_id(self, block_id: int) -> dict[str, np.ndarray]:
         """Read one fixed-length episode window for a given block id.
@@ -342,39 +384,6 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
     def __iter__(self):
         self.begin_epoch(rng=self.rng)
         return self
-
-    def __next__(self) -> EpisodeBatch:
-        split = self.split
-        block_order = self._split_orders[split]
-        block_ptr = self._split_ptrs[split]
-
-        # Temporary storage to accumulate episodes for this batch
-        accumulated_data = {name: [] for name in self.signal_data.keys()}
-
-        # Target the first signal key to check batch accumulation progress
-        first_signal = list(accumulated_data.keys())[0]
-
-        while len(accumulated_data[first_signal]) < self.episodes_per_batch:
-            if block_ptr >= len(block_order):
-                raise StopIteration
-
-            block_id = int(block_order[block_ptr])
-            block_ptr += 1
-            episode = self.read_episode_by_block_id(block_id)
-            for signal_name, time_slice in episode.items():
-                accumulated_data[signal_name].append(time_slice)
-
-        # Vectorized batch assembly for JAX
-        batch: EpisodeBatch = {}
-        for signal_name, episodes_list in accumulated_data.items():
-            stacked = np.stack(episodes_list, axis=0)  # (Batch, Time, Device)
-            transposed = np.transpose(stacked, (0, 2, 1))  # (Batch, Device, Time)
-            contiguous_numpy = np.ascontiguousarray(transposed, dtype=np.float32)
-
-            batch[signal_name] = jax.device_put(jnp.asarray(contiguous_numpy))
-
-        self._split_ptrs[split] = block_ptr
-        return batch
 
     def read_episode_by_block_id(self, block_id: int) -> dict[str, np.ndarray]:
         start_pos, end_pos = self.episode_blocks[int(block_id)]
