@@ -523,3 +523,93 @@ def test_grain_provider_num_devices_and_episode_length_validation(tmp_path: Path
         GrainEpisodeProvider(data_path=dataset, episodes_per_batch=1, num_devices=999)
     with pytest.raises(ValueError, match="episode_length mismatch"):
         GrainEpisodeProvider(data_path=dataset, episodes_per_batch=1, episode_length=999)
+
+
+def test_grain_and_inmemory_provider_split_counts_match(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_split_counts_parity")
+    inmem = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=0.25,
+        validation_prop=0.25,
+        seed=19,
+    )
+    build_training_store(
+        BuildTrainingStoreArgs(
+            dataset_dir=dataset,
+            test_prop=0.25,
+            validation_prop=0.25,
+            seed=19,
+            verify_samples=8,
+        )
+    )
+    grain = GrainEpisodeProvider(
+        data_path=dataset,
+        episodes_per_batch=1,
+        test_prop=0.25,
+        validation_prop=0.25,
+        seed=19,
+    )
+    for split in ("train", "test", "validation"):
+        assert len(inmem._split_epoch_blocks[split]) == len(grain._split_epoch_blocks[split])
+
+
+def test_grain_and_inmemory_provider_batch_contract_parity(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_batch_contract_parity")
+    inmem = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=29,
+    )
+    build_training_store(
+        BuildTrainingStoreArgs(dataset_dir=dataset, test_prop=0.2, validation_prop=0.0, seed=29)
+    )
+    grain = GrainEpisodeProvider(
+        data_path=dataset,
+        episodes_per_batch=1,
+        seed=29,
+    )
+
+    b_in = next(iter(inmem))
+    b_gr = next(iter(grain))
+    assert set(b_in.keys()) == set(b_gr.keys())
+    for key in b_in:
+        in_arr = np.asarray(b_in[key])
+        gr_arr = np.asarray(b_gr[key])
+        assert in_arr.shape == gr_arr.shape
+        assert in_arr.dtype == gr_arr.dtype
+
+
+def test_grain_provider_normalization_stats_contract(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_normalization_stats_contract")
+    build_training_store(BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=4))
+    provider = GrainEpisodeProvider(data_path=dataset, episodes_per_batch=1, seed=41)
+    stats = provider.get_normalization_stats("train")
+    assert set(stats.keys()) == {
+        "import_price_min",
+        "import_price_max",
+        "export_price_min",
+        "export_price_max",
+        "net_demand_min",
+        "net_demand_max",
+        "outdoor_temp_min",
+        "outdoor_temp_max",
+    }
+    for value in stats.values():
+        assert np.asarray(value).shape == (provider.num_devices,)
+
+
+def test_grain_provider_epoch_order_is_seed_deterministic_across_instances(
+    tmp_path: Path,
+):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_grain_epoch_seed_deterministic")
+    build_training_store(BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=4, seed=77))
+    p1 = GrainEpisodeProvider(data_path=dataset, episodes_per_batch=1, seed=77)
+    p2 = GrainEpisodeProvider(data_path=dataset, episodes_per_batch=1, seed=77)
+    o1 = iter(p1)._split_orders["train"].copy()
+    o2 = iter(p2)._split_orders["train"].copy()
+    assert np.array_equal(o1, o2)
