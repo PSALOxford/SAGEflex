@@ -50,6 +50,7 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
             mmap_mode="r",
         )
         self.episode_length = int(self.manifest["episode_windows"]["episode_length"])
+        self.num_devices = int(self.manifest["num_devices"])
 
     @staticmethod
     def _resolve_artifacts_dir(dataset_dir: Path) -> Path:
@@ -88,8 +89,9 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
                 self.signal_arrays[signal_name][start_pos:end_pos],
                 dtype=np.float32,
             )
-        episode["temperature"] = np.asarray(
+        temp_1d = np.asarray(
             self.signal_arrays["temperature"][start_pos:end_pos],
             dtype=np.float32,
         )
+        episode["temperature"] = np.tile(temp_1d[:, None], (1, self.num_devices))
         return episode

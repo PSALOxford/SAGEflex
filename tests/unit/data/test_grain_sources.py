@@ -44,8 +44,8 @@ def test_grain_episode_data_source_reads_artifacts_lazily(tmp_path: Path):
     for signal_name in ("import_price", "export_price", "demand", "solar"):
         assert episode[signal_name].ndim == 2
         assert episode[signal_name].shape[0] == source.episode_length
-    assert episode["temperature"].ndim == 1
-    assert episode["temperature"].shape[0] == source.episode_length
+    assert episode["temperature"].ndim == 2
+    assert episode["temperature"].shape == (source.episode_length, source.num_devices)
 
 
 def test_grain_episode_data_source_index_bounds(tmp_path: Path):
