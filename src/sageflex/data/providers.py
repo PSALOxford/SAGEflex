@@ -357,13 +357,6 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         tiled = np.tile(signal_2d, (repeats, 1))
         return tiled[: self.num_devices]
 
-    def _build_fixed_length_episode_blocks(
-        self, contiguous_blocks: list[tuple[int, int]]
-    ) -> list[tuple[int, int]]:
-        return self.build_fixed_length_episode_blocks(
-            contiguous_blocks, self.episode_length
-        )
-
     def _build_split_epoch_blocks(self) -> dict[str, np.ndarray]:
         return self.build_split_epoch_blocks(
             num_episode_blocks=self.num_episode_blocks,
@@ -371,11 +364,6 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
             validation_prop=self.validation_prop,
             rng=self.rng,
         )
-
-    def _iter_split_block_ids(self, split: str):
-        block_ids = self._split_epoch_blocks[split]
-        for block_id in block_ids:
-            yield self.episode_blocks[int(block_id)]
 
     def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
         return self.build_normalization_stats_from_episode_reader()
