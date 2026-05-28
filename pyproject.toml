@@ -27,6 +27,7 @@ dependencies = [
     "scipy-stubs>=1.17.1.2",
     "wandb>=0.22.1",
     "referencing>=0.37.0",
+    "grain>=0.2.16",
 ]
 
 [project.optional-dependencies]
