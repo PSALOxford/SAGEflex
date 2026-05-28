@@ -11,6 +11,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from sageflex.data.grain_sources import GrainEpisodeDataSource
 from sageflex.data.providers import (
     BaseEpisodeProvider,
     GrainEpisodeProvider,
@@ -18,6 +19,7 @@ from sageflex.data.providers import (
     _reshape_signal_with_device_axis,
     find_common_contiguous_blocks,
 )
+from sageflex.data.training_store import BuildTrainingStoreArgs, build_training_store
 
 TOY_INDEX = files("sageflex.data.validation").joinpath("toy_data_index")
 TOY_DATETIME = files("sageflex.data.validation").joinpath("toy_data")
@@ -378,3 +380,102 @@ def test_inmemory_provider_get_normalization_stats_returns_expected_keys(tmp_pat
     }
     for value in stats.values():
         assert np.asarray(value).shape == (2,)
+
+
+def test_inmemory_read_episode_by_block_id_contract_shape(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_read_episode_shape")
+    provider = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=11,
+    )
+    episode = provider.read_episode_by_block_id(0)
+    assert set(episode.keys()) == {
+        "import_price",
+        "export_price",
+        "demand",
+        "solar",
+        "temperature",
+    }
+    for arr in episode.values():
+        np_arr = np.asarray(arr)
+        assert np_arr.ndim == 2
+        assert np_arr.shape == (4, 2)
+        assert np_arr.dtype == np.float32
+
+
+def test_inmemory_provider_split_assignment_is_seed_deterministic(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_seed_deterministic")
+    p1 = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=123,
+    )
+    p2 = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=123,
+    )
+    assert np.array_equal(p1._split_epoch_blocks["train"], p2._split_epoch_blocks["train"])
+    assert np.array_equal(p1._split_epoch_blocks["test"], p2._split_epoch_blocks["test"])
+    assert np.array_equal(
+        p1._split_epoch_blocks["validation"], p2._split_epoch_blocks["validation"]
+    )
+
+
+def test_inmemory_provider_epoch_order_is_seed_deterministic_across_instances(
+    tmp_path: Path,
+):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_epoch_seed_deterministic")
+    p1 = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=321,
+    )
+    p2 = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=321,
+    )
+    o1 = iter(p1)._split_orders["train"].copy()
+    o2 = iter(p2)._split_orders["train"].copy()
+    assert np.array_equal(o1, o2)
+
+
+def test_inmemory_episode_reader_matches_grain_datasource_window_values(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_grain_parity")
+    provider = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=7,
+    )
+    build_training_store(
+        BuildTrainingStoreArgs(
+            dataset_dir=dataset,
+            test_prop=provider.test_prop,
+            validation_prop=provider.validation_prop,
+            seed=7,
+            verify_samples=8,
+        )
+    )
+    source = GrainEpisodeDataSource(dataset)
+    block_id = 0
+    ep_provider = provider.read_episode_by_block_id(block_id)
+    ep_source = source[block_id]
+    for key in ("import_price", "export_price", "demand", "solar"):
+        assert ep_provider[key].shape == ep_source[key].shape
+        assert np.allclose(ep_provider[key], ep_source[key], rtol=1e-6, atol=1e-6)
+    assert ep_provider["temperature"].shape == ep_source["temperature"].shape
+    assert ep_provider["temperature"].dtype == ep_source["temperature"].dtype
