@@ -235,6 +235,9 @@ benchmarks/epymarl/results/*
 # Hydra
 multirun/
 
+# Binary data files in artifacts/
+artifacts/
+
 # Miscellaneous
 CLAUDE.md
 updates.md
