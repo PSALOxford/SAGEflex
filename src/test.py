@@ -193,7 +193,7 @@ def main():
         if hasattr(env, "network") and hasattr(env.network, "pf_model"):
             animation_path = os.path.join(
                 figures_dir,
-                f"{eval_artifact_stem}_rollout_day{args.data_idx}.gif",
+                f"{eval_artifact_stem}_rollout_day{args.data_idx}.mp4",
             )
             animate_rollout(
                 env,

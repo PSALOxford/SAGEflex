@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.animation import FFMpegWriter, FuncAnimation, PillowWriter
+from matplotlib.cm import ScalarMappable
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
@@ -22,6 +23,8 @@ class GridLayout:
     line_bus_pairs: tuple[tuple[int, int], ...]
     line_segments: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
     line_current_limits: np.ndarray
+    transformer_bus_pairs: tuple[tuple[int, int], ...]
+    transformer_segments: tuple[tuple[tuple[float, float], tuple[float, float]], ...]
     device_bus_indices: np.ndarray
     device_positions: np.ndarray
 
@@ -30,6 +33,8 @@ class GridLayout:
 class RolloutNetworkTrace:
     device_net_loads: np.ndarray
     bus_voltages: np.ndarray
+    phase_voltage_min: np.ndarray
+    phase_voltage_max: np.ndarray
     device_voltages: np.ndarray
     line_currents: np.ndarray
     max_line_current: np.ndarray
@@ -107,12 +112,14 @@ def build_grid_layout(env) -> GridLayout:
 
     bus_df = env.network.pf_model.bus_df
     line_df = env.network.pf_model.line_df
+    transformer_df = getattr(env.network.pf_model, "transformer_df", None)
     bus_names = tuple(str(name) for name in bus_df["name"].tolist())
     bus_name_to_idx = {name: idx for idx, name in enumerate(bus_names)}
 
     adjacency: dict[str, set[str]] = {name: set() for name in bus_names}
     line_bus_pairs: list[tuple[int, int]] = []
     line_current_limits: list[float] = []
+    transformer_bus_pairs: list[tuple[int, int]] = []
     pf_model = env.network.pf_model
     raw_line_limits = np.asarray(
         getattr(
@@ -139,15 +146,28 @@ def build_grid_layout(env) -> GridLayout:
             return float(np.max(raw_line_limits[line_idx]))
         return float(np.max(raw_line_limits.reshape(len(line_df), -1)[line_idx]))
 
+    def _add_topology_edge(bus_a: str, bus_b: str) -> bool:
+        if bus_a not in bus_name_to_idx or bus_b not in bus_name_to_idx:
+            return False
+        adjacency[bus_a].add(bus_b)
+        adjacency[bus_b].add(bus_a)
+        return True
+
     for _, line in line_df.iterrows():
         bus_a = str(line["busA"])
         bus_b = str(line["busB"])
-        if bus_a not in bus_name_to_idx or bus_b not in bus_name_to_idx:
+        if not _add_topology_edge(bus_a, bus_b):
             continue
-        adjacency[bus_a].add(bus_b)
-        adjacency[bus_b].add(bus_a)
         line_bus_pairs.append((bus_name_to_idx[bus_a], bus_name_to_idx[bus_b]))
         line_current_limits.append(_line_limit_for_idx(len(line_current_limits)))
+
+    if transformer_df is not None and not transformer_df.empty:
+        for _, transformer in transformer_df.iterrows():
+            bus_a = str(transformer["busA"])
+            bus_b = str(transformer["busB"])
+            if not _add_topology_edge(bus_a, bus_b):
+                continue
+            transformer_bus_pairs.append((bus_name_to_idx[bus_a], bus_name_to_idx[bus_b]))
 
     root_name = bus_names[0]
     bus_positions_map = _build_tree_layout(adjacency, [root_name])
@@ -161,6 +181,13 @@ def build_grid_layout(env) -> GridLayout:
             tuple(bus_positions[to_idx]),
         )
         for from_idx, to_idx in line_bus_pairs
+    )
+    transformer_segments = tuple(
+        (
+            tuple(bus_positions[from_idx]),
+            tuple(bus_positions[to_idx]),
+        )
+        for from_idx, to_idx in transformer_bus_pairs
     )
 
     device_net_indices = np.asarray(env.device_net_indices, dtype=np.int32).reshape(-1)
@@ -187,6 +214,8 @@ def build_grid_layout(env) -> GridLayout:
         line_bus_pairs=tuple(line_bus_pairs),
         line_segments=line_segments,
         line_current_limits=np.asarray(line_current_limits, dtype=np.float32),
+        transformer_bus_pairs=tuple(transformer_bus_pairs),
+        transformer_segments=transformer_segments,
         device_bus_indices=device_bus_indices.astype(np.int32),
         device_positions=device_positions,
     )
@@ -231,6 +260,21 @@ def _collapse_bus_voltages(env, v_mag: np.ndarray) -> np.ndarray:
     return bus_voltages
 
 
+def _phase_voltage_span(env, v_mag: np.ndarray) -> tuple[float, float]:
+    phase_voltages = np.asarray(v_mag, dtype=np.float32).reshape(-1)
+    non_zero_idx = np.asarray(env.network.non_zero_idx, dtype=np.int32).reshape(-1)
+    if non_zero_idx.size:
+        valid_phase_voltages = phase_voltages[non_zero_idx]
+    else:
+        valid_phase_voltages = phase_voltages
+    if valid_phase_voltages.size == 0:
+        return 1.0, 1.0
+    return (
+        float(min(np.min(valid_phase_voltages), 1.0)),
+        float(max(np.max(valid_phase_voltages), 1.0)),
+    )
+
+
 def _collapse_line_currents(env, i_mag: np.ndarray) -> np.ndarray:
     line_count = len(env.network.pf_model.line_df)
     line_currents = np.asarray(i_mag, dtype=np.float32)
@@ -262,6 +306,8 @@ def reconstruct_rollout_network_trace(
     _, state = env.reset(jax.random.PRNGKey(0), data_idx=int(data_idx))
 
     bus_voltage_hist: list[np.ndarray] = []
+    phase_voltage_min_hist: list[float] = []
+    phase_voltage_max_hist: list[float] = []
     device_voltage_hist: list[np.ndarray] = []
     line_current_hist: list[np.ndarray] = []
     max_line_current_hist: list[float] = []
@@ -285,6 +331,9 @@ def reconstruct_rollout_network_trace(
         v_local_np = np.asarray(v_local, dtype=np.float32).reshape(-1)
 
         bus_voltage_hist.append(_collapse_bus_voltages(env, v_mag_np))
+        phase_voltage_min, phase_voltage_max = _phase_voltage_span(env, v_mag_np)
+        phase_voltage_min_hist.append(phase_voltage_min)
+        phase_voltage_max_hist.append(phase_voltage_max)
         device_voltage_hist.append(v_local_np)
         line_current_hist.append(i_mag_np)
         max_line_current_hist.append(float(np.max(i_mag_np)) if i_mag_np.size else 0.0)
@@ -292,6 +341,8 @@ def reconstruct_rollout_network_trace(
     return RolloutNetworkTrace(
         device_net_loads=device_net_loads,
         bus_voltages=np.asarray(bus_voltage_hist, dtype=np.float32),
+        phase_voltage_min=np.asarray(phase_voltage_min_hist, dtype=np.float32),
+        phase_voltage_max=np.asarray(phase_voltage_max_hist, dtype=np.float32),
         device_voltages=np.asarray(device_voltage_hist, dtype=np.float32).T,
         line_currents=np.asarray(line_current_hist, dtype=np.float32),
         max_line_current=np.asarray(max_line_current_hist, dtype=np.float32),
@@ -324,7 +375,14 @@ def _save_animation(anim: FuncAnimation, save_path: Path, fps: int, dpi: int) ->
     anim.save(str(save_path), writer=writer, dpi=dpi)
 
 
-def _prepare_display_positions(layout: GridLayout) -> tuple[np.ndarray, np.ndarray, tuple[tuple[tuple[float, float], tuple[float, float]], ...]]:
+def _prepare_display_positions(
+    layout: GridLayout,
+) -> tuple[
+    np.ndarray,
+    np.ndarray,
+    tuple[tuple[tuple[float, float], tuple[float, float]], ...],
+    tuple[tuple[tuple[float, float], tuple[float, float]], ...],
+]:
     bus_positions = np.array(layout.bus_positions, dtype=np.float32, copy=True)
     device_positions = np.array(layout.device_positions, dtype=np.float32, copy=True)
 
@@ -358,7 +416,14 @@ def _prepare_display_positions(layout: GridLayout) -> tuple[np.ndarray, np.ndarr
         )
         for from_idx, to_idx in layout.line_bus_pairs
     )
-    return bus_positions, device_positions, line_segments
+    transformer_segments = tuple(
+        (
+            tuple(bus_positions[from_idx]),
+            tuple(bus_positions[to_idx]),
+        )
+        for from_idx, to_idx in layout.transformer_bus_pairs
+    )
+    return bus_positions, device_positions, line_segments, transformer_segments
 
 
 def animate_rollout_grid(
@@ -382,7 +447,9 @@ def animate_rollout_grid(
     _require_powerflow_grid_env(env)
     layout = build_grid_layout(env)
     trace = reconstruct_rollout_network_trace(env, rollout, data_idx=data_idx)
-    bus_positions, device_positions, display_line_segments = _prepare_display_positions(layout)
+    bus_positions, device_positions, display_line_segments, display_transformer_segments = _prepare_display_positions(
+        layout
+    )
     timesteps = np.arange(trace.bus_voltages.shape[0], dtype=np.int32)
     line_current_limits = np.maximum(layout.line_current_limits.astype(np.float32), 1e-6)
     line_current_by_line = np.asarray(
@@ -416,24 +483,43 @@ def animate_rollout_grid(
             1.0,
         )
     )
+    power_norm = Normalize(vmin=-power_abs_max, vmax=power_abs_max)
+    line_norm = Normalize(vmin=0.0, vmax=line_ratio_max)
 
     fig = plt.figure(figsize=(15.5, 9.2))
     gs = fig.add_gridspec(2, 2, height_ratios=[4.1, 1.2], hspace=0.24, wspace=0.18)
     ax_grid = fig.add_subplot(gs[0, :])
     ax_voltage = fig.add_subplot(gs[1, 0])
     ax_power = fig.add_subplot(gs[1, 1])
+    bus_df = env.network.pf_model.bus_df
+    slack_bus_mask = np.asarray(
+        [str(load_type).upper() == "S" for load_type in bus_df["load_type"].tolist()],
+        dtype=bool,
+    )
+    other_bus_mask = ~slack_bus_mask
+    bus_norm = Normalize(vmin=voltage_min, vmax=voltage_max)
 
     line_collection = LineCollection(
         display_line_segments,
         linewidths=2.5,
         alpha=0.95,
         cmap="RdYlGn_r",
-        norm=Normalize(vmin=0.0, vmax=line_ratio_max),
+        norm=line_norm,
         zorder=1,
     )
     if line_loading_ratios.size:
         line_collection.set_array(line_loading_ratios[0])
     ax_grid.add_collection(line_collection)
+
+    if display_transformer_segments:
+        transformer_collection = LineCollection(
+            display_transformer_segments,
+            colors="#9ca3af",
+            linewidths=4.0,
+            alpha=0.95,
+            zorder=2,
+        )
+        ax_grid.add_collection(transformer_collection)
 
     connector_segments = [
         (
@@ -452,17 +538,29 @@ def animate_rollout_grid(
     )
     ax_grid.add_collection(connector_collection)
 
-    bus_scatter = ax_grid.scatter(
-        bus_positions[:, 0],
-        bus_positions[:, 1],
-        c=trace.bus_voltages[0],
+    other_bus_scatter = ax_grid.scatter(
+        bus_positions[other_bus_mask, 0],
+        bus_positions[other_bus_mask, 1],
+        c=trace.bus_voltages[0, other_bus_mask],
         cmap="coolwarm",
-        vmin=voltage_min,
-        vmax=voltage_max,
+        norm=bus_norm,
         s=140,
+        marker="o",
         edgecolors="#1f2933",
         linewidths=1.1,
         zorder=3,
+    )
+    slack_bus_scatter = ax_grid.scatter(
+        bus_positions[slack_bus_mask, 0],
+        bus_positions[slack_bus_mask, 1],
+        c=trace.bus_voltages[0, slack_bus_mask],
+        cmap="coolwarm",
+        norm=bus_norm,
+        s=240,
+        marker="*",
+        edgecolors="#0f172a",
+        linewidths=1.2,
+        zorder=4,
     )
 
     device_artists: dict[str, Any] = {}
@@ -478,8 +576,7 @@ def animate_rollout_grid(
             device_positions[type_mask, 1],
             c=trace.device_net_loads[type_mask, 0],
             cmap="PiYG_r",
-            vmin=-power_abs_max,
-            vmax=power_abs_max,
+            norm=power_norm,
             s=130,
             marker=_device_marker(device_type),
             edgecolors="#0f172a",
@@ -521,18 +618,24 @@ def animate_rollout_grid(
     ax_grid.set_xlim(float(x_min - x_pad), float(x_max + x_pad))
     ax_grid.set_ylim(float(y_min - y_pad), float(y_max + y_pad))
 
-    voltage_colorbar = fig.colorbar(bus_scatter, ax=ax_grid, shrink=0.78, pad=0.01)
+    bus_mappable = ScalarMappable(norm=bus_norm, cmap="coolwarm")
+    bus_mappable.set_array(np.array([], dtype=np.float32))
+    voltage_colorbar = fig.colorbar(bus_mappable, ax=ax_grid, shrink=0.78, pad=0.01)
     voltage_colorbar.set_label("Bus Voltage (p.u.)")
     sample_device_artist = next(iter(device_artists.values()), None)
     if sample_device_artist is not None:
-        power_colorbar = fig.colorbar(sample_device_artist, ax=ax_grid, shrink=0.78, pad=0.065)
+        power_mappable = ScalarMappable(norm=power_norm, cmap="PiYG_r")
+        power_mappable.set_array(np.array([], dtype=np.float32))
+        power_colorbar = fig.colorbar(power_mappable, ax=ax_grid, shrink=0.78, pad=0.065)
         power_colorbar.set_label("Device Net Load (kW)")
     if line_loading_ratios.size:
-        line_colorbar = fig.colorbar(line_collection, ax=ax_grid, shrink=0.78, pad=0.12)
+        line_mappable = ScalarMappable(norm=line_norm, cmap="RdYlGn_r")
+        line_mappable.set_array(np.array([], dtype=np.float32))
+        line_colorbar = fig.colorbar(line_mappable, ax=ax_grid, shrink=0.78, pad=0.12)
         line_colorbar.set_label("Line Loading (I / I_max)")
 
-    bus_voltage_min = np.nanmin(trace.bus_voltages, axis=1)
-    bus_voltage_max = np.nanmax(trace.bus_voltages, axis=1)
+    bus_voltage_min = trace.phase_voltage_min
+    bus_voltage_max = trace.phase_voltage_max
     ax_voltage.fill_between(
         timesteps,
         bus_voltage_min,
@@ -570,6 +673,32 @@ def animate_rollout_grid(
         Line2D(
             [0],
             [0],
+            marker="*",
+            color="w",
+            markerfacecolor="#cbd5e1",
+            markeredgecolor="#0f172a",
+            markeredgewidth=1.2,
+            markersize=12,
+            linewidth=0,
+            label="Slack Bus",
+        ),
+        Line2D(
+            [0],
+            [0],
+            marker="o",
+            color="w",
+            markerfacecolor="#cbd5e1",
+            markeredgecolor="#1f2933",
+            markeredgewidth=1.1,
+            markersize=9,
+            linewidth=0,
+            label="Other Bus",
+        ),
+    ]
+    legend_handles.extend(
+        Line2D(
+            [0],
+            [0],
             marker=_device_marker(device_type),
             color="w",
             markerfacecolor="#94a3b8",
@@ -579,15 +708,18 @@ def animate_rollout_grid(
             label=device_type.replace("_", " ").title(),
         )
         for device_type in sorted(set(env.device_types_list))
-    ]
+    )
     if legend_handles:
-        ax_grid.legend(handles=legend_handles, loc="lower center", frameon=True)
+        ax_grid.legend(handles=legend_handles, loc="lower left", frameon=True)
 
     title_text = fig.text(0.5, 0.965, "", ha="center", va="center", fontsize=13)
     metrics_text = fig.text(0.5, 0.935, "", ha="center", va="center", fontsize=10, color="#334155")
 
     def _update(frame_idx: int):
-        bus_scatter.set_array(trace.bus_voltages[frame_idx])
+        if np.any(other_bus_mask):
+            other_bus_scatter.set_array(trace.bus_voltages[frame_idx, other_bus_mask])
+        if np.any(slack_bus_mask):
+            slack_bus_scatter.set_array(trace.bus_voltages[frame_idx, slack_bus_mask])
         if line_loading_ratios.size:
             line_collection.set_array(line_loading_ratios[frame_idx])
         for device_type, device_artist in device_artists.items():
@@ -610,7 +742,15 @@ def animate_rollout_grid(
             f"Max line current {trace.max_line_current[frame_idx]:.2f} A | "
             f"Max loading {max_line_loading_ratio[frame_idx]:.2f}x"
         )
-        artists = [bus_scatter, line_collection, voltage_marker, power_marker, title_text, metrics_text]
+        artists = [
+            other_bus_scatter,
+            slack_bus_scatter,
+            line_collection,
+            voltage_marker,
+            power_marker,
+            title_text,
+            metrics_text,
+        ]
         artists.extend(device_artists.values())
         return artists
 
