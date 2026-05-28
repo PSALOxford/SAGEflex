@@ -73,13 +73,76 @@ class BaseEpisodeProvider:
     def read_episode_by_block_id(self, block_id: int) -> dict[str, np.ndarray]:
         """Read one fixed-length episode window for a given block id.
 
-        Returns per-signal numpy arrays with no batch axis:
-        - device-level signals: (T, D) float32
-        - scalar signals: (T,) float32
+        Returns per-signal numpy arrays with no batch axis, using one shape contract:
+        - all signals: (T, D) float32
+        - scalar signals must be broadcast across D in the concrete provider.
         """
         raise NotImplementedError(
             "Subclasses must implement read_episode_by_block_id(block_id)."
         )
+
+    def build_normalization_stats_from_episode_reader(
+        self,
+    ) -> dict[str, dict[str, chex.Array]]:
+        """Compute per-split normalization stats via read_episode_by_block_id."""
+        if not hasattr(self, "num_devices"):
+            raise AttributeError("num_devices must be defined by provider subclasses.")
+
+        num_devices = int(self.num_devices)
+        stats_by_split: dict[str, dict[str, chex.Array]] = {}
+        for split in ("train", "test", "validation"):
+            block_ids = self._split_epoch_blocks[split]
+            if block_ids.size == 0:
+                stats_by_split[split] = {
+                    "import_price_min": jnp.zeros((num_devices,), dtype=jnp.float32),
+                    "import_price_max": jnp.ones((num_devices,), dtype=jnp.float32),
+                    "export_price_min": jnp.zeros((num_devices,), dtype=jnp.float32),
+                    "export_price_max": jnp.ones((num_devices,), dtype=jnp.float32),
+                    "net_demand_min": jnp.zeros((num_devices,), dtype=jnp.float32),
+                    "net_demand_max": jnp.ones((num_devices,), dtype=jnp.float32),
+                    "outdoor_temp_min": jnp.zeros((num_devices,), dtype=jnp.float32),
+                    "outdoor_temp_max": jnp.ones((num_devices,), dtype=jnp.float32),
+                }
+                continue
+
+            imp_min = np.full((num_devices,), np.inf, dtype=np.float32)
+            imp_max = np.full((num_devices,), -np.inf, dtype=np.float32)
+            exp_min = np.full((num_devices,), np.inf, dtype=np.float32)
+            exp_max = np.full((num_devices,), -np.inf, dtype=np.float32)
+            net_min = np.full((num_devices,), np.inf, dtype=np.float32)
+            net_max = np.full((num_devices,), -np.inf, dtype=np.float32)
+            temp_min = np.full((num_devices,), np.inf, dtype=np.float32)
+            temp_max = np.full((num_devices,), -np.inf, dtype=np.float32)
+
+            for block_id in block_ids:
+                episode = self.read_episode_by_block_id(int(block_id))
+                imp = np.asarray(episode["import_price"], dtype=np.float32).T
+                exp = np.asarray(episode["export_price"], dtype=np.float32).T
+                dem = np.asarray(episode["demand"], dtype=np.float32).T
+                sol = np.asarray(episode["solar"], dtype=np.float32).T
+                net = dem - sol
+                tmp = np.asarray(episode["temperature"], dtype=np.float32).T
+
+                imp_min = np.minimum(imp_min, imp.min(axis=1))
+                imp_max = np.maximum(imp_max, imp.max(axis=1))
+                exp_min = np.minimum(exp_min, exp.min(axis=1))
+                exp_max = np.maximum(exp_max, exp.max(axis=1))
+                net_min = np.minimum(net_min, net.min(axis=1))
+                net_max = np.maximum(net_max, net.max(axis=1))
+                temp_min = np.minimum(temp_min, tmp.min(axis=1))
+                temp_max = np.maximum(temp_max, tmp.max(axis=1))
+
+            stats_by_split[split] = {
+                "import_price_min": jnp.asarray(imp_min, dtype=jnp.float32),
+                "import_price_max": jnp.asarray(imp_max, dtype=jnp.float32),
+                "export_price_min": jnp.asarray(exp_min, dtype=jnp.float32),
+                "export_price_max": jnp.asarray(exp_max, dtype=jnp.float32),
+                "net_demand_min": jnp.asarray(net_min, dtype=jnp.float32),
+                "net_demand_max": jnp.asarray(net_max, dtype=jnp.float32),
+                "outdoor_temp_min": jnp.asarray(temp_min, dtype=jnp.float32),
+                "outdoor_temp_max": jnp.asarray(temp_max, dtype=jnp.float32),
+            }
+        return stats_by_split
 
     @staticmethod
     def _normalize_split_name(split: str) -> str:
@@ -315,71 +378,7 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
             yield self.episode_blocks[int(block_id)]
 
     def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
-        stats_by_split: dict[str, dict[str, chex.Array]] = {}
-        for split in ("train", "test", "validation"):
-            block_ids = self._split_epoch_blocks[split]
-            if block_ids.size == 0:
-                stats_by_split[split] = {
-                    "import_price_min": jnp.zeros((self.num_devices,), dtype=jnp.float32),
-                    "import_price_max": jnp.ones((self.num_devices,), dtype=jnp.float32),
-                    "export_price_min": jnp.zeros((self.num_devices,), dtype=jnp.float32),
-                    "export_price_max": jnp.ones((self.num_devices,), dtype=jnp.float32),
-                    "net_demand_min": jnp.zeros((self.num_devices,), dtype=jnp.float32),
-                    "net_demand_max": jnp.ones((self.num_devices,), dtype=jnp.float32),
-                    "outdoor_temp_min": jnp.zeros((self.num_devices,), dtype=jnp.float32),
-                    "outdoor_temp_max": jnp.ones((self.num_devices,), dtype=jnp.float32),
-                }
-                continue
-
-            imp_min = np.full((self.num_devices,), np.inf, dtype=np.float32)
-            imp_max = np.full((self.num_devices,), -np.inf, dtype=np.float32)
-            exp_min = np.full((self.num_devices,), np.inf, dtype=np.float32)
-            exp_max = np.full((self.num_devices,), -np.inf, dtype=np.float32)
-            net_min = np.full((self.num_devices,), np.inf, dtype=np.float32)
-            net_max = np.full((self.num_devices,), -np.inf, dtype=np.float32)
-            temp_min = np.full((self.num_devices,), np.inf, dtype=np.float32)
-            temp_max = np.full((self.num_devices,), -np.inf, dtype=np.float32)
-
-            for block_id in block_ids:
-                start_pos, end_pos = self.episode_blocks[int(block_id)]
-                timeline = self.shared_index[start_pos:end_pos]
-                imp = self._align_devices(
-                    self.signal_data["import_price"].loc[timeline].to_numpy(dtype=np.float32).T
-                )
-                exp = self._align_devices(
-                    self.signal_data["export_price"].loc[timeline].to_numpy(dtype=np.float32).T
-                )
-                dem = self._align_devices(
-                    self.signal_data["demand"].loc[timeline].to_numpy(dtype=np.float32).T
-                )
-                sol = self._align_devices(
-                    self.signal_data["solar"].loc[timeline].to_numpy(dtype=np.float32).T
-                )
-                tmp = self._align_devices(
-                    self.signal_data["temperature"].loc[timeline].to_numpy(dtype=np.float32).T
-                )
-                net = dem - sol
-
-                imp_min = np.minimum(imp_min, imp.min(axis=1))
-                imp_max = np.maximum(imp_max, imp.max(axis=1))
-                exp_min = np.minimum(exp_min, exp.min(axis=1))
-                exp_max = np.maximum(exp_max, exp.max(axis=1))
-                net_min = np.minimum(net_min, net.min(axis=1))
-                net_max = np.maximum(net_max, net.max(axis=1))
-                temp_min = np.minimum(temp_min, tmp.min(axis=1))
-                temp_max = np.maximum(temp_max, tmp.max(axis=1))
-
-            stats_by_split[split] = {
-                "import_price_min": jnp.asarray(imp_min, dtype=jnp.float32),
-                "import_price_max": jnp.asarray(imp_max, dtype=jnp.float32),
-                "export_price_min": jnp.asarray(exp_min, dtype=jnp.float32),
-                "export_price_max": jnp.asarray(exp_max, dtype=jnp.float32),
-                "net_demand_min": jnp.asarray(net_min, dtype=jnp.float32),
-                "net_demand_max": jnp.asarray(net_max, dtype=jnp.float32),
-                "outdoor_temp_min": jnp.asarray(temp_min, dtype=jnp.float32),
-                "outdoor_temp_max": jnp.asarray(temp_max, dtype=jnp.float32),
-            }
-        return stats_by_split
+        return self.build_normalization_stats_from_episode_reader()
 
     def __iter__(self):
         self.begin_epoch(rng=self.rng)
