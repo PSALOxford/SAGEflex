@@ -12,18 +12,18 @@ import numpy as np
 import pandas as pd
 from jsonschema import Draft202012Validator
 
-from .providers import BaseEpisodeProvider, find_common_contiguous_blocks
-from .validation.validator import load_and_preprocess_dataset
-
-
-TRAINING_STORE_SCHEMA_VERSION = "training-store-0.1"
-TRAINING_STORE_MANIFEST_NAME = "artifacts.manifest.json"
-TRAINING_STORE_SCHEMA_PATH = (
-    Path(__file__).resolve().parent
-    / "validation"
-    / "schemas"
-    / "artifacts-manifest-v0.1.schema.json"
+from .artifacts_contract import (
+    TRAINING_STORE_MANIFEST_NAME,
+    TRAINING_STORE_SCHEMA_PATH,
+    TRAINING_STORE_SCHEMA_VERSION,
 )
+from .episode_utils import (
+    find_common_contiguous_blocks,
+    normalize_time_index,
+    resolve_time_axis_type_and_cadence,
+)
+from .providers import BaseEpisodeProvider
+from .validation.validator import load_and_preprocess_dataset
 
 DEVICE_SIGNALS = ("import_price", "export_price", "demand", "solar")
 SCALAR_SIGNALS = ("temperature",)
@@ -117,7 +117,7 @@ def _build_wide_signal_frames(
             )
         df = signal_dfs[signal_name].copy()
 
-        normalized_time = BaseEpisodeProvider.normalize_time_index(
+        normalized_time = normalize_time_index(
             pd.Index(df["time"]), time_axis_type=time_axis_type
         )
         df = df.drop(columns=["time"])
@@ -336,9 +336,7 @@ def build_training_store(args: BuildTrainingStoreArgs) -> Path:
     if not report.ok:
         raise ValueError(f"Dataset validation/preprocessing failed: {report.errors}")
 
-    time_axis_type, cadence = BaseEpisodeProvider.resolve_time_axis_type_and_cadence(
-        manifest
-    )
+    time_axis_type, cadence = resolve_time_axis_type_and_cadence(manifest)
     episode_length = int(manifest["episode_length"])
 
     wide_frames = _build_wide_signal_frames(signal_dfs, time_axis_type)

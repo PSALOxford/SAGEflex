@@ -7,6 +7,11 @@ import jax
 import chex
 import pandas as pd
 
+from .episode_utils import (
+    find_common_contiguous_blocks,
+    normalize_time_index as normalize_time_index_fn,
+    resolve_time_axis_type_and_cadence as resolve_time_axis_type_and_cadence_fn,
+)
 from .validation.validator import (
     load_and_preprocess_dataset,
 )
@@ -239,25 +244,11 @@ class BaseEpisodeProvider:
     def resolve_time_axis_type_and_cadence(
         manifest: dict[str, Any],
     ) -> tuple[str, int | pd.Timedelta]:
-        time_axis = manifest["time_axis"]
-        time_axis_type = str(time_axis["type"])
-        if time_axis_type == "index":
-            return time_axis_type, int(time_axis["step"])
-        if time_axis_type == "datetime":
-            return time_axis_type, pd.Timedelta(
-                minutes=int(time_axis["frequency_minutes"])
-            )
-        raise ValueError(f"Unsupported time_axis.type [{time_axis_type}]")
+        return resolve_time_axis_type_and_cadence_fn(manifest)
 
     @staticmethod
     def normalize_time_index(time_index: pd.Index, *, time_axis_type: str) -> pd.Index:
-        if time_axis_type == "index":
-            return pd.Index(pd.to_numeric(time_index, errors="raise").astype(int))
-        if time_axis_type == "datetime":
-            return pd.DatetimeIndex(
-                pd.to_datetime(time_index, format="ISO8601", errors="raise")
-            )
-        raise ValueError(f"Unsupported time_axis.type [{time_axis_type}]")
+        return normalize_time_index_fn(time_index, time_axis_type=time_axis_type)
 
 
 class InMemoryEpisodeProvider(BaseEpisodeProvider):
@@ -632,55 +623,3 @@ def _reshape_signal_with_device_axis(
     pivoted = df.pivot(index=time_col, columns=device_col, values=val_col)
 
     return pivoted
-
-
-def find_common_contiguous_blocks(
-    time_cols: list[pd.Index],
-    cadence: int | pd.Timedelta,
-    min_episode_length: int,
-) -> tuple[pd.Index, list[tuple[int, int]]]:
-    """Finds continuous blocks of steps common across all signals sharing a uniform cadence.
-
-    Args:
-        signal_data: Dict of wide-form DataFrames.
-        cadence: The uniform step size (int or pd.Timedelta like '30min').
-        min_episode_length: Minimum number of timesteps required for an episode.
-    Returns:
-        shared_index: A sorted Pandas Index containing all mutually available timesteps.
-        valid_blocks: A list of (start_pos, end_pos) coordinate bounds relative to shared_index.
-    """
-    # 1. Find timestamps/indices present in every signal
-    shared_index = time_cols[0]
-    for col in time_cols[1:]:
-        shared_index = shared_index.intersection(col)
-
-    if shared_index.empty:
-        return shared_index, []
-
-    # Ensure chronological/numerical order
-    shared_index = shared_index.sort_values()
-
-    # Standardize cadence type if working with timestamps
-    if isinstance(shared_index, pd.DatetimeIndex):
-        cadence = pd.Timedelta(cadence)
-
-    # 2. Compute deltas between steps. Wherever delta == cadence, it's contiguous.
-    diffs = np.diff(shared_index)
-    is_contiguous = diffs == cadence
-
-    # 3. Identify the start and end boundaries of True blocks
-    bounded = np.hstack(([False], is_contiguous, [False]))
-    diff_boundary = np.diff(bounded.astype(int))
-
-    starts = np.where(diff_boundary == 1)[0]
-    ends = np.where(diff_boundary == -1)[0]
-
-    valid_blocks = []
-    for start, end in zip(starts, ends):
-        # An interval block from 'start' to 'end' in differences
-        # translates to elements from 'start' to 'end + 1' in the index array
-        num_elements = end - start + 1
-        if num_elements >= min_episode_length:
-            valid_blocks.append((int(start), int(end + 1)))
-
-    return shared_index, valid_blocks

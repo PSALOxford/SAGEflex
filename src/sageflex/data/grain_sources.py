@@ -6,8 +6,10 @@ from pathlib import Path
 import grain
 import numpy as np
 
-from .training_store import (
+from .artifacts_contract import (
     TRAINING_STORE_MANIFEST_NAME,
+)
+from .training_store import (
     load_and_validate_artifacts_manifest,
 )
 
