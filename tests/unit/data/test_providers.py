@@ -52,8 +52,10 @@ def test_base_provider_iter_returns_self():
     assert iter(provider) is provider
 
 
-def test_grain_provider_is_base_provider_subclass():
-    grain = GrainEpisodeProvider()
+def test_grain_provider_is_base_provider_subclass(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "grain_provider_base_type")
+    build_training_store(BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=2))
+    grain = GrainEpisodeProvider(data_path=dataset, episodes_per_batch=1)
     assert isinstance(grain, BaseEpisodeProvider)
 
 
@@ -479,3 +481,45 @@ def test_inmemory_episode_reader_matches_grain_datasource_window_values(tmp_path
         assert np.allclose(ep_provider[key], ep_source[key], rtol=1e-6, atol=1e-6)
     assert ep_provider["temperature"].shape == ep_source["temperature"].shape
     assert ep_provider["temperature"].dtype == ep_source["temperature"].dtype
+
+
+def test_grain_provider_yields_batches_from_artifacts(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "grain_provider_ok")
+    build_training_store(BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=4))
+    provider = GrainEpisodeProvider(
+        data_path=dataset,
+        episodes_per_batch=1,
+        seed=5,
+    )
+    batch = next(iter(provider))
+    assert set(batch.keys()) == {
+        "import_price",
+        "export_price",
+        "demand",
+        "solar",
+        "temperature",
+    }
+    for arr in batch.values():
+        np_arr = np.asarray(arr)
+        assert np_arr.ndim == 3
+        assert np_arr.shape[0] == 1
+        assert np_arr.shape[1] == provider.num_devices
+        assert np_arr.shape[2] == provider.episode_length
+
+
+def test_grain_provider_missing_artifacts_has_clear_error(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "grain_provider_missing")
+    with pytest.raises(FileNotFoundError, match="build_training_store.py"):
+        GrainEpisodeProvider(
+            data_path=dataset,
+            episodes_per_batch=1,
+        )
+
+
+def test_grain_provider_num_devices_and_episode_length_validation(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "grain_provider_validate")
+    build_training_store(BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=2))
+    with pytest.raises(ValueError, match="num_devices mismatch"):
+        GrainEpisodeProvider(data_path=dataset, episodes_per_batch=1, num_devices=999)
+    with pytest.raises(ValueError, match="episode_length mismatch"):
+        GrainEpisodeProvider(data_path=dataset, episodes_per_batch=1, episode_length=999)
