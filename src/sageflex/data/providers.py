@@ -28,6 +28,17 @@ class BaseEpisodeProvider:
     def __next__(self) -> EpisodeBatch:
         raise NotImplementedError("Subclasses must implement __next__() method.")
 
+    def read_episode_by_block_id(self, block_id: int) -> dict[str, np.ndarray]:
+        """Read one fixed-length episode window for a given block id.
+
+        Returns per-signal numpy arrays with no batch axis:
+        - device-level signals: (T, D) float32
+        - scalar signals: (T,) float32
+        """
+        raise NotImplementedError(
+            "Subclasses must implement read_episode_by_block_id(block_id)."
+        )
+
     @staticmethod
     def _normalize_split_name(split: str) -> str:
         split_normalized = str(split).strip().lower()
@@ -348,16 +359,9 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
                 raise StopIteration
 
             block_id = int(block_order[block_ptr])
-            start_pos, end_pos = self.episode_blocks[block_id]
             block_ptr += 1
-
-            # Slice the entire timeline for this pre-carved episode block
-            target_timeline = self.shared_index[start_pos:end_pos]
-
-            # Extract slices directly using the full target timeline
-            for signal_name, df in self.signal_data.items():
-                time_slice = df.loc[target_timeline].to_numpy()  # Shape: (Time, Device)
-                time_slice = self._align_devices(time_slice.T).T
+            episode = self.read_episode_by_block_id(block_id)
+            for signal_name, time_slice in episode.items():
                 accumulated_data[signal_name].append(time_slice)
 
         # Vectorized batch assembly for JAX
@@ -371,6 +375,16 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
 
         self._split_ptrs[split] = block_ptr
         return batch
+
+    def read_episode_by_block_id(self, block_id: int) -> dict[str, np.ndarray]:
+        start_pos, end_pos = self.episode_blocks[int(block_id)]
+        target_timeline = self.shared_index[start_pos:end_pos]
+        episode: dict[str, np.ndarray] = {}
+        for signal_name, df in self.signal_data.items():
+            time_slice = df.loc[target_timeline].to_numpy(dtype=np.float32)
+            time_slice = self._align_devices(time_slice.T).T
+            episode[signal_name] = np.ascontiguousarray(time_slice, dtype=np.float32)
+        return episode
 
     def get_normalization_stats(
         self, split: str | None = None
@@ -590,7 +604,8 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
 class GrainEpisodeProvider(BaseEpisodeProvider):
     """Episode provider using Google Grain."""
 
-    pass
+    def read_episode_by_block_id(self, block_id: int) -> dict[str, np.ndarray]:
+        raise NotImplementedError("Implemented in Stage 5.")
 
 
 def _reshape_signal_with_device_axis(
