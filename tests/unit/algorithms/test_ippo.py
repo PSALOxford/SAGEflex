@@ -40,13 +40,12 @@ def _agent_configs():
     ]
 
 
-def _provider(data_size: int = 5, episode_length: int = 96) -> InMemoryEpisodeProvider:
+def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
     return InMemoryEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs"),
+        data_path=Path("src/sageflex/data/envs/csv_converted"),
         num_devices=2,
         episode_length=episode_length,
         episodes_per_batch=1,
-        data_size=data_size,
     )
 
 
@@ -64,7 +63,15 @@ def test_ippo_policy_builds_for_grouped_hems_env():
     )
     env = make_training_env(config, mode="test")
     model = build_policy_network(config, env)
-    params = init_policy_params(model, config, env, jax.random.PRNGKey(0))
+    episode_batch = next(iter(config.episode_provider))
+    env.set_active_episode_batch(episode_batch)
+    params = init_policy_params(
+        model,
+        config,
+        env,
+        jax.random.PRNGKey(0),
+        episode_batch,
+    )
 
     obs, _ = env.reset(jax.random.PRNGKey(1))
     obs_stack = stack_agent_obs(obs, tuple(env.agents))

@@ -215,11 +215,14 @@ def main():
         )
     else:
         device_type_one_hot = None
+        episode_batch = next(iter(config.episode_provider))
+        env.set_active_episode_batch(episode_batch)
         params_template = init_policy_params(
             model,
             config,
             env,
             jax.random.PRNGKey(0),
+            episode_batch,
         )
 
     if args.force_random_policy:
