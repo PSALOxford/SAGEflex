@@ -236,6 +236,56 @@ def test_inmemory_provider_builds_episode_blocks_and_yields_batches(tmp_path: Pa
         assert np.isfinite(np.asarray(arr)).all()
 
 
+def test_inmemory_provider_splits_contiguous_ranges_into_fixed_windows(tmp_path: Path):
+    del tmp_path
+    dataset = Path("src/sageflex/data/envs/csv_converted")
+    provider = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=1,
+        episode_length=24,
+        episodes_per_batch=1,
+        seed=123,
+    )
+    expected_windows = sum(
+        (end - start) // provider.episode_length for start, end in provider.contiguous_blocks
+    )
+    assert provider.num_episode_blocks == expected_windows
+    assert provider.num_episode_blocks > 1
+    assert all((end - start) == provider.episode_length for start, end in provider.episode_blocks)
+
+
+def test_inmemory_provider_yields_multiple_batches_per_epoch(tmp_path: Path):
+    del tmp_path
+    dataset = Path("src/sageflex/data/envs/csv_converted")
+    provider = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=1,
+        episode_length=24,
+        episodes_per_batch=1,
+        seed=0,
+    )
+    it = iter(provider)
+    first = next(it)
+    second = next(it)
+    assert first["demand"].shape == (1, 1, 24)
+    assert second["demand"].shape == (1, 1, 24)
+
+
+def test_inmemory_provider_new_epoch_reshuffles_order(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_shuffle")
+    provider = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=123,
+    )
+    order_epoch_1 = iter(provider)._split_orders["train"].copy()
+    order_epoch_2 = iter(provider)._split_orders["train"].copy()
+    if len(order_epoch_1) > 1:
+        assert not np.array_equal(order_epoch_1, order_epoch_2)
+
+
 def test_inmemory_provider_stop_iteration_when_batch_cannot_be_filled(tmp_path: Path):
     dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_stop")
     for csv_name in (
@@ -265,8 +315,66 @@ def test_inmemory_provider_stop_iteration_when_batch_cannot_be_filled(tmp_path: 
         episodes_per_batch=2,
         seed=0,
     )
-
     assert provider.num_episode_blocks == 1
     it = iter(provider)
     with pytest.raises(StopIteration):
         next(it)
+
+
+def test_inmemory_provider_split_configuration_and_switching(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_splits")
+    provider = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=0.25,
+        validation_prop=0.25,
+        seed=123,
+    )
+    total = (
+        len(provider._split_epoch_blocks["train"])
+        + len(provider._split_epoch_blocks["test"])
+        + len(provider._split_epoch_blocks["validation"])
+    )
+    assert total == provider.num_episode_blocks
+
+    provider.set_split("validation")
+    if len(provider._split_epoch_blocks["validation"]) > 0:
+        batch_val = next(iter(provider))
+        assert batch_val["demand"].shape == (1, 2, 4)
+    else:
+        with pytest.raises(StopIteration):
+            next(iter(provider))
+
+    provider.set_split("test")
+    if len(provider._split_epoch_blocks["test"]) > 0:
+        batch_test = next(iter(provider))
+        assert batch_test["demand"].shape == (1, 2, 4)
+    else:
+        with pytest.raises(StopIteration):
+            next(iter(provider))
+
+
+def test_inmemory_provider_get_normalization_stats_returns_expected_keys(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_stats")
+    provider = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=7,
+    )
+    stats = provider.get_normalization_stats("train")
+    assert set(stats.keys()) == {
+        "import_price_min",
+        "import_price_max",
+        "export_price_min",
+        "export_price_max",
+        "net_demand_min",
+        "net_demand_max",
+        "outdoor_temp_min",
+        "outdoor_temp_max",
+    }
+    for value in stats.values():
+        assert np.asarray(value).shape == (2,)
