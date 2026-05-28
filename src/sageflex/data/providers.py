@@ -591,8 +591,113 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
 class GrainEpisodeProvider(BaseEpisodeProvider):
     """Episode provider using Google Grain."""
 
+    def __init__(
+        self,
+        data_path: Path,
+        episodes_per_batch: int,
+        num_devices: int | None = None,
+        episode_length: int | None = None,
+        test_prop: float = 0.2,
+        validation_prop: float = 0.0,
+        seed: int = 42,
+        artifacts_dir: Path | None = None,
+    ):
+        super().__init__()
+        self.data_path = Path(data_path)
+        self.episodes_per_batch = int(episodes_per_batch)
+        self.test_prop = float(test_prop)
+        self.validation_prop = float(validation_prop)
+
+        from .grain_sources import GrainEpisodeDataSource
+
+        self._data_source = GrainEpisodeDataSource(
+            dataset_dir=self.data_path,
+            artifacts_dir=artifacts_dir,
+        )
+        self.manifest = self._data_source.manifest
+        self.num_devices = int(self.manifest["num_devices"])
+        self.episode_length = int(self.manifest["episode_windows"]["episode_length"])
+        if num_devices is not None and int(num_devices) != self.num_devices:
+            raise ValueError(
+                f"num_devices mismatch: expected {self.num_devices}, got {num_devices}"
+            )
+        if episode_length is not None and int(episode_length) != self.episode_length:
+            raise ValueError(
+                f"episode_length mismatch: expected {self.episode_length}, got {episode_length}"
+            )
+
+        self.num_episode_blocks = len(self._data_source)
+        if self.num_episode_blocks <= 0:
+            raise ValueError("No episode windows found in artifacts data source.")
+
+        self.rng = np.random.default_rng(seed)
+        self.initialize_epoch_state(self._build_split_epoch_blocks())
+        self._normalization_stats = self._load_or_build_normalization_stats()
+
+    def _build_split_epoch_blocks(self) -> dict[str, np.ndarray]:
+        return self.build_split_epoch_blocks(
+            num_episode_blocks=self.num_episode_blocks,
+            test_prop=self.test_prop,
+            validation_prop=self.validation_prop,
+            rng=self.rng,
+        )
+
+    def _load_or_build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
+        try:
+            stats_rel_path = self.manifest["normalization_stats"]["path"]
+            stats_npz = np.load(self._data_source.artifacts_dir / stats_rel_path)
+            stats_by_split: dict[str, dict[str, chex.Array]] = {}
+            for split in ("train", "test", "validation"):
+                stats_by_split[split] = {
+                    "import_price_min": jnp.asarray(
+                        stats_npz[f"{split}.import_price_min"], dtype=jnp.float32
+                    ),
+                    "import_price_max": jnp.asarray(
+                        stats_npz[f"{split}.import_price_max"], dtype=jnp.float32
+                    ),
+                    "export_price_min": jnp.asarray(
+                        stats_npz[f"{split}.export_price_min"], dtype=jnp.float32
+                    ),
+                    "export_price_max": jnp.asarray(
+                        stats_npz[f"{split}.export_price_max"], dtype=jnp.float32
+                    ),
+                    "net_demand_min": jnp.asarray(
+                        stats_npz[f"{split}.net_demand_min"], dtype=jnp.float32
+                    ),
+                    "net_demand_max": jnp.asarray(
+                        stats_npz[f"{split}.net_demand_max"], dtype=jnp.float32
+                    ),
+                    "outdoor_temp_min": jnp.asarray(
+                        stats_npz[f"{split}.outdoor_temp_min"], dtype=jnp.float32
+                    ),
+                    "outdoor_temp_max": jnp.asarray(
+                        stats_npz[f"{split}.outdoor_temp_max"], dtype=jnp.float32
+                    ),
+                }
+            return stats_by_split
+        except Exception:
+            return self.build_normalization_stats_from_episode_reader()
+
+    def configure_splits(
+        self, *, test_prop: float, validation_prop: float = 0.0
+    ) -> None:
+        self.test_prop = float(test_prop)
+        self.validation_prop = float(validation_prop)
+        self.initialize_epoch_state(self._build_split_epoch_blocks())
+        self._normalization_stats = self._load_or_build_normalization_stats()
+
+    def __iter__(self):
+        self.begin_epoch(rng=self.rng)
+        return self
+
     def read_episode_by_block_id(self, block_id: int) -> dict[str, np.ndarray]:
-        raise NotImplementedError("Implemented in Stage 5.")
+        return self._data_source[int(block_id)]
+
+    def get_normalization_stats(
+        self, split: str | None = None
+    ) -> dict[str, chex.Array]:
+        selected_split = self._normalize_split_name(split or self.split)
+        return self._normalization_stats[selected_split]
 
 
 def _reshape_signal_with_device_axis(
