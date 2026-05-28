@@ -290,6 +290,30 @@ def test_inmemory_provider_new_epoch_reshuffles_order(tmp_path: Path):
         assert not np.array_equal(order_epoch_1, order_epoch_2)
 
 
+def test_inmemory_provider_first_batch_block_changes_across_epochs(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_first_batch_shuffle")
+    provider = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        seed=123,
+    )
+    order_epoch_1 = iter(provider)._split_orders["train"].copy()
+    first_batch_epoch_1 = next(provider)
+    order_epoch_2 = iter(provider)._split_orders["train"].copy()
+    first_batch_epoch_2 = next(provider)
+
+    if len(order_epoch_1) > 1 and not np.array_equal(order_epoch_1, order_epoch_2):
+        first_block_1 = int(order_epoch_1[0])
+        first_block_2 = int(order_epoch_2[0])
+        assert first_block_1 != first_block_2
+        assert not np.array_equal(
+            np.asarray(first_batch_epoch_1["demand"]),
+            np.asarray(first_batch_epoch_2["demand"]),
+        )
+
+
 def test_inmemory_provider_stop_iteration_when_batch_cannot_be_filled(tmp_path: Path):
     dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_stop")
     for csv_name in (
