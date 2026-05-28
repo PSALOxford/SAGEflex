@@ -1,7 +1,4 @@
 """Minimal IPPO smoke config for grouped-agent HEMS training in CI."""
-from pathlib import Path
-
-from sageflex.data.providers import InMemoryEpisodeProvider
 
 config = dict(
     data_path="src/sageflex/data/envs/csv_converted/",
@@ -122,12 +119,4 @@ config = dict(
             ],
         ),
     ],
-)
-
-config["episode_provider"] = InMemoryEpisodeProvider(
-    data_path=Path(config.get("data_path", "src/sageflex/data/envs")),
-    num_devices=6,
-    episode_length=96,
-    episodes_per_batch=int(config["episodes_per_batch"]),
-    data_size=int(config["data_size"]),
 )
