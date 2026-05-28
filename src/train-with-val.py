@@ -24,10 +24,7 @@ from sageflex.algorithms.primal_dual_marl import (
     TRAINER_NAME as PRIMAL_DUAL_TRAINER_NAME,
     get_active_constraint_weights,
 )
-from sageflex.data.providers import (
-    InMemoryEpisodeProvider,
-    # GrainEpisodeProvider,
-)
+from sageflex.data.providers import GrainEpisodeProvider, InMemoryEpisodeProvider
 from sageflex.data.validation.validator import (
     ValidationReport,
     validate_dataset,
@@ -65,6 +62,27 @@ def main():
         action="store_true",
         default=False,
         help="Skip timeseries data validation before training (not recommended)",
+    )
+    parser.add_argument(
+        "--episode-provider",
+        type=str,
+        choices=("inmemory", "grain"),
+        default="inmemory",
+        help=(
+            "Episode provider backend. "
+            "'inmemory' reads canonical dataset into RAM; "
+            "'grain' reads from artifacts built via scripts/build_training_store.py."
+        ),
+    )
+    parser.add_argument(
+        "--artifacts-dir",
+        type=Path,
+        required=False,
+        default=None,
+        help=(
+            "Optional path to artifacts directory for grain provider. "
+            "Defaults to <data-path>/artifacts or manifest-declared artifacts path."
+        ),
     )
     args = parser.parse_args()
 
@@ -152,13 +170,21 @@ def main():
     num_devices = sum(
         len(agent_cfg.get("devices", [])) for agent_cfg in config.agent_configs
     )
-    config.episode_provider = InMemoryEpisodeProvider(
-        num_devices=num_devices,
-        episodes_per_batch=config.episodes_per_batch,
-        episode_length=int(manifest["episode_length"]),
-        data_size=config.data_size,
-        data_path=config.data_path,
-    )
+    if args.episode_provider == "inmemory":
+        config.episode_provider = InMemoryEpisodeProvider(
+            num_devices=num_devices,
+            episodes_per_batch=config.episodes_per_batch,
+            episode_length=int(manifest["episode_length"]),
+            data_path=config.data_path,
+        )
+    else:
+        config.episode_provider = GrainEpisodeProvider(
+            data_path=config.data_path,
+            episodes_per_batch=config.episodes_per_batch,
+            num_devices=num_devices,
+            episode_length=int(manifest["episode_length"]),
+            artifacts_dir=args.artifacts_dir,
+        )
     print(f"Using EpisodeProvider: {type(config.episode_provider).__name__}")
 
     # Build trainer

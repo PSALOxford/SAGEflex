@@ -149,7 +149,6 @@ def main():
         num_devices=num_devices,
         episodes_per_batch=config.episodes_per_batch,
         episode_length=int(manifest["episode_length"]),
-        data_size=config.data_size,
         data_path=args.data_path,
     )
 
