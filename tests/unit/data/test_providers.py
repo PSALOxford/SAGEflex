@@ -245,7 +245,7 @@ def test_inmemory_provider_splits_contiguous_ranges_into_fixed_windows(tmp_path:
     dataset = Path("src/sageflex/data/envs/csv_converted")
     provider = InMemoryEpisodeProvider(
         data_path=dataset,
-        num_devices=1,
+        num_devices=2,
         episode_length=24,
         episodes_per_batch=1,
         seed=123,
@@ -263,7 +263,7 @@ def test_inmemory_provider_yields_multiple_batches_per_epoch(tmp_path: Path):
     dataset = Path("src/sageflex/data/envs/csv_converted")
     provider = InMemoryEpisodeProvider(
         data_path=dataset,
-        num_devices=1,
+        num_devices=2,
         episode_length=24,
         episodes_per_batch=1,
         seed=0,
@@ -271,8 +271,21 @@ def test_inmemory_provider_yields_multiple_batches_per_epoch(tmp_path: Path):
     it = iter(provider)
     first = next(it)
     second = next(it)
-    assert first["demand"].shape == (1, 1, 24)
-    assert second["demand"].shape == (1, 1, 24)
+    assert first["demand"].shape == (1, 2, 24)
+    assert second["demand"].shape == (1, 2, 24)
+
+
+def test_inmemory_provider_num_devices_mismatch_raises(tmp_path: Path):
+    del tmp_path
+    dataset = Path("src/sageflex/data/envs/csv_converted")
+    with pytest.raises(ValueError, match="num_devices mismatch"):
+        InMemoryEpisodeProvider(
+            data_path=dataset,
+            num_devices=1,
+            episode_length=24,
+            episodes_per_batch=1,
+            seed=0,
+        )
 
 
 def test_inmemory_provider_new_epoch_reshuffles_order(tmp_path: Path):
