@@ -11,6 +11,7 @@ from sageflex.algorithms.ippo import (
 )
 from sageflex.algorithms.primal_dual_marl import stack_agent_obs
 from sageflex.data.providers import InMemoryEpisodeProvider
+from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs import make_training_env
 
 
@@ -46,6 +47,14 @@ def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
         num_devices=2,
         episode_length=episode_length,
         episodes_per_batch=1,
+    )
+
+
+def _grain_provider() -> GrainEpisodeProvider:
+    return GrainEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs/csv_converted"),
+        episodes_per_batch=1,
+        seed=42,
     )
 
 
@@ -153,3 +162,21 @@ def test_ippo_rollout_state_persists_across_updates():
     rollout_state, second_traj, _ = trainer._collect_trajectories(trainer.params, rollout_state)
     assert np.asarray(second_traj.done).any()
     assert np.asarray(rollout_state.env_state.t).item() == 0
+
+
+def test_ippo_trainer_runs_single_update_with_grain_provider():
+    config = TrainingConfig(
+        network_name="hems",
+        num_envs=1,
+        num_envstep_per_update=2,
+        num_primal_steps=1,
+        ppo_epochs=1,
+        num_minibatches=1,
+        data_size=5,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        episode_provider=_grain_provider(),
+    )
+    trainer = IPPOTrainer(config)
+    _, history = trainer.train()
+    assert len(history["cost"]) == 1
