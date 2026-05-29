@@ -42,7 +42,7 @@ class EnvParams:
 class State:
     """Grouped-agent HEMS state matching DistNetEnv's public protocol."""
 
-    data_idx: int
+    episode_batch_idx: int
     t: int
     step_count: int
     soc: chex.Array
@@ -61,6 +61,11 @@ class State:
     solar: chex.Array
     p_imp: chex.Array
     p_exp: chex.Array
+    demand_ts: chex.Array
+    solar_ts: chex.Array
+    p_imp_ts: chex.Array
+    p_exp_ts: chex.Array
+    outdoor_temp_ts: chex.Array
     episode_length: int
     soc_t_penalty_coeff: float = 0.0
     soc_end_penalty_coeff: float = 0.0
@@ -271,7 +276,7 @@ class HEMS(DistNetEnv):
 
     def _build_state(
         self,
-        data_idx,
+        episode_batch_idx,
         t,
         step_count,
         soc,
@@ -290,10 +295,15 @@ class HEMS(DistNetEnv):
         solar,
         p_imp,
         p_exp,
+        demand_ts,
+        solar_ts,
+        p_imp_ts,
+        p_exp_ts,
+        outdoor_temp_ts,
     ) -> State:
         dtype = jnp.float32
         return State(
-            data_idx=data_idx,
+            episode_batch_idx=episode_batch_idx,
             t=t,
             step_count=step_count,
             soc=jnp.asarray(soc, dtype=dtype),
@@ -312,6 +322,11 @@ class HEMS(DistNetEnv):
             solar=jnp.asarray(solar, dtype=dtype),
             p_imp=jnp.asarray(p_imp, dtype=dtype),
             p_exp=jnp.asarray(p_exp, dtype=dtype),
+            demand_ts=jnp.asarray(demand_ts, dtype=dtype),
+            solar_ts=jnp.asarray(solar_ts, dtype=dtype),
+            p_imp_ts=jnp.asarray(p_imp_ts, dtype=dtype),
+            p_exp_ts=jnp.asarray(p_exp_ts, dtype=dtype),
+            outdoor_temp_ts=jnp.asarray(outdoor_temp_ts, dtype=dtype),
             episode_length=self.episode_length,
             soc_t_penalty_coeff=self.soc_t_penalty_coeff,
             soc_end_penalty_coeff=self.soc_end_penalty_coeff,
@@ -426,16 +441,15 @@ class HEMS(DistNetEnv):
         agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
 
         t_safe = jnp.clip(state.t + 1, 0, self.episode_length - 1)
-        d_safe = state.data_idx
         v_const = jnp.asarray(1.0, dtype=jnp.float32)
         next_state = self._build_state(
-            data_idx=state.data_idx,
+            episode_batch_idx=state.episode_batch_idx,
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=next_soc,
             indoor_temp=next_indoor_temp,
             gen_p=next_gen_p,
-            outdoor_temp=self.outdoor_temp_profile[d_safe, :, t_safe],
+            outdoor_temp=state.outdoor_temp_ts[:, t_safe],
             sub_power=substation_power,
             v_min_A=v_const,
             v_max_A=v_const,
@@ -444,10 +458,15 @@ class HEMS(DistNetEnv):
             v_min_C=v_const,
             v_max_C=v_const,
             line_load=jnp.abs(substation_power),
-            demand=self.demand_profile[d_safe, :, t_safe],
-            solar=self.solar_profile[d_safe, :, t_safe],
-            p_imp=self.import_price[d_safe, :, t_safe],
-            p_exp=self.export_price[d_safe, :, t_safe],
+            demand=state.demand_ts[:, t_safe],
+            solar=state.solar_ts[:, t_safe],
+            p_imp=state.p_imp_ts[:, t_safe],
+            p_exp=state.p_exp_ts[:, t_safe],
+            demand_ts=state.demand_ts,
+            solar_ts=state.solar_ts,
+            p_imp_ts=state.p_imp_ts,
+            p_exp_ts=state.p_exp_ts,
+            outdoor_temp_ts=state.outdoor_temp_ts,
         )
 
         done = next_state.t >= self.episode_length
@@ -604,7 +623,7 @@ def plot_main():
     env = HEMS(agent_configs=build_plot_demo_agent_configs(), dt=0.5, mode="test")
 
     key, reset_key = jax.random.split(key)
-    obs, state = env.reset(reset_key, data_idx=0)
+    obs, state = env.reset(reset_key, episode_batch_idx=0)
     del obs
 
     key, action_key = jax.random.split(key)
