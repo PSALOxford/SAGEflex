@@ -50,15 +50,15 @@ jobs:
     # - name: Run HEMS smoke training
     #   run: uv run src/train.py --config conf/ippo_hems_smoke.py
     - name: Run HEMS 2-node smoke training with validation
-      run: uv run src/train-with-val.py --config conf/ippo_hems_smoke_2node.py
+      run: uv run src/train.py --config conf/ippo_hems_smoke_2node.py
     - name: Build training-store artifacts for Grain smoke tests
       run: uv run python src/sageflex/data/build_training_store.py src/sageflex/data/envs/example_2_nodes_csv
     - name: Run HEMS 2-node Grain smoke training with validation
-      run: uv run src/train-with-val.py --config conf/ippo_hems_smoke_2node.py --episode-provider grain
+      run: uv run src/train.py --config conf/ippo_hems_smoke_2node.py --episode-provider grain
     - name: Run primal-dual HEMS 2-node smoke training with validation
-      run: uv run src/train-with-val.py --config conf/primal_dual_hems_smoke_2node.py
+      run: uv run src/train.py --config conf/primal_dual_hems_smoke_2node.py
     - name: Run primal-dual HEMS 2-node Grain smoke training with validation
-      run: uv run src/train-with-val.py --config conf/primal_dual_hems_smoke_2node.py --episode-provider grain
+      run: uv run src/train.py --config conf/primal_dual_hems_smoke_2node.py --episode-provider grain
 
   notebooks:
     runs-on: ubuntu-latest
