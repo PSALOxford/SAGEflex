@@ -228,6 +228,7 @@ def apply_policy(network: IPPOPolicy, params, obs_stack: jax.Array):
 class IPPOTrainer:
     def __init__(self, config: TrainingConfig):
         self.config = config
+        self._episode_batch_signature: tuple[tuple[str, tuple[int, ...]], ...] | None = None
         self.algorithm = str(config.algorithm).strip().lower()
         if self.algorithm != TRAINER_NAME:
             raise ValueError(
@@ -343,10 +344,59 @@ class IPPOTrainer:
 
     def _next_episode_batch_with_epoch_rollover(self):
         try:
-            return self._next_episode_batch()
+            batch = self._next_episode_batch()
         except StopIteration:
             self._start_new_epoch()
-            return self._next_episode_batch()
+            batch = self._next_episode_batch()
+        return self._prepare_episode_batch_for_jax(batch)
+
+    def _prepare_episode_batch_for_jax(
+        self, episode_batch: dict[str, jax.Array]
+    ) -> dict[str, jax.Array]:
+        required_keys = ("import_price", "export_price", "demand", "solar", "temperature")
+        missing = [k for k in required_keys if k not in episode_batch]
+        if missing:
+            raise KeyError(f"Episode batch missing required signals: {missing}")
+
+        prepared: dict[str, jax.Array] = {}
+        signature_items: list[tuple[str, tuple[int, ...]]] = []
+        for key in required_keys:
+            arr = jnp.asarray(episode_batch[key], dtype=jnp.float32)
+            if arr.ndim != 3:
+                raise ValueError(
+                    f"Episode batch signal [{key}] must have shape (B, D, T), got rank={arr.ndim}."
+                )
+            prepared[key] = arr
+            signature_items.append((key, tuple(int(x) for x in arr.shape)))
+
+        batch_size = int(prepared["demand"].shape[0])
+        num_devices = int(prepared["demand"].shape[1])
+        episode_length = int(prepared["demand"].shape[2])
+        if batch_size <= 0:
+            raise ValueError("Episode batch must contain at least one episode.")
+        if num_devices <= 0:
+            raise ValueError("Episode batch must contain at least one device.")
+        if episode_length != int(self.env.episode_length):
+            raise ValueError(
+                f"Episode batch length mismatch: got {episode_length}, expected {self.env.episode_length}."
+            )
+
+        for key in required_keys:
+            if tuple(int(x) for x in prepared[key].shape) != (batch_size, num_devices, episode_length):
+                raise ValueError(
+                    f"Episode batch signal [{key}] shape mismatch: got {prepared[key].shape}, "
+                    f"expected {(batch_size, num_devices, episode_length)}."
+                )
+
+        signature = tuple(signature_items)
+        if self._episode_batch_signature is None:
+            self._episode_batch_signature = signature
+        elif signature != self._episode_batch_signature:
+            raise ValueError(
+                "Episode batch shape signature changed across iterations. "
+                f"Expected {self._episode_batch_signature}, got {signature}."
+            )
+        return prepared
 
     def _sample_actions(self, policy_out, rng: jax.Array):
         if self.is_discrete:
@@ -418,11 +468,8 @@ class IPPOTrainer:
         }
 
     def _init_rollout_state(
-        self, rng: jax.Array, episode_batch: dict[str, jax.Array] | None = None
+        self, rng: jax.Array, episode_batch: dict[str, jax.Array]
     ) -> IPPORolloutState:
-        if episode_batch is None:
-            episode_batch = self._next_episode_batch_with_epoch_rollover()
-            self.env.set_active_episode_batch(episode_batch)
         rng, reset_rng = jax.random.split(rng)
         reset_keys = jax.random.split(reset_rng, self.config.num_envs)
         row_idx = (

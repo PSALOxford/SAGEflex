@@ -140,7 +140,9 @@ def test_ippo_rollout_state_persists_across_updates():
         episode_provider=_provider(),
     )
     trainer = IPPOTrainer(config)
-    rollout_state = trainer._init_rollout_state(jax.random.PRNGKey(123))
+    episode_batch = trainer._next_episode_batch_with_epoch_rollover()
+    trainer.env.set_active_episode_batch(episode_batch)
+    rollout_state = trainer._init_rollout_state(jax.random.PRNGKey(123), episode_batch)
 
     assert np.asarray(rollout_state.env_state.t).item() == 0
 
