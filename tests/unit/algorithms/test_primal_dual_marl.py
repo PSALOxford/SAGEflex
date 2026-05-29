@@ -2,6 +2,7 @@ import pytest
 import numpy as np
 import jax.numpy as jnp
 from pathlib import Path
+import shutil
 
 from sageflex.algorithms.primal_dual_marl import (
     MARLTrainer,
@@ -13,6 +14,7 @@ from sageflex.algorithms.primal_dual_marl import (
 )
 from sageflex.data.providers import InMemoryEpisodeProvider
 from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.training_store import BuildTrainingStoreArgs, build_training_store
 
 
 def _agent_configs():
@@ -77,9 +79,9 @@ def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
     )
 
 
-def _grain_provider() -> GrainEpisodeProvider:
+def _grain_provider(data_path: Path) -> GrainEpisodeProvider:
     return GrainEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs/csv_converted"),
+        data_path=data_path,
         episodes_per_batch=1,
         seed=42,
     )
@@ -167,7 +169,18 @@ def test_dual_constraint_mode_updates_lambdas():
     )
 
 
-def test_primal_dual_trainer_runs_single_update_with_grain_provider():
+def test_primal_dual_trainer_runs_single_update_with_grain_provider(tmp_path: Path):
+    dataset = tmp_path / "csv_converted"
+    shutil.copytree("src/sageflex/data/envs/csv_converted", dataset)
+    build_training_store(
+        BuildTrainingStoreArgs(
+            dataset_dir=dataset,
+            test_prop=1 / 5,
+            validation_prop=0.0,
+            seed=42,
+            verify_samples=2,
+        )
+    )
     config = TrainingConfig(
         algorithm="primal_dual_marl",
         policy_variant="ippo",
@@ -181,7 +194,7 @@ def test_primal_dual_trainer_runs_single_update_with_grain_provider():
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        episode_provider=_grain_provider(),
+        episode_provider=_grain_provider(dataset),
         constraint_lrs={
             "soc_step": 1.0,
             "soc_end": 1.0,

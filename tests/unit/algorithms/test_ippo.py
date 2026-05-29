@@ -1,6 +1,7 @@
 import jax
 import numpy as np
 from pathlib import Path
+import shutil
 
 from sageflex.algorithms.ippo import (
     IPPOTrainer,
@@ -12,6 +13,7 @@ from sageflex.algorithms.ippo import (
 from sageflex.algorithms.primal_dual_marl import stack_agent_obs
 from sageflex.data.providers import InMemoryEpisodeProvider
 from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.training_store import BuildTrainingStoreArgs, build_training_store
 from sageflex.envs import make_training_env
 
 
@@ -50,9 +52,9 @@ def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
     )
 
 
-def _grain_provider() -> GrainEpisodeProvider:
+def _grain_provider(data_path: Path) -> GrainEpisodeProvider:
     return GrainEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs/csv_converted"),
+        data_path=data_path,
         episodes_per_batch=1,
         seed=42,
     )
@@ -164,7 +166,18 @@ def test_ippo_rollout_state_persists_across_updates():
     assert np.asarray(rollout_state.env_state.t).item() == 0
 
 
-def test_ippo_trainer_runs_single_update_with_grain_provider():
+def test_ippo_trainer_runs_single_update_with_grain_provider(tmp_path: Path):
+    dataset = tmp_path / "csv_converted"
+    shutil.copytree("src/sageflex/data/envs/csv_converted", dataset)
+    build_training_store(
+        BuildTrainingStoreArgs(
+            dataset_dir=dataset,
+            test_prop=1 / 5,
+            validation_prop=0.0,
+            seed=42,
+            verify_samples=2,
+        )
+    )
     config = TrainingConfig(
         network_name="hems",
         num_envs=1,
@@ -175,7 +188,7 @@ def test_ippo_trainer_runs_single_update_with_grain_provider():
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        episode_provider=_grain_provider(),
+        episode_provider=_grain_provider(dataset),
     )
     trainer = IPPOTrainer(config)
     _, history = trainer.train()
