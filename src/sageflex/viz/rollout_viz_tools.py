@@ -50,7 +50,11 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     init_state_arrays = _to_jax_init_state_arrays(init_state_arrays)
 
     def _collect_rollout(rollout_key):
-        obs, state = env.reset(rollout_key, data_idx=data_idx, init_state_arrays=init_state_arrays)
+        obs, state = env.reset(
+            rollout_key,
+            episode_batch_idx=data_idx,
+            init_state_arrays=init_state_arrays,
+        )
 
         def _step(step_carry, _):
             curr_obs, curr_state, step_key = step_carry
