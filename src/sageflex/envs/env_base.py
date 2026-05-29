@@ -30,7 +30,7 @@ class EnvParams:
 class State:
     """Global System State"""
 
-    data_idx: int
+    episode_batch_idx: int
     t: int
     step_count: int
     soc: chex.Array  # [N]
@@ -99,12 +99,12 @@ class SAGEflexBase(MultiAgentEnv):
         self._init_action_state_space()
 
         # --- 3. Data Profiles ---
-        self._init_data_profiles(test_prop, mode)
+        self._init_data_profiles()
 
         # --- 4. Network ---
         self.init_network()
 
-    def _init_data_profiles(self, test_prop, mode):
+    def _init_data_profiles(self):
         raise NotImplementedError(
             "Subclasses must implement _init_data_profiles to set self.import_price_profile, self.export_price_profile, self.solar_profile, self.demand_profile, self.outdoor_temp_profile."
         )
