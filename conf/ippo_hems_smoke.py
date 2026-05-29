@@ -1,7 +1,7 @@
 """Minimal IPPO smoke config for grouped-agent HEMS training in CI."""
 
 config = dict(
-    data_path="src/sageflex/data/envs/csv_converted/",
+    data_path="src/sageflex/data/envs/example_2_nodes_csv/",
     algorithm="ippo",
     network_name="hems",
     action_type="discrete",

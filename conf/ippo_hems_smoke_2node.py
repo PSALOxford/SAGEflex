@@ -1,7 +1,7 @@
-"""Minimal 2-node IPPO smoke config aligned to csv_converted synthetic data."""
+"""Minimal 2-node IPPO smoke config aligned to example_2_nodes_csv synthetic data."""
 
 config = dict(
-    data_path="src/sageflex/data/envs/csv_converted/",
+    data_path="src/sageflex/data/envs/example_2_nodes_csv/",
     algorithm="ippo",
     network_name="hems",
     action_type="discrete",

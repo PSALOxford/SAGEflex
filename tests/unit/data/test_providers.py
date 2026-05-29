@@ -242,7 +242,7 @@ def test_inmemory_provider_builds_episode_blocks_and_yields_batches(tmp_path: Pa
 
 def test_inmemory_provider_splits_contiguous_ranges_into_fixed_windows(tmp_path: Path):
     del tmp_path
-    dataset = Path("src/sageflex/data/envs/csv_converted")
+    dataset = Path("src/sageflex/data/envs/example_2_nodes_csv")
     provider = InMemoryEpisodeProvider(
         data_path=dataset,
         num_devices=2,
@@ -260,7 +260,7 @@ def test_inmemory_provider_splits_contiguous_ranges_into_fixed_windows(tmp_path:
 
 def test_inmemory_provider_yields_multiple_batches_per_epoch(tmp_path: Path):
     del tmp_path
-    dataset = Path("src/sageflex/data/envs/csv_converted")
+    dataset = Path("src/sageflex/data/envs/example_2_nodes_csv")
     provider = InMemoryEpisodeProvider(
         data_path=dataset,
         num_devices=2,
@@ -277,7 +277,7 @@ def test_inmemory_provider_yields_multiple_batches_per_epoch(tmp_path: Path):
 
 def test_inmemory_provider_num_devices_mismatch_raises(tmp_path: Path):
     del tmp_path
-    dataset = Path("src/sageflex/data/envs/csv_converted")
+    dataset = Path("src/sageflex/data/envs/example_2_nodes_csv")
     with pytest.raises(ValueError, match="num_devices mismatch"):
         InMemoryEpisodeProvider(
             data_path=dataset,

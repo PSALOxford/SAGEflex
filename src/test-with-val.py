@@ -5,7 +5,7 @@ Evaluation runner: loads a trained model, runs consecutive-day evaluation, and p
 Usage:
     uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/ --model outputs/rl/checkpoints/<stem>.msgpack
 e.g.
-    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path src/sageflex/data/envs/csv_converted/ --model outputs/rl/checkpoints/<stem>.msgpack
+    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path src/sageflex/data/envs/example_2_nodes_csv/ --model outputs/rl/checkpoints/<stem>.msgpack
 """
 
 import argparse

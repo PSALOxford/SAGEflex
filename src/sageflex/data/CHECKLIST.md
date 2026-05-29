@@ -72,7 +72,7 @@ If raw CSV cadence differs from target runtime cadence, configure in `manifest.j
 - [ ] Add step `resample_to_episode_length` with `source_steps_per_day` and `target_steps_per_day`
 - [ ] Add step `synthesize_demand_from_price_solar` if desired
 
-Example location: `src/sageflex/data/envs/csv_converted/manifest.json`
+Example location: `src/sageflex/data/envs/example_2_nodes_csv/manifest.json`
 
 ## 5) Run Validation
 
@@ -103,4 +103,4 @@ uv run src/train.py --config conf/ippo_hems_smoke.py
 - Preprocessing pipeline: `src/sageflex/data/validation/preprocessing.py`
 - Workflow diagram: `src/sageflex/data/validation/docs/workflow.md`
 - Example contracts: `src/sageflex/data/validation/examples/contracts/`
-- Example validated dataset: `src/sageflex/data/envs/csv_converted/`
+- Example validated dataset: `src/sageflex/data/envs/example_2_nodes_csv/`

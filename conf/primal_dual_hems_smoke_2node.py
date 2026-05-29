@@ -1,7 +1,7 @@
-"""Minimal 2-node primal-dual smoke config aligned to csv_converted synthetic data."""
+"""Minimal 2-node primal-dual smoke config aligned to example_2_nodes_csv synthetic data."""
 
 config = dict(
-    data_path="src/sageflex/data/envs/csv_converted/",
+    data_path="src/sageflex/data/envs/example_2_nodes_csv/",
     algorithm="primal_dual_marl",
     policy_variant="ippo",
     network_name="hems",

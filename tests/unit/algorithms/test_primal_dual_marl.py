@@ -72,7 +72,7 @@ def minimal_dual_trainer():
 
 def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
     return InMemoryEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs/csv_converted"),
+        data_path=Path("src/sageflex/data/envs/example_2_nodes_csv"),
         num_devices=2,
         episode_length=episode_length,
         episodes_per_batch=1,
@@ -170,8 +170,8 @@ def test_dual_constraint_mode_updates_lambdas():
 
 
 def test_primal_dual_trainer_runs_single_update_with_grain_provider(tmp_path: Path):
-    dataset = tmp_path / "csv_converted"
-    shutil.copytree("src/sageflex/data/envs/csv_converted", dataset)
+    dataset = tmp_path / "example_2_nodes_csv"
+    shutil.copytree("src/sageflex/data/envs/example_2_nodes_csv", dataset)
     build_training_store(
         BuildTrainingStoreArgs(
             dataset_dir=dataset,

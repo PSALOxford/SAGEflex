@@ -23,7 +23,7 @@ OBS_DIM_PER_DEVICE = 8
 def _provider(num_devices: int, episode_length: int = 24) -> InMemoryEpisodeProvider:
     del num_devices
     return InMemoryEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs/csv_converted"),
+        data_path=Path("src/sageflex/data/envs/example_2_nodes_csv"),
         num_devices=2,
         episode_length=episode_length,
         episodes_per_batch=1,

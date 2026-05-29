@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
-OUTDIR = ROOT / "csv_converted"
+OUTDIR = ROOT / "example_2_nodes_csv"
 
 # Keep raw source cadence in CSV; preprocessing in validator upsamples to this target.
 TARGET_EPISODE_LENGTH = 96
@@ -162,7 +162,7 @@ def _temperature_df(temp: np.ndarray) -> pd.DataFrame:
 def _write_manifest(path: Path, *, days_used: int, n_devices: int) -> None:
     manifest = {
         "schema_version": "0.1.0",
-        "dataset_id": "env_npy_csv_converted_v0_1",
+        "dataset_id": "env_npy_example_2_nodes_csv_v0_1",
         "episode_length": TARGET_EPISODE_LENGTH,
         "block_contract_variant": DEFAULT_CONTRACT_VARIANT,
         "signal_units": {
@@ -275,7 +275,7 @@ def _write_agent_config(path: Path) -> None:
 
 def _write_readme(path: Path, *, days_used: int, n_devices: int) -> None:
     path.write_text(
-        f"""# csv_converted
+        f"""# example_2_nodes_csv
 
 Canonical validation-ready dataset derived from legacy `.npy` arrays in `src/sageflex/data/envs`.
 
@@ -309,8 +309,8 @@ Configured in `manifest.json` under `preprocessing.pipeline`:
 
 ```bash
 uv run python src/sageflex/data/validation/validator.py \
-  src/sageflex/data/envs/csv_converted \
-  --config src/sageflex/data/envs/csv_converted/agent_config.py
+  src/sageflex/data/envs/example_2_nodes_csv \
+  --config src/sageflex/data/envs/example_2_nodes_csv/agent_config.py
 ```
 """,
         encoding="utf-8",

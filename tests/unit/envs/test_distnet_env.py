@@ -29,7 +29,7 @@ def _provider(
 ) -> InMemoryEpisodeProvider:
     del num_devices
     return InMemoryEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs/csv_converted"),
+        data_path=Path("src/sageflex/data/envs/example_2_nodes_csv"),
         num_devices=2,
         episode_length=episode_length,
         episodes_per_batch=episodes_per_batch,

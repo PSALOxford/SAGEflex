@@ -5,7 +5,7 @@ Training runner.
 Usage:
     uv run src/train.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/
 e.g.
-    uv run src/train.py --config conf/ippo_hems.py --data-path src/sageflex/data/envs/csv_converted/
+    uv run src/train.py --config conf/ippo_hems.py --data-path src/sageflex/data/envs/example_2_nodes_csv/
 or (if data_path is specified in config):
     uv run src/train.py --config conf/ippo_hems.py
 """

@@ -154,7 +154,7 @@ Use the validated-data runner when training from canonical datasets:
 ```bash
 uv run python src/train-with-val.py \
   --config conf/ippo_hems.py \
-  --data-path src/sageflex/data/envs/csv_converted
+  --data-path src/sageflex/data/envs/example_2_nodes_csv
 ```
 
 This runner:
@@ -169,7 +169,7 @@ Default mode:
 ```bash
 uv run python src/train-with-val.py \
   --config conf/ippo_hems.py \
-  --data-path src/sageflex/data/envs/csv_converted \
+  --data-path src/sageflex/data/envs/example_2_nodes_csv \
   --episode-provider inmemory
 ```
 
@@ -178,7 +178,7 @@ uv run python src/train-with-val.py \
 1. Build artifacts:
 
 ```bash
-uv run python src/sageflex/data/build_training_store.py src/sageflex/data/envs/csv_converted
+uv run python src/sageflex/data/build_training_store.py src/sageflex/data/envs/example_2_nodes_csv
 ```
 
 2. Train with grain provider:
@@ -186,7 +186,7 @@ uv run python src/sageflex/data/build_training_store.py src/sageflex/data/envs/c
 ```bash
 uv run python src/train-with-val.py \
   --config conf/ippo_hems.py \
-  --data-path src/sageflex/data/envs/csv_converted \
+  --data-path src/sageflex/data/envs/example_2_nodes_csv \
   --episode-provider grain
 ```
 
@@ -195,7 +195,7 @@ Optional explicit artifact path:
 ```bash
 uv run python src/train-with-val.py \
   --config conf/ippo_hems.py \
-  --data-path src/sageflex/data/envs/csv_converted \
+  --data-path src/sageflex/data/envs/example_2_nodes_csv \
   --episode-provider grain \
   --artifacts-dir /abs/path/to/artifacts
 ```
