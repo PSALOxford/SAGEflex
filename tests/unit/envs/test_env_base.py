@@ -20,13 +20,13 @@ from ._info_schema import assert_standard_info_schema
 OBS_DIM_PER_DEVICE = 8
 
 
-def _provider(num_devices: int, data_size: int = 5, episode_length: int = 24) -> InMemoryEpisodeProvider:
+def _provider(num_devices: int, episode_length: int = 24) -> InMemoryEpisodeProvider:
+    del num_devices
     return InMemoryEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs"),
-        num_devices=num_devices,
+        data_path=Path("src/sageflex/data/envs/csv_converted"),
+        num_devices=2,
         episode_length=episode_length,
         episodes_per_batch=1,
-        data_size=data_size,
     )
 
 
@@ -142,13 +142,13 @@ def test_action_space_matches_device_count_for_multi_device_agent():
 
 def test_reset_obs_keys_match_agents():
     env = _two_agent_battery_env()
-    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    obs, _ = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     assert set(obs.keys()) == set(env.agents)
 
 
 def test_reset_obs_shape_single_device_agent():
     env = _two_agent_battery_env()
-    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    obs, _ = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     for agent in env.agents:
         assert obs[agent].shape == (OBS_DIM_PER_DEVICE,)
 
@@ -167,13 +167,13 @@ def test_reset_obs_shape_multi_device_agent():
         env_params=_params(),
         episode_provider=_provider(num_devices=2),
     )
-    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    obs, _ = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
 
 
 def test_reset_state_shapes_and_voltage_placeholders():
     env = _two_agent_battery_env()
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     assert state.soc.shape == (env.num_devices,)
     assert state.indoor_temp.shape == (env.num_devices,)
     assert int(state.t) == 0
@@ -183,7 +183,7 @@ def test_reset_state_shapes_and_voltage_placeholders():
 
 def test_step_increments_time():
     env = _two_agent_battery_env()
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
     _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
     assert int(next_state.t) == 1
@@ -197,7 +197,7 @@ def test_step_done_at_episode_end():
         env_params=_params(),
         episode_provider=_provider(num_devices=1),
     )
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
 
     for _ in range(env.episode_length - 1):
@@ -210,7 +210,7 @@ def test_step_done_at_episode_end():
 
 def test_step_infos_use_substation_constraint_namespace():
     env = _two_agent_battery_env()
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(3)) for a in env.agents}
     _, _, _, _, infos = env.step_env(jax.random.PRNGKey(0), state, actions)
 
@@ -257,7 +257,7 @@ def _idle_actions(env: HEMS) -> dict:
 
 def test_battery_soc_increases_when_charging(mixed_home_env):
     env = mixed_home_env
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     soc_before = float(state.soc[0])
 
     actions = {
@@ -270,7 +270,7 @@ def test_battery_soc_increases_when_charging(mixed_home_env):
 
 def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
     env = mixed_home_env
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))
 
     actions = {
@@ -283,7 +283,7 @@ def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
 
 def test_idle_battery_soc_unchanged(mixed_home_env):
     env = mixed_home_env
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     soc_before = float(state.soc[0])
 
     _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, _idle_actions(env))
@@ -308,7 +308,7 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
         env_params=_params(substation_cap=0.1, substation_cap_reverse=0.1),
         episode_provider=_provider(num_devices=2),
     )
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {
         "home_0": jnp.array([1.0], dtype=jnp.float32),
         "home_1": jnp.array([1.0], dtype=jnp.float32),
