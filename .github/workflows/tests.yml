@@ -49,8 +49,10 @@ jobs:
         retention-days: 14
     # - name: Run HEMS smoke training
     #   run: uv run src/train.py --config conf/ippo_hems_smoke.py
-    - name: Run HEMS smoke training with validation
-      run: uv run src/train-with-val.py --config conf/ippo_hems_smoke.py
+    - name: Run HEMS 2-node smoke training with validation
+      run: uv run src/train-with-val.py --config conf/ippo_hems_smoke_2node.py
+    - name: Run HEMS 2-node Grain smoke training with validation
+      run: uv run src/train-with-val.py --config conf/ippo_hems_smoke_2node.py --episode-provider grain
 
   notebooks:
     runs-on: ubuntu-latest
