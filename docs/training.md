@@ -152,7 +152,7 @@ uv run src/test.py --config conf/ippo_hems.py --data-idx 5
 Use the validated-data runner when training from canonical datasets:
 
 ```bash
-uv run python src/train-with-val.py \
+uv run python src/train.py \
   --config conf/ippo_hems.py \
   --data-path src/sageflex/data/envs/example_2_nodes_csv
 ```
@@ -167,7 +167,7 @@ This runner:
 Default mode:
 
 ```bash
-uv run python src/train-with-val.py \
+uv run python src/train.py \
   --config conf/ippo_hems.py \
   --data-path src/sageflex/data/envs/example_2_nodes_csv \
   --episode-provider inmemory
@@ -184,7 +184,7 @@ uv run python src/sageflex/data/build_training_store.py src/sageflex/data/envs/e
 2. Train with grain provider:
 
 ```bash
-uv run python src/train-with-val.py \
+uv run python src/train.py \
   --config conf/ippo_hems.py \
   --data-path src/sageflex/data/envs/example_2_nodes_csv \
   --episode-provider grain
@@ -193,7 +193,7 @@ uv run python src/train-with-val.py \
 Optional explicit artifact path:
 
 ```bash
-uv run python src/train-with-val.py \
+uv run python src/train.py \
   --config conf/ippo_hems.py \
   --data-path src/sageflex/data/envs/example_2_nodes_csv \
   --episode-provider grain \
