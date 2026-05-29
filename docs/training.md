@@ -146,3 +146,68 @@ A rollout plot for a specific test day is saved to `outputs/rl/figures/` (skippe
 ```bash
 uv run src/test.py --config conf/ippo_hems.py --data-idx 5
 ```
+
+## Dataset-backed training flow (validation + providers)
+
+Use the validated-data runner when training from canonical datasets:
+
+```bash
+uv run python src/train-with-val.py \
+  --config conf/ippo_hems.py \
+  --data-path src/sageflex/data/envs/csv_converted
+```
+
+This runner:
+- validates the dataset before training (unless `--no-validate`)
+- reads `manifest.json` for `episode_length`
+- injects an episode provider into the training config.
+
+### In-memory provider
+
+Default mode:
+
+```bash
+uv run python src/train-with-val.py \
+  --config conf/ippo_hems.py \
+  --data-path src/sageflex/data/envs/csv_converted \
+  --episode-provider inmemory
+```
+
+### Grain provider (artifact-backed)
+
+1. Build artifacts:
+
+```bash
+uv run python scripts/build_training_store.py src/sageflex/data/envs/csv_converted
+```
+
+2. Train with grain provider:
+
+```bash
+uv run python src/train-with-val.py \
+  --config conf/ippo_hems.py \
+  --data-path src/sageflex/data/envs/csv_converted \
+  --episode-provider grain
+```
+
+Optional explicit artifact path:
+
+```bash
+uv run python src/train-with-val.py \
+  --config conf/ippo_hems.py \
+  --data-path src/sageflex/data/envs/csv_converted \
+  --episode-provider grain \
+  --artifacts-dir /abs/path/to/artifacts
+```
+
+## Troubleshooting
+
+- `Artifacts manifest not found ... artifacts.manifest.json`:
+  - run `uv run python scripts/build_training_store.py <dataset_dir>`
+  - or pass `--artifacts-dir` if artifacts are stored elsewhere.
+- `num_devices mismatch` / `episode_length mismatch` from `GrainEpisodeProvider`:
+  - ensure dataset and artifacts are built from the same source manifest
+  - rebuild artifacts after changing canonical data or preprocessing settings.
+- Validation fails before training:
+  - run validator directly for details:
+  - `uv run python src/sageflex/data/validation/validator.py <dataset_dir> --config <agent_config.py>`
