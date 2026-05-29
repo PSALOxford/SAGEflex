@@ -74,7 +74,9 @@ def test_build_training_store_writes_expected_files(tmp_path: Path):
     assert shared.shape[0] == manifest["num_timesteps"]
     assert windows.ndim == 2
     assert windows.shape[1] == 2
-    assert np.all(windows[:, 1] - windows[:, 0] == manifest["episode_windows"]["episode_length"])
+    assert np.all(
+        windows[:, 1] - windows[:, 0] == manifest["episode_windows"]["episode_length"]
+    )
 
     stats = np.load(out_dir / "stats" / "normalization_stats.npz")
     assert len(stats.files) == 24
@@ -105,15 +107,15 @@ def test_validate_artifacts_manifest_rejects_missing_required_key():
 
 def test_load_and_validate_artifacts_manifest_rejects_invalid_json(tmp_path: Path):
     manifest_path = tmp_path / "artifacts.manifest.json"
-    manifest_path.write_text('{"schema_version":"training-store-0.1"}', encoding="utf-8")
+    manifest_path.write_text(
+        '{"schema_version":"training-store-0.1"}', encoding="utf-8"
+    )
     with pytest.raises(ValueError, match="Invalid artifacts manifest"):
         load_and_validate_artifacts_manifest(manifest_path)
 
 
 def test_normalize_index_for_storage_datetime_tz_converts_to_utc_naive():
-    idx = pd.DatetimeIndex(
-        ["2026-01-01T00:00:00+00:00", "2026-01-01T01:00:00+00:00"]
-    )
+    idx = pd.DatetimeIndex(["2026-01-01T00:00:00+00:00", "2026-01-01T01:00:00+00:00"])
     out = _normalize_index_for_storage(idx)
     assert str(out.dtype) == "datetime64[ns]"
     assert out.shape == (2,)
@@ -143,15 +145,29 @@ def test_verify_integrity_raises_on_mismatch():
     shared_index = pd.Index([0, 1, 2])
     device_ids = ["a", "b"]
     wide_frames = {
-        "import_price": pd.DataFrame({"a": [1.0, 2.0, 3.0], "b": [1.0, 2.0, 3.0]}, index=shared_index),
-        "export_price": pd.DataFrame({"a": [1.0, 2.0, 3.0], "b": [1.0, 2.0, 3.0]}, index=shared_index),
-        "demand": pd.DataFrame({"a": [4.0, 5.0, 6.0], "b": [4.0, 5.0, 6.0]}, index=shared_index),
-        "solar": pd.DataFrame({"a": [1.0, 1.0, 1.0], "b": [1.0, 1.0, 1.0]}, index=shared_index),
-        "temperature": pd.DataFrame({"temperature": [8.0, 9.0, 10.0]}, index=shared_index),
+        "import_price": pd.DataFrame(
+            {"a": [1.0, 2.0, 3.0], "b": [1.0, 2.0, 3.0]}, index=shared_index
+        ),
+        "export_price": pd.DataFrame(
+            {"a": [1.0, 2.0, 3.0], "b": [1.0, 2.0, 3.0]}, index=shared_index
+        ),
+        "demand": pd.DataFrame(
+            {"a": [4.0, 5.0, 6.0], "b": [4.0, 5.0, 6.0]}, index=shared_index
+        ),
+        "solar": pd.DataFrame(
+            {"a": [1.0, 1.0, 1.0], "b": [1.0, 1.0, 1.0]}, index=shared_index
+        ),
+        "temperature": pd.DataFrame(
+            {"temperature": [8.0, 9.0, 10.0]}, index=shared_index
+        ),
     }
     signal_arrays = {
-        "import_price": np.asarray([[1.0, 1.0], [2.0, 2.0], [99.0, 3.0]], dtype=np.float32),
-        "export_price": np.asarray([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]], dtype=np.float32),
+        "import_price": np.asarray(
+            [[1.0, 1.0], [2.0, 2.0], [99.0, 3.0]], dtype=np.float32
+        ),
+        "export_price": np.asarray(
+            [[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]], dtype=np.float32
+        ),
         "demand": np.asarray([[4.0, 4.0], [5.0, 5.0], [6.0, 6.0]], dtype=np.float32),
         "solar": np.asarray([[1.0, 1.0], [1.0, 1.0], [1.0, 1.0]], dtype=np.float32),
         "temperature": np.asarray([8.0, 9.0, 10.0], dtype=np.float32),
@@ -220,7 +236,8 @@ def test_compute_normalization_stats_non_empty_split_values():
 
 def test_sha256_file_matches_known_hash(tmp_path: Path):
     path = tmp_path / "small.txt"
-    path.write_text("sageflex\n", encoding="utf-8")
+    # path.write_text("sageflex\n", encoding="utf-8")
+    path.write_bytes(b"sageflex\n")
     digest = _sha256_file(path)
     assert digest == hashlib_sha256_hex("sageflex\n")
 
