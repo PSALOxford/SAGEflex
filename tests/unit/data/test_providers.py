@@ -640,6 +640,48 @@ def test_grain_provider_normalization_stats_contract(tmp_path: Path):
         assert np.asarray(value).shape == (provider.num_devices,)
 
 
+def test_grain_and_inmemory_provider_normalization_stats_parity(tmp_path: Path):
+    dataset = _copy_dataset(
+        TOY_INDEX, tmp_path, "provider_normalization_stats_parity"
+    )
+    inmem = InMemoryEpisodeProvider(
+        data_path=dataset,
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=0.25,
+        validation_prop=0.25,
+        seed=33,
+    )
+    build_training_store(
+        BuildTrainingStoreArgs(
+            dataset_dir=dataset,
+            test_prop=0.25,
+            validation_prop=0.25,
+            seed=33,
+            verify_samples=4,
+        )
+    )
+    grain = GrainEpisodeProvider(
+        data_path=dataset,
+        episodes_per_batch=1,
+        test_prop=0.25,
+        validation_prop=0.25,
+        seed=33,
+    )
+
+    for split in ("train", "test", "validation"):
+        in_stats = inmem.get_normalization_stats(split)
+        gr_stats = grain.get_normalization_stats(split)
+        assert set(in_stats.keys()) == set(gr_stats.keys())
+        for key in in_stats:
+            in_arr = np.asarray(in_stats[key])
+            gr_arr = np.asarray(gr_stats[key])
+            assert in_arr.shape == gr_arr.shape
+            assert in_arr.dtype == gr_arr.dtype
+            np.testing.assert_allclose(in_arr, gr_arr, rtol=1e-6, atol=1e-6)
+
+
 def test_grain_provider_epoch_order_is_seed_deterministic_across_instances(
     tmp_path: Path,
 ):
