@@ -121,12 +121,51 @@ class BaseEpisodeProvider:
 
             for block_id in block_ids:
                 episode = self.read_episode_by_block_id(int(block_id))
-                imp = np.asarray(episode["import_price"], dtype=np.float32).T
-                exp = np.asarray(episode["export_price"], dtype=np.float32).T
-                dem = np.asarray(episode["demand"], dtype=np.float32).T
-                sol = np.asarray(episode["solar"], dtype=np.float32).T
+                imp_raw = np.asarray(episode["import_price"], dtype=np.float32)
+                exp_raw = np.asarray(episode["export_price"], dtype=np.float32)
+                dem_raw = np.asarray(episode["demand"], dtype=np.float32)
+                sol_raw = np.asarray(episode["solar"], dtype=np.float32)
+                tmp_raw = np.asarray(episode["temperature"], dtype=np.float32)
+
+                imp = imp_raw.T
+                exp = exp_raw.T
+                dem = dem_raw.T
+                sol = sol_raw.T
                 net = dem - sol
-                tmp = np.asarray(episode["temperature"], dtype=np.float32).T
+
+                if imp.shape[0] != num_devices:
+                    raise ValueError(
+                        f"import_price device axis mismatch in normalization stats: "
+                        f"expected {num_devices}, got {imp.shape[0]}."
+                    )
+                if exp.shape[0] != num_devices:
+                    raise ValueError(
+                        f"export_price device axis mismatch in normalization stats: "
+                        f"expected {num_devices}, got {exp.shape[0]}."
+                    )
+                if dem.shape[0] != num_devices:
+                    raise ValueError(
+                        f"demand device axis mismatch in normalization stats: "
+                        f"expected {num_devices}, got {dem.shape[0]}."
+                    )
+                if sol.shape[0] != num_devices:
+                    raise ValueError(
+                        f"solar device axis mismatch in normalization stats: "
+                        f"expected {num_devices}, got {sol.shape[0]}."
+                    )
+
+                if tmp_raw.ndim == 1:
+                    tmp = np.tile(tmp_raw[None, :], (num_devices, 1))
+                elif tmp_raw.ndim == 2 and tmp_raw.shape[1] == 1:
+                    tmp = np.tile(tmp_raw.T, (num_devices, 1))
+                else:
+                    tmp = tmp_raw.T
+
+                if tmp.shape[0] != num_devices:
+                    raise ValueError(
+                        f"temperature device axis mismatch in normalization stats: "
+                        f"expected {num_devices}, got {tmp.shape[0]}."
+                    )
 
                 imp_min = np.minimum(imp_min, imp.min(axis=1))
                 imp_max = np.maximum(imp_max, imp.max(axis=1))
@@ -356,14 +395,25 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         self.signal_data = signal_dfs
 
         for signal, df in self.signal_data.items():
-            if "device_id" not in df.columns:
+            if "device_id" in df.columns:
+                self.signal_data[signal] = _reshape_signal_with_device_axis(
+                    name=signal,
+                    df=df,
+                    time_col="time",
+                    device_col="device_id",
+                )
                 continue
-            self.signal_data[signal] = _reshape_signal_with_device_axis(
-                name=signal,
-                df=df,
-                time_col="time",
-                device_col="device_id",
-            )
+
+            # Scalar signals (for example temperature) must keep only value column(s)
+            # and use time as index, never treat time as a device axis.
+            if "time" in df.columns:
+                value_cols = [c for c in df.columns if c != "time"]
+                if len(value_cols) != 1:
+                    raise ValueError(
+                        f"Scalar signal [{signal}] must have exactly one value column "
+                        f"alongside [time], found {value_cols}."
+                    )
+                self.signal_data[signal] = df.set_index("time")[[value_cols[0]]]
 
     def _validate_device_count(self) -> None:
         """Require exact device-count match between dataset and provider config."""
@@ -411,6 +461,8 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         episode: dict[str, np.ndarray] = {}
         for signal_name, df in self.signal_data.items():
             time_slice = df.loc[target_timeline].to_numpy(dtype=np.float32)
+            if signal_name == "temperature" and time_slice.ndim == 2 and time_slice.shape[1] == 1:
+                time_slice = np.tile(time_slice, (1, int(self.num_devices)))
             episode[signal_name] = np.ascontiguousarray(time_slice, dtype=np.float32)
         return episode
 
