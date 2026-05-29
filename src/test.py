@@ -3,11 +3,15 @@
 Evaluation runner: loads a trained model, runs consecutive-day evaluation, and plots a rollout.
 
 Usage:
-    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --model outputs/rl/checkpoints/<stem>.msgpack
+    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/ --model outputs/rl/checkpoints/<stem>.msgpack
+e.g.
+    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path src/sageflex/data/envs/example_2_nodes_csv/ --model outputs/rl/checkpoints/<stem>.msgpack
 """
 
 import argparse
 import os
+import time
+from pathlib import Path
 
 import jax
 import jax.numpy as jnp
@@ -27,6 +31,15 @@ from sageflex.algorithms.primal_dual_marl import (
     stack_agent_obs,
     actions_to_env_dict,
 )
+from sageflex.data.providers import (
+    InMemoryEpisodeProvider,
+    # GrainEpisodeProvider,
+)
+from sageflex.data.validation.validator import (
+    ValidationReport,
+    validate_dataset,
+    validate_manifest_schema,
+)
 from sageflex.envs import make_training_env
 from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, load_model
 from sageflex.utils.config_loader import load_config
@@ -38,19 +51,106 @@ OUTPUT_DIR = "outputs"
 
 def main():
     parser = argparse.ArgumentParser(description="SAGEflex MARL Evaluation")
-    parser.add_argument("--config", type=str, required=True,
-                        help="Path to Python config file used for training")
-    parser.add_argument("--model", type=str, default=None,
-                        help="Path to saved model .msgpack (default: auto-derived from config)")
-    parser.add_argument("--data-idx", type=int, default=0,
-                        help="Test day index for rollout plot (default: 0)")
-    parser.add_argument("--force_random_policy", action="store_true",
-                        help="Skip loading checkpoint; evaluate randomly-initialised weights as baseline")
+    parser.add_argument(
+        "--config",
+        type=str,
+        required=True,
+        help="Path to Python config file used for training",
+    )
+    parser.add_argument(
+        "--data-path",
+        type=Path,
+        required=True,
+        help="Path to directory containing training and evaluation data.",
+    )
+    parser.add_argument(
+        "--model",
+        type=str,
+        default=None,
+        help="Path to saved model .msgpack (default: auto-derived from config)",
+    )
+    parser.add_argument(
+        "--data-idx",
+        type=int,
+        default=0,
+        help="Test day index for rollout plot (default: 0)",
+    )
+    parser.add_argument(
+        "--force_random_policy",
+        action="store_true",
+        help="Skip loading checkpoint; evaluate randomly-initialised weights as baseline",
+    )
+    parser.add_argument(
+        "--no-validate",
+        action="store_true",
+        default=False,
+        help="Skip timseries data validation before testing (not recommended)",
+    )
     args = parser.parse_args()
 
     config = load_config(args.config)
     print(f"Config: {args.config}")
     print(f"Model:  {'[random init]' if args.force_random_policy else args.model}")
+
+    # Validate timeseries data before testing
+    if not args.no_validate:
+        print(f"Validating timeseries data at {args.data_path}...")
+        val_t0 = time.perf_counter()
+        report = validate_dataset(args.data_path, agent_configs=config.agent_configs)
+        val_secs = time.perf_counter() - val_t0
+        if report.ok:
+            print(f"Dataset validation passed. ({val_secs:.2f}s)")
+            if report.warnings:
+                print("Validation warnings:")
+                for warning in report.warnings:
+                    print(f"  - {warning}")
+        else:
+            print(f"Dataset validation failed after {val_secs:.2f}s with errors:")
+            for error in report.errors:
+                print(f"  - {error}")
+            raise ValueError(
+                "Dataset validation failed. Please fix the errors and try again."
+            )
+    else:
+        print(
+            "Skipping timeseries data validation as per --no-validate flag (not recommended)"
+        )
+        print("Still validating manifest.json schema...")
+        report = ValidationReport()
+        manifest_path = args.data_path / "manifest.json"
+
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Manifest file not found at {manifest_path}")
+
+        with manifest_path.open("r", encoding="utf-8") as f:
+            import json
+
+            manifest_dict = json.load(f)
+
+        validate_manifest_schema(report=report, manifest=manifest_dict)
+
+        if report.errors:
+            print("Manifest validation failed with errors:")
+            for error in report.errors:
+                print(f"  - {error}")
+            raise ValueError(
+                "Manifest validation failed. Please fix the errors and try again."
+            )
+        else:
+            print("Manifest validation passed.")
+
+    manifest = report.manifest
+
+    # Setup EpisodeProver and add to ``config``
+    num_devices = sum(
+        len(agent_cfg.get("devices", [])) for agent_cfg in config.agent_configs
+    )
+    config.episode_provider = InMemoryEpisodeProvider(
+        num_devices=num_devices,
+        episodes_per_batch=config.episodes_per_batch,
+        episode_length=int(manifest["episode_length"]),
+        data_path=args.data_path,
+    )
 
     env = make_training_env(config, mode="test")
     agent_names = tuple(env.agents)
@@ -119,11 +219,14 @@ def main():
         )
     else:
         device_type_one_hot = None
+        episode_batch = next(iter(config.episode_provider))
+        env.set_active_episode_batch(episode_batch)
         params_template = init_policy_params(
             model,
             config,
             env,
             jax.random.PRNGKey(0),
+            episode_batch,
         )
 
     if args.force_random_policy:
@@ -131,9 +234,13 @@ def main():
         eval_artifact_stem = f"random_{artifact_stem}"
         print("Using randomly-initialised params.")
     else:
-        model_path = args.model or os.path.join(output_dir, "checkpoints", f"{artifact_stem}.msgpack")
+        model_path = args.model or os.path.join(
+            output_dir, "checkpoints", f"{artifact_stem}.msgpack"
+        )
         if not os.path.exists(model_path):
-            raise FileNotFoundError(f"Model not found: {model_path}\nRun train.py first.")
+            raise FileNotFoundError(
+                f"Model not found: {model_path}\nRun train.py first."
+            )
         print(f"Model:  {model_path}")
         params = load_model(model_path, params_template)
         eval_artifact_stem = artifact_stem
@@ -201,9 +308,12 @@ def main():
 
     # Rollout plot
     if num_agents <= 10:
-        rollout_path = os.path.join(figures_dir, f"{eval_artifact_stem}_rollout_day{args.data_idx}.png")
+        rollout_path = os.path.join(
+            figures_dir, f"{eval_artifact_stem}_rollout_day{args.data_idx}.png"
+        )
         run_and_plot_rollout(
-            env, action_fn,
+            env,
+            action_fn,
             key=jax.random.PRNGKey(config.seed),
             data_idx=args.data_idx,
             save_path=rollout_path,

@@ -3,11 +3,17 @@
 Training runner.
 
 Usage:
-    uv run src/train.py --config conf/prdl_mappo_het_ieee13.py
+    uv run src/train.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/
+e.g.
+    uv run src/train.py --config conf/ippo_hems.py --data-path src/sageflex/data/envs/example_2_nodes_csv/
+or (if data_path is specified in config):
+    uv run src/train.py --config conf/ippo_hems.py
 """
 
 import argparse
 import os
+import time
+from pathlib import Path
 
 from sageflex.algorithms.ippo import (
     IPPOTrainer,
@@ -18,7 +24,18 @@ from sageflex.algorithms.primal_dual_marl import (
     TRAINER_NAME as PRIMAL_DUAL_TRAINER_NAME,
     get_active_constraint_weights,
 )
-from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, save_history, save_model
+from sageflex.data.providers import GrainEpisodeProvider, InMemoryEpisodeProvider
+from sageflex.data.validation.validator import (
+    ValidationReport,
+    validate_dataset,
+    validate_manifest_schema,
+)
+from sageflex.utils.artifacts import (
+    build_artifact_stem,
+    build_run_tag,
+    save_history,
+    save_model,
+)
 from sageflex.utils.config_loader import load_config
 from sageflex.viz.training_curves import plot_training_curves
 
@@ -27,8 +44,46 @@ OUTPUT_DIR = "outputs"
 
 def main():
     parser = argparse.ArgumentParser(description="SAGEflex MARL Training")
-    parser.add_argument("--config", type=str, required=True,
-                        help="Path to Python config file (e.g. conf/prdl_mappo_het_ieee13.py)")
+    parser.add_argument(
+        "--config",
+        type=str,
+        required=True,
+        help="Path to Python config file (e.g. conf/prdl_mappo_het_ieee13.py)",
+    )
+    parser.add_argument(
+        "--data-path",
+        type=Path,
+        required=False,
+        default=None,
+        help="Path to directory containing training and evaluation data. Overrides any data_path specified in the config file.",
+    )
+    parser.add_argument(
+        "--no-validate",
+        action="store_true",
+        default=False,
+        help="Skip timeseries data validation before training (not recommended)",
+    )
+    parser.add_argument(
+        "--episode-provider",
+        type=str,
+        choices=("inmemory", "grain"),
+        default="inmemory",
+        help=(
+            "Episode provider backend. "
+            "'inmemory' reads canonical dataset into RAM; "
+            "'grain' reads from artifacts built via src/sageflex/data/build_training_store.py."
+        ),
+    )
+    parser.add_argument(
+        "--artifacts-dir",
+        type=Path,
+        required=False,
+        default=None,
+        help=(
+            "Optional path to artifacts directory for grain provider. "
+            "Defaults to <data-path>/artifacts or manifest-declared artifacts path."
+        ),
+    )
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -44,6 +99,97 @@ def main():
         summary.insert(2, f"Policy: {config.policy_variant}")
     print(" | ".join(summary))
 
+    # Override data_path in config if specified via command-line argument
+    if args.data_path is not None:
+        config.data_path = args.data_path
+        print(
+            f"Overriding config data_path with command-line argument: {config.data_path}"
+        )
+    if config.data_path is None:
+        raise ValueError(
+            "Data path must be specified either in the config file or via --data-path argument."
+        )
+    if isinstance(config.data_path, str):
+        config.data_path = Path(config.data_path)
+    if not Path(config.data_path).is_dir():
+        raise NotADirectoryError(
+            f"Data path {config.data_path} does not exist or is not a directory."
+        )
+
+    # Validate timeseries data before training
+    if not args.no_validate:
+        print(f"Validating timeseries data at {config.data_path}...")
+        val_t0 = time.perf_counter()
+        report = validate_dataset(
+            config.data_path,
+            agent_configs=config.agent_configs,
+        )
+        val_secs = time.perf_counter() - val_t0
+        if report.ok:
+            print(f"Dataset validation passed. ({val_secs:.2f}s)")
+            if report.warnings:
+                print("Validation warnings:")
+                for warning in report.warnings:
+                    print(f"  - {warning}")
+        else:
+            print(f"Dataset validation failed after {val_secs:.2f}s with errors:")
+            for error in report.errors:
+                print(f"  - {error}")
+            raise ValueError(
+                "Dataset validation failed. Please fix the errors and try again."
+            )
+    else:
+        print(
+            "Skipping timeseries data validation as per --no-validate flag (not recommended)"
+        )
+        print("Still validating manifest.json schema...")
+        report = ValidationReport()
+        manifest_path = config.data_path / "manifest.json"
+
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Manifest file not found at {manifest_path}")
+
+        with manifest_path.open("r", encoding="utf-8") as f:
+            import json
+
+            manifest_dict = json.load(f)
+
+        validate_manifest_schema(report=report, manifest=manifest_dict)
+
+        if report.errors:
+            print("Manifest validation failed with errors:")
+            for error in report.errors:
+                print(f"  - {error}")
+            raise ValueError(
+                "Manifest validation failed. Please fix the errors and try again."
+            )
+        else:
+            print("Manifest validation passed.")
+
+    manifest = report.manifest
+
+    # Setup EpisodeProvider and add to ``config``.
+    num_devices = sum(
+        len(agent_cfg.get("devices", [])) for agent_cfg in config.agent_configs
+    )
+    if args.episode_provider == "inmemory":
+        config.episode_provider = InMemoryEpisodeProvider(
+            num_devices=num_devices,
+            episodes_per_batch=config.episodes_per_batch,
+            episode_length=int(manifest["episode_length"]),
+            data_path=config.data_path,
+        )
+    else:
+        config.episode_provider = GrainEpisodeProvider(
+            data_path=config.data_path,
+            episodes_per_batch=config.episodes_per_batch,
+            num_devices=num_devices,
+            episode_length=int(manifest["episode_length"]),
+            artifacts_dir=args.artifacts_dir,
+        )
+    print(f"Using EpisodeProvider: {type(config.episode_provider).__name__}")
+
+    # Build trainer
     if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
         trainer = PrimalDualTrainer(config)
         constraint_weights = get_active_constraint_weights(config)
@@ -58,6 +204,7 @@ def main():
             f"Expected one of {PRIMAL_DUAL_TRAINER_NAME!r} or {IPPO_TRAINER_NAME!r}."
         )
 
+    # Train!
     params, history = trainer.train()
 
     artifact_network_name = getattr(config, "env_name", None) or config.network_name
