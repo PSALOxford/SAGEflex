@@ -250,6 +250,32 @@ class BaseEpisodeProvider:
     def normalize_time_index(time_index: pd.Index, *, time_axis_type: str) -> pd.Index:
         return normalize_time_index_fn(time_index, time_axis_type=time_axis_type)
 
+    @staticmethod
+    def validate_num_devices_compatibility(
+        *,
+        expected_num_devices: int,
+        configured_num_devices: int | None,
+    ) -> None:
+        if configured_num_devices is None:
+            return
+        if int(configured_num_devices) != int(expected_num_devices):
+            raise ValueError(
+                f"num_devices mismatch: expected {expected_num_devices}, got {configured_num_devices}"
+            )
+
+    @staticmethod
+    def validate_episode_length_compatibility(
+        *,
+        expected_episode_length: int,
+        configured_episode_length: int | None,
+    ) -> None:
+        if configured_episode_length is None:
+            return
+        if int(configured_episode_length) != int(expected_episode_length):
+            raise ValueError(
+                f"episode_length mismatch: expected {expected_episode_length}, got {configured_episode_length}"
+            )
+
 
 class InMemoryEpisodeProvider(BaseEpisodeProvider):
     """Episode provider that generates data in memory."""
@@ -282,6 +308,7 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         self.validation_prop = float(validation_prop)
 
         self._load_timeseries_data()
+        self._validate_device_count()
         self.time_axis_type, self.cadence = self.resolve_time_axis_type_and_cadence(
             self.manifest
         )
@@ -338,15 +365,30 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
                 device_col="device_id",
             )
 
-    def _align_devices(self, signal_2d: np.ndarray) -> np.ndarray:
-        """Align signal device axis to provider num_devices."""
-        signal_2d = np.asarray(signal_2d, dtype=np.float32)
-        available = int(signal_2d.shape[0])
-        if available >= self.num_devices:
-            return signal_2d[: self.num_devices]
-        repeats = (self.num_devices + available - 1) // available
-        tiled = np.tile(signal_2d, (repeats, 1))
-        return tiled[: self.num_devices]
+    def _validate_device_count(self) -> None:
+        """Require exact device-count match between dataset and provider config."""
+        available: int | None = None
+        for signal_name in ("import_price", "export_price", "demand", "solar"):
+            df = self.signal_data.get(signal_name)
+            if df is None:
+                continue
+            n_cols = int(df.shape[1])
+            if available is None:
+                available = n_cols
+            elif n_cols != available:
+                raise ValueError(
+                    f"Inconsistent device axis across signals: "
+                    f"expected {available}, got {n_cols} for [{signal_name}]."
+                )
+
+        if available is None:
+            raise ValueError(
+                "Unable to determine dataset device count from required device signals."
+            )
+        self.validate_num_devices_compatibility(
+            expected_num_devices=available,
+            configured_num_devices=int(self.num_devices),
+        )
 
     def _build_split_epoch_blocks(self) -> dict[str, np.ndarray]:
         return self.build_split_epoch_blocks(
@@ -369,7 +411,6 @@ class InMemoryEpisodeProvider(BaseEpisodeProvider):
         episode: dict[str, np.ndarray] = {}
         for signal_name, df in self.signal_data.items():
             time_slice = df.loc[target_timeline].to_numpy(dtype=np.float32)
-            time_slice = self._align_devices(time_slice.T).T
             episode[signal_name] = np.ascontiguousarray(time_slice, dtype=np.float32)
         return episode
 
@@ -617,14 +658,14 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self.manifest = self._data_source.manifest
         self.num_devices = int(self.manifest["num_devices"])
         self.episode_length = int(self.manifest["episode_windows"]["episode_length"])
-        if num_devices is not None and int(num_devices) != self.num_devices:
-            raise ValueError(
-                f"num_devices mismatch: expected {self.num_devices}, got {num_devices}"
-            )
-        if episode_length is not None and int(episode_length) != self.episode_length:
-            raise ValueError(
-                f"episode_length mismatch: expected {self.episode_length}, got {episode_length}"
-            )
+        self.validate_num_devices_compatibility(
+            expected_num_devices=self.num_devices,
+            configured_num_devices=num_devices,
+        )
+        self.validate_episode_length_compatibility(
+            expected_episode_length=self.episode_length,
+            configured_episode_length=episode_length,
+        )
 
         self.num_episode_blocks = len(self._data_source)
         if self.num_episode_blocks <= 0:
