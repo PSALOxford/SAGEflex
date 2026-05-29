@@ -12,6 +12,7 @@ from sageflex.algorithms.primal_dual_marl import (
     build_type_signature_one_hot,
 )
 from sageflex.data.providers import InMemoryEpisodeProvider
+from sageflex.data.providers import GrainEpisodeProvider
 
 
 def _agent_configs():
@@ -67,13 +68,20 @@ def minimal_dual_trainer():
     return MARLTrainer(config)
 
 
-def _provider(data_size: int = 5, episode_length: int = 96) -> InMemoryEpisodeProvider:
+def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
     return InMemoryEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs"),
+        data_path=Path("src/sageflex/data/envs/csv_converted"),
         num_devices=2,
         episode_length=episode_length,
         episodes_per_batch=1,
-        data_size=data_size,
+    )
+
+
+def _grain_provider() -> GrainEpisodeProvider:
+    return GrainEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs/csv_converted"),
+        episodes_per_batch=1,
+        seed=42,
     )
 
 
@@ -157,6 +165,35 @@ def test_dual_constraint_mode_updates_lambdas():
         np.asarray(updated["lambdas"]),
         np.array([6.0, 0.0, 0.0, 0.0, 0.0, 2.0], dtype=np.float32),
     )
+
+
+def test_primal_dual_trainer_runs_single_update_with_grain_provider():
+    config = TrainingConfig(
+        algorithm="primal_dual_marl",
+        policy_variant="ippo",
+        constraint_mode="dual",
+        network_name="hems",
+        batch_size=1,
+        num_dual_iterations=1,
+        primal_steps_per_dual=1,
+        ppo_epochs=1,
+        episodes_per_batch=1,
+        data_size=5,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        episode_provider=_grain_provider(),
+        constraint_lrs={
+            "soc_step": 1.0,
+            "soc_end": 1.0,
+            "temp_step": 1.0,
+            "temp_end": 1.0,
+            "gen_ramp": 1.0,
+            "substation": 1.0,
+        },
+    )
+    trainer = MARLTrainer(config)
+    _, history = trainer.train()
+    assert len(history["cost"]) == 1
 
 
 # ==============================================================================
