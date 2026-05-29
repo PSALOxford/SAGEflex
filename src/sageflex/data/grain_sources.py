@@ -41,11 +41,25 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
 
         self.signal_arrays: dict[str, np.ndarray] = {}
         for signal_name in self.ALL_SIGNALS:
-            rel_path = self.manifest["signals"][signal_name]["path"]
-            self.signal_arrays[signal_name] = np.load(
-                self.artifacts_dir / rel_path,
-                mmap_mode="r",
-            )
+            try:
+                rel_path = self.manifest["signals"][signal_name]["path"]
+            except KeyError as exc:
+                raise KeyError(
+                    f"Artifacts manifest missing signal entry [{signal_name}] in [signals]. "
+                    f"Manifest: {self.manifest_path}"
+                ) from exc
+            signal_path = self.artifacts_dir / rel_path
+            try:
+                self.signal_arrays[signal_name] = np.load(
+                    signal_path,
+                    mmap_mode="r",
+                )
+            except Exception as exc:
+                raise FileNotFoundError(
+                    f"Failed to load artifact signal [{signal_name}] from [{signal_path}]. "
+                    "Rebuild artifacts with "
+                    "`uv run python scripts/build_training_store.py <dataset_dir>`."
+                ) from exc
 
         self.episode_windows = np.load(
             self.artifacts_dir / self.manifest["episode_windows"]["path"],
