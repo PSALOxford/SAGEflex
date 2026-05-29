@@ -56,7 +56,7 @@ class State:
     For agents that don't use a specific field, it serves as padding.
     """
 
-    data_idx: int
+    episode_batch_idx: int
     t: int
     step_count: int
     soc: chex.Array
@@ -75,6 +75,11 @@ class State:
     solar: chex.Array
     p_imp: chex.Array
     p_exp: chex.Array
+    demand_ts: chex.Array
+    solar_ts: chex.Array
+    p_imp_ts: chex.Array
+    p_exp_ts: chex.Array
+    outdoor_temp_ts: chex.Array
     episode_length: int
     # --- Penalty Coefficients ---
     soc_t_penalty_coeff: float = 0.0
@@ -749,73 +754,117 @@ class DistNetEnv(SAGEflexBase):
 
     # --- Data/profile hooks --------------------------------------------------
 
-    def _init_data_profiles(self, test_prop, mode):
-        # Input shapes:
-        # test_prop: scalar float
-        # mode: scalar string
-        """Load and normalize exogenous profiles used by reset() and get_obs()."""
-
-        provider = self.episode_provider
-        self.import_price, self.export_price = provider.generate_price_profile_real()
-        self.solar_profile = provider.generate_solar_profile_real(
-            max_power_list=self.max_power_list,
-            solar_scaler_list=self.solar_scaler_list,
+    def _init_data_profiles(self):
+        """Initialize normalization defaults; exogenous episode data comes from provider batches at reset time."""
+        provider_split = "train" if self.mode == "train" else "test"
+        self.episode_provider.set_split(provider_split)
+        self.data_size_eff = int(self.data_size)
+        try:
+            self._active_episode_batch = next(iter(self.episode_provider))
+        except StopIteration:
+            # Small datasets can leave a split empty after partitioning; fallback to train.
+            self.episode_provider.set_split("train")
+            self._active_episode_batch = next(iter(self.episode_provider))
+        try:
+            norm_stats = self.episode_provider.get_normalization_stats(provider_split)
+            self.import_price_min = self._align_device_vector(
+                jnp.asarray(norm_stats["import_price_min"], dtype=jnp.float32)
+            )
+            self.import_price_max = self._align_device_vector(
+                jnp.asarray(norm_stats["import_price_max"], dtype=jnp.float32)
+            )
+            self.export_price_min = self._align_device_vector(
+                jnp.asarray(norm_stats["export_price_min"], dtype=jnp.float32)
+            )
+            self.export_price_max = self._align_device_vector(
+                jnp.asarray(norm_stats["export_price_max"], dtype=jnp.float32)
+            )
+            self.net_demand_min = self._align_device_vector(
+                jnp.asarray(norm_stats["net_demand_min"], dtype=jnp.float32)
+            )
+            self.net_demand_max = self._align_device_vector(
+                jnp.asarray(norm_stats["net_demand_max"], dtype=jnp.float32)
+            )
+            self.outdoor_temp_min = self._align_device_vector(
+                jnp.asarray(norm_stats["outdoor_temp_min"], dtype=jnp.float32)
+            )
+            self.outdoor_temp_max = self._align_device_vector(
+                jnp.asarray(norm_stats["outdoor_temp_max"], dtype=jnp.float32)
+            )
+        except NotImplementedError:
+            demand_profile = jnp.asarray(self._active_episode_batch["demand"], dtype=jnp.float32)
+            solar_profile = jnp.asarray(self._active_episode_batch["solar"], dtype=jnp.float32)
+            import_price = jnp.asarray(self._active_episode_batch["import_price"], dtype=jnp.float32)
+            export_price = jnp.asarray(self._active_episode_batch["export_price"], dtype=jnp.float32)
+            outdoor_temp = jnp.asarray(self._active_episode_batch["temperature"], dtype=jnp.float32)
+            self.import_price_min = self._align_device_vector(
+                jnp.min(import_price, axis=(0, 2))
+            )
+            self.import_price_max = self._align_device_vector(
+                jnp.max(import_price, axis=(0, 2))
+            )
+            self.export_price_min = self._align_device_vector(
+                jnp.min(export_price, axis=(0, 2))
+            )
+            self.export_price_max = self._align_device_vector(
+                jnp.max(export_price, axis=(0, 2))
+            )
+            self.net_demand_min = self._align_device_vector(
+                jnp.min(demand_profile - solar_profile, axis=(0, 2))
+            )
+            self.net_demand_max = self._align_device_vector(
+                jnp.max(demand_profile - solar_profile, axis=(0, 2))
+            )
+            self.outdoor_temp_min = self._align_device_vector(
+                jnp.min(outdoor_temp, axis=(0, 2))
+            )
+            self.outdoor_temp_max = self._align_device_vector(
+                jnp.max(outdoor_temp, axis=(0, 2))
+            )
+        self.import_price = jnp.asarray(
+            self._active_episode_batch["import_price"], dtype=jnp.float32
         )
-        # self.demand_profile = provider.generate_demand_profile_real(
-        #     max_power_list=self.max_power_list,
-        #     network_seed=self.profile_seed,
-        # )
-        self.demand_profile = provider.generate_demand_profile_simple(
-            import_price=self.import_price,
-            solar_profile=self.solar_profile,
+        self.export_price = jnp.asarray(
+            self._active_episode_batch["export_price"], dtype=jnp.float32
         )
-        self.outdoor_temp_profile = provider.generate_outdoor_temperature_profile_real()
-
-        # Casting
-        self.import_price = self.import_price.astype(jnp.float32)
-        self.export_price = self.export_price.astype(jnp.float32)
-        self.solar_profile = self.solar_profile.astype(jnp.float32)
-        self.demand_profile = self.demand_profile.astype(jnp.float32)
-        self.outdoor_temp_profile = self.outdoor_temp_profile.astype(jnp.float32)
-
-        self.train_size = int((1 - test_prop) * self.data_size)
-        self.test_size = self.data_size - self.train_size
-
-        # get data normalisor to normalise key features
-        norm_data_id = slice(0, self.train_size)
-        # use min max normalisation
-        self.import_price_max = self.import_price[norm_data_id].max()
-        self.import_price_min = self.import_price[norm_data_id].min()
-        self.export_price_max = self.export_price[norm_data_id].max()
-        self.export_price_min = self.export_price[norm_data_id].min()
-
-        net_demand = (
-            self.demand_profile[norm_data_id] - self.solar_profile[norm_data_id]
+        self.demand_profile = jnp.asarray(
+            self._active_episode_batch["demand"], dtype=jnp.float32
         )
-        self.net_demand_max = net_demand.max(
-            axis=(0, 2)
-        )  # max across time and profiles, for each agent
-        self.net_demand_min = net_demand.min(axis=(0, 2))
+        self.solar_profile = jnp.asarray(
+            self._active_episode_batch["solar"], dtype=jnp.float32
+        )
+        self.outdoor_temp_profile = jnp.asarray(
+            self._active_episode_batch["temperature"], dtype=jnp.float32
+        )
+        # Avoid consuming one epoch element during env construction.
+        iter(self.episode_provider)
 
-        self.outdoor_temp_max = self.outdoor_temp_profile[norm_data_id].max()
-        self.outdoor_temp_min = self.outdoor_temp_profile[norm_data_id].min()
+    def set_active_episode_batch(self, episode_batch: dict[str, chex.Array]) -> None:
+        self._active_episode_batch = episode_batch
 
-        if mode == "train":
-            s = slice(0, self.train_size)
-            self.data_size_eff = self.train_size
-        else:
-            s = slice(self.train_size, self.data_size)
-            self.data_size_eff = self.test_size
+    def _align_episode_devices(self, signal_ts: chex.Array) -> chex.Array:
+        """Match provider device axis to the configured env device count."""
+        signal_ts = jnp.asarray(signal_ts, dtype=jnp.float32)
+        available = signal_ts.shape[0]
+        if available >= self.num_devices:
+            return signal_ts[: self.num_devices]
+        repeats = (self.num_devices + available - 1) // available
+        tiled = jnp.tile(signal_ts, (repeats, 1))
+        return tiled[: self.num_devices]
 
-        self.import_price = self.import_price[s]
-        self.export_price = self.export_price[s]
-        self.solar_profile = self.solar_profile[s]
-        self.demand_profile = self.demand_profile[s]
-        self.outdoor_temp_profile = self.outdoor_temp_profile[s]
+    def _align_device_vector(self, values: chex.Array) -> chex.Array:
+        """Match provider 1D device vector to configured env device count."""
+        values = jnp.asarray(values, dtype=jnp.float32)
+        available = values.shape[0]
+        if available >= self.num_devices:
+            return values[: self.num_devices]
+        repeats = (self.num_devices + available - 1) // available
+        tiled = jnp.tile(values, (repeats,))
+        return tiled[: self.num_devices]
 
     def _build_state(
         self,
-        data_idx,
+        episode_batch_idx,
         t,
         step_count,
         soc,
@@ -834,6 +883,11 @@ class DistNetEnv(SAGEflexBase):
         solar,
         p_imp,
         p_exp,
+        demand_ts,
+        solar_ts,
+        p_imp_ts,
+        p_exp_ts,
+        outdoor_temp_ts,
     ) -> State:
         # Input shapes:
         # data_idx, t, step_count: scalar ints
@@ -841,7 +895,7 @@ class DistNetEnv(SAGEflexBase):
         # sub_power, v_min_A, v_max_A, v_min_B, v_max_B, v_min_C, v_max_C, line_load: scalar
         dtype = jnp.float32
         return State(
-            data_idx=data_idx,
+            episode_batch_idx=episode_batch_idx,
             t=t,
             step_count=step_count,
             soc=jnp.asarray(soc, dtype=dtype),
@@ -860,6 +914,11 @@ class DistNetEnv(SAGEflexBase):
             solar=jnp.asarray(solar, dtype=dtype),
             p_imp=jnp.asarray(p_imp, dtype=dtype),
             p_exp=jnp.asarray(p_exp, dtype=dtype),
+            demand_ts=jnp.asarray(demand_ts, dtype=dtype),
+            solar_ts=jnp.asarray(solar_ts, dtype=dtype),
+            p_imp_ts=jnp.asarray(p_imp_ts, dtype=dtype),
+            p_exp_ts=jnp.asarray(p_exp_ts, dtype=dtype),
+            outdoor_temp_ts=jnp.asarray(outdoor_temp_ts, dtype=dtype),
             episode_length=self.episode_length,
         )
 
@@ -964,32 +1023,50 @@ class DistNetEnv(SAGEflexBase):
     def reset(
         self,
         key: chex.PRNGKey,
-        data_idx: int | chex.Array | None = None,
+        episode_batch: dict[str, chex.Array] | None = None,
+        episode_batch_idx: int | chex.Array | None = None,
         init_state_arrays: tuple[chex.Array, chex.Array, chex.Array] | None = None,
     ) -> tuple[dict[str, chex.Array], State]:
         # Input shapes:
         # key: PRNGKey with shape (2,)
-        # data_idx: None or scalar int
+        # episode_batch_idx: None or scalar int
         # init_state_arrays: None or tuple of three arrays, each with shape (num_devices,)
         key, init_state_key = jax.random.split(key)
-        if data_idx is None:
-            key, data_key = jax.random.split(key)
-            data_idx = jax.random.randint(data_key, (), 0, self.data_size_eff)
+        if episode_batch is None:
+            if self._active_episode_batch is None:
+                raise ValueError(
+                    "reset() requires episode_batch or a previously set active batch."
+                )
+            episode_batch = self._active_episode_batch
+        if episode_batch_idx is None:
+            episode_batch_idx = jnp.asarray(0, dtype=jnp.int32)
 
         if init_state_arrays is None:
             init_state_arrays = self._default_init_state_arrays(key=init_state_key)
 
-        # Keep the chosen profile index inside the current train/test data split.
-        data_idx = data_idx % self.data_size_eff
+        batch_size = episode_batch["demand"].shape[0]
+        episode_batch_idx = episode_batch_idx % batch_size
+        demand_ts = self._align_episode_devices(episode_batch["demand"][episode_batch_idx])
+        solar_ts = self._align_episode_devices(episode_batch["solar"][episode_batch_idx])
+        p_imp_ts = self._align_episode_devices(
+            episode_batch["import_price"][episode_batch_idx]
+        )
+        p_exp_ts = self._align_episode_devices(
+            episode_batch["export_price"][episode_batch_idx]
+        )
+        outdoor_temp_ts = self._align_episode_devices(
+            episode_batch["temperature"][episode_batch_idx]
+        )
+
         # Build the full concrete-device state used internally by the environment.
         state = self._build_state(
-            data_idx=data_idx,
+            episode_batch_idx=episode_batch_idx,
             t=0,
             step_count=0,
             soc=init_state_arrays[0],
             indoor_temp=init_state_arrays[1],
             gen_p=init_state_arrays[2],
-            outdoor_temp=self.outdoor_temp_profile[data_idx, :, 0],
+            outdoor_temp=outdoor_temp_ts[:, 0],
             sub_power=0.0,
             v_min_A=1.0,
             v_max_A=1.0,
@@ -998,10 +1075,15 @@ class DistNetEnv(SAGEflexBase):
             v_min_C=1.0,
             v_max_C=1.0,
             line_load=0.0,
-            demand=self.demand_profile[data_idx, :, 0],
-            solar=self.solar_profile[data_idx, :, 0],
-            p_imp=self.import_price[data_idx, :, 0],
-            p_exp=self.export_price[data_idx, :, 0],
+            demand=demand_ts[:, 0],
+            solar=solar_ts[:, 0],
+            p_imp=p_imp_ts[:, 0],
+            p_exp=p_exp_ts[:, 0],
+            demand_ts=demand_ts,
+            solar_ts=solar_ts,
+            p_imp_ts=p_imp_ts,
+            p_exp_ts=p_exp_ts,
+            outdoor_temp_ts=outdoor_temp_ts,
         )
 
         # Voltage observations are computed per concrete device and then mapped back
@@ -1143,9 +1225,6 @@ class DistNetEnv(SAGEflexBase):
 
         # Clamp the next time index to stay within profile bounds when reading exogenous data.
         t_safe = jnp.clip(state.t + 1, 0, self.episode_length - 1)
-        # Keep the same day/profile index for the next state.
-        d_safe = state.data_idx
-
         # Restrict the voltage summary to valid non-zero network phases.
         v_valid = v_mag[self.network.non_zero_idx]
         # Slice phase-A voltages while masking the other phases with NaN.
@@ -1157,13 +1236,13 @@ class DistNetEnv(SAGEflexBase):
 
         # Build the next full environment state after all blocks have executed.
         next_state = self._build_state(
-            data_idx=state.data_idx,
+            episode_batch_idx=state.episode_batch_idx,
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=next_soc,
             indoor_temp=next_indoor_temp,
             gen_p=next_gen_p,
-            outdoor_temp=self.outdoor_temp_profile[d_safe, :, t_safe],
+            outdoor_temp=state.outdoor_temp_ts[:, t_safe],
             sub_power=substation_power,
             v_min_A=jnp.nanmin(v_A),
             v_max_A=jnp.nanmax(v_A),
@@ -1172,10 +1251,15 @@ class DistNetEnv(SAGEflexBase):
             v_min_C=jnp.nanmin(v_C),
             v_max_C=jnp.nanmax(v_C),
             line_load=line_load,
-            demand=self.demand_profile[d_safe, :, t_safe],
-            solar=self.solar_profile[d_safe, :, t_safe],
-            p_imp=self.import_price[d_safe, :, t_safe],
-            p_exp=self.export_price[d_safe, :, t_safe],
+            demand=state.demand_ts[:, t_safe],
+            solar=state.solar_ts[:, t_safe],
+            p_imp=state.p_imp_ts[:, t_safe],
+            p_exp=state.p_exp_ts[:, t_safe],
+            demand_ts=state.demand_ts,
+            solar_ts=state.solar_ts,
+            p_imp_ts=state.p_imp_ts,
+            p_exp_ts=state.p_exp_ts,
+            outdoor_temp_ts=state.outdoor_temp_ts,
         )
 
         # Terminate the episode once the time index reaches the configured horizon.
@@ -1321,7 +1405,7 @@ class DistNetEnv(SAGEflexBase):
                 state.gen_p_prev[g_idx] / pmaxs[g_idx]
             )
 
-        # Normalize exogenous signals using train-set statistics.
+        # Normalize exogenous signals using split-level statistics.
         net_demand_norm = (net_demand_raw - self.net_demand_min) / (
             self.net_demand_max - self.net_demand_min + 1e-5
         )
@@ -1473,7 +1557,7 @@ def plot_main():
     key, reset_key = jax.random.split(key)
     # specify data_idx for comparability
     data_idx = 2
-    obs, state = env.reset(reset_key, data_idx=data_idx)
+    obs, state = env.reset(reset_key, episode_batch_idx=data_idx)
 
     # Initialize history lists
     soc_hist = []
