@@ -53,6 +53,10 @@ jobs:
       run: uv run src/train-with-val.py --config conf/ippo_hems_smoke_2node.py
     - name: Run HEMS 2-node Grain smoke training with validation
       run: uv run src/train-with-val.py --config conf/ippo_hems_smoke_2node.py --episode-provider grain
+    - name: Run primal-dual HEMS 2-node smoke training with validation
+      run: uv run src/train-with-val.py --config conf/primal_dual_hems_smoke_2node.py
+    - name: Run primal-dual HEMS 2-node Grain smoke training with validation
+      run: uv run src/train-with-val.py --config conf/primal_dual_hems_smoke_2node.py --episode-provider grain
 
   notebooks:
     runs-on: ubuntu-latest
