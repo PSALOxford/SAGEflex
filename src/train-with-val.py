@@ -71,7 +71,7 @@ def main():
         help=(
             "Episode provider backend. "
             "'inmemory' reads canonical dataset into RAM; "
-            "'grain' reads from artifacts built via scripts/build_training_store.py."
+            "'grain' reads from artifacts built via src/sageflex/data/build_training_store.py."
         ),
     )
     parser.add_argument(

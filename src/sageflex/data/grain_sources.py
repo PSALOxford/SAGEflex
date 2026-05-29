@@ -35,7 +35,7 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
         if not self.manifest_path.exists():
             raise FileNotFoundError(
                 f"Artifacts manifest not found: [{self.manifest_path}]. "
-                "Generate artifacts with `uv run python scripts/build_training_store.py <dataset_dir>`."
+                "Generate artifacts with `uv run python src/sageflex/data/build_training_store.py <dataset_dir>`."
             )
         self.manifest = load_and_validate_artifacts_manifest(self.manifest_path)
 
@@ -58,7 +58,7 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
                 raise FileNotFoundError(
                     f"Failed to load artifact signal [{signal_name}] from [{signal_path}]. "
                     "Rebuild artifacts with "
-                    "`uv run python scripts/build_training_store.py <dataset_dir>`."
+                    "`uv run python src/sageflex/data/build_training_store.py <dataset_dir>`."
                 ) from exc
 
         self.episode_windows = np.load(

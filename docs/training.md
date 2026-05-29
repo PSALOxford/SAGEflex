@@ -178,7 +178,7 @@ uv run python src/train-with-val.py \
 1. Build artifacts:
 
 ```bash
-uv run python scripts/build_training_store.py src/sageflex/data/envs/csv_converted
+uv run python src/sageflex/data/build_training_store.py src/sageflex/data/envs/csv_converted
 ```
 
 2. Train with grain provider:
@@ -203,7 +203,7 @@ uv run python src/train-with-val.py \
 ## Troubleshooting
 
 - `Artifacts manifest not found ... artifacts.manifest.json`:
-  - run `uv run python scripts/build_training_store.py <dataset_dir>`
+  - run `uv run python src/sageflex/data/build_training_store.py <dataset_dir>`
   - or pass `--artifacts-dir` if artifacts are stored elsewhere.
 - `num_devices mismatch` / `episode_length mismatch` from `GrainEpisodeProvider`:
   - ensure dataset and artifacts are built from the same source manifest
