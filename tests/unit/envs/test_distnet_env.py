@@ -39,6 +39,10 @@ def _provider(
 def _params(capacity_scaler: float = 1.0) -> EnvParams:
     return EnvParams(capacity_scaler=capacity_scaler)
 
+def _bind_active_episode_batch(env: DistNetEnv) -> DistNetEnv:
+    env.set_active_episode_batch(next(iter(env.episode_provider)))
+    return env
+
 
 def _battery_cfg(
     capacity: float = 10.0, end_soc_target: float = 5.0, max_power: float = 5.0
@@ -63,7 +67,7 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> DistNetEnv:
             "devices": [_battery_cfg() for _ in range(n_batteries)],
         }
     ]
-    return DistNetEnv(
+    env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
@@ -71,6 +75,7 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> DistNetEnv:
         episode_provider=_provider(num_devices=n_batteries),
         **kwargs,
     )
+    return _bind_active_episode_batch(env)
 
 
 def _two_agent_battery_env() -> DistNetEnv:
@@ -78,13 +83,14 @@ def _two_agent_battery_env() -> DistNetEnv:
         {"agent_name": "home_0", "devices": [_battery_cfg(capacity=10.0)]},
         {"agent_name": "home_1", "devices": [_battery_cfg(capacity=8.0)]},
     ]
-    return DistNetEnv(
+    env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
         env_params=_params(),
         episode_provider=_provider(num_devices=2),
     )
+    return _bind_active_episode_batch(env)
 
 
 def _sum_agent_raw_cost(infos: dict) -> float:
@@ -227,13 +233,13 @@ def test_action_space_matches_device_count_for_multi_device_agent():
             "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)],
         },
     ]
-    env = DistNetEnv(
+    env = _bind_active_episode_batch(DistNetEnv(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
         env_params=_params(),
         episode_provider=_provider(num_devices=2),
-    )
+    ))
     assert env.num_agents == 1
     assert env.num_devices == 2
     assert env.action_space("prosumer").shape == (2,)
@@ -248,13 +254,13 @@ def test_mixed_device_types_counted_correctly():
         },
         {"agent_name": "home_1", "devices": [_hp_cfg()]},
     ]
-    env = DistNetEnv(
+    env = _bind_active_episode_batch(DistNetEnv(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
         env_params=_params(),
         episode_provider=_provider(num_devices=3),
-    )
+    ))
     assert env.num_agents == 2
     assert env.num_devices == 3
     assert env.action_space("home_0").shape == (2,)
@@ -273,6 +279,18 @@ def test_reset_obs_keys_match_agents():
     assert set(obs.keys()) == set(env.agents)
 
 
+def test_reset_requires_injected_batch_when_no_active_batch():
+    env = DistNetEnv(
+        agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=1),
+    )
+    with pytest.raises(ValueError, match="requires episode_batch"):
+        env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
+
+
 def test_reset_obs_shape_single_device_agent():
     """Each agent observation should be OBS_DIM_PER_DEVICE wide for a single-device agent."""
     env = _two_agent_battery_env()
@@ -289,13 +307,13 @@ def test_reset_obs_shape_multi_device_agent():
             "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)],
         },
     ]
-    env = DistNetEnv(
+    env = _bind_active_episode_batch(DistNetEnv(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
         env_params=_params(),
         episode_provider=_provider(num_devices=2),
-    )
+    ))
     obs, _ = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
 
@@ -312,13 +330,13 @@ def test_reset_state_shapes():
 def test_reset_different_episode_indices_give_valid_prices():
     """Different provider episodes may produce different import-price trajectories."""
     configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
-    env = DistNetEnv(
+    env = _bind_active_episode_batch(DistNetEnv(
         agent_configs=configs,
         dt=1.0,
         data_size=10,
         env_params=_params(),
         episode_provider=_provider(num_devices=1),
-    )
+    ))
     episode_iter = iter(env.episode_provider)
     episode_batch_0 = next(episode_iter)
     episode_batch_1 = next(episode_iter)
@@ -362,13 +380,13 @@ def test_step_increments_time():
 
 def test_step_done_at_episode_end():
     """Done flag should become True exactly when t reaches episode_length."""
-    env = DistNetEnv(
+    env = _bind_active_episode_batch(DistNetEnv(
         agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
         dt=1.0,
         data_size=5,
         env_params=_params(),
         episode_provider=_provider(num_devices=1),
-    )
+    ))
     _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
 
@@ -436,13 +454,14 @@ def mixed_home_env() -> DistNetEnv:
             "devices": [_battery_cfg(capacity=8.0, max_power=4.0)],
         },
     ]
-    return DistNetEnv(
+    env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
         env_params=_params(),
         episode_provider=_provider(num_devices=3),
     )
+    return _bind_active_episode_batch(env)
 
 
 def _idle_actions(env: DistNetEnv) -> dict:
