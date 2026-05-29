@@ -755,89 +755,40 @@ class DistNetEnv(SAGEflexBase):
     # --- Data/profile hooks --------------------------------------------------
 
     def _init_data_profiles(self):
-        """Initialize normalization defaults; exogenous episode data comes from provider batches at reset time."""
+        """Initialize normalization stats only; episode batches are injected explicitly."""
         provider_split = "train" if self.mode == "train" else "test"
-        self.episode_provider.set_split(provider_split)
         self.data_size_eff = int(self.data_size)
-        try:
-            self._active_episode_batch = next(iter(self.episode_provider))
-        except StopIteration:
-            # Small datasets can leave a split empty after partitioning; fallback to train.
-            self.episode_provider.set_split("train")
-            self._active_episode_batch = next(iter(self.episode_provider))
+        self._active_episode_batch = None
         try:
             norm_stats = self.episode_provider.get_normalization_stats(provider_split)
-            self.import_price_min = self._align_device_vector(
-                jnp.asarray(norm_stats["import_price_min"], dtype=jnp.float32)
-            )
-            self.import_price_max = self._align_device_vector(
-                jnp.asarray(norm_stats["import_price_max"], dtype=jnp.float32)
-            )
-            self.export_price_min = self._align_device_vector(
-                jnp.asarray(norm_stats["export_price_min"], dtype=jnp.float32)
-            )
-            self.export_price_max = self._align_device_vector(
-                jnp.asarray(norm_stats["export_price_max"], dtype=jnp.float32)
-            )
-            self.net_demand_min = self._align_device_vector(
-                jnp.asarray(norm_stats["net_demand_min"], dtype=jnp.float32)
-            )
-            self.net_demand_max = self._align_device_vector(
-                jnp.asarray(norm_stats["net_demand_max"], dtype=jnp.float32)
-            )
-            self.outdoor_temp_min = self._align_device_vector(
-                jnp.asarray(norm_stats["outdoor_temp_min"], dtype=jnp.float32)
-            )
-            self.outdoor_temp_max = self._align_device_vector(
-                jnp.asarray(norm_stats["outdoor_temp_max"], dtype=jnp.float32)
-            )
-        except NotImplementedError:
-            demand_profile = jnp.asarray(self._active_episode_batch["demand"], dtype=jnp.float32)
-            solar_profile = jnp.asarray(self._active_episode_batch["solar"], dtype=jnp.float32)
-            import_price = jnp.asarray(self._active_episode_batch["import_price"], dtype=jnp.float32)
-            export_price = jnp.asarray(self._active_episode_batch["export_price"], dtype=jnp.float32)
-            outdoor_temp = jnp.asarray(self._active_episode_batch["temperature"], dtype=jnp.float32)
-            self.import_price_min = self._align_device_vector(
-                jnp.min(import_price, axis=(0, 2))
-            )
-            self.import_price_max = self._align_device_vector(
-                jnp.max(import_price, axis=(0, 2))
-            )
-            self.export_price_min = self._align_device_vector(
-                jnp.min(export_price, axis=(0, 2))
-            )
-            self.export_price_max = self._align_device_vector(
-                jnp.max(export_price, axis=(0, 2))
-            )
-            self.net_demand_min = self._align_device_vector(
-                jnp.min(demand_profile - solar_profile, axis=(0, 2))
-            )
-            self.net_demand_max = self._align_device_vector(
-                jnp.max(demand_profile - solar_profile, axis=(0, 2))
-            )
-            self.outdoor_temp_min = self._align_device_vector(
-                jnp.min(outdoor_temp, axis=(0, 2))
-            )
-            self.outdoor_temp_max = self._align_device_vector(
-                jnp.max(outdoor_temp, axis=(0, 2))
-            )
-        self.import_price = jnp.asarray(
-            self._active_episode_batch["import_price"], dtype=jnp.float32
+        except (KeyError, ValueError):
+            # Explicit fallback for tiny datasets/splits where test stats are unavailable.
+            norm_stats = self.episode_provider.get_normalization_stats("train")
+
+        self.import_price_min = self._align_device_vector(
+            jnp.asarray(norm_stats["import_price_min"], dtype=jnp.float32)
         )
-        self.export_price = jnp.asarray(
-            self._active_episode_batch["export_price"], dtype=jnp.float32
+        self.import_price_max = self._align_device_vector(
+            jnp.asarray(norm_stats["import_price_max"], dtype=jnp.float32)
         )
-        self.demand_profile = jnp.asarray(
-            self._active_episode_batch["demand"], dtype=jnp.float32
+        self.export_price_min = self._align_device_vector(
+            jnp.asarray(norm_stats["export_price_min"], dtype=jnp.float32)
         )
-        self.solar_profile = jnp.asarray(
-            self._active_episode_batch["solar"], dtype=jnp.float32
+        self.export_price_max = self._align_device_vector(
+            jnp.asarray(norm_stats["export_price_max"], dtype=jnp.float32)
         )
-        self.outdoor_temp_profile = jnp.asarray(
-            self._active_episode_batch["temperature"], dtype=jnp.float32
+        self.net_demand_min = self._align_device_vector(
+            jnp.asarray(norm_stats["net_demand_min"], dtype=jnp.float32)
         )
-        # Avoid consuming one epoch element during env construction.
-        iter(self.episode_provider)
+        self.net_demand_max = self._align_device_vector(
+            jnp.asarray(norm_stats["net_demand_max"], dtype=jnp.float32)
+        )
+        self.outdoor_temp_min = self._align_device_vector(
+            jnp.asarray(norm_stats["outdoor_temp_min"], dtype=jnp.float32)
+        )
+        self.outdoor_temp_max = self._align_device_vector(
+            jnp.asarray(norm_stats["outdoor_temp_max"], dtype=jnp.float32)
+        )
 
     def set_active_episode_batch(self, episode_batch: dict[str, chex.Array]) -> None:
         self._active_episode_batch = episode_batch
