@@ -11,4 +11,5 @@ environment building blocks and progressing to full multi-agent training runs.
 03_distnet_tutorial
 04_training_tutorial_1
 05_training_tutorial_2
+06_training_tutorial_3
 ```

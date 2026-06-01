@@ -37,6 +37,7 @@ class RolloutNetworkTrace:
     phase_voltage_max: np.ndarray
     device_voltages: np.ndarray
     line_currents: np.ndarray
+    signed_line_currents: np.ndarray
     max_line_current: np.ndarray
 
 
@@ -260,6 +261,23 @@ def _collapse_bus_voltages(env, v_mag: np.ndarray) -> np.ndarray:
     return bus_voltages
 
 
+def _reshape_line_quantity(line_values: np.ndarray, line_count: int) -> np.ndarray:
+    if line_count == 0:
+        return np.zeros((0, 1), dtype=np.asarray(line_values).dtype)
+
+    values = np.asarray(line_values)
+    if values.ndim == 0:
+        return np.full((line_count, 1), values, dtype=values.dtype)
+    if values.ndim == 1:
+        phase_count = max(1, values.size // line_count)
+        return values.reshape(line_count, phase_count)
+    if values.shape[0] == line_count:
+        return values.reshape(line_count, -1)
+    if values.shape[-1] == line_count:
+        return np.moveaxis(values, -1, 0).reshape(line_count, -1)
+    return values.reshape(line_count, -1)
+
+
 def _phase_voltage_span(env, v_mag: np.ndarray) -> tuple[float, float]:
     phase_voltages = np.asarray(v_mag, dtype=np.float32).reshape(-1)
     non_zero_idx = np.asarray(env.network.non_zero_idx, dtype=np.int32).reshape(-1)
@@ -277,19 +295,38 @@ def _phase_voltage_span(env, v_mag: np.ndarray) -> tuple[float, float]:
 
 def _collapse_line_currents(env, i_mag: np.ndarray) -> np.ndarray:
     line_count = len(env.network.pf_model.line_df)
-    line_currents = np.asarray(i_mag, dtype=np.float32)
     if line_count == 0:
         return np.zeros((0,), dtype=np.float32)
-    if line_currents.ndim == 0:
-        return np.full((line_count,), float(line_currents), dtype=np.float32)
-    if line_currents.ndim == 1:
-        phase_count = max(1, line_currents.size // line_count)
-        return np.max(line_currents.reshape(line_count, phase_count), axis=1).astype(np.float32)
-    if line_currents.shape[0] == line_count:
-        return np.max(line_currents, axis=1).astype(np.float32)
-    if line_currents.shape[-1] == line_count:
-        return np.max(line_currents, axis=0).astype(np.float32)
-    return np.max(line_currents.reshape(line_count, -1), axis=1).astype(np.float32)
+    line_currents = _reshape_line_quantity(np.asarray(i_mag, dtype=np.float32), line_count)
+    return np.max(line_currents, axis=1).astype(np.float32)
+
+
+def _collapse_signed_line_currents(
+    env,
+    v_flat: np.ndarray,
+    i_lines: np.ndarray,
+) -> np.ndarray:
+    line_count = len(env.network.pf_model.line_df)
+    if line_count == 0:
+        return np.zeros((0,), dtype=np.float32)
+
+    line_idx_from = np.asarray(env.network.pf_model.line_idx_from, dtype=np.int32).reshape(-1)
+    v_bus_all = np.asarray(v_flat).reshape(-1, 3)
+    v_from_by_line = v_bus_all[line_idx_from]
+    i_by_line = _reshape_line_quantity(i_lines, line_count)
+    i_mag = np.abs(i_by_line)
+    dominant_phase = np.argmax(i_mag, axis=1)
+    line_idx = np.arange(line_count)
+    collapsed_mag = i_mag[line_idx, dominant_phase]
+
+    # Use the sending-end complex power V_from * conj(I_line) on the dominant
+    # phase to decide whether power flows from busA -> busB or the reverse.
+    s_from_by_line = v_from_by_line * np.conj(i_by_line)
+    direction_metric = np.real(s_from_by_line[line_idx, dominant_phase])
+    direction_sign = np.sign(direction_metric)
+    direction_sign = np.where(np.abs(direction_metric) > 1e-6, direction_sign, 0.0)
+    direction_sign = np.where(collapsed_mag > 1e-6, direction_sign, 0.0)
+    return (collapsed_mag * direction_sign).astype(np.float32)
 
 
 def reconstruct_rollout_network_trace(
@@ -303,14 +340,16 @@ def reconstruct_rollout_network_trace(
     _require_powerflow_grid_env(env)
 
     device_net_loads = _compute_device_net_loads(env, rollout)
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=int(data_idx))
-
     bus_voltage_hist: list[np.ndarray] = []
     phase_voltage_min_hist: list[float] = []
     phase_voltage_max_hist: list[float] = []
     device_voltage_hist: list[np.ndarray] = []
     line_current_hist: list[np.ndarray] = []
+    signed_line_current_hist: list[np.ndarray] = []
     max_line_current_hist: list[float] = []
+    network = env.network
+    pf_model = network.pf_model
+    pf_method = getattr(env, "pf_method", None)
 
     for timestep in range(device_net_loads.shape[1]):
         device_loads_kw = device_net_loads[:, timestep]
@@ -319,16 +358,20 @@ def reconstruct_rollout_network_trace(
             + 0.2j * jnp.asarray(device_loads_kw, dtype=jnp.float32)
         ) * 1000.0
 
-        res_network = env.network.step(
-            state,
-            device_loads_va.astype(jnp.complex64),
-            pf_method=getattr(env, "pf_method", None),
-        )
-        v_mag, i_mag, v_local = jax.device_get(res_network.next_phys_state)
+        S_L = network.base_sl.at[network.agent_net_indices].add(device_loads_va).astype(jnp.complex128)
+        S_W = network.base_sw.at[network.agent_net_indices].add(device_loads_va * network.agent_is_wye).astype(jnp.complex128)
+        S_D = network.base_sd.at[network.agent_net_indices].add(device_loads_va * network.agent_is_del).astype(jnp.complex128)
 
-        v_mag_np = np.asarray(v_mag, dtype=np.float32)
-        i_mag_np = np.asarray(i_mag, dtype=np.float32).reshape(-1)
-        v_local_np = np.asarray(v_local, dtype=np.float32).reshape(-1)
+        if pf_method == "no_grad":
+            pf_out = pf_model.zbus_pf_jax(S_L, S_W, S_D)
+        else:
+            pf_out = pf_model.zbus_pf_jax_imp(S_L, S_W, S_D, method=pf_method)
+
+        v_flat, _, _, _, _, i_lines, _ = jax.device_get(pf_out)
+        v_mag_np = np.asarray(np.abs(np.asarray(v_flat)[3:]) / network.v_slack, dtype=np.float32)
+        i_lines_np = np.asarray(i_lines)
+        i_mag_np = np.abs(i_lines_np).astype(np.float32).reshape(-1)
+        v_local_np = v_mag_np[np.asarray(network.agent_net_indices, dtype=np.int32)].reshape(-1)
 
         bus_voltage_hist.append(_collapse_bus_voltages(env, v_mag_np))
         phase_voltage_min, phase_voltage_max = _phase_voltage_span(env, v_mag_np)
@@ -336,6 +379,7 @@ def reconstruct_rollout_network_trace(
         phase_voltage_max_hist.append(phase_voltage_max)
         device_voltage_hist.append(v_local_np)
         line_current_hist.append(i_mag_np)
+        signed_line_current_hist.append(_collapse_signed_line_currents(env, np.asarray(v_flat), i_lines_np))
         max_line_current_hist.append(float(np.max(i_mag_np)) if i_mag_np.size else 0.0)
 
     return RolloutNetworkTrace(
@@ -345,6 +389,7 @@ def reconstruct_rollout_network_trace(
         phase_voltage_max=np.asarray(phase_voltage_max_hist, dtype=np.float32),
         device_voltages=np.asarray(device_voltage_hist, dtype=np.float32).T,
         line_currents=np.asarray(line_current_hist, dtype=np.float32),
+        signed_line_currents=np.asarray(signed_line_current_hist, dtype=np.float32),
         max_line_current=np.asarray(max_line_current_hist, dtype=np.float32),
     )
 
@@ -426,6 +471,51 @@ def _prepare_display_positions(
     return bus_positions, device_positions, line_segments, transformer_segments
 
 
+def _build_line_arrow_geometry(
+    line_segments: tuple[tuple[tuple[float, float], tuple[float, float]], ...],
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    line_count = len(line_segments)
+    midpoints = np.zeros((line_count, 2), dtype=np.float32)
+    unit_vectors = np.zeros((line_count, 2), dtype=np.float32)
+    arrow_lengths = np.zeros((line_count,), dtype=np.float32)
+
+    for line_idx, (start, end) in enumerate(line_segments):
+        start_xy = np.asarray(start, dtype=np.float32)
+        end_xy = np.asarray(end, dtype=np.float32)
+        segment_vec = end_xy - start_xy
+        segment_length = float(np.linalg.norm(segment_vec))
+        midpoints[line_idx] = 0.5 * (start_xy + end_xy)
+        if segment_length <= 1e-6:
+            continue
+        unit_vectors[line_idx] = segment_vec / segment_length
+        arrow_lengths[line_idx] = np.clip(segment_length * 0.34, 0.18, 0.62)
+
+    return midpoints, unit_vectors, arrow_lengths
+
+
+def _line_arrow_vectors(
+    line_midpoints: np.ndarray,
+    line_unit_vectors: np.ndarray,
+    line_arrow_lengths: np.ndarray,
+    signed_line_currents: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    offsets = np.array(line_midpoints, dtype=np.float32, copy=True)
+    vectors = np.zeros_like(line_unit_vectors, dtype=np.float32)
+    if offsets.size == 0:
+        return offsets, vectors
+
+    current_sign = np.sign(np.asarray(signed_line_currents, dtype=np.float32).reshape(-1))
+    active_mask = np.abs(current_sign) > 0.0
+    if np.any(active_mask):
+        vectors[active_mask] = (
+            line_unit_vectors[active_mask]
+            * line_arrow_lengths[active_mask, None]
+            * current_sign[active_mask, None]
+        )
+        offsets[active_mask] = line_midpoints[active_mask] - 0.5 * vectors[active_mask]
+    return offsets, vectors
+
+
 def animate_rollout_grid(
     env,
     rollout: dict[str, np.ndarray],
@@ -498,6 +588,7 @@ def animate_rollout_grid(
     )
     other_bus_mask = ~slack_bus_mask
     bus_norm = Normalize(vmin=voltage_min, vmax=voltage_max)
+    line_midpoints, line_unit_vectors, line_arrow_lengths = _build_line_arrow_geometry(display_line_segments)
 
     line_collection = LineCollection(
         display_line_segments,
@@ -510,6 +601,35 @@ def animate_rollout_grid(
     if line_loading_ratios.size:
         line_collection.set_array(line_loading_ratios[0])
     ax_grid.add_collection(line_collection)
+
+    initial_signed_currents = (
+        trace.signed_line_currents[0]
+        if trace.signed_line_currents.size
+        else np.zeros((len(display_line_segments),), dtype=np.float32)
+    )
+    line_arrow_offsets, line_arrow_vectors = _line_arrow_vectors(
+        line_midpoints,
+        line_unit_vectors,
+        line_arrow_lengths,
+        initial_signed_currents,
+    )
+    line_arrow_quiver = ax_grid.quiver(
+        line_arrow_offsets[:, 0],
+        line_arrow_offsets[:, 1],
+        line_arrow_vectors[:, 0],
+        line_arrow_vectors[:, 1],
+        angles="xy",
+        scale_units="xy",
+        scale=1.0,
+        color="#0f172a",
+        width=0.005,
+        headwidth=4.2,
+        headlength=5.0,
+        headaxislength=4.6,
+        pivot="tail",
+        zorder=2.3,
+        alpha=0.9,
+    )
 
     if display_transformer_segments:
         transformer_collection = LineCollection(
@@ -722,6 +842,15 @@ def animate_rollout_grid(
             slack_bus_scatter.set_array(trace.bus_voltages[frame_idx, slack_bus_mask])
         if line_loading_ratios.size:
             line_collection.set_array(line_loading_ratios[frame_idx])
+        if trace.signed_line_currents.size:
+            line_arrow_offsets, line_arrow_vectors = _line_arrow_vectors(
+                line_midpoints,
+                line_unit_vectors,
+                line_arrow_lengths,
+                trace.signed_line_currents[frame_idx],
+            )
+            line_arrow_quiver.set_offsets(line_arrow_offsets)
+            line_arrow_quiver.set_UVC(line_arrow_vectors[:, 0], line_arrow_vectors[:, 1])
         for device_type, device_artist in device_artists.items():
             type_mask = np.asarray(
                 [curr_type == device_type for curr_type in env.device_types_list],
@@ -746,6 +875,7 @@ def animate_rollout_grid(
             other_bus_scatter,
             slack_bus_scatter,
             line_collection,
+            line_arrow_quiver,
             voltage_marker,
             power_marker,
             title_text,
