@@ -11,7 +11,6 @@ config = dict(
     seed=42,
     learning_rate=5e-4,
     batch_size=10,
-    episodes_per_batch=10,  # Duplicate of batch_size above
     num_dual_iterations=10,
     primal_steps_per_dual=10,
     ppo_epochs=80,

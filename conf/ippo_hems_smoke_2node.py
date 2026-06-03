@@ -9,7 +9,6 @@ config = dict(
     seed=42,
     learning_rate=3e-4,
     num_envs=1,
-    episodes_per_batch=1,
     num_envstep_per_update=4,
     num_primal_steps=1,
     ppo_epochs=1,
