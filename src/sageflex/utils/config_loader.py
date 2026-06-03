@@ -33,6 +33,12 @@ def _load_raw_config(config_path: str) -> dict[str, Any]:
 
 
 def _populate_dataclass(config_cls: type[ConfigT], raw_config: dict[str, Any]) -> ConfigT:
+    if "episodes_per_batch" not in raw_config:
+        if "batch_size" in raw_config:
+            raw_config = {**raw_config, "episodes_per_batch": raw_config["batch_size"]}
+        elif "num_envs" in raw_config:
+            raw_config = {**raw_config, "episodes_per_batch": raw_config["num_envs"]}
+
     config = config_cls()
     field_names = {field.name for field in fields(config_cls)}
     for key, value in raw_config.items():
