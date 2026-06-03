@@ -49,7 +49,6 @@ def minimal_dual_trainer():
         policy_variant="ippo",
         constraint_mode="dual",
         network_name="hems",
-        batch_size=1,
         num_dual_iterations=1,
         primal_steps_per_dual=1,
         ppo_epochs=1,
@@ -102,10 +101,10 @@ def test_fixed_constraint_mode_keeps_penalties_constant():
         policy_variant="ippo",
         constraint_mode="fixed",
         network_name="hems",
-        batch_size=1,
         num_dual_iterations=1,
         primal_steps_per_dual=1,
         ppo_epochs=1,
+        episodes_per_batch=1,
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
@@ -140,10 +139,10 @@ def test_dual_constraint_mode_updates_lambdas():
         policy_variant="ippo",
         constraint_mode="dual",
         network_name="hems",
-        batch_size=1,
         num_dual_iterations=1,
         primal_steps_per_dual=1,
         ppo_epochs=1,
+        episodes_per_batch=1,
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
@@ -186,7 +185,6 @@ def test_primal_dual_trainer_runs_single_update_with_grain_provider(tmp_path: Pa
         policy_variant="ippo",
         constraint_mode="dual",
         network_name="hems",
-        batch_size=1,
         num_dual_iterations=1,
         primal_steps_per_dual=1,
         ppo_epochs=1,
@@ -207,6 +205,16 @@ def test_primal_dual_trainer_runs_single_update_with_grain_provider(tmp_path: Pa
     trainer = MARLTrainer(config)
     _, history = trainer.train()
     assert len(history["cost"]) == 1
+
+
+def test_primal_dual_episode_provider_samples_with_replacement_for_large_batches():
+    provider = _provider()
+    provider.episodes_per_batch = 999
+
+    batch = next(iter(provider))
+
+    assert batch["demand"].shape[0] == 999
+    assert batch["solar"].shape[0] == 999
 
 
 # ==============================================================================

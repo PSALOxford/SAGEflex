@@ -63,7 +63,7 @@ def _grain_provider(data_path: Path) -> GrainEpisodeProvider:
 def test_ippo_policy_builds_for_grouped_hems_env():
     config = TrainingConfig(
         network_name="hems",
-        num_envs=1,
+        episodes_per_batch=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -96,7 +96,7 @@ def test_ippo_policy_builds_for_grouped_hems_env():
 def test_ippo_trainer_runs_single_update():
     config = TrainingConfig(
         network_name="hems",
-        num_envs=1,
+        episodes_per_batch=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -140,7 +140,7 @@ def test_ippo_trainer_runs_single_update():
 def test_ippo_rollout_state_persists_across_updates():
     config = TrainingConfig(
         network_name="hems",
-        num_envs=1,
+        episodes_per_batch=1,
         num_envstep_per_update=48,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -180,7 +180,7 @@ def test_ippo_trainer_runs_single_update_with_grain_provider(tmp_path: Path):
     )
     config = TrainingConfig(
         network_name="hems",
-        num_envs=1,
+        episodes_per_batch=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -193,3 +193,13 @@ def test_ippo_trainer_runs_single_update_with_grain_provider(tmp_path: Path):
     trainer = IPPOTrainer(config)
     _, history = trainer.train()
     assert len(history["cost"]) == 1
+
+
+def test_ippo_episode_provider_samples_with_replacement_for_large_batches():
+    provider = _provider()
+    provider.episodes_per_batch = 999
+
+    batch = next(iter(provider))
+
+    assert batch["demand"].shape[0] == 999
+    assert batch["solar"].shape[0] == 999

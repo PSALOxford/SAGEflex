@@ -67,6 +67,26 @@ def test_populate_dataclass_sets_fields_and_normalizes_algorithm():
     assert config.seed == 99
 
 
+def test_populate_dataclass_maps_batch_size_alias():
+    raw = {
+        "algorithm": "primal_dual_marl",
+        "agent_configs": [{"agent_name": "a", "devices": []}],
+        "batch_size": 7,
+    }
+    config = _populate_dataclass(PrimalDualTrainingConfig, raw)
+    assert config.episodes_per_batch == 7
+
+
+def test_populate_dataclass_maps_num_envs_alias():
+    raw = {
+        "algorithm": "ippo",
+        "agent_configs": [{"agent_name": "a", "devices": []}],
+        "num_envs": 11,
+    }
+    config = _populate_dataclass(IPPOTrainingConfig, raw)
+    assert config.episodes_per_batch == 11
+
+
 def test_populate_dataclass_normalizes_policy_variant():
     raw = {
         "algorithm": "primal_dual_marl",

@@ -12,6 +12,9 @@ import pandas as pd
 import pytest
 
 from sageflex.data.grain_sources import GrainEpisodeDataSource
+from sageflex.data.envs.generate_synthetic_6node_csv_data import (
+    build_example_6_node_dataset,
+)
 from sageflex.data.providers import (
     BaseEpisodeProvider,
     GrainEpisodeProvider,
@@ -327,7 +330,9 @@ def test_inmemory_provider_first_batch_block_changes_across_epochs(tmp_path: Pat
         )
 
 
-def test_inmemory_provider_stop_iteration_when_batch_cannot_be_filled(tmp_path: Path):
+def test_inmemory_provider_resamples_with_replacement_when_batch_exceeds_available_episodes(
+    tmp_path: Path,
+):
     dataset = _copy_dataset(TOY_INDEX, tmp_path, "provider_stop")
     for csv_name in (
         "import_price.csv",
@@ -358,8 +363,12 @@ def test_inmemory_provider_stop_iteration_when_batch_cannot_be_filled(tmp_path: 
     )
     assert provider.num_episode_blocks == 1
     it = iter(provider)
-    with pytest.raises(StopIteration):
-        next(it)
+    batch = next(it)
+
+    assert batch["demand"].shape[0] == 2
+    assert batch["solar"].shape[0] == 2
+    np.testing.assert_array_equal(np.asarray(batch["demand"][0]), np.asarray(batch["demand"][1]))
+    np.testing.assert_array_equal(np.asarray(batch["solar"][0]), np.asarray(batch["solar"][1]))
 
 
 def test_inmemory_provider_split_configuration_and_switching(tmp_path: Path):
@@ -542,6 +551,61 @@ def test_grain_provider_yields_batches_from_artifacts(tmp_path: Path):
         assert np_arr.shape[0] == 1
         assert np_arr.shape[1] == provider.num_devices
         assert np_arr.shape[2] == provider.episode_length
+
+
+def test_example_6_node_dataset_generator_writes_expected_files(tmp_path: Path):
+    outdir = tmp_path / "example_6_nodes_csv"
+    build_example_6_node_dataset(outdir)
+
+    for filename in (
+        "import_price.csv",
+        "export_price.csv",
+        "demand.csv",
+        "solar.csv",
+        "temperature.csv",
+        "manifest.json",
+        "agent_config.py",
+        "README.md",
+    ):
+        assert (outdir / filename).is_file()
+
+
+def test_grain_provider_resamples_with_replacement_when_batch_exceeds_available_episodes(
+    tmp_path: Path,
+):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "grain_provider_repeat")
+    for csv_name in (
+        "import_price.csv",
+        "export_price.csv",
+        "demand.csv",
+        "solar.csv",
+        "temperature.csv",
+    ):
+        csv_path = dataset / csv_name
+        df = pd.read_csv(csv_path)
+        if "device_id" in df.columns:
+            trimmed = (
+                df.groupby("device_id", sort=False)
+                .head(4)
+                .reset_index(drop=True)
+            )
+        else:
+            trimmed = df.head(4).reset_index(drop=True)
+        trimmed.to_csv(csv_path, index=False)
+
+    build_training_store(BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=2))
+    provider = GrainEpisodeProvider(
+        data_path=dataset,
+        episodes_per_batch=2,
+        seed=5,
+    )
+
+    batch = next(iter(provider))
+
+    assert batch["demand"].shape[0] == 2
+    assert batch["solar"].shape[0] == 2
+    np.testing.assert_array_equal(np.asarray(batch["demand"][0]), np.asarray(batch["demand"][1]))
+    np.testing.assert_array_equal(np.asarray(batch["solar"][0]), np.asarray(batch["solar"][1]))
 
 
 def test_grain_provider_missing_artifacts_has_clear_error(tmp_path: Path):
