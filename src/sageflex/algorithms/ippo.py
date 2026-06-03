@@ -48,9 +48,6 @@ class TrainingConfig(BaseTrainingConfig):
     network_name: str = "hems"
     """Environment network to load (e.g. ``"hems"``)."""
 
-    num_envs: int = 4
-    """Number of parallel environments run in vectorised form."""
-
     num_envstep_per_update: int = 96
     """Steps collected per environment before each policy update."""
 
@@ -237,7 +234,7 @@ class IPPOTrainer:
             )
 
         if int(config.episodes_per_batch) <= 0:
-            config.episodes_per_batch = int(config.num_envs)
+            raise ValueError("config.episodes_per_batch must be set to a positive integer.")
         self._configure_episode_provider_for_training()
         self._provider_epoch = 0
         self._start_new_epoch()
@@ -471,9 +468,10 @@ class IPPOTrainer:
         self, rng: jax.Array, episode_batch: dict[str, jax.Array]
     ) -> IPPORolloutState:
         rng, reset_rng = jax.random.split(rng)
-        reset_keys = jax.random.split(reset_rng, self.config.num_envs)
+        batch_size = int(self.config.episodes_per_batch)
+        reset_keys = jax.random.split(reset_rng, batch_size)
         row_idx = (
-            jnp.arange(self.config.num_envs, dtype=jnp.int32)
+            jnp.arange(batch_size, dtype=jnp.int32)
             % episode_batch["demand"].shape[0]
         )
         obs_dict, env_state = jax.vmap(
@@ -503,7 +501,7 @@ class IPPOTrainer:
             actions, log_probs = self._sample_actions(policy_out, sample_rng)
             env_actions = actions_to_env_dict(self.agent_names, actions)
 
-            step_keys = jax.random.split(step_rng, self.config.num_envs)
+            step_keys = jax.random.split(step_rng, int(self.config.episodes_per_batch))
             next_obs_dict, next_env_state, rewards, dones, infos = jax.vmap(self.env.step)(
                 step_keys,
                 curr_rollout_state.env_state,
@@ -569,7 +567,7 @@ class IPPOTrainer:
             all_vio = (
                 jnp.concatenate(all_vio_parts, axis=-1)
                 if all_vio_parts
-                else jnp.zeros((self.config.num_envs, 0), dtype=jnp.float32)
+                else jnp.zeros((int(self.config.episodes_per_batch), 0), dtype=jnp.float32)
             )
 
             transition = Transition(
@@ -760,7 +758,7 @@ class IPPOTrainer:
         print(f"  Network: {self.config.network_name}")
         print(f"  Action Type: {self.config.action_type}")
         print(f"  Agents: {self.num_agents}")
-        print(f"  Parallel Envs: {self.config.num_envs}")
+        print(f"  Episodes Per Batch: {self.config.episodes_per_batch}")
         print(f"  Env Steps Per Update: {self.config.num_envstep_per_update}")
         print(f"  PPO Epochs: {self.config.ppo_epochs}")
         print(f"  Num Primal Steps: {self.config.num_primal_steps}")
