@@ -456,9 +456,9 @@ uv run python src/sageflex/data/validation/validator.py \\
     )
 
 
-def main() -> int:
-    _ensure_dir(OUTDIR)
-    _clear_previous_outputs(OUTDIR)
+def build_example_6_node_dataset(outdir: Path = OUTDIR) -> None:
+    _ensure_dir(outdir)
+    _clear_previous_outputs(outdir)
 
     agile, pv, temp, wind = _load_arrays()
     days_used = _days_available(agile, pv, temp, wind)
@@ -476,25 +476,27 @@ def main() -> int:
     )
     temp_df = _temperature_df(temp)
 
-    import_price_df.to_csv(OUTDIR / "import_price.csv", index=False)
-    export_price_df.to_csv(OUTDIR / "export_price.csv", index=False)
-    solar_df.to_csv(OUTDIR / "solar.csv", index=False)
-    demand_df.to_csv(OUTDIR / "demand.csv", index=False)
-    temp_df.to_csv(OUTDIR / "temperature.csv", index=False)
+    import_price_df.to_csv(outdir / "import_price.csv", index=False)
+    export_price_df.to_csv(outdir / "export_price.csv", index=False)
+    solar_df.to_csv(outdir / "solar.csv", index=False)
+    demand_df.to_csv(outdir / "demand.csv", index=False)
+    temp_df.to_csv(outdir / "temperature.csv", index=False)
 
     _write_manifest(
-        OUTDIR / "manifest.json", days_used=days_used, n_devices=len(CSV_DEVICE_IDS)
+        outdir / "manifest.json", days_used=days_used, n_devices=len(CSV_DEVICE_IDS)
     )
-    _write_agent_config(OUTDIR / "agent_config.py")
-    _write_readme(
-        OUTDIR / "README.md", days_used=days_used, n_devices=len(CSV_DEVICE_IDS)
-    )
+    _write_agent_config(outdir / "agent_config.py")
+    _write_readme(outdir / "README.md", days_used=days_used, n_devices=len(CSV_DEVICE_IDS))
 
-    print(f"Wrote raw-cadence csv dataset to: {OUTDIR}")
+    print(f"Wrote raw-cadence csv dataset to: {outdir}")
     print(f"- days used: {days_used}")
     print(f"- price steps/day: 48")
     print(f"- demand/solar/temp steps/day: 24")
     print(f"- preprocessing target steps/day: {TARGET_EPISODE_LENGTH}")
+
+
+def main() -> int:
+    build_example_6_node_dataset()
     return 0
 
 
