@@ -67,6 +67,10 @@ All scripts live in `ci/` and can be run from any working directory.
 
 Runs the unit test suite with `pytest -vv`. Tests are discovered from `tests/unit/`.
 
+Optional manual checks and longer benchmark experiments are documented in
+[`tests/manual/README.md`](../tests/manual/README.md). These scripts are not
+part of the default CI test suite.
+
 ### Notebook tests
 
 ```shell

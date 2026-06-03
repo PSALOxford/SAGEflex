@@ -218,6 +218,13 @@ results/
 outputs/
 models/
 outputs/
+
+# Local agent workflow notes/templates
+PROGRESS.md
+README.zh-CN.md
+_codex_templates/
+AGENTS.md
+
 docs/tutorials/outputs/
 
 # Keep benchmark figures trackable, but not raw benchmark/model outputs.

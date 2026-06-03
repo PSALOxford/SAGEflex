@@ -44,6 +44,7 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     num_agents = int(env.num_agents)
     num_devices = int(getattr(env, "num_devices", num_agents))
     grouped_agent_env = _uses_grouped_device_rollout(env)
+    has_transmission_rollout = hasattr(env, "transmission_network")
     episode_length = int(env.episode_length)
     data_idx = jnp.asarray(int(data_idx) % int(env.data_size_eff), dtype=jnp.int32)
     init_state_arrays = _to_jax_init_state_arrays(init_state_arrays)
@@ -57,7 +58,9 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
             device_power, agent_power = env._compute_actual_power_from_actions(curr_state, actions_dict)
 
             step_key, env_step_key = jax.random.split(step_key)
-            next_obs, next_state, _, _, _ = env.step_env(env_step_key, curr_state, actions_dict)
+            next_obs, next_state, _, _, infos = env.step_env(
+                env_step_key, curr_state, actions_dict
+            )
 
             if grouped_agent_env:
                 power_hist = jnp.asarray(device_power, dtype=jnp.float32)
@@ -82,6 +85,32 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                 "v_min_C_hist": jnp.asarray(curr_state.v_min_C, dtype=jnp.float32),
                 "v_max_C_hist": jnp.asarray(curr_state.v_max_C, dtype=jnp.float32),
             }
+            if has_transmission_rollout:
+                global_constraints = infos["original"]["global_constraints"]
+                step_out.update(
+                    {
+                        "transmission_voltage_min_hist": jnp.asarray(
+                            global_constraints[
+                                "transmission_constraint_voltage_min_pu"
+                            ],
+                            dtype=jnp.float32,
+                        ),
+                        "transmission_voltage_max_hist": jnp.asarray(
+                            global_constraints[
+                                "transmission_constraint_voltage_max_pu"
+                            ],
+                            dtype=jnp.float32,
+                        ),
+                        "transmission_voltage_vio_hist": jnp.asarray(
+                            global_constraints["transmission_voltage_pu"],
+                            dtype=jnp.float32,
+                        ),
+                        "transmission_lineflow_actual_mva_hist": jnp.asarray(
+                            global_constraints["transmission_lineflow_actual_mva"],
+                            dtype=jnp.float32,
+                        ),
+                    }
+                )
             return (next_obs, next_state, step_key), step_out
 
         _, traj = jax.lax.scan(
@@ -95,7 +124,7 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     rollout = jax.jit(_collect_rollout)(key)
     rollout = jax.device_get(rollout)
 
-    return {
+    result = {
         "soc_hist": np.asarray(rollout["soc_hist"], dtype=np.float32).T,
         "indoor_temp_hist": np.asarray(rollout["indoor_temp_hist"], dtype=np.float32).T,
         "gen_p_hist": np.asarray(rollout["gen_p_hist"], dtype=np.float32).T,
@@ -111,6 +140,24 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
         "v_min_C_hist": np.asarray(rollout["v_min_C_hist"], dtype=np.float32),
         "v_max_C_hist": np.asarray(rollout["v_max_C_hist"], dtype=np.float32),
     }
+    if has_transmission_rollout:
+        result.update(
+            {
+                "transmission_voltage_min_hist": np.asarray(
+                    rollout["transmission_voltage_min_hist"], dtype=np.float32
+                ),
+                "transmission_voltage_max_hist": np.asarray(
+                    rollout["transmission_voltage_max_hist"], dtype=np.float32
+                ),
+                "transmission_voltage_vio_hist": np.asarray(
+                    rollout["transmission_voltage_vio_hist"], dtype=np.float32
+                ),
+                "transmission_lineflow_actual_mva_hist": np.asarray(
+                    rollout["transmission_lineflow_actual_mva_hist"], dtype=np.float32
+                ),
+            }
+        )
+    return result
 
 
 def print_cmd_power_ranges(env, power_hist):
@@ -149,12 +196,21 @@ def plot_grouped_rollout(
     data_idx,
     save_path=None,
     plot_voltage=True,
+    transmission_voltage_min_hist=None,
+    transmission_voltage_max_hist=None,
+    transmission_voltage_vio_hist=None,
+    transmission_lineflow_actual_mva_hist=None,
 ):
     """Visualize grouped rollout with agent group headings and concrete-device columns."""
     timesteps = np.arange(power_hist.shape[-1])
     T = len(timesteps)
     n_devices = int(env.num_devices)
     is_hems = hasattr(env.network, "substation_cap")
+    has_transmission_panel = (
+        transmission_voltage_min_hist is not None
+        and transmission_voltage_max_hist is not None
+        and transmission_lineflow_actual_mva_hist is not None
+    )
     network_v_min = float(
         getattr(env.network, "v_min", getattr(env.env_params, "v_min", 0.95))
     )
@@ -164,8 +220,13 @@ def plot_grouped_rollout(
 
     matplotlib.rcParams.update({"font.size": 13})
 
-    fig = plt.figure(figsize=(4.0 * n_devices, 13))
-    gs = fig.add_gridspec(5, n_devices, height_ratios=[1, 1, 1, 1, 1.2])
+    network_rows = 2 if has_transmission_panel else 1
+    fig = plt.figure(figsize=(4.0 * n_devices, 13 + 2.6 * (network_rows - 1)))
+    gs = fig.add_gridspec(
+        4 + network_rows,
+        n_devices,
+        height_ratios=[1, 1, 1, 1] + [1.2] * network_rows,
+    )
     axes = np.empty((4, n_devices), dtype=object)
 
     for row_idx in range(4):
@@ -284,23 +345,111 @@ def plot_grouped_rollout(
         ax_volt_a.fill_between(timesteps, v_min_A_hist[:T], v_max_A_hist[:T], color="blue", alpha=0.3, label="Voltage Range")
         ax_volt_a.axhline(network_v_min, color="r", linestyle="--")
         ax_volt_a.axhline(network_v_max, color="r", linestyle="--")
-        ax_volt_a.set_ylabel("Phase A (p.u.)")
+        ax_volt_a.set_ylabel("Phase A (pu)")
         ax_volt_a.set_xlabel("Time step")
         ax_volt_a.grid(True)
 
         ax_volt_b.fill_between(timesteps, v_min_B_hist[:T], v_max_B_hist[:T], color="green", alpha=0.3, label="Voltage Range")
         ax_volt_b.axhline(network_v_min, color="r", linestyle="--")
         ax_volt_b.axhline(network_v_max, color="r", linestyle="--")
-        ax_volt_b.set_ylabel("Phase B (p.u.)")
+        ax_volt_b.set_ylabel("Phase B (pu)")
         ax_volt_b.set_xlabel("Time step")
         ax_volt_b.grid(True)
 
         ax_volt_c.fill_between(timesteps, v_min_C_hist[:T], v_max_C_hist[:T], color="orange", alpha=0.3, label="Voltage Range")
         ax_volt_c.axhline(network_v_min, color="r", linestyle="--")
         ax_volt_c.axhline(network_v_max, color="r", linestyle="--")
-        ax_volt_c.set_ylabel("Phase C (p.u.)")
+        ax_volt_c.set_ylabel("Phase C (pu)")
         ax_volt_c.set_xlabel("Time step")
         ax_volt_c.grid(True)
+
+    if has_transmission_panel:
+        transmission_gs = gs[5, :].subgridspec(1, 4)
+        ax_trans_v = fig.add_subplot(transmission_gs[0, 0])
+        ax_trans_flow = fig.add_subplot(transmission_gs[0, 1])
+        ax_trans_vio = fig.add_subplot(transmission_gs[0, 2])
+        ax_trans_flow_vio = fig.add_subplot(transmission_gs[0, 3])
+
+        trans_v_min_limit = float(
+            getattr(env.env_params, "transmission_v_min", 0.94)
+        )
+        trans_v_max_limit = float(
+            getattr(env.env_params, "transmission_v_max", 1.06)
+        )
+        line_mva_limit = float(
+            getattr(getattr(env, "transmission_network", None), "line_mva_limit", 0.0)
+        )
+        if line_mva_limit > 0:
+            transmission_lineflow_vio = np.maximum(
+                transmission_lineflow_actual_mva_hist[:T] - line_mva_limit,
+                0.0,
+            )
+        else:
+            transmission_lineflow_vio = np.zeros_like(
+                transmission_lineflow_actual_mva_hist[:T]
+            )
+
+        ax_trans_v.fill_between(
+            timesteps,
+            transmission_voltage_min_hist[:T],
+            transmission_voltage_max_hist[:T],
+            color="purple",
+            alpha=0.25,
+            label="Voltage range",
+        )
+        ax_trans_v.axhline(trans_v_min_limit, color="r", linestyle="--")
+        ax_trans_v.axhline(trans_v_max_limit, color="r", linestyle="--")
+        ax_trans_v.set_title("Transmission PQ Voltage Constraint")
+        ax_trans_v.set_ylabel("PQ bus V (pu)")
+        ax_trans_v.set_xlabel("Time step")
+        ax_trans_v.legend(loc="best")
+        ax_trans_v.grid(True)
+
+        ax_trans_flow.step(
+            timesteps,
+            transmission_lineflow_actual_mva_hist[:T],
+            where="post",
+            color="teal",
+            label="Max lineflow",
+        )
+        if line_mva_limit > 0:
+            ax_trans_flow.axhline(
+                line_mva_limit,
+                color="r",
+                linestyle="--",
+                label=f"Limit ({line_mva_limit:.1f} MVA)",
+            )
+        ax_trans_flow.set_title("Transmission Lineflow Constraint")
+        ax_trans_flow.set_ylabel("Lineflow (MVA)")
+        ax_trans_flow.set_xlabel("Time step")
+        ax_trans_flow.legend(loc="best")
+        ax_trans_flow.grid(True)
+
+        ax_trans_vio.step(
+            timesteps,
+            transmission_voltage_vio_hist[:T],
+            where="post",
+            color="purple",
+            label="Voltage violation (pu)",
+        )
+        ax_trans_vio.set_title("Voltage Violation")
+        ax_trans_vio.set_ylabel("Violation (pu)")
+        ax_trans_vio.set_xlabel("Time step")
+        ax_trans_vio.legend(loc="best")
+        ax_trans_vio.grid(True)
+
+        ax_trans_flow_vio.step(
+            timesteps,
+            transmission_lineflow_vio,
+            where="post",
+            color="teal",
+            label="Lineflow violation (MVA)",
+        )
+        ax_trans_flow_vio.set_title("Lineflow Violation")
+        ax_trans_flow_vio.set_ylabel("Violation (MVA)")
+        ax_trans_flow_vio.set_xlabel("Time step")
+        ax_trans_flow_vio.legend(loc="best")
+        ax_trans_flow_vio.grid(True)
 
     plt.tight_layout(rect=(0, 0, 1, 0.965))
     if save_path is None:
@@ -332,6 +481,12 @@ def plot_rollout(env, rollout, data_idx, save_path):
             rollout["v_max_C_hist"],
             data_idx=data_idx,
             save_path=save_path,
+            transmission_voltage_min_hist=rollout.get("transmission_voltage_min_hist"),
+            transmission_voltage_max_hist=rollout.get("transmission_voltage_max_hist"),
+            transmission_voltage_vio_hist=rollout.get("transmission_voltage_vio_hist"),
+            transmission_lineflow_actual_mva_hist=rollout.get(
+                "transmission_lineflow_actual_mva_hist"
+            ),
         )
     else:
         env._plot_rollout(

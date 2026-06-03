@@ -38,6 +38,8 @@ def main():
         f"Network: {config.network_name}",
         f"Agents: {config.num_agents}",
     ]
+    if getattr(config, "env_name", None):
+        summary.insert(1, f"Env: {config.env_name}")
     if hasattr(config, "policy_variant"):
         summary.insert(2, f"Policy: {config.policy_variant}")
     print(" | ".join(summary))
@@ -58,10 +60,12 @@ def main():
 
     params, history = trainer.train()
 
+    artifact_network_name = getattr(config, "env_name", None) or config.network_name
     run_tag = build_run_tag(
-        config.network_name,
+        artifact_network_name,
         config.num_agents,
         constraint_weights,
+        artifact_tag=getattr(config, "artifact_tag", None),
     )
     artifact_stem = build_artifact_stem(
         config.algorithm,

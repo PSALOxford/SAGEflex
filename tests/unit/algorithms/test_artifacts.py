@@ -30,6 +30,18 @@ def test_build_run_tag_all_zero_constraints_treated_as_unconstrained():
     assert build_run_tag("hems", 2, {"soc_step": 0.0}) == "hems_unconstrained_nagents2"
 
 
+def test_build_run_tag_uses_explicit_artifact_tag():
+    assert (
+        build_run_tag(
+            "trans_distnet",
+            3,
+            {"distribution_voltage": 1.0, "transmission_lineflow": 1.0},
+            artifact_tag="network constrained",
+        )
+        == "trans_distnet_network_constrained_nagents3"
+    )
+
+
 # ==============================================================================
 # build_artifact_stem
 # ==============================================================================

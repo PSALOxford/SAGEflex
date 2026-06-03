@@ -32,6 +32,8 @@ The following configuration files are provided with SAGEflex:
 |---|---|---|
 | `conf/ippo_hems.py` | IPPO | HEMS (grouped households, substation constraint) |
 | `conf/primal_dual_mappo_het_ieee13.py` | Primal-Dual MAPPO | IEEE-13 distribution network, 3 heterogeneous agents |
+| `conf/primal_dual_mappo_het_trans_distnet.py` | Primal-Dual MAPPO | Hierarchical case14 transmission + IEEE-13 distribution network |
+| `conf/primal_dual_mappo_het_trans_distnet_unconstrained.py` | Primal-Dual MAPPO | Hierarchical case14 + IEEE-13 baseline with network constraint learning rates disabled |
 
 ## Configuration reference
 
@@ -144,5 +146,3 @@ A rollout plot for a specific test day is saved to `outputs/rl/figures/` (skippe
 ```bash
 uv run src/test.py --config conf/ippo_hems.py --data-idx 5
 ```
-
-

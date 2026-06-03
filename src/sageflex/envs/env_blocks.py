@@ -7,6 +7,11 @@ from importlib.resources import files
 
 from ..jaxmarl_util.spaces import Box, Discrete
 from ..networks.Network_3ph_pf_jax import Network_3ph_jax
+from ..networks.transmission_nr_sparse import (
+    TransmissionNRSparse,
+    _resolve_case_bus_idx,
+    make_pv_connection_case,
+)
 
 # =============================================================================
 # Helper Struct for Clean Interface
@@ -59,6 +64,7 @@ class BlockStepResult:
     normalised_temp_vio: chex.Numeric = 0.0       # Heat-pump comfort violation (normalised)
     normalised_end_temp_vio: chex.Numeric = 0.0   # Heat-pump terminal comfort violation (normalised)
     normalised_ramp_vio: chex.Numeric = 0.0       # Generator ramp-tracking violation (normalised)
+    slack_p_kw: chex.Numeric = 0.0
 
 # =============================================================================
 # Battery Block
@@ -806,6 +812,7 @@ class BlockNetwork:
         # 
         i_mag = jnp.abs(i_lines)
         substation_power = jnp.sum(jnp.abs(S_slack))
+        slack_p_kw = jnp.sum(jnp.real(S_slack))
         line_loading = jnp.max(i_mag)
         
         v_agent_local = v_mag[self.agent_net_indices]
@@ -851,6 +858,168 @@ class BlockNetwork:
             normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            slack_p_kw=slack_p_kw.astype(jnp.float32),
+        )
+
+
+@struct.dataclass
+class BlockTransmissionNetwork:
+    """Transmission AC PF block coupled to one distribution feeder.
+
+    The feeder slack real-power import is scaled and applied at one transmission
+    bus. The connected bus is treated as PV: P is specified by the feeder, while
+    transmission-side Q remains part of the sparse Newton solve.
+    """
+
+    case_name: str = struct.field(pytree_node=False, default="case14")
+    connection_bus: int = struct.field(pytree_node=False, default=10)
+    connection_bus_idx: int = struct.field(pytree_node=False, default=9)
+    base_mva: float = struct.field(pytree_node=False, default=100.0)
+    fixed_load_mw: float = struct.field(pytree_node=False, default=0.0)
+    distribution_power_scale: float = struct.field(pytree_node=False, default=1.0)
+    v_min: float = struct.field(pytree_node=False, default=0.94)
+    v_max: float = struct.field(pytree_node=False, default=1.06)
+    line_mva_limit: float = struct.field(pytree_node=False, default=0.0)
+    episode_length: float = struct.field(pytree_node=False, default=48.0)
+    solver: object = struct.field(pytree_node=False, default=None)
+    branch_from: chex.Array | None = None
+    branch_to: chex.Array | None = None
+    branch_yff: chex.Array | None = None
+    branch_yft: chex.Array | None = None
+    branch_ytf: chex.Array | None = None
+    branch_ytt: chex.Array | None = None
+    p_inj_base: chex.Array | None = None
+    q_inj_base: chex.Array | None = None
+    pv_idx: chex.Array | None = None
+    pq_idx: chex.Array | None = None
+    voltage_constraint_idx: chex.Array | None = None
+
+    @classmethod
+    def create(
+        cls,
+        case_name: str = "case14",
+        connection_bus: int = 10,
+        distribution_base_p_mw: float = 1.0,
+        distribution_power_scale: float | None = None,
+        v_min: float = 0.94,
+        v_max: float = 1.06,
+        line_mva_limit: float | None = None,
+        episode_length: float = 48.0,
+    ) -> "BlockTransmissionNetwork":
+        case = make_pv_connection_case(case_name, int(connection_bus))
+        connection_bus_id = int(connection_bus)
+        connection_bus_idx = _resolve_case_bus_idx(case, connection_bus_id, str(case_name))
+        fixed_load_mw = float(case.bus[connection_bus_idx, 2])
+        if distribution_power_scale is None:
+            if distribution_base_p_mw <= 0:
+                raise ValueError("distribution_base_p_mw must be positive for automatic scaling.")
+            # Match the feeder baseline import to the fixed load originally at the bus.
+            distribution_power_scale = fixed_load_mw / float(distribution_base_p_mw)
+
+        # The sparse NR solver owns the transmission voltage solve; branch
+        # admittances are cached below for post-solve line-flow constraints.
+        solver = TransmissionNRSparse(
+            Ybus=case.ybus,
+            P_inj=case.p_inj,
+            Q_inj=case.q_inj,
+            slack_idx=case.slack_idx,
+            pv_idx=case.pv_idx,
+            pq_idx=case.pq_idx,
+            V_mag_init=case.v_mag_init,
+            Theta_init=case.theta_init,
+        )
+        line_limit = 0.0 if line_mva_limit is None else float(line_mva_limit)
+        return cls(
+            case_name=str(case_name),
+            connection_bus=connection_bus_id,
+            connection_bus_idx=connection_bus_idx,
+            base_mva=float(case.base_mva),
+            fixed_load_mw=fixed_load_mw,
+            distribution_power_scale=float(distribution_power_scale),
+            v_min=float(v_min),
+            v_max=float(v_max),
+            line_mva_limit=line_limit,
+            episode_length=float(episode_length),
+            solver=solver,
+            branch_from=jax.device_put(jnp.asarray(case.branch_from, dtype=jnp.int32)),
+            branch_to=jax.device_put(jnp.asarray(case.branch_to, dtype=jnp.int32)),
+            branch_yff=jax.device_put(jnp.asarray(case.branch_yff, dtype=jnp.complex128)),
+            branch_yft=jax.device_put(jnp.asarray(case.branch_yft, dtype=jnp.complex128)),
+            branch_ytf=jax.device_put(jnp.asarray(case.branch_ytf, dtype=jnp.complex128)),
+            branch_ytt=jax.device_put(jnp.asarray(case.branch_ytt, dtype=jnp.complex128)),
+            p_inj_base=jax.device_put(jnp.asarray(case.p_inj, dtype=jnp.float64)),
+            q_inj_base=jax.device_put(jnp.asarray(case.q_inj, dtype=jnp.float64)),
+            pv_idx=jax.device_put(jnp.asarray(case.pv_idx, dtype=jnp.int32)),
+            pq_idx=jax.device_put(jnp.asarray(case.pq_idx, dtype=jnp.int32)),
+            voltage_constraint_idx=jax.device_put(jnp.asarray(case.pq_idx, dtype=jnp.int32)),
+        )
+
+    def _branch_mva(self, v_mag: chex.Array, theta: chex.Array) -> chex.Array:
+        v_complex = v_mag * jnp.exp(1j * theta)
+        vf = v_complex[self.branch_from]
+        vt = v_complex[self.branch_to]
+        i_from = self.branch_yff * vf + self.branch_yft * vt
+        i_to = self.branch_ytf * vf + self.branch_ytt * vt
+        s_from = self.base_mva * vf * jnp.conj(i_from)
+        s_to = self.base_mva * vt * jnp.conj(i_to)
+        return jnp.maximum(jnp.abs(s_from), jnp.abs(s_to)).astype(jnp.float32)
+
+    def step(self, distribution_slack_p_kw: chex.Array, num_iterations: int = 10) -> BlockStepResult:
+        # Convert feeder slack import from kW to scaled MW before applying it to
+        # transmission P injection.
+        distribution_p_mw = jnp.asarray(distribution_slack_p_kw, dtype=jnp.float64) / 1000.0
+        scaled_distribution_p_mw = distribution_p_mw * self.distribution_power_scale
+        p_inj = self.p_inj_base
+        # Solver convention is P_inj = generation - load. The feeder replaces
+        # the selected fixed load, so first remove that fixed load from the base
+        # case, then subtract the dynamic feeder import.
+        p_inj = p_inj.at[self.connection_bus_idx].add(self.fixed_load_mw / self.base_mva)
+        p_inj = p_inj.at[self.connection_bus_idx].add(-scaled_distribution_p_mw / self.base_mva)
+
+        v_batch, theta_batch, _ = self.solver.solve_batch(
+            p_inj[jnp.newaxis, :],
+            self.q_inj_base[jnp.newaxis, :],
+            num_iterations=int(num_iterations),
+            use_vmap=True,
+        )
+        v_mag = v_batch[0]
+        theta = theta_batch[0]
+        branch_mva = self._branch_mva(v_mag, theta)
+        max_line_mva = jnp.max(branch_mva)
+
+        # PV/slack voltage magnitudes are fixed by transmission setpoints; only
+        # PQ buses contribute to the RL-facing voltage safety signal.
+        v_constraint = v_mag[self.voltage_constraint_idx]
+        voltage_vio = (
+            jnp.max(jax.nn.relu(self.v_min - v_constraint))
+            + jnp.max(jax.nn.relu(v_constraint - self.v_max))
+        ).astype(jnp.float32)
+        voltage_den = jnp.maximum(
+            jnp.asarray((self.v_max - self.v_min) / 2.0 * self.episode_length, dtype=jnp.float32),
+            jnp.asarray(1e-6, dtype=jnp.float32),
+        )
+        normalised_voltage_vio = (voltage_vio / voltage_den).astype(jnp.float32)
+
+        if self.line_mva_limit > 0:
+            # Lineflow violation is reported in MVA and normalised over one episode.
+            line_vio = jax.nn.relu(max_line_mva - self.line_mva_limit).astype(jnp.float32)
+            normalised_line_vio = (
+                line_vio
+                / jnp.asarray(self.line_mva_limit * self.episode_length, dtype=jnp.float32)
+            ).astype(jnp.float32)
+        else:
+            line_vio = jnp.asarray(0.0, dtype=jnp.float32)
+            normalised_line_vio = jnp.asarray(0.0, dtype=jnp.float32)
+
+        return BlockStepResult(
+            next_phys_state=(v_mag.astype(jnp.float32), theta.astype(jnp.float32), branch_mva),
+            reward=jnp.asarray(0.0, dtype=jnp.float32),
+            net_load_contrib=scaled_distribution_p_mw.astype(jnp.float32),
+            actual_power=max_line_mva.astype(jnp.float32),
+            raw_voltage_vio=voltage_vio,
+            raw_substation_power_vio=line_vio,
+            normalised_voltage_vio=normalised_voltage_vio,
+            normalised_substation_power_vio=normalised_line_vio,
         )
 
 
