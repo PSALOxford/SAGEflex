@@ -38,6 +38,18 @@ class BaseEpisodeProvider:
         split = self.split
         block_order = self._split_orders[split]
         block_ptr = self._split_ptrs[split]
+        batch_size = int(self.episodes_per_batch)
+
+        if batch_size > len(block_order):
+            if not hasattr(self, "rng"):
+                raise AttributeError("rng must be defined by provider subclasses.")
+            if len(block_order) == 0:
+                raise StopIteration
+            sampled_block_ids = np.asarray(
+                self.rng.choice(block_order, size=batch_size, replace=True),
+                dtype=np.int32,
+            )
+            return self._build_batch_from_block_ids(sampled_block_ids)
 
         accumulated_data: dict[str, list[np.ndarray]] = {}
 
@@ -73,6 +85,30 @@ class BaseEpisodeProvider:
             batch[signal_name] = jax.device_put(jnp.asarray(contiguous_numpy))
 
         self._split_ptrs[split] = block_ptr
+        return batch
+
+    def _build_batch_from_block_ids(self, block_ids: np.ndarray) -> EpisodeBatch:
+        accumulated_data: dict[str, list[np.ndarray]] = {}
+        for block_id in block_ids:
+            episode = self.read_episode_by_block_id(int(block_id))
+            for signal_name, time_slice in episode.items():
+                if signal_name not in accumulated_data:
+                    accumulated_data[signal_name] = []
+                accumulated_data[signal_name].append(time_slice)
+
+        batch: EpisodeBatch = {}
+        for signal_name, episodes_list in accumulated_data.items():
+            stacked = np.stack(episodes_list, axis=0)
+            if stacked.ndim == 3:
+                transposed = np.transpose(stacked, (0, 2, 1))
+                contiguous_numpy = np.ascontiguousarray(transposed, dtype=np.float32)
+            elif stacked.ndim == 2:
+                contiguous_numpy = np.ascontiguousarray(stacked, dtype=np.float32)
+            else:
+                raise ValueError(
+                    f"Unsupported episode tensor rank for [{signal_name}]: {stacked.ndim}"
+                )
+            batch[signal_name] = jax.device_put(jnp.asarray(contiguous_numpy))
         return batch
 
     def read_episode_by_block_id(self, block_id: int) -> dict[str, np.ndarray]:
@@ -198,6 +234,14 @@ class BaseEpisodeProvider:
                 f"Unsupported split {split!r}. Expected one of: train, test, validation."
             )
         return split_normalized
+
+    def get_split_episode_count(self, split: str = "train") -> int:
+        if not hasattr(self, "_split_epoch_blocks"):
+            raise AttributeError(
+                "Episode split state has not been configured yet."
+            )
+        normalized_split = self._normalize_split_name(split)
+        return int(self._split_epoch_blocks[normalized_split].size)
 
     def set_split(self, split: str) -> None:
         self.split = self._normalize_split_name(split)
