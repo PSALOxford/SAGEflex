@@ -3,11 +3,9 @@
 Training runner.
 
 Usage:
-    uv run src/train.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/
+    uv run src/train.py --config conf/ippo_hems_smoke_2node.py
 e.g.
-    uv run src/train.py --config conf/ippo_hems.py --data-path src/sageflex/data/envs/example_2_nodes_csv/
-or (if data_path is specified in config):
-    uv run src/train.py --config conf/ippo_hems.py
+    uv run src/train.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/
 """
 
 import argparse
@@ -25,6 +23,9 @@ from sageflex.algorithms.primal_dual_marl import (
     get_active_constraint_weights,
 )
 from sageflex.data.providers import GrainEpisodeProvider, InMemoryEpisodeProvider
+from sageflex.data.envs.generate_synthetic_6node_csv_data import (
+    build_example_6_node_dataset,
+)
 from sageflex.data.validation.validator import (
     ValidationReport,
     validate_dataset,
@@ -84,6 +85,15 @@ def main():
             "Defaults to <data-path>/artifacts or manifest-declared artifacts path."
         ),
     )
+    parser.add_argument(
+        "--generate-example-6-node-data",
+        action="store_true",
+        default=False,
+        help=(
+            "Generate src/sageflex/data/envs/example_6_nodes_csv if the configured "
+            "data path points there and the directory is missing."
+        ),
+    )
     args = parser.parse_args()
 
     config = load_config(args.config)
@@ -111,6 +121,12 @@ def main():
         )
     if isinstance(config.data_path, str):
         config.data_path = Path(config.data_path)
+    should_build_example_6 = Path(config.data_path).name == "example_6_nodes_csv" and (
+        args.generate_example_6_node_data or not Path(config.data_path).is_dir()
+    )
+    if should_build_example_6:
+        print(f"Generating dataset at {config.data_path}...")
+        build_example_6_node_dataset(config.data_path)
     if not Path(config.data_path).is_dir():
         raise NotADirectoryError(
             f"Data path {config.data_path} does not exist or is not a directory."

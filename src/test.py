@@ -3,9 +3,9 @@
 Evaluation runner: loads a trained model, runs consecutive-day evaluation, and plots a rollout.
 
 Usage:
-    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/ --model outputs/rl/checkpoints/<stem>.msgpack
+    uv run src/test.py --config conf/ippo_hems_smoke_2node.py --no-validate --model outputs/rl/checkpoints/<stem>.msgpack
 e.g.
-    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path src/sageflex/data/envs/example_2_nodes_csv/ --model outputs/rl/checkpoints/<stem>.msgpack
+    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --no-validate --data-path path/to/data/ --model outputs/rl/checkpoints/<stem>.msgpack
 """
 
 import argparse
