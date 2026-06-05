@@ -19,7 +19,7 @@ uv run src/train.py \
   --config conf/ippo_hems.py \
   --generate-example-6-node-data \
   --data-path src/sageflex/data/envs/example_6_nodes_csv \
-  --no-validate
+  --validation none
 ```
 
 ## Configuration files
@@ -174,9 +174,13 @@ uv run python src/train.py \
 ```
 
 This runner:
-- validates the dataset before training (unless `--no-validate`)
+- validates the raw CSV dataset before training (default `--validation basic`)
+- use `--validation full` for the slower row-by-row schema scan
+- use `--validation none` to skip raw CSV validation entirely
+- `--episode-provider grain` skips raw CSV validation and validates the artifact manifest when the provider is constructed
 - reads `manifest.json` for `episode_length`
 - injects an episode provider into the training config.
+- See [Data Validation](data-validation.md) for the mode breakdown.
 
 ### In-memory provider
 
@@ -213,7 +217,9 @@ uv run python src/train.py \
   --artifacts-dir /abs/path/to/artifacts
 ```
 
-**Note**: the Google Grain provider is not currently compatible with the `artifact/` data format. Use the in-memory provider for validation of smaller CSV datasets, and the Grain provider for larger datasets where memory usage is a concern.
+**Note**: the Grain provider reads the training-store artifact directory, not the raw CSV files. Use the in-memory provider when you want to validate or load the CSV dataset directly.
+
+The validation mode only covers the raw CSV dataset for `inmemory` runs. If you use `--episode-provider grain`, the runner skips raw CSV validation, uses the artifact manifest as the source of truth, and still needs a built training-store artifact directory. The raw CSV files are not consulted in this mode; the run can still fail later if the artifacts are missing or stale.
 
 ## Troubleshooting
 
