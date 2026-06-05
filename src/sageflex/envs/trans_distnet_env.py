@@ -14,6 +14,7 @@ from flax import struct
 from .distnet_env import DistNetEnv, EnvParams as DistNetEnvParams, State
 from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockTransmissionNetwork
 from .registry import register_env
+from ..data.providers import BaseEpisodeProvider
 
 
 @struct.dataclass
@@ -50,6 +51,7 @@ class TransDistNetEnv(DistNetEnv):
         env_params: EnvParams = EnvParams(),
         action_type: str = "continuous",
         action_nbins: int = 5,
+        episode_provider: BaseEpisodeProvider | None = None,
         transmission_case: str = "case14",
         transmission_connection_bus: int = 10,
         transmission_num_iterations: int = 10,
@@ -69,6 +71,7 @@ class TransDistNetEnv(DistNetEnv):
             env_params=env_params,
             action_type=action_type,
             action_nbins=action_nbins,
+            episode_provider=episode_provider,
         )
         self.distribution_network = self.network
         self.transmission_case = str(transmission_case)
@@ -211,7 +214,6 @@ class TransDistNetEnv(DistNetEnv):
         agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
 
         t_safe = jnp.clip(state.t + 1, 0, self.episode_length - 1)
-        d_safe = state.data_idx
 
         non_zero_idx = self.distribution_network.non_zero_idx
         v_valid = v_mag[non_zero_idx]
@@ -220,13 +222,13 @@ class TransDistNetEnv(DistNetEnv):
         v_C = jnp.where(non_zero_idx % 3 == 2, v_valid, jnp.nan)
 
         next_state = self._build_state(
-            data_idx=state.data_idx,
+            episode_batch_idx=state.episode_batch_idx,
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=next_soc,
             indoor_temp=next_indoor_temp,
             gen_p=next_gen_p,
-            outdoor_temp=self.outdoor_temp_profile[d_safe, :, t_safe],
+            outdoor_temp=state.outdoor_temp_ts[:, t_safe],
             sub_power=substation_power,
             v_min_A=jnp.nanmin(v_A),
             v_max_A=jnp.nanmax(v_A),
@@ -235,10 +237,15 @@ class TransDistNetEnv(DistNetEnv):
             v_min_C=jnp.nanmin(v_C),
             v_max_C=jnp.nanmax(v_C),
             line_load=line_load,
-            demand=self.demand_profile[d_safe, :, t_safe],
-            solar=self.solar_profile[d_safe, :, t_safe],
-            p_imp=self.import_price[d_safe, :, t_safe],
-            p_exp=self.export_price[d_safe, :, t_safe],
+            demand=state.demand_ts[:, t_safe],
+            solar=state.solar_ts[:, t_safe],
+            p_imp=state.p_imp_ts[:, t_safe],
+            p_exp=state.p_exp_ts[:, t_safe],
+            demand_ts=state.demand_ts,
+            solar_ts=state.solar_ts,
+            p_imp_ts=state.p_imp_ts,
+            p_exp_ts=state.p_exp_ts,
+            outdoor_temp_ts=state.outdoor_temp_ts,
         )
 
         done = next_state.t >= self.episode_length

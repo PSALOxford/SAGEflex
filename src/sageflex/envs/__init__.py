@@ -35,7 +35,7 @@ def make_training_env(config, mode: str):
         test_prop=config.test_prop,
         action_type=config.action_type,
         action_nbins=config.action_nbins,
-        episode_provider=config.episode_provider,
+        episode_provider=getattr(config, "episode_provider", None),
     )
     common_kwargs.update(dict(getattr(config, "env_kwargs", {}) or {}))
 

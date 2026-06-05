@@ -2,7 +2,9 @@ import numpy as np
 import pytest
 import jax
 import jax.numpy as jnp
+from pathlib import Path
 
+from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.env_blocks import BlockTransmissionNetwork
 from sageflex.envs import make_training_env
 from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
@@ -18,6 +20,41 @@ def _battery_cfg():
     }
 
 
+class _DummyEpisodeProvider(BaseEpisodeProvider):
+    def __init__(self):
+        super().__init__()
+        self.episodes_per_batch = 1
+        self.num_devices = 1
+        self._batch = {
+            "import_price": jnp.array([[[0.5]]], dtype=jnp.float32),
+            "export_price": jnp.array([[[0.25]]], dtype=jnp.float32),
+            "demand": jnp.array([[[1.0]]], dtype=jnp.float32),
+            "solar": jnp.array([[[0.0]]], dtype=jnp.float32),
+            "temperature": jnp.array([[[15.0]]], dtype=jnp.float32),
+        }
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return self._batch
+
+    def get_normalization_stats(self, split: str | None = None):
+        del split
+        zeros = jnp.array([0.0], dtype=jnp.float32)
+        ones = jnp.array([1.0], dtype=jnp.float32)
+        return {
+            "import_price_min": zeros,
+            "import_price_max": ones,
+            "export_price_min": zeros,
+            "export_price_max": ones,
+            "net_demand_min": zeros,
+            "net_demand_max": ones,
+            "outdoor_temp_min": zeros,
+            "outdoor_temp_max": ones,
+        }
+
+
 def _env():
     return TransDistNetEnv(
         agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
@@ -26,12 +63,14 @@ def _env():
         data_size=2,
         mode="test",
         env_params=EnvParams(capacity_scaler=1.0),
+        episode_provider=_DummyEpisodeProvider(),
     )
 
 
 def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     env = _env()
-    obs, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    env.set_active_episode_batch(next(iter(env.episode_provider)))
+    obs, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {"home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32)}
     obs, state, rewards, dones, infos = env.step_env(jax.random.PRNGKey(1), state, actions)
 
@@ -98,6 +137,7 @@ def test_make_training_env_can_select_trans_distnet_without_renaming_feeder():
         test_prop = 0.0
         action_type = "continuous"
         action_nbins = 5
+        episode_provider = _DummyEpisodeProvider()
         env_kwargs = {"hours": 1, "dt": 1.0}
 
     env = make_training_env(Config(), mode="test")
