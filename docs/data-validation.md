@@ -21,18 +21,22 @@ because raw CSV validation no longer applies.
 - Checks:
   - manifest schema
   - required files
-  - required signal mappings / canonical columns
-  - device-set consistency across required signals
-  - basic numeric checks with vectorized pandas operations
-  - basic time parsing and monotonicity checks
-  - overlap / episode coverage checks
+  - required signal mappings and canonical columns
+  - device count and device-set consistency across required signals
+  - numeric dtype coercion plus NaN / infinite / negative checks where relevant
+  - vectorized time parsing and axis checks
+  - monotonicity and overlap / episode coverage checks
 - Does not run per-row JSON Schema validation.
+
+In other words, `basic` covers the dataset shape and core data-quality checks that can be expressed as columnar operations. It does not inspect each row against the per-signal JSON Schema.
 
 ### `full`
 
 - Runs everything in `basic`.
 - Adds the slow row-by-row JSON Schema scan for each required signal.
 - Intended for dataset QA, debugging, and schema enforcement.
+
+`full` is the same as `basic` for manifest, file, mapping, device, numeric, and time checks. The only added work is the row-by-row schema validation pass.
 
 ## What Each Mode Does Not Cover
 
