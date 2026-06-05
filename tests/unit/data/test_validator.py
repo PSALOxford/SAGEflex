@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pytest
 
 from sageflex.data.validation import validator as validator_module
 
@@ -203,6 +204,79 @@ def test_validator_uses_default_manifest_when_missing(tmp_path: Path):
 
     assert not any("Missing required file [manifest.json]" in e for e in report.errors)
     assert any("using fallback" in w for w in report.warnings)
+
+
+def test_validator_basic_accepts_smoke_dataset():
+    dataset = Path("src/sageflex/data/envs/example_2_nodes_csv")
+    agent_configs = _load_agent_configs(Path("conf/ippo_hems_smoke_2node.py"))
+
+    report = validator.validate_dataset(dataset, agent_configs=agent_configs)
+
+    assert report.ok
+    assert report.summary["total_devices"] == 2
+
+
+def test_validator_basic_rejects_missing_manifest_without_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_manifest_no_fallback")
+    (dataset / "manifest.json").unlink()
+    monkeypatch.setattr(validator, "DEFAULT_MANIFEST_FILE", "definitely_missing.json")
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+
+    assert not report.ok
+    assert any("Missing required file [manifest.json]" in e for e in report.errors)
+
+
+def test_validator_basic_rejects_wrong_device_count(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "wrong_device_count")
+    demand_path = dataset / "demand.csv"
+    demand_df = pd.read_csv(demand_path)
+    demand_df = demand_df[demand_df["device_id"] == "house_1"]
+    demand_df.to_csv(demand_path, index=False)
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+
+    assert not report.ok
+    assert any("Device count mismatch" in e for e in report.errors)
+
+
+def test_validator_basic_rejects_non_numeric_time_values(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "bad_time_values")
+    demand_path = dataset / "demand.csv"
+    demand_df = pd.read_csv(demand_path)
+    demand_df["time_idx"] = demand_df["time_idx"].astype(object)
+    demand_df.loc[0, "time_idx"] = "bad"
+    demand_df.to_csv(demand_path, index=False)
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+
+    assert not report.ok
+    assert any("Time parse error" in e and "not a numeric index" in e for e in report.errors)
+
+
+def test_validator_full_validate_still_runs_row_by_row_schema_checks(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "full_validate_schema")
+    for csv_name in ("import_price.csv", "export_price.csv", "demand.csv", "solar.csv"):
+        csv_path = dataset / csv_name
+        df = pd.read_csv(csv_path)
+        df["device_id"] = df["device_id"].replace(
+            {"house_1": 1.5, "house_2": 2.5}
+        )
+        df.to_csv(csv_path, index=False)
+
+    basic_report = validator.validate_dataset(
+        dataset, agent_configs=_default_agent_configs()
+    )
+    assert basic_report.ok
+
+    full_report = validator.validate_dataset(
+        dataset, agent_configs=_default_agent_configs(), full_validate=True
+    )
+
+    assert not full_report.ok
+    assert any("Schema error" in e for e in full_report.errors)
 
 
 def test_each_toy_dataset_has_standalone_agent_config() -> None:
