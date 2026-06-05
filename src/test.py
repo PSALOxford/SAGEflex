@@ -3,9 +3,13 @@
 Evaluation runner: loads a trained model, runs consecutive-day evaluation, and plots a rollout.
 
 Usage:
-    uv run src/test.py --config conf/ippo_hems_smoke_2node.py --no-validate --model outputs/rl/checkpoints/<stem>.msgpack
+    uv run src/test.py --config conf/ippo_hems_smoke_2node.py --model outputs/rl/checkpoints/<stem>.msgpack
 e.g.
-    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --no-validate --data-path path/to/data/ --model outputs/rl/checkpoints/<stem>.msgpack
+    uv run src/test.py --config conf/prdl_mappo_het_ieee13.py --data-path path/to/data/ --model outputs/rl/checkpoints/<stem>.msgpack
+Use `--validation full` to restore the slower row-by-row schema scan, or
+`--validation none` to skip timeseries validation entirely.
+`--episode-provider grain` skips raw CSV validation and uses the artifact
+manifest instead.
 """
 
 import argparse
@@ -23,18 +27,15 @@ from sageflex.algorithms.ippo import (
     init_policy_params,
 )
 from sageflex.algorithms.primal_dual_marl import (
+    actions_to_env_dict,
     MARLPolicy,
     TRAINER_NAME as PRIMAL_DUAL_TRAINER_NAME,
     build_type_signature_one_hot,
     get_active_constraint_weights,
     make_critic_obs,
     stack_agent_obs,
-    actions_to_env_dict,
 )
-from sageflex.data.providers import (
-    InMemoryEpisodeProvider,
-    # GrainEpisodeProvider,
-)
+from sageflex.data.runner_support import build_episode_provider, resolve_validation_mode
 from sageflex.data.validation.validator import (
     ValidationReport,
     validate_dataset,
@@ -81,76 +82,136 @@ def main():
         help="Skip loading checkpoint; evaluate randomly-initialised weights as baseline",
     )
     parser.add_argument(
-        "--no-validate",
-        action="store_true",
-        default=False,
-        help="Skip timseries data validation before testing (not recommended)",
+        "--validation",
+        type=str,
+        choices=("none", "basic", "full"),
+        default="basic",
+        help=(
+            "Validation mode for the dataset: "
+            "'none' skips timeseries validation and only loads the manifest, "
+            "'basic' runs the fast vectorized checks, and "
+            "'full' adds the slow row-by-row schema scan."
+        ),
+    )
+    parser.add_argument(
+        "--episode-provider",
+        type=str,
+        choices=("inmemory", "grain"),
+        default="inmemory",
+        help=(
+            "Episode provider backend. "
+            "'inmemory' reads the canonical dataset into RAM; "
+            "'grain' reads from artifacts built via src/sageflex/data/build_training_store.py."
+        ),
+    )
+    parser.add_argument(
+        "--artifacts-dir",
+        type=Path,
+        required=False,
+        default=None,
+        help=(
+            "Optional path to artifacts directory for grain provider. "
+            "Defaults to <data-path>/artifacts or manifest-declared artifacts path."
+        ),
     )
     args = parser.parse_args()
+    effective_validation = resolve_validation_mode(
+        args.validation, args.episode_provider
+    )
 
     config = load_config(args.config)
     print(f"Config: {args.config}")
     print(f"Model:  {'[random init]' if args.force_random_policy else args.model}")
 
-    # Validate timeseries data before testing
-    if not args.no_validate:
-        print(f"Validating timeseries data at {args.data_path}...")
-        val_t0 = time.perf_counter()
-        report = validate_dataset(args.data_path, agent_configs=config.agent_configs)
-        val_secs = time.perf_counter() - val_t0
-        if report.ok:
-            print(f"Dataset validation passed. ({val_secs:.2f}s)")
-            if report.warnings:
-                print("Validation warnings:")
-                for warning in report.warnings:
-                    print(f"  - {warning}")
-        else:
-            print(f"Dataset validation failed after {val_secs:.2f}s with errors:")
-            for error in report.errors:
-                print(f"  - {error}")
-            raise ValueError(
-                "Dataset validation failed. Please fix the errors and try again."
-            )
-    else:
-        print(
-            "Skipping timeseries data validation as per --no-validate flag (not recommended)"
-        )
-        print("Still validating manifest.json schema...")
-        report = ValidationReport()
-        manifest_path = args.data_path / "manifest.json"
-
-        if not manifest_path.is_file():
-            raise FileNotFoundError(f"Manifest file not found at {manifest_path}")
-
-        with manifest_path.open("r", encoding="utf-8") as f:
-            import json
-
-            manifest_dict = json.load(f)
-
-        validate_manifest_schema(report=report, manifest=manifest_dict)
-
-        if report.errors:
-            print("Manifest validation failed with errors:")
-            for error in report.errors:
-                print(f"  - {error}")
-            raise ValueError(
-                "Manifest validation failed. Please fix the errors and try again."
-            )
-        else:
-            print("Manifest validation passed.")
-
-    manifest = report.manifest
-
-    # Setup EpisodeProver and add to ``config``
     num_devices = sum(
         len(agent_cfg.get("devices", [])) for agent_cfg in config.agent_configs
     )
-    config.episode_provider = InMemoryEpisodeProvider(
-        num_devices=num_devices,
-        episodes_per_batch=config.episodes_per_batch,
-        episode_length=int(manifest["episode_length"]),
-        data_path=args.data_path,
-    )
+    if args.episode_provider == "grain":
+        if args.validation == "none":
+            print(
+                "Skipping raw CSV validation because --episode-provider grain "
+                "uses artifact-backed .npy data. The Grain provider validates "
+                "the artifacts manifest instead."
+            )
+        else:
+            print(
+                f"Overriding --validation {args.validation!r} to 'none' because "
+                "--episode-provider grain uses artifact-backed .npy data. The "
+                "Grain provider validates the artifacts manifest instead."
+            )
+        config.episode_provider = build_episode_provider(
+            provider_name="grain",
+            data_path=args.data_path,
+            episodes_per_batch=config.episodes_per_batch,
+            num_devices=num_devices,
+            episode_length=None,
+            artifacts_dir=args.artifacts_dir,
+        )
+        manifest = config.episode_provider.manifest
+    else:
+        # Validate timeseries data before testing
+        if effective_validation != "none":
+            print(
+                f"Validating timeseries data at {args.data_path} "
+                f"with {effective_validation} validation..."
+            )
+            val_t0 = time.perf_counter()
+            report = validate_dataset(
+                args.data_path,
+                agent_configs=config.agent_configs,
+                full_validate=effective_validation == "full",
+            )
+            val_secs = time.perf_counter() - val_t0
+            if report.ok:
+                print(f"Dataset validation passed. ({val_secs:.2f}s)")
+                if report.warnings:
+                    print("Validation warnings:")
+                    for warning in report.warnings:
+                        print(f"  - {warning}")
+            else:
+                print(f"Dataset validation failed after {val_secs:.2f}s with errors:")
+                for error in report.errors:
+                    print(f"  - {error}")
+                raise ValueError(
+                    "Dataset validation failed. Please fix the errors and try again."
+                )
+        else:
+            print(
+                "Skipping timeseries data validation as per --validation none "
+                "(not recommended)"
+            )
+            print("Still validating manifest.json schema...")
+            report = ValidationReport()
+            manifest_path = args.data_path / "manifest.json"
+
+            if not manifest_path.is_file():
+                raise FileNotFoundError(f"Manifest file not found at {manifest_path}")
+
+            with manifest_path.open("r", encoding="utf-8") as f:
+                import json
+
+                manifest_dict = json.load(f)
+
+            validate_manifest_schema(report=report, manifest=manifest_dict)
+
+            if report.errors:
+                print("Manifest validation failed with errors:")
+                for error in report.errors:
+                    print(f"  - {error}")
+                raise ValueError(
+                    "Manifest validation failed. Please fix the errors and try again."
+                )
+            else:
+                print("Manifest validation passed.")
+
+        manifest = report.manifest
+        config.episode_provider = build_episode_provider(
+            provider_name="inmemory",
+            data_path=args.data_path,
+            episodes_per_batch=config.episodes_per_batch,
+            num_devices=num_devices,
+            episode_length=int(manifest["episode_length"]),
+        )
 
     env = make_training_env(config, mode="test")
     agent_names = tuple(env.agents)
