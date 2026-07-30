@@ -98,6 +98,36 @@ def actions_to_env_dict(agent_names, actions: jax.Array) -> dict:
     return {name: actions[i] for i, name in enumerate(agent_names)}
 
 
+def slice_episode_step(episode_data: dict, time_index: jax.Array | int) -> dict:
+    """Read one compact timestep from ``type -> signal -> (..., P, T)`` arrays."""
+    return jax.tree.map(
+        lambda values: jax.lax.dynamic_index_in_dim(
+            values,
+            time_index,
+            axis=-1,
+            keepdims=False,
+        ),
+        episode_data,
+    )
+
+
+def episode_next_time_indices(
+    *,
+    num_steps: int,
+    episode_length: int,
+) -> jax.Array:
+    """Return int32 ``(num_steps,)`` indices for successive exogenous inputs.
+
+    An episode starts from compact timestep zero. Each transition receives the
+    following timestep; indices at the episode boundary reuse the last
+    available exogenous values.
+    """
+    return jnp.minimum(
+        jnp.arange(1, num_steps + 1, dtype=jnp.int32),
+        jnp.asarray(episode_length - 1, dtype=jnp.int32),
+    )
+
+
 # ---------------------------------------------------------------------------
 # Gaussian policy helpers
 # ---------------------------------------------------------------------------

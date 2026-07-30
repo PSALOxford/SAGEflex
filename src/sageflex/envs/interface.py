@@ -52,8 +52,9 @@ def validate_env(env: Any) -> None:
         env.agents                   # list[str]  — one name per agent
         env.num_agents               # int > 0
         env.action_spaces            # dict[str, Space]  — Space must have .shape
-        env.reset(key)               # -> (obs_dict, state)
-        env.step_env(key, state, actions)  # -> (obs, state, rewards, dones, info)
+        env.reset(key, episode_step)  # -> (obs_dict, state)
+        env.step_env(key, state, actions, next_episode_step)
+                                       # -> (obs, state, rewards, dones, info)
         env.get_obs(state)           # -> dict[str, Array]
 
         env.agent_constraint_names   # list[str]  — per-agent constraint keys
@@ -119,12 +120,13 @@ def validate_env(env: Any) -> None:
     # --- required methods ---
     _check_callable(
         env, "reset",
-        "(key: jax.Array) -> (obs_dict: dict[str, Array], state)",
+        "(key: jax.Array, episode_step) -> (obs_dict: dict[str, Array], state)",
         issues,
     )
     _check_callable(
         env, "step_env",
-        "(key: jax.Array, state, actions: dict[str, Array]) -> (obs, state, rewards, dones, info)",
+        "(key: jax.Array, state, actions: dict[str, Array], next_episode_step) "
+        "-> (obs, state, rewards, dones, info)",
         issues,
     )
     _check_callable(

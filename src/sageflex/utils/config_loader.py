@@ -33,25 +33,33 @@ def _load_raw_config(config_path: str) -> dict[str, Any]:
 
 
 def _populate_dataclass(config_cls: type[ConfigT], raw_config: dict[str, Any]) -> ConfigT:
-    if "episodes_per_batch" not in raw_config:
-        if "batch_size" in raw_config:
-            raw_config = {**raw_config, "episodes_per_batch": raw_config["batch_size"]}
-        elif "num_envs" in raw_config:
-            raw_config = {**raw_config, "episodes_per_batch": raw_config["num_envs"]}
-
     config = config_cls()
     field_names = {field.name for field in fields(config_cls)}
+    unknown_fields = sorted(set(raw_config) - field_names)
+    if unknown_fields:
+        raise ValueError(f"Unknown config fields: {unknown_fields}")
     for key, value in raw_config.items():
-        if key in field_names:
-            setattr(config, key, value)
+        setattr(config, key, value)
 
     if getattr(config, "agent_configs", None) is None:
         raise ValueError("config.agent_configs must be provided in the config file.")
 
-    if config.episodes_per_batch < 1:
+    if type(config.episodes_per_batch) is not int or config.episodes_per_batch < 1:
         if config.episodes_per_batch == 0:
             raise ValueError("config.episodes_per_batch must be set by the user.")
         raise ValueError("config.episodes_per_batch must be a positive integer.")
+
+    if type(config.episode_length) is not int or config.episode_length < 1:
+        raise ValueError("config.episode_length must be a positive integer.")
+
+    if not isinstance(config.device_data, dict) or not config.device_data:
+        raise ValueError("config.device_data must be a non-empty dict.")
+
+    config.data_storage = str(config.data_storage).strip().lower()
+    if config.data_storage not in {"auto", "memory", "disk"}:
+        raise ValueError(
+            "config.data_storage must be 'auto', 'memory', or 'disk'."
+        )
 
     config.algorithm = _normalize_algorithm_name(config.algorithm)
     if hasattr(config, "policy_variant"):

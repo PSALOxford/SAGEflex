@@ -71,7 +71,6 @@ def make_state(
         else jnp.asarray(outdoor_temp, dtype=jnp.float32)
     )
     return State(
-        episode_batch_idx=0,
         t=t,
         step_count=t,
         soc=soc,

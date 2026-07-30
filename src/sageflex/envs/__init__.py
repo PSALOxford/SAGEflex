@@ -31,8 +31,6 @@ def make_training_env(config, mode: str):
         agent_configs=config.agent_configs,
         mode=mode,
         network_name=network_name,
-        data_size=config.data_size,
-        test_prop=config.test_prop,
         action_type=config.action_type,
         action_nbins=config.action_nbins,
         episode_provider=getattr(config, "episode_provider", None),
@@ -40,6 +38,12 @@ def make_training_env(config, mode: str):
     common_kwargs.update(dict(getattr(config, "env_kwargs", {}) or {}))
 
     env = env_cls(**common_kwargs)
+    if int(env.episode_length) != int(config.episode_length):
+        raise ValueError(
+            f"config.episode_length={config.episode_length} does not match the "
+            f"environment horizon {env.episode_length}. Set env_kwargs['hours'] "
+            "and env_kwargs['dt'] consistently."
+        )
     validate_env(env)
     return env
 

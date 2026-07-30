@@ -7,8 +7,6 @@ from sageflex.envs.trans_distnet_env import EnvParams
 # The primal-dual trainer vmaps rollouts over batch_size, so this is the
 # number of parallel environment episodes collected per primal update.
 parallel_envs = 1
-profile_days = 4
-test_days = 2
 constraint_lrs = {
     "soc_step": 0.0,
     "soc_end": 0.0,
@@ -28,15 +26,29 @@ config = dict(
     action_type="continuous",
     action_nbins=5,
     seed=11,
+    episode_length=96,
+    device_data={
+        "battery": {
+            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
+            "shared": True,
+        },
+        "heat_pump": {
+            "path": "src/sageflex/data/envs/example_device_data/heat_pump.csv",
+            "shared": True,
+        },
+        "gen": {
+            "path": "src/sageflex/data/envs/example_device_data/gen.csv",
+            "shared": True,
+        },
+    },
     learning_rate=1e-3,
-    batch_size=parallel_envs,
+    episodes_per_batch=parallel_envs,
     num_dual_iterations=1,
     primal_steps_per_dual=1,
     ppo_epochs=1,
     num_minibatches=1,
     print_every=1,
-    data_size=profile_days,
-    test_prop=test_days / profile_days,
+    test_prop=4 / 8,
     algorithm_dir="rl",
     artifact_tag="smoke",
     constraint_lrs=constraint_lrs,

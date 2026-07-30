@@ -20,7 +20,6 @@ from ..networks.transmission_nr_sparse import (
 
 @struct.dataclass
 class State:
-    episode_batch_idx: int
     t: int
     step_count: int
     soc: jnp.ndarray
@@ -73,8 +72,8 @@ def interpretable_efficiency_curve(x: chex.Array, eta_1: float, eta_0: float, k:
     """
     Args:
         x: normalized power in [-1, 1]
-        eta_1: actual efficiency at full load (|x| = 1)
-        eta_0: actual efficiency close to zero power (|x| → 0)
+        eta_1: actual efficiency at full load (absolute x equals 1)
+        eta_0: actual efficiency close to zero power (absolute x approaches 0)
         k: decay-shape parameter; larger k keeps efficiency high over a wider range
 
     Returns:
@@ -453,7 +452,8 @@ class BlockHeatPump:
     ) -> BlockStepResult:
         """
         One-step thermal update with the discrete RC model:
-            T[k+1] = T[k] + dt/C * ((T_out[k]-T[k])/R + COP * P_hp[k])
+
+        ``T[k+1] = T[k] + dt/C * ((T_out[k]-T[k])/R + COP * P_hp[k])``
         """
         indoor_temp = jnp.asarray(indoor_temp, dtype=jnp.float32)
         outdoor_temp = jnp.asarray(outdoor_temp, dtype=jnp.float32)
@@ -536,7 +536,9 @@ class BlockHeatPump:
     ) -> BlockStepResult:
         """
         Global-state wrapper for coordinator environments.
+
         Expected state fields:
+
           - indoor_temp, outdoor_temp, demand, solar, p_imp, p_exp
           - temp_t_penalty_coeff
         """

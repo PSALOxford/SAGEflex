@@ -9,15 +9,29 @@ config = dict(
     action_type="continuous",
     action_nbins=5,
     seed=42,
+    episode_length=96,
+    device_data={
+        "battery": {
+            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
+            "shared": True,
+        },
+        "heat_pump": {
+            "path": "src/sageflex/data/envs/example_device_data/heat_pump.csv",
+            "shared": True,
+        },
+        "gen": {
+            "path": "src/sageflex/data/envs/example_device_data/gen.csv",
+            "shared": True,
+        },
+    },
     learning_rate=5e-4,
-    batch_size=500,
+    episodes_per_batch=500,
     num_dual_iterations=20,
     primal_steps_per_dual=30,
     ppo_epochs=80,
     num_minibatches=1,
     print_every=5,
-    data_size=396,
-    test_prop=31 / 396,
+    test_prop=2 / 8,
     algorithm_dir="rl",
     constraint_lrs={
         "soc_step": 150.0,

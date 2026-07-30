@@ -30,7 +30,6 @@ class EnvParams:
 class State:
     """Global System State"""
 
-    episode_batch_idx: int
     t: int
     step_count: int
     soc: chex.Array  # [N]
@@ -53,8 +52,6 @@ class SAGEflexBase(MultiAgentEnv):
         agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
-        data_size: int = 30,
-        test_prop: float = 0.2,
         mode: str = "train",
         network_seed: int = 42,
         network_name: str = "ieee13",
@@ -86,12 +83,20 @@ class SAGEflexBase(MultiAgentEnv):
         self.num_devices = len(agent_configs)
         self.device_agents = [f"device_{i}" for i in range(self.num_devices)]
 
-        self.data_size = data_size
-
         if self.episode_provider is None:
             raise ValueError(
                 "SAGEflexBase environments require an injected episode_provider of type BaseEpisodeProvider. "
                 "Set config.episode_provider before creating the trainer/env."
+            )
+        if int(self.episode_provider.num_devices) != self.num_devices:
+            raise ValueError(
+                f"EpisodeProvider has {self.episode_provider.num_devices} devices, "
+                f"but the environment config has {self.num_devices}."
+            )
+        if int(self.episode_provider.episode_length) != self.episode_length:
+            raise ValueError(
+                f"EpisodeProvider episode_length={self.episode_provider.episode_length} "
+                f"does not match the environment horizon {self.episode_length}."
             )
 
         # --- 2. Device Blocks ---
@@ -148,7 +153,9 @@ class SAGEflexBase(MultiAgentEnv):
     def init_devices(self, agent_configs: list[dict[str, Any]], action_type: str):
         """
         Build all device blocks from configs.
+
         Populates:
+
           - all_device_instances, batched_batteries, batched_heat_pumps, batched_gens
           - bat_indices, hp_indices, gen_indices
           - hp_setpoint_list, hp_deadband_list
@@ -190,8 +197,7 @@ class SAGEflexBase(MultiAgentEnv):
         self.all_device_instances = []
 
         for i, cfg in enumerate(agent_configs):
-            raw_type = cfg.get("type", "battery")
-            a_type = "heat_pump" if raw_type == "heatpump" else raw_type
+            a_type = str(cfg["type"])
             self.device_types_list.append(a_type)
 
             # Default action type from global if not in config
@@ -420,84 +426,6 @@ class SAGEflexBase(MultiAgentEnv):
             power_vals = power_vals.at[self.gen_indices].set(p)
 
         return power_vals
-
-    def generate_price_profile_simple(self) -> tuple[jnp.ndarray, jnp.ndarray]:
-        import_price = jnp.array(
-            [0.2] * 5
-            + [0.6] * 2
-            + [0.9] * 2
-            + [0.6] * 3
-            + [0.4] * 3
-            + [0.6] * 3
-            + [0.9] * 2
-            + [0.6] * 2
-            + [0.2] * 2
-        )
-        import_price = jnp.repeat(import_price, int(round(1 / self.dt)))
-        import_price = (
-            import_price.reshape(1, 1, -1)
-            .repeat(self.data_size, axis=0)
-            .repeat(self.num_devices, axis=1)
-            / 3
-        )
-        return import_price, import_price / 2
-
-    def generate_solar_profile_simple(self) -> jnp.ndarray:
-        # the output shape should be (Data, Agent, Time)
-        solar_profile = (
-            jnp.array(
-                [
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0,
-                    0,
-                    1,
-                    6,
-                    10,
-                    10,
-                    11,
-                    12,
-                    11,
-                    7,
-                    2,
-                    1,
-                    1,
-                    1,
-                    1,
-                    0.0,
-                    0.0,
-                    0.0,
-                ]
-            )
-            / 12
-        )
-        solar_profile = jnp.interp(
-            jnp.linspace(0, 23, self.episode_length), jnp.arange(24), solar_profile
-        )
-        solar_scaler = self.max_power_list.reshape([1, self.num_devices, 1]) * 1
-        base_curve = solar_profile.reshape([1, 1, self.episode_length])
-        solar_profile = base_curve * solar_scaler
-
-        profile_seed = int(getattr(self, "profile_seed", 42))
-        key = jax.random.PRNGKey(profile_seed + 101)
-        key_day, key_step = jax.random.split(key)
-
-        # Different weather per day and device
-        day_scale = jax.random.uniform(
-            key_day, shape=(self.data_size, self.num_devices, 1), minval=0.6, maxval=1.4
-        )
-        # Mild intra-day fluctuation
-        step_scale = jax.random.uniform(
-            key_step,
-            shape=(self.data_size, self.num_devices, self.episode_length),
-            minval=0.7,
-            maxval=1.3,
-        )
-        return solar_profile * day_scale * step_scale
 
     def _plot_rollout(
         self,

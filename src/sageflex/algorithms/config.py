@@ -1,7 +1,6 @@
 """Shared training configuration base for all SAGEflex algorithm trainers."""
 
 from dataclasses import dataclass, field
-from pathlib import Path
 
 from ..data.providers import BaseEpisodeProvider
 
@@ -35,6 +34,9 @@ class BaseTrainingConfig:
     episodes_per_batch: int = 0
     """Number of episodes per batch for training and/or evaluation."""
 
+    episode_length: int = 0
+    """Number of timesteps in each episode. Must match the environment horizon."""
+
     num_minibatches: int = 1
     """Number of minibatches per PPO epoch."""
 
@@ -44,11 +46,11 @@ class BaseTrainingConfig:
     print_every: int = 1
     """How often (in steps) to print training progress."""
 
-    data_size: int = 30
-    """Total number of data episodes available."""
-
     test_prop: float = 0.2
     """Fraction of episodes held out for evaluation."""
+
+    validation_prop: float = 0.0
+    """Fraction of episodes held out for validation."""
 
     algorithm_dir: str = "rl"
     """Subdirectory under ``outputs/`` where artefacts are saved."""
@@ -98,5 +100,8 @@ class BaseTrainingConfig:
     """EpisodeProvider instance responsible for loading and serving timeseries data
     in batches during training and evaluation."""
 
-    data_path: Path | str | None = None
-    """Path to directory containing training data."""
+    device_data: dict[str, dict] = field(default_factory=dict)
+    """One strict ``path``/``shared`` CSV configuration per used device type."""
+
+    data_storage: str = "auto"
+    """Compact data backing: ``"auto"``, ``"memory"``, or ``"disk"``."""

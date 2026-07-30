@@ -19,7 +19,7 @@ from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
 from ..jaxmarl_util.spaces import Box
-from .distnet_env import DistNetEnv, build_plot_demo_agent_configs
+from .distnet_env import DistNetEnv, EpisodeStep
 from .env_base import SAGEflexBase
 from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockNetworkSimple
 from .registry import register_env
@@ -40,9 +40,12 @@ class EnvParams:
 
 @struct.dataclass
 class State:
-    """Grouped-agent HEMS state matching DistNetEnv's public protocol."""
+    """Grouped-agent HEMS state matching DistNetEnv's public protocol.
 
-    episode_batch_idx: int
+    Device state and exogenous arrays are float32 with shape ``(D,)``. Network
+    summaries and penalty coefficients are scalar float32 values.
+    """
+
     t: int
     step_count: int
     soc: chex.Array
@@ -61,11 +64,6 @@ class State:
     solar: chex.Array
     p_imp: chex.Array
     p_exp: chex.Array
-    demand_ts: chex.Array
-    solar_ts: chex.Array
-    p_imp_ts: chex.Array
-    p_exp_ts: chex.Array
-    outdoor_temp_ts: chex.Array
     episode_length: int
     soc_t_penalty_coeff: float = 0.0
     soc_end_penalty_coeff: float = 0.0
@@ -105,8 +103,6 @@ class HEMS(DistNetEnv):
         agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
-        data_size: int = 30,
-        test_prop: float = 0.2,
         mode: str = "train",
         network_seed: int = 42,
         network_name: str = "hems",
@@ -121,7 +117,7 @@ class HEMS(DistNetEnv):
         Most users only need to touch:
         - ``agent_configs`` to decide which devices each home owns
         - ``env_params.substation_cap`` and ``substation_cap_reverse``
-        - ``data_size`` / ``test_prop`` / ``mode`` for dataset splits
+        - ``mode`` to choose the provider's train or test split
         """
         if agent_configs is None:
             raise ValueError(
@@ -163,10 +159,6 @@ class HEMS(DistNetEnv):
         self.agent_device_types = tuple(agent_device_types)
         self.agent_device_names = tuple(agent_device_names)
         self.device_to_agent = device_to_agent
-        self.agent_meter_device_idx = jnp.asarray(
-            [int(device_indices[0]) for device_indices in self.agent_device_indices],
-            dtype=jnp.int32,
-        )
         self.agent_action_dims = tuple(
             len(device_indices) for device_indices in self.agent_device_indices
         )
@@ -189,8 +181,6 @@ class HEMS(DistNetEnv):
             agent_configs=self.device_configs,
             hours=hours,
             dt=dt,
-            data_size=data_size,
-            test_prop=test_prop,
             mode=mode,
             network_seed=self.profile_seed,
             network_name=network_name,
@@ -276,7 +266,6 @@ class HEMS(DistNetEnv):
 
     def _build_state(
         self,
-        episode_batch_idx,
         t,
         step_count,
         soc,
@@ -295,15 +284,14 @@ class HEMS(DistNetEnv):
         solar,
         p_imp,
         p_exp,
-        demand_ts,
-        solar_ts,
-        p_imp_ts,
-        p_exp_ts,
-        outdoor_temp_ts,
     ) -> State:
+        # Input shapes:
+        # t, step_count: scalar ints
+        # soc, indoor_temp, gen_p, outdoor_temp, demand, solar, p_imp, p_exp:
+        # float32 (D,)
+        # sub_power, voltage summaries, line_load: scalar float32
         dtype = jnp.float32
         return State(
-            episode_batch_idx=episode_batch_idx,
             t=t,
             step_count=step_count,
             soc=jnp.asarray(soc, dtype=dtype),
@@ -322,11 +310,6 @@ class HEMS(DistNetEnv):
             solar=jnp.asarray(solar, dtype=dtype),
             p_imp=jnp.asarray(p_imp, dtype=dtype),
             p_exp=jnp.asarray(p_exp, dtype=dtype),
-            demand_ts=jnp.asarray(demand_ts, dtype=dtype),
-            solar_ts=jnp.asarray(solar_ts, dtype=dtype),
-            p_imp_ts=jnp.asarray(p_imp_ts, dtype=dtype),
-            p_exp_ts=jnp.asarray(p_exp_ts, dtype=dtype),
-            outdoor_temp_ts=jnp.asarray(outdoor_temp_ts, dtype=dtype),
             episode_length=self.episode_length,
             soc_t_penalty_coeff=self.soc_t_penalty_coeff,
             soc_end_penalty_coeff=self.soc_end_penalty_coeff,
@@ -346,6 +329,7 @@ class HEMS(DistNetEnv):
         key: chex.PRNGKey,
         state: State,
         actions: dict[str, chex.Array],
+        next_episode_step: EpisodeStep,
     ) -> tuple[dict[str, chex.Array], State, dict, dict[str, bool], dict[str, Any]]:
         """
         Execute one grouped-agent HEMS step.
@@ -400,13 +384,13 @@ class HEMS(DistNetEnv):
         total_raw_substation_vio_kW = res_network.raw_substation_power_vio
         normalised_substation_vio = res_network.normalised_substation_power_vio
 
-        agent_meter_imports = jax.nn.relu(agent_net_load_contribs)
-        agent_meter_exports = jax.nn.relu(-agent_net_load_contribs)
-        agent_p_imp = state.p_imp[self.agent_meter_device_idx]
-        agent_p_exp = state.p_exp[self.agent_meter_device_idx]
-        agent_energy_cost = (
-            agent_meter_imports * agent_p_imp - agent_meter_exports * agent_p_exp
+        # Each device is billed against its own configured tariff before costs
+        # are aggregated to agent order.
+        device_energy_cost = (
+            jax.nn.relu(buffers.net_load_contribs) * state.p_imp
+            - jax.nn.relu(-buffers.net_load_contribs) * state.p_exp
         ) * self.dt
+        agent_energy_cost = self._sum_devices_to_agents(device_energy_cost)
         agent_local_raw_cost = self._sum_devices_to_agents(buffers.local_raw_cost)
         agent_raw_cost = (agent_local_raw_cost + agent_energy_cost).astype(jnp.float32)
 
@@ -440,16 +424,16 @@ class HEMS(DistNetEnv):
         agent_raw_end_temp_vio = self._sum_devices_to_agents(raw_vios.temp_end)
         agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
 
-        t_safe = jnp.clip(state.t + 1, 0, self.episode_length - 1)
+        # Expand only the next compact step; episode time series stay outside State.
+        next_exogenous = self._global_exogenous_from_episode_step(next_episode_step)
         v_const = jnp.asarray(1.0, dtype=jnp.float32)
         next_state = self._build_state(
-            episode_batch_idx=state.episode_batch_idx,
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=next_soc,
             indoor_temp=next_indoor_temp,
             gen_p=next_gen_p,
-            outdoor_temp=state.outdoor_temp_ts[:, t_safe],
+            outdoor_temp=next_exogenous.outdoor_temp,
             sub_power=substation_power,
             v_min_A=v_const,
             v_max_A=v_const,
@@ -458,15 +442,10 @@ class HEMS(DistNetEnv):
             v_min_C=v_const,
             v_max_C=v_const,
             line_load=jnp.abs(substation_power),
-            demand=state.demand_ts[:, t_safe],
-            solar=state.solar_ts[:, t_safe],
-            p_imp=state.p_imp_ts[:, t_safe],
-            p_exp=state.p_exp_ts[:, t_safe],
-            demand_ts=state.demand_ts,
-            solar_ts=state.solar_ts,
-            p_imp_ts=state.p_imp_ts,
-            p_exp_ts=state.p_exp_ts,
-            outdoor_temp_ts=state.outdoor_temp_ts,
+            demand=next_exogenous.demand,
+            solar=next_exogenous.solar,
+            p_imp=next_exogenous.p_imp,
+            p_exp=next_exogenous.p_exp,
         )
 
         done = next_state.t >= self.episode_length
@@ -611,52 +590,3 @@ class HEMS(DistNetEnv):
         ).astype(jnp.float32)
         agent_obs = self._build_agent_obs(obs_vecs)
         return {a: agent_obs[i] for i, a in enumerate(self.agents)}
-
-
-# --- Demo helper --------------------------------------------------------------
-
-
-def plot_main():
-    from ..viz.rollout_viz_tools import plot_grouped_rollout
-
-    key = jax.random.PRNGKey(42)
-    env = HEMS(agent_configs=build_plot_demo_agent_configs(), dt=0.5, mode="test")
-
-    key, reset_key = jax.random.split(key)
-    obs, state = env.reset(reset_key, episode_batch_idx=0)
-    del obs
-
-    key, action_key = jax.random.split(key)
-    action_keys = jax.random.split(action_key, env.num_agents)
-    actions = {
-        agent: env.action_space(agent).sample(action_keys[i])
-        for i, agent in enumerate(env.agents)
-    }
-
-    rollout = {"state": state}
-    for _ in range(10):
-        key, step_key = jax.random.split(key)
-        _, state, _, _, _ = env.step_env(step_key, state, actions)
-        rollout["state"] = state
-
-    plot_grouped_rollout(
-        env=env,
-        soc_hist=jnp.tile(state.soc[:, None], (1, 10)),
-        indoor_temp_hist=jnp.tile(state.indoor_temp[:, None], (1, 10)),
-        gen_p_hist=jnp.tile(state.gen_p_prev[:, None], (1, 10)),
-        power_hist=jnp.zeros((env.num_devices, 10), dtype=jnp.float32),
-        solar_hist=jnp.tile(state.solar[:, None], (1, 10)),
-        demand_hist=jnp.tile(state.demand[:, None], (1, 10)),
-        substation_power_hist=jnp.zeros((10,), dtype=jnp.float32),
-        v_min_A_hist=jnp.ones((10,), dtype=jnp.float32),
-        v_max_A_hist=jnp.ones((10,), dtype=jnp.float32),
-        v_min_B_hist=jnp.ones((10,), dtype=jnp.float32),
-        v_max_B_hist=jnp.ones((10,), dtype=jnp.float32),
-        v_min_C_hist=jnp.ones((10,), dtype=jnp.float32),
-        v_max_C_hist=jnp.ones((10,), dtype=jnp.float32),
-        data_idx=0,
-    )
-
-
-if __name__ == "__main__":
-    plot_main()

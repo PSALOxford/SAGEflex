@@ -1,8 +1,8 @@
 import pytest
 import numpy as np
+import jax
 import jax.numpy as jnp
 from pathlib import Path
-import shutil
 
 from sageflex.algorithms.primal_dual_marl import (
     MARLTrainer,
@@ -12,9 +12,10 @@ from sageflex.algorithms.primal_dual_marl import (
     make_critic_obs,
     build_type_signature_one_hot,
 )
-from sageflex.data.providers import InMemoryEpisodeProvider
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.data.training_store import BuildTrainingStoreArgs, build_training_store
+
+
+EXAMPLE_DEVICE_DATA = Path("src/sageflex/data/envs/example_device_data")
 
 
 def _agent_configs():
@@ -24,12 +25,14 @@ def _agent_configs():
             "devices": [
                 {
                     "type": "battery",
+                    "device_name": "battery_main",
                     "capacity": 8.0,
                     "max_power": 3.0,
                     "end_soc_target": 4.0,
                 },
                 {
                     "type": "heat_pump",
+                    "device_name": "heat_pump_main",
                     "p_rated": 3.5,
                     "p_rated_ref": 3.5,
                     "theta_r": 20.0,
@@ -39,6 +42,19 @@ def _agent_configs():
             ],
         }
     ]
+
+
+def _device_data():
+    return {
+        "battery": {
+            "path": EXAMPLE_DEVICE_DATA / "battery.csv",
+            "shared": False,
+        },
+        "heat_pump": {
+            "path": EXAMPLE_DEVICE_DATA / "heat_pump.csv",
+            "shared": False,
+        },
+    }
 
 
 @pytest.fixture(scope="module")
@@ -53,9 +69,10 @@ def minimal_dual_trainer():
         primal_steps_per_dual=1,
         ppo_epochs=1,
         episodes_per_batch=1,
-        data_size=5,
+        episode_length=96,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        device_data=_device_data(),
         episode_provider=_provider(),
         constraint_lrs={
             "soc_step": 1.0,
@@ -69,20 +86,12 @@ def minimal_dual_trainer():
     return MARLTrainer(config)
 
 
-def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
-    return InMemoryEpisodeProvider(
-        data_path=Path("src/sageflex/data/envs/example_2_nodes_csv"),
-        num_devices=2,
+def _provider(episode_length: int = 96) -> GrainEpisodeProvider:
+    return GrainEpisodeProvider(
+        agent_configs=_agent_configs(),
+        device_data=_device_data(),
         episode_length=episode_length,
         episodes_per_batch=1,
-    )
-
-
-def _grain_provider(data_path: Path) -> GrainEpisodeProvider:
-    return GrainEpisodeProvider(
-        data_path=data_path,
-        episodes_per_batch=1,
-        seed=42,
     )
 
 
@@ -105,9 +114,10 @@ def test_fixed_constraint_mode_keeps_penalties_constant():
         primal_steps_per_dual=1,
         ppo_epochs=1,
         episodes_per_batch=1,
-        data_size=5,
+        episode_length=96,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        device_data=_device_data(),
         episode_provider=_provider(),
         constraint_coeffs={
             "soc_step": 1.5,
@@ -143,9 +153,10 @@ def test_dual_constraint_mode_updates_lambdas():
         primal_steps_per_dual=1,
         ppo_epochs=1,
         episodes_per_batch=1,
-        data_size=5,
+        episode_length=96,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        device_data=_device_data(),
         episode_provider=_provider(),
         constraint_lrs={
             "soc_step": 2.0,
@@ -168,53 +179,33 @@ def test_dual_constraint_mode_updates_lambdas():
     )
 
 
-def test_primal_dual_trainer_runs_single_update_with_grain_provider(tmp_path: Path):
-    dataset = tmp_path / "example_2_nodes_csv"
-    shutil.copytree("src/sageflex/data/envs/example_2_nodes_csv", dataset)
-    build_training_store(
-        BuildTrainingStoreArgs(
-            dataset_dir=dataset,
-            test_prop=1 / 5,
-            validation_prop=0.0,
-            seed=42,
-            verify_samples=2,
-        )
-    )
-    config = TrainingConfig(
-        algorithm="primal_dual_marl",
-        policy_variant="ippo",
-        constraint_mode="dual",
-        network_name="hems",
-        num_dual_iterations=1,
-        primal_steps_per_dual=1,
-        ppo_epochs=1,
-        episodes_per_batch=1,
-        data_size=5,
-        test_prop=1 / 5,
-        agent_configs=_agent_configs(),
-        episode_provider=_grain_provider(dataset),
-        constraint_lrs={
-            "soc_step": 1.0,
-            "soc_end": 1.0,
-            "temp_step": 1.0,
-            "temp_end": 1.0,
-            "gen_ramp": 1.0,
-            "substation": 1.0,
-        },
-    )
-    trainer = MARLTrainer(config)
-    _, history = trainer.train()
-    assert len(history["cost"]) == 1
-
-
 def test_primal_dual_episode_provider_samples_with_replacement_for_large_batches():
     provider = _provider()
     provider.episodes_per_batch = 999
 
     batch = next(iter(provider))
 
-    assert batch["demand"].shape[0] == 999
-    assert batch["solar"].shape[0] == 999
+    assert batch["battery"]["demand"].shape == (999, 1, 96)
+    assert batch["heat_pump"]["solar"].shape == (999, 1, 96)
+
+
+def test_primal_dual_full_episode_accepts_compact_vmap_batch(
+    minimal_dual_trainer,
+):
+    trainer = minimal_dual_trainer
+    episode_batch = trainer._next_episode_batch()
+
+    rollout = trainer._collect_batch_jit(
+        trainer.params,
+        jax.random.PRNGKey(17),
+        trainer.dual_state,
+        episode_batch,
+    )
+
+    obs, _, _, _, _, dones, _, _ = rollout
+    assert obs.shape[:2] == (1, trainer.episode_length)
+    assert dones.shape == (1, trainer.episode_length)
+    assert bool(np.asarray(dones)[0, -1])
 
 
 # ==============================================================================

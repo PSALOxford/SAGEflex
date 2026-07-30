@@ -19,6 +19,32 @@ def _write_config(tmp_path: Path, body: str) -> Path:
     return p
 
 
+def _valid_raw_config(algorithm: str = "ippo") -> dict:
+    return {
+        "algorithm": algorithm,
+        "agent_configs": [
+            {
+                "agent_name": "home_0",
+                "devices": [
+                    {"type": "battery", "device_name": "battery_main"},
+                ],
+            }
+        ],
+        "episode_length": 4,
+        "episodes_per_batch": 1,
+        "device_data": {
+            "battery": {
+                "path": "battery.csv",
+                "shared": False,
+            }
+        },
+    }
+
+
+def _write_config_dict(tmp_path: Path, config: dict) -> Path:
+    return _write_config(tmp_path, f"config = {config!r}")
+
+
 # ==============================================================================
 # _normalize_algorithm_name
 # ==============================================================================
@@ -51,71 +77,88 @@ def test_load_raw_config_nonexistent_path_raises(tmp_path):
 # ==============================================================================
 
 def test_populate_dataclass_missing_agent_configs_raises():
+    raw = _valid_raw_config("primal_dual_marl")
+    del raw["agent_configs"]
     with pytest.raises(ValueError, match="agent_configs must be provided"):
-        _populate_dataclass(PrimalDualTrainingConfig, {"algorithm": "primal_dual_marl"})
+        _populate_dataclass(PrimalDualTrainingConfig, raw)
 
 
 def test_populate_dataclass_sets_fields_and_normalizes_algorithm():
-    raw = {
-        "algorithm": "  PRIMAL_DUAL_MARL  ",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "episodes_per_batch": 1,
-        "seed": 99,
-    }
+    raw = _valid_raw_config("  PRIMAL_DUAL_MARL  ")
+    raw["seed"] = 99
+    raw["episode_length"] = 96
+    raw["episodes_per_batch"] = 7
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
+
     assert config.algorithm == "primal_dual_marl"
     assert config.seed == 99
-
-
-def test_populate_dataclass_maps_batch_size_alias():
-    raw = {
-        "algorithm": "primal_dual_marl",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "batch_size": 7,
-    }
-    config = _populate_dataclass(PrimalDualTrainingConfig, raw)
+    assert config.episode_length == 96
     assert config.episodes_per_batch == 7
+    assert config.device_data == raw["device_data"]
 
 
-def test_populate_dataclass_maps_num_envs_alias():
-    raw = {
-        "algorithm": "ippo",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "num_envs": 11,
-    }
-    config = _populate_dataclass(IPPOTrainingConfig, raw)
-    assert config.episodes_per_batch == 11
+def test_populate_dataclass_requires_explicit_episodes_per_batch():
+    raw = _valid_raw_config()
+    del raw["episodes_per_batch"]
+
+    with pytest.raises(ValueError, match="episodes_per_batch must be set"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_requires_explicit_episode_length():
+    raw = _valid_raw_config()
+    del raw["episode_length"]
+
+    with pytest.raises(ValueError, match="episode_length must be a positive integer"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_requires_explicit_device_data():
+    raw = _valid_raw_config()
+    del raw["device_data"]
+
+    with pytest.raises(ValueError, match="device_data must be a non-empty dict"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
 
 
 def test_populate_dataclass_normalizes_policy_variant():
-    raw = {
-        "algorithm": "primal_dual_marl",
-        "policy_variant": "  MAPPO_HET  ",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "episodes_per_batch": 1,
-    }
+    raw = _valid_raw_config("primal_dual_marl")
+    raw["policy_variant"] = "  MAPPO_HET  "
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
+
     assert config.policy_variant == "mappo_het"
 
 
 def test_populate_dataclass_counts_agents_from_agent_configs():
-    agents = [{"agent_name": f"a{i}", "devices": []} for i in range(3)]
-    config = _populate_dataclass(
-        IPPOTrainingConfig,
-        {"algorithm": "ippo", "agent_configs": agents, "episodes_per_batch": 1},
-    )
+    raw = _valid_raw_config()
+    raw["agent_configs"] = [
+        {
+            "agent_name": f"home_{index}",
+            "devices": [
+                {"type": "battery", "device_name": "battery_main"},
+            ],
+        }
+        for index in range(3)
+    ]
+    config = _populate_dataclass(IPPOTrainingConfig, raw)
+
     assert config.num_agents == 3
 
 
-def test_populate_dataclass_ignores_unknown_keys():
-    raw = {
-        "algorithm": "ippo",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "episodes_per_batch": 1,
-        "nonexistent_field": "ignored",
-    }
-    config = _populate_dataclass(IPPOTrainingConfig, raw)
-    assert not hasattr(config, "nonexistent_field")
+def test_populate_dataclass_rejects_unknown_keys():
+    raw = _valid_raw_config()
+    raw["nonexistent_field"] = "invalid"
+
+    with pytest.raises(ValueError, match="Unknown config fields.*nonexistent_field"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_validates_data_storage():
+    raw = _valid_raw_config()
+    raw["data_storage"] = "cache"
+
+    with pytest.raises(ValueError, match="data_storage"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
 
 
 # ==============================================================================
@@ -123,24 +166,12 @@ def test_populate_dataclass_ignores_unknown_keys():
 # ==============================================================================
 
 def test_load_config_dispatches_to_primal_dual(tmp_path):
-    cfg = _write_config(tmp_path, """
-        config = {
-            "algorithm": "primal_dual_marl",
-            "agent_configs": [{"agent_name": "a", "devices": []}],
-            "episodes_per_batch": 1,
-        }
-    """)
+    cfg = _write_config_dict(tmp_path, _valid_raw_config("primal_dual_marl"))
     assert isinstance(load_config(str(cfg)), PrimalDualTrainingConfig)
 
 
 def test_load_config_dispatches_to_ippo(tmp_path):
-    cfg = _write_config(tmp_path, """
-        config = {
-            "algorithm": "ippo",
-            "agent_configs": [{"agent_name": "a", "devices": []}],
-            "episodes_per_batch": 1,
-        }
-    """)
+    cfg = _write_config_dict(tmp_path, _valid_raw_config())
     assert isinstance(load_config(str(cfg)), IPPOTrainingConfig)
 
 

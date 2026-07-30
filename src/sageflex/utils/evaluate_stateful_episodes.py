@@ -1,7 +1,8 @@
 """
-Utilities for consecutive multi-day evaluation with state carry-over.
+Utilities for stateful multi-day evaluation with end-state carry-over.
 
-This supports DistNet-style environments with grouped-device state.
+Split membership may be randomized, so adjacent evaluated episodes are not
+necessarily adjacent calendar days in the source data.
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 
-from ..envs.distnet_env import DistNetEnv
+from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
+from sageflex.envs.distnet_env import DistNetEnv
 
 def _to_jax_init_state_arrays(
     init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
@@ -38,7 +40,7 @@ def _stack_agent_dict(
     )
 
 
-def run_consecutive_evaluation(
+def run_stateful_evaluation(
     env: DistNetEnv,
     action_fn: Callable[[dict[str, jnp.ndarray], Any, jnp.ndarray], tuple[dict[str, jnp.ndarray], jnp.ndarray]],
     key: jnp.ndarray,
@@ -49,27 +51,36 @@ def run_consecutive_evaluation(
     violation_eps: float = 1e-8,
 ):
     """
-    Evaluate policy on consecutive days with end-state carry-over.
+    Evaluate ordered split episodes with end-state carry-over.
 
     Args:
         env: DistNetEnv in test mode.
         action_fn: callable(obs, state, key) -> (actions_dict, next_key)
         key: JAX PRNG key.
-        num_days: number of consecutive test days.
+        num_days: number of split episodes to evaluate.
         start_day: day index inside env test split.
         init_state_arrays: optional initial (soc, indoor_temp, gen_p_prev).
-        save_prefix: output path prefix, e.g. "results/consecutive_eval_xxx".
+        save_prefix: output path prefix, e.g. "results/stateful_eval_xxx".
         violation_eps: threshold for counting a violation event.
     """
     if num_days <= 0:
         raise ValueError(f"num_days must be positive, got {num_days}")
 
-    effective_days = int(env.data_size_eff)
+    provider_split = "test" if env.mode == "test" else "train"
+    effective_days = env.episode_provider.get_split_episode_count(provider_split)
     if effective_days <= 0:
         raise ValueError("Environment has empty dataset slice for this mode.")
 
     num_days = int(min(num_days, effective_days))
     day_indices = [int((start_day + i) % effective_days) for i in range(num_days)]
+    day_episodes = [
+        env.episode_provider.get_episode(day_index, split=provider_split)
+        for day_index in day_indices
+    ]
+    episode_batch = jax.tree.map(
+        lambda *values: jnp.stack(values, axis=0),
+        *day_episodes,
+    )
 
     if init_state_arrays is None:
         day_init_state = env._default_init_state_arrays(perturb=False)
@@ -79,7 +90,6 @@ def run_consecutive_evaluation(
     agent_names = tuple(env.agents)
     num_agents = int(env.num_agents)
     episode_length = int(env.episode_length)
-    day_indices_arr = jnp.asarray(day_indices, dtype=jnp.int32)
     global_constraint_names = tuple(getattr(env, "global_constraint_names", ()))
     if len(global_constraint_names) == 0:
         raise ValueError("Environment must expose at least one global constraint.")
@@ -100,42 +110,52 @@ def run_consecutive_evaluation(
     primary_global_constraint_name = str(global_constraint_names[0])
     primary_global_original_key = str(global_original_keys[0])
 
-    def _run_eval(eval_key, init_state):
-        def _run_day(carry, data_idx):
+    def _run_eval(eval_key, init_state, episodes):
+        def _run_day(carry, episode_data):
             day_key, day_init_state = carry
             day_key, reset_key = jax.random.split(day_key)
+            initial_step = slice_episode_step(episode_data, 0)
             obs, state = env.reset(
                 reset_key,
-                episode_batch_idx=data_idx,
+                episode_step=initial_step,
                 init_state_arrays=day_init_state,
             )
 
-            def _step(step_carry, _):
+            def _step(step_carry, next_time_index):
                 curr_obs, curr_state, step_key = step_carry
                 actions_dict, step_key = action_fn(curr_obs, curr_state, step_key)
                 raw_action_batch = _stack_agent_dict(actions_dict, agent_names).reshape((num_agents, -1))
                 _, agent_power = env._compute_actual_power_from_actions(curr_state, actions_dict)
 
                 step_key, env_step_key = jax.random.split(step_key)
-                next_obs, next_state, _, _, infos = env.step_env(env_step_key, curr_state, actions_dict)
+                next_episode_step = slice_episode_step(
+                    episode_data,
+                    next_time_index,
+                )
+                next_obs, next_state, _, _, infos = env.step_env(
+                    env_step_key,
+                    curr_state,
+                    actions_dict,
+                    next_episode_step,
+                )
 
                 step_out = {
                     "raw_actions": raw_action_batch.astype(jnp.float32),
                     "actual_power": jnp.asarray(agent_power, dtype=jnp.float32),
                     "soc": jnp.asarray(next_state.soc, dtype=jnp.float32),
                     "indoor_temp": jnp.asarray(next_state.indoor_temp, dtype=jnp.float32),
-                    "gen_p_prev": jnp.asarray(curr_state.gen_p_prev, dtype=jnp.float32),
+                    "gen_p_prev": jnp.asarray(next_state.gen_p_prev, dtype=jnp.float32),
                     "demand": jnp.asarray(curr_state.demand, dtype=jnp.float32),
                     "solar": jnp.asarray(curr_state.solar, dtype=jnp.float32),
                     "p_imp": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
                     "p_exp": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
-                    "substation_power": jnp.asarray(curr_state.substation_power, dtype=jnp.float32),
-                    "v_min_A": jnp.asarray(curr_state.v_min_A, dtype=jnp.float32),
-                    "v_max_A": jnp.asarray(curr_state.v_max_A, dtype=jnp.float32),
-                    "v_min_B": jnp.asarray(curr_state.v_min_B, dtype=jnp.float32),
-                    "v_max_B": jnp.asarray(curr_state.v_max_B, dtype=jnp.float32),
-                    "v_min_C": jnp.asarray(curr_state.v_min_C, dtype=jnp.float32),
-                    "v_max_C": jnp.asarray(curr_state.v_max_C, dtype=jnp.float32),
+                    "substation_power": jnp.asarray(next_state.substation_power, dtype=jnp.float32),
+                    "v_min_A": jnp.asarray(next_state.v_min_A, dtype=jnp.float32),
+                    "v_max_A": jnp.asarray(next_state.v_max_A, dtype=jnp.float32),
+                    "v_min_B": jnp.asarray(next_state.v_min_B, dtype=jnp.float32),
+                    "v_max_B": jnp.asarray(next_state.v_max_B, dtype=jnp.float32),
+                    "v_min_C": jnp.asarray(next_state.v_min_C, dtype=jnp.float32),
+                    "v_max_C": jnp.asarray(next_state.v_max_C, dtype=jnp.float32),
                     "step_cost": jnp.sum(infos["original"]["agent_costs_GBP"]),
                     "step_global_vio": jnp.stack(
                         [
@@ -148,11 +168,14 @@ def run_consecutive_evaluation(
                 }
                 return (next_obs, next_state, step_key), step_out
 
+            next_time_indices = episode_next_time_indices(
+                num_steps=episode_length,
+                episode_length=episode_length,
+            )
             (_, final_state, day_key), traj = jax.lax.scan(
                 _step,
                 (obs, state, day_key),
-                xs=None,
-                length=episode_length,
+                next_time_indices,
             )
 
             day_end_battery_vio = traj["step_end_battery_vio"][-1]
@@ -199,11 +222,11 @@ def run_consecutive_evaluation(
         (_, _), eval_out = jax.lax.scan(
             _run_day,
             (eval_key, init_state),
-            day_indices_arr,
+            episodes,
         )
         return eval_out
 
-    eval_out = jax.jit(_run_eval)(key, day_init_state)
+    eval_out = jax.jit(_run_eval)(key, day_init_state, episode_batch)
     eval_out = jax.device_get(eval_out)
 
     raw_actions_arr = np.asarray(eval_out["raw_actions"], dtype=np.float32)
@@ -396,8 +419,8 @@ def run_consecutive_evaluation(
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Consecutive evaluation utility. "
-            "Use run_consecutive_evaluation(...) from your training script."
+            "Stateful split-episode evaluation utility. "
+            "Use run_stateful_evaluation(...) from your training script."
         )
     )
     parser.add_argument("--help-only", action="store_true", help="Print guidance and exit.")
@@ -408,5 +431,5 @@ if __name__ == "__main__":
     _build_parser().parse_args()
     print(
         "This module is intended to be imported and called from training code.\n"
-        "Use run_consecutive_evaluation(env, action_fn, key, ...) for evaluation."
+        "Use run_stateful_evaluation(env, action_fn, key, ...) for evaluation."
     )

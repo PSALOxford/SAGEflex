@@ -6,6 +6,8 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 
+from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
+
 
 def _to_jax_init_state_arrays(
     init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None,
@@ -46,24 +48,38 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     grouped_agent_env = _uses_grouped_device_rollout(env)
     has_transmission_rollout = hasattr(env, "transmission_network")
     episode_length = int(env.episode_length)
-    data_idx = jnp.asarray(int(data_idx) % int(env.data_size_eff), dtype=jnp.int32)
+    provider_split = "test" if env.mode == "test" else "train"
+    split_size = env.episode_provider.get_split_episode_count(provider_split)
+    data_idx = int(data_idx) % split_size
+    episode_data = jax.tree.map(
+        lambda values: jnp.asarray(values, dtype=jnp.float32),
+        env.episode_provider.get_episode(data_idx, split=provider_split),
+    )
     init_state_arrays = _to_jax_init_state_arrays(init_state_arrays)
 
-    def _collect_rollout(rollout_key):
+    def _collect_rollout(rollout_key, episode):
+        initial_step = slice_episode_step(episode, 0)
         obs, state = env.reset(
             rollout_key,
-            episode_batch_idx=data_idx,
+            episode_step=initial_step,
             init_state_arrays=init_state_arrays,
         )
 
-        def _step(step_carry, _):
+        def _step(step_carry, next_time_index):
             curr_obs, curr_state, step_key = step_carry
             actions_dict, step_key = action_fn(curr_obs, curr_state, step_key)
             device_power, agent_power = env._compute_actual_power_from_actions(curr_state, actions_dict)
 
             step_key, env_step_key = jax.random.split(step_key)
+            next_episode_step = slice_episode_step(
+                episode,
+                next_time_index,
+            )
             next_obs, next_state, _, _, infos = env.step_env(
-                env_step_key, curr_state, actions_dict
+                env_step_key,
+                curr_state,
+                actions_dict,
+                next_episode_step,
             )
 
             if grouped_agent_env:
@@ -83,13 +99,13 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                 "demand_hist": jnp.asarray(curr_state.demand, dtype=jnp.float32),
                 "import_price_hist": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
                 "export_price_hist": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
-                "substation_power_hist": jnp.asarray(curr_state.substation_power, dtype=jnp.float32),
-                "v_min_A_hist": jnp.asarray(curr_state.v_min_A, dtype=jnp.float32),
-                "v_max_A_hist": jnp.asarray(curr_state.v_max_A, dtype=jnp.float32),
-                "v_min_B_hist": jnp.asarray(curr_state.v_min_B, dtype=jnp.float32),
-                "v_max_B_hist": jnp.asarray(curr_state.v_max_B, dtype=jnp.float32),
-                "v_min_C_hist": jnp.asarray(curr_state.v_min_C, dtype=jnp.float32),
-                "v_max_C_hist": jnp.asarray(curr_state.v_max_C, dtype=jnp.float32),
+                "substation_power_hist": jnp.asarray(next_state.substation_power, dtype=jnp.float32),
+                "v_min_A_hist": jnp.asarray(next_state.v_min_A, dtype=jnp.float32),
+                "v_max_A_hist": jnp.asarray(next_state.v_max_A, dtype=jnp.float32),
+                "v_min_B_hist": jnp.asarray(next_state.v_min_B, dtype=jnp.float32),
+                "v_max_B_hist": jnp.asarray(next_state.v_max_B, dtype=jnp.float32),
+                "v_min_C_hist": jnp.asarray(next_state.v_min_C, dtype=jnp.float32),
+                "v_max_C_hist": jnp.asarray(next_state.v_max_C, dtype=jnp.float32),
             }
             if has_transmission_rollout:
                 global_constraints = infos["original"]["global_constraints"]
@@ -119,15 +135,18 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                 )
             return (next_obs, next_state, step_key), step_out
 
+        next_time_indices = episode_next_time_indices(
+            num_steps=episode_length,
+            episode_length=episode_length,
+        )
         _, traj = jax.lax.scan(
             _step,
             (obs, state, rollout_key),
-            xs=None,
-            length=episode_length,
+            next_time_indices,
         )
         return traj
 
-    rollout = jax.jit(_collect_rollout)(key)
+    rollout = jax.jit(_collect_rollout)(key, episode_data)
     rollout = jax.device_get(rollout)
 
     result = {
@@ -532,7 +551,7 @@ def plot_rollout(env, rollout, data_idx, save_path):
 
 
 def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None):
-    data_idx = int(data_idx) % int(env.data_size_eff)
+    data_idx = int(data_idx) % int(env.split_episode_count)
     print("\nRunning visualization rollout...")
     rollout = collect_rollout(env, action_fn, key, data_idx=data_idx, init_state_arrays=init_state_arrays)
     print("Formatting data...")
@@ -583,7 +602,7 @@ def run_and_animate_rollout(
     show_bus_labels: bool = True,
     show_device_labels: bool = False,
 ):
-    data_idx = int(data_idx) % int(env.data_size_eff)
+    data_idx = int(data_idx) % int(env.split_episode_count)
     print("\nRunning visualization rollout for animation...")
     rollout = collect_rollout(
         env,
@@ -626,7 +645,7 @@ def plot_rollout_from_cached_day(
     Plot rollout-style figure directly from cached npz outputs.
     No environment construction or stepping is required.
 
-    Expected cached keys are generated by evaluate_consecutive_days.py.
+    Expected cached keys are generated by evaluate_stateful_episodes.py.
     When many agents are selected, agent subplots are wrapped into multiple rows.
     """
 

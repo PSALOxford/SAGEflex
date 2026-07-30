@@ -1,65 +1,129 @@
 from __future__ import annotations
 
-import shutil
-from importlib.resources import as_file, files
-from pathlib import Path
-
 import numpy as np
 import pytest
 
 from sageflex.data.grain_sources import GrainEpisodeDataSource
-from sageflex.data.training_store import BuildTrainingStoreArgs, build_training_store
 
 
-TOY_INDEX = files("sageflex.data.validation").joinpath("toy_data_index")
-
-
-def _copy_dataset(src_dir, tmp_path: Path, name: str) -> Path:
-    dst = tmp_path / name
-    with as_file(src_dir) as src_path:
-        shutil.copytree(src_path, dst)
-    return dst
-
-
-def test_grain_episode_data_source_reads_artifacts_lazily(tmp_path: Path):
-    dataset = _copy_dataset(TOY_INDEX, tmp_path, "grain_ds_ok")
-    build_training_store(BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=4))
-
-    source = GrainEpisodeDataSource(dataset)
-    assert len(source) > 0
-
-    # Ensure arrays are memory-mapped (disk-backed lazy reads).
-    for arr in source.signal_arrays.values():
-        assert isinstance(arr, np.memmap)
-    assert isinstance(source.episode_windows, np.memmap)
-
-    episode = source[0]
-    assert set(episode.keys()) == {
-        "import_price",
-        "export_price",
-        "demand",
-        "solar",
-        "temperature",
+def _compact_signal_data() -> dict[str, dict[str, np.ndarray]]:
+    return {
+        "battery": {
+            "demand": np.arange(16, dtype=np.float32).reshape(2, 8),
+            "solar": np.arange(16, 32, dtype=np.float32).reshape(2, 8),
+        },
+        "heat_pump": {
+            "demand": np.arange(8, dtype=np.float32).reshape(1, 8),
+            "outdoor_temp": np.arange(40, 48, dtype=np.float32).reshape(1, 8),
+        },
     }
-    for signal_name in ("import_price", "export_price", "demand", "solar"):
-        assert episode[signal_name].ndim == 2
-        assert episode[signal_name].shape[0] == source.episode_length
-    assert episode["temperature"].ndim == 2
-    assert episode["temperature"].shape == (source.episode_length, source.num_devices)
 
 
-def test_grain_episode_data_source_index_bounds(tmp_path: Path):
-    dataset = _copy_dataset(TOY_INDEX, tmp_path, "grain_ds_bounds")
-    build_training_store(BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=2))
-    source = GrainEpisodeDataSource(dataset)
+def test_source_returns_nested_compact_episode() -> None:
+    signal_data = _compact_signal_data()
+    source = GrainEpisodeDataSource(
+        signal_data=signal_data,
+        episode_length=4,
+        episode_ids=np.asarray([1, 0], dtype=np.int32),
+    )
 
-    with pytest.raises(IndexError):
-        _ = source[len(source)]
-    with pytest.raises(IndexError):
+    assert len(source) == 2
+    episode = source[0]
+    assert set(episode) == {"battery", "heat_pump"}
+    assert set(episode["battery"]) == {"demand", "solar"}
+    assert set(episode["heat_pump"]) == {"demand", "outdoor_temp"}
+    assert "outdoor_temp" not in episode["battery"]
+
+    # A record leaf is float32 (P_type, T).
+    assert episode["battery"]["demand"].dtype == np.float32
+    assert episode["battery"]["demand"].shape == (2, 4)
+    assert episode["heat_pump"]["outdoor_temp"].shape == (1, 4)
+    np.testing.assert_array_equal(
+        episode["battery"]["demand"],
+        signal_data["battery"]["demand"][:, 4:8],
+    )
+    np.testing.assert_array_equal(
+        episode["heat_pump"]["outdoor_temp"],
+        signal_data["heat_pump"]["outdoor_temp"][:, 4:8],
+    )
+
+
+def test_source_rejects_out_of_range_item_indices() -> None:
+    source = GrainEpisodeDataSource(
+        signal_data=_compact_signal_data(),
+        episode_length=4,
+        episode_ids=np.asarray([0, 1], dtype=np.int32),
+    )
+
+    with pytest.raises(IndexError, match="out of range"):
         _ = source[-1]
+    with pytest.raises(IndexError, match="out of range"):
+        _ = source[len(source)]
 
 
-def test_grain_episode_data_source_missing_manifest_raises(tmp_path: Path):
-    dataset = _copy_dataset(TOY_INDEX, tmp_path, "grain_ds_missing")
-    with pytest.raises(FileNotFoundError, match="Artifacts manifest not found"):
-        GrainEpisodeDataSource(dataset)
+def test_source_rejects_invalid_episode_ids() -> None:
+    with pytest.raises(ValueError, match="one-dimensional integer"):
+        GrainEpisodeDataSource(
+            signal_data=_compact_signal_data(),
+            episode_length=4,
+            episode_ids=np.asarray([0.0], dtype=np.float32),
+        )
+
+    with pytest.raises(IndexError, match="out-of-range"):
+        GrainEpisodeDataSource(
+            signal_data=_compact_signal_data(),
+            episode_length=4,
+            episode_ids=np.asarray([2], dtype=np.int32),
+        )
+
+
+@pytest.mark.parametrize(
+    ("signal_data", "message"),
+    [
+        (
+            {"battery": {"demand": np.ones((2, 8), dtype=np.float64)}},
+            "float32",
+        ),
+        (
+            {"battery": {"demand": np.ones((2, 8, 1), dtype=np.float32)}},
+            r"shape \(P, L\)",
+        ),
+        (
+            {
+                "battery": {
+                    "demand": np.ones((2, 8), dtype=np.float32),
+                    "solar": np.ones((1, 8), dtype=np.float32),
+                }
+            },
+            "source count",
+        ),
+        (
+            {
+                "battery": {"demand": np.ones((2, 8), dtype=np.float32)},
+                "heat_pump": {
+                    "outdoor_temp": np.ones((1, 12), dtype=np.float32)
+                },
+            },
+            "share length",
+        ),
+    ],
+)
+def test_source_rejects_invalid_compact_arrays(
+    signal_data: dict[str, dict[str, np.ndarray]],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        GrainEpisodeDataSource(
+            signal_data=signal_data,
+            episode_length=4,
+            episode_ids=np.asarray([0], dtype=np.int32),
+        )
+
+
+def test_source_requires_episode_length_to_divide_data() -> None:
+    with pytest.raises(ValueError, match="must be divisible"):
+        GrainEpisodeDataSource(
+            signal_data=_compact_signal_data(),
+            episode_length=3,
+            episode_ids=np.asarray([0], dtype=np.int32),
+        )

@@ -18,6 +18,7 @@ import numpy as np
 import pandas as pd
 
 from sageflex.algorithms.primal_dual_marl import MARLTrainer, TrainingConfig
+from sageflex.data.runner_support import build_episode_provider
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -40,7 +41,6 @@ BASE_CONFIG = load_base_config()
 
 
 BASE_ENV_PARAMS = BASE_CONFIG["env_kwargs"]["env_params"]
-BASE_TEST_DAYS = int(round(BASE_CONFIG["data_size"] * BASE_CONFIG["test_prop"]))
 BASE_LINE_MVA_LIMIT = float(BASE_ENV_PARAMS.transmission_line_mva_limit)
 BASE_TRANSMISSION_V_MIN = float(BASE_ENV_PARAMS.transmission_v_min)
 BASE_TRANSMISSION_V_MAX = float(BASE_ENV_PARAMS.transmission_v_max)
@@ -60,21 +60,15 @@ def parse_args():
     )
     parser.add_argument("--seed", type=int, default=BASE_CONFIG["seed"])
     parser.add_argument(
-        "--data-size",
-        type=int,
-        default=BASE_CONFIG["data_size"],
-        help="Number of profile episodes; defaults to the TransDistNet train config.",
-    )
-    parser.add_argument(
-        "--test-days",
-        type=int,
-        default=BASE_TEST_DAYS,
-        help="Number of held-out profile episodes for the train/test split.",
+        "--test-prop",
+        type=float,
+        default=BASE_CONFIG["test_prop"],
+        help="Fraction of CSV episodes held out for testing.",
     )
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=BASE_CONFIG["batch_size"],
+        default=BASE_CONFIG["episodes_per_batch"],
         help="Number of parallel rollout episodes per primal update.",
     )
     parser.add_argument(
@@ -144,9 +138,8 @@ def make_config(args, constraint_lrs: dict[str, float]) -> TrainingConfig:
         env_kwargs["transmission_power_scale"] = args.transmission_power_scale
     raw_config.update(
         seed=args.seed,
-        data_size=args.data_size,
-        test_prop=args.test_days / args.data_size,
-        batch_size=args.batch_size,
+        test_prop=args.test_prop,
+        episodes_per_batch=args.batch_size,
         num_dual_iterations=args.num_dual_iterations,
         primal_steps_per_dual=args.primal_steps_per_dual,
         ppo_epochs=args.ppo_epochs,
@@ -177,10 +170,25 @@ def run_training(args) -> pd.DataFrame:
 
     for run_name, constraint_lrs in runs.items():
         print(f"\n=== {run_name} ===")
-        trainer = MARLTrainer(make_config(args, constraint_lrs))
-        start = time.time()
-        _, history = trainer.train()
-        elapsed = time.time() - start
+        config = make_config(args, constraint_lrs)
+        provider = build_episode_provider(
+            agent_configs=config.agent_configs,
+            device_data=config.device_data,
+            episode_length=config.episode_length,
+            episodes_per_batch=config.episodes_per_batch,
+            test_prop=config.test_prop,
+            validation_prop=config.validation_prop,
+            seed=config.seed,
+            data_storage=config.data_storage,
+        )
+        config.episode_provider = provider
+        try:
+            trainer = MARLTrainer(config)
+            start = time.time()
+            _, history = trainer.train()
+            elapsed = time.time() - start
+        finally:
+            provider.close()
 
         df = pd.DataFrame({k: np.asarray(v, dtype=float) for k, v in history.items()})
         df.insert(0, "step", np.arange(1, len(df) + 1))

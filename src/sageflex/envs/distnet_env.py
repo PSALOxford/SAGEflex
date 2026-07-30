@@ -5,7 +5,7 @@ Reading guide for users:
 1. Start with ``DistNetEnv.__init__`` to see the public customization surface.
 2. Use ``agent_configs`` to decide which devices each agent owns.
 3. Use ``network_name`` and ``EnvParams`` to change the feeder/network limits.
-4. Use ``_init_data_profiles`` to change exogenous data generation.
+4. Use ``episode_provider`` to supply compact per-device-type episode data.
 5. Use ``get_obs`` if you want a different observation design.
 
 Internally the environment flattens concrete devices and executes typed device
@@ -19,7 +19,7 @@ import chex
 import copy
 from flax import struct
 from functools import partial
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeAlias
 
 from ..data.providers import BaseEpisodeProvider
 from ..jaxmarl_util.spaces import Box
@@ -51,12 +51,12 @@ _AUTO_CAPACITY_SCALER_RULES = {
 
 @struct.dataclass
 class State:
-    """
-    Global System State.
-    For agents that don't use a specific field, it serves as padding.
+    """Global system state.
+
+    Device state and exogenous arrays are float32 with shape ``(D,)``. Network
+    summaries and penalty coefficients are scalar float32 values.
     """
 
-    episode_batch_idx: int
     t: int
     step_count: int
     soc: chex.Array
@@ -75,11 +75,6 @@ class State:
     solar: chex.Array
     p_imp: chex.Array
     p_exp: chex.Array
-    demand_ts: chex.Array
-    solar_ts: chex.Array
-    p_imp_ts: chex.Array
-    p_exp_ts: chex.Array
-    outdoor_temp_ts: chex.Array
     episode_length: int
     # --- Penalty Coefficients ---
     soc_t_penalty_coeff: float = 0.0
@@ -88,6 +83,19 @@ class State:
     temp_t_penalty_coeff: float = 0.0
     temp_end_penalty_coeff: float = 0.0
     voltage_penalty_coeff: float = 0.0
+
+
+EpisodeStep: TypeAlias = dict[str, dict[str, chex.Array]]
+
+
+class ExogenousStep(NamedTuple):
+    """Current float32 exogenous vectors in global device order, each ``(D,)``."""
+
+    demand: jnp.ndarray
+    solar: jnp.ndarray
+    p_imp: jnp.ndarray
+    p_exp: jnp.ndarray
+    outdoor_temp: jnp.ndarray
 
 
 class StepBuffers(NamedTuple):
@@ -119,13 +127,15 @@ class DistNetEnv(SAGEflexBase):
     Grouped-agent environment for distribution-network control.
 
     Public customization surface:
+
     - ``agent_configs``: choose which devices each agent owns.
     - ``network_name`` / ``EnvParams``: choose feeder physics and limits.
-    - ``_init_data_profiles``: swap the price / solar / demand data source.
+    - ``episode_provider``: supply compact per-device-type episode data.
     - ``get_obs``: change the observation design while keeping the same step
       protocol.
 
     Internal execution model:
+
     - The public grouped-agent config is flattened into concrete devices once.
     - Step-time execution runs typed device batches in a fixed order.
     - Results are aggregated back to grouped-agent observations and infos.
@@ -163,19 +173,6 @@ class DistNetEnv(SAGEflexBase):
                 + "Set EnvParams(capacity_scaler=...) explicitly or add a rule."
             )
         return env_params.replace(capacity_scaler=float(capacity_scaler))
-
-    @staticmethod
-    def _coerce_device_entry_list(
-        raw_value: None | dict[str, Any] | list[dict[str, Any]],
-    ) -> list[dict[str, Any]]:
-        # Input shapes:
-        # raw_value: None, dict, or list[dict]
-        # Accept either a single device dict or a list of device dicts.
-        if raw_value is None:
-            return []
-        if isinstance(raw_value, list):
-            return raw_value
-        return [raw_value]
 
     def _process_agent_configs(
         self,
@@ -219,7 +216,7 @@ class DistNetEnv(SAGEflexBase):
         # Walk through the user-defined agents in the given order.
         for agent_idx, agent_cfg in enumerate(agent_configs):
             # Resolve the public name of the current agent.
-            agent_name = str(agent_cfg.get("agent_name", f"agent_{agent_idx}")).strip()
+            agent_name = str(agent_cfg.get("agent_name", "")).strip()
             if not agent_name:
                 raise ValueError(
                     f"agent_configs[{agent_idx}] must define a non-empty agent_name."
@@ -229,19 +226,14 @@ class DistNetEnv(SAGEflexBase):
             used_agent_names.add(agent_name)
             agent_names.append(agent_name)
 
-            # Allow either an explicit canonical device list or the older typed shorthand.
-            raw_device_entries: list[dict[str, Any]] = []
-
             if "devices" not in agent_cfg:
                 raise ValueError(
                     f"agent_configs[{agent_idx}] must use the canonical `devices` list format."
                 )
-
-            raw_device_entries = self._coerce_device_entry_list(agent_cfg["devices"])
-
-            if len(raw_device_entries) == 0:
+            raw_device_entries = agent_cfg["devices"]
+            if not isinstance(raw_device_entries, list) or not raw_device_entries:
                 raise ValueError(
-                    f"agent_configs[{agent_idx}] must define at least one device in `devices`."
+                    f"agent_configs[{agent_idx}].devices must be a non-empty list."
                 )
 
             # agent_cfg is user-specified config, which may have imcomplete fields. The following maintains a config that is complete by filling with defaults.
@@ -255,11 +247,6 @@ class DistNetEnv(SAGEflexBase):
             device_types_for_agent: list[str] = []
             # Record ordered device names for later plotting and metadata.
             device_names_for_agent: list[str] = []
-            # Keep one running counter per device type for deterministic auto-naming.
-            per_type_counts = {
-                device_type: 0 for device_type in self.SUPPORTED_DEVICE_TYPES
-            }
-
             for local_device_idx, raw_device_cfg in enumerate(raw_device_entries):
                 if not isinstance(raw_device_cfg, dict):
                     raise TypeError(
@@ -275,15 +262,15 @@ class DistNetEnv(SAGEflexBase):
                         + f"type {device_type!r}. Supported types are {self.SUPPORTED_DEVICE_TYPES}."
                     )
 
-                per_type_counts[device_type] += 1
-                # Use a deterministic per-agent local device name when the user does not provide one.
-                default_device_name = f"{device_type}_{per_type_counts[device_type]}"
-                device_name = str(
-                    device_cfg.get("device_name", default_device_name)
-                ).strip()
+                device_name = str(device_cfg.get("device_name", "")).strip()
                 if not device_name:
                     raise ValueError(
                         f"agent_configs[{agent_idx}] device entry {local_device_idx} must define a non-empty device_name."
+                    )
+                if device_name in device_names_for_agent:
+                    raise ValueError(
+                        f"agent_configs[{agent_idx}] has duplicate device_name "
+                        f"{device_name!r}."
                     )
 
                 # Record the concrete device type explicitly for SAGEflexBase parsing.
@@ -543,8 +530,6 @@ class DistNetEnv(SAGEflexBase):
         agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
-        data_size: int = 30,
-        test_prop: float = 0.2,
         mode: str = "train",
         network_seed: int = 42,
         network_name: str = "ieee13",
@@ -559,12 +544,12 @@ class DistNetEnv(SAGEflexBase):
         Most users only need to touch:
         - ``agent_configs`` to define homes and owned devices
         - ``network_name`` / ``env_params`` to change feeder physics
-        - ``data_size`` / ``test_prop`` / ``mode`` to change dataset splits
+        - ``mode`` to choose the provider's train or test split
         """
         # Input shapes:
         # agent_configs: list with length num_agents; each item is a per-agent config dict
-        # hours, dt, test_prop: scalar floats
-        # data_size, network_seed, action_nbins: scalar ints
+        # hours, dt: scalar floats
+        # network_seed, action_nbins: scalar ints
         # mode, network_name, action_type: scalar strings
         # env_params: scalar dataclass
         if agent_configs is None:
@@ -621,12 +606,6 @@ class DistNetEnv(SAGEflexBase):
         self.agent_device_names = tuple(agent_device_names)
         # Store the reverse device -> agent map.
         self.device_to_agent = device_to_agent
-        # Use the first owned concrete device as the agent's meter tariff source.
-        # The current data pipeline repeats the same tariff across all devices within a home.
-        self.agent_meter_device_idx = jnp.asarray(
-            [int(device_indices[0]) for device_indices in self.agent_device_indices],
-            dtype=jnp.int32,
-        )
         # Cache the fixed number of devices controlled by each agent.
         self.agent_action_dims = tuple(
             len(device_indices) for device_indices in self.agent_device_indices
@@ -650,8 +629,6 @@ class DistNetEnv(SAGEflexBase):
             agent_configs=self.device_configs,
             hours=hours,
             dt=dt,
-            data_size=data_size,
-            test_prop=test_prop,
             mode=mode,
             network_seed=self.profile_seed,
             action_type=action_type,
@@ -752,70 +729,131 @@ class DistNetEnv(SAGEflexBase):
 
     # --- Data/profile hooks --------------------------------------------------
 
-    # --- Data/profile hooks --------------------------------------------------
-
     def _init_data_profiles(self):
-        """Initialize normalization stats only; episode batches are injected explicitly."""
-        provider_split = "train" if self.mode == "train" else "test"
-        self.data_size_eff = int(self.data_size)
-        self._active_episode_batch = None
-        try:
-            norm_stats = self.episode_provider.get_normalization_stats(provider_split)
-        except (KeyError, ValueError):
-            # Explicit fallback for tiny datasets/splits where test stats are unavailable.
-            norm_stats = self.episode_provider.get_normalization_stats("train")
+        """Initialize normalization stats; compact episode steps are passed explicitly."""
+        episode_split = "train" if self.mode == "train" else "test"
+        self.split_episode_count = self.episode_provider.get_split_episode_count(
+            episode_split
+        )
+        # Evaluation uses the transform fitted on training episodes. Computing
+        # extrema from held-out episodes would leak test-distribution information.
+        norm_stats = self.episode_provider.get_normalization_stats("train")
 
-        self.import_price_min = self._align_device_vector(
-            jnp.asarray(norm_stats["import_price_min"], dtype=jnp.float32)
+        self.import_price_min = self._require_device_vector(
+            norm_stats["import_price_min"], "import_price_min"
         )
-        self.import_price_max = self._align_device_vector(
-            jnp.asarray(norm_stats["import_price_max"], dtype=jnp.float32)
+        self.import_price_max = self._require_device_vector(
+            norm_stats["import_price_max"], "import_price_max"
         )
-        self.export_price_min = self._align_device_vector(
-            jnp.asarray(norm_stats["export_price_min"], dtype=jnp.float32)
+        self.export_price_min = self._require_device_vector(
+            norm_stats["export_price_min"], "export_price_min"
         )
-        self.export_price_max = self._align_device_vector(
-            jnp.asarray(norm_stats["export_price_max"], dtype=jnp.float32)
+        self.export_price_max = self._require_device_vector(
+            norm_stats["export_price_max"], "export_price_max"
         )
-        self.net_demand_min = self._align_device_vector(
-            jnp.asarray(norm_stats["net_demand_min"], dtype=jnp.float32)
+        self.net_demand_min = self._require_device_vector(
+            norm_stats["net_demand_min"], "net_demand_min"
         )
-        self.net_demand_max = self._align_device_vector(
-            jnp.asarray(norm_stats["net_demand_max"], dtype=jnp.float32)
+        self.net_demand_max = self._require_device_vector(
+            norm_stats["net_demand_max"], "net_demand_max"
         )
-        self.outdoor_temp_min = self._align_device_vector(
-            jnp.asarray(norm_stats["outdoor_temp_min"], dtype=jnp.float32)
+        self.outdoor_temp_min = self._require_device_vector(
+            norm_stats["outdoor_temp_min"], "outdoor_temp_min"
         )
-        self.outdoor_temp_max = self._align_device_vector(
-            jnp.asarray(norm_stats["outdoor_temp_max"], dtype=jnp.float32)
+        self.outdoor_temp_max = self._require_device_vector(
+            norm_stats["outdoor_temp_max"], "outdoor_temp_max"
         )
 
-    def set_active_episode_batch(self, episode_batch: dict[str, chex.Array]) -> None:
-        self._active_episode_batch = episode_batch
+    def _require_device_vector(
+        self, values: chex.Array, value_name: str
+    ) -> chex.Array:
+        """Validate one float32 normalization vector with shape ``(D,)``."""
+        vector = jnp.asarray(values, dtype=jnp.float32)
+        expected_shape = (self.num_devices,)
+        if vector.shape != expected_shape:
+            raise ValueError(
+                f"Normalization value {value_name!r} has shape {vector.shape}, "
+                f"expected {expected_shape}."
+            )
+        return vector
 
-    def _align_episode_devices(self, signal_ts: chex.Array) -> chex.Array:
-        """Match provider device axis to the configured env device count."""
-        signal_ts = jnp.asarray(signal_ts, dtype=jnp.float32)
-        available = signal_ts.shape[0]
-        if available >= self.num_devices:
-            return signal_ts[: self.num_devices]
-        repeats = (self.num_devices + available - 1) // available
-        tiled = jnp.tile(signal_ts, (repeats, 1))
-        return tiled[: self.num_devices]
+    def _global_exogenous_from_episode_step(
+        self,
+        episode_step: EpisodeStep,
+    ) -> ExogenousStep:
+        """Gather compact source profiles and scatter them into device order.
 
-    def _align_device_vector(self, values: chex.Array) -> chex.Array:
-        """Match provider 1D device vector to configured env device count."""
-        values = jnp.asarray(values, dtype=jnp.float32)
-        available = values.shape[0]
-        if available >= self.num_devices:
-            return values[: self.num_devices]
-        repeats = (self.num_devices + available - 1) // available
-        tiled = jnp.tile(values, (repeats,))
-        return tiled[: self.num_devices]
+        ``episode_step[device_type][signal]`` is float32 ``(P,)``.
+        ``device_indices`` and ``source_indices`` are int32 ``(N,)``.
+        Returned vectors are float32 ``(D,)``. Devices other than heat pumps
+        receive zero outdoor temperature because they do not consume it.
+        """
+        global_signals = {
+            signal_name: jnp.zeros((self.num_devices,), dtype=jnp.float32)
+            for signal_name in (
+                "demand",
+                "solar",
+                "import_price",
+                "export_price",
+            )
+        }
+        outdoor_temp = jnp.zeros((self.num_devices,), dtype=jnp.float32)
+
+        for device_type in ("battery", "heat_pump", "gen"):
+            if device_type not in self.episode_provider.device_layouts:
+                continue
+
+            layout = self.episode_provider.device_layouts[device_type]
+            # Both index arrays are int32 (N,), where N is the configured
+            # number of devices of this type.
+            device_indices = jnp.asarray(layout["device_indices"], dtype=jnp.int32)
+            source_indices = jnp.asarray(layout["source_indices"], dtype=jnp.int32)
+            if device_indices.ndim != 1 or source_indices.shape != device_indices.shape:
+                raise ValueError(
+                    f"{device_type} layout indices must be matching one-dimensional "
+                    f"arrays; received {device_indices.shape} and {source_indices.shape}."
+                )
+
+            num_sources = len(layout["source_ids"])
+            if num_sources == 0:
+                raise ValueError(f"{device_type} layout has no data sources.")
+
+            type_step = episode_step[device_type]
+            for signal_name in global_signals:
+                # Source values are float32 (P,); gathered values are float32 (N,).
+                source_values = jnp.asarray(type_step[signal_name], dtype=jnp.float32)
+                if source_values.shape != (num_sources,):
+                    raise ValueError(
+                        f"{device_type}.{signal_name} has shape {source_values.shape}, "
+                        f"expected {(num_sources,)}."
+                    )
+                global_signals[signal_name] = global_signals[signal_name].at[
+                    device_indices
+                ].set(source_values[source_indices])
+
+            if device_type == "heat_pump":
+                source_values = jnp.asarray(
+                    type_step["outdoor_temp"], dtype=jnp.float32
+                )
+                if source_values.shape != (num_sources,):
+                    raise ValueError(
+                        f"heat_pump.outdoor_temp has shape {source_values.shape}, "
+                        f"expected {(num_sources,)}."
+                    )
+                outdoor_temp = outdoor_temp.at[device_indices].set(
+                    source_values[source_indices]
+                )
+
+        return ExogenousStep(
+            demand=global_signals["demand"],
+            solar=global_signals["solar"],
+            p_imp=global_signals["import_price"],
+            p_exp=global_signals["export_price"],
+            outdoor_temp=outdoor_temp,
+        )
 
     def _build_state(
         self,
-        episode_batch_idx,
         t,
         step_count,
         soc,
@@ -834,19 +872,14 @@ class DistNetEnv(SAGEflexBase):
         solar,
         p_imp,
         p_exp,
-        demand_ts,
-        solar_ts,
-        p_imp_ts,
-        p_exp_ts,
-        outdoor_temp_ts,
     ) -> State:
         # Input shapes:
-        # data_idx, t, step_count: scalar ints
-        # soc, indoor_temp, gen_p, outdoor_temp, demand, solar, p_imp, p_exp: (num_devices,)
-        # sub_power, v_min_A, v_max_A, v_min_B, v_max_B, v_min_C, v_max_C, line_load: scalar
+        # t, step_count: scalar ints
+        # soc, indoor_temp, gen_p, outdoor_temp, demand, solar, p_imp, p_exp:
+        # float32 (D,)
+        # sub_power, voltage summaries, line_load: scalar float32
         dtype = jnp.float32
         return State(
-            episode_batch_idx=episode_batch_idx,
             t=t,
             step_count=step_count,
             soc=jnp.asarray(soc, dtype=dtype),
@@ -865,11 +898,6 @@ class DistNetEnv(SAGEflexBase):
             solar=jnp.asarray(solar, dtype=dtype),
             p_imp=jnp.asarray(p_imp, dtype=dtype),
             p_exp=jnp.asarray(p_exp, dtype=dtype),
-            demand_ts=jnp.asarray(demand_ts, dtype=dtype),
-            solar_ts=jnp.asarray(solar_ts, dtype=dtype),
-            p_imp_ts=jnp.asarray(p_imp_ts, dtype=dtype),
-            p_exp_ts=jnp.asarray(p_exp_ts, dtype=dtype),
-            outdoor_temp_ts=jnp.asarray(outdoor_temp_ts, dtype=dtype),
             episode_length=self.episode_length,
         )
 
@@ -974,50 +1002,27 @@ class DistNetEnv(SAGEflexBase):
     def reset(
         self,
         key: chex.PRNGKey,
-        episode_batch: dict[str, chex.Array] | None = None,
-        episode_batch_idx: int | chex.Array | None = None,
+        episode_step: EpisodeStep,
         init_state_arrays: tuple[chex.Array, chex.Array, chex.Array] | None = None,
     ) -> tuple[dict[str, chex.Array], State]:
         # Input shapes:
         # key: PRNGKey with shape (2,)
-        # episode_batch_idx: None or scalar int
-        # init_state_arrays: None or tuple of three arrays, each with shape (num_devices,)
-        key, init_state_key = jax.random.split(key)
-        if episode_batch is None:
-            if self._active_episode_batch is None:
-                raise ValueError(
-                    "reset() requires episode_batch or a previously set active batch."
-                )
-            episode_batch = self._active_episode_batch
-        if episode_batch_idx is None:
-            episode_batch_idx = jnp.asarray(0, dtype=jnp.int32)
-
+        # episode_step[device_type][signal]: float32 (P,)
+        # init_state_arrays: None or three float32 arrays, each (D,)
+        _, init_state_key = jax.random.split(key)
         if init_state_arrays is None:
             init_state_arrays = self._default_init_state_arrays(key=init_state_key)
 
-        batch_size = episode_batch["demand"].shape[0]
-        episode_batch_idx = episode_batch_idx % batch_size
-        demand_ts = self._align_episode_devices(episode_batch["demand"][episode_batch_idx])
-        solar_ts = self._align_episode_devices(episode_batch["solar"][episode_batch_idx])
-        p_imp_ts = self._align_episode_devices(
-            episode_batch["import_price"][episode_batch_idx]
-        )
-        p_exp_ts = self._align_episode_devices(
-            episode_batch["export_price"][episode_batch_idx]
-        )
-        outdoor_temp_ts = self._align_episode_devices(
-            episode_batch["temperature"][episode_batch_idx]
-        )
+        exogenous = self._global_exogenous_from_episode_step(episode_step)
 
         # Build the full concrete-device state used internally by the environment.
         state = self._build_state(
-            episode_batch_idx=episode_batch_idx,
             t=0,
             step_count=0,
             soc=init_state_arrays[0],
             indoor_temp=init_state_arrays[1],
             gen_p=init_state_arrays[2],
-            outdoor_temp=outdoor_temp_ts[:, 0],
+            outdoor_temp=exogenous.outdoor_temp,
             sub_power=0.0,
             v_min_A=1.0,
             v_max_A=1.0,
@@ -1026,15 +1031,10 @@ class DistNetEnv(SAGEflexBase):
             v_min_C=1.0,
             v_max_C=1.0,
             line_load=0.0,
-            demand=demand_ts[:, 0],
-            solar=solar_ts[:, 0],
-            p_imp=p_imp_ts[:, 0],
-            p_exp=p_exp_ts[:, 0],
-            demand_ts=demand_ts,
-            solar_ts=solar_ts,
-            p_imp_ts=p_imp_ts,
-            p_exp_ts=p_exp_ts,
-            outdoor_temp_ts=outdoor_temp_ts,
+            demand=exogenous.demand,
+            solar=exogenous.solar,
+            p_imp=exogenous.p_imp,
+            p_exp=exogenous.p_exp,
         )
 
         # Voltage observations are computed per concrete device and then mapped back
@@ -1045,8 +1045,23 @@ class DistNetEnv(SAGEflexBase):
         return obs, state
 
     @partial(jax.jit, static_argnums=(0,))
+    def step(
+        self,
+        key: chex.PRNGKey,
+        state: State,
+        actions: dict[str, chex.Array],
+        next_episode_step: EpisodeStep,
+    ) -> tuple[dict[str, chex.Array], State, dict, dict[str, bool], dict[str, Any]]:
+        """Execute one fixed-episode transition without automatic reset."""
+        return self.step_env(key, state, actions, next_episode_step)
+
+    @partial(jax.jit, static_argnums=(0,))
     def step_env(
-        self, key: chex.PRNGKey, state: State, actions: dict[str, chex.Array]
+        self,
+        key: chex.PRNGKey,
+        state: State,
+        actions: dict[str, chex.Array],
+        next_episode_step: EpisodeStep,
     ) -> tuple[dict[str, chex.Array], State, dict, dict[str, bool], dict[str, Any]]:
         """
         Execute one grouped-agent environment step.
@@ -1062,6 +1077,8 @@ class DistNetEnv(SAGEflexBase):
         # state.soc, state.indoor_temp, state.gen_p_prev, state.outdoor_temp,
         # state.demand, state.solar, state.p_imp, state.p_exp: (num_devices,)
         # actions[agent_name]: (num_devices_owned_by_agent,)
+        # next_episode_step[device_type][signal]: float32 (P,)
+        del key
         # ==== this block corresponds to the "Protocol Scheduler user-defined execution order" step in software_structure.md
         # The current prototype keeps a fixed protocol:
         # battery block batch -> heat-pump block batch -> generator block batch -> network block.
@@ -1127,18 +1144,13 @@ class DistNetEnv(SAGEflexBase):
         )
 
         # ==== this block corresponds to the "Accounting and evaluation compute costs and violations" step in software_structure.md
-        # First compute the agent meter bill from the netted home import/export power.
-        agent_net_load_contribs = self._sum_devices_to_agents(buffers.net_load_contribs)
-        agent_meter_imports = jax.nn.relu(agent_net_load_contribs)
-        agent_meter_exports = jax.nn.relu(-agent_net_load_contribs)
-        # The prototype assumes one shared tariff per agent/home.
-        # Use the first owned concrete device as the tariff source because the current data
-        # pipeline repeats the same price profile across all devices in a home.
-        agent_p_imp = state.p_imp[self.agent_meter_device_idx]
-        agent_p_exp = state.p_exp[self.agent_meter_device_idx]
-        agent_energy_cost = (
-            agent_meter_imports * agent_p_imp - agent_meter_exports * agent_p_exp
+        # Each device is billed against its own configured tariff before costs
+        # are aggregated to agent order.
+        device_energy_cost = (
+            jax.nn.relu(buffers.net_load_contribs) * state.p_imp
+            - jax.nn.relu(-buffers.net_load_contribs) * state.p_exp
         ) * self.dt
+        agent_energy_cost = self._sum_devices_to_agents(device_energy_cost)
         agent_local_raw_cost = self._sum_devices_to_agents(buffers.local_raw_cost)
         agent_raw_cost = (agent_local_raw_cost + agent_energy_cost).astype(jnp.float32)
 
@@ -1174,8 +1186,6 @@ class DistNetEnv(SAGEflexBase):
         agent_raw_end_temp_vio = self._sum_devices_to_agents(raw_vios.temp_end)
         agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
 
-        # Clamp the next time index to stay within profile bounds when reading exogenous data.
-        t_safe = jnp.clip(state.t + 1, 0, self.episode_length - 1)
         # Restrict the voltage summary to valid non-zero network phases.
         v_valid = v_mag[self.network.non_zero_idx]
         # Slice phase-A voltages while masking the other phases with NaN.
@@ -1185,15 +1195,17 @@ class DistNetEnv(SAGEflexBase):
         # Slice phase-C voltages while masking the other phases with NaN.
         v_C = jnp.where(self.network.non_zero_idx % 3 == 2, v_valid, jnp.nan)
 
+        # Expand only the next compact step; episode time series stay outside State.
+        next_exogenous = self._global_exogenous_from_episode_step(next_episode_step)
+
         # Build the next full environment state after all blocks have executed.
         next_state = self._build_state(
-            episode_batch_idx=state.episode_batch_idx,
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=next_soc,
             indoor_temp=next_indoor_temp,
             gen_p=next_gen_p,
-            outdoor_temp=state.outdoor_temp_ts[:, t_safe],
+            outdoor_temp=next_exogenous.outdoor_temp,
             sub_power=substation_power,
             v_min_A=jnp.nanmin(v_A),
             v_max_A=jnp.nanmax(v_A),
@@ -1202,15 +1214,10 @@ class DistNetEnv(SAGEflexBase):
             v_min_C=jnp.nanmin(v_C),
             v_max_C=jnp.nanmax(v_C),
             line_load=line_load,
-            demand=state.demand_ts[:, t_safe],
-            solar=state.solar_ts[:, t_safe],
-            p_imp=state.p_imp_ts[:, t_safe],
-            p_exp=state.p_exp_ts[:, t_safe],
-            demand_ts=state.demand_ts,
-            solar_ts=state.solar_ts,
-            p_imp_ts=state.p_imp_ts,
-            p_exp_ts=state.p_exp_ts,
-            outdoor_temp_ts=state.outdoor_temp_ts,
+            demand=next_exogenous.demand,
+            solar=next_exogenous.solar,
+            p_imp=next_exogenous.p_imp,
+            p_exp=next_exogenous.p_exp,
         )
 
         # Terminate the episode once the time index reaches the configured horizon.
@@ -1493,112 +1500,3 @@ def build_plot_demo_agent_configs() -> list[dict[str, Any]]:
             ],
         },
     ]
-
-
-def plot_main():
-    # Input shapes:
-    # no external inputs; this helper builds its own env, rng key, and random actions internally
-    from ..viz.rollout_viz_tools import plot_grouped_rollout
-
-    key = jax.random.PRNGKey(42)
-
-    # Initialize environment with configs
-    env = DistNetEnv(agent_configs=build_plot_demo_agent_configs(), dt=0.5, mode="test")
-
-    key, reset_key = jax.random.split(key)
-    # specify data_idx for comparability
-    data_idx = 2
-    obs, state = env.reset(reset_key, episode_batch_idx=data_idx)
-
-    # Initialize history lists
-    soc_hist = []
-    indoor_temp_hist = []
-    gen_p_hist = []
-    power_hist = []
-    solar_hist = []
-    demand_hist = []
-    substation_power_hist = []
-    v_min_A_hist = []
-    v_max_A_hist = []
-    v_min_B_hist = []
-    v_max_B_hist = []
-    v_min_C_hist = []
-    v_max_C_hist = []
-
-    print("Running simulation with random actions for Plotting...")
-    for i in range(env.episode_length):
-        # record the current time step's state
-        soc_hist.append(state.soc)
-        indoor_temp_hist.append(state.indoor_temp)
-        gen_p_hist.append(state.gen_p_prev)
-        solar_hist.append(env.solar_profile[data_idx, :, state.t])
-        demand_hist.append(env.demand_profile[data_idx, :, state.t])
-
-        substation_power_hist.append(state.substation_power)
-        v_min_A_hist.append(state.v_min_A)
-        v_max_A_hist.append(state.v_max_A)
-        v_min_B_hist.append(state.v_min_B)
-        v_max_B_hist.append(state.v_max_B)
-        v_min_C_hist.append(state.v_min_C)
-        v_max_C_hist.append(state.v_max_C)
-
-        key, key_act = jax.random.split(key)
-        key_act = jax.random.split(key_act, env.num_agents)
-
-        actions = {
-            agent_id: env.action_space(agent_id).sample(key_act[j])
-            for j, agent_id in enumerate(env.agents)
-        }
-
-        key, step_key = jax.random.split(key)
-        device_power, _ = env._compute_actual_power_from_actions(state, actions)
-        obs, state, _, dones, _ = env.step_env(step_key, state, actions)
-        power_hist.append(device_power)
-
-        if i % 20 == 0:
-            print(f"Step {state.t}/{env.episode_length}...")
-
-        if dones["__all__"]:
-            break
-
-    print("Simulation finished.")
-
-    # Stack lists
-    soc_hist = jnp.vstack(soc_hist).T
-    indoor_temp_hist = jnp.vstack(indoor_temp_hist).T
-    gen_p_hist = jnp.vstack(gen_p_hist).T
-    power_hist = jnp.vstack(power_hist).T
-    solar_hist = jnp.vstack(solar_hist).T
-    demand_hist = jnp.vstack(demand_hist).T
-    substation_power_hist = jnp.array(substation_power_hist)
-    v_min_A_hist = jnp.array(v_min_A_hist)
-    v_max_A_hist = jnp.array(v_max_A_hist)
-    v_min_B_hist = jnp.array(v_min_B_hist)
-    v_max_B_hist = jnp.array(v_max_B_hist)
-    v_min_C_hist = jnp.array(v_min_C_hist)
-    v_max_C_hist = jnp.array(v_max_C_hist)
-
-    # DistNetEnv always exposes agents as ordered device groups, even when a group has one device.
-    plot_grouped_rollout(
-        env,
-        soc_hist,
-        indoor_temp_hist,
-        gen_p_hist,
-        power_hist,
-        solar_hist,
-        demand_hist,
-        substation_power_hist,
-        v_min_A_hist,
-        v_max_A_hist,
-        v_min_B_hist,
-        v_max_B_hist,
-        v_min_C_hist,
-        v_max_C_hist,
-        data_idx=data_idx,
-    )
-
-
-if __name__ == "__main__":
-    # Disable JIT for easier debugging if needed, though plot_main works with JIT too
-    # config.update("jax_disable_jit", True)
-    plot_main()

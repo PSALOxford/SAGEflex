@@ -14,9 +14,11 @@ from sageflex.envs import make_training_env
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.util import (
     actions_to_env_dict,
+    episode_next_time_indices,
     gaussian_entropy,
     gaussian_log_prob,
     sample_gaussian,
+    slice_episode_step,
     stack_agent_obs,
 )
 
@@ -53,8 +55,7 @@ class TrainingConfig(BaseTrainingConfig):
     learning_rate: float = 5e-4
     ppo_epochs: int = 80
     print_every: int = 5
-    data_size: int = 396
-    test_prop: float = 31 / 396
+    test_prop: float = 0.2
     ent_coef: float = 0.005
 
     num_dual_iterations: int = 40
@@ -246,9 +247,6 @@ class MARLPolicy(nn.Module):
 class MARLTrainer:
     def __init__(self, config: TrainingConfig):
         self.config = config
-        self._episode_batch_signature: (
-            tuple[tuple[str, tuple[int, ...]], ...] | None
-        ) = None
         self.algorithm = str(config.algorithm).strip().lower()
         if self.algorithm != TRAINER_NAME:
             raise ValueError(
@@ -271,8 +269,6 @@ class MARLTrainer:
                 "config.episodes_per_batch must be set to a positive integer."
             )
         self._configure_episode_provider_for_training()
-        self._provider_epoch = 0
-        self._start_new_epoch()
 
         self.env = make_training_env(config, mode="train")
         self.num_agents = int(self.env.num_agents)
@@ -282,12 +278,12 @@ class MARLTrainer:
             int(self.env.action_spaces[a].shape[0]) for a in self.agent_names
         )
 
-        init_batch = self._next_episode_batch_with_epoch_rollover()
-        self.env.set_active_episode_batch(init_batch)
+        init_batch = self._next_episode_batch()
+        initial_steps = slice_episode_step(init_batch, 0)
+        first_episode_step = jax.tree.map(lambda values: values[0], initial_steps)
         dummy_obs, _ = self.env.reset(
             jax.random.PRNGKey(config.seed),
-            episode_batch=init_batch,
-            episode_batch_idx=jnp.asarray(0, dtype=jnp.int32),
+            episode_step=first_episode_step,
         )
         self.agent_obs_dims = tuple(
             int(jnp.asarray(dummy_obs[n]).shape[0]) for n in self.agent_names
@@ -379,103 +375,32 @@ class MARLTrainer:
 
     def _configure_episode_provider_for_training(self) -> None:
         provider = self.config.episode_provider
-        provider.episodes_per_batch = int(self.config.episodes_per_batch)
-        if hasattr(provider, "configure_splits"):
-            provider.configure_splits(
-                test_prop=float(self.config.test_prop),
-                validation_prop=float(getattr(self.config, "validation_prop", 0.0)),
+        if provider is None:
+            raise ValueError("config.episode_provider must be set before training.")
+        if provider.episodes_per_batch != int(self.config.episodes_per_batch):
+            raise ValueError(
+                "EpisodeProvider episodes_per_batch does not match the training config."
             )
         provider.set_split("train")
-
-    def _start_new_epoch(self):
-        iter(self.config.episode_provider)
-        self._provider_epoch += 1
+        self._episode_iterator = iter(provider)
 
     def _next_episode_batch(self):
-        return next(self.config.episode_provider)
+        return next(self._episode_iterator)
 
-    def _next_episode_batch_with_epoch_rollover(self):
-        try:
-            batch = self._next_episode_batch()
-        except StopIteration:
-            self._start_new_epoch()
-            batch = self._next_episode_batch()
-        return self._prepare_episode_batch_for_jax(batch)
-
-    def _prepare_episode_batch_for_jax(
-        self, episode_batch: dict[str, jax.Array]
-    ) -> dict[str, jax.Array]:
-        required_keys = (
-            "import_price",
-            "export_price",
-            "demand",
-            "solar",
-            "temperature",
-        )
-        missing = [k for k in required_keys if k not in episode_batch]
-        if missing:
-            raise KeyError(f"Episode batch missing required signals: {missing}")
-
-        prepared: dict[str, jax.Array] = {}
-        signature_items: list[tuple[str, tuple[int, ...]]] = []
-        for key in required_keys:
-            arr = jnp.asarray(episode_batch[key], dtype=jnp.float32)
-            if arr.ndim != 3:
-                raise ValueError(
-                    f"Episode batch signal [{key}] must have shape (B, D, T), got rank={arr.ndim}."
-                )
-            prepared[key] = arr
-            signature_items.append((key, tuple(int(x) for x in arr.shape)))
-
-        batch_size = int(prepared["demand"].shape[0])
-        num_devices = int(prepared["demand"].shape[1])
-        episode_length = int(prepared["demand"].shape[2])
-        if batch_size <= 0:
-            raise ValueError("Episode batch must contain at least one episode.")
-        if num_devices <= 0:
-            raise ValueError("Episode batch must contain at least one device.")
-        if episode_length != int(self.episode_length):
-            raise ValueError(
-                f"Episode batch length mismatch: got {episode_length}, expected {self.episode_length}."
-            )
-
-        for key in required_keys:
-            if tuple(int(x) for x in prepared[key].shape) != (
-                batch_size,
-                num_devices,
-                episode_length,
-            ):
-                raise ValueError(
-                    f"Episode batch signal [{key}] shape mismatch: got {prepared[key].shape}, "
-                    f"expected {(batch_size, num_devices, episode_length)}."
-                )
-
-        signature = tuple(signature_items)
-        if self._episode_batch_signature is None:
-            self._episode_batch_signature = signature
-        elif signature != self._episode_batch_signature:
-            raise ValueError(
-                "Episode batch shape signature changed across iterations. "
-                f"Expected {self._episode_batch_signature}, got {signature}."
-            )
-        return prepared
-
-    def _single_episode_rollout(
-        self, params, rng_key, dual_state, episode_batch, episode_batch_idx
-    ):
+    def _single_episode_rollout(self, params, rng_key, dual_state, episode_data):
         config = self.config
         is_discrete = self.action_type == "discrete"
         k1, k2 = jax.random.split(rng_key)
+        initial_step = slice_episode_step(episode_data, 0)
         obs, state = self.env.reset(
             k1,
-            episode_batch=episode_batch,
-            episode_batch_idx=episode_batch_idx,
+            episode_step=initial_step,
         )
         obs_stack = stack_agent_obs(obs, self.agent_names)
 
         lambdas = dual_state["lambdas"]  # (n_constraints,) — one per constraint type
 
-        def step_fn(carry, _):
+        def step_fn(carry, next_time_index):
             c_obs_stack, c_state, c_rng = carry
             c_rng, sample_rng, step_rng = jax.random.split(c_rng, 3)
             critic_obs = make_critic_obs(
@@ -504,8 +429,15 @@ class MARLTrainer:
                 )
 
             actions_dict = actions_to_env_dict(self.agent_names, actions)
+            next_episode_step = slice_episode_step(
+                episode_data,
+                next_time_index,
+            )
             next_obs, next_state, _, dones, infos = self.env.step_env(
-                step_rng, c_state, actions_dict
+                step_rng,
+                c_state,
+                actions_dict,
+                next_episode_step,
             )
 
             n = infos["normalised"]
@@ -567,11 +499,14 @@ class MARLTrainer:
             }
             return (next_obs_stack, next_state, c_rng), (transition, info_data)
 
+        next_time_indices = episode_next_time_indices(
+            num_steps=self.episode_length,
+            episode_length=self.episode_length,
+        )
         (final_obs_stack, _, _), (transitions, info_data) = jax.lax.scan(
             step_fn,
             (obs_stack, state, k2),
-            None,
-            length=self.episode_length,
+            next_time_indices,
         )
 
         final_critic_obs = make_critic_obs(
@@ -779,11 +714,11 @@ class MARLTrainer:
     def _collect_batch(self, params, rng_key, dual_state, episode_batch):
         batch_size = int(self.config.episodes_per_batch)
         batch_keys = jax.random.split(rng_key, batch_size)
-        row_idx = (
-            jnp.arange(batch_size, dtype=jnp.int32) % episode_batch["demand"].shape[0]
-        )
-        return jax.vmap(self._single_episode_rollout, in_axes=(None, 0, None, None, 0))(
-            params, batch_keys, dual_state, episode_batch, row_idx
+        return jax.vmap(self._single_episode_rollout, in_axes=(None, 0, None, 0))(
+            params,
+            batch_keys,
+            dual_state,
+            episode_batch,
         )
 
     def _batch_gae(self, rewards, values, dones, final_values):
@@ -796,15 +731,14 @@ class MARLTrainer:
         print("Warming up JIT compilation...")
         warmup_start = time.time()
         self.rng, warmup_rng1, warmup_rng2 = jax.random.split(self.rng, 3)
-        warmup_batch = self._next_episode_batch_with_epoch_rollover()
-        self.env.set_active_episode_batch(warmup_batch)
+        warmup_batch = self._next_episode_batch()
         warmup_rollout = self._collect_batch_jit(
             self.params, warmup_rng1, self.dual_state, warmup_batch
         )
-        obs_w, act_w, lp_w, rew_w, val_w, done_w, fv_w, _ = warmup_rollout
+        obs_w, act_w, lp_w, rew_w, val_w, done_w, fv_w, vio_w = warmup_rollout
         adv_w, tgt_w = self._batch_gae_jit(rew_w, val_w, done_w, fv_w)
         BT_w = config.episodes_per_batch * self.episode_length
-        self._ppo_update_epochs_jit(
+        warmup_update_result = self._ppo_update_epochs_jit(
             self.params,
             self.opt_state,
             warmup_rng2,
@@ -819,7 +753,23 @@ class MARLTrainer:
             self.dual_state,
             jnp.zeros(self.n_constraints),
         )
-        jax.block_until_ready(warmup_result)
+        jax.block_until_ready((warmup_update_result, warmup_result))
+        del (
+            warmup_batch,
+            warmup_rollout,
+            obs_w,
+            act_w,
+            lp_w,
+            rew_w,
+            val_w,
+            done_w,
+            fv_w,
+            vio_w,
+            adv_w,
+            tgt_w,
+            warmup_update_result,
+            warmup_result,
+        )
         print(f"JIT compilation: {time.time() - warmup_start:.2f}s")
 
         # Build history dict dynamically from all constraint names.
@@ -856,8 +806,7 @@ class MARLTrainer:
             for outer_i in range(config.num_dual_iterations):
                 for inner_j in range(config.primal_steps_per_dual):
                     self.rng, collect_rng = jax.random.split(self.rng)
-                    rollout_batch = self._next_episode_batch_with_epoch_rollover()
-                    self.env.set_active_episode_batch(rollout_batch)
+                    rollout_batch = self._next_episode_batch()
                     (
                         obs_traj,
                         actions_traj,
@@ -942,6 +891,27 @@ class MARLTrainer:
                             f"Loss: {total_loss:.4f} | Actor: {actor_loss:.4f} | "
                             f"Critic: {critic_loss:.4f} | Entropy: {entropy:.4f}"
                         )
+                    del (
+                        rollout_batch,
+                        obs_traj,
+                        actions_traj,
+                        log_probs_traj,
+                        rewards_traj,
+                        values_traj,
+                        dones_traj,
+                        final_values,
+                        info_data,
+                        cost_traj,
+                        all_vio_traj,
+                        advantages,
+                        targets,
+                        obs_flat,
+                        actions_flat,
+                        log_probs_flat,
+                        advantages_flat,
+                        targets_flat,
+                        old_values_flat,
+                    )
 
                 self.dual_state = self._dual_update_step_jit(self.dual_state, mean_vios)
                 lam_str = " | ".join(

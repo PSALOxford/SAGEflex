@@ -11,7 +11,12 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
-from .distnet_env import DistNetEnv, EnvParams as DistNetEnvParams, State
+from .distnet_env import (
+    DistNetEnv,
+    EnvParams as DistNetEnvParams,
+    EpisodeStep,
+    State,
+)
 from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockTransmissionNetwork
 from .registry import register_env
 from ..data.providers import BaseEpisodeProvider
@@ -43,8 +48,6 @@ class TransDistNetEnv(DistNetEnv):
         agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
-        data_size: int = 30,
-        test_prop: float = 0.2,
         mode: str = "train",
         network_seed: int = 42,
         network_name: str = "ieee13",
@@ -63,8 +66,6 @@ class TransDistNetEnv(DistNetEnv):
             agent_configs=agent_configs,
             hours=hours,
             dt=dt,
-            data_size=data_size,
-            test_prop=test_prop,
             mode=mode,
             network_seed=network_seed,
             network_name=network_name,
@@ -113,7 +114,11 @@ class TransDistNetEnv(DistNetEnv):
 
     @partial(jax.jit, static_argnums=(0,))
     def step_env(
-        self, key: chex.PRNGKey, state: State, actions: dict[str, chex.Array]
+        self,
+        key: chex.PRNGKey,
+        state: State,
+        actions: dict[str, chex.Array],
+        next_episode_step: EpisodeStep,
     ) -> tuple[dict[str, chex.Array], State, dict, dict[str, bool], dict[str, Any]]:
         del key
         raw_action_batch = self._agent_actions_to_device_actions(actions)
@@ -177,15 +182,13 @@ class TransDistNetEnv(DistNetEnv):
             self.transmission_network.voltage_constraint_idx
         ]
 
-        agent_net_load_contribs = self._sum_devices_to_agents(buffers.net_load_contribs)
-        agent_meter_imports = jax.nn.relu(agent_net_load_contribs)
-        agent_meter_exports = jax.nn.relu(-agent_net_load_contribs)
-        agent_p_imp = state.p_imp[self.agent_meter_device_idx]
-        agent_p_exp = state.p_exp[self.agent_meter_device_idx]
-        # Agent rewards use the same local device and tariff accounting as DistNetEnv.
-        agent_energy_cost = (
-            agent_meter_imports * agent_p_imp - agent_meter_exports * agent_p_exp
+        # Each device is billed against its own configured tariff before costs
+        # are aggregated to agent order.
+        device_energy_cost = (
+            jax.nn.relu(buffers.net_load_contribs) * state.p_imp
+            - jax.nn.relu(-buffers.net_load_contribs) * state.p_exp
         ) * self.dt
+        agent_energy_cost = self._sum_devices_to_agents(device_energy_cost)
         agent_local_raw_cost = self._sum_devices_to_agents(buffers.local_raw_cost)
         agent_raw_cost = (agent_local_raw_cost + agent_energy_cost).astype(jnp.float32)
 
@@ -213,22 +216,22 @@ class TransDistNetEnv(DistNetEnv):
         agent_raw_end_temp_vio = self._sum_devices_to_agents(raw_vios.temp_end)
         agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
 
-        t_safe = jnp.clip(state.t + 1, 0, self.episode_length - 1)
-
         non_zero_idx = self.distribution_network.non_zero_idx
         v_valid = v_mag[non_zero_idx]
         v_A = jnp.where(non_zero_idx % 3 == 0, v_valid, jnp.nan)
         v_B = jnp.where(non_zero_idx % 3 == 1, v_valid, jnp.nan)
         v_C = jnp.where(non_zero_idx % 3 == 2, v_valid, jnp.nan)
 
+        # Expand only the next compact step; episode time series stay outside State.
+        next_exogenous = self._global_exogenous_from_episode_step(next_episode_step)
+
         next_state = self._build_state(
-            episode_batch_idx=state.episode_batch_idx,
             t=state.t + 1,
             step_count=state.step_count + 1,
             soc=next_soc,
             indoor_temp=next_indoor_temp,
             gen_p=next_gen_p,
-            outdoor_temp=state.outdoor_temp_ts[:, t_safe],
+            outdoor_temp=next_exogenous.outdoor_temp,
             sub_power=substation_power,
             v_min_A=jnp.nanmin(v_A),
             v_max_A=jnp.nanmax(v_A),
@@ -237,15 +240,10 @@ class TransDistNetEnv(DistNetEnv):
             v_min_C=jnp.nanmin(v_C),
             v_max_C=jnp.nanmax(v_C),
             line_load=line_load,
-            demand=state.demand_ts[:, t_safe],
-            solar=state.solar_ts[:, t_safe],
-            p_imp=state.p_imp_ts[:, t_safe],
-            p_exp=state.p_exp_ts[:, t_safe],
-            demand_ts=state.demand_ts,
-            solar_ts=state.solar_ts,
-            p_imp_ts=state.p_imp_ts,
-            p_exp_ts=state.p_exp_ts,
-            outdoor_temp_ts=state.outdoor_temp_ts,
+            demand=next_exogenous.demand,
+            solar=next_exogenous.solar,
+            p_imp=next_exogenous.p_imp,
+            p_exp=next_exogenous.p_exp,
         )
 
         done = next_state.t >= self.episode_length

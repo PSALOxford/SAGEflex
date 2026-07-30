@@ -6,15 +6,25 @@ config = dict(
     action_type="discrete",  # 'continuous' or 'discrete'
     action_nbins=5,
     seed=42,
+    episode_length=96,
+    device_data={
+        "battery": {
+            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
+            "shared": True,
+        },
+        "heat_pump": {
+            "path": "src/sageflex/data/envs/example_device_data/heat_pump.csv",
+            "shared": True,
+        },
+    },
     learning_rate=3e-4,
-    num_envs=500,
+    episodes_per_batch=500,
     num_envstep_per_update=96,
     num_primal_steps=500,
     ppo_epochs=80,
     num_minibatches=1,
     print_every=10,
-    data_size=396,
-    test_prop=31 / 396,
+    test_prop=2 / 8,
     algorithm_dir="rl",
     constraint_coeffs={
         "soc_step": 50.0,

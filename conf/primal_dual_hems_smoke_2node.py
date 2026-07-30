@@ -1,21 +1,31 @@
-"""Minimal 2-node primal-dual smoke config aligned to example_2_nodes_csv synthetic data."""
+"""Minimal mixed-device primal-dual smoke config for example_device_data."""
 
 config = dict(
-    data_path="src/sageflex/data/envs/example_2_nodes_csv/",
     algorithm="primal_dual_marl",
     policy_variant="ippo",
     network_name="hems",
     action_type="continuous",
     action_nbins=5,
     seed=42,
+    episode_length=96,
+    data_storage="disk",
+    device_data={
+        "battery": {
+            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
+            "shared": False,
+        },
+        "heat_pump": {
+            "path": "src/sageflex/data/envs/example_device_data/heat_pump.csv",
+            "shared": False,
+        },
+    },
     learning_rate=3e-4,
-    batch_size=1,
+    episodes_per_batch=1,
     num_dual_iterations=1,
     primal_steps_per_dual=1,
     ppo_epochs=1,
     num_minibatches=1,
     print_every=1,
-    data_size=8,
     test_prop=2 / 8,
     algorithm_dir="rl",
     constraint_lrs={

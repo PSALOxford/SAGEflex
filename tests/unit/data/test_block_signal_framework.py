@@ -15,7 +15,6 @@ import pandas as pd
 import pytest
 
 from sageflex.data.dependencies import resolve_block_signal_requirements
-from sageflex.data.providers import InMemoryEpisodeProvider
 from sageflex.data.validation import validator as validator_module
 
 TOY_DATETIME = files("sageflex.data.validation").joinpath("toy_data")
@@ -156,28 +155,3 @@ def test_overlap_checks_ignore_non_required_temperature_signal(tmp_path: Path):
         agent_configs=_battery_gen_agent_configs(),
     )
     assert report.ok
-
-
-@pytest.mark.xfail(
-    strict=True,
-    reason="Provider does not yet expose requirement-mask API.",
-)
-def test_provider_exposes_required_signal_device_mask_api():
-    req = resolve_block_signal_requirements(_battery_hp_agent_configs())
-    provider = InMemoryEpisodeProvider(
-        data_path=Path("src/sageflex/data/validation/toy_data_index"),
-        num_devices=2,
-        episode_length=4,
-        episodes_per_batch=1,
-    )
-
-    # Target behavior: provider exposes an explicit mask-building helper.
-    mask = provider.build_required_signal_device_mask(req)
-    assert set(mask) == {
-        "import_price",
-        "export_price",
-        "demand",
-        "solar",
-        "outdoor_temp",
-    }
-    assert tuple(mask["outdoor_temp"].tolist()) == (False, True)

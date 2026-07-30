@@ -8,12 +8,13 @@ from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.env_blocks import BlockTransmissionNetwork
 from sageflex.envs import make_training_env
 from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
-from sageflex.utils.evaluate_consecutive_days import run_consecutive_evaluation
+from sageflex.viz.rollout_viz_tools import collect_rollout
 
 
 def _battery_cfg():
     return {
         "type": "battery",
+        "device_name": "battery_main",
         "capacity": 10.0,
         "end_soc_target": 5.0,
         "max_power": 5.0,
@@ -25,12 +26,22 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
         super().__init__()
         self.episodes_per_batch = 1
         self.num_devices = 1
+        self.episode_length = 1
+        self.device_layouts = {
+            "battery": {
+                "device_indices": np.asarray([0], dtype=np.int32),
+                "source_indices": np.asarray([0], dtype=np.int32),
+                "source_ids": ("battery_0",),
+            }
+        }
+        # Batch leaves are float32 (B, P_type, T).
         self._batch = {
-            "import_price": jnp.array([[[0.5]]], dtype=jnp.float32),
-            "export_price": jnp.array([[[0.25]]], dtype=jnp.float32),
-            "demand": jnp.array([[[1.0]]], dtype=jnp.float32),
-            "solar": jnp.array([[[0.0]]], dtype=jnp.float32),
-            "temperature": jnp.array([[[15.0]]], dtype=jnp.float32),
+            "battery": {
+                "import_price": jnp.array([[[0.5]]], dtype=jnp.float32),
+                "export_price": jnp.array([[[0.25]]], dtype=jnp.float32),
+                "demand": jnp.array([[[1.0]]], dtype=jnp.float32),
+                "solar": jnp.array([[[0.0]]], dtype=jnp.float32),
+            }
         }
 
     def __iter__(self):
@@ -38,6 +49,10 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
 
     def __next__(self):
         return self._batch
+
+    def get_split_episode_count(self, split: str = "train") -> int:
+        self._validate_split(split)
+        return 1
 
     def get_normalization_stats(self, split: str | None = None):
         del split
@@ -54,13 +69,33 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
             "outdoor_temp_max": ones,
         }
 
+    def get_episode(self, split_index: int, split: str = "test"):
+        self._validate_split(split)
+        if split_index != 0:
+            raise IndexError(split_index)
+        return {
+            device_type: {
+                signal_name: values[0]
+                for signal_name, values in type_batch.items()
+            }
+            for device_type, type_batch in self._batch.items()
+        }
+
+    def episode_step(self) -> dict[str, dict[str, jax.Array]]:
+        return {
+            device_type: {
+                signal_name: values[0, :, 0]
+                for signal_name, values in type_batch.items()
+            }
+            for device_type, type_batch in self._batch.items()
+        }
+
 
 def _env():
     return TransDistNetEnv(
         agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
         hours=1,
         dt=1.0,
-        data_size=2,
         mode="test",
         env_params=EnvParams(capacity_scaler=1.0),
         episode_provider=_DummyEpisodeProvider(),
@@ -69,12 +104,22 @@ def _env():
 
 def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     env = _env()
-    env.set_active_episode_batch(next(iter(env.episode_provider)))
-    obs, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
+    episode_step = env.episode_provider.episode_step()
+    obs, state = env.reset(jax.random.PRNGKey(0), episode_step)
     actions = {"home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32)}
-    obs, state, rewards, dones, infos = env.step_env(jax.random.PRNGKey(1), state, actions)
+    obs, state, rewards, dones, infos = env.step_env(
+        jax.random.PRNGKey(1),
+        state,
+        actions,
+        episode_step,
+    )
 
     assert set(obs) == {"home_0"}
+    assert state.demand.shape == (1,)
+    assert state.demand.dtype == jnp.float32
+    state_fields = set(state.__dataclass_fields__)
+    assert "episode_batch_idx" not in state_fields
+    assert not any(field_name.endswith("_ts") for field_name in state_fields)
     assert rewards == {}
     assert bool(dones["__all__"])
     assert set(infos["normalised"]["global_constraints"]) == {
@@ -96,6 +141,38 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     assert "transmission_constraint_voltage_max_pu" in original_global
     assert float(original_global["transmission_lineflow_mva"]) == pytest.approx(0.0)
     assert float(original_global["transmission_lineflow_actual_mva"]) > 0.0
+
+
+def test_rollout_network_outputs_match_the_completed_transition():
+    env = _env()
+    episode_step = env.episode_provider.episode_step()
+    obs, state = env.reset(jax.random.PRNGKey(0), episode_step)
+    actions = {"home_0": jnp.zeros((1,), dtype=jnp.float32)}
+    _, expected_state, _, _, _ = env.step_env(
+        jax.random.PRNGKey(1),
+        state,
+        actions,
+        episode_step,
+    )
+
+    def action_fn(_obs, _state, key):
+        return actions, key
+
+    rollout = collect_rollout(
+        env,
+        action_fn,
+        jax.random.PRNGKey(0),
+        data_idx=0,
+    )
+
+    assert rollout["substation_power_hist"][0] == pytest.approx(
+        float(expected_state.substation_power)
+    )
+    assert rollout["v_min_A_hist"][0] == pytest.approx(float(expected_state.v_min_A))
+    assert rollout["v_max_A_hist"][0] == pytest.approx(float(expected_state.v_max_A))
+    assert rollout["substation_power_hist"][0] != pytest.approx(
+        float(state.substation_power)
+    )
 
 
 def test_transmission_connection_bus_must_have_existing_load():
@@ -133,10 +210,9 @@ def test_make_training_env_can_select_trans_distnet_without_renaming_feeder():
         env_name = "trans_distnet"
         network_name = "ieee13"
         agent_configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
-        data_size = 2
-        test_prop = 0.0
         action_type = "continuous"
         action_nbins = 5
+        episode_length = 1
         episode_provider = _DummyEpisodeProvider()
         env_kwargs = {"hours": 1, "dt": 1.0}
 

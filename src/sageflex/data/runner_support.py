@@ -1,37 +1,31 @@
+"""Build the configured device-data episode provider."""
+
 from __future__ import annotations
 
-from pathlib import Path
+from typing import Any
 
-from .providers import GrainEpisodeProvider, InMemoryEpisodeProvider
-
-
-def resolve_validation_mode(requested_mode: str, episode_provider: str) -> str:
-    if episode_provider == "grain":
-        return "none"
-    return requested_mode
+from .providers import GrainEpisodeProvider
 
 
 def build_episode_provider(
     *,
-    provider_name: str,
-    data_path: Path,
+    agent_configs: list[dict[str, Any]],
+    device_data: dict[str, dict[str, Any]],
+    episode_length: int,
     episodes_per_batch: int,
-    num_devices: int,
-    episode_length: int | None,
-    artifacts_dir: Path | None = None,
-):
-    if provider_name == "grain":
-        return GrainEpisodeProvider(
-            data_path=data_path,
-            episodes_per_batch=episodes_per_batch,
-            num_devices=num_devices,
-            episode_length=episode_length,
-            artifacts_dir=artifacts_dir,
-        )
-
-    return InMemoryEpisodeProvider(
-        num_devices=num_devices,
+    test_prop: float,
+    validation_prop: float,
+    seed: int,
+    data_storage: str = "auto",
+) -> GrainEpisodeProvider:
+    """Build the unified compact Grain episode provider."""
+    return GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        device_data=device_data,
+        episode_length=episode_length,
         episodes_per_batch=episodes_per_batch,
-        episode_length=int(episode_length),
-        data_path=data_path,
+        test_prop=test_prop,
+        validation_prop=validation_prop,
+        seed=seed,
+        data_storage=data_storage,
     )
