@@ -31,7 +31,7 @@ from sageflex.envs import make_training_env
 from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, load_model
 from sageflex.utils.config_loader import load_config
 from sageflex.utils.evaluate_consecutive_days import run_consecutive_evaluation
-from sageflex.viz.rollout_viz_tools import run_and_plot_rollout
+from sageflex.viz.rollout_viz_tools import animate_rollout, run_and_plot_rollout
 
 OUTPUT_DIR = "outputs"
 
@@ -202,12 +202,23 @@ def main():
     # Rollout plot
     if num_agents <= 10:
         rollout_path = os.path.join(figures_dir, f"{eval_artifact_stem}_rollout_day{args.data_idx}.png")
-        run_and_plot_rollout(
+        rollout = run_and_plot_rollout(
             env, action_fn,
             key=jax.random.PRNGKey(config.seed),
             data_idx=args.data_idx,
             save_path=rollout_path,
         )
+        if hasattr(env, "network") and hasattr(env.network, "pf_model"):
+            animation_path = os.path.join(
+                figures_dir,
+                f"{eval_artifact_stem}_rollout_day{args.data_idx}.mp4",
+            )
+            animate_rollout(
+                env,
+                rollout,
+                data_idx=args.data_idx,
+                save_path=animation_path,
+            )
 
 
 if __name__ == "__main__":
