@@ -13,6 +13,24 @@ src/
       primal_dual_marl.py      Primal-Dual MARL trainer
       config.py                BaseTrainingConfig and shared fields
       util.py                  Shared JAX utilities (GAE, Gaussian helpers, etc.)
+    data/
+      contracts/               Contracts specifying required signals for HEMS dataset
+      dependencies/
+        block_contracts.py     Registry, Env and JSON block contract parsing
+        resolver.py            Block contract dependency resolver
+        types.py               Dataclasses for block contracts
+      envs/
+      networks/
+      validation/
+        docs/                  Additional documentation on data validation
+        schemas/               JSON schemas for manifest and contract validation
+        toy_data_[...]/        Example datasets - passing and failing
+        default-manifest-v0.1.json  Manifest fallback
+        preprocessor.py        Preprocessing pipeline implementation
+        README.md              Data validation documentation and usage instructions
+        validator.py           Validation entry point
+      CHECKLIST.md             Data validation checklist for new datasets
+      providers.py             Episode batch providers
     envs/
       distnet_env.py           Distribution network environment (IEEE-13, etc.)
       hems.py                  HEMS grouped-household environment

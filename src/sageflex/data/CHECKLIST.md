@@ -2,9 +2,11 @@
 
 Use this checklist to prepare data so it passes validation and is ready for SAGEflex runs.
 
+> Note: the docs-site canonical version of this setup now lives at [`/docs/data-validation.md`](/docs/data-validation.md).
+
 ## 1) Provide Dataset Files
 
-- [ ] Create a dataset folder (example: `src/sageflex/data/envs/my_dataset/`)
+- [ ] Create a dataset folder (example: `/src/sageflex/data/envs/my_dataset/`)
 - [ ] Add `manifest.json`
 - [ ] Add CSV files referenced by `manifest.files`:
   - [ ] `price` CSV
@@ -45,7 +47,7 @@ Example A: override the default contract variant globally
 config = {
     "agent_configs": [...],
     # Replaces the default for all block types (unless per-block overrides are also set)
-    "block_contract_variant": "hems-block-signals-v2",
+    "block_contract_variant": "hems-block-signals",
 }
 ```
 
@@ -58,8 +60,8 @@ config = {
     "block_contract_variant": "hems-block-signals",
     # Override specific block types only; others keep v1
     "block_contract_variants": {
-        "battery": "hems-block-signals-v2",
-        "heat_pump": "hems-block-signals-v3",
+        "battery": "custom-battery-contract",
+        "heat_pump": "custom-heatpump-contract",
     },
 }
 ```
