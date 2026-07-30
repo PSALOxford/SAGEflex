@@ -204,10 +204,62 @@ def test_batch_larger_than_split_reads_every_episode_before_repeating(
     provider = _build_provider(mixed_config, episodes_per_batch=5)
     try:
         batch = next(iter(provider))
-        # The train split has three four-step episodes. Grain repeats and
-        # reshuffles the split, so a five-episode batch must include all three.
+        # The train split has three four-step episodes. Grain repeats the
+        # iterator-level permutation, so a five-episode batch includes all three.
         episode_starts = np.asarray(batch["battery"]["demand"])[:, 0, 0]
         assert set(episode_starts.tolist()) == {120.0, 124.0, 128.0}
+    finally:
+        provider.close()
+
+
+def test_iterator_repeats_one_shuffled_split_cycle(
+    mixed_config: tuple[list[dict], dict[str, dict]],
+) -> None:
+    provider = _build_provider(mixed_config, episodes_per_batch=2)
+    try:
+        iterator = iter(provider)
+        first_cycle = [
+            np.asarray(next(iterator)["battery"]["demand"])
+            for _ in range(3)
+        ]
+        second_cycle = [
+            np.asarray(next(iterator)["battery"]["demand"])
+            for _ in range(3)
+        ]
+
+        for first_batch, repeated_batch in zip(
+            first_cycle,
+            second_cycle,
+            strict=True,
+        ):
+            np.testing.assert_array_equal(first_batch, repeated_batch)
+    finally:
+        provider.close()
+
+
+def test_provider_batches_before_starting_grain_iteration(
+    mixed_config: tuple[list[dict], dict[str, dict]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fail_slow_transform(*args, **kwargs):
+        del args, kwargs
+        raise AssertionError("Provider used a per-record Grain transform.")
+
+    monkeypatch.setattr(
+        providers_module.grain.IterDataset,
+        "batch",
+        fail_slow_transform,
+    )
+    monkeypatch.setattr(
+        providers_module.grain.MapDataset,
+        "shuffle",
+        fail_slow_transform,
+    )
+
+    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    try:
+        batch = next(iter(provider))
+        assert batch["battery"]["demand"].shape == (5, 2, 4)
     finally:
         provider.close()
 

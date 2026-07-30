@@ -296,9 +296,11 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
     def begin_epoch(self) -> None:
         self._ensure_open()
         self._close_iterator()
-        split_ids = self._split_epoch_blocks[self.split]
+        split_ids = self._split_epoch_blocks[self.split].copy()
         if split_ids.size == 0:
             raise ValueError(f"The {self.split} split contains no episodes.")
+        if split_ids.size > 1:
+            self.rng.shuffle(split_ids)
 
         source = GrainEpisodeDataSource(
             signal_data=self.signal_data,
@@ -306,30 +308,20 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             episode_ids=split_ids,
         )
         dataset = grain.MapDataset.source(source)
-        if len(source) > 1:
-            shuffle_seed = int(
-                self.rng.integers(0, 2**32, dtype=np.uint32)
-            )
-            dataset = dataset.shuffle(seed=shuffle_seed)
-        # Repeat before batching so every yielded element has the fixed batch size,
-        # including when a split size is not divisible by episodes_per_batch.
+        # Grain 0.2 global shuffle computes an expensive index permutation for
+        # every repeated record. Shuffle once per iterator instead; training
+        # aggregates vmapped rows, so their order does not affect the batch loss.
         dataset = dataset.repeat()
-
-        if self.data_storage == "memory":
-            read_options = grain.ReadOptions(
-                num_threads=0,
-                prefetch_buffer_size=0,
-            )
-        else:
-            read_options = grain.ReadOptions(
-                num_threads=2,
-                prefetch_buffer_size=8,
-            )
-        iter_dataset = dataset.to_iter_dataset(read_options)
-        iter_dataset = iter_dataset.batch(
+        dataset = dataset.batch(
             self.episodes_per_batch,
             drop_remainder=True,
         )
+        # Each prefetched record is now one complete compact episode batch.
+        read_options = grain.ReadOptions(
+            num_threads=1,
+            prefetch_buffer_size=1,
+        )
+        iter_dataset = dataset.to_iter_dataset(read_options)
         self._iterator = iter(iter_dataset)
 
     def __next__(self) -> EpisodeBatch:
