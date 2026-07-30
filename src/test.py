@@ -45,7 +45,7 @@ from sageflex.envs import make_training_env
 from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, load_model
 from sageflex.utils.config_loader import load_config
 from sageflex.utils.evaluate_consecutive_days import run_consecutive_evaluation
-from sageflex.viz.rollout_viz_tools import run_and_plot_rollout
+from sageflex.viz.rollout_viz_tools import animate_rollout, run_and_plot_rollout
 
 OUTPUT_DIR = "outputs"
 
@@ -213,7 +213,23 @@ def main():
             episode_length=int(manifest["episode_length"]),
         )
 
+    provider = config.episode_provider
+    provider.episodes_per_batch = int(config.episodes_per_batch)
+    if hasattr(provider, "configure_splits"):
+        provider.configure_splits(
+            test_prop=float(config.test_prop),
+            validation_prop=float(getattr(config, "validation_prop", 0.0)),
+        )
+    provider.set_split("test")
+    try:
+        episode_batch = next(iter(provider))
+    except StopIteration as exc:
+        raise ValueError(
+            "The configured test split does not contain any complete episodes."
+        ) from exc
+
     env = make_training_env(config, mode="test")
+    env.set_active_episode_batch(episode_batch)
     agent_names = tuple(env.agents)
     num_agents = int(env.num_agents)
     policy_variant = getattr(config, "policy_variant", None)
@@ -280,8 +296,6 @@ def main():
         )
     else:
         device_type_one_hot = None
-        episode_batch = next(iter(config.episode_provider))
-        env.set_active_episode_batch(episode_batch)
         params_template = init_policy_params(
             model,
             config,
@@ -338,7 +352,7 @@ def main():
         env=env,
         action_fn=action_fn,
         key=jax.random.PRNGKey(config.seed + 12345),
-        num_days=int(env.data_size_eff),
+        num_days=int(episode_batch["demand"].shape[0]),
         start_day=0,
         save_prefix=eval_prefix,
     )
@@ -372,13 +386,24 @@ def main():
         rollout_path = os.path.join(
             figures_dir, f"{eval_artifact_stem}_rollout_day{args.data_idx}.png"
         )
-        run_and_plot_rollout(
+        rollout = run_and_plot_rollout(
             env,
             action_fn,
             key=jax.random.PRNGKey(config.seed),
             data_idx=args.data_idx,
             save_path=rollout_path,
         )
+        if hasattr(env, "network") and hasattr(env.network, "pf_model"):
+            animation_path = os.path.join(
+                figures_dir,
+                f"{eval_artifact_stem}_rollout_day{args.data_idx}.mp4",
+            )
+            animate_rollout(
+                env,
+                rollout,
+                data_idx=args.data_idx,
+                save_path=animation_path,
+            )
 
 
 if __name__ == "__main__":

@@ -81,6 +81,8 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                 "logical_power_hist": logical_power_hist.reshape((num_agents,)),
                 "solar_hist": jnp.asarray(curr_state.solar, dtype=jnp.float32),
                 "demand_hist": jnp.asarray(curr_state.demand, dtype=jnp.float32),
+                "import_price_hist": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
+                "export_price_hist": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
                 "substation_power_hist": jnp.asarray(curr_state.substation_power, dtype=jnp.float32),
                 "v_min_A_hist": jnp.asarray(curr_state.v_min_A, dtype=jnp.float32),
                 "v_max_A_hist": jnp.asarray(curr_state.v_max_A, dtype=jnp.float32),
@@ -136,6 +138,12 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
         "logical_power_hist": np.asarray(rollout["logical_power_hist"], dtype=np.float32).T,
         "solar_hist": np.asarray(rollout["solar_hist"], dtype=np.float32).T,
         "demand_hist": np.asarray(rollout["demand_hist"], dtype=np.float32).T,
+        "import_price_hist": np.asarray(
+            rollout["import_price_hist"], dtype=np.float32
+        ).T,
+        "export_price_hist": np.asarray(
+            rollout["export_price_hist"], dtype=np.float32
+        ).T,
         "substation_power_hist": np.asarray(rollout["substation_power_hist"], dtype=np.float32),
         "v_min_A_hist": np.asarray(rollout["v_min_A_hist"], dtype=np.float32),
         "v_max_A_hist": np.asarray(rollout["v_max_A_hist"], dtype=np.float32),
@@ -190,6 +198,8 @@ def plot_grouped_rollout(
     power_hist,
     solar_hist,
     demand_hist,
+    import_price_hist,
+    export_price_hist,
     substation_power_hist,
     v_min_A_hist,
     v_max_A_hist,
@@ -242,8 +252,16 @@ def plot_grouped_rollout(
         device_title = env.device_display_names[device_idx]
 
         ax = axes[0, device_idx]
-        ax.plot(timesteps, env.import_price[data_idx, device_idx, :T], label="Import Price")
-        ax.plot(timesteps, env.export_price[data_idx, device_idx, :T], label="Export Price")
+        ax.plot(
+            timesteps,
+            import_price_hist[device_idx, :T],
+            label="Import Price",
+        )
+        ax.plot(
+            timesteps,
+            export_price_hist[device_idx, :T],
+            label="Export Price",
+        )
         ax.set_title(device_title)
         if device_idx == 0:
             ax.set_ylabel("Price (£/kWh)")
@@ -476,6 +494,8 @@ def plot_rollout(env, rollout, data_idx, save_path):
             rollout["power_hist"],
             rollout["solar_hist"],
             rollout["demand_hist"],
+            rollout["import_price_hist"],
+            rollout["export_price_hist"],
             rollout["substation_power_hist"],
             rollout["v_min_A_hist"],
             rollout["v_max_A_hist"],
@@ -521,6 +541,73 @@ def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_ar
         print_grouped_device_power_ranges(env, rollout["power_hist"])
     print("Generating Rollout Plot...")
     plot_rollout(env, rollout, data_idx=data_idx, save_path=save_path)
+    return rollout
+
+
+def animate_rollout(
+    env,
+    rollout,
+    data_idx,
+    save_path=None,
+    fps: int = 4,
+    dpi: int = 140,
+    show: bool = True,
+    show_bus_labels: bool = True,
+    show_device_labels: bool = False,
+):
+    from .rollout_grid_animation import animate_rollout_grid
+
+    return animate_rollout_grid(
+        env,
+        rollout,
+        data_idx=int(data_idx),
+        save_path=save_path,
+        fps=int(fps),
+        dpi=int(dpi),
+        show=show,
+        show_bus_labels=show_bus_labels,
+        show_device_labels=show_device_labels,
+    )
+
+
+def run_and_animate_rollout(
+    env,
+    action_fn,
+    key,
+    data_idx,
+    save_path,
+    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
+    fps: int = 4,
+    dpi: int = 140,
+    show: bool = True,
+    show_bus_labels: bool = True,
+    show_device_labels: bool = False,
+):
+    data_idx = int(data_idx) % int(env.data_size_eff)
+    print("\nRunning visualization rollout for animation...")
+    rollout = collect_rollout(
+        env,
+        action_fn,
+        key,
+        data_idx=data_idx,
+        init_state_arrays=init_state_arrays,
+    )
+    print("Formatting data...")
+    print_cmd_power_ranges(env, rollout["logical_power_hist"])
+    if _uses_grouped_device_rollout(env):
+        print_grouped_device_power_ranges(env, rollout["power_hist"])
+    print("Generating Rollout Animation...")
+    animate_rollout(
+        env,
+        rollout,
+        data_idx=data_idx,
+        save_path=save_path,
+        fps=fps,
+        dpi=dpi,
+        show=show,
+        show_bus_labels=show_bus_labels,
+        show_device_labels=show_device_labels,
+    )
     return rollout
 
 

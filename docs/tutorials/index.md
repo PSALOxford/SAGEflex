@@ -13,5 +13,6 @@ If you are preparing your own dataset, start with [Dataset Authoring Guide](06_d
 03_distnet_tutorial
 04_training_tutorial_1
 05_training_tutorial_2
+06_training_tutorial_3
 06_dataset_authoring
 ```
