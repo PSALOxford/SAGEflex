@@ -945,7 +945,7 @@ class MARLTrainer:
 
                 self.dual_state = self._dual_update_step_jit(self.dual_state, mean_vios)
                 lam_str = " | ".join(
-                    f"λ_{n}={float(self.dual_state['lambdas'][i]):.3f}"
+                    f"lambda_{n}={float(self.dual_state['lambdas'][i]):.3f}"
                     for i, n in enumerate(self.all_constraint_names)
                 )
                 update_label = (
