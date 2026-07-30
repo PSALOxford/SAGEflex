@@ -13,6 +13,9 @@ dataclass, and a trainer class.
 ```python
 # src/sageflex/algorithms/my_algorithm.py
 from dataclasses import dataclass
+
+import jax.numpy as jnp
+
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.envs import make_training_env
 
@@ -25,8 +28,8 @@ class TrainingConfig(BaseTrainingConfig):
 
     # Algorithm-specific hyperparameters with defaults:
     network_name: str = "hems"  # default environment to use with this algorithm
-    num_envs: int = 4
-    num_steps: int = 500
+    num_envstep_per_update: int = 96
+    num_primal_steps: int = 10
     hidden_dim: int = 64
 
 
@@ -37,7 +40,11 @@ class MyAlgorithmTrainer:
                 f"MyAlgorithmTrainer expects algorithm={TRAINER_NAME!r}, "
                 f"got {config.algorithm!r}."
             )
+        if config.episode_provider is None:
+            raise ValueError("config.episode_provider must be set before training.")
         self.config = config
+        config.episode_provider.set_split("train")
+        self.episode_iterator = iter(config.episode_provider)
         self.env = make_training_env(config, mode="train")
         # Initialise networks, optimisers, etc.
 
@@ -49,7 +56,8 @@ class MyAlgorithmTrainer:
         params
             Flax parameter tree — passed directly to ``save_model``.
         history
-            Dict mapping metric name → 1-D array of length ``num_steps``.
+            Dict mapping metric name → 1-D array of length
+            ``num_primal_steps``.
             Standard keys: ``"cost"``, ``"actor_loss"``, ``"critic_loss"``,
             ``"entropy"``.  Add one entry per constraint name as
             ``f"vio_{constraint_name}"``.
@@ -57,14 +65,27 @@ class MyAlgorithmTrainer:
         history = {"cost": [], "actor_loss": []}
         params = None  # replace with actual training loop
 
-        # ... training loop ...
+        # Each leaf is float32 with shape (B, P_type, T).
+        episode_batch = next(self.episode_iterator)
+        # ... training loop using episode_batch ...
 
         return params, {k: jnp.asarray(v) for k, v in history.items()}
 ```
 
 `BaseTrainingConfig` provides all shared fields (learning rate, PPO
-hyperparameters, `agent_configs`, data split, etc.) — see
+hyperparameters, `agent_configs`, compact device data, data split, etc.) — see
 `src/sageflex/algorithms/config.py` for the full list.
+
+The runner constructs one `GrainEpisodeProvider`, assigns it to
+`config.episode_provider`, and only then constructs the trainer. A custom
+trainer must consume that provider through `make_training_env`; it must not
+open CSV files or build a second provider.
+
+Grain batches are nested as `batch[device_type][signal]`. Every leaf is
+`float32` with shape `(B, P_type, T)`, while the provider keeps static
+profile-to-device mappings outside the batch. Pass explicit current/next
+timestep slices to the environment; do not put full episode histories in
+environment state.
 
 ---
 
@@ -176,11 +197,19 @@ config = dict(
     action_type="continuous",
     seed=42,
     learning_rate=3e-4,
-    num_envs=500,
-    num_steps=500,
+    episode_length=96,
+    data_storage="auto",
+    device_data={
+        "battery": {
+            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
+            "shared": True,
+        },
+    },
+    episodes_per_batch=8,
+    num_envstep_per_update=96,
+    num_primal_steps=10,
     hidden_dim=64,
-    data_size=30,
-    test_prop=0.2,
+    test_prop=0.25,
     algorithm_dir="rl",
     constraint_coeffs={
         "soc_step": 50.0,
@@ -206,11 +235,17 @@ config = dict(
 )
 ```
 
-Unknown keys in the dict are silently ignored by the config loader, so helper
-variables can sit alongside `config` in the same file.
+The config loader rejects unknown keys. Helper variables may live in the Python
+module outside the `config` dictionary.
+
+The number of available episodes comes from the CSV timeline divided by
+`episode_length`; there is no separate dataset-size field. `device_data` must
+contain exactly one `path`/`shared` entry for every device type used by
+`agent_configs`. See [Training](training.md) for the complete compact Grain
+contract.
 
 
-## 7. Tests
+## 6. Tests
 
 Place tests under `tests/unit/algorithms/`.  A minimal suite covers three
 areas.
@@ -225,7 +260,33 @@ from sageflex.algorithms.my_algorithm import TRAINER_NAME, TrainingConfig
 def test_load_config(tmp_path):
     cfg_file = tmp_path / "conf.py"
     cfg_file.write_text(
-        "config = dict(algorithm='my_algorithm', agent_configs=[{'agent_name': 'a', 'devices': []}])"
+        """
+config = dict(
+    algorithm="my_algorithm",
+    episode_length=96,
+    episodes_per_batch=1,
+    device_data={
+        "battery": {
+            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
+            "shared": True,
+        },
+    },
+    agent_configs=[
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {
+                    "type": "battery",
+                    "device_name": "battery_main",
+                    "capacity": 8.0,
+                    "max_power": 3.5,
+                    "end_soc_target": 4.0,
+                },
+            ],
+        },
+    ],
+)
+"""
     )
     config = load_config(str(cfg_file))
     assert isinstance(config, TrainingConfig)
@@ -236,6 +297,7 @@ def test_load_config(tmp_path):
 
 ```python
 from sageflex.algorithms.my_algorithm import MyAlgorithmTrainer, TrainingConfig
+from sageflex.data.runner_support import build_episode_provider
 
 AGENT_CONFIGS = [
     dict(agent_name="home_0", devices=[
@@ -244,22 +306,55 @@ AGENT_CONFIGS = [
     ])
 ]
 
+DEVICE_DATA = {
+    "battery": {
+        "path": "src/sageflex/data/envs/example_device_data/battery.csv",
+        "shared": True,
+    },
+}
+
+
+def make_test_config(num_primal_steps):
+    config = TrainingConfig(
+        agent_configs=AGENT_CONFIGS,
+        device_data=DEVICE_DATA,
+        episode_length=96,
+        episodes_per_batch=1,
+        num_envstep_per_update=96,
+        num_primal_steps=num_primal_steps,
+        test_prop=0.25,
+    )
+    config.episode_provider = build_episode_provider(
+        agent_configs=config.agent_configs,
+        device_data=config.device_data,
+        episode_length=config.episode_length,
+        episodes_per_batch=config.episodes_per_batch,
+        test_prop=config.test_prop,
+        validation_prop=config.validation_prop,
+        seed=config.seed,
+        data_storage=config.data_storage,
+    )
+    return config
+
+
 def test_trainer_builds():
-    config = TrainingConfig(agent_configs=AGENT_CONFIGS, data_size=5, num_steps=1)
+    config = make_test_config(num_primal_steps=1)
     trainer = MyAlgorithmTrainer(config)
     assert trainer.env is not None
+    config.episode_provider.close()
 ```
 
 ### Train returns expected shapes
 
 ```python
 def test_train_returns_params_and_history():
-    config = TrainingConfig(agent_configs=AGENT_CONFIGS, data_size=5, num_steps=2)
+    config = make_test_config(num_primal_steps=2)
     trainer = MyAlgorithmTrainer(config)
     params, history = trainer.train()
     assert params is not None
     assert "cost" in history
     assert len(history["cost"]) == 2
+    config.episode_provider.close()
 ```
 
 ### Numeric tests for custom utilities

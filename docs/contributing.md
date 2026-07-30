@@ -41,7 +41,7 @@ src/
     utils/
       config_loader.py         Python config file loader
       artifacts.py             Checkpoint save/load helpers
-      evaluate_consecutive_days.py  Multi-day evaluation with state carry-over
+      evaluate_stateful_episodes.py Multi-day evaluation with state carry-over
     viz/
       rollout_viz_tools.py     Rollout plotting
       training_curves.py       Training curve plotting

@@ -1,108 +1,90 @@
-# SAGEflex Data Validation Checklist
+# Device-data checklist
 
-Use this checklist to prepare data so it passes validation and is ready for SAGEflex runs.
+Use this checklist for the CSV workflow consumed by `src/train.py` and
+`src/test.py`.
 
-> Note: the docs-site canonical version of this setup now lives at [`/docs/data-validation.md`](/docs/data-validation.md).
+## Config
 
-## 1) Provide Dataset Files
+- [ ] `agent_configs` lists every logical agent and ordered concrete device.
+- [ ] Every device has a non-empty `type` and `device_name`.
+- [ ] Static physical parameters remain in the device config.
+- [ ] `device_data` contains exactly the used device types.
+- [ ] Each type entry contains exactly `path` and Boolean `shared`.
+- [ ] Every path points to an existing `.csv` file.
+- [ ] `episode_length` is positive and matches `round(hours / dt)`.
+- [ ] `data_storage` is exactly `auto`, `memory`, or `disk`.
 
-- [ ] Create a dataset folder (example: `/src/sageflex/data/envs/my_dataset/`)
-- [ ] Add `manifest.json`
-- [ ] Add CSV files referenced by `manifest.files`:
-  - [ ] `price` CSV
-  - [ ] `demand` CSV
-  - [ ] `solar` CSV
-  - [ ] `temperature` CSV (required if your resolved block requirements include `outdoor_temp`)
+## Exact CSV columns
 
-## 2) Fill Manifest Correctly
+- [ ] Every file has `time_idx` and `device_id`.
+- [ ] Battery has:
+  - [ ] `import_price__GBP_per_kWh`
+  - [ ] `export_price__GBP_per_kWh`
+  - [ ] `demand__kW`
+  - [ ] `solar__kW`
+- [ ] Heat pump has all battery columns plus:
+  - [ ] `outdoor_temp__degC`
+- [ ] Generator has the same time-varying columns as battery.
+- [ ] Column spelling and case are exact; values are already in the stated
+  units.
 
-- [ ] `schema_version` set (current family: `0.1.x`)
-- [ ] `dataset_id` set
-- [ ] `episode_length` set
-- [ ] `block_contract_variant` set
-- [ ] `time_axis` configured:
-  - [ ] `type = "datetime"` with `timezone` + `frequency_minutes`, or
-  - [ ] `type = "index"` with `step`
-- [ ] `signal_units` provided for:
-  - [ ] `import_price`
-  - [ ] `export_price`
-  - [ ] `demand`
-  - [ ] `solar`
-  - [ ] `outdoor_temp`
-- [ ] `files` entries match real filenames in dataset directory
-- [ ] `signal_mappings` entries match real CSV column names
+## IDs and timelines
 
-## 3) Provide External Agent Config
+- [ ] Every selected `device_id` is non-empty.
+- [ ] `(device_id, time_idx)` pairs are unique.
+- [ ] `time_idx` is integer and contiguous with step 1.
+- [ ] Selected IDs and all configured type files have the same timeline.
+- [ ] Required signal values are numeric and finite.
+- [ ] With `shared=False`, the file has at least as many unique IDs as config
+  devices of that type.
+- [ ] The total timestep count is divisible by `episode_length`.
 
-- [ ] Create a Python config file with:
-  - [ ] `config["agent_configs"]` (non-empty list)
-- [ ] Ensure device `type` values match supported block types used by contract resolution (e.g. `battery`, `heat_pump`, `gen`)
-- [ ] (Optional) Add:
-  - [ ] `config["block_contract_variant"]`
-  - [ ] `config["block_contract_variants"]` for per-block overrides
+## Physical meaning
 
-Example A: override the default contract variant globally
+- [ ] Demand and solar are assigned per concrete device.
+- [ ] A whole-home demand/solar profile is not accidentally repeated on
+  several owned devices.
+- [ ] Each device profile has the intended import/export tariff; use identical
+  series across an agent's devices when they share one retail tariff.
+- [ ] `shared=True` intentionally repeats demand, solar, prices, and any other
+  schema fields for that type at each mapped concrete device.
 
-```python
-config = {
-    "agent_configs": [...],
-    # Replaces the default for all block types (unless per-block overrides are also set)
-    "block_contract_variant": "hems-block-signals",
-}
-```
+## Compact runtime
 
-Example B: override only part of the default variant (per-block)
+- [ ] Grain is the single episode iterator; storage mode does not select a
+  different loader.
+- [ ] Every batch signal is `float32` with shape `(B, P_type, T)`.
+- [ ] `shared=True` stores one source profile (`P_type=1`) rather than one copy
+  per configured device.
+- [ ] Profile/device mapping metadata remains outside the Grain batch.
+- [ ] Only the heat-pump branch contains `outdoor_temp`.
+- [ ] Battery and generator branches have no padded temperature history.
+- [ ] Environment state contains current `(D,)` signal values, not full
+  `(D, T)` or `(P_type, T)` histories.
+- [ ] Per-step gather/scatter workspaces are transient.
+- [ ] In `auto`, compact signal bytes at or below 512 MiB resolve to memory and
+  larger data resolves to disk.
+- [ ] Disk mode uses provider-owned temporary mmap storage; no cache path or
+  artifact preparation is required.
 
-```python
-config = {
-    "agent_configs": [...],
-    # Base/default for all blocks
-    "block_contract_variant": "hems-block-signals",
-    # Override specific block types only; others keep v1
-    "block_contract_variants": {
-        "battery": "custom-battery-contract",
-        "heat_pump": "custom-heatpump-contract",
-    },
-}
-```
+## Verify
 
-## 4) (Optional) Configure Preprocessing Pipeline
-
-If raw CSV cadence differs from target runtime cadence, configure in `manifest.json`:
-
-- [ ] `preprocessing.pipeline` list in desired order
-- [ ] Add step `resample_to_episode_length` with `source_steps_per_day` and `target_steps_per_day`
-- [ ] Add step `synthesize_demand_from_price_solar` if desired
-
-Example location: `src/sageflex/data/envs/example_2_nodes_csv/manifest.json`
-
-## 5) Run Validation
+Run from the repository root and inspect the printed source-ID mapping:
 
 ```bash
-uv run python src/sageflex/data/validation/validator.py \
-  /path/to/dataset \
-  --config /path/to/agent_config.py
+uv run src/train.py --config conf/ippo_hems_smoke_2node.py
 ```
 
-- [ ] Validation reports `Validation Successful`
-- [ ] No schema/inter-file/preprocessing errors
+The provider must fail rather than guess or repair invalid input. It performs
+no unit conversion, resampling, interpolation, signal synthesis, path search,
+manifest lookup, or legacy-format fallback.
 
-## 6) Run SAGEflex
+See:
 
-After validation passes:
+- `docs/tutorials/06_dataset_authoring.md`
+- `docs/data-validation.md`
+- `src/sageflex/data/envs/example_device_data/README.md`
 
-- [ ] Use your training config (for example: `conf/ippo_hems_smoke.py`)
-- [ ] Ensure config `agent_configs` is the same structure you validated
-- [ ] Run training/evaluation command, e.g.:
-
-```bash
-uv run src/train.py --config conf/ippo_hems_smoke.py
-```
-
-## Helpful References
-
-- Validation entrypoint: `src/sageflex/data/validation/validator.py`
-- Preprocessing pipeline: `src/sageflex/data/validation/preprocessing.py`
-- Workflow diagram: `src/sageflex/data/validation/docs/workflow.md`
-- Example contracts: `src/sageflex/data/validation/examples/contracts/`
-- Example validated dataset: `src/sageflex/data/envs/example_2_nodes_csv/`
+The older manifest validator and manifest-based training-store modules are
+legacy tooling for their previous artifact format, not part of this checklist.
+The normal runtime itself uses Grain.
