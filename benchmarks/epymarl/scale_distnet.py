@@ -54,6 +54,8 @@ N_ENVS = 10
 ENV_STEPS_PER_UPDATE = N_ENVS * N_STEPS
 PPO_EPOCHS = 10
 EPYMARL_Q_NSTEP = 5
+SAGEFLEX_DATA_PIPELINE = "compact_grain_v1"
+SAGEFLEX_TIMING_CONTRACT = "external_jit_plus_train_only_v1"
 HIDDEN_DIM = 16
 SEED = 42
 EPYMARL_CONFIG = "ippo_ns"
@@ -148,6 +150,8 @@ def _matching_npz(
     n_envs: int | None = None,
     n_steps: int | None = None,
     data_size: int | None = None,
+    data_pipeline: str | None = None,
+    timing_contract: str | None = None,
 ) -> dict | None:
     h = _load_npz(tag)
     if h is None:
@@ -163,6 +167,14 @@ def _matching_npz(
             return None
         if data_size is not None and int(np.asarray(h["data_size"]).flat[0]) != int(data_size):
             return None
+        if data_pipeline is not None:
+            stored_pipeline = str(np.asarray(h["data_pipeline"]).flat[0])
+            if stored_pipeline != data_pipeline:
+                return None
+        if timing_contract is not None:
+            stored_contract = str(np.asarray(h["timing_contract"]).flat[0])
+            if stored_contract != timing_contract:
+                return None
         return h
     except Exception:
         return None
@@ -346,7 +358,6 @@ def _build_sageflex_agent_configs(n_agents: int) -> list[dict]:
 def _sageflex_raw_config(
     n_agents: int,
     n_updates: int,
-    data_size: int,
     n_envs: int,
     n_steps: int,
 ) -> dict:
@@ -354,30 +365,38 @@ def _sageflex_raw_config(
 
     raw = dict(importlib.import_module("ippo_ieee13_d5").config)
     raw["agent_configs"] = _build_sageflex_agent_configs(n_agents)
-    raw["num_envs"] = n_envs
+    raw["episodes_per_batch"] = n_envs
     raw["num_primal_steps"] = n_updates
     raw["num_envstep_per_update"] = n_steps
     raw["ppo_epochs"] = PPO_EPOCHS
     raw["print_every"] = max(1, n_updates // 5)
-    raw["data_size"] = data_size
     return raw
 
 
 def _run_sageflex_distnet_inprocess(
     n_agents: int,
     n_updates: int,
-    data_size: int,
     n_envs: int,
     n_steps: int,
 ) -> dict:
     from sageflex.algorithms.ippo import IPPOTrainer, TrainingConfig
-    import jax
+    from sageflex.data.runner_support import build_episode_provider
 
-    raw = _sageflex_raw_config(n_agents, n_updates, data_size, n_envs, n_steps)
+    raw = _sageflex_raw_config(n_agents, n_updates, n_envs, n_steps)
     fields = TrainingConfig.__dataclass_fields__
     cfg = TrainingConfig(**{k: v for k, v in raw.items() if k in fields})
     cfg.agent_configs = raw["agent_configs"]
     cfg.constraint_coeffs = raw["constraint_coeffs"]
+    cfg.episode_provider = build_episode_provider(
+        agent_configs=cfg.agent_configs,
+        device_data=cfg.device_data,
+        episode_length=cfg.episode_length,
+        episodes_per_batch=cfg.episodes_per_batch,
+        test_prop=cfg.test_prop,
+        validation_prop=cfg.validation_prop,
+        seed=cfg.seed,
+        data_storage=cfg.data_storage,
+    )
 
     print(
         f"  [SAGEflex n={n_agents}] updates={n_updates} "
@@ -386,33 +405,22 @@ def _run_sageflex_distnet_inprocess(
         f"effective_scaler={_capacity_scaler(n_agents):.4g}",
         flush=True,
     )
-    print("    constructing trainer...", flush=True)
-    trainer = IPPOTrainer(cfg)
-    actual_n = int(trainer.env.num_agents)
-    print("    warming up JIT...", flush=True)
+    try:
+        print("    constructing trainer...", flush=True)
+        trainer = IPPOTrainer(cfg)
+        actual_n = int(trainer.env.num_agents)
+        print("    warming up JIT...", flush=True)
 
-    t_jit0 = time.perf_counter()
-    rng = jax.random.PRNGKey(cfg.seed + 9999)
-    rng, rk1, rk2 = jax.random.split(rng, 3)
-    print("      init rollout state", flush=True)
-    ws = trainer._init_rollout_state_jit(rk1)
-    print("      collect trajectories", flush=True)
-    ws, tb, fv = trainer._collect_trajectories_jit(trainer.params, ws)
-    print("      compute advantages", flush=True)
-    adv, tgt = trainer._compute_advantages_jit(tb, fv)
-    print("      prepare batches", flush=True)
-    ab, aa, at = trainer._prepare_agent_batches_jit(tb, adv, tgt)
-    print("      update epochs", flush=True)
-    _, _, warm_metrics = trainer._update_epochs_jit(
-        trainer.params, trainer.opt_state, rk2, ab, aa, at
-    )
-    jax.tree_util.tree_leaves(warm_metrics)[0].block_until_ready()
-    jit_time = time.perf_counter() - t_jit0
+        t_jit0 = time.perf_counter()
+        trainer._warmup()
+        jit_time = time.perf_counter() - t_jit0
 
-    t0 = time.perf_counter()
-    _, history = trainer.train()
-    train_time = time.perf_counter() - t0
-    total_time = jit_time + train_time
+        t0 = time.perf_counter()
+        _, history = trainer.train(warmup=False)
+        train_time = time.perf_counter() - t0
+        total_time = jit_time + train_time
+    finally:
+        cfg.episode_provider.close()
     env_steps = n_updates * n_envs * n_steps
     env_steps_per_sec = env_steps / total_time if total_time > 0 else 0.0
     agent_steps_per_sec = env_steps_per_sec * actual_n
@@ -434,8 +442,9 @@ def _run_sageflex_distnet_inprocess(
             "n_envs": [n_envs],
             "n_steps": [n_steps],
             "ppo_epochs": [PPO_EPOCHS],
-            "data_size": [data_size],
             "capacity_scaler": [_capacity_scaler(n_agents)],
+            "data_pipeline": [SAGEFLEX_DATA_PIPELINE],
+            "timing_contract": [SAGEFLEX_TIMING_CONTRACT],
         }
     )
     print(
@@ -449,7 +458,6 @@ def _run_sageflex_distnet_inprocess(
 def _run_sageflex_distnet(
     n_agents: int,
     n_updates: int,
-    data_size: int,
     n_envs: int,
     n_steps: int,
     tag: str,
@@ -460,7 +468,7 @@ def _run_sageflex_distnet(
         "sys.path.insert(0, '.'); "
         "from benchmarks.epymarl.scale_distnet import "
         "_run_sageflex_distnet_inprocess, _save_npz; "
-        f"h = _run_sageflex_distnet_inprocess({n_agents}, {n_updates}, {data_size}, {n_envs}, {n_steps}); "
+        f"h = _run_sageflex_distnet_inprocess({n_agents}, {n_updates}, {n_envs}, {n_steps}); "
         f"_save_npz({tag!r}, h)"
     )
     cmd = ["uv", "run", "python", "-c", code]
@@ -486,7 +494,6 @@ def _run_sageflex_distnet(
             elapsed=elapsed,
             n_agents=n_agents,
             n_updates=n_updates,
-            data_size=data_size,
             n_envs=n_envs,
             n_steps=n_steps,
         )
@@ -503,7 +510,6 @@ def _run_sageflex_distnet(
             elapsed=elapsed,
             n_agents=n_agents,
             n_updates=n_updates,
-            data_size=data_size,
             n_envs=n_envs,
             n_steps=n_steps,
         )
@@ -518,7 +524,6 @@ def _run_sageflex_distnet(
             elapsed=elapsed,
             n_agents=n_agents,
             n_updates=n_updates,
-            data_size=data_size,
             n_envs=n_envs,
             n_steps=n_steps,
         )
@@ -533,7 +538,6 @@ def _sageflex_incomplete_result(
     elapsed: float,
     n_agents: int,
     n_updates: int,
-    data_size: int,
     n_envs: int,
     n_steps: int,
 ) -> dict:
@@ -554,8 +558,9 @@ def _sageflex_incomplete_result(
         "n_envs": np.asarray([n_envs]),
         "n_steps": np.asarray([n_steps]),
         "ppo_epochs": np.asarray([PPO_EPOCHS]),
-        "data_size": np.asarray([data_size]),
         "capacity_scaler": np.asarray([_capacity_scaler(n_agents)]),
+        "data_pipeline": np.asarray([SAGEFLEX_DATA_PIPELINE]),
+        "timing_contract": np.asarray([SAGEFLEX_TIMING_CONTRACT]),
     }
 
 
@@ -935,7 +940,8 @@ def _get_sageflex_result(
             args.n_updates,
             n_envs=n_envs,
             n_steps=n_steps,
-            data_size=args.data_size,
+            data_pipeline=SAGEFLEX_DATA_PIPELINE,
+            timing_contract=SAGEFLEX_TIMING_CONTRACT,
         )
         if jax_h is not None:
             print(f"  [SAGEflex] using cached {jax_tag}.npz", flush=True)
@@ -943,7 +949,6 @@ def _get_sageflex_result(
         jax_h = _run_sageflex_distnet(
             n_agents=n_agents,
             n_updates=args.n_updates,
-            data_size=args.data_size,
             n_envs=n_envs,
             n_steps=n_steps,
             tag=jax_tag,

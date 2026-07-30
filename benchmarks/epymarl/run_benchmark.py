@@ -37,6 +37,8 @@ EPYMARL_Q_NSTEP = 5
 HIDDEN_DIM = 16
 SEED       = 42
 N_ENVS     = 10   # identical across frameworks for a fair comparison
+SAGEFLEX_DATA_PIPELINE = "compact_grain_v1"
+SAGEFLEX_TIMING_CONTRACT = "external_jit_plus_train_only_v1"
 
 # ── per-scale experiment config ───────────────────────────────────────────────
 # (n_agents, n_updates, ep_env_key, jax_conf_module | None=build inline, epymarl_config)
@@ -44,7 +46,7 @@ N_ENVS     = 10   # identical across frameworks for a fair comparison
 # EPyMARL runtime ≈ n_updates × n_agents × 0.16s; JAX JIT ≈ 13s (one-time).
 SCALE_EXPERIMENTS = [
     (3,    300, "HEMSBattery-v0",     "ippo_hems_d3",    "ippo_ns"),
-    (9,    300, "DistNetBattery-v0",  "ippo_distnet_d9", "ippo"),
+    (9,    300, "DistNetBattery-v0",  "ippo_ieee13_d5",  "ippo"),
     (30,   100, "ScaledBat30-v0",    None,               "ippo"),
     (100,  50,  "ScaledBat100-v0",   None,               "ippo"),
     (300,  20,  "ScaledBat300-v0",   None,               "ippo"),
@@ -145,7 +147,10 @@ def _needs_rerun(
     if "ppo_epochs" not in h or int(np.asarray(h["ppo_epochs"]).flat[0]) != int(PPO_EPOCHS):
         return True
     if is_jax:
-        return False
+        return (
+            _scalar_str(h, "data_pipeline") != SAGEFLEX_DATA_PIPELINE
+            or _scalar_str(h, "timing_contract") != SAGEFLEX_TIMING_CONTRACT
+        )
 
     # The N=3 comparison uses EPyMARL's non-shared IPPO to match SAGEflex IPPO.
     # Existing cached results without this metadata were generated with shared IPPO.
@@ -265,46 +270,50 @@ def _run_sageflex(n_agents: int, n_updates: int,
     else:
         mod     = importlib.import_module("ippo_hems_d3")
         raw_cfg = dict(mod.config)
-        raw_cfg["agent_configs"] = _build_agent_configs(n_agents)
+    raw_cfg["agent_configs"] = _build_agent_configs(n_agents)
 
-    raw_cfg["num_envs"]               = N_ENVS
+    raw_cfg["episodes_per_batch"]     = N_ENVS
     raw_cfg["num_primal_steps"]       = n_updates
     raw_cfg["num_envstep_per_update"] = N_STEPS
     raw_cfg["ppo_epochs"]             = PPO_EPOCHS
     raw_cfg["print_every"]            = max(1, n_updates // 5)
 
     from sageflex.algorithms.ippo import IPPOTrainer, TrainingConfig
+    from sageflex.data.runner_support import build_episode_provider
+
     fields     = TrainingConfig.__dataclass_fields__
     cfg_kwargs = {k: v for k, v in raw_cfg.items() if k in fields}
     cfg        = TrainingConfig(**cfg_kwargs)
     cfg.agent_configs     = raw_cfg["agent_configs"]
     cfg.constraint_coeffs = raw_cfg.get("constraint_coeffs", _CONSTRAINT_COEFFS)
-
-    trainer  = IPPOTrainer(cfg)
-    actual_n = trainer.env.num_agents
-    print(f"  [SAGEflex-IPPO n={actual_n}]  "
-          f"n_envs={N_ENVS}  n_updates={n_updates}")
-
-    import jax
-
-    # Pre-warm all JIT functions and measure compilation time.
-    t_jit0 = time.perf_counter()
-    _rng = jax.random.PRNGKey(cfg.seed + 9999)
-    _rng, _rk1, _rk2 = jax.random.split(_rng, 3)
-    _ws = trainer._init_rollout_state_jit(_rk1)
-    _ws, _tb, _fv = trainer._collect_trajectories_jit(trainer.params, _ws)
-    _adv, _tgt = trainer._compute_advantages_jit(_tb, _fv)
-    _ab, _aa, _at = trainer._prepare_agent_batches_jit(_tb, _adv, _tgt)
-    _, _, _warm_metrics = trainer._update_epochs_jit(
-        trainer.params, trainer.opt_state, _rk2, _ab, _aa, _at
+    cfg.episode_provider = build_episode_provider(
+        agent_configs=cfg.agent_configs,
+        device_data=cfg.device_data,
+        episode_length=cfg.episode_length,
+        episodes_per_batch=cfg.episodes_per_batch,
+        test_prop=cfg.test_prop,
+        validation_prop=cfg.validation_prop,
+        seed=cfg.seed,
+        data_storage=cfg.data_storage,
     )
-    jax.tree_util.tree_leaves(_warm_metrics)[0].block_until_ready()
-    jit_time = time.perf_counter() - t_jit0
 
-    t0 = time.perf_counter()
-    _, history = trainer.train()
-    elapsed = time.perf_counter() - t0
-    total_elapsed = jit_time + elapsed
+    try:
+        trainer = IPPOTrainer(cfg)
+        actual_n = trainer.env.num_agents
+        print(f"  [SAGEflex-IPPO n={actual_n}]  "
+              f"n_envs={N_ENVS}  n_updates={n_updates}")
+
+        # Measure compilation separately, then skip the trainer's default warmup.
+        t_jit0 = time.perf_counter()
+        trainer._warmup()
+        jit_time = time.perf_counter() - t_jit0
+
+        t0 = time.perf_counter()
+        _, history = trainer.train(warmup=False)
+        elapsed = time.perf_counter() - t0
+        total_elapsed = jit_time + elapsed
+    finally:
+        cfg.episode_provider.close()
 
     history["total_time"]           = [total_elapsed]
     history["jit_time"]             = [jit_time]
@@ -315,6 +324,8 @@ def _run_sageflex(n_agents: int, n_updates: int,
     history["n_envs"]               = [N_ENVS]
     history["n_steps"]              = [N_STEPS]
     history["ppo_epochs"]           = [PPO_EPOCHS]
+    history["data_pipeline"]        = [SAGEFLEX_DATA_PIPELINE]
+    history["timing_contract"]      = [SAGEFLEX_TIMING_CONTRACT]
     print(f"    SAGEflex JIT={jit_time:.1f}s  train={elapsed:.1f}s  "
           f"total={total_elapsed:.1f}s  "
           f"({total_elapsed / max(n_updates, 1):.4f}s/update, incl. JIT)")
