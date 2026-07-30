@@ -1,7 +1,7 @@
 """
 Utilities for consecutive multi-day evaluation with state carry-over.
 
-This code is specific to DistNetEnv.
+This supports DistNet-style environments with grouped-device state.
 """
 
 from __future__ import annotations
@@ -83,20 +83,22 @@ def run_consecutive_evaluation(
     global_constraint_names = tuple(getattr(env, "global_constraint_names", ()))
     if len(global_constraint_names) == 0:
         raise ValueError("Environment must expose at least one global constraint.")
-    primary_global_constraint_name = str(global_constraint_names[0])
     global_constraint_original_names = getattr(
         env,
         "global_constraint_original_names",
         {},
     )
-    primary_global_original_key = str(
-        global_constraint_original_names.get(
-            primary_global_constraint_name,
-            "voltage_pu"
-            if primary_global_constraint_name == "voltage"
-            else primary_global_constraint_name,
+    global_original_keys = tuple(
+        str(
+            global_constraint_original_names.get(
+                name,
+                "voltage_pu" if name == "voltage" else name,
+            )
         )
+        for name in global_constraint_names
     )
+    primary_global_constraint_name = str(global_constraint_names[0])
+    primary_global_original_key = str(global_original_keys[0])
 
     def _run_eval(eval_key, init_state):
         def _run_day(carry, data_idx):
@@ -104,7 +106,7 @@ def run_consecutive_evaluation(
             day_key, reset_key = jax.random.split(day_key)
             obs, state = env.reset(
                 reset_key,
-                data_idx=data_idx,
+                episode_batch_idx=data_idx,
                 init_state_arrays=day_init_state,
             )
 
@@ -135,9 +137,12 @@ def run_consecutive_evaluation(
                     "v_min_C": jnp.asarray(curr_state.v_min_C, dtype=jnp.float32),
                     "v_max_C": jnp.asarray(curr_state.v_max_C, dtype=jnp.float32),
                     "step_cost": jnp.sum(infos["original"]["agent_costs_GBP"]),
-                    "step_global_vio": infos["original"]["global_constraints"][
-                        primary_global_original_key
-                    ],
+                    "step_global_vio": jnp.stack(
+                        [
+                            infos["original"]["global_constraints"][key]
+                            for key in global_original_keys
+                        ]
+                    ),
                     "step_end_battery_vio": jnp.sum(infos["original"]["agent_constraints"]["soc_end_kWh"]),
                     "step_end_hp_vio": jnp.sum(infos["original"]["agent_constraints"]["temp_end_degC"]),
                 }
@@ -174,9 +179,10 @@ def run_consecutive_evaluation(
                 "v_min_C_hist": traj["v_min_C"],
                 "v_max_C_hist": traj["v_max_C"],
                 "daily_cost": jnp.sum(traj["step_cost"]),
-                "daily_global_vio": jnp.sum(traj["step_global_vio"]),
+                "daily_global_vio": jnp.sum(traj["step_global_vio"], axis=0),
                 "daily_global_step_violation_count": jnp.sum(
                     traj["step_global_vio"] > violation_eps,
+                    axis=0,
                     dtype=jnp.int32,
                 ),
                 "daily_end_battery_vio": day_end_battery_vio,
@@ -231,20 +237,24 @@ def run_consecutive_evaluation(
     daily_end_hp_vio = np.asarray(eval_out["daily_end_hp_vio"], dtype=np.float32)
     daily_end_total_vio = np.asarray(eval_out["daily_end_total_vio"], dtype=np.float32)
 
-    daily_metrics_df = pd.DataFrame(
-        {
-            "eval_day": np.arange(num_days, dtype=np.int32),
-            "data_idx": np.asarray(day_indices, dtype=np.int32),
-            "daily_cost": daily_cost,
-            "daily_global_vio": daily_global_vio,
-            "daily_global_step_violation_count": daily_global_step_violation_count,
-            "daily_end_battery_vio": daily_end_battery_vio,
-            "daily_end_hp_vio": daily_end_hp_vio,
-            "daily_end_total_vio": daily_end_total_vio,
-        }
-    )
+    daily_metrics = {
+        "eval_day": np.arange(num_days, dtype=np.int32),
+        "data_idx": np.asarray(day_indices, dtype=np.int32),
+        "daily_cost": daily_cost,
+        "daily_global_vio": daily_global_vio[:, 0],
+        "daily_global_step_violation_count": daily_global_step_violation_count[:, 0],
+        "daily_end_battery_vio": daily_end_battery_vio,
+        "daily_end_hp_vio": daily_end_hp_vio,
+        "daily_end_total_vio": daily_end_total_vio,
+    }
+    for i, name in enumerate(global_constraint_names):
+        daily_metrics[f"daily_{name}_vio"] = daily_global_vio[:, i]
+        daily_metrics[f"daily_{name}_step_violation_count"] = (
+            daily_global_step_violation_count[:, i]
+        )
+    daily_metrics_df = pd.DataFrame(daily_metrics)
 
-    total_global_step_viol = int(daily_global_step_violation_count.sum())
+    total_global_step_viol = int(daily_global_step_violation_count[:, 0].sum())
     total_end_state_viol = int(np.sum(daily_end_total_vio > violation_eps))
     total_end_battery_viol = int(np.sum(daily_end_battery_vio > violation_eps))
     total_end_hp_viol = int(np.sum(daily_end_hp_vio > violation_eps))
@@ -277,12 +287,13 @@ def run_consecutive_evaluation(
         "total_cost": float(daily_metrics_df["daily_cost"].sum()),
         "mean_daily_cost": float(daily_metrics_df["daily_cost"].mean()),
     }
-    summary_metrics[
-        f"{primary_global_constraint_name}_step_violation_frequency"
-    ] = summary_metrics["global_step_violation_frequency"]
-    summary_metrics[
-        f"{primary_global_constraint_name}_violation_magnitude"
-    ] = summary_metrics["global_violation_magnitude"]
+    for i, name in enumerate(global_constraint_names):
+        summary_metrics[f"{name}_step_violation_frequency"] = float(
+            daily_global_step_violation_count[:, i].sum() / max(1, total_steps)
+        )
+        summary_metrics[f"{name}_violation_magnitude"] = float(
+            daily_global_vio[:, i].mean()
+        )
 
     output_files = {}
     if save_prefix:
@@ -344,6 +355,8 @@ def run_consecutive_evaluation(
             network_v_min=np.asarray(getattr(env.network, "v_min", 0.97), dtype=np.float32),
             network_v_max=np.asarray(getattr(env.network, "v_max", 1.03), dtype=np.float32),
             global_constraint_name=np.asarray(primary_global_constraint_name, dtype="<U32"),
+            global_constraint_names=np.asarray(global_constraint_names, dtype="<U64"),
+            global_constraint_original_keys=np.asarray(global_original_keys, dtype="<U64"),
         )
 
         output_files = {

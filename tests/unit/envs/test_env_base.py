@@ -5,16 +5,29 @@ Covers grouped agent/device initialisation, reset/step interface, observation
 shapes, info structure, and simple device physics checks.
 """
 
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
+from sageflex.data.providers import InMemoryEpisodeProvider
 from sageflex.envs.hems import HEMS, EnvParams
 from ._info_schema import assert_standard_info_schema
 
 
 OBS_DIM_PER_DEVICE = 8
+
+
+def _provider(num_devices: int, episode_length: int = 24) -> InMemoryEpisodeProvider:
+    del num_devices
+    return InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs/example_2_nodes_csv"),
+        num_devices=2,
+        episode_length=episode_length,
+        episodes_per_batch=1,
+    )
 
 
 def _params(
@@ -29,6 +42,10 @@ def _params(
         substation_cap=substation_cap,
         substation_cap_reverse=substation_cap_reverse,
     )
+
+def _bind_active_episode_batch(env: HEMS) -> HEMS:
+    env.set_active_episode_batch(next(iter(env.episode_provider)))
+    return env
 
 
 def _battery_cfg(
@@ -59,13 +76,15 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
             "devices": [_battery_cfg() for _ in range(n_batteries)],
         }
     ]
-    return HEMS(
+    env = HEMS(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
         env_params=_params(),
+        episode_provider=_provider(num_devices=n_batteries),
         **kwargs,
     )
+    return _bind_active_episode_batch(env)
 
 
 def _two_agent_battery_env() -> HEMS:
@@ -73,12 +92,25 @@ def _two_agent_battery_env() -> HEMS:
         {"agent_name": "home_0", "devices": [_battery_cfg(capacity=10.0)]},
         {"agent_name": "home_1", "devices": [_battery_cfg(capacity=8.0)]},
     ]
-    return HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    )
+    return _bind_active_episode_batch(env)
 
 
 def test_missing_agent_configs_raises():
     with pytest.raises(ValueError, match="agent_configs"):
-        HEMS(agent_configs=None, dt=1.0, data_size=5, env_params=_params())
+        HEMS(
+            agent_configs=None,
+            dt=1.0,
+            data_size=5,
+            env_params=_params(),
+            episode_provider=_provider(num_devices=1),
+        )
 
 
 def test_agent_and_device_counts_single_agent():
@@ -102,7 +134,13 @@ def test_action_space_matches_device_count_for_multi_device_agent():
             "devices": [_battery_cfg(), _battery_cfg(capacity=6.0)],
         },
     ]
-    env = HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    env = _bind_active_episode_batch(HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    ))
     assert env.num_agents == 1
     assert env.num_devices == 2
     assert env.action_space("prosumer").shape == (2,)
@@ -110,13 +148,25 @@ def test_action_space_matches_device_count_for_multi_device_agent():
 
 def test_reset_obs_keys_match_agents():
     env = _two_agent_battery_env()
-    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    obs, _ = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     assert set(obs.keys()) == set(env.agents)
+
+
+def test_reset_requires_injected_batch_when_no_active_batch():
+    env = HEMS(
+        agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=1),
+    )
+    with pytest.raises(ValueError, match="requires episode_batch"):
+        env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
 
 
 def test_reset_obs_shape_single_device_agent():
     env = _two_agent_battery_env()
-    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    obs, _ = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     for agent in env.agents:
         assert obs[agent].shape == (OBS_DIM_PER_DEVICE,)
 
@@ -128,14 +178,20 @@ def test_reset_obs_shape_multi_device_agent():
             "devices": [_battery_cfg(), _hp_cfg()],
         },
     ]
-    env = HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
-    obs, _ = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    env = _bind_active_episode_batch(HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=2),
+    ))
+    obs, _ = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
 
 
 def test_reset_state_shapes_and_voltage_placeholders():
     env = _two_agent_battery_env()
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     assert state.soc.shape == (env.num_devices,)
     assert state.indoor_temp.shape == (env.num_devices,)
     assert int(state.t) == 0
@@ -145,20 +201,21 @@ def test_reset_state_shapes_and_voltage_placeholders():
 
 def test_step_increments_time():
     env = _two_agent_battery_env()
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
     _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, actions)
     assert int(next_state.t) == 1
 
 
 def test_step_done_at_episode_end():
-    env = HEMS(
+    env = _bind_active_episode_batch(HEMS(
         agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
         dt=1.0,
         data_size=5,
         env_params=_params(),
-    )
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+        episode_provider=_provider(num_devices=1),
+    ))
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
 
     for _ in range(env.episode_length - 1):
@@ -171,7 +228,7 @@ def test_step_done_at_episode_end():
 
 def test_step_infos_use_substation_constraint_namespace():
     env = _two_agent_battery_env()
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(3)) for a in env.agents}
     _, _, _, _, infos = env.step_env(jax.random.PRNGKey(0), state, actions)
 
@@ -200,7 +257,14 @@ def mixed_home_env() -> HEMS:
             ],
         },
     ]
-    return HEMS(agent_configs=configs, dt=1.0, data_size=5, env_params=_params())
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        data_size=5,
+        env_params=_params(),
+        episode_provider=_provider(num_devices=4),
+    )
+    return _bind_active_episode_batch(env)
 
 
 def _idle_actions(env: HEMS) -> dict:
@@ -212,7 +276,7 @@ def _idle_actions(env: HEMS) -> dict:
 
 def test_battery_soc_increases_when_charging(mixed_home_env):
     env = mixed_home_env
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     soc_before = float(state.soc[0])
 
     actions = {
@@ -225,7 +289,7 @@ def test_battery_soc_increases_when_charging(mixed_home_env):
 
 def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
     env = mixed_home_env
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))
 
     actions = {
@@ -238,7 +302,7 @@ def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
 
 def test_idle_battery_soc_unchanged(mixed_home_env):
     env = mixed_home_env
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     soc_before = float(state.soc[0])
 
     _, next_state, _, _, _ = env.step_env(jax.random.PRNGKey(0), state, _idle_actions(env))
@@ -256,13 +320,14 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
             "devices": [_battery_cfg(max_power=8.0)],
         },
     ]
-    env = HEMS(
+    env = _bind_active_episode_batch(HEMS(
         agent_configs=configs,
         dt=1.0,
         data_size=5,
         env_params=_params(substation_cap=0.1, substation_cap_reverse=0.1),
-    )
-    _, state = env.reset(jax.random.PRNGKey(0), data_idx=0)
+        episode_provider=_provider(num_devices=2),
+    ))
+    _, state = env.reset(jax.random.PRNGKey(0), episode_batch_idx=0)
     actions = {
         "home_0": jnp.array([1.0], dtype=jnp.float32),
         "home_1": jnp.array([1.0], dtype=jnp.float32),

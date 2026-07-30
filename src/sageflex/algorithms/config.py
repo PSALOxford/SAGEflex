@@ -1,6 +1,9 @@
 """Shared training configuration base for all SAGEflex algorithm trainers."""
 
 from dataclasses import dataclass, field
+from pathlib import Path
+
+from ..data.providers import BaseEpisodeProvider
 
 
 @dataclass
@@ -29,6 +32,9 @@ class BaseTrainingConfig:
     learning_rate: float = 3e-4
     """Adam optimiser learning rate."""
 
+    episodes_per_batch: int = 0
+    """Number of episodes per batch for training and/or evaluation."""
+
     num_minibatches: int = 1
     """Number of minibatches per PPO epoch."""
 
@@ -46,6 +52,16 @@ class BaseTrainingConfig:
 
     algorithm_dir: str = "rl"
     """Subdirectory under ``outputs/`` where artefacts are saved."""
+
+    artifact_tag: str | None = None
+    """Optional short label used in saved checkpoint/result filenames."""
+
+    env_name: str | None = None
+    """Optional registered environment name. If unset, ``network_name`` is used
+    for backwards-compatible environment selection."""
+
+    env_kwargs: dict = field(default_factory=dict)
+    """Optional keyword arguments passed through to the selected environment."""
 
     constraint_coeffs: dict = field(default_factory=dict)
     """Fixed penalty coefficients keyed by constraint name. Used by IPPO and
@@ -77,3 +93,10 @@ class BaseTrainingConfig:
     """Required list of per-agent configuration dictionaries. Each entry must
     include an ``agent_name`` and a ``devices`` list. See :doc:`/training` for
     the full device schema."""
+
+    episode_provider: BaseEpisodeProvider | None = None
+    """EpisodeProvider instance responsible for loading and serving timeseries data
+    in batches during training and evaluation."""
+
+    data_path: Path | str | None = None
+    """Path to directory containing training data."""

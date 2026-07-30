@@ -218,10 +218,28 @@ results/
 outputs/
 models/
 outputs/
+
+# Local agent workflow notes/templates
+PROGRESS.md
+README.zh-CN.md
+_codex_templates/
+AGENTS.md
+
 docs/tutorials/outputs/
+
+# Keep benchmark figures trackable, but not raw benchmark/model outputs.
+!benchmarks/epymarl/results/
+benchmarks/epymarl/results/*
+!benchmarks/epymarl/results/*.png
 
 # Hydra
 multirun/
+
+# Binary data files in artifacts/
+artifacts/
+
+# Large example data files
+example_6_nodes_csv/
 
 # Miscellaneous
 CLAUDE.md

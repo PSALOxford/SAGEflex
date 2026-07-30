@@ -48,9 +48,6 @@ class TrainingConfig(BaseTrainingConfig):
     network_name: str = "hems"
     """Environment network to load (e.g. ``"hems"``)."""
 
-    num_envs: int = 4
-    """Number of parallel environments run in vectorised form."""
-
     num_envstep_per_update: int = 96
     """Steps collected per environment before each policy update."""
 
@@ -204,8 +201,14 @@ def init_policy_params(
     config: TrainingConfig,
     env,
     key: jax.Array,
+    episode_batch: dict[str, jax.Array],
 ):
-    dummy_obs, _ = env.reset(key)
+    env.set_active_episode_batch(episode_batch)
+    dummy_obs, _ = env.reset(
+        key,
+        episode_batch=episode_batch,
+        episode_batch_idx=jnp.asarray(0, dtype=jnp.int32),
+    )
     obs_dim = int(jnp.asarray(dummy_obs[env.agents[0]]).shape[-1])
     init_x = jnp.zeros((obs_dim,), dtype=jnp.float32)
     num_agents = int(getattr(config, "num_agents", 0) or env.num_agents)
@@ -222,12 +225,19 @@ def apply_policy(network: IPPOPolicy, params, obs_stack: jax.Array):
 class IPPOTrainer:
     def __init__(self, config: TrainingConfig):
         self.config = config
+        self._episode_batch_signature: tuple[tuple[str, tuple[int, ...]], ...] | None = None
         self.algorithm = str(config.algorithm).strip().lower()
         if self.algorithm != TRAINER_NAME:
             raise ValueError(
                 f"IPPOTrainer expects algorithm={TRAINER_NAME!r}, "
                 f"got {config.algorithm!r}."
             )
+
+        if int(config.episodes_per_batch) <= 0:
+            raise ValueError("config.episodes_per_batch must be set to a positive integer.")
+        self._configure_episode_provider_for_training()
+        self._provider_epoch = 0
+        self._start_new_epoch()
 
         self.env = make_training_env(config, mode="train")
         self.num_agents = int(self.env.num_agents)
@@ -252,7 +262,13 @@ class IPPOTrainer:
             dtype=jnp.float32,
         )
 
-        dummy_obs, _ = self.env.reset(jax.random.PRNGKey(config.seed))
+        init_batch = self._next_episode_batch_with_epoch_rollover()
+        self.env.set_active_episode_batch(init_batch)
+        dummy_obs, _ = self.env.reset(
+            jax.random.PRNGKey(config.seed),
+            episode_batch=init_batch,
+            episode_batch_idx=jnp.asarray(0, dtype=jnp.int32),
+        )
         self.agent_obs_dims = tuple(
             int(jnp.asarray(dummy_obs[name]).shape[-1]) for name in self.agent_names
         )
@@ -270,7 +286,13 @@ class IPPOTrainer:
         self.network = build_policy_network(self.config, self.env)
         self.rng = jax.random.PRNGKey(config.seed)
         self.rng, init_rng = jax.random.split(self.rng)
-        self.params = init_policy_params(self.network, self.config, self.env, init_rng)
+        self.params = init_policy_params(
+            self.network,
+            self.config,
+            self.env,
+            init_rng,
+            init_batch,
+        )
 
         learning_rate = float(config.learning_rate)
         if config.anneal_lr:
@@ -299,6 +321,79 @@ class IPPOTrainer:
         self._prepare_agent_batches_jit = jax.jit(self._prepare_agent_batches)
         self._update_epochs_jit = jax.jit(self._update_epochs)
         self._init_rollout_state_jit = jax.jit(self._init_rollout_state)
+
+    def _configure_episode_provider_for_training(self) -> None:
+        provider = self.config.episode_provider
+        provider.episodes_per_batch = int(self.config.episodes_per_batch)
+        if hasattr(provider, "configure_splits"):
+            provider.configure_splits(
+                test_prop=float(self.config.test_prop),
+                validation_prop=float(getattr(self.config, "validation_prop", 0.0)),
+            )
+        provider.set_split("train")
+
+    def _start_new_epoch(self):
+        iter(self.config.episode_provider)
+        self._provider_epoch += 1
+
+    def _next_episode_batch(self):
+        return next(self.config.episode_provider)
+
+    def _next_episode_batch_with_epoch_rollover(self):
+        try:
+            batch = self._next_episode_batch()
+        except StopIteration:
+            self._start_new_epoch()
+            batch = self._next_episode_batch()
+        return self._prepare_episode_batch_for_jax(batch)
+
+    def _prepare_episode_batch_for_jax(
+        self, episode_batch: dict[str, jax.Array]
+    ) -> dict[str, jax.Array]:
+        required_keys = ("import_price", "export_price", "demand", "solar", "temperature")
+        missing = [k for k in required_keys if k not in episode_batch]
+        if missing:
+            raise KeyError(f"Episode batch missing required signals: {missing}")
+
+        prepared: dict[str, jax.Array] = {}
+        signature_items: list[tuple[str, tuple[int, ...]]] = []
+        for key in required_keys:
+            arr = jnp.asarray(episode_batch[key], dtype=jnp.float32)
+            if arr.ndim != 3:
+                raise ValueError(
+                    f"Episode batch signal [{key}] must have shape (B, D, T), got rank={arr.ndim}."
+                )
+            prepared[key] = arr
+            signature_items.append((key, tuple(int(x) for x in arr.shape)))
+
+        batch_size = int(prepared["demand"].shape[0])
+        num_devices = int(prepared["demand"].shape[1])
+        episode_length = int(prepared["demand"].shape[2])
+        if batch_size <= 0:
+            raise ValueError("Episode batch must contain at least one episode.")
+        if num_devices <= 0:
+            raise ValueError("Episode batch must contain at least one device.")
+        if episode_length != int(self.env.episode_length):
+            raise ValueError(
+                f"Episode batch length mismatch: got {episode_length}, expected {self.env.episode_length}."
+            )
+
+        for key in required_keys:
+            if tuple(int(x) for x in prepared[key].shape) != (batch_size, num_devices, episode_length):
+                raise ValueError(
+                    f"Episode batch signal [{key}] shape mismatch: got {prepared[key].shape}, "
+                    f"expected {(batch_size, num_devices, episode_length)}."
+                )
+
+        signature = tuple(signature_items)
+        if self._episode_batch_signature is None:
+            self._episode_batch_signature = signature
+        elif signature != self._episode_batch_signature:
+            raise ValueError(
+                "Episode batch shape signature changed across iterations. "
+                f"Expected {self._episode_batch_signature}, got {signature}."
+            )
+        return prepared
 
     def _sample_actions(self, policy_out, rng: jax.Array):
         if self.is_discrete:
@@ -369,10 +464,21 @@ class IPPOTrainer:
             "ratio": ratio.mean(),
         }
 
-    def _init_rollout_state(self, rng: jax.Array) -> IPPORolloutState:
+    def _init_rollout_state(
+        self, rng: jax.Array, episode_batch: dict[str, jax.Array]
+    ) -> IPPORolloutState:
         rng, reset_rng = jax.random.split(rng)
-        reset_keys = jax.random.split(reset_rng, self.config.num_envs)
-        obs_dict, env_state = jax.vmap(self.env.reset)(reset_keys)
+        batch_size = int(self.config.episodes_per_batch)
+        reset_keys = jax.random.split(reset_rng, batch_size)
+        row_idx = (
+            jnp.arange(batch_size, dtype=jnp.int32)
+            % episode_batch["demand"].shape[0]
+        )
+        obs_dict, env_state = jax.vmap(
+            lambda k, i: self.env.reset(
+                k, episode_batch=episode_batch, episode_batch_idx=i
+            )
+        )(reset_keys, row_idx)
         obs_stack = stack_agent_obs(obs_dict, self.agent_names)
         return IPPORolloutState(
             env_state=env_state,
@@ -395,7 +501,7 @@ class IPPOTrainer:
             actions, log_probs = self._sample_actions(policy_out, sample_rng)
             env_actions = actions_to_env_dict(self.agent_names, actions)
 
-            step_keys = jax.random.split(step_rng, self.config.num_envs)
+            step_keys = jax.random.split(step_rng, int(self.config.episodes_per_batch))
             next_obs_dict, next_env_state, rewards, dones, infos = jax.vmap(self.env.step)(
                 step_keys,
                 curr_rollout_state.env_state,
@@ -461,7 +567,7 @@ class IPPOTrainer:
             all_vio = (
                 jnp.concatenate(all_vio_parts, axis=-1)
                 if all_vio_parts
-                else jnp.zeros((self.config.num_envs, 0), dtype=jnp.float32)
+                else jnp.zeros((int(self.config.episodes_per_batch), 0), dtype=jnp.float32)
             )
 
             transition = Transition(
@@ -619,7 +725,11 @@ class IPPOTrainer:
         print("Warming up JIT compilation...")
         warmup_start = time.time()
         self.rng, warmup_rollout_rng, warmup_update_rng = jax.random.split(self.rng, 3)
-        warmup_rollout_state = self._init_rollout_state_jit(warmup_rollout_rng)
+        warmup_batch = self._next_episode_batch_with_epoch_rollover()
+        self.env.set_active_episode_batch(warmup_batch)
+        warmup_rollout_state = self._init_rollout_state_jit(
+            warmup_rollout_rng, warmup_batch
+        )
         warmup_rollout_state, warmup_traj, warmup_final_values = self._collect_trajectories_jit(
             self.params,
             warmup_rollout_state,
@@ -648,16 +758,22 @@ class IPPOTrainer:
         print(f"  Network: {self.config.network_name}")
         print(f"  Action Type: {self.config.action_type}")
         print(f"  Agents: {self.num_agents}")
-        print(f"  Parallel Envs: {self.config.num_envs}")
+        print(f"  Episodes Per Batch: {self.config.episodes_per_batch}")
         print(f"  Env Steps Per Update: {self.config.num_envstep_per_update}")
         print(f"  PPO Epochs: {self.config.ppo_epochs}")
         print(f"  Num Primal Steps: {self.config.num_primal_steps}")
 
         training_start = time.time()
         self.rng, rollout_init_rng = jax.random.split(self.rng)
-        rollout_state = self._init_rollout_state_jit(rollout_init_rng)
+        rollout_batch = self._next_episode_batch_with_epoch_rollover()
+        self.env.set_active_episode_batch(rollout_batch)
+        rollout_state = self._init_rollout_state_jit(rollout_init_rng, rollout_batch)
         try:
             for update_idx in range(int(self.config.num_primal_steps)):
+                rollout_batch = self._next_episode_batch_with_epoch_rollover()
+                self.env.set_active_episode_batch(rollout_batch)
+                self.rng, reset_rng = jax.random.split(self.rng)
+                rollout_state = self._init_rollout_state_jit(reset_rng, rollout_batch)
                 self.rng, update_rng = jax.random.split(self.rng)
                 rollout_state, traj_batch, final_values = self._collect_trajectories_jit(
                     self.params,

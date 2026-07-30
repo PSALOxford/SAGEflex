@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import time
 
 import numpy as np
@@ -13,9 +14,22 @@ def _ensure_dir(path: str) -> str:
     return path
 
 
-def build_run_tag(network_name: str, num_agents: int, constraint_lrs: dict | None = None) -> str:
-    active = "+".join(k for k, v in sorted((constraint_lrs or {}).items()) if v > 0)
-    cstr = f"_{active}" if active else "_unconstrained"
+def _sanitize_tag(tag: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_.+-]+", "_", str(tag).strip())
+    return safe.strip("_") or "run"
+
+
+def build_run_tag(
+    network_name: str,
+    num_agents: int,
+    constraint_lrs: dict | None = None,
+    artifact_tag: str | None = None,
+) -> str:
+    if artifact_tag is not None:
+        cstr = f"_{_sanitize_tag(artifact_tag)}"
+    else:
+        active = "+".join(k for k, v in sorted((constraint_lrs or {}).items()) if v > 0)
+        cstr = f"_{active}" if active else "_unconstrained"
     return f"{network_name}{cstr}_nagents{int(num_agents)}"
 
 

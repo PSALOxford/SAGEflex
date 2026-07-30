@@ -3,8 +3,23 @@
 The training runner is at `src/train.py`. It takes a single `--config` argument pointing to a Python config file:
 
 ```shell
-uv run src/train.py --config conf/ippo_hems.py
-uv run src/train.py --config conf/primal_dual_mappo_het_ieee13.py
+uv run src/train.py --config conf/ippo_hems_smoke_2node.py
+```
+
+or, with a data path for dataset-backed training:
+
+```shell
+uv run src/train.py --config conf/primal_dual_mappo_het_ieee13.py --data-path /path/to/data/
+```
+
+or, to generate more complex 6-node example data on the fly and to skip the validation:
+
+```shell
+uv run src/train.py \
+  --config conf/ippo_hems.py \
+  --generate-example-6-node-data \
+  --data-path src/sageflex/data/envs/example_6_nodes_csv \
+  --validation none
 ```
 
 ## Configuration files
@@ -30,8 +45,12 @@ The following configuration files are provided with SAGEflex:
 
 | Config file | Algorithm | Environment |
 |---|---|---|
-| `conf/ippo_hems.py` | IPPO | HEMS (grouped households, substation constraint) |
+| `conf/ippo_hems_smoke_2node.py` | IPPO | HEMS smoke test using the repo-included 2-node dataset |
 | `conf/primal_dual_mappo_het_ieee13.py` | Primal-Dual MAPPO | IEEE-13 distribution network, 3 heterogeneous agents |
+| `conf/primal_dual_mappo_het_trans_distnet.py` | Primal-Dual MAPPO | Hierarchical case14 transmission + IEEE-13 distribution network |
+| `conf/primal_dual_mappo_het_trans_distnet_unconstrained.py` | Primal-Dual MAPPO | Hierarchical case14 + IEEE-13 baseline with network constraint learning rates disabled |
+
+The 2-node dataset at `src/sageflex/data/envs/example_2_nodes_csv/` is only compatible with the smoke configs under `conf/*_smoke*.py`.
 
 ## Configuration reference
 
@@ -117,19 +136,19 @@ After training completes, the runner saves artefacts under `outputs/<algorithm_d
 ### Trained policy
 
 ```bash
-uv run src/test.py --config conf/ippo_hems.py
+uv run src/test.py --config conf/ippo_hems_smoke_2node.py
 ```
 
 The checkpoint path is auto-derived from the config. To specify one explicitly:
 
 ```bash
-uv run src/test.py --config conf/ippo_hems.py --model outputs/rl/checkpoints/<stem>.msgpack
+uv run src/test.py --config conf/ippo_hems_smoke_2node.py --model outputs/rl/checkpoints/<stem>.msgpack
 ```
 
 ### Random policy baseline
 
 ```bash
-uv run src/test.py --config conf/ippo_hems.py --force_random_policy
+uv run src/test.py --config conf/ippo_hems_smoke_2node.py --force_random_policy
 ```
 
 Uses randomly-initialised network weights instead of loading a checkpoint. Outputs are saved with a `random_` prefix so they do not overwrite trained-policy results. Useful for sanity-checking that the trained policy meaningfully outperforms chance.
@@ -145,5 +164,74 @@ Evaluation summary | substationFreq: 0.12 | substationMag: 0.03 | EndFreq: 0.06 
 A rollout plot for a specific test day is saved to `outputs/rl/figures/` (skipped if `num_agents > 10`):
 
 ```bash
-uv run src/test.py --config conf/ippo_hems.py --data-idx 5
+uv run src/test.py --config conf/ippo_hems_smoke_2node.py --data-idx 5
 ```
+
+## Dataset-backed training flow (validation + providers)
+
+Use the validated-data runner when training from canonical datasets:
+
+```bash
+uv run python src/train.py \
+  --config conf/ippo_hems_smoke_2node.py
+```
+
+This runner:
+- validates the raw CSV dataset before training (default `--validation basic`)
+- use `--validation full` for the slower row-by-row schema scan
+- use `--validation none` to skip raw CSV validation entirely
+- `--episode-provider grain` skips raw CSV validation and validates the artifact manifest when the provider is constructed
+- reads `manifest.json` for `episode_length`
+- injects an episode provider into the training config.
+- See [Data Validation](data-validation.md) for the mode breakdown.
+
+### In-memory provider
+
+Default mode:
+
+```bash
+uv run python src/train.py \
+  --config conf/ippo_hems_smoke_2node.py \
+  --episode-provider inmemory
+```
+
+### Grain provider (artifact-backed)
+
+1. Build artifacts:
+
+```bash
+uv run python src/sageflex/data/build_training_store.py src/sageflex/data/envs/example_6_nodes_csv
+```
+
+2. Train with grain provider:
+
+```bash
+uv run python src/train.py \
+  --config conf/ippo_hems_smoke_2node.py \
+  --episode-provider grain
+```
+
+Optional explicit artifact path:
+
+```bash
+uv run python src/train.py \
+  --config conf/ippo_hems_smoke_2node.py \
+  --episode-provider grain \
+  --artifacts-dir /abs/path/to/artifacts
+```
+
+**Note**: the Grain provider reads the training-store artifact directory, not the raw CSV files. Use the in-memory provider when you want to validate or load the CSV dataset directly.
+
+The validation mode only covers the raw CSV dataset for `inmemory` runs. If you use `--episode-provider grain`, the runner skips raw CSV validation, uses the artifact manifest as the source of truth, and still needs a built training-store artifact directory. The raw CSV files are not consulted in this mode; the run can still fail later if the artifacts are missing or stale.
+
+## Troubleshooting
+
+- `Artifacts manifest not found ... artifacts.manifest.json`:
+  - run `uv run python src/sageflex/data/build_training_store.py <dataset_dir>`
+  - or pass `--artifacts-dir` if artifacts are stored elsewhere.
+- `num_devices mismatch` / `episode_length mismatch` from `GrainEpisodeProvider`:
+  - ensure dataset and artifacts are built from the same source manifest
+  - rebuild artifacts after changing canonical data or preprocessing settings.
+- Validation fails before training:
+  - run validator directly for details:
+  - `uv run python src/sageflex/data/validation/validator.py <dataset_dir> --config <agent_config.py>`

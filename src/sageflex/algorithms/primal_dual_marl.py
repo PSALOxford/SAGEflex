@@ -57,9 +57,6 @@ class TrainingConfig(BaseTrainingConfig):
     test_prop: float = 31 / 396
     ent_coef: float = 0.005
 
-    batch_size: int = 500
-    """Number of episodes collected per primal step."""
-
     num_dual_iterations: int = 40
     """Number of outer loop iterations (dual variable updates). Each iteration
     runs ``primal_steps_per_dual`` inner primal steps before updating the
@@ -72,6 +69,7 @@ class TrainingConfig(BaseTrainingConfig):
     """Per-constraint dual variable learning rates, keyed by constraint name.
     Constraints absent from this dict (or with rate ``0.0``) have their
     multiplier frozen. Only used when ``constraint_mode="dual"``."""
+
 
 def get_active_constraint_weights(config: TrainingConfig) -> dict:
     if str(config.constraint_mode).strip().lower() == "fixed":
@@ -92,6 +90,7 @@ def normalize_policy_variant(policy_variant: str) -> str:
 # ==============================================================================
 # Helper functions
 # ==============================================================================
+
 
 def make_critic_obs(obs_stack, policy_variant, device_type_one_hot=None):
     if policy_variant == "ippo":
@@ -122,12 +121,15 @@ def build_type_signature_one_hot(type_labels):
             label_order.append(label)
         type_ids.append(label_to_id[label])
     type_ids = jnp.asarray(type_ids, dtype=jnp.int32)
-    return jax.nn.one_hot(type_ids, len(label_order), dtype=jnp.float32), tuple(label_order)
+    return jax.nn.one_hot(type_ids, len(label_order), dtype=jnp.float32), tuple(
+        label_order
+    )
 
 
 # ==============================================================================
 # Network architecture
 # ==============================================================================
+
 
 class Actor(nn.Module):
     action_dim: int = 1
@@ -136,14 +138,28 @@ class Actor(nn.Module):
 
     @nn.compact
     def __call__(self, obs):
-        a = nn.Dense(16, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0),
-                     dtype=jnp.float32, param_dtype=jnp.float32)(obs)
+        a = nn.Dense(
+            16,
+            kernel_init=orthogonal(np.sqrt(2)),
+            bias_init=constant(0.0),
+            dtype=jnp.float32,
+            param_dtype=jnp.float32,
+        )(obs)
         a = nn.tanh(a)
-        a = nn.Dense(self.action_dim, kernel_init=orthogonal(0.01), bias_init=constant(0.0),
-                     dtype=jnp.float32, param_dtype=jnp.float32)(a)
+        a = nn.Dense(
+            self.action_dim,
+            kernel_init=orthogonal(0.01),
+            bias_init=constant(0.0),
+            dtype=jnp.float32,
+            param_dtype=jnp.float32,
+        )(a)
         if self.action_type == "continuous":
-            log_std = self.param("log_std", nn.initializers.constant(self.init_log_std),
-                                 (self.action_dim,), jnp.float32)
+            log_std = self.param(
+                "log_std",
+                nn.initializers.constant(self.init_log_std),
+                (self.action_dim,),
+                jnp.float32,
+            )
             return a, log_std
         return a
 
@@ -151,11 +167,21 @@ class Actor(nn.Module):
 class Critic(nn.Module):
     @nn.compact
     def __call__(self, obs):
-        c = nn.Dense(64, kernel_init=orthogonal(np.sqrt(2)), bias_init=constant(0.0),
-                     dtype=jnp.float32, param_dtype=jnp.float32)(obs)
+        c = nn.Dense(
+            64,
+            kernel_init=orthogonal(np.sqrt(2)),
+            bias_init=constant(0.0),
+            dtype=jnp.float32,
+            param_dtype=jnp.float32,
+        )(obs)
         c = nn.tanh(c)
-        c = nn.Dense(1, kernel_init=orthogonal(1.0), bias_init=constant(0.0),
-                     dtype=jnp.float32, param_dtype=jnp.float32)(c)
+        c = nn.Dense(
+            1,
+            kernel_init=orthogonal(1.0),
+            bias_init=constant(0.0),
+            dtype=jnp.float32,
+            param_dtype=jnp.float32,
+        )(c)
         return jnp.squeeze(c, axis=-1)
 
 
@@ -175,8 +201,11 @@ class MARLPolicy(nn.Module):
             in_axes=0,
             out_axes=0,
             axis_size=self.num_agents,
-        )(action_dim=self.action_dim, action_type=self.action_type,
-          init_log_std=self.init_log_std)
+        )(
+            action_dim=self.action_dim,
+            action_type=self.action_type,
+            init_log_std=self.init_log_std,
+        )
         actor_out = VmappedActor(actor_obs_stack)
 
         if self.policy_variant == "mappo_homo":
@@ -213,9 +242,13 @@ class MARLPolicy(nn.Module):
 # Trainer
 # ==============================================================================
 
+
 class MARLTrainer:
     def __init__(self, config: TrainingConfig):
         self.config = config
+        self._episode_batch_signature: (
+            tuple[tuple[str, tuple[int, ...]], ...] | None
+        ) = None
         self.algorithm = str(config.algorithm).strip().lower()
         if self.algorithm != TRAINER_NAME:
             raise ValueError(
@@ -233,29 +266,54 @@ class MARLTrainer:
                 "Expected 'dual' or 'fixed'."
             )
 
+        if int(config.episodes_per_batch) <= 0:
+            raise ValueError(
+                "config.episodes_per_batch must be set to a positive integer."
+            )
+        self._configure_episode_provider_for_training()
+        self._provider_epoch = 0
+        self._start_new_epoch()
+
         self.env = make_training_env(config, mode="train")
         self.num_agents = int(self.env.num_agents)
         self.agent_names = tuple(self.env.agents)
         self.episode_length = self.env.episode_length
-        self.agent_action_dims = tuple(int(self.env.action_spaces[a].shape[0]) for a in self.agent_names)
+        self.agent_action_dims = tuple(
+            int(self.env.action_spaces[a].shape[0]) for a in self.agent_names
+        )
 
-        dummy_obs, _ = self.env.reset(jax.random.PRNGKey(config.seed))
-        self.agent_obs_dims = tuple(int(jnp.asarray(dummy_obs[n]).shape[0]) for n in self.agent_names)
+        init_batch = self._next_episode_batch_with_epoch_rollover()
+        self.env.set_active_episode_batch(init_batch)
+        dummy_obs, _ = self.env.reset(
+            jax.random.PRNGKey(config.seed),
+            episode_batch=init_batch,
+            episode_batch_idx=jnp.asarray(0, dtype=jnp.int32),
+        )
+        self.agent_obs_dims = tuple(
+            int(jnp.asarray(dummy_obs[n]).shape[0]) for n in self.agent_names
+        )
 
         if len(set(self.agent_action_dims)) != 1 or len(set(self.agent_obs_dims)) != 1:
             raise ValueError("All agents must share the same obs and action dims.")
 
         self.agent_type_signatures = tuple(self.env.agent_types_list)
-        self.device_type_one_hot, _ = build_type_signature_one_hot(self.agent_type_signatures)
+        self.device_type_one_hot, _ = build_type_signature_one_hot(
+            self.agent_type_signatures
+        )
 
         # Unified constraint list: agent-level first, then global.
         # One dual variable per entry — no distinction in the lambda structure.
-        self.agent_constraint_names: tuple[str, ...] = tuple(self.env.agent_constraint_names)
-        self.global_constraint_names: tuple[str, ...] = tuple(self.env.global_constraint_names)
+        self.agent_constraint_names: tuple[str, ...] = tuple(
+            self.env.agent_constraint_names
+        )
+        self.global_constraint_names: tuple[str, ...] = tuple(
+            self.env.global_constraint_names
+        )
         self.n_agent_constraints = len(self.agent_constraint_names)
         self.n_global_constraints = len(self.global_constraint_names)
         self.all_constraint_names: tuple[str, ...] = (
-            *self.agent_constraint_names, *self.global_constraint_names
+            *self.agent_constraint_names,
+            *self.global_constraint_names,
         )
         self.n_constraints = len(self.all_constraint_names)
 
@@ -319,11 +377,100 @@ class MARLTrainer:
         self._ppo_update_epochs_jit = jax.jit(self._ppo_update_epochs)
         self._dual_update_step_jit = jax.jit(self._dual_update_step)
 
-    def _single_episode_rollout(self, params, rng_key, dual_state):
+    def _configure_episode_provider_for_training(self) -> None:
+        provider = self.config.episode_provider
+        provider.episodes_per_batch = int(self.config.episodes_per_batch)
+        if hasattr(provider, "configure_splits"):
+            provider.configure_splits(
+                test_prop=float(self.config.test_prop),
+                validation_prop=float(getattr(self.config, "validation_prop", 0.0)),
+            )
+        provider.set_split("train")
+
+    def _start_new_epoch(self):
+        iter(self.config.episode_provider)
+        self._provider_epoch += 1
+
+    def _next_episode_batch(self):
+        return next(self.config.episode_provider)
+
+    def _next_episode_batch_with_epoch_rollover(self):
+        try:
+            batch = self._next_episode_batch()
+        except StopIteration:
+            self._start_new_epoch()
+            batch = self._next_episode_batch()
+        return self._prepare_episode_batch_for_jax(batch)
+
+    def _prepare_episode_batch_for_jax(
+        self, episode_batch: dict[str, jax.Array]
+    ) -> dict[str, jax.Array]:
+        required_keys = (
+            "import_price",
+            "export_price",
+            "demand",
+            "solar",
+            "temperature",
+        )
+        missing = [k for k in required_keys if k not in episode_batch]
+        if missing:
+            raise KeyError(f"Episode batch missing required signals: {missing}")
+
+        prepared: dict[str, jax.Array] = {}
+        signature_items: list[tuple[str, tuple[int, ...]]] = []
+        for key in required_keys:
+            arr = jnp.asarray(episode_batch[key], dtype=jnp.float32)
+            if arr.ndim != 3:
+                raise ValueError(
+                    f"Episode batch signal [{key}] must have shape (B, D, T), got rank={arr.ndim}."
+                )
+            prepared[key] = arr
+            signature_items.append((key, tuple(int(x) for x in arr.shape)))
+
+        batch_size = int(prepared["demand"].shape[0])
+        num_devices = int(prepared["demand"].shape[1])
+        episode_length = int(prepared["demand"].shape[2])
+        if batch_size <= 0:
+            raise ValueError("Episode batch must contain at least one episode.")
+        if num_devices <= 0:
+            raise ValueError("Episode batch must contain at least one device.")
+        if episode_length != int(self.episode_length):
+            raise ValueError(
+                f"Episode batch length mismatch: got {episode_length}, expected {self.episode_length}."
+            )
+
+        for key in required_keys:
+            if tuple(int(x) for x in prepared[key].shape) != (
+                batch_size,
+                num_devices,
+                episode_length,
+            ):
+                raise ValueError(
+                    f"Episode batch signal [{key}] shape mismatch: got {prepared[key].shape}, "
+                    f"expected {(batch_size, num_devices, episode_length)}."
+                )
+
+        signature = tuple(signature_items)
+        if self._episode_batch_signature is None:
+            self._episode_batch_signature = signature
+        elif signature != self._episode_batch_signature:
+            raise ValueError(
+                "Episode batch shape signature changed across iterations. "
+                f"Expected {self._episode_batch_signature}, got {signature}."
+            )
+        return prepared
+
+    def _single_episode_rollout(
+        self, params, rng_key, dual_state, episode_batch, episode_batch_idx
+    ):
         config = self.config
         is_discrete = self.action_type == "discrete"
         k1, k2 = jax.random.split(rng_key)
-        obs, state = self.env.reset(k1)
+        obs, state = self.env.reset(
+            k1,
+            episode_batch=episode_batch,
+            episode_batch_idx=episode_batch_idx,
+        )
         obs_stack = stack_agent_obs(obs, self.agent_names)
 
         lambdas = dual_state["lambdas"]  # (n_constraints,) — one per constraint type
@@ -348,14 +495,20 @@ class MARLTrainer:
 
                 actions, log_probs = jax.vmap(sample_categorical)(logits, agent_rngs)
             else:
-                action_means, values, log_stds = self.model.apply(params, c_obs_stack, critic_obs)
+                action_means, values, log_stds = self.model.apply(
+                    params, c_obs_stack, critic_obs
+                )
                 agent_rngs = jax.random.split(sample_rng, self.num_agents)
-                actions, log_probs = jax.vmap(sample_gaussian)(action_means, log_stds, agent_rngs)
+                actions, log_probs = jax.vmap(sample_gaussian)(
+                    action_means, log_stds, agent_rngs
+                )
 
             actions_dict = actions_to_env_dict(self.agent_names, actions)
-            next_obs, next_state, _, dones, infos = self.env.step_env(step_rng, c_state, actions_dict)
+            next_obs, next_state, _, dones, infos = self.env.step_env(
+                step_rng, c_state, actions_dict
+            )
 
-            n  = infos["normalised"]
+            n = infos["normalised"]
             ac = n["agent_constraints"]
             gc = n["global_constraints"]
 
@@ -366,14 +519,16 @@ class MARLTrainer:
 
             # Aggregate same-type constraints across all agents for the dual update signal.
             # all_vio[c] = total violation for constraint type c — shape (n_constraints,)
-            all_vio = jnp.concatenate([
-                jnp.sum(ac_stack, axis=0),  # (C_a,)
-                gc_stack,                   # (C_g,)
-            ])
+            all_vio = jnp.concatenate(
+                [
+                    jnp.sum(ac_stack, axis=0),  # (C_a,)
+                    gc_stack,  # (C_g,)
+                ]
+            )
 
             # Split unified lambdas back into agent-level and global parts for reward shaping.
-            lambdas_ac = lambdas[:self.n_agent_constraints]   # (C_a,)
-            lambdas_gc = lambdas[self.n_agent_constraints:]   # (C_g,)
+            lambdas_ac = lambdas[: self.n_agent_constraints]  # (C_a,)
+            lambdas_gc = lambdas[self.n_agent_constraints :]  # (C_g,)
 
             if self.policy_variant == "mappo_homo":
                 # Global Lagrangian split equally; voltage-like globals scale with N so
@@ -383,28 +538,40 @@ class MARLTrainer:
                     + jnp.dot(lambdas_ac, jnp.sum(ac_stack, axis=0))
                     + jnp.dot(lambdas_gc, gc_stack) * self.num_agents
                 )
-                shaped_reward = jnp.full((self.num_agents,), -total_lag / self.num_agents, dtype=jnp.float32)
+                shaped_reward = jnp.full(
+                    (self.num_agents,), -total_lag / self.num_agents, dtype=jnp.float32
+                )
             else:
                 # Per-agent local Lagrangian: each agent penalised for its own constraint
                 # violations only (credit assignment), with shared lambda per type.
                 local_lag = (
                     n["agent_costs"]
-                    + ac_stack @ lambdas_ac          # (N,)
+                    + ac_stack @ lambdas_ac  # (N,)
                     + jnp.dot(lambdas_gc, gc_stack)  # scalar broadcast to all agents
                 )
                 shaped_reward = -local_lag
 
             shaped_reward = jax.lax.stop_gradient(shaped_reward) / 1000.0
             next_obs_stack = stack_agent_obs(next_obs, self.agent_names)
-            transition = (c_obs_stack, actions, log_probs, shaped_reward, values, dones["__all__"])
+            transition = (
+                c_obs_stack,
+                actions,
+                log_probs,
+                shaped_reward,
+                values,
+                dones["__all__"],
+            )
             info_data = {
                 "total_cost_GBP": jnp.sum(infos["original"]["agent_costs_GBP"]),
-                "all_vio":        all_vio,  # (n_constraints,)
+                "all_vio": all_vio,  # (n_constraints,)
             }
             return (next_obs_stack, next_state, c_rng), (transition, info_data)
 
         (final_obs_stack, _, _), (transitions, info_data) = jax.lax.scan(
-            step_fn, (obs_stack, state, k2), None, length=self.episode_length,
+            step_fn,
+            (obs_stack, state, k2),
+            None,
+            length=self.episode_length,
         )
 
         final_critic_obs = make_critic_obs(
@@ -413,12 +580,32 @@ class MARLTrainer:
             self.device_type_one_hot,
         )
         if is_discrete:
-            _, final_values = self.model.apply(params, final_obs_stack, final_critic_obs)
+            _, final_values = self.model.apply(
+                params, final_obs_stack, final_critic_obs
+            )
         else:
-            _, final_values, _ = self.model.apply(params, final_obs_stack, final_critic_obs)
+            _, final_values, _ = self.model.apply(
+                params, final_obs_stack, final_critic_obs
+            )
 
-        obs_traj, actions_traj, log_probs_traj, rewards_traj, values_traj, dones_traj = transitions
-        return obs_traj, actions_traj, log_probs_traj, rewards_traj, values_traj, dones_traj, final_values, info_data
+        (
+            obs_traj,
+            actions_traj,
+            log_probs_traj,
+            rewards_traj,
+            values_traj,
+            dones_traj,
+        ) = transitions
+        return (
+            obs_traj,
+            actions_traj,
+            log_probs_traj,
+            rewards_traj,
+            values_traj,
+            dones_traj,
+            final_values,
+            info_data,
+        )
 
     def _compute_gae(self, rewards, values, dones, final_values):
         config = self.config
@@ -440,11 +627,22 @@ class MARLTrainer:
             )
             return advantages, advantages + agent_values
 
-        return jax.vmap(_per_agent_gae, in_axes=(1, 1, 0), out_axes=(1, 1))(rewards, values, final_values)
+        return jax.vmap(_per_agent_gae, in_axes=(1, 1, 0), out_axes=(1, 1))(
+            rewards, values, final_values
+        )
 
-    def _ppo_update_epochs(self, params, opt_state, rng_key,
-                           obs_flat, actions_flat, old_log_probs_flat,
-                           advantages_flat, targets_flat, old_values_flat):
+    def _ppo_update_epochs(
+        self,
+        params,
+        opt_state,
+        rng_key,
+        obs_flat,
+        actions_flat,
+        old_log_probs_flat,
+        advantages_flat,
+        targets_flat,
+        old_values_flat,
+    ):
         config = self.config
         is_discrete = self.action_type == "discrete"
         batch_size_total = obs_flat.shape[0]
@@ -480,7 +678,9 @@ class MARLTrainer:
                         gaussian_entropy(log_std),
                     )
 
-                log_probs, entropies = jax.vmap(jax.vmap(_lp_ent))(action_means, log_stds, act_mb)
+                log_probs, entropies = jax.vmap(jax.vmap(_lp_ent))(
+                    action_means, log_stds, act_mb
+                )
 
             ratio = jnp.exp(log_probs - old_lp_mb)
             if self.policy_variant == "mappo_homo":
@@ -492,16 +692,25 @@ class MARLTrainer:
             adv_mb = (adv_mb - adv_mean) / (adv_std + 1e-8)
 
             loss_a1 = ratio * adv_mb
-            loss_a2 = jnp.clip(ratio, 1.0 - config.clip_eps, 1.0 + config.clip_eps) * adv_mb
+            loss_a2 = (
+                jnp.clip(ratio, 1.0 - config.clip_eps, 1.0 + config.clip_eps) * adv_mb
+            )
             loss_actor = -jnp.minimum(loss_a1, loss_a2).mean()
 
-            value_pred_clipped = old_val_mb + (values - old_val_mb).clip(-config.clip_eps, config.clip_eps)
-            value_loss = 0.5 * jnp.maximum(
-                jnp.square(values - tgt_mb),
-                jnp.square(value_pred_clipped - tgt_mb),
-            ).mean()
+            value_pred_clipped = old_val_mb + (values - old_val_mb).clip(
+                -config.clip_eps, config.clip_eps
+            )
+            value_loss = (
+                0.5
+                * jnp.maximum(
+                    jnp.square(values - tgt_mb),
+                    jnp.square(value_pred_clipped - tgt_mb),
+                ).mean()
+            )
             entropy = entropies.mean()
-            total_loss = loss_actor + config.vf_coef * value_loss - config.ent_coef * entropy
+            total_loss = (
+                loss_actor + config.vf_coef * value_loss - config.ent_coef * entropy
+            )
             return total_loss, (loss_actor, value_loss, entropy, ratio.mean())
 
         def _update_minibatch(carry, minibatch):
@@ -510,7 +719,9 @@ class MARLTrainer:
             (total_loss, aux), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
                 params_inner, obs_mb, act_mb, old_lp_mb, adv_mb, tgt_mb, old_val_mb
             )
-            updates, new_opt_state = self.tx.update(grads, opt_state_inner, params_inner)
+            updates, new_opt_state = self.tx.update(
+                grads, opt_state_inner, params_inner
+            )
             new_params = optax.apply_updates(params_inner, updates)
             return (new_params, new_opt_state), (total_loss, *aux)
 
@@ -523,14 +734,23 @@ class MARLTrainer:
                     (num_minibatches, minibatch_size) + x.shape[1:]
                 )
 
-            minibatches = tuple(_shuffle_and_split(x) for x in (
-                obs_flat, actions_flat, old_log_probs_flat,
-                advantages_flat, targets_flat, old_values_flat,
-            ))
+            minibatches = tuple(
+                _shuffle_and_split(x)
+                for x in (
+                    obs_flat,
+                    actions_flat,
+                    old_log_probs_flat,
+                    advantages_flat,
+                    targets_flat,
+                    old_values_flat,
+                )
+            )
             (params_inner, opt_state_inner), mb_metrics = jax.lax.scan(
                 _update_minibatch, (params_inner, opt_state_inner), minibatches
             )
-            return (params_inner, opt_state_inner), jax.tree_util.tree_map(jnp.mean, mb_metrics)
+            return (params_inner, opt_state_inner), jax.tree_util.tree_map(
+                jnp.mean, mb_metrics
+            )
 
         epoch_rngs = jax.random.split(rng_key, config.ppo_epochs)
         (final_params, final_opt_state), epoch_metrics = jax.lax.scan(
@@ -538,17 +758,33 @@ class MARLTrainer:
         )
         last = jax.tree_util.tree_map(lambda x: x[-1], epoch_metrics)
         total_loss, actor_loss, critic_loss, entropy, ratio = last
-        return final_params, final_opt_state, total_loss, actor_loss, critic_loss, entropy, ratio
+        return (
+            final_params,
+            final_opt_state,
+            total_loss,
+            actor_loss,
+            critic_loss,
+            entropy,
+            ratio,
+        )
 
     def _dual_update_step(self, dual_state, mean_vios):
         """Projected subgradient ascent: lambda = max(0, lambda + lr * mean_violation)."""
         if self.constraint_mode == "fixed":
             return dual_state
-        return {"lambdas": jnp.maximum(0.0, dual_state["lambdas"] + self.lrs * mean_vios)}
+        return {
+            "lambdas": jnp.maximum(0.0, dual_state["lambdas"] + self.lrs * mean_vios)
+        }
 
-    def _collect_batch(self, params, rng_key, dual_state):
-        batch_keys = jax.random.split(rng_key, self.config.batch_size)
-        return jax.vmap(self._single_episode_rollout, in_axes=(None, 0, None))(params, batch_keys, dual_state)
+    def _collect_batch(self, params, rng_key, dual_state, episode_batch):
+        batch_size = int(self.config.episodes_per_batch)
+        batch_keys = jax.random.split(rng_key, batch_size)
+        row_idx = (
+            jnp.arange(batch_size, dtype=jnp.int32) % episode_batch["demand"].shape[0]
+        )
+        return jax.vmap(self._single_episode_rollout, in_axes=(None, 0, None, None, 0))(
+            params, batch_keys, dual_state, episode_batch, row_idx
+        )
 
     def _batch_gae(self, rewards, values, dones, final_values):
         return jax.vmap(self._compute_gae)(rewards, values, dones, final_values)
@@ -560,12 +796,18 @@ class MARLTrainer:
         print("Warming up JIT compilation...")
         warmup_start = time.time()
         self.rng, warmup_rng1, warmup_rng2 = jax.random.split(self.rng, 3)
-        warmup_rollout = self._collect_batch_jit(self.params, warmup_rng1, self.dual_state)
+        warmup_batch = self._next_episode_batch_with_epoch_rollover()
+        self.env.set_active_episode_batch(warmup_batch)
+        warmup_rollout = self._collect_batch_jit(
+            self.params, warmup_rng1, self.dual_state, warmup_batch
+        )
         obs_w, act_w, lp_w, rew_w, val_w, done_w, fv_w, _ = warmup_rollout
         adv_w, tgt_w = self._batch_gae_jit(rew_w, val_w, done_w, fv_w)
-        BT_w = config.batch_size * self.episode_length
+        BT_w = config.episodes_per_batch * self.episode_length
         self._ppo_update_epochs_jit(
-            self.params, self.opt_state, warmup_rng2,
+            self.params,
+            self.opt_state,
+            warmup_rng2,
             obs_w.reshape((BT_w,) + obs_w.shape[2:]),
             act_w.reshape((BT_w,) + act_w.shape[2:]),
             lp_w.reshape((BT_w,) + lp_w.shape[2:]),
@@ -581,7 +823,12 @@ class MARLTrainer:
         print(f"JIT compilation: {time.time() - warmup_start:.2f}s")
 
         # Build history dict dynamically from all constraint names.
-        history: dict[str, list] = {"cost": [], "actor_loss": [], "critic_loss": [], "entropy": []}
+        history: dict[str, list] = {
+            "cost": [],
+            "actor_loss": [],
+            "critic_loss": [],
+            "entropy": [],
+        }
         for name in self.all_constraint_names:
             history[f"vio_{name}"] = []
             history[f"lam_{name}"] = []
@@ -591,50 +838,85 @@ class MARLTrainer:
         print(f"  Action Type: {self.action_type}")
         print(f"  Constraint Mode: {self.constraint_mode}")
         print(f"  Constraints: {list(self.all_constraint_names)}")
+        lr_str = ", ".join(
+            f"{name}={float(self.lrs[i]):g}"
+            for i, name in enumerate(self.all_constraint_names)
+        )
+        print(f"  Constraint LRs: {lr_str}")
         outer_loop_label = (
             "Dual Updates" if self.constraint_mode == "dual" else "Training Cycles"
         )
         print(f"  Outer Loop ({outer_loop_label}): {config.num_dual_iterations}")
         print(f"  Inner Loop (Rollouts per Dual): {config.primal_steps_per_dual}")
         print(f"  PPO Epochs per Rollout: {config.ppo_epochs}")
-        print(f"  Batch Size: {config.batch_size}")
+        print(f"  Episodes Per Batch: {config.episodes_per_batch}")
 
         training_start = time.time()
         try:
             for outer_i in range(config.num_dual_iterations):
                 for inner_j in range(config.primal_steps_per_dual):
                     self.rng, collect_rng = jax.random.split(self.rng)
-                    (obs_traj, actions_traj, log_probs_traj, rewards_traj,
-                     values_traj, dones_traj, final_values, info_data) = self._collect_batch_jit(
-                        self.params, collect_rng, self.dual_state
+                    rollout_batch = self._next_episode_batch_with_epoch_rollover()
+                    self.env.set_active_episode_batch(rollout_batch)
+                    (
+                        obs_traj,
+                        actions_traj,
+                        log_probs_traj,
+                        rewards_traj,
+                        values_traj,
+                        dones_traj,
+                        final_values,
+                        info_data,
+                    ) = self._collect_batch_jit(
+                        self.params, collect_rng, self.dual_state, rollout_batch
                     )
 
                     # info_data shapes after vmap+scan: (batch, episode) or (batch, episode, C)
-                    cost_traj    = info_data["total_cost_GBP"]  # (batch, episode)
-                    all_vio_traj = info_data["all_vio"]         # (batch, episode, n_constraints)
+                    cost_traj = info_data["total_cost_GBP"]  # (batch, episode)
+                    all_vio_traj = info_data[
+                        "all_vio"
+                    ]  # (batch, episode, n_constraints)
 
                     mean_cost = jnp.mean(jnp.sum(cost_traj, axis=1))
                     # Sum over episode, mean over batch, normalize by device count.
                     mean_vios = (
-                        jnp.mean(jnp.sum(all_vio_traj, axis=1), axis=0) / self.constraint_denoms
+                        jnp.mean(jnp.sum(all_vio_traj, axis=1), axis=0)
+                        / self.constraint_denoms
                     )  # (n_constraints,)
 
-                    advantages, targets = self._batch_gae_jit(rewards_traj, values_traj, dones_traj, final_values)
+                    advantages, targets = self._batch_gae_jit(
+                        rewards_traj, values_traj, dones_traj, final_values
+                    )
 
-                    BT = config.batch_size * self.episode_length
+                    BT = config.episodes_per_batch * self.episode_length
                     obs_flat = obs_traj.reshape((BT,) + obs_traj.shape[2:])
                     actions_flat = actions_traj.reshape((BT,) + actions_traj.shape[2:])
-                    log_probs_flat = log_probs_traj.reshape((BT,) + log_probs_traj.shape[2:])
+                    log_probs_flat = log_probs_traj.reshape(
+                        (BT,) + log_probs_traj.shape[2:]
+                    )
                     advantages_flat = advantages.reshape((BT,) + advantages.shape[2:])
                     targets_flat = targets.reshape((BT,) + targets.shape[2:])
                     old_values_flat = values_traj.reshape((BT,) + values_traj.shape[2:])
 
                     self.rng, ppo_rng = jax.random.split(self.rng)
-                    (self.params, self.opt_state,
-                     total_loss, actor_loss, critic_loss, entropy, ratio) = self._ppo_update_epochs_jit(
-                        self.params, self.opt_state, ppo_rng,
-                        obs_flat, actions_flat, log_probs_flat,
-                        advantages_flat, targets_flat, old_values_flat,
+                    (
+                        self.params,
+                        self.opt_state,
+                        total_loss,
+                        actor_loss,
+                        critic_loss,
+                        entropy,
+                        ratio,
+                    ) = self._ppo_update_epochs_jit(
+                        self.params,
+                        self.opt_state,
+                        ppo_rng,
+                        obs_flat,
+                        actions_flat,
+                        log_probs_flat,
+                        advantages_flat,
+                        targets_flat,
+                        old_values_flat,
                     )
 
                     history["cost"].append(mean_cost)
@@ -645,14 +927,17 @@ class MARLTrainer:
                         history[f"vio_{name}"].append(mean_vios[i])
                         history[f"lam_{name}"].append(self.dual_state["lambdas"][i])
 
-                    if (inner_j + 1) % config.print_every == 0 or inner_j == config.primal_steps_per_dual - 1:
+                    if (
+                        (inner_j + 1) % config.print_every == 0
+                        or inner_j == config.primal_steps_per_dual - 1
+                    ):
                         vio_str = " | ".join(
                             f"{n}={float(mean_vios[i]):.4f}"
                             for i, n in enumerate(self.all_constraint_names)
                         )
                         print(
-                            f"  Primal [{outer_i+1}/{config.num_dual_iterations}] "
-                            f"Step {inner_j+1}/{config.primal_steps_per_dual} | "
+                            f"  Primal [{outer_i + 1}/{config.num_dual_iterations}] "
+                            f"Step {inner_j + 1}/{config.primal_steps_per_dual} | "
                             f"Cost: {mean_cost:.4f} | {vio_str} | "
                             f"Loss: {total_loss:.4f} | Actor: {actor_loss:.4f} | "
                             f"Critic: {critic_loss:.4f} | Entropy: {entropy:.4f}"
@@ -660,14 +945,16 @@ class MARLTrainer:
 
                 self.dual_state = self._dual_update_step_jit(self.dual_state, mean_vios)
                 lam_str = " | ".join(
-                    f"λ_{n}={float(self.dual_state['lambdas'][i]):.3f}"
+                    f"lambda_{n}={float(self.dual_state['lambdas'][i]):.3f}"
                     for i, n in enumerate(self.all_constraint_names)
                 )
                 update_label = (
-                    "Fixed Penalties" if self.constraint_mode == "fixed" else "Dual Update"
+                    "Fixed Penalties"
+                    if self.constraint_mode == "fixed"
+                    else "Dual Update"
                 )
                 print(
-                    f"{update_label} {outer_i+1}/{config.num_dual_iterations} | "
+                    f"{update_label} {outer_i + 1}/{config.num_dual_iterations} | "
                     f"Cost: {mean_cost:.4f} | {lam_str}"
                 )
 

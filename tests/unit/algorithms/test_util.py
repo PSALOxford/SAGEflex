@@ -3,7 +3,9 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 
-from sageflex.algorithms.util import batchify, unbatchify, gae
+import pytest
+
+from sageflex.algorithms.util import batchify, linear_schedule, unbatchify, gae
 from sageflex.types import Transition
 
 
@@ -158,3 +160,28 @@ def test_gae():
         np.asarray(advantages), expected_adv, rtol=1e-6, atol=1e-6
     )
     np.testing.assert_allclose(np.asarray(targets), expected_tgt, rtol=1e-6, atol=1e-6)
+
+
+# ==============================================================================
+# linear_schedule
+# ==============================================================================
+
+def test_linear_schedule_at_start_returns_full_lr():
+    cfg = {"LR": 1e-3, "NUM_MINIBATCHES": 4, "UPDATE_EPOCHS": 10, "NUM_UPDATES": 100}
+    schedule = linear_schedule(cfg)
+    # count=0 → frac = 1 - 0//40 / 100 = 1.0
+    assert float(schedule(0)) == pytest.approx(1e-3)
+
+
+def test_linear_schedule_decays_linearly():
+    cfg = {"LR": 1.0, "NUM_MINIBATCHES": 1, "UPDATE_EPOCHS": 1, "NUM_UPDATES": 10}
+    schedule = linear_schedule(cfg)
+    # count=5 → frac = 1 - 5//1 / 10 = 1 - 0.5 = 0.5
+    assert float(schedule(5)) == pytest.approx(0.5)
+
+
+def test_linear_schedule_reaches_zero_at_end():
+    cfg = {"LR": 1.0, "NUM_MINIBATCHES": 1, "UPDATE_EPOCHS": 1, "NUM_UPDATES": 10}
+    schedule = linear_schedule(cfg)
+    # count=10 → frac = 1 - 10//1 / 10 = 0.0
+    assert float(schedule(10)) == pytest.approx(0.0)

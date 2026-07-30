@@ -164,7 +164,12 @@ def test_overlap_checks_ignore_non_required_temperature_signal(tmp_path: Path):
 )
 def test_provider_exposes_required_signal_device_mask_api():
     req = resolve_block_signal_requirements(_battery_hp_agent_configs())
-    provider = InMemoryEpisodeProvider(num_devices=2, episode_length=4, data_size=2)
+    provider = InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/validation/toy_data_index"),
+        num_devices=2,
+        episode_length=4,
+        episodes_per_batch=1,
+    )
 
     # Target behavior: provider exposes an explicit mask-building helper.
     mask = provider.build_required_signal_device_mask(req)

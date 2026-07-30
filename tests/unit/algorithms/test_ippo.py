@@ -1,5 +1,7 @@
 import jax
 import numpy as np
+from pathlib import Path
+import shutil
 
 from sageflex.algorithms.ippo import (
     IPPOTrainer,
@@ -9,6 +11,9 @@ from sageflex.algorithms.ippo import (
     init_policy_params,
 )
 from sageflex.algorithms.primal_dual_marl import stack_agent_obs
+from sageflex.data.providers import InMemoryEpisodeProvider
+from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.training_store import BuildTrainingStoreArgs, build_training_store
 from sageflex.envs import make_training_env
 
 
@@ -38,20 +43,46 @@ def _agent_configs():
     ]
 
 
+def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
+    return InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs/example_2_nodes_csv"),
+        num_devices=2,
+        episode_length=episode_length,
+        episodes_per_batch=1,
+    )
+
+
+def _grain_provider(data_path: Path) -> GrainEpisodeProvider:
+    return GrainEpisodeProvider(
+        data_path=data_path,
+        episodes_per_batch=1,
+        seed=42,
+    )
+
+
 def test_ippo_policy_builds_for_grouped_hems_env():
     config = TrainingConfig(
         network_name="hems",
-        num_envs=1,
+        episodes_per_batch=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
     )
     env = make_training_env(config, mode="test")
     model = build_policy_network(config, env)
-    params = init_policy_params(model, config, env, jax.random.PRNGKey(0))
+    episode_batch = next(iter(config.episode_provider))
+    env.set_active_episode_batch(episode_batch)
+    params = init_policy_params(
+        model,
+        config,
+        env,
+        jax.random.PRNGKey(0),
+        episode_batch,
+    )
 
     obs, _ = env.reset(jax.random.PRNGKey(1))
     obs_stack = stack_agent_obs(obs, tuple(env.agents))
@@ -65,7 +96,7 @@ def test_ippo_policy_builds_for_grouped_hems_env():
 def test_ippo_trainer_runs_single_update():
     config = TrainingConfig(
         network_name="hems",
-        num_envs=1,
+        episodes_per_batch=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -80,6 +111,7 @@ def test_ippo_trainer_runs_single_update():
             "substation": 5.5,
         },
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
     )
     trainer = IPPOTrainer(config)
     np.testing.assert_allclose(
@@ -108,7 +140,7 @@ def test_ippo_trainer_runs_single_update():
 def test_ippo_rollout_state_persists_across_updates():
     config = TrainingConfig(
         network_name="hems",
-        num_envs=1,
+        episodes_per_batch=1,
         num_envstep_per_update=48,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -116,9 +148,12 @@ def test_ippo_rollout_state_persists_across_updates():
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
     )
     trainer = IPPOTrainer(config)
-    rollout_state = trainer._init_rollout_state(jax.random.PRNGKey(123))
+    episode_batch = trainer._next_episode_batch_with_epoch_rollover()
+    trainer.env.set_active_episode_batch(episode_batch)
+    rollout_state = trainer._init_rollout_state(jax.random.PRNGKey(123), episode_batch)
 
     assert np.asarray(rollout_state.env_state.t).item() == 0
 
@@ -129,3 +164,42 @@ def test_ippo_rollout_state_persists_across_updates():
     rollout_state, second_traj, _ = trainer._collect_trajectories(trainer.params, rollout_state)
     assert np.asarray(second_traj.done).any()
     assert np.asarray(rollout_state.env_state.t).item() == 0
+
+
+def test_ippo_trainer_runs_single_update_with_grain_provider(tmp_path: Path):
+    dataset = tmp_path / "example_2_nodes_csv"
+    shutil.copytree("src/sageflex/data/envs/example_2_nodes_csv", dataset)
+    build_training_store(
+        BuildTrainingStoreArgs(
+            dataset_dir=dataset,
+            test_prop=1 / 5,
+            validation_prop=0.0,
+            seed=42,
+            verify_samples=2,
+        )
+    )
+    config = TrainingConfig(
+        network_name="hems",
+        episodes_per_batch=1,
+        num_envstep_per_update=2,
+        num_primal_steps=1,
+        ppo_epochs=1,
+        num_minibatches=1,
+        data_size=5,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        episode_provider=_grain_provider(dataset),
+    )
+    trainer = IPPOTrainer(config)
+    _, history = trainer.train()
+    assert len(history["cost"]) == 1
+
+
+def test_ippo_episode_provider_samples_with_replacement_for_large_batches():
+    provider = _provider()
+    provider.episodes_per_batch = 999
+
+    batch = next(iter(provider))
+
+    assert batch["demand"].shape[0] == 999
+    assert batch["solar"].shape[0] == 999

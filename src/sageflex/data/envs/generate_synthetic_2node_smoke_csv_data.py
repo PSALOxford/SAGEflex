@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parent
-OUTDIR = ROOT / "csv_converted"
+OUTDIR = ROOT / "example_2_nodes_csv"
 
 # Keep raw source cadence in CSV; preprocessing in validator upsamples to this target.
 TARGET_EPISODE_LENGTH = 96
@@ -37,14 +37,14 @@ def _ensure_dir(path: Path) -> None:
 
 def _clear_previous_outputs(outdir: Path) -> None:
     for name in (
-        "price.csv",
+        "import_price.csv",
+        "export_price.csv",
         "demand.csv",
         "solar.csv",
         "temperature.csv",
         "manifest.json",
         "agent_config.py",
         "README.md",
-        "PIPELINE_ALIGNMENT.md",
     ):
         target = outdir / name
         if target.exists():
@@ -106,7 +106,9 @@ def _per_device_df(
     return pd.concat(frames, ignore_index=True)
 
 
-def _price_df(agile: np.ndarray, device_names: list[str]) -> pd.DataFrame:
+def _price_df(
+    agile: np.ndarray, device_names: list[str]
+) -> tuple[pd.DataFrame, pd.DataFrame]:
     # agile shape: [2, day, 48]
     if agile.ndim != 3 or agile.shape[0] < 2:
         raise ValueError("agile data must have shape [2, day, 48].")
@@ -120,19 +122,31 @@ def _price_df(agile: np.ndarray, device_names: list[str]) -> pd.DataFrame:
     total_rows = days * steps
     time_idx = np.arange(total_rows, dtype=int)
 
-    frames = []
+    import_frames = []
+    export_frames = []
     for device_name in device_names:
-        frames.append(
+        import_frames.append(
             pd.DataFrame(
                 {
                     "time_idx": time_idx,
                     "device_id": device_name,
                     "import_price": import_price.reshape(-1),
+                }
+            )
+        )
+        export_frames.append(
+            pd.DataFrame(
+                {
+                    "time_idx": time_idx,
+                    "device_id": device_name,
                     "export_price": export_price.reshape(-1),
                 }
             )
         )
-    return pd.concat(frames, ignore_index=True)
+    return (
+        pd.concat(import_frames, ignore_index=True),
+        pd.concat(export_frames, ignore_index=True),
+    )
 
 
 def _temperature_df(temp: np.ndarray) -> pd.DataFrame:
@@ -148,7 +162,7 @@ def _temperature_df(temp: np.ndarray) -> pd.DataFrame:
 def _write_manifest(path: Path, *, days_used: int, n_devices: int) -> None:
     manifest = {
         "schema_version": "0.1.0",
-        "dataset_id": "env_npy_csv_converted_v0_1",
+        "dataset_id": "env_npy_example_2_nodes_csv_v0_1",
         "episode_length": TARGET_EPISODE_LENGTH,
         "block_contract_variant": DEFAULT_CONTRACT_VARIANT,
         "signal_units": {
@@ -160,16 +174,21 @@ def _write_manifest(path: Path, *, days_used: int, n_devices: int) -> None:
         },
         "time_axis": {"type": "index", "step": 1},
         "files": {
-            "price": "price.csv",
+            "import_price": "import_price.csv",
+            "export_price": "export_price.csv",
             "demand": "demand.csv",
             "solar": "solar.csv",
             "temperature": "temperature.csv",
         },
         "signal_mappings": {
-            "price": {
+            "import_price": {
                 "time_col": "time_idx",
                 "device_id_col": "device_id",
                 "import_price_col": "import_price",
+            },
+            "export_price": {
+                "time_col": "time_idx",
+                "device_id_col": "device_id",
                 "export_price_col": "export_price",
             },
             "demand": {
@@ -193,7 +212,8 @@ def _write_manifest(path: Path, *, days_used: int, n_devices: int) -> None:
                     "name": "resample_to_episode_length",
                     "target_steps_per_day": TARGET_EPISODE_LENGTH,
                     "source_steps_per_day": {
-                        "price": 48,
+                        "import_price": 48,
+                        "export_price": 48,
                         "demand": 24,
                         "solar": 24,
                         "temperature": 24,
@@ -213,7 +233,8 @@ def _write_manifest(path: Path, *, days_used: int, n_devices: int) -> None:
             "days_used": days_used,
             "num_devices": n_devices,
             "raw_steps_per_day": {
-                "price": 48,
+                "import_price": 48,
+                "export_price": 48,
                 "demand": 24,
                 "solar": 24,
                 "temperature": 24,
@@ -254,7 +275,7 @@ def _write_agent_config(path: Path) -> None:
 
 def _write_readme(path: Path, *, days_used: int, n_devices: int) -> None:
     path.write_text(
-        f"""# csv_converted
+        f"""# example_2_nodes_csv
 
 Canonical validation-ready dataset derived from legacy `.npy` arrays in `src/sageflex/data/envs`.
 
@@ -264,7 +285,8 @@ This dataset now stores raw sensible source cadence and delegates interpolation/
 
 - `manifest.json`
 - `agent_config.py`
-- `price.csv` (raw 48 steps/day)
+- `import_price.csv` (raw 48 steps/day)
+- `export_price.csv` (raw 48 steps/day)
 - `demand.csv` (raw 24 steps/day placeholder)
 - `solar.csv` (raw 24 steps/day)
 - `temperature.csv` (raw 24 steps/day)
@@ -287,8 +309,8 @@ Configured in `manifest.json` under `preprocessing.pipeline`:
 
 ```bash
 uv run python src/sageflex/data/validation/validator.py \
-  src/sageflex/data/envs/csv_converted \
-  --config src/sageflex/data/envs/csv_converted/agent_config.py
+  src/sageflex/data/envs/example_2_nodes_csv \
+  --config src/sageflex/data/envs/example_2_nodes_csv/agent_config.py
 ```
 """,
         encoding="utf-8",
@@ -309,7 +331,7 @@ def main() -> int:
 
     device_names = [str(cfg["device_name"]) for cfg in DEVICE_CONFIGS]
 
-    price_df = _price_df(agile, device_names)
+    import_price_df, export_price_df = _price_df(agile, device_names)
     solar_df = _per_device_df(pv, "solar", device_names, steps_per_day=24)
     # Placeholder raw demand (wind-derived, non-negative). Validation preprocessing can override this.
     demand_df = _per_device_df(
@@ -317,7 +339,8 @@ def main() -> int:
     )
     temp_df = _temperature_df(temp)
 
-    price_df.to_csv(OUTDIR / "price.csv", index=False)
+    import_price_df.to_csv(OUTDIR / "import_price.csv", index=False)
+    export_price_df.to_csv(OUTDIR / "export_price.csv", index=False)
     solar_df.to_csv(OUTDIR / "solar.csv", index=False)
     demand_df.to_csv(OUTDIR / "demand.csv", index=False)
     temp_df.to_csv(OUTDIR / "temperature.csv", index=False)

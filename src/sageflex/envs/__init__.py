@@ -4,28 +4,40 @@ from sageflex.envs.distnet_env import DistNetEnv
 from sageflex.envs.hems import HEMS
 from sageflex.envs.interface import EnvInterfaceError, validate_env
 from sageflex.envs.registry import ENVS, register_env
+from sageflex.envs.trans_distnet_env import TransDistNetEnv
 
 
 def make_training_env(config, mode: str):
-    network_name = str(config.network_name).strip().lower()
+    env_name = getattr(config, "env_name", None)
+    network_name = str(config.network_name).strip()
     if not network_name:
         raise ValueError("config.network_name must be provided.")
 
-    # Look up a registered env class by name; unknown names (e.g. "ieee13", "ieee33")
-    # fall through to DistNetEnv which receives network_name as a topology selector.
-    # Custom envs can be registered with @register_env("my_env") and selected via
-    # config.network_name = "my_env".
-    env_cls = ENVS.get(network_name, DistNetEnv)
+    if env_name is None:
+        env_key = network_name.lower()
+        env_cls = ENVS.get(env_key, DistNetEnv)
+    else:
+        env_key = str(env_name).strip().lower()
+        if not env_key:
+            raise ValueError("config.env_name must not be empty when provided.")
+        if env_key not in ENVS:
+            registered = ", ".join(sorted(ENVS))
+            raise ValueError(
+                f"Unknown config.env_name={env_name!r}. Registered environments: {registered}"
+            )
+        env_cls = ENVS[env_key]
 
     common_kwargs = dict(
         agent_configs=config.agent_configs,
         mode=mode,
-        network_name=config.network_name,
+        network_name=network_name,
         data_size=config.data_size,
         test_prop=config.test_prop,
         action_type=config.action_type,
         action_nbins=config.action_nbins,
+        episode_provider=getattr(config, "episode_provider", None),
     )
+    common_kwargs.update(dict(getattr(config, "env_kwargs", {}) or {}))
 
     env = env_cls(**common_kwargs)
     validate_env(env)
@@ -35,6 +47,7 @@ def make_training_env(config, mode: str):
 __all__ = [
     "DistNetEnv",
     "HEMS",
+    "TransDistNetEnv",
     "make_training_env",
     "EnvInterfaceError",
     "validate_env",

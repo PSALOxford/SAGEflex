@@ -3,7 +3,7 @@
 config = dict(
     algorithm="ippo",
     network_name="hems",
-    action_type="discrete", # 'continuous' or 'discrete'
+    action_type="discrete",  # 'continuous' or 'discrete'
     action_nbins=5,
     seed=42,
     learning_rate=3e-4,
