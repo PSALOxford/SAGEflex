@@ -1,6 +1,8 @@
 import pytest
 import numpy as np
 import jax.numpy as jnp
+from pathlib import Path
+import shutil
 
 from sageflex.algorithms.primal_dual_marl import (
     MARLTrainer,
@@ -10,6 +12,9 @@ from sageflex.algorithms.primal_dual_marl import (
     make_critic_obs,
     build_type_signature_one_hot,
 )
+from sageflex.data.providers import InMemoryEpisodeProvider
+from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.training_store import BuildTrainingStoreArgs, build_training_store
 
 
 def _agent_configs():
@@ -44,13 +49,14 @@ def minimal_dual_trainer():
         policy_variant="ippo",
         constraint_mode="dual",
         network_name="hems",
-        batch_size=1,
         num_dual_iterations=1,
         primal_steps_per_dual=1,
         ppo_epochs=1,
+        episodes_per_batch=1,
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
         constraint_lrs={
             "soc_step": 1.0,
             "soc_end": 1.0,
@@ -61,6 +67,23 @@ def minimal_dual_trainer():
         },
     )
     return MARLTrainer(config)
+
+
+def _provider(episode_length: int = 96) -> InMemoryEpisodeProvider:
+    return InMemoryEpisodeProvider(
+        data_path=Path("src/sageflex/data/envs/example_2_nodes_csv"),
+        num_devices=2,
+        episode_length=episode_length,
+        episodes_per_batch=1,
+    )
+
+
+def _grain_provider(data_path: Path) -> GrainEpisodeProvider:
+    return GrainEpisodeProvider(
+        data_path=data_path,
+        episodes_per_batch=1,
+        seed=42,
+    )
 
 
 def test_get_active_constraint_weights_uses_fixed_coeffs_for_fixed_mode():
@@ -78,13 +101,14 @@ def test_fixed_constraint_mode_keeps_penalties_constant():
         policy_variant="ippo",
         constraint_mode="fixed",
         network_name="hems",
-        batch_size=1,
         num_dual_iterations=1,
         primal_steps_per_dual=1,
         ppo_epochs=1,
+        episodes_per_batch=1,
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
         constraint_coeffs={
             "soc_step": 1.5,
             "soc_end": 2.5,
@@ -115,13 +139,14 @@ def test_dual_constraint_mode_updates_lambdas():
         policy_variant="ippo",
         constraint_mode="dual",
         network_name="hems",
-        batch_size=1,
         num_dual_iterations=1,
         primal_steps_per_dual=1,
         ppo_epochs=1,
+        episodes_per_batch=1,
         data_size=5,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
+        episode_provider=_provider(),
         constraint_lrs={
             "soc_step": 2.0,
             "soc_end": 0.0,
@@ -143,9 +168,59 @@ def test_dual_constraint_mode_updates_lambdas():
     )
 
 
+def test_primal_dual_trainer_runs_single_update_with_grain_provider(tmp_path: Path):
+    dataset = tmp_path / "example_2_nodes_csv"
+    shutil.copytree("src/sageflex/data/envs/example_2_nodes_csv", dataset)
+    build_training_store(
+        BuildTrainingStoreArgs(
+            dataset_dir=dataset,
+            test_prop=1 / 5,
+            validation_prop=0.0,
+            seed=42,
+            verify_samples=2,
+        )
+    )
+    config = TrainingConfig(
+        algorithm="primal_dual_marl",
+        policy_variant="ippo",
+        constraint_mode="dual",
+        network_name="hems",
+        num_dual_iterations=1,
+        primal_steps_per_dual=1,
+        ppo_epochs=1,
+        episodes_per_batch=1,
+        data_size=5,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        episode_provider=_grain_provider(dataset),
+        constraint_lrs={
+            "soc_step": 1.0,
+            "soc_end": 1.0,
+            "temp_step": 1.0,
+            "temp_end": 1.0,
+            "gen_ramp": 1.0,
+            "substation": 1.0,
+        },
+    )
+    trainer = MARLTrainer(config)
+    _, history = trainer.train()
+    assert len(history["cost"]) == 1
+
+
+def test_primal_dual_episode_provider_samples_with_replacement_for_large_batches():
+    provider = _provider()
+    provider.episodes_per_batch = 999
+
+    batch = next(iter(provider))
+
+    assert batch["demand"].shape[0] == 999
+    assert batch["solar"].shape[0] == 999
+
+
 # ==============================================================================
 # normalize_policy_variant
 # ==============================================================================
+
 
 def test_normalize_policy_variant_accepts_all_valid_variants():
     for v in ("ippo", "mappo_homo", "mappo_het"):
@@ -164,6 +239,7 @@ def test_normalize_policy_variant_invalid_raises():
 # ==============================================================================
 # make_critic_obs
 # ==============================================================================
+
 
 def test_make_critic_obs_ippo_returns_obs_unchanged():
     obs = jnp.ones((3, 4))
@@ -202,6 +278,7 @@ def test_make_critic_obs_invalid_variant_raises():
 # build_type_signature_one_hot
 # ==============================================================================
 
+
 def test_build_type_signature_one_hot_single_type():
     one_hot, order = build_type_signature_one_hot(["battery", "battery", "battery"])
     assert order == ("battery",)
@@ -226,6 +303,7 @@ def test_build_type_signature_one_hot_ordering_follows_first_seen():
 # get_active_constraint_weights — dual mode
 # ==============================================================================
 
+
 def test_get_active_constraint_weights_uses_lrs_for_dual_mode():
     config = TrainingConfig(
         constraint_mode="dual",
@@ -238,6 +316,7 @@ def test_get_active_constraint_weights_uses_lrs_for_dual_mode():
 # ==============================================================================
 # _dual_update_step — edge cases
 # ==============================================================================
+
 
 def test_dual_update_step_negative_violations_clamped_to_zero(minimal_dual_trainer):
     trainer = minimal_dual_trainer
@@ -252,7 +331,9 @@ def test_dual_update_step_negative_violations_clamped_to_zero(minimal_dual_train
     )
 
 
-def test_dual_update_step_zero_violations_leaves_lambdas_unchanged(minimal_dual_trainer):
+def test_dual_update_step_zero_violations_leaves_lambdas_unchanged(
+    minimal_dual_trainer,
+):
     trainer = minimal_dual_trainer
     updated = trainer._dual_update_step(
         trainer.dual_state,
@@ -268,20 +349,21 @@ def test_dual_update_step_zero_violations_leaves_lambdas_unchanged(minimal_dual_
 # _compute_gae — numerical correctness
 # ==============================================================================
 
+
 def test_compute_gae_terminal_done_ignores_final_value(minimal_dual_trainer):
     trainer = minimal_dual_trainer
     # A single terminal timestep: done=True must zero out the bootstrap term,
     # making advantage == reward - value regardless of final_value.
     f32 = jnp.float32
-    rewards = jnp.array([[2.0]], dtype=f32)       # (T=1, N=1)
+    rewards = jnp.array([[2.0]], dtype=f32)  # (T=1, N=1)
     values = jnp.array([[1.0]], dtype=f32)
     dones = jnp.array([True])
     final_values = jnp.array([999.0], dtype=f32)  # multiplied by (1 - done) = 0
 
     adv, tgt = trainer._compute_gae(rewards, values, dones, final_values)
 
-    np.testing.assert_allclose(float(adv[0, 0]), 1.0, rtol=1e-5)   # reward - value
-    np.testing.assert_allclose(float(tgt[0, 0]), 2.0, rtol=1e-5)   # reward
+    np.testing.assert_allclose(float(adv[0, 0]), 1.0, rtol=1e-5)  # reward - value
+    np.testing.assert_allclose(float(tgt[0, 0]), 2.0, rtol=1e-5)  # reward
 
 
 def test_compute_gae_nonterminal_bootstraps_final_value(minimal_dual_trainer):

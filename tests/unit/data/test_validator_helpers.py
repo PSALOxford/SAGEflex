@@ -166,11 +166,11 @@ def test_validate_numeric_columns_reports_negative_for_solar():
     assert any("Negative" in e for e in report.errors)
 
 
-def test_validate_numeric_columns_does_not_report_negative_for_price():
-    df = pd.DataFrame({"import_price": [-5.0, 10.0], "export_price": [0.0, 5.0]})
-    df.attrs["file_name"] = "price.csv"
+def test_validate_numeric_columns_does_not_report_negative_for_import_price():
+    df = pd.DataFrame({"import_price": [-5.0, 10.0]})
+    df.attrs["file_name"] = "import_price.csv"
     report = _make_report()
-    _validate_numeric_columns("price", df, report)
+    _validate_numeric_columns("import_price", df, report)
     assert not any("Negative" in e for e in report.errors)
 
 

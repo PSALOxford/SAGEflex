@@ -64,9 +64,13 @@ pip install -e .
 
 [Configuration and training documentation](./docs/training.md)
 
+The main HEMS example config defaults to `src/sageflex/data/envs/example_6_nodes_csv/`; `src/train.py` will generate that dataset on demand if it is missing. The 2-node dataset is reserved for `conf/*_smoke*.py`.
+
 ```bash
-uv run src/train.py --config conf/ippo_hems.py
+uv run src/train.py --config conf/ippo_hems_smoke_2node.py
 ```
+
+See [training documentation](./docs/training.md) for more details on training with custom datasets, and troubleshooting tips.
 
 ## Development
 

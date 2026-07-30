@@ -50,7 +50,11 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     init_state_arrays = _to_jax_init_state_arrays(init_state_arrays)
 
     def _collect_rollout(rollout_key):
-        obs, state = env.reset(rollout_key, data_idx=data_idx, init_state_arrays=init_state_arrays)
+        obs, state = env.reset(
+            rollout_key,
+            episode_batch_idx=data_idx,
+            init_state_arrays=init_state_arrays,
+        )
 
         def _step(step_carry, _):
             curr_obs, curr_state, step_key = step_carry
@@ -77,6 +81,8 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                 "logical_power_hist": logical_power_hist.reshape((num_agents,)),
                 "solar_hist": jnp.asarray(curr_state.solar, dtype=jnp.float32),
                 "demand_hist": jnp.asarray(curr_state.demand, dtype=jnp.float32),
+                "import_price_hist": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
+                "export_price_hist": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
                 "substation_power_hist": jnp.asarray(curr_state.substation_power, dtype=jnp.float32),
                 "v_min_A_hist": jnp.asarray(curr_state.v_min_A, dtype=jnp.float32),
                 "v_max_A_hist": jnp.asarray(curr_state.v_max_A, dtype=jnp.float32),
@@ -132,6 +138,12 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
         "logical_power_hist": np.asarray(rollout["logical_power_hist"], dtype=np.float32).T,
         "solar_hist": np.asarray(rollout["solar_hist"], dtype=np.float32).T,
         "demand_hist": np.asarray(rollout["demand_hist"], dtype=np.float32).T,
+        "import_price_hist": np.asarray(
+            rollout["import_price_hist"], dtype=np.float32
+        ).T,
+        "export_price_hist": np.asarray(
+            rollout["export_price_hist"], dtype=np.float32
+        ).T,
         "substation_power_hist": np.asarray(rollout["substation_power_hist"], dtype=np.float32),
         "v_min_A_hist": np.asarray(rollout["v_min_A_hist"], dtype=np.float32),
         "v_max_A_hist": np.asarray(rollout["v_max_A_hist"], dtype=np.float32),
@@ -186,6 +198,8 @@ def plot_grouped_rollout(
     power_hist,
     solar_hist,
     demand_hist,
+    import_price_hist,
+    export_price_hist,
     substation_power_hist,
     v_min_A_hist,
     v_max_A_hist,
@@ -238,8 +252,16 @@ def plot_grouped_rollout(
         device_title = env.device_display_names[device_idx]
 
         ax = axes[0, device_idx]
-        ax.plot(timesteps, env.import_price[data_idx, device_idx, :T], label="Import Price")
-        ax.plot(timesteps, env.export_price[data_idx, device_idx, :T], label="Export Price")
+        ax.plot(
+            timesteps,
+            import_price_hist[device_idx, :T],
+            label="Import Price",
+        )
+        ax.plot(
+            timesteps,
+            export_price_hist[device_idx, :T],
+            label="Export Price",
+        )
         ax.set_title(device_title)
         if device_idx == 0:
             ax.set_ylabel("Price (£/kWh)")
@@ -472,6 +494,8 @@ def plot_rollout(env, rollout, data_idx, save_path):
             rollout["power_hist"],
             rollout["solar_hist"],
             rollout["demand_hist"],
+            rollout["import_price_hist"],
+            rollout["export_price_hist"],
             rollout["substation_power_hist"],
             rollout["v_min_A_hist"],
             rollout["v_max_A_hist"],

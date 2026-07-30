@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pandas as pd
+import pytest
 
 from sageflex.data.validation import validator as validator_module
 
@@ -87,7 +88,7 @@ def test_validator_reports_missing_signal_file(tmp_path: Path):
 
 def test_validator_reports_missing_mapped_column(tmp_path: Path):
     dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_column")
-    price_path = dataset / "price.csv"
+    price_path = dataset / "import_price.csv"
     price_df = pd.read_csv(price_path)
     price_df = price_df.rename(columns={"import_price": "import_tariff"})
     price_df.to_csv(price_path, index=False)
@@ -96,7 +97,8 @@ def test_validator_reports_missing_mapped_column(tmp_path: Path):
 
     assert not report.ok
     assert any(
-        "Missing column [import_price] in file [price.csv]" in e for e in report.errors
+        "Missing column [import_price] in file [import_price.csv]" in e
+        for e in report.errors
     )
 
 
@@ -204,6 +206,79 @@ def test_validator_uses_default_manifest_when_missing(tmp_path: Path):
     assert any("using fallback" in w for w in report.warnings)
 
 
+def test_validator_basic_accepts_smoke_dataset():
+    dataset = Path("src/sageflex/data/envs/example_2_nodes_csv")
+    agent_configs = _load_agent_configs(Path("conf/ippo_hems_smoke_2node.py"))
+
+    report = validator.validate_dataset(dataset, agent_configs=agent_configs)
+
+    assert report.ok
+    assert report.summary["total_devices"] == 2
+
+
+def test_validator_basic_rejects_missing_manifest_without_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "missing_manifest_no_fallback")
+    (dataset / "manifest.json").unlink()
+    monkeypatch.setattr(validator, "DEFAULT_MANIFEST_FILE", "definitely_missing.json")
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+
+    assert not report.ok
+    assert any("Missing required file [manifest.json]" in e for e in report.errors)
+
+
+def test_validator_basic_rejects_wrong_device_count(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "wrong_device_count")
+    demand_path = dataset / "demand.csv"
+    demand_df = pd.read_csv(demand_path)
+    demand_df = demand_df[demand_df["device_id"] == "house_1"]
+    demand_df.to_csv(demand_path, index=False)
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+
+    assert not report.ok
+    assert any("Device count mismatch" in e for e in report.errors)
+
+
+def test_validator_basic_rejects_non_numeric_time_values(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "bad_time_values")
+    demand_path = dataset / "demand.csv"
+    demand_df = pd.read_csv(demand_path)
+    demand_df["time_idx"] = demand_df["time_idx"].astype(object)
+    demand_df.loc[0, "time_idx"] = "bad"
+    demand_df.to_csv(demand_path, index=False)
+
+    report = validator.validate_dataset(dataset, agent_configs=_default_agent_configs())
+
+    assert not report.ok
+    assert any("Time parse error" in e and "not a numeric index" in e for e in report.errors)
+
+
+def test_validator_full_validate_still_runs_row_by_row_schema_checks(tmp_path: Path):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "full_validate_schema")
+    for csv_name in ("import_price.csv", "export_price.csv", "demand.csv", "solar.csv"):
+        csv_path = dataset / csv_name
+        df = pd.read_csv(csv_path)
+        df["device_id"] = df["device_id"].replace(
+            {"house_1": 1.5, "house_2": 2.5}
+        )
+        df.to_csv(csv_path, index=False)
+
+    basic_report = validator.validate_dataset(
+        dataset, agent_configs=_default_agent_configs()
+    )
+    assert basic_report.ok
+
+    full_report = validator.validate_dataset(
+        dataset, agent_configs=_default_agent_configs(), full_validate=True
+    )
+
+    assert not full_report.ok
+    assert any("Schema error" in e for e in full_report.errors)
+
+
 def test_each_toy_dataset_has_standalone_agent_config() -> None:
     with as_file(TOY_INVALID_ROOT) as root_dir:
         for dataset in sorted(root_dir.glob("toy_data*")):
@@ -246,7 +321,8 @@ def test_validator_preprocess_resample_before_validation(tmp_path: Path):
                 "name": "resample_to_episode_length",
                 "target_steps_per_day": 8,
                 "source_steps_per_day": {
-                    "price": 4,
+                    "import_price": 4,
+                    "export_price": 4,
                     "demand": 4,
                     "solar": 4,
                     "temperature": 4,
@@ -299,7 +375,8 @@ def test_validator_preprocess_pipeline_list_form(tmp_path: Path):
                 "name": "resample_to_episode_length",
                 "target_steps_per_day": 8,
                 "source_steps_per_day": {
-                    "price": 4,
+                    "import_price": 4,
+                    "export_price": 4,
                     "demand": 4,
                     "solar": 4,
                     "temperature": 4,
@@ -337,7 +414,8 @@ def test_validator_preprocess_pipeline_order_is_semantic(tmp_path: Path):
                 "name": "resample_to_episode_length",
                 "target_steps_per_day": 8,
                 "source_steps_per_day": {
-                    "price": 4,
+                    "import_price": 4,
+                    "export_price": 4,
                     "solar": 4,
                     "temperature": 4,
                 },
@@ -374,7 +452,8 @@ def test_validator_preprocess_pipeline_order_is_semantic(tmp_path: Path):
                 "name": "resample_to_episode_length",
                 "target_steps_per_day": 8,
                 "source_steps_per_day": {
-                    "price": 4,
+                    "import_price": 4,
+                    "export_price": 4,
                     "solar": 4,
                     "temperature": 4,
                 },
@@ -387,3 +466,49 @@ def test_validator_preprocess_pipeline_order_is_semantic(tmp_path: Path):
     )
     assert not report_bad.ok
     assert any("Insufficient contiguous overlap" in e for e in report_bad.errors)
+
+
+def test_load_and_preprocess_dataset_uses_manifest_signals_by_default(tmp_path: Path):
+    dataset = _copy_dataset(TOY_INDEX, tmp_path, "load_preprocess_manifest_default")
+
+    manifest, signal_dfs, report = validator.load_and_preprocess_dataset(dataset)
+
+    assert report.ok
+    assert manifest is not None
+    assert set(signal_dfs.keys()) == {
+        "import_price",
+        "export_price",
+        "demand",
+        "solar",
+        "temperature",
+    }
+
+
+def test_load_and_preprocess_dataset_with_agent_configs_filters_required_signals(
+    tmp_path: Path,
+):
+    dataset = _copy_dataset(TOY_DATETIME, tmp_path, "load_preprocess_agent_filtered")
+    manifest_path = dataset / "manifest.json"
+    manifest = _load_json(manifest_path)
+    manifest["block_contract_variant"] = "hems-block-signals"
+    _write_json(manifest_path, manifest)
+
+    agent_configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {"type": "battery", "device_name": "bat_1"},
+                {"type": "gen", "device_name": "gen_1"},
+            ],
+        }
+    ]
+
+    manifest_out, signal_dfs, report = validator.load_and_preprocess_dataset(
+        dataset,
+        agent_configs=agent_configs,
+    )
+
+    assert report.ok
+    assert manifest_out is not None
+    assert "temperature" not in signal_dfs
+    assert set(signal_dfs.keys()) == {"import_price", "export_price", "demand", "solar"}

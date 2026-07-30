@@ -6,7 +6,6 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
-import math
 import sys
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -32,6 +31,7 @@ class ValidationReport:
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     summary: dict[str, Any] = field(default_factory=dict)
+    manifest: dict[str, Any] = field(default_factory=dict)
 
     def add_error(self, message: str) -> None:
         self.errors.append(message)
@@ -46,15 +46,23 @@ MANIFEST_SCHEMA_FILE = "dataset-manifest-v0.1.schema.json"
 DEFAULT_MANIFEST_FILE = "default-manifest-v0.1.json"
 
 SIGNAL_CONFIG = {
-    "price": {
-        "schema": "price-v0.1.schema.json",
+    "import_price": {
+        "schema": "import-price-v0.1.schema.json",
         "mapping_keys": {
             "time": "time_col",
             "device_id": "device_id_col",
             "import_price": "import_price_col",
+        },
+        "numeric_columns": ["import_price"],
+    },
+    "export_price": {
+        "schema": "export-price-v0.1.schema.json",
+        "mapping_keys": {
+            "time": "time_col",
+            "device_id": "device_id_col",
             "export_price": "export_price_col",
         },
-        "numeric_columns": ["import_price", "export_price"],
+        "numeric_columns": ["export_price"],
     },
     "demand": {
         "schema": "demand-v0.1.schema.json",
@@ -86,8 +94,8 @@ SIGNAL_CONFIG = {
 }
 
 SIGNAL_TO_DATASET_SIGNAL = {
-    "import_price": "price",
-    "export_price": "price",
+    "import_price": "import_price",
+    "export_price": "export_price",
     "demand": "demand",
     "solar": "solar",
     "outdoor_temp": "temperature",
@@ -137,13 +145,14 @@ def _build_validator(schema_path: Path) -> Draft202012Validator:
     )
 
 
-def _validate_manifest_schema(
+def validate_manifest_schema(
     manifest: dict[str, Any], report: ValidationReport
 ) -> None:
     validator = _build_validator(SCHEMA_DIR / MANIFEST_SCHEMA_FILE)
     for err in validator.iter_errors(manifest):
         path = ".".join(str(p) for p in err.absolute_path) or "<root>"
         report.add_error(f"Manifest schema error at [{path}]: {err.message}")
+    report.manifest = manifest
 
 
 def _parse_datetime(value: Any, timezone: str) -> pd.Timestamp:
@@ -259,7 +268,7 @@ def _validate_rows_against_schema(
             )
 
 
-def _parse_and_validate_time_axis(
+def _coerce_time_axis(
     signal_name: str,
     df: pd.DataFrame,
     time_axis_type: str,
@@ -267,23 +276,66 @@ def _parse_and_validate_time_axis(
     report: ValidationReport,
 ) -> None:
     file_name = str(df.attrs.get("file_name", f"{signal_name}.csv"))
-    parsed: list[pd.Timestamp | int | None] = []
 
-    for ridx, raw in df["time"].items():
-        try:
-            if time_axis_type == "datetime":
-                if timezone is None:
-                    raise ValueError("timezone is required for datetime axis")
-                parsed.append(_parse_datetime(raw, timezone))
-            else:
-                parsed.append(_parse_index(raw))
-        except Exception as exc:
-            parsed.append(None)
+    if time_axis_type == "datetime":
+        if timezone is None:
+            report.add_error("timezone is required for datetime axis")
+            df["time_parsed"] = pd.Series([pd.NaT] * len(df), index=df.index)
+            return
+
+        parsed = pd.to_datetime(df["time"], errors="coerce")
+        bad_idx = parsed[parsed.isna()].index.tolist()
+        for ridx in bad_idx:
             report.add_error(
-                f"Time parse error in file [{file_name}] row [{ridx}] value [{raw}]: {exc}"
+                f"Time parse error in file [{file_name}] row [{ridx}] value [{df.at[ridx, 'time']}]: could not parse datetime"
             )
 
-    df["time_parsed"] = pd.Series(parsed, index=df.index)
+        try:
+            if getattr(parsed.dt, "tz", None) is None:
+                parsed = parsed.dt.tz_localize(
+                    timezone, ambiguous="raise", nonexistent="raise"
+                )
+            else:
+                parsed = parsed.dt.tz_convert(timezone)
+        except Exception as exc:
+            report.add_error(
+                f"Time parse error in file [{file_name}] signal [{signal_name}]: {exc}"
+            )
+            parsed = pd.Series([pd.NaT] * len(df), index=df.index)
+
+        df["time_parsed"] = parsed
+        return
+
+    parsed = pd.to_numeric(df["time"], errors="coerce")
+    bad_idx = parsed[parsed.isna()].index.tolist()
+    for ridx in bad_idx:
+        report.add_error(
+            f"Time parse error in file [{file_name}] row [{ridx}] value [{df.at[ridx, 'time']}]: not a numeric index"
+        )
+
+    non_integer_idx = parsed[(parsed.notna()) & (parsed % 1 != 0)].index.tolist()
+    for ridx in non_integer_idx:
+        report.add_error(
+            f"Time parse error in file [{file_name}] row [{ridx}] value [{df.at[ridx, 'time']}]: index must be an integer value"
+        )
+
+    negative_idx = parsed[(parsed.notna()) & (parsed < 0)].index.tolist()
+    for ridx in negative_idx:
+        report.add_error(
+            f"Time parse error in file [{file_name}] row [{ridx}] value [{df.at[ridx, 'time']}]: index must be >= 0"
+        )
+
+    df["time_parsed"] = parsed
+
+
+def _parse_and_validate_time_axis(
+    signal_name: str,
+    df: pd.DataFrame,
+    time_axis_type: str,
+    timezone: str | None,
+    report: ValidationReport,
+) -> None:
+    _coerce_time_axis(signal_name, df, time_axis_type, timezone, report)
 
 
 def _validate_numeric_columns(
@@ -299,9 +351,8 @@ def _validate_numeric_columns(
                 f"Non-numeric/NaN value in file [{file_name}] signal [{signal_name}] column [{col}] row [{ridx}]"
             )
 
-        inf_idx = series[
-            series.apply(lambda v: isinstance(v, float) and math.isinf(v))
-        ].index.tolist()
+        arr = series.to_numpy(dtype=float, na_value=np.nan)
+        inf_idx = series.index[np.isinf(arr)].tolist()
         for ridx in inf_idx:
             report.add_error(
                 f"Infinite value in file [{file_name}] signal [{signal_name}] column [{col}] row [{ridx}]"
@@ -357,6 +408,8 @@ def _validate_device_sets(
 ) -> list[str]:
     base_signals = [sig for sig in required_signals if sig != "temperature"]
     device_sets: dict[str, set[str]] = {}
+    reference_signal: str | None = None
+    reference_count: int | None = None
 
     for sig in base_signals:
         df = signal_dfs.get(sig)
@@ -366,6 +419,13 @@ def _validate_device_sets(
         devices = set(df["device_id"].astype(str).unique().tolist())
         if not devices:
             report.add_error(f"No devices found in signal [{sig}]")
+        if reference_count is None:
+            reference_signal = sig
+            reference_count = len(devices)
+        elif len(devices) != reference_count:
+            report.add_error(
+                f"Device count mismatch between [{reference_signal}] and [{sig}]: expected [{reference_count}] devices but found [{len(devices)}]"
+            )
         device_sets[sig] = devices
 
     if base_signals and all(sig in device_sets for sig in base_signals):
@@ -384,6 +444,10 @@ def _validate_device_sets(
     temp_df = signal_dfs.get("temperature")
     if temp_df is not None and "device_id" in temp_df.columns:
         temp_devices = set(temp_df["device_id"].astype(str).unique().tolist())
+        if reference_count is not None and len(temp_devices) != reference_count:
+            report.add_error(
+                f"Device count mismatch between [{reference_signal}] and [temperature]: expected [{reference_count}] devices but found [{len(temp_devices)}]"
+            )
         if canonical_devices and temp_devices != set(canonical_devices):
             report.add_error(
                 "Inconsistent device_id set between [temperature] and required signals"
@@ -491,21 +555,16 @@ def _validate_overlap_and_episode_coverage(
     }
 
 
-def validate_dataset(
+def load_dataset_manifest(
     dataset_dir: Path,
-    *,
-    agent_configs: list[dict[str, Any]],
-    contract_variant: str | None = None,
-    block_contract_variants: dict[str, str] | None = None,
-) -> ValidationReport:
-    report = ValidationReport()
-
+    report: ValidationReport,
+) -> dict[str, Any] | None:
     manifest_path = dataset_dir / "manifest.json"
     default_manifest_path = Path(__file__).resolve().parent / DEFAULT_MANIFEST_FILE
     if not manifest_path.exists():
         if not default_manifest_path.exists():
             report.add_error("Missing required file [manifest.json]")
-            return report
+            return None
         manifest_path = default_manifest_path
         report.warnings.append(
             f"manifest.json not found in dataset; using fallback [{default_manifest_path}]."
@@ -515,11 +574,11 @@ def validate_dataset(
         manifest = _load_json(manifest_path)
     except Exception as exc:
         report.add_error(f"Could not parse manifest.json: {exc}")
-        return report
+        return None
 
-    _validate_manifest_schema(manifest, report)
+    validate_manifest_schema(manifest, report)
     if report.errors:
-        return report
+        return None
 
     schema_version = str(manifest.get("schema_version", "")).strip()
     if not is_supported_schema_version(schema_version):
@@ -527,26 +586,35 @@ def validate_dataset(
         report.add_error(
             f"Unsupported schema_version [{schema_version}]. Supported versions: {supported}"
         )
-        return report
+        return None
 
+    return manifest
+
+
+def _resolve_time_axis_settings(
+    manifest: dict[str, Any],
+) -> tuple[str, str | None, int]:
     time_axis = manifest["time_axis"]
     time_axis_type = str(time_axis["type"])
-    episode_length = int(manifest["episode_length"])
-
     timezone: str | None = (
         str(manifest.get("timezone")) if "timezone" in manifest else None
     )
-    if time_axis_type == "datetime":
-        cadence = int(time_axis["frequency_minutes"])
-    else:
-        cadence = int(time_axis["step"])
+    cadence = (
+        int(time_axis["frequency_minutes"])
+        if time_axis_type == "datetime"
+        else int(time_axis["step"])
+    )
+    return time_axis_type, timezone, cadence
 
-    if not isinstance(agent_configs, list) or len(agent_configs) == 0:
-        report.add_error(
-            "Validation requires non-empty external agent_configs (e.g. from a conf file)."
-        )
-        return report
 
+def _resolve_required_signals_from_agents(
+    manifest: dict[str, Any],
+    *,
+    agent_configs: list[dict[str, Any]],
+    contract_variant: str | None = None,
+    block_contract_variants: dict[str, str] | None = None,
+    report: ValidationReport,
+) -> tuple[list[str], list[str]]:
     manifest_variant_raw = manifest.get("block_contract_variant")
     resolved_contract_variant = (
         str(contract_variant).strip()
@@ -555,7 +623,7 @@ def validate_dataset(
     )
     if not resolved_contract_variant:
         report.add_error("Resolved block contract variant must be non-empty.")
-        return report
+        return [], []
 
     try:
         requirements = resolve_block_signal_requirements(
@@ -565,7 +633,7 @@ def validate_dataset(
         )
     except Exception as exc:
         report.add_error(f"Could not resolve block signal requirements: {exc}")
-        return report
+        return [], []
 
     required_signal_names = sorted(
         signal
@@ -594,29 +662,138 @@ def validate_dataset(
                 f"Manifest missing signal_mappings entry [{dataset_signal}] for required signal [{signal}] "
                 f"needed by block types {block_types}."
             )
-    if report.errors:
-        return report
 
+    return required_signal_names, required_dataset_signals
+
+
+def _resolve_required_dataset_signals_from_manifest(
+    manifest: dict[str, Any],
+) -> list[str]:
+    return sorted(signal for signal in manifest.get("files", {}) if signal in SIGNAL_CONFIG)
+
+
+def _load_and_preprocess_signals(
+    dataset_dir: Path,
+    manifest: dict[str, Any],
+    required_dataset_signals: list[str],
+    report: ValidationReport,
+) -> dict[str, pd.DataFrame]:
     raw_signal_dfs: dict[str, pd.DataFrame] = {}
-
     for signal in required_dataset_signals:
         df = _canonicalize_signal_df(dataset_dir, signal, manifest, report)
         if df is None:
             continue
         raw_signal_dfs[signal] = df
 
-    signal_dfs = apply_preprocessing_pipeline(
+    time_axis_type, _, _ = _resolve_time_axis_settings(manifest)
+    return apply_preprocessing_pipeline(
         raw_signal_dfs,
         manifest,
         time_axis_type=time_axis_type,
         signal_config=SIGNAL_CONFIG,
         report=report,
     )
+
+
+def _prepare_validation_inputs(
+    dataset_dir: Path,
+    *,
+    agent_configs: list[dict[str, Any]] | None = None,
+    contract_variant: str | None = None,
+    block_contract_variants: dict[str, str] | None = None,
+) -> tuple[
+    dict[str, Any] | None,
+    dict[str, pd.DataFrame],
+    ValidationReport,
+    list[str],
+]:
+    report = ValidationReport()
+    manifest = load_dataset_manifest(dataset_dir, report)
+    if manifest is None:
+        return None, {}, report, []
+
+    if agent_configs is None:
+        required_dataset_signals = _resolve_required_dataset_signals_from_manifest(
+            manifest
+        )
+    else:
+        if not isinstance(agent_configs, list) or len(agent_configs) == 0:
+            report.add_error(
+                "Loading/preprocessing with agent_configs requires a non-empty list."
+            )
+            return manifest, {}, report, []
+        _, required_dataset_signals = _resolve_required_signals_from_agents(
+            manifest,
+            agent_configs=agent_configs,
+            contract_variant=contract_variant,
+            block_contract_variants=block_contract_variants,
+            report=report,
+        )
+        if report.errors:
+            return manifest, {}, report, []
+
+    signal_dfs = _load_and_preprocess_signals(
+        dataset_dir,
+        manifest,
+        required_dataset_signals,
+        report,
+    )
+    return manifest, signal_dfs, report, required_dataset_signals
+
+
+def load_and_preprocess_dataset(
+    dataset_dir: Path,
+    *,
+    agent_configs: list[dict[str, Any]] | None = None,
+    contract_variant: str | None = None,
+    block_contract_variants: dict[str, str] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, pd.DataFrame], ValidationReport]:
+    manifest, signal_dfs, report, _ = _prepare_validation_inputs(
+        dataset_dir,
+        agent_configs=agent_configs,
+        contract_variant=contract_variant,
+        block_contract_variants=block_contract_variants,
+    )
+    return manifest, signal_dfs, report
+
+
+def validate_dataset(
+    dataset_dir: Path,
+    *,
+    agent_configs: list[dict[str, Any]],
+    contract_variant: str | None = None,
+    block_contract_variants: dict[str, str] | None = None,
+    full_validate: bool = False,
+) -> ValidationReport:
+    report = ValidationReport()
+
+    if not isinstance(agent_configs, list) or len(agent_configs) == 0:
+        report.add_error(
+            "Validation requires non-empty external agent_configs (e.g. from a conf file)."
+        )
+        return report
+
+    manifest, signal_dfs, preproc_report, required_dataset_signals = _prepare_validation_inputs(
+        dataset_dir,
+        agent_configs=agent_configs,
+        contract_variant=contract_variant,
+        block_contract_variants=block_contract_variants,
+    )
+    report.errors.extend(preproc_report.errors)
+    report.warnings.extend(preproc_report.warnings)
+    if manifest is None:
+        return report
+    report.manifest = manifest
     if report.errors:
         return report
 
+    time_axis_type, timezone, cadence = _resolve_time_axis_settings(manifest)
+    episode_length = int(manifest["episode_length"])
+
     for signal, df in signal_dfs.items():
-        _validate_rows_against_schema(signal, df, report)
+        print(f"    Validating signal [{signal}] with {len(df)} rows...")
+        if full_validate:
+            _validate_rows_against_schema(signal, df, report)
         _validate_numeric_columns(signal, df, report)
         _parse_and_validate_time_axis(signal, df, time_axis_type, timezone, report)
         _validate_monotonic_per_device(signal, df, time_axis_type, report)
@@ -629,7 +806,11 @@ def validate_dataset(
         )
         return report
 
-    devices = _validate_device_sets(signal_dfs, required_dataset_signals, report)
+    devices = _validate_device_sets(
+        signal_dfs,
+        required_dataset_signals,
+        report,
+    )
     if not devices:
         report.add_error(
             "No valid canonical device_id set derived from required signals"
@@ -695,7 +876,10 @@ def _print_report(report: ValidationReport) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Validate a SAGEflex multi-file dataset folder with manifest + CSV signals."
+        description=(
+            "Validate a SAGEflex multi-file dataset folder with manifest + CSV signals. "
+            "Basic validation is the default; full validation adds row-by-row schema checks."
+        )
     )
     parser.add_argument(
         "dataset_dir",
@@ -714,7 +898,30 @@ def main() -> int:
         default=None,
         help="Optional override for default block contract variant (defaults to manifest value).",
     )
+    parser.add_argument(
+        "--basic-validate",
+        action="store_true",
+        default=False,
+        help=(
+            "Run fast validation: manifest schema, required files, mappings, device counts, "
+            "and vectorized numeric/time checks. This is the default when no validation flag is supplied."
+        ),
+    )
+    parser.add_argument(
+        "--full-validate",
+        action="store_true",
+        default=False,
+        help=(
+            "Run the slow row-by-row schema validator in addition to the basic checks."
+        ),
+    )
     args = parser.parse_args()
+
+    validation_flag_count = sum(
+        1 for flag in (args.basic_validate, args.full_validate) if flag
+    )
+    if validation_flag_count > 1:
+        parser.error("Choose at most one of --basic-validate or --full-validate.")
 
     dataset_dir = args.dataset_dir.resolve()
     config = _load_python_config_dict(args.config.resolve())
@@ -744,6 +951,7 @@ def main() -> int:
             if isinstance(config_block_contract_variants, dict)
             else None
         ),
+        full_validate=args.full_validate,
     )
     _print_report(report)
     return 0 if report.ok else 1

@@ -106,7 +106,7 @@ def run_consecutive_evaluation(
             day_key, reset_key = jax.random.split(day_key)
             obs, state = env.reset(
                 reset_key,
-                data_idx=data_idx,
+                episode_batch_idx=data_idx,
                 init_state_arrays=day_init_state,
             )
 

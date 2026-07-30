@@ -151,15 +151,15 @@ def test_synth_demand_reports_error_when_price_missing():
     _step_synthesize_demand_from_price_solar(
         {"solar": _solar_df()}, step_config={}, ctx=_ctx(), report=report
     )
-    assert any("price" in e and "solar" in e for e in report.errors)
+    assert any("import_price" in e and "solar" in e for e in report.errors)
 
 
 def test_synth_demand_reports_error_when_solar_missing():
     report = _Report()
     _step_synthesize_demand_from_price_solar(
-        {"price": _price_df()}, step_config={}, ctx=_ctx(), report=report
+        {"import_price": _price_df()}, step_config={}, ctx=_ctx(), report=report
     )
-    assert any("price" in e and "solar" in e for e in report.errors)
+    assert any("import_price" in e and "solar" in e for e in report.errors)
 
 
 def test_synth_demand_reports_error_when_device_id_missing():
@@ -167,7 +167,10 @@ def test_synth_demand_reports_error_when_device_id_missing():
     solar = pd.DataFrame({"time": [0, 1], "solar": [0.5, 0.8]})
     report = _Report()
     _step_synthesize_demand_from_price_solar(
-        {"price": price, "solar": solar}, step_config={}, ctx=_ctx(), report=report
+        {"import_price": price, "solar": solar},
+        step_config={},
+        ctx=_ctx(),
+        report=report,
     )
     assert any("device_id" in e for e in report.errors)
 
@@ -177,7 +180,10 @@ def test_synth_demand_reports_error_when_merge_empty():
     solar = pd.DataFrame({"time": [1], "device_id": ["d1"], "solar": [0.5]})
     report = _Report()
     _step_synthesize_demand_from_price_solar(
-        {"price": price, "solar": solar}, step_config={}, ctx=_ctx(), report=report
+        {"import_price": price, "solar": solar},
+        step_config={},
+        ctx=_ctx(),
+        report=report,
     )
     assert any("no overlapping" in e.lower() for e in report.errors)
 
@@ -186,7 +192,10 @@ def test_synth_demand_reports_error_when_max_import_price_nonpositive():
     price = pd.DataFrame({"time": [0, 1], "device_id": ["d0", "d0"], "import_price": [0.0, 0.0]})
     report = _Report()
     _step_synthesize_demand_from_price_solar(
-        {"price": price, "solar": _solar_df()}, step_config={}, ctx=_ctx(), report=report
+        {"import_price": price, "solar": _solar_df()},
+        step_config={},
+        ctx=_ctx(),
+        report=report,
     )
     assert any("positive max import_price" in e for e in report.errors)
 
@@ -194,7 +203,7 @@ def test_synth_demand_reports_error_when_max_import_price_nonpositive():
 def test_synth_demand_reports_error_when_min_factor_exceeds_max_factor():
     report = _Report()
     _step_synthesize_demand_from_price_solar(
-        {"price": _price_df(), "solar": _solar_df()},
+        {"import_price": _price_df(), "solar": _solar_df()},
         step_config={"randomize": True, "min_factor": 1.5, "max_factor": 0.5},
         ctx=_ctx(),
         report=report,
