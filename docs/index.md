@@ -55,7 +55,9 @@ The main goals of SAGEflex are to:
 
 SAGEflex is under active development. APIs, environments, and experiment configurations may change as the project evolves.
 
-If you want to create your own dataset for training, start with the [Dataset Authoring Guide](tutorials/06_dataset_authoring.md) and then check the [Data Validation](data-validation.md) page for the runner modes.
+To create training data, start with the
+[Dataset Authoring Guide](tutorials/06_dataset_authoring.md), then review the
+[Runtime Data Validation](data-validation.md) contract.
 
 ```{toctree}
 :maxdepth: 1

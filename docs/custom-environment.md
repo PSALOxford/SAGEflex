@@ -1,13 +1,14 @@
 # Custom environments
 
-This guide covers the runtime contract a custom SAGEflex environment must keep.
-Experiment data is loaded before environment construction; environments consume
-episode batches and must not open, remap, resample, or repair CSV files.
+This guide describes the runtime contract a custom SAGEflex environment must
+keep. Data is validated and loaded before environment construction;
+environments consume episode batches and must not open, resample, repair, or
+reinterpret CSV files.
 
 ## Register an environment
 
-For an environment that keeps the existing device and network behavior,
-subclass `DistNetEnv` and register it:
+For an environment that keeps the built-in device and network behavior,
+subclass and register `DistNetEnv`:
 
 ```python
 from sageflex.envs.distnet_env import DistNetEnv
@@ -19,9 +20,8 @@ class MyEnv(DistNetEnv):
     """Experiment-specific distribution environment."""
 ```
 
-Import the module from the experiment config so the decorator runs, then select
-the registered environment with `env_name`. `network_name` remains the topology
-selector:
+Import the module from the experiment config so the decorator runs, then
+select it with `env_name`:
 
 ```python
 import mypackage.my_env
@@ -35,19 +35,16 @@ config = dict(
     episode_length=96,
     data_storage="auto",
     env_kwargs={"hours": 24, "dt": 0.25},
-    device_data={
-        "battery": {
-            "path": "data/myenv/battery.csv",
-            "shared": False,
+    profile_data={
+        "path": "data/myenv",
+        "shared": {
+            "agent": False,
+            "demand": False,
+            "solar": False,
         },
     },
     episodes_per_batch=8,
     test_prop=0.25,
-    learning_rate=3e-4,
-    num_envstep_per_update=96,
-    num_primal_steps=10,
-    ppo_epochs=4,
-    num_minibatches=1,
     agent_configs=[
         dict(
             agent_name="home_0",
@@ -59,29 +56,35 @@ config = dict(
                     max_power=3.5,
                     end_soc_target=4.0,
                 ),
+                dict(
+                    type="demand",
+                    device_name="demand_main",
+                    peak_power_kW=4.0,
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar_main",
+                    peak_power_kW=3.0,
+                ),
             ],
         ),
     ],
 )
 ```
 
-`make_training_env` chooses `env_name` when it is provided. Without
-`env_name`, a registered `network_name` is selected directly; otherwise
-`DistNetEnv` uses `network_name` as a network topology.
+`make_training_env` chooses `env_name` when provided. Otherwise a registered
+`network_name` is selected directly, or `DistNetEnv` treats it as a topology.
 
 ## Provider injection
 
-`src/train.py` and `src/test.py` build one Grain-backed episode provider from:
+The train/test entrypoints build one Grain provider from:
 
-- `config.agent_configs`
-- `config.device_data`
-- `config.episode_length`
-- `config.data_storage`
-- split, batch-size, and seed settings
+- `config.agent_configs`;
+- `config.profile_data`;
+- episode length, storage, split, batch-size, and seed settings.
 
-The factory assigns it to `config.episode_provider` before constructing the
-environment. The environment constructor must accept `episode_provider` and
-pass it to its base class:
+They assign it to `config.episode_provider` before constructing the
+environment. A custom constructor accepts and forwards that provider:
 
 ```python
 class MyEnv(DistNetEnv):
@@ -93,95 +96,94 @@ class MyEnv(DistNetEnv):
         )
 ```
 
-Do not construct a second provider inside the environment. Doing so can change
-the device assignment, split, normalization statistics, or random order.
+Do not construct a second provider inside the environment.
 
-## Episode batch contract
+## Dimensions and batch contract
 
-Let `B` be batch size, `D` the number of concrete config devices, `T` the
-episode length, and `P_type` the selected source-profile count for one device
-type. Episode data is a typed nested pytree:
+Keep these dimensions distinct:
+
+- `A`: logical agents and meter tariffs;
+- `D`: all physical devices, including passive demand and solar;
+- `C`: controllable battery, heat-pump, and generator devices.
+
+Every compact Grain leaf is `float32 (B, P_group, T)`:
 
 ```text
-episode_batch[device_type][signal]: float32 (B, P_type, T)
+episode_batch["agent"]["import_price"]
+episode_batch["agent"]["export_price"]
+episode_batch["demand"]["demand"]
+episode_batch["solar"]["solar"]
+episode_batch["heat_pump"]["outdoor_temp"]  # when used
 ```
 
-Battery and generator branches contain `import_price`, `export_price`,
-`demand`, and `solar`. Heat-pump branches additionally contain
-`outdoor_temp`. With `shared=True`, `P_type` is one even when several concrete
-devices use that profile.
+Agent and device layouts map configured targets to compact source rows. These
+layouts are static provider metadata, not batch leaves. With `shared=True`,
+`P_group` remains one even when several targets use the profile.
 
-The provider owns two small pieces of mapping metadata for each type:
+Environment state contains current values only:
 
-- type-local configured devices to global concrete-device indices;
-- type-local configured devices to compact profile indices.
+```text
+p_imp, p_exp:                 float32 (A,)
+demand, solar, outdoor_temp:  float32 (D,)
+actions and policy rows:      sized by C
+```
 
-They are not Grain batch leaves and are not copied for every episode. The
-environment uses them to gather one current profile slice and scatter it into
-the fixed global `D` order.
+Full `(P_group, T)` or `(D, T)` histories remain outside state and
+`jax.lax.scan`. Current profile slices may be gathered into transient arrays.
 
-Custom environment state must contain physical state and current timestep
-values only. Current concrete-device signals have shape `(D,)`; full
-`(D, T)` or `(P_type, T)` histories must remain outside the state. This keeps a
-vmapped state at `(B, D)` for current device vectors instead of carrying
-episode histories through `jax.lax.scan`.
-
-Only the heat-pump branch owns outdoor-temperature history. A transient
-per-step `(D,)` workspace may be needed by a fixed observation interface, but
-battery and generator temperature histories must not be created or stored.
-
-If a custom environment requires another time series, extend the exact device
-schema, typed Grain batch, mapping, current-step scatter, and environment
-together. Do not read an optional column or supply a runtime default.
+If a custom environment requires another time series, extend the exact schema,
+compact batch, static layout, and current-step mapping together. Do not read an
+optional column or provide a runtime default.
 
 ## Physical accounting contract
 
-Each concrete device receives its own `demand` and `solar` row. Its net-load
-contribution is combined with its controllable power, and all owned device
-contributions are then summed at the logical-agent meter. A whole-home baseline
-copied onto several devices is counted several times.
+The built-in device contribution convention is:
 
-The built-in environments bill each concrete device with its own compact
-profile tariff, then sum device costs to logical-agent order. This gives every
-configured tariff row explicit semantics. A custom environment that needs
-household-level net metering should replace this accounting rule explicitly
-and test it.
+```text
+demand       +demand
+solar        -solar
+battery      actual battery power
+heat_pump    actual heat-pump power
+gen          -actual generation
+```
+
+All owned-device contributions are summed to `float32 (A,)` meter load.
+Import/export prices are agent-level signals and are applied once after this
+aggregation. Local degradation, comfort, and generator costs are then added.
+
+Passive devices have no actions and do not add policy-observation rows. Their
+aggregated net demand is gathered by owner when controllable-device
+observations are assembled.
 
 ## Required invariants
 
-Construction should fail when:
+Construction or stepping should fail if:
 
-- provider `num_devices` differs from the flattened config device count;
+- provider agent/device counts differ from the flattened config;
 - provider `episode_length` differs from `round(hours / dt)`;
-- a Grain batch leaf is not exactly `(B, P_type, T)` `float32`;
-- the mapping length differs from the configured device count for its type;
-- a compact profile index is outside `[0, P_type)`;
-- the batch pytree or leaf shapes change across epochs.
+- a batch leaf is not exactly `float32 (B, P_group, T)`;
+- a layout length or source index is invalid;
+- agent tariffs are not `float32 (A,)`;
+- current device signals are not `float32 (D,)`;
+- an agent has no controllable device;
+- passive devices define action fields;
+- the batch pytree or scan-carry shapes change across steps.
 
-Do not tile profiles, pad temperature histories, truncate a timeline, or put
-mapping metadata into the batch. The provider resolves compact profile order;
-the environment performs only the defined current-step gather/scatter.
-
-For JAX transforms:
-
-- every mapped batch leaf has the leading `B` axis;
-- mapping metadata is static and unbatched;
-- every time-major scan input has the leading `T` axis;
-- scan carry state has the same pytree and leaf shapes at every step;
-- no jitted function should capture a mutable Python batch as a constant.
+Do not tile shared profiles, pad irrelevant histories, truncate timelines, or
+put mappings into the batch.
 
 ## Tests
 
 A focused custom-environment suite should cover:
 
 1. registration and factory construction;
-2. provider/device-count and episode-length mismatch failures;
-3. a Grain batch with the expected typed pytree and compact shapes;
-4. `shared=True` retaining one profile while mapping several devices;
-5. a jitted, vmapped reset and one complete `lax.scan`;
-6. state fields containing no full episode histories;
-7. one `step_env` call with the standard output and info schema;
-8. any changed demand/solar or tariff accounting.
+2. provider count and episode-length mismatches;
+3. exact compact batch groups, shapes, and dtypes;
+4. `shared=True` retaining one profile for several targets;
+5. passive blocks contributing power but no action/observation rows;
+6. agent-level net metering and tariff application;
+7. a jitted, vmapped reset and complete `lax.scan`;
+8. state fields containing no episode histories.
 
 Run:
 
@@ -190,6 +192,5 @@ uv run pytest tests/unit/envs -q
 uv run src/train.py --config conf/ippo_myenv.py
 ```
 
-CSV authoring and strict startup checks are documented in the
-[Dataset Authoring Guide](tutorials/06_dataset_authoring.md) and
-[Device-data validation](data-validation.md).
+See the [Dataset Authoring Guide](tutorials/06_dataset_authoring.md) and
+[Runtime Data Validation](data-validation.md).

@@ -1,22 +1,21 @@
 # Training
 
-`src/train.py` accepts one experiment config. The config is the single source of
-truth for the algorithm, environment, concrete devices, CSV paths, and episode
-length.
+`src/train.py` accepts one Python experiment config. The config is the single
+source of truth for the algorithm, environment, physical devices, time-series
+paths, and episode length.
 
 ```bash
 uv run src/train.py --config conf/ippo_hems_smoke_2node.py
 ```
 
-There is no runtime data-path override or automatic dataset generation. Run
-commands from the repository root when using repository-relative CSV paths.
+There is no runtime path override or automatic data generation. Run commands
+from the repository root when using repository-relative paths.
 
 ## Minimal configuration
 
-A configuration is a Python file that exposes a `config` dictionary:
+The important data and device fields look like this:
 
 ```python
-# conf/my_experiment.py
 config = dict(
     algorithm="ippo",
     network_name="hems",
@@ -25,18 +24,18 @@ config = dict(
     seed=42,
     episode_length=96,
     data_storage="auto",
-    device_data={
-        "battery": {
-            "path": "data/my_experiment/battery.csv",
-            "shared": False,
-        },
-        "heat_pump": {
-            "path": "data/my_experiment/heat_pump.csv",
-            "shared": True,
+    profile_data={
+        "path": "data/my_experiment",
+        "shared": {
+            "agent": False,
+            "demand": False,
+            "solar": False,
+            "heat_pump": True,
         },
     },
     episodes_per_batch=8,
     test_prop=0.25,
+    validation_prop=0.0,
     learning_rate=3e-4,
     num_envstep_per_update=96,
     num_primal_steps=10,
@@ -65,222 +64,193 @@ config = dict(
                     end_temp_target=20.0,
                     deadband=1.0,
                 ),
+                dict(
+                    type="demand",
+                    device_name="demand_main",
+                    peak_power_kW=4.0,
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar_main",
+                    peak_power_kW=3.0,
+                ),
             ],
         ),
     ],
 )
 ```
 
-`device_data` must contain exactly the device types used by `agent_configs`.
-Each entry must contain exactly `path` and the Boolean `shared`. Static device
-parameters such as battery capacity, heat-pump COP, generator limits, and
-network placement remain in `agent_configs`; they are never inferred from CSV.
+`profile_data` contains exactly the dataset directory `path` and a `shared`
+dictionary. That dictionary contains `agent` plus exactly the configured
+device types that require time-series data:
 
-`data_storage` must be exactly `"auto"`, `"memory"`, or `"disk"`. It changes
-only how the provider stores the validated compact arrays. Grain is the single
-episode iterator in all three cases.
+- `demand` loads `demand`;
+- `solar` loads `solar`;
+- `heat_pump` loads `outdoor_temp`;
+- `battery` and `gen` load no time-series data.
 
-`episode_length` must be positive, divide the number of CSV timesteps exactly,
-and equal the environment horizon. With the default `hours=24` and `dt=0.25`,
-the environment horizon is 96. If you change it, set the environment parameters
-explicitly:
+Static parameters such as battery capacity, heat-pump COP, generator limits,
+passive-device `peak_power_kW`, and network placement remain in
+`agent_configs`. Demand and solar datasets contain unitless normalized shapes
+in `[0, 1]`; the environment scales the current value by the corresponding
+block peak. Passive devices must not define action fields. Every logical agent
+must own at least one controllable `battery`, `heat_pump`, or `gen`.
 
-```python
-episode_length=48,
-env_kwargs={"hours": 24, "dt": 0.5},
-```
+`data_storage` is exactly `"auto"`, `"memory"`, or `"disk"`. It changes only
+the host backing for cached compact arrays. Grain is the episode loader in all
+three modes.
 
-The CSV timeline determines the number of complete episodes; there is no
-separate dataset-size setting. `test_prop` and `validation_prop` split those
-episodes after loading. Any nonzero split proportion must select at least one
-complete episode.
+`episode_length` must divide the common CSV timeline exactly and equal the
+environment horizon. With the default `hours=24` and `dt=0.25`, it is 96.
 
-## Device ordering and data assignment
+## Agent and device assignment
 
-The global concrete-device axis is deterministic:
+Agents and devices are assigned in config order. Source IDs are sorted
+lexicographically within each CSV.
 
-1. iterate `agent_configs` in list order;
-2. within each agent, iterate `devices` in list order.
+- `shared=False` assigns the first `N` source IDs to the `N` configured
+  targets. The CSV must contain at least `N` unique IDs.
+- `shared=True` assigns the first source ID to every configured target for
+  that data group.
 
-For each device type, CSV `device_id` values are sorted lexicographically.
-
-- `shared=False` assigns the first `N` sorted IDs to the `N` configured devices
-  of that type. The CSV must contain at least `N` unique IDs.
-- `shared=True` assigns the first sorted ID to every configured device of that
-  type.
-
-Assignment is per type. Sharing the battery CSV does not also share the
-heat-pump CSV. The runner prints the resolved mapping before constructing the
-environment:
+Each profile group's sharing choice is independent. `manifest.json` selects
+the CSV, ID column, time column, and physical column for every canonical
+signal. The runner prints the resolved mapping:
 
 ```text
-battery data: data/my_experiment/battery.csv
-  home_0/battery_main -> battery_0
-  home_1/battery_main -> battery_1
+agent data: data/my_experiment/agent.csv
+  home_0 -> tariff_0
+  home_1 -> tariff_1
 
-heat_pump data: data/my_experiment/heat_pump.csv [shared]
-  home_0/heat_pump_main -> hp_0
-  home_1/heat_pump_main -> hp_0
+demand data: data/my_experiment/demand.csv
+  home_0/demand_main -> demand_0
+  home_1/demand_main -> demand_1
+
+solar data: data/my_experiment/solar.csv [shared]
+  home_0/solar_main -> solar_0
+  home_1/solar_main -> solar_0
 ```
 
-## Demand, solar, and tariff semantics
+The provider records the ordered agent names and each device's owner, name,
+type, and canonical float32 profile scale. The scale is `peak_power_kW` for
+demand and solar and `1.0` for other devices. Environment construction requires
+that signature to match `agent_configs` exactly. If the config changes, rebuild
+the provider; equal agent/device counts are not sufficient.
 
-`demand__kW` and `solar__kW` belong to one concrete device profile. At every
-step, each device contributes its own
+## Physical and billing semantics
+
+Demand and solar are explicit non-controllable devices:
 
 ```text
-demand - solar + controllable device power
+demand contribution     = +(normalized demand * peak_power_kW)
+solar contribution      = -(normalized solar * peak_power_kW)
+battery contribution    = actual battery power
+heat-pump contribution  = actual heat-pump power
+generator contribution  = -actual generation
 ```
 
-to its logical agent. The environment then sums all concrete-device
-contributions owned by that agent.
+For each logical agent, the environment sums all owned-device contributions
+before billing:
 
-This means copying a whole-home demand or solar profile onto both a battery and
-a heat pump counts it twice. For a whole-home baseline, either:
+```text
+agent_net_load = sum(owned device contributions)
+energy_cost = max(agent_net_load, 0) * import_price
+            - max(-agent_net_load, 0) * export_price
+```
 
-- put the full baseline on one concrete device and use zeros in the required
-  demand/solar columns for the other devices; or
-- partition the baseline deliberately across the devices.
+The agent tariff is therefore applied once to the net meter flow. Local
+degradation, comfort, and generator costs are added separately. A home with a
+battery and heat pump needs only one demand device and one solar device unless
+the research model deliberately represents several independent passive loads
+or generators.
 
-`shared=True` repeats a profile and therefore also repeats its demand and solar
-contribution. Use it only when that is the intended physical model.
+Passive devices do not add action dimensions or policy-observation rows. A
+controllable device observes its owning agent's aggregated passive net demand
+and tariff.
 
-Each concrete device's net load is billed with that device profile's
-`import_price__GBP_per_kWh` and `export_price__GBP_per_kWh`; the resulting
-device costs are then summed to agent order. No device's tariff row is ignored.
-For a conventional single-tariff home, put the same tariff series on all
-devices owned by that agent. A custom environment can replace this accounting
-rule when household-level net metering is required.
-
-## Compact runtime array contract
+## Compact array contract
 
 Let:
 
-- `L` be the total number of aligned CSV timesteps;
-- `D` be the total number of concrete devices;
-- `P_type` be the number of selected source profiles retained for one type;
+- `A` be the number of logical agents;
+- `D` be the number of all physical devices;
+- `C` be the number of controllable devices;
+- `P_group` be the number of selected source profiles retained for a group;
+- `L` be the aligned timeline length;
 - `T = episode_length`;
 - `B = episodes_per_batch`.
 
-The shared timeline has shape `(L,)` and dtype `int64`. Signal arrays are
-stored by device type and source profile instead of being expanded to the
-global concrete-device axis. A Grain batch leaf has the contract:
+The stored timeline is NumPy `int64 (L,)`. Every signal array is `float32
+(P_group, L)`. A Grain batch leaf is:
 
 ```text
-batch[device_type][signal].shape == (B, P_type, T)
-batch[device_type][signal].dtype == float32
+batch[group][signal].shape == (B, P_group, T)
+batch[group][signal].dtype == float32
 ```
 
-Battery and generator profiles contain `import_price`, `export_price`,
-`demand`, and `solar`. Heat-pump profiles contain those four signals plus
-`outdoor_temp`. Battery and generator branches therefore have no temperature
-leaf and no temperature padding.
-
-With `shared=False`, `P_type` equals the number of configured devices of that
-type. With `shared=True`, `P_type` is one. The provider keeps the
-profile-to-device mapping as metadata outside the Grain batch, so it is not
-repeated along the batch axis.
-
-At each environment step, only the current compact slices are gathered and
-scattered into transient `(D,)` concrete-device vectors. Environment state
-stores current values and physical state, not `(D, T)` episode histories.
-Consequently compact batching avoids duplicate histories on the accelerator;
-the temporary per-step scatter does not recreate padded histories.
-
-Ignoring model parameters and rollout intermediates, the compact episode-data
-payload placed on the accelerator is:
+The groups and leaves are:
 
 ```text
-4 * B * T * (4 * (P_battery + P_gen) + 5 * P_heat_pump) bytes
+agent/import_price
+agent/export_price
+demand/demand
+solar/solar
+heat_pump/outdoor_temp    # only when heat pumps are configured
 ```
 
-It has no `5 * D` padded feature rectangle. `shared=True` reduces the
-corresponding `P_type` to one without broadcasting the profile in the batch.
-The leading batch axis is still real accelerator input: when
-`episodes_per_batch` exceeds a split's episode count, the provider shuffles the
-split once when its iterator starts and Grain repeats that permutation to fill
-`B`. Every split episode is used before the permutation repeats. These rows are
-parallel-environment samples, not device or feature padding, so choose
-`episodes_per_batch` to fit the accelerator budget.
+Mappings from agents or devices to compact source rows are static metadata
+outside the batch. `shared=True` therefore keeps one history rather than
+broadcasting it to all targets. At a step, only current values are gathered
+into transient `float32 (A,)` tariff arrays and `float32 (D,)` device arrays.
+Policy actions and observation rows remain sized by `C`.
 
-Grain batches the finite episode source before starting its threaded iterator,
-so the prefetched record is one complete compact batch. This keeps host data
-preparation overlapped with accelerator work and avoids per-episode stalls
-between PPO updates.
-
-## Storage selection
-
-`data_storage` is a provider decision, not a choice of data loader:
-
-- `"memory"` stores the compact source arrays as NumPy arrays.
-- `"disk"` stores them in a provider-owned operating-system temporary
-  directory and reads them through memory mapping.
-- `"auto"` compares the compact signal size with a fixed 512 MiB threshold;
-  512 MiB or less uses memory, and a larger dataset uses disk.
-
-The compact byte count is the sum of the selected type/signal arrays, not
-`5 * D * L`. For the built-in device types it is:
+Ignoring model and rollout storage, the accelerator data payload is:
 
 ```text
-4 * L * (4 * (P_battery + P_gen) + 5 * P_heat_pump)
+4 * B * T
+  * (2 * P_agent + P_demand + P_solar + P_heat_pump)
 ```
 
-The leading `4` is the number of bytes in `float32`. The runner labels these
-separately as `host_compact` and `accelerator_batch`. Disk mode changes only
-the steady-state host backing; every yielded compact batch is still transferred
-to the accelerator in full.
+bytes. Omit a group term when that device type is not configured.
 
-The Grain iterator prefetches one complete host batch. While that batch is
-being consumed, host conversion and transfer can transiently retain another
-batch-sized buffer. Allow a few times `accelerator_batch` as host working
-memory in addition to `host_compact`; disk mode does not remove this batching
-workspace.
+## Storage and splits
 
-CSV validation and conversion currently happen before the temporary memory
-maps are created. Disk mode therefore lowers steady-state host RAM use, but it
-does not cap peak host RAM during provider startup. It is not accelerator
-streaming and does not reduce `accelerator_batch`.
+- `"memory"` loads persistent compact `.npy` arrays into host RAM.
+- `"disk"` reads persistent compact `.npy` arrays through read-only mmap.
+- `"auto"` uses memory at or below 512 MiB and mmap above it.
 
-Disk storage is temporary and owned by the provider. There is no cache path in
-the experiment config, no persistent artifact to prepare, and no manifest to
-author. Failure to create or read the temporary storage is an error; it does
-not fall back to memory.
+The compact host byte count is:
 
-## Algorithms and constraints
-
-`algorithm="ippo"` selects the independent PPO trainer.
-`algorithm="primal_dual_marl"` selects the constrained trainer; set
-`policy_variant` to `"ippo"`, `"mappo_homo"`, or `"mappo_het"`.
-
-IPPO and fixed-mode primal-dual experiments use `constraint_coeffs`:
-
-```python
-constraint_coeffs={
-    "soc_step": 50.0,
-    "soc_end": 50.0,
-    "temp_step": 50.0,
-    "temp_end": 50.0,
-    "gen_ramp": 0.0,
-    "substation": 50.0,
-},
+```text
+4 * L
+  * (2 * P_agent + P_demand + P_solar + P_heat_pump)
 ```
 
-Dual mode uses per-constraint learning rates:
+On the first load, strict CSV validation creates an immutable cache entry under
+`<dataset>/.sageflex-cache`. Later runs reuse that entry while the manifest,
+required CSV file metadata, selected groups, target counts, `shared` settings,
+and runtime units are unchanged. A source change creates a new entry. Generated
+cache directories are ignored by Git.
 
-```python
-constraint_lrs={
-    "soc_step": 150.0,
-    "soc_end": 150.0,
-    "temp_step": 150.0,
-    "temp_end": 150.0,
-    "gen_ramp": 150.0,
-    "voltage": 0.0,
-},
-```
+Disk mode lowers steady-state host RAM; it is not accelerator streaming and
+does not reduce the transferred batch.
+
+Old fingerprint entries are not selected after their sources change. The
+entire `.sageflex-cache` directory is generated data and may be deleted at any
+time; the next run rebuilds the required entry from the CSVs.
+
+For fast large-data startup, cache hits trust filesystem identity metadata and
+do not hash every byte of the source CSVs or cached arrays. Delete the generated
+cache before a run if data was replaced by a tool that deliberately preserves
+file identity metadata, or if storage corruption is suspected.
+
+`test_prop` and `validation_prop` split complete episode blocks. Normalization
+statistics are fitted from the training split only. Any nonzero held-out
+proportion must select at least one complete episode.
 
 ## Evaluation
 
-Use the same config used for training:
+Use the same config as training:
 
 ```bash
 uv run src/test.py \
@@ -288,53 +258,29 @@ uv run src/test.py \
   --model outputs/rl/checkpoints/<stem>.msgpack
 ```
 
-To evaluate randomly initialised parameters:
+For a random-policy smoke evaluation:
 
 ```bash
 uv run src/test.py \
   --config conf/ippo_hems_smoke_2node.py \
   --force_random_policy
 ```
-
-Select a test episode for the rollout plot with `--data-idx`:
-
-```bash
-uv run src/test.py \
-  --config conf/ippo_hems_smoke_2node.py \
-  --data-idx 1 \
-  --force_random_policy
-```
-
-Training writes checkpoints, result JSON, and figures under
-`outputs/<algorithm_dir>/`.
 
 ## Strict startup failures
 
-Provider construction fails before training if, among other cases:
+Provider construction fails before training for invalid config keys, missing
+or unused data-backed device types, missing exact schema columns, invalid
+source IDs, duplicate or non-contiguous timesteps, non-finite values,
+misaligned CSV timelines, insufficient source IDs, invalid split sizes, or an
+episode length that does not divide the timeline.
 
-- `device_data` has a missing or unused device type;
-- an entry contains keys other than `path` and `shared`;
-- `data_storage` is not `auto`, `memory`, or `disk`;
-- a path is not an existing `.csv` file;
-- a required, exact unit-bearing column is absent;
-- a selected ID has duplicate, non-integer, non-contiguous, or misaligned
-  `time_idx` values;
-- a selected signal is non-numeric, NaN, or infinite;
-- `shared=False` has too few unique IDs;
-- type CSVs do not have the same timeline;
-- the total timestep count is not divisible by `episode_length`;
-- a nonzero split proportion produces zero complete episodes;
-- provider and environment device counts or episode lengths differ.
-
-There is no column-name guessing, unit conversion, timeline intersection,
-resampling, synthetic signal generation, or legacy-format fallback.
-
-See [Dataset Authoring Guide](tutorials/06_dataset_authoring.md) for the exact
-CSV schemas.
+There is no column guessing, unit conversion, resampling, default signal,
+synthetic signal, alternate-path, or legacy-format fallback. See the
+[Dataset Authoring Guide](tutorials/06_dataset_authoring.md) for the exact CSV
+contract.
 
 ## Legacy data tooling
 
-The manifest validator, preprocessing modules, and manifest-based
-training-store reader remain in the source tree for standalone legacy artifact
-work. The normal Grain runtime in `src/train.py` and `src/test.py` does not
-select them and does not translate manifest datasets into `device_data`.
+The manifest validator and manifest-based artifact pipeline remain standalone
+legacy tooling. `src/train.py` and `src/test.py` do not select or translate
+those datasets.

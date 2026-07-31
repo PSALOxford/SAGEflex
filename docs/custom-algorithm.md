@@ -65,7 +65,7 @@ class MyAlgorithmTrainer:
         history = {"cost": [], "actor_loss": []}
         params = None  # replace with actual training loop
 
-        # Each leaf is float32 with shape (B, P_type, T).
+        # Each leaf is float32 with shape (B, P_group, T).
         episode_batch = next(self.episode_iterator)
         # ... training loop using episode_batch ...
 
@@ -73,7 +73,7 @@ class MyAlgorithmTrainer:
 ```
 
 `BaseTrainingConfig` provides all shared fields (learning rate, PPO
-hyperparameters, `agent_configs`, compact device data, data split, etc.) — see
+hyperparameters, `agent_configs`, compact profile data, data split, etc.) — see
 `src/sageflex/algorithms/config.py` for the full list.
 
 The runner constructs one `GrainEpisodeProvider`, assigns it to
@@ -81,10 +81,11 @@ The runner constructs one `GrainEpisodeProvider`, assigns it to
 trainer must consume that provider through `make_training_env`; it must not
 open CSV files or build a second provider.
 
-Grain batches are nested as `batch[device_type][signal]`. Every leaf is
-`float32` with shape `(B, P_type, T)`, while the provider keeps static
-profile-to-device mappings outside the batch. Pass explicit current/next
-timestep slices to the environment; do not put full episode histories in
+Grain batches are nested as `batch[group][signal]`. Every leaf is `float32`
+with shape `(B, P_group, T)`. Groups are agent tariffs, passive demand, passive
+solar, and heat-pump outdoor temperature when heat pumps are configured.
+Static target-to-source mappings stay outside the batch. Pass explicit current
+and next timestep slices to the environment; do not put full histories in
 environment state.
 
 ---
@@ -199,10 +200,12 @@ config = dict(
     learning_rate=3e-4,
     episode_length=96,
     data_storage="auto",
-    device_data={
-        "battery": {
-            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
-            "shared": True,
+    profile_data={
+        "path": "src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
         },
     },
     episodes_per_batch=8,
@@ -227,8 +230,11 @@ config = dict(
             agent_name="home_0",
             devices=[
                 dict(type="battery", device_name="battery_main",
-                     capacity=8.0, max_power=3.5, end_soc_target=4.0,
-                     solar_scaler=0.8),
+                     capacity=8.0, max_power=3.5, end_soc_target=4.0),
+                dict(type="demand", device_name="demand_main",
+                     peak_power_kW=4.0),
+                dict(type="solar", device_name="solar_main",
+                     peak_power_kW=3.0),
             ],
         ),
     ],
@@ -238,11 +244,11 @@ config = dict(
 The config loader rejects unknown keys. Helper variables may live in the Python
 module outside the `config` dictionary.
 
-The number of available episodes comes from the CSV timeline divided by
-`episode_length`; there is no separate dataset-size field. `device_data` must
-contain exactly one `path`/`shared` entry for every device type used by
-`agent_configs`. See [Training](training.md) for the complete compact Grain
-contract.
+The number of available episodes comes from the aligned CSV timeline divided
+by `episode_length`; there is no separate dataset-size field. `profile_data`
+selects one manifest-backed dataset and declares sharing for `agent` plus the
+configured data-backed types, never battery or generator. See
+[Training](training.md) for the complete compact Grain contract.
 
 
 ## 6. Tests
@@ -265,10 +271,12 @@ config = dict(
     algorithm="my_algorithm",
     episode_length=96,
     episodes_per_batch=1,
-    device_data={
-        "battery": {
-            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
-            "shared": True,
+    profile_data={
+        "path": "src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
         },
     },
     agent_configs=[
@@ -281,6 +289,16 @@ config = dict(
                     "capacity": 8.0,
                     "max_power": 3.5,
                     "end_soc_target": 4.0,
+                },
+                {
+                    "type": "demand",
+                    "device_name": "demand_main",
+                    "peak_power_kW": 4.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar_main",
+                    "peak_power_kW": 3.0,
                 },
             ],
         },
@@ -302,14 +320,18 @@ from sageflex.data.runner_support import build_episode_provider
 AGENT_CONFIGS = [
     dict(agent_name="home_0", devices=[
         dict(type="battery", device_name="b", capacity=8.0, max_power=3.5,
-             end_soc_target=4.0, solar_scaler=1.0),
+             end_soc_target=4.0),
+        dict(type="demand", device_name="demand", peak_power_kW=4.0),
+        dict(type="solar", device_name="solar", peak_power_kW=3.0),
     ])
 ]
 
-DEVICE_DATA = {
-    "battery": {
-        "path": "src/sageflex/data/envs/example_device_data/battery.csv",
-        "shared": True,
+PROFILE_DATA = {
+    "path": "src/sageflex/data/envs/example_device_data",
+    "shared": {
+        "agent": True,
+        "demand": True,
+        "solar": True,
     },
 }
 
@@ -317,7 +339,7 @@ DEVICE_DATA = {
 def make_test_config(num_primal_steps):
     config = TrainingConfig(
         agent_configs=AGENT_CONFIGS,
-        device_data=DEVICE_DATA,
+        profile_data=PROFILE_DATA,
         episode_length=96,
         episodes_per_batch=1,
         num_envstep_per_update=96,
@@ -326,7 +348,7 @@ def make_test_config(num_primal_steps):
     )
     config.episode_provider = build_episode_provider(
         agent_configs=config.agent_configs,
-        device_data=config.device_data,
+        profile_data=config.profile_data,
         episode_length=config.episode_length,
         episodes_per_batch=config.episodes_per_batch,
         test_prop=config.test_prop,

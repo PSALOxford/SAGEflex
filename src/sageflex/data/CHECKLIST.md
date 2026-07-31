@@ -1,90 +1,85 @@
-# Device-data checklist
+# Runtime profile-data checklist
 
 Use this checklist for the CSV workflow consumed by `src/train.py` and
 `src/test.py`.
 
 ## Config
 
-- [ ] `agent_configs` lists every logical agent and ordered concrete device.
-- [ ] Every device has a non-empty `type` and `device_name`.
-- [ ] Static physical parameters remain in the device config.
-- [ ] `device_data` contains exactly the used device types.
-- [ ] Each type entry contains exactly `path` and Boolean `shared`.
-- [ ] Every path points to an existing `.csv` file.
-- [ ] `episode_length` is positive and matches `round(hours / dt)`.
-- [ ] `data_storage` is exactly `auto`, `memory`, or `disk`.
+- [ ] `agent_configs` lists every logical agent and ordered physical device.
+- [ ] Every device has a non-empty supported `type` and `device_name`.
+- [ ] Each agent owns at least one controllable battery, heat pump, or generator.
+- [ ] Passive demand and solar devices define no action fields.
+- [ ] Static physical parameters remain in device config.
+- [ ] Every demand and solar block defines a finite positive `peak_power_kW`.
+- [ ] `profile_data` contains exactly dataset-directory `path` and `shared`.
+- [ ] `shared` contains `agent` plus exactly the configured `demand`, `solar`,
+  and `heat_pump` groups.
+- [ ] Battery and generator have no `shared` entry.
+- [ ] The dataset contains one strict v0.2 `manifest.json`.
+- [ ] Every manifest file path is relative and names an existing `.csv`.
+- [ ] `episode_length` matches `round(hours / dt)`.
+- [ ] `data_storage` is `auto`, `memory`, or `disk`.
+- [ ] The provider is rebuilt after changing agent/device names, types,
+  ownership, or order.
 
-## Exact CSV columns
+## Manifest and columns
 
-- [ ] Every file has `time_idx` and `device_id`.
-- [ ] Battery has:
-  - [ ] `import_price__GBP_per_kWh`
-  - [ ] `export_price__GBP_per_kWh`
-  - [ ] `demand__kW`
-  - [ ] `solar__kW`
-- [ ] Heat pump has all battery columns plus:
-  - [ ] `outdoor_temp__degC`
-- [ ] Generator has the same time-varying columns as battery.
-- [ ] Column spelling and case are exact; values are already in the stated
-  units.
+- [ ] The manifest declares one common integer time column and positive step.
+- [ ] Every group declares one CSV, ID column, and canonical signal mapping.
+- [ ] Agent signals are exactly `import_price` and `export_price`.
+- [ ] Demand, solar, and heat-pump signals are exactly `demand`, `solar`, and
+  `outdoor_temp`, respectively.
+- [ ] Each mapped signal column uses `<feature>__<unit>` with runtime unit
+  `GBP_per_kWh`, `unitless`, or `degC` as appropriate.
+- [ ] Spelling and case match the manifest; values already use the stated units.
 
-## IDs and timelines
+## IDs and timeline
 
-- [ ] Every selected `device_id` is non-empty.
-- [ ] `(device_id, time_idx)` pairs are unique.
-- [ ] `time_idx` is integer and contiguous with step 1.
-- [ ] Selected IDs and all configured type files have the same timeline.
-- [ ] Required signal values are numeric and finite.
-- [ ] With `shared=False`, the file has at least as many unique IDs as config
-  devices of that type.
-- [ ] The total timestep count is divisible by `episode_length`.
+- [ ] Every selected ID is non-empty.
+- [ ] `(ID, time_idx)` pairs are unique.
+- [ ] Time values are integer and contiguous with the manifest-declared step.
+- [ ] All selected IDs and configured CSVs have the same timeline.
+- [ ] Required values are numeric and finite.
+- [ ] Unitless demand and solar values lie in `[0, 1]`.
+- [ ] With `shared=False`, each file has enough unique IDs for its targets.
+- [ ] Timeline length is divisible by `episode_length`.
 
 ## Physical meaning
 
-- [ ] Demand and solar are assigned per concrete device.
-- [ ] A whole-home demand/solar profile is not accidentally repeated on
-  several owned devices.
-- [ ] Each device profile has the intended import/export tariff; use identical
-  series across an agent's devices when they share one retail tariff.
-- [ ] `shared=True` intentionally repeats demand, solar, prices, and any other
-  schema fields for that type at each mapped concrete device.
+- [ ] Demand is positive load and solar is negative load.
+- [ ] Demand and solar shapes are scaled by their own `peak_power_kW`.
+- [ ] Multiple passive devices are intentional because their power adds.
+- [ ] Agent tariffs are applied once after all owned-device power is summed.
+- [ ] `shared=True` intentionally maps one source trajectory to all targets in
+  that group.
 
 ## Compact runtime
 
-- [ ] Grain is the single episode iterator; storage mode does not select a
-  different loader.
-- [ ] Every batch signal is `float32` with shape `(B, P_type, T)`.
-- [ ] `shared=True` stores one source profile (`P_type=1`) rather than one copy
-  per configured device.
-- [ ] Profile/device mapping metadata remains outside the Grain batch.
-- [ ] Only the heat-pump branch contains `outdoor_temp`.
-- [ ] Battery and generator branches have no padded temperature history.
-- [ ] Environment state contains current `(D,)` signal values, not full
-  `(D, T)` or `(P_type, T)` histories.
-- [ ] Per-step gather/scatter workspaces are transient.
-- [ ] In `auto`, compact signal bytes at or below 512 MiB resolve to memory and
-  larger data resolves to disk.
-- [ ] Disk mode uses provider-owned temporary mmap storage; no cache path or
-  artifact preparation is required.
+- [ ] Grain is the episode loader in every storage mode.
+- [ ] Every batch leaf is `float32 (B, P_group, T)`.
+- [ ] `shared=True` stores one source profile rather than one copy per target.
+- [ ] Static target/source mappings remain outside the Grain batch.
+- [ ] State tariffs are current `float32 (A,)` values.
+- [ ] State device signals are current `float32 (D,)` values.
+- [ ] Actions and policy-observation rows are sized by controllable devices
+  `C`, not all devices `D`.
+- [ ] Environment state contains no full episode histories.
+- [ ] `auto` selects memory at or below 512 MiB and disk above it.
 
 ## Verify
 
-Run from the repository root and inspect the printed source-ID mapping:
+Run from the repository root and inspect the printed mappings:
 
 ```bash
 uv run src/train.py --config conf/ippo_hems_smoke_2node.py
 ```
 
-The provider must fail rather than guess or repair invalid input. It performs
-no unit conversion, resampling, interpolation, signal synthesis, path search,
-manifest lookup, or legacy-format fallback.
+The provider fails instead of guessing or repairing invalid input. It performs
+no unit conversion, resampling, interpolation, synthesis, path search,
+preprocessing pipeline, or legacy fallback.
 
 See:
 
 - `docs/tutorials/06_dataset_authoring.md`
 - `docs/data-validation.md`
 - `src/sageflex/data/envs/example_device_data/README.md`
-
-The older manifest validator and manifest-based training-store modules are
-legacy tooling for their previous artifact format, not part of this checklist.
-The normal runtime itself uses Grain.

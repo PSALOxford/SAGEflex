@@ -52,9 +52,11 @@ Linux.
 All runtime data choices live in the Python experiment config. A config defines:
 
 - `agent_configs`: the logical agents and their ordered concrete devices
-- `device_data`: one exact CSV `path` and `shared` flag per used device type
+- `profile_data`: one dataset directory containing `manifest.json`, plus a
+  `shared` flag for every configured profile group
 - `episode_length`: the number of timesteps in every episode
-- `data_storage`: `auto`, `memory`, or `disk` for the provider's compact arrays
+- `data_storage`: `auto`, `memory`, or `disk` for persistent compact `.npy`
+  arrays built once from the manifest-backed CSV dataset
 
 Run the included smoke experiment from the repository root:
 
@@ -79,19 +81,23 @@ generation, or provider-selection fallback. CSVs are checked strictly when the
 provider is built, and Grain is the single episode iterator for every storage
 mode.
 
-Episode batches remain compact by device type. Their signal leaves have shape
-`(B, P_type, T)`, where `P_type` is the number of selected source profiles for
-that type. With `shared=True`, one source profile is stored once and mapped to
-all configured devices of that type. Heat-pump outdoor temperature is not
-padded onto battery or generator histories.
+Episode batches remain compact by profile group. Their signal leaves have
+shape `(B, P_group, T)`, where `P_group` is the number of selected source
+profiles retained for that group. With `shared=True`, one source profile is
+stored once and mapped to all configured targets. Battery and generator
+parameters stay entirely in `agent_configs`; they do not load time-series
+data. Demand and solar are explicit non-controllable devices, while import and
+export prices apply once at each logical agent's meter. Their datasets contain
+unitless `[0, 1]` shapes; each block's required `peak_power_kW` converts the
+gathered current value to physical power without expanding shared histories.
 
 See the [training guide](docs/training.md) and
 [dataset authoring guide](docs/tutorials/06_dataset_authoring.md). The bundled
 files in `src/sageflex/data/envs/example_device_data/` are a complete example.
 
-The older manifest validator and manifest-based artifact pipeline remain as
-legacy tooling. They are not an alternative input selected by `src/train.py`
-or `src/test.py`, and the runtime does not fall back to them.
+The older v0.1 artifact validator remains separate legacy tooling. The runtime
+reads only the compact v0.2 profile manifest and does not fall back to the
+legacy preprocessing pipeline.
 
 ## Development
 
