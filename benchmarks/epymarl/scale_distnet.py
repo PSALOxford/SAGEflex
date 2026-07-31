@@ -54,7 +54,7 @@ N_ENVS = 10
 ENV_STEPS_PER_UPDATE = N_ENVS * N_STEPS
 PPO_EPOCHS = 10
 EPYMARL_Q_NSTEP = 5
-SAGEFLEX_DATA_PIPELINE = "compact_grain_v1"
+SAGEFLEX_DATA_PIPELINE = "agent_meter_grain_v2"
 SAGEFLEX_TIMING_CONTRACT = "external_jit_plus_train_only_v1"
 HIDDEN_DIM = 16
 SEED = 42
@@ -64,11 +64,11 @@ BASE_N_AGENTS = 5
 SAGEFLEX_AUTO_CAPACITY_SCALER = 80.0
 BASE_NET_INDICES = [0, 5, 14, 23, 31]
 BASE_BATTERIES = [
-    dict(capacity=8.0, max_power=3.5, end_soc_target=4.0, solar_scaler=0.8),
-    dict(capacity=9.0, max_power=4.0, end_soc_target=4.5, solar_scaler=1.0),
-    dict(capacity=7.5, max_power=3.2, end_soc_target=3.75, solar_scaler=1.1),
-    dict(capacity=8.5, max_power=3.7, end_soc_target=4.25, solar_scaler=0.9),
-    dict(capacity=10.0, max_power=4.4, end_soc_target=5.0, solar_scaler=1.2),
+    dict(capacity=8.0, max_power=3.5, end_soc_target=4.0),
+    dict(capacity=9.0, max_power=4.0, end_soc_target=4.5),
+    dict(capacity=7.5, max_power=3.2, end_soc_target=3.75),
+    dict(capacity=8.5, max_power=3.7, end_soc_target=4.25),
+    dict(capacity=10.0, max_power=4.4, end_soc_target=5.0),
 ]
 
 
@@ -349,7 +349,21 @@ def _build_sageflex_agent_configs(n_agents: int) -> list[dict]:
         agents.append(
             dict(
                 agent_name=f"bat_{idx}",
-                devices=[dict(type="battery", device_name="battery_main", **bat)],
+                devices=[
+                    dict(type="battery", device_name="battery_main", **bat),
+                    dict(
+                        type="demand",
+                        device_name="demand_main",
+                        peak_power_kW=4.0,
+                        net_index=bat["net_index"],
+                    ),
+                    dict(
+                        type="solar",
+                        device_name="solar_main",
+                        peak_power_kW=3.0,
+                        net_index=bat["net_index"],
+                    ),
+                ],
             )
         )
     return agents
@@ -389,7 +403,7 @@ def _run_sageflex_distnet_inprocess(
     cfg.constraint_coeffs = raw["constraint_coeffs"]
     cfg.episode_provider = build_episode_provider(
         agent_configs=cfg.agent_configs,
-        device_data=cfg.device_data,
+        profile_data=cfg.profile_data,
         episode_length=cfg.episode_length,
         episodes_per_batch=cfg.episodes_per_batch,
         test_prop=cfg.test_prop,

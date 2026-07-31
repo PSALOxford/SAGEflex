@@ -37,7 +37,7 @@ EPYMARL_Q_NSTEP = 5
 HIDDEN_DIM = 16
 SEED       = 42
 N_ENVS     = 10   # identical across frameworks for a fair comparison
-SAGEFLEX_DATA_PIPELINE = "compact_grain_v1"
+SAGEFLEX_DATA_PIPELINE = "agent_meter_grain_v2"
 SAGEFLEX_TIMING_CONTRACT = "external_jit_plus_train_only_v1"
 
 # ── per-scale experiment config ───────────────────────────────────────────────
@@ -55,15 +55,24 @@ SCALE_EXPERIMENTS = [
 
 # 3-battery template for tiling (matches bench_envs/hems_discrete_ep._BAT)
 _PROTO = [
-    dict(agent_name="bat_0", devices=[dict(
-        type="battery", device_name="battery_main",
-        capacity=8.0, max_power=3.5, end_soc_target=4.0, solar_scaler=0.8)]),
-    dict(agent_name="bat_1", devices=[dict(
-        type="battery", device_name="battery_main",
-        capacity=9.0, max_power=4.0, end_soc_target=4.5, solar_scaler=1.0)]),
-    dict(agent_name="bat_2", devices=[dict(
-        type="battery", device_name="battery_main",
-        capacity=7.5, max_power=3.2, end_soc_target=3.75, solar_scaler=1.1)]),
+    dict(agent_name="bat_0", devices=[
+        dict(type="battery", device_name="battery_main",
+             capacity=8.0, max_power=3.5, end_soc_target=4.0),
+        dict(type="demand", device_name="demand_main", peak_power_kW=4.0),
+        dict(type="solar", device_name="solar_main", peak_power_kW=3.0),
+    ]),
+    dict(agent_name="bat_1", devices=[
+        dict(type="battery", device_name="battery_main",
+             capacity=9.0, max_power=4.0, end_soc_target=4.5),
+        dict(type="demand", device_name="demand_main", peak_power_kW=4.0),
+        dict(type="solar", device_name="solar_main", peak_power_kW=3.0),
+    ]),
+    dict(agent_name="bat_2", devices=[
+        dict(type="battery", device_name="battery_main",
+             capacity=7.5, max_power=3.2, end_soc_target=3.75),
+        dict(type="demand", device_name="demand_main", peak_power_kW=4.0),
+        dict(type="solar", device_name="solar_main", peak_power_kW=3.0),
+    ]),
 ]
 
 _CONSTRAINT_COEFFS = {
@@ -288,7 +297,7 @@ def _run_sageflex(n_agents: int, n_updates: int,
     cfg.constraint_coeffs = raw_cfg.get("constraint_coeffs", _CONSTRAINT_COEFFS)
     cfg.episode_provider = build_episode_provider(
         agent_configs=cfg.agent_configs,
-        device_data=cfg.device_data,
+        profile_data=cfg.profile_data,
         episode_length=cfg.episode_length,
         episodes_per_batch=cfg.episodes_per_batch,
         test_prop=cfg.test_prop,
