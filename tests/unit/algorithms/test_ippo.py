@@ -1,7 +1,9 @@
+from pathlib import Path
+
 import jax
 import jax.numpy as jnp
 import numpy as np
-from pathlib import Path
+import pytest
 
 from sageflex.algorithms.ippo import (
     IPPOTrainer,
@@ -130,15 +132,16 @@ def test_ippo_policy_builds_for_grouped_hems_env():
     assert log_stds.shape[0] == env.num_agents
 
 
-def test_ippo_trainer_runs_single_update():
+def test_ippo_trainer_runs_multiple_updates(capsys):
     config = TrainingConfig(
         network_name="hems",
         episodes_per_batch=1,
         episode_length=96,
         num_envstep_per_update=2,
-        num_primal_steps=1,
+        num_primal_steps=3,
         ppo_epochs=1,
         num_minibatches=1,
+        print_every=2,
         test_prop=1 / 5,
         constraint_coeffs={
             "soc_step": 1.5,
@@ -161,18 +164,44 @@ def test_ippo_trainer_runs_single_update():
         np.array([5.5], dtype=np.float32),
     )
     params, history = trainer.train()
+    training_output = capsys.readouterr().out
 
-    assert len(history["cost"]) == 1
-    assert len(history["actor_loss"]) == 1
-    assert len(history["critic_loss"]) == 1
-    assert len(history["entropy"]) == 1
+    assert "Policy after 0/3 updates | Cost:" in training_output
+    assert "Policy after 1/3 updates" not in training_output
+    assert "Policy after 2/3 updates | Cost:" in training_output
+    assert len(history["cost"]) == 3
+    assert len(history["actor_loss"]) == 3
+    assert len(history["critic_loss"]) == 3
+    assert len(history["entropy"]) == 3
     assert "vio_soc_step" in history
     assert "vio_soc_end" in history
     assert "vio_temp_step" in history
     assert "vio_temp_end" in history
     assert "vio_substation" in history
-    assert len(history["vio_soc_step"]) == 1
+    assert len(history["vio_soc_step"]) == 3
     assert len(jax.tree_util.tree_leaves(params)) > 0
+
+
+@pytest.mark.parametrize("print_every", [0, -1])
+def test_ippo_trainer_rejects_nonpositive_print_interval(print_every):
+    config = TrainingConfig(
+        network_name="hems",
+        episodes_per_batch=1,
+        episode_length=96,
+        num_envstep_per_update=2,
+        num_primal_steps=2,
+        ppo_epochs=1,
+        num_minibatches=1,
+        print_every=print_every,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        profile_data=_profile_data(),
+        episode_provider=_provider(),
+    )
+    trainer = IPPOTrainer(config)
+
+    with pytest.raises(ValueError, match="print_every must be a positive integer"):
+        trainer.train(warmup=False)
 
 
 def test_ippo_compact_batch_is_dynamic_across_jit_calls():

@@ -350,12 +350,14 @@ def reconstruct_rollout_network_trace(
     network = env.network
     pf_model = network.pf_model
     pf_method = getattr(env, "pf_method", None)
+    device_q_over_p = jnp.asarray(env.device_q_over_p, dtype=jnp.float32)
 
     for timestep in range(device_net_loads.shape[1]):
         device_loads_kw = device_net_loads[:, timestep]
+        device_loads_kw_jax = jnp.asarray(device_loads_kw, dtype=jnp.float32)
         device_loads_va = (
-            jnp.asarray(device_loads_kw, dtype=jnp.float32)
-            + 0.2j * jnp.asarray(device_loads_kw, dtype=jnp.float32)
+            device_loads_kw_jax
+            + 1j * device_q_over_p * device_loads_kw_jax
         ) * 1000.0
 
         S_L = network.base_sl.at[network.agent_net_indices].add(device_loads_va).astype(jnp.complex128)

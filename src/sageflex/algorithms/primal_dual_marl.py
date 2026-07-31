@@ -22,7 +22,6 @@ from sageflex.algorithms.util import (
     stack_agent_obs,
 )
 
-DEVICE_TYPES = ("battery", "heat_pump", "gen")
 TRAINER_NAME = "primal_dual_marl"
 POLICY_VARIANTS = ("ippo", "mappo_homo", "mappo_het")
 
@@ -285,12 +284,34 @@ class MARLTrainer:
             jax.random.PRNGKey(config.seed),
             episode_step=first_episode_step,
         )
+        for name in self.agent_names:
+            observation = jnp.asarray(dummy_obs[name])
+            if observation.dtype != jnp.float32 or observation.ndim != 1:
+                raise ValueError(
+                    "PrimalDualMARLTrainer requires rank-one float32 "
+                    f"observations; agent {name!r} exposes "
+                    f"{observation.dtype} {observation.shape}."
+                )
+            if len(self.env.action_spaces[name].shape) != 1:
+                raise ValueError(
+                    "PrimalDualMARLTrainer requires one flat action vector per "
+                    f"agent; {name!r} exposes "
+                    f"{self.env.action_spaces[name].shape}."
+                )
         self.agent_obs_dims = tuple(
             int(jnp.asarray(dummy_obs[n]).shape[0]) for n in self.agent_names
         )
 
         if len(set(self.agent_action_dims)) != 1 or len(set(self.agent_obs_dims)) != 1:
             raise ValueError("All agents must share the same obs and action dims.")
+        if (
+            str(config.action_type).strip().lower() == "discrete"
+            and self.agent_action_dims[0] != 1
+        ):
+            raise ValueError(
+                "PrimalDualMARLTrainer currently supports discrete policies only "
+                "when each agent has one action component."
+            )
 
         self.agent_type_signatures = tuple(self.env.agent_types_list)
         self.device_type_one_hot, _ = build_type_signature_one_hot(
@@ -388,7 +409,6 @@ class MARLTrainer:
         return next(self._episode_iterator)
 
     def _single_episode_rollout(self, params, rng_key, dual_state, episode_data):
-        config = self.config
         is_discrete = self.action_type == "discrete"
         k1, k2 = jax.random.split(rng_key)
         initial_step = slice_episode_step(episode_data, 0)
@@ -428,12 +448,13 @@ class MARLTrainer:
                     action_means, log_stds, agent_rngs
                 )
 
-            actions_dict = actions_to_env_dict(self.agent_names, actions)
+            env_actions = actions[:, None] if is_discrete else actions
+            actions_dict = actions_to_env_dict(self.agent_names, env_actions)
             next_episode_step = slice_episode_step(
                 episode_data,
                 next_time_index,
             )
-            next_obs, next_state, _, dones, infos = self.env.step_env(
+            next_obs, next_state, rewards, dones, infos = self.env.step_env(
                 step_rng,
                 c_state,
                 actions_dict,
@@ -443,11 +464,20 @@ class MARLTrainer:
             n = infos["normalised"]
             ac = n["agent_constraints"]
             gc = n["global_constraints"]
+            base_reward = stack_agent_obs(rewards, self.agent_names)
 
             # Stack per-agent constraint violations — shape (N, C_a).
-            ac_stack = jnp.stack([ac[k] for k in self.agent_constraint_names], axis=-1)
+            ac_stack = (
+                jnp.stack([ac[k] for k in self.agent_constraint_names], axis=-1)
+                if self.agent_constraint_names
+                else jnp.zeros((self.num_agents, 0), dtype=jnp.float32)
+            )
             # Global constraint values — shape (C_g,).
-            gc_stack = jnp.stack([gc[k] for k in self.global_constraint_names])
+            gc_stack = (
+                jnp.stack([gc[k] for k in self.global_constraint_names])
+                if self.global_constraint_names
+                else jnp.zeros((0,), dtype=jnp.float32)
+            )
 
             # Aggregate same-type constraints across all agents for the dual update signal.
             # all_vio[c] = total violation for constraint type c — shape (n_constraints,)
@@ -463,27 +493,27 @@ class MARLTrainer:
             lambdas_gc = lambdas[self.n_agent_constraints :]  # (C_g,)
 
             if self.policy_variant == "mappo_homo":
-                # Global Lagrangian split equally; voltage-like globals scale with N so
-                # the per-agent share equals the original per-agent global penalty.
-                total_lag = (
-                    jnp.sum(n["agent_costs"])
-                    + jnp.dot(lambdas_ac, jnp.sum(ac_stack, axis=0))
-                    + jnp.dot(lambdas_gc, gc_stack) * self.num_agents
+                # A homogeneous critic receives the mean base reward plus an
+                # equal share of local penalties and the shared global penalty.
+                shared_reward = (
+                    jnp.mean(base_reward)
+                    - jnp.dot(lambdas_ac, jnp.sum(ac_stack, axis=0))
+                    / self.num_agents
+                    / 1000.0
+                    - jnp.dot(lambdas_gc, gc_stack) / 1000.0
                 )
                 shaped_reward = jnp.full(
-                    (self.num_agents,), -total_lag / self.num_agents, dtype=jnp.float32
+                    (self.num_agents,), shared_reward, dtype=jnp.float32
                 )
             else:
-                # Per-agent local Lagrangian: each agent penalised for its own constraint
-                # violations only (credit assignment), with shared lambda per type.
-                local_lag = (
-                    n["agent_costs"]
-                    + ac_stack @ lambdas_ac  # (N,)
-                    + jnp.dot(lambdas_gc, gc_stack)  # scalar broadcast to all agents
-                )
-                shaped_reward = -local_lag
+                # Per-agent constraints retain local credit assignment. Global
+                # penalties are shared because every policy affects the network.
+                shaped_reward = base_reward - (
+                    ac_stack @ lambdas_ac
+                    + jnp.dot(lambdas_gc, gc_stack)
+                ) / 1000.0
 
-            shaped_reward = jax.lax.stop_gradient(shaped_reward) / 1000.0
+            shaped_reward = jax.lax.stop_gradient(shaped_reward)
             next_obs_stack = stack_agent_obs(next_obs, self.agent_names)
             transition = (
                 c_obs_stack,
@@ -726,7 +756,6 @@ class MARLTrainer:
 
     def train(self):
         config = self.config
-        is_discrete = self.action_type == "discrete"
 
         print("Warming up JIT compilation...")
         warmup_start = time.time()

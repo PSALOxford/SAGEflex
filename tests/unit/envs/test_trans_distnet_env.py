@@ -2,7 +2,6 @@ import numpy as np
 import pytest
 import jax
 import jax.numpy as jnp
-from pathlib import Path
 
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.env_blocks import BlockTransmissionNetwork
@@ -139,7 +138,7 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     episode_step = env.episode_provider.episode_step()
     obs, state = env.reset(jax.random.PRNGKey(0), episode_step)
     actions = {"home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32)}
-    obs, state, rewards, dones, infos = env.step_env(
+    obs, state, rewards, dones, infos, telemetry = env.step_with_telemetry(
         jax.random.PRNGKey(1),
         state,
         actions,
@@ -152,7 +151,14 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     state_fields = set(state.__dataclass_fields__)
     assert "episode_batch_idx" not in state_fields
     assert not any(field_name.endswith("_ts") for field_name in state_fields)
-    assert rewards == {}
+    assert set(rewards) == {"home_0"}
+    assert rewards["home_0"].shape == ()
+    assert rewards["home_0"].dtype == jnp.float32
+    np.testing.assert_allclose(
+        rewards["home_0"],
+        -infos["normalised"]["agent_costs"][0] / 1000.0,
+        rtol=1e-6,
+    )
     assert bool(dones["__all__"])
     assert set(infos["normalised"]["global_constraints"]) == {
         "distribution_voltage",
@@ -168,11 +174,12 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     assert "distribution_voltage_pu" in original_global
     assert "transmission_voltage_pu" in original_global
     assert "transmission_lineflow_mva" in original_global
-    assert "transmission_lineflow_actual_mva" in original_global
-    assert "transmission_constraint_voltage_min_pu" in original_global
-    assert "transmission_constraint_voltage_max_pu" in original_global
     assert float(original_global["transmission_lineflow_mva"]) == pytest.approx(0.0)
-    assert float(original_global["transmission_lineflow_actual_mva"]) > 0.0
+    assert set(original_global) == set(env.global_constraint_original_names.values())
+    assert float(telemetry["transmission_lineflow_actual_MVA"]) > 0.0
+    assert telemetry["distribution_slack_p_kW"].shape == ()
+    assert telemetry["transmission_constraint_voltage_min_pu"].shape == ()
+    assert telemetry["transmission_constraint_voltage_max_pu"].shape == ()
     np.testing.assert_allclose(
         np.asarray(infos["original"]["agent_costs_GBP"]),
         np.asarray([2.0], dtype=np.float32),

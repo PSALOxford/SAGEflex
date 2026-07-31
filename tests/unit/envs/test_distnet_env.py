@@ -901,13 +901,25 @@ def test_step_returns_finite_infos():
     assert_standard_info_schema(env, infos)
 
 
-def test_step_rewards_dict_empty():
-    """DistNetEnv embeds rewards in infos; the rewards dict returned by step_env is empty."""
+def test_step_rewards_are_authoritative_normalised_cost_objective():
+    """Each agent receives the default negative normalised-cost reward."""
     env = _two_agent_battery_env()
     _, state = _reset_env(env, jax.random.PRNGKey(0))
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
-    _, _, rewards, _, _ = _step_env(env, jax.random.PRNGKey(0), state, actions)
-    assert rewards == {}
+    _, _, rewards, _, infos = _step_env(
+        env, jax.random.PRNGKey(0), state, actions
+    )
+
+    assert set(rewards) == set(env.agents)
+    normalised_costs = infos["normalised"]["agent_costs"]
+    for agent_idx, agent in enumerate(env.agents):
+        assert rewards[agent].shape == ()
+        assert rewards[agent].dtype == jnp.float32
+        np.testing.assert_allclose(
+            rewards[agent],
+            -normalised_costs[agent_idx] / 1000.0,
+            rtol=1e-6,
+        )
 
 
 def test_step_obs_keys_match_agents():

@@ -166,8 +166,9 @@ def test_passive_demand_is_positive_and_solar_is_negative():
         solar=[0.0, 0.0, 1.5, 3.0],
     )
 
-    demand = BlockNonControllableDemand.step(state)
-    solar = BlockNonControllableSolar.step(state)
+    device_indices = jnp.arange(state.demand.shape[0], dtype=jnp.int32)
+    demand = BlockNonControllableDemand.step_batch((), state, device_indices)
+    solar = BlockNonControllableSolar.step_batch((), state, device_indices)
 
     np.testing.assert_array_equal(
         np.asarray(demand),
@@ -278,6 +279,21 @@ def test_battery_contribution_excludes_household_baseline():
 # ---------------------------------------------------------------------------
 # BlockHeatPump
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "legacy_key",
+    ("comfort_penalty_coeff", "comfort_end_penalty_coeff"),
+)
+def test_heatpump_from_config_rejects_obsolete_penalty_keys(legacy_key):
+    with pytest.raises(ValueError, match="obsolete penalty keys"):
+        BlockHeatPump.from_config(
+            {legacy_key: 2.0},
+            dt=1.0,
+            episode_length=24,
+            capacity_scaler=1.0,
+            default_action_type="continuous",
+        )
 
 
 def test_heatpump_heating_raises_temperature():

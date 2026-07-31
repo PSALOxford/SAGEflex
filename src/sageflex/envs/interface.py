@@ -55,7 +55,10 @@ def validate_env(env: Any) -> None:
         env.reset(key, episode_step)  # -> (obs_dict, state)
         env.step_env(key, state, actions, next_episode_step)
                                        # -> (obs, state, rewards, dones, info)
-        env.get_obs(state)           # -> dict[str, Array]
+        env.step_with_telemetry(...) # -> previous five outputs plus telemetry
+        env.get_obs(state, voltage_observation)
+                                     # -> dict[str, Array]
+        env.environment_definition   # frozen component functions
 
         env.agent_constraint_names   # list[str]  — per-agent constraint keys
         env.global_constraint_names  # list[str]  — global constraint keys
@@ -130,10 +133,47 @@ def validate_env(env: Any) -> None:
         issues,
     )
     _check_callable(
-        env, "get_obs",
-        "(state) -> dict[str, Array]",
+        env,
+        "step_with_telemetry",
+        "(key, state, actions, next_episode_step) -> "
+        "(obs, state, rewards, dones, info, telemetry)",
         issues,
     )
+    _check_callable(
+        env, "get_obs",
+        "(state, voltage_observation) -> dict[str, Array]",
+        issues,
+    )
+
+    if _check_attr(
+        env,
+        "environment_definition",
+        "immutable EnvironmentDefinition containing the selected components",
+        issues,
+    ):
+        definition = env.environment_definition
+        component_names = (
+            "init_user_state",
+            "update_user_state",
+            "action_spaces",
+            "map_actions",
+            "observation",
+            "accounting",
+            "termination",
+            "transition",
+            "telemetry_schema",
+            "telemetry",
+        )
+        if not isinstance(getattr(definition, "device_specs", None), tuple):
+            issues.append(
+                "environment_definition.device_specs must be an explicit tuple."
+            )
+        for component_name in component_names:
+            if not callable(getattr(definition, component_name, None)):
+                issues.append(
+                    "environment_definition."
+                    f"{component_name} must be callable."
+                )
 
     # --- agent_constraint_names ---
     has_acn = _check_attr(

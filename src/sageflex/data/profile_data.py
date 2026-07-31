@@ -20,12 +20,7 @@ PROFILE_CACHE_DIRECTORY = ".sageflex-cache"
 PROFILE_CACHE_FORMAT_VERSION = "1"
 PROFILE_CACHE_MANIFEST = "cache.json"
 AGENT_DATA_GROUP = "agent"
-CONTROLLABLE_DEVICE_TYPES = ("battery", "heat_pump", "gen")
 NON_CONTROLLABLE_DEVICE_TYPES = ("demand", "solar")
-SUPPORTED_DEVICE_TYPES = (
-    *CONTROLLABLE_DEVICE_TYPES,
-    *NON_CONTROLLABLE_DEVICE_TYPES,
-)
 
 CompactProfileData: TypeAlias = dict[str, dict[str, np.ndarray]]
 DataAssignment: TypeAlias = dict[str, str | int | bool | Path]
@@ -139,12 +134,14 @@ def flatten_config_devices(
                 )
 
             device_type = str(device_config.get("type", "")).strip()
-            if device_type not in SUPPORTED_DEVICE_TYPES:
+            if not device_type:
                 raise ValueError(
-                    f"agent_configs[{agent_index}].devices[{local_index}] has "
-                    f"unsupported type {device_type!r}. Expected one of "
-                    f"{SUPPORTED_DEVICE_TYPES}."
+                    f"agent_configs[{agent_index}].devices[{local_index}] must "
+                    "define a non-empty type."
                 )
+            # The profile layer records every static device in the provider
+            # signature. The environment's explicit catalog owns type support;
+            # only data-backed groups need schema knowledge here.
 
             device_name = str(device_config.get("device_name", "")).strip()
             if not device_name:

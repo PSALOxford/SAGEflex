@@ -20,15 +20,6 @@ import pandas as pd
 from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
 from sageflex.envs.distnet_env import DistNetEnv
 
-def _to_jax_init_state_arrays(
-    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray],
-) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    return (
-        jnp.asarray(init_state_arrays[0], dtype=jnp.float32),
-        jnp.asarray(init_state_arrays[1], dtype=jnp.float32),
-        jnp.asarray(init_state_arrays[2], dtype=jnp.float32),
-    )
-
 
 def _stack_agent_dict(
     values: dict[str, Any],
@@ -42,16 +33,18 @@ def _stack_agent_dict(
 
 def run_stateful_evaluation(
     env: DistNetEnv,
-    action_fn: Callable[[dict[str, jnp.ndarray], Any, jnp.ndarray], tuple[dict[str, jnp.ndarray], jnp.ndarray]],
+    action_fn: Callable[
+        [dict[str, jnp.ndarray], Any, jnp.ndarray],
+        tuple[dict[str, jnp.ndarray], jnp.ndarray],
+    ],
     key: jnp.ndarray,
     num_days: int = 30,
     start_day: int = 0,
-    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
+    init_state_arrays: tuple[jnp.ndarray, ...] | None = None,
     save_prefix: str | None = None,
     violation_eps: float = 1e-8,
 ):
-    """
-    Evaluate ordered split episodes with end-state carry-over.
+    """Evaluate ordered split episodes with end-state carry-over.
 
     Args:
         env: DistNetEnv in test mode.
@@ -59,7 +52,7 @@ def run_stateful_evaluation(
         key: JAX PRNG key.
         num_days: number of split episodes to evaluate.
         start_day: day index inside env test split.
-        init_state_arrays: optional initial (soc, indoor_temp, gen_p_prev).
+        init_state_arrays: optional arrays in ``env.physical_state_fields`` order.
         save_prefix: output path prefix, e.g. "results/stateful_eval_xxx".
         violation_eps: threshold for counting a violation event.
     """
@@ -86,29 +79,38 @@ def run_stateful_evaluation(
         day_init_state = env._default_init_state_arrays(perturb=False)
     else:
         day_init_state = init_state_arrays
-    day_init_state = _to_jax_init_state_arrays(day_init_state)
+    day_init_state = tuple(
+        jnp.asarray(values, dtype=jnp.float32) for values in day_init_state
+    )
     agent_names = tuple(env.agents)
     num_agents = int(env.num_agents)
     episode_length = int(env.episode_length)
-    global_constraint_names = tuple(getattr(env, "global_constraint_names", ()))
-    if len(global_constraint_names) == 0:
-        raise ValueError("Environment must expose at least one global constraint.")
-    global_constraint_original_names = getattr(
-        env,
-        "global_constraint_original_names",
-        {},
-    )
+    global_constraint_names = tuple(env.global_constraint_names)
+    global_constraint_original_names = env.global_constraint_original_names
     global_original_keys = tuple(
-        str(
-            global_constraint_original_names.get(
-                name,
-                "voltage_pu" if name == "voltage" else name,
-            )
-        )
+        str(global_constraint_original_names[name])
         for name in global_constraint_names
     )
-    primary_global_constraint_name = str(global_constraint_names[0])
-    primary_global_original_key = str(global_original_keys[0])
+    terminal_constraints_by_name = {
+        constraint.name: constraint
+        for spec in env.device_specs
+        if env.device_type_counts[spec.type_name] > 0
+        for constraint in spec.constraints
+        if constraint.terminal
+    }
+    terminal_constraints = tuple(terminal_constraints_by_name.values())
+    terminal_constraint_names = tuple(
+        constraint.name for constraint in terminal_constraints
+    )
+    terminal_raw_keys = tuple(
+        constraint.raw_name for constraint in terminal_constraints
+    )
+    primary_global_constraint_name = (
+        str(global_constraint_names[0]) if global_constraint_names else ""
+    )
+    primary_global_original_key = (
+        str(global_original_keys[0]) if global_original_keys else ""
+    )
 
     def _run_eval(eval_key, init_state, episodes):
         def _run_day(carry, episode_data):
@@ -124,47 +126,69 @@ def run_stateful_evaluation(
             def _step(step_carry, next_time_index):
                 curr_obs, curr_state, step_key = step_carry
                 actions_dict, step_key = action_fn(curr_obs, curr_state, step_key)
-                raw_action_batch = _stack_agent_dict(actions_dict, agent_names).reshape((num_agents, -1))
-                _, agent_power = env._compute_actual_power_from_actions(curr_state, actions_dict)
+                raw_action_batch = _stack_agent_dict(
+                    actions_dict, agent_names
+                ).reshape((num_agents, -1))
 
                 step_key, env_step_key = jax.random.split(step_key)
                 next_episode_step = slice_episode_step(
                     episode_data,
                     next_time_index,
                 )
-                next_obs, next_state, _, _, infos = env.step_env(
-                    env_step_key,
-                    curr_state,
-                    actions_dict,
-                    next_episode_step,
+                (
+                    next_obs,
+                    next_state,
+                    _,
+                    _,
+                    infos,
+                    telemetry,
+                ) = env.step_with_telemetry(
+                    env_step_key, curr_state, actions_dict, next_episode_step
+                )
+
+                global_step_vio = (
+                    jnp.stack(
+                        [
+                            infos["original"]["global_constraints"][name]
+                            for name in global_original_keys
+                        ]
+                    )
+                    if global_original_keys
+                    else jnp.zeros((0,), dtype=jnp.float32)
+                )
+                terminal_step_vio = (
+                    jnp.stack(
+                        [
+                            jnp.sum(
+                                infos["original"]["agent_constraints"][name]
+                            )
+                            for name in terminal_raw_keys
+                        ]
+                    )
+                    if terminal_raw_keys
+                    else jnp.zeros((0,), dtype=jnp.float32)
                 )
 
                 step_out = {
                     "raw_actions": raw_action_batch.astype(jnp.float32),
-                    "actual_power": jnp.asarray(agent_power, dtype=jnp.float32),
-                    "soc": jnp.asarray(next_state.soc, dtype=jnp.float32),
-                    "indoor_temp": jnp.asarray(next_state.indoor_temp, dtype=jnp.float32),
-                    "gen_p_prev": jnp.asarray(next_state.gen_p_prev, dtype=jnp.float32),
-                    "demand": jnp.asarray(curr_state.demand, dtype=jnp.float32),
-                    "solar": jnp.asarray(curr_state.solar, dtype=jnp.float32),
-                    "p_imp": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
-                    "p_exp": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
-                    "substation_power": jnp.asarray(next_state.substation_power, dtype=jnp.float32),
-                    "v_min_A": jnp.asarray(next_state.v_min_A, dtype=jnp.float32),
-                    "v_max_A": jnp.asarray(next_state.v_max_A, dtype=jnp.float32),
-                    "v_min_B": jnp.asarray(next_state.v_min_B, dtype=jnp.float32),
-                    "v_max_B": jnp.asarray(next_state.v_max_B, dtype=jnp.float32),
-                    "v_min_C": jnp.asarray(next_state.v_min_C, dtype=jnp.float32),
-                    "v_max_C": jnp.asarray(next_state.v_max_C, dtype=jnp.float32),
+                    "actual_power": telemetry["agent_action_power_kW"],
+                    "soc": telemetry["soc_kWh"],
+                    "indoor_temp": telemetry["indoor_temp_degC"],
+                    "gen_p_prev": telemetry["generator_power_kW"],
+                    "demand": telemetry["demand_kW"],
+                    "solar": telemetry["solar_kW"],
+                    "p_imp": telemetry["import_price_GBP_per_kWh"],
+                    "p_exp": telemetry["export_price_GBP_per_kWh"],
+                    "substation_power": telemetry["substation_power_kW"],
+                    "v_min_A": telemetry["v_min_A_pu"],
+                    "v_max_A": telemetry["v_max_A_pu"],
+                    "v_min_B": telemetry["v_min_B_pu"],
+                    "v_max_B": telemetry["v_max_B_pu"],
+                    "v_min_C": telemetry["v_min_C_pu"],
+                    "v_max_C": telemetry["v_max_C_pu"],
                     "step_cost": jnp.sum(infos["original"]["agent_costs_GBP"]),
-                    "step_global_vio": jnp.stack(
-                        [
-                            infos["original"]["global_constraints"][key]
-                            for key in global_original_keys
-                        ]
-                    ),
-                    "step_end_battery_vio": jnp.sum(infos["original"]["agent_constraints"]["soc_end_kWh"]),
-                    "step_end_hp_vio": jnp.sum(infos["original"]["agent_constraints"]["temp_end_degC"]),
+                    "step_global_vio": global_step_vio,
+                    "step_terminal_vio": terminal_step_vio,
                 }
                 return (next_obs, next_state, step_key), step_out
 
@@ -178,14 +202,15 @@ def run_stateful_evaluation(
                 next_time_indices,
             )
 
-            day_end_battery_vio = traj["step_end_battery_vio"][-1]
-            day_end_hp_vio = traj["step_end_hp_vio"][-1]
+            day_terminal_vio = traj["step_terminal_vio"][-1]
             day_out = {
                 "raw_actions": traj["raw_actions"],
                 "actual_power": traj["actual_power"],
                 "aggregate_dispatch": jnp.sum(traj["actual_power"], axis=1),
                 "end_soc": jnp.asarray(final_state.soc, dtype=jnp.float32),
-                "end_indoor_temp": jnp.asarray(final_state.indoor_temp, dtype=jnp.float32),
+                "end_indoor_temp": jnp.asarray(
+                    final_state.indoor_temp, dtype=jnp.float32
+                ),
                 "end_gen_p": jnp.asarray(final_state.gen_p_prev, dtype=jnp.float32),
                 "soc_hist": traj["soc"],
                 "indoor_temp_hist": traj["indoor_temp"],
@@ -208,14 +233,12 @@ def run_stateful_evaluation(
                     axis=0,
                     dtype=jnp.int32,
                 ),
-                "daily_end_battery_vio": day_end_battery_vio,
-                "daily_end_hp_vio": day_end_hp_vio,
-                "daily_end_total_vio": day_end_battery_vio + day_end_hp_vio,
+                "daily_terminal_vio": day_terminal_vio,
+                "daily_end_total_vio": jnp.sum(day_terminal_vio),
             }
-            next_init_state = (
-                jnp.asarray(final_state.soc, dtype=jnp.float32),
-                jnp.asarray(final_state.indoor_temp, dtype=jnp.float32),
-                jnp.asarray(final_state.gen_p_prev, dtype=jnp.float32),
+            next_init_state = tuple(
+                jnp.asarray(getattr(final_state, field), dtype=jnp.float32)
+                for field in env.physical_state_fields
             )
             return (day_key, next_init_state), day_out
 
@@ -231,18 +254,24 @@ def run_stateful_evaluation(
 
     raw_actions_arr = np.asarray(eval_out["raw_actions"], dtype=np.float32)
     actual_power_arr = np.asarray(eval_out["actual_power"], dtype=np.float32)
-    aggregate_dispatch_arr = np.asarray(eval_out["aggregate_dispatch"], dtype=np.float32)
+    aggregate_dispatch_arr = np.asarray(
+        eval_out["aggregate_dispatch"], dtype=np.float32
+    )
     end_soc_arr = np.asarray(eval_out["end_soc"], dtype=np.float32)
     end_indoor_temp_arr = np.asarray(eval_out["end_indoor_temp"], dtype=np.float32)
     end_gen_p_arr = np.asarray(eval_out["end_gen_p"], dtype=np.float32)
     soc_hist_arr = np.asarray(eval_out["soc_hist"], dtype=np.float32)
-    indoor_temp_hist_arr = np.asarray(eval_out["indoor_temp_hist"], dtype=np.float32)
+    indoor_temp_hist_arr = np.asarray(
+        eval_out["indoor_temp_hist"], dtype=np.float32
+    )
     gen_p_hist_arr = np.asarray(eval_out["gen_p_hist"], dtype=np.float32)
     demand_hist_arr = np.asarray(eval_out["demand_hist"], dtype=np.float32)
     solar_hist_arr = np.asarray(eval_out["solar_hist"], dtype=np.float32)
     p_imp_hist_arr = np.asarray(eval_out["p_imp_hist"], dtype=np.float32)
     p_exp_hist_arr = np.asarray(eval_out["p_exp_hist"], dtype=np.float32)
-    substation_power_hist_arr = np.asarray(eval_out["substation_power_hist"], dtype=np.float32)
+    substation_power_hist_arr = np.asarray(
+        eval_out["substation_power_hist"], dtype=np.float32
+    )
     v_min_A_hist_arr = np.asarray(eval_out["v_min_A_hist"], dtype=np.float32)
     v_max_A_hist_arr = np.asarray(eval_out["v_max_A_hist"], dtype=np.float32)
     v_min_B_hist_arr = np.asarray(eval_out["v_min_B_hist"], dtype=np.float32)
@@ -256,18 +285,21 @@ def run_stateful_evaluation(
         eval_out["daily_global_step_violation_count"],
         dtype=np.int32,
     )
-    daily_end_battery_vio = np.asarray(eval_out["daily_end_battery_vio"], dtype=np.float32)
-    daily_end_hp_vio = np.asarray(eval_out["daily_end_hp_vio"], dtype=np.float32)
-    daily_end_total_vio = np.asarray(eval_out["daily_end_total_vio"], dtype=np.float32)
+    daily_terminal_vio = np.asarray(
+        eval_out["daily_terminal_vio"], dtype=np.float32
+    )
+    daily_end_total_vio = np.asarray(
+        eval_out["daily_end_total_vio"], dtype=np.float32
+    )
 
     daily_metrics = {
         "eval_day": np.arange(num_days, dtype=np.int32),
         "data_idx": np.asarray(day_indices, dtype=np.int32),
         "daily_cost": daily_cost,
-        "daily_global_vio": daily_global_vio[:, 0],
-        "daily_global_step_violation_count": daily_global_step_violation_count[:, 0],
-        "daily_end_battery_vio": daily_end_battery_vio,
-        "daily_end_hp_vio": daily_end_hp_vio,
+        "daily_global_vio": np.sum(daily_global_vio, axis=1),
+        "daily_global_step_violation_count": np.sum(
+            daily_global_step_violation_count, axis=1
+        ),
         "daily_end_total_vio": daily_end_total_vio,
     }
     for i, name in enumerate(global_constraint_names):
@@ -275,20 +307,20 @@ def run_stateful_evaluation(
         daily_metrics[f"daily_{name}_step_violation_count"] = (
             daily_global_step_violation_count[:, i]
         )
+    for i, name in enumerate(terminal_constraint_names):
+        daily_metrics[f"daily_{name}_vio"] = daily_terminal_vio[:, i]
     daily_metrics_df = pd.DataFrame(daily_metrics)
 
-    total_global_step_viol = int(daily_global_step_violation_count[:, 0].sum())
+    total_global_step_viol = int(daily_global_step_violation_count.sum())
     total_end_state_viol = int(np.sum(daily_end_total_vio > violation_eps))
-    total_end_battery_viol = int(np.sum(daily_end_battery_vio > violation_eps))
-    total_end_hp_viol = int(np.sum(daily_end_hp_vio > violation_eps))
 
     total_steps = int(num_days * env.episode_length)
     total_end_days = int(num_days)
     global_mag = float(daily_metrics_df["daily_global_vio"].mean())
-    end_bat_mag = float(daily_metrics_df["daily_end_battery_vio"].mean())
-    end_hp_mag = float(daily_metrics_df["daily_end_hp_vio"].mean())
     end_total_mag = float(daily_metrics_df["daily_end_total_vio"].mean())
-    overall_freq_denom = float(total_steps + total_end_days)
+    global_event_count = total_steps * len(global_constraint_names)
+    terminal_event_count = total_end_days if terminal_constraint_names else 0
+    overall_freq_denom = float(global_event_count + terminal_event_count)
     overall_freq_num = float(total_global_step_viol + total_end_state_viol)
 
     summary_metrics = {
@@ -298,15 +330,17 @@ def run_stateful_evaluation(
         "start_day": int(start_day),
         "global_constraint_name": primary_global_constraint_name,
         "global_constraint_original_key": primary_global_original_key,
-        "global_step_violation_frequency": float(total_global_step_viol / max(1, total_steps)),
+        "global_step_violation_frequency": float(
+            total_global_step_viol / max(1, global_event_count)
+        ),
         "global_violation_magnitude": global_mag,
-        "end_state_violation_frequency": float(total_end_state_viol / max(1, total_end_days)),
+        "end_state_violation_frequency": float(
+            total_end_state_viol / max(1, total_end_days)
+        ),
         "end_state_violation_magnitude": end_total_mag,
-        "end_state_battery_violation_frequency": float(total_end_battery_viol / max(1, total_end_days)),
-        "end_state_battery_violation_magnitude": end_bat_mag,
-        "end_state_hp_violation_frequency": float(total_end_hp_viol / max(1, total_end_days)),
-        "end_state_hp_violation_magnitude": end_hp_mag,
-        "overall_violation_frequency": float(overall_freq_num / max(1.0, overall_freq_denom)),
+        "overall_violation_frequency": float(
+            overall_freq_num / max(1.0, overall_freq_denom)
+        ),
         "total_cost": float(daily_metrics_df["daily_cost"].sum()),
         "mean_daily_cost": float(daily_metrics_df["daily_cost"].mean()),
     }
@@ -317,6 +351,12 @@ def run_stateful_evaluation(
         summary_metrics[f"{name}_violation_magnitude"] = float(
             daily_global_vio[:, i].mean()
         )
+    for i, name in enumerate(terminal_constraint_names):
+        values = daily_terminal_vio[:, i]
+        summary_metrics[f"{name}_violation_frequency"] = float(
+            np.sum(values > violation_eps) / max(1, total_end_days)
+        )
+        summary_metrics[f"{name}_violation_magnitude"] = float(values.mean())
 
     output_files = {}
     if save_prefix:
@@ -358,10 +398,13 @@ def run_stateful_evaluation(
             aggregate_dispatch=aggregate_dispatch_arr,
             day_data_indices=np.asarray(day_indices, dtype=np.int32),
             daily_cost=daily_metrics_df["daily_cost"].to_numpy(dtype=np.float32),
-            daily_global_vio=daily_metrics_df["daily_global_vio"].to_numpy(dtype=np.float32),
-            daily_end_battery_vio=daily_metrics_df["daily_end_battery_vio"].to_numpy(dtype=np.float32),
-            daily_end_hp_vio=daily_metrics_df["daily_end_hp_vio"].to_numpy(dtype=np.float32),
-            daily_end_total_vio=daily_metrics_df["daily_end_total_vio"].to_numpy(dtype=np.float32),
+            daily_global_vio=daily_metrics_df["daily_global_vio"].to_numpy(
+                dtype=np.float32
+            ),
+            daily_terminal_vio=daily_terminal_vio,
+            daily_end_total_vio=daily_metrics_df[
+                "daily_end_total_vio"
+            ].to_numpy(dtype=np.float32),
             end_soc=end_soc_arr,
             end_indoor_temp=end_indoor_temp_arr,
             end_gen_p=end_gen_p_arr,
@@ -386,11 +429,24 @@ def run_stateful_evaluation(
             hp_deadband_list=np.asarray(env.hp_deadband_list, dtype=np.float32),
             gen_p_min_list=gen_p_min_list,
             gen_p_max_list=gen_p_max_list,
-            network_v_min=np.asarray(getattr(env.network, "v_min", 0.97), dtype=np.float32),
-            network_v_max=np.asarray(getattr(env.network, "v_max", 1.03), dtype=np.float32),
-            global_constraint_name=np.asarray(primary_global_constraint_name, dtype="<U32"),
-            global_constraint_names=np.asarray(global_constraint_names, dtype="<U64"),
-            global_constraint_original_keys=np.asarray(global_original_keys, dtype="<U64"),
+            network_v_min=np.asarray(
+                getattr(env.network, "v_min", np.nan), dtype=np.float32
+            ),
+            network_v_max=np.asarray(
+                getattr(env.network, "v_max", np.nan), dtype=np.float32
+            ),
+            global_constraint_name=np.asarray(
+                primary_global_constraint_name, dtype="<U32"
+            ),
+            global_constraint_names=np.asarray(
+                global_constraint_names, dtype="<U64"
+            ),
+            global_constraint_original_keys=np.asarray(
+                global_original_keys, dtype="<U64"
+            ),
+            terminal_constraint_names=np.asarray(
+                terminal_constraint_names, dtype="<U64"
+            ),
         )
 
         output_files = {
@@ -423,6 +479,8 @@ def run_stateful_evaluation(
         "v_min_C_hist": v_min_C_hist_arr,
         "v_max_C_hist": v_max_C_hist_arr,
         "global_constraint_name": primary_global_constraint_name,
+        "daily_terminal_vio": daily_terminal_vio,
+        "terminal_constraint_names": terminal_constraint_names,
         "output_files": output_files,
     }
 
@@ -434,7 +492,9 @@ def _build_parser() -> argparse.ArgumentParser:
             "Use run_stateful_evaluation(...) from your training script."
         )
     )
-    parser.add_argument("--help-only", action="store_true", help="Print guidance and exit.")
+    parser.add_argument(
+        "--help-only", action="store_true", help="Print guidance and exit."
+    )
     return parser
 
 

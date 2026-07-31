@@ -1,0 +1,201 @@
+"""Static, composable definitions for SAGEflex environment behaviour."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Callable, NamedTuple
+
+import chex
+import jax.numpy as jnp
+
+from .device_catalog import DEVICE_SPECS, DeviceSpec
+
+
+class NetworkStateUpdate(NamedTuple):
+    """Network state written after one transition; every leaf is scalar float32."""
+
+    substation_power: jnp.ndarray
+    v_min_A: jnp.ndarray
+    v_max_A: jnp.ndarray
+    v_min_B: jnp.ndarray
+    v_max_B: jnp.ndarray
+    v_min_C: jnp.ndarray
+    v_max_C: jnp.ndarray
+    max_line_loading: jnp.ndarray
+
+
+class NetworkStep(NamedTuple):
+    """Network output shared by state, accounting, observation, and telemetry."""
+
+    state_update: NetworkStateUpdate
+    voltage_observation: jnp.ndarray  # float32 (D,)
+    normalised_constraints: dict[str, jnp.ndarray]  # scalar float32 values
+    raw_constraints: dict[str, jnp.ndarray]  # scalar float32 values
+    telemetry: dict[str, jnp.ndarray]  # additional scalar/array diagnostics
+
+
+class AccountingOutput(NamedTuple):
+    """Authoritative reward and cost/constraint values for one transition."""
+
+    rewards: jnp.ndarray  # float32 (A,)
+    normalised_agent_costs: jnp.ndarray  # float32 (A,)
+    raw_agent_costs: jnp.ndarray  # float32 (A,)
+    normalised_agent_constraints: dict[str, jnp.ndarray]  # each float32 (A,)
+    raw_agent_constraints: dict[str, jnp.ndarray]  # each float32 (A,)
+    normalised_global_cost_extra: jnp.ndarray  # scalar float32
+    raw_global_cost_extra: jnp.ndarray  # scalar float32
+    normalised_global_constraints: dict[str, jnp.ndarray]  # scalar float32
+    raw_global_constraints: dict[str, jnp.ndarray]  # scalar float32
+
+
+class TransitionContext(NamedTuple):
+    """Standard-pipeline intermediates retained only for telemetry."""
+
+    key: chex.PRNGKey
+    previous_state: Any
+    actions: dict[str, chex.Array]
+    device_step: Any
+    agent_metrics: Any
+    network_step: NetworkStep
+    next_exogenous: Any
+
+
+class CoreTransition(NamedTuple):
+    """Complete pure-JAX transition before optional telemetry is materialised."""
+
+    observations: dict[str, chex.Array]
+    next_state: Any
+    rewards: dict[str, chex.Array]
+    dones: dict[str, chex.Array]
+    infos: dict[str, Any]
+    telemetry_context: Any
+
+
+@dataclass(frozen=True, slots=True)
+class TelemetryField:
+    """One named telemetry leaf with a fixed axis contract and physical unit."""
+
+    name: str
+    shape: tuple[int | str, ...]
+    unit: str
+    dtype: str = "float32"
+
+
+def _standard_init_user_state(env: Any, key: chex.PRNGKey, state: Any) -> tuple:
+    del env, key, state
+    return ()
+
+
+def _standard_update_user_state(
+    env: Any,
+    key: chex.PRNGKey,
+    previous_state: Any,
+    actions: dict[str, chex.Array],
+    provisional_next_state: Any,
+) -> Any:
+    del env, key, actions, provisional_next_state
+    return previous_state.user_state
+
+
+def _standard_action_spaces(env: Any) -> dict[str, Any]:
+    return env.standard_action_spaces()
+
+
+def _standard_map_actions(
+    env: Any,
+    actions: dict[str, chex.Array],
+) -> jnp.ndarray:
+    return env.standard_map_actions(actions)
+
+
+def _standard_observation(
+    env: Any,
+    state: Any,
+    voltage_observation: chex.Array,
+) -> dict[str, chex.Array]:
+    return env.standard_observation(state, voltage_observation)
+
+
+def _standard_accounting(
+    env: Any,
+    previous_state: Any,
+    actions: dict[str, chex.Array],
+    device_step: Any,
+    agent_metrics: Any,
+    network_step: NetworkStep,
+    next_state: Any,
+) -> AccountingOutput:
+    return env.standard_accounting(
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        next_state,
+    )
+
+
+def _standard_termination(
+    env: Any,
+    previous_state: Any,
+    next_state: Any,
+    accounting: AccountingOutput,
+) -> chex.Array:
+    return env.standard_termination(previous_state, next_state, accounting)
+
+
+def _standard_transition(
+    env: Any,
+    key: chex.PRNGKey,
+    state: Any,
+    actions: dict[str, chex.Array],
+    next_episode_step: Any,
+) -> CoreTransition:
+    return env.standard_transition(key, state, actions, next_episode_step)
+
+
+def _standard_telemetry_schema(env: Any) -> tuple[TelemetryField, ...]:
+    return env.standard_telemetry_schema()
+
+
+def _standard_telemetry(
+    env: Any,
+    transition: CoreTransition,
+) -> dict[str, chex.Array]:
+    return env.standard_telemetry(transition)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class EnvironmentDefinition:
+    """Static functions composing one JIT-traceable environment definition.
+
+    The environment instance is a static JIT argument, so these callables are
+    expanded while tracing. They do not introduce per-step Python dispatch.
+    """
+
+    device_specs: tuple[DeviceSpec, ...]
+    init_user_state: Callable[..., Any]
+    update_user_state: Callable[..., Any]
+    action_spaces: Callable[..., dict[str, Any]]
+    map_actions: Callable[..., jnp.ndarray]
+    observation: Callable[..., dict[str, chex.Array]]
+    accounting: Callable[..., AccountingOutput]
+    termination: Callable[..., chex.Array]
+    transition: Callable[..., CoreTransition]
+    telemetry_schema: Callable[..., tuple[TelemetryField, ...]]
+    telemetry: Callable[..., dict[str, chex.Array]]
+
+
+DEFAULT_ENVIRONMENT_DEFINITION = EnvironmentDefinition(
+    device_specs=DEVICE_SPECS,
+    init_user_state=_standard_init_user_state,
+    update_user_state=_standard_update_user_state,
+    action_spaces=_standard_action_spaces,
+    map_actions=_standard_map_actions,
+    observation=_standard_observation,
+    accounting=_standard_accounting,
+    termination=_standard_termination,
+    transition=_standard_transition,
+    telemetry_schema=_standard_telemetry_schema,
+    telemetry=_standard_telemetry,
+)

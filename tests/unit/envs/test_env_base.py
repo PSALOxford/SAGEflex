@@ -12,6 +12,7 @@ import pytest
 
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.hems import HEMS, EnvParams
+from sageflex.viz.rollout_viz_tools import collect_debug_rollout
 from ._info_schema import assert_standard_info_schema
 
 
@@ -100,6 +101,15 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
     def get_split_episode_count(self, split: str = "train") -> int:
         self._validate_split(split)
         return self.split_episode_count
+
+    def get_episode(self, split_index: int, split: str = "test"):
+        self._validate_split(split)
+        if split_index < 0 or split_index >= self.split_episode_count:
+            raise IndexError(split_index)
+        return jax.tree.map(
+            lambda values: np.asarray(values[0], dtype=np.float32),
+            self._batch,
+        )
 
     def get_normalization_stats(self, split: str | None = None):
         del split
@@ -477,6 +487,105 @@ def test_step_increments_time():
         env, jax.random.PRNGKey(0), state, actions
     )
     assert int(next_state.t) == 1
+
+
+def test_debug_rollout_collects_public_transition_outputs():
+    env = _two_agent_battery_env()
+
+    def constant_actions(_observations, _state, key):
+        actions = {
+            agent: jnp.full(
+                env.action_space(agent).shape,
+                0.25,
+                dtype=jnp.float32,
+            )
+            for agent in env.agents
+        }
+        return actions, key
+
+    rollout = collect_debug_rollout(
+        env,
+        constant_actions,
+        jax.random.PRNGKey(0),
+        num_steps=3,
+    )
+
+    assert rollout["actions"]["home_0"].shape == (3, 1)
+    assert rollout["observations"]["home_0"].shape == (
+        3,
+        OBS_DIM_PER_DEVICE,
+    )
+    assert rollout["states"].soc.shape == (3, env.num_devices)
+    assert rollout["rewards"]["home_0"].shape == (3,)
+    assert rollout["dones"]["__all__"].shape == (3,)
+    assert rollout["infos"]["original"]["agent_costs_GBP"].shape == (
+        3,
+        env.num_agents,
+    )
+    assert rollout["telemetry"]["device_action_power_kW"].shape == (
+        3,
+        env.num_devices,
+    )
+    assert rollout["telemetry"]["device_action_power_kW"].dtype == np.float32
+
+
+def test_debug_rollout_rejects_invalid_step_and_episode_selection():
+    env = _two_agent_battery_env()
+
+    def unused_action_fn(_observations, _state, key):
+        return {}, key
+
+    with pytest.raises(TypeError, match="num_steps"):
+        collect_debug_rollout(
+            env,
+            unused_action_fn,
+            jax.random.PRNGKey(0),
+            num_steps=True,
+        )
+    with pytest.raises(ValueError, match="between 1"):
+        collect_debug_rollout(
+            env,
+            unused_action_fn,
+            jax.random.PRNGKey(0),
+            num_steps=env.episode_length + 1,
+        )
+    with pytest.raises(IndexError, match="outside"):
+        collect_debug_rollout(
+            env,
+            unused_action_fn,
+            jax.random.PRNGKey(0),
+            data_idx=env.episode_provider.split_episode_count,
+        )
+
+
+def test_debug_rollout_uses_explicit_full_episode_time_indices():
+    env = _two_agent_battery_env()
+    episode_length = int(env.episode_length)
+    time_values = jnp.arange(episode_length, dtype=jnp.float32)[None, None, :]
+    env.episode_provider._batch["agent"]["import_price"] = jnp.broadcast_to(
+        time_values,
+        (1, env.num_agents, episode_length),
+    )
+
+    def zero_actions(_observations, _state, key):
+        return {
+            agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
+            for agent in env.agents
+        }, key
+
+    rollout = collect_debug_rollout(
+        env,
+        zero_actions,
+        jax.random.PRNGKey(0),
+        num_steps=episode_length,
+    )
+
+    import_price = rollout["states"].p_imp[:, 0]
+    np.testing.assert_array_equal(import_price[:3], [1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(
+        import_price[-2:],
+        [episode_length - 1, episode_length - 1],
+    )
 
 
 def test_step_done_at_episode_end():

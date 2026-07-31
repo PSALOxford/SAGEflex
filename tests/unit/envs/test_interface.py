@@ -7,6 +7,20 @@ class _StubSpace:
     shape = (1,)
 
 
+class _StubDefinition:
+    device_specs = ()
+    init_user_state = staticmethod(lambda *args: ())
+    update_user_state = staticmethod(lambda *args: ())
+    action_spaces = staticmethod(lambda *args: {})
+    map_actions = staticmethod(lambda *args: None)
+    observation = staticmethod(lambda *args: {})
+    accounting = staticmethod(lambda *args: None)
+    termination = staticmethod(lambda *args: False)
+    transition = staticmethod(lambda *args: None)
+    telemetry_schema = staticmethod(lambda *args: ())
+    telemetry = staticmethod(lambda *args: {})
+
+
 def _make_env(**overrides):
     """Build a fresh minimal-valid env class, with optional attribute overrides.
 
@@ -16,7 +30,8 @@ def _make_env(**overrides):
 
     def reset(self, key): pass
     def step_env(self, key, state, actions): pass
-    def get_obs(self, state): pass
+    def step_with_telemetry(self, key, state, actions): pass
+    def get_obs(self, state, voltage_observation): pass
 
     attrs = {
         "agents": ["agent_0"],
@@ -25,8 +40,10 @@ def _make_env(**overrides):
         "agent_constraint_names": [],
         "global_constraint_names": [],
         "agent_constraint_denoms": {},
+        "environment_definition": _StubDefinition(),
         "reset": reset,
         "step_env": step_env,
+        "step_with_telemetry": step_with_telemetry,
         "get_obs": get_obs,
     }
     attrs.update(overrides)

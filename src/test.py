@@ -203,7 +203,9 @@ def main():
             critic_obs = make_critic_obs(obs_stack, policy_variant, device_type_one_hot)
             if is_discrete:
                 logits, _ = model.apply(params, obs_stack, critic_obs)
-                actions = jnp.argmax(logits, axis=-1)
+                # Primal-dual categorical policies emit one scalar per agent;
+                # the environment boundary requires flat action vectors (A, 1).
+                actions = jnp.argmax(logits, axis=-1)[:, None]
             else:
                 action_means, _, _ = model.apply(params, obs_stack, critic_obs)
                 actions = jnp.clip(action_means, -1.0, 1.0)
@@ -240,10 +242,15 @@ def main():
             )
     if not global_parts:
         global_name = str(summary["global_constraint_name"])
-        global_parts.append(
-            f"{global_name}Freq: {summary['global_step_violation_frequency']:.4f} | "
-            f"{global_name}Mag: {summary['global_violation_magnitude']:.4f}"
-        )
+        if global_name:
+            global_parts.append(
+                f"{global_name}Freq: "
+                f"{summary['global_step_violation_frequency']:.4f} | "
+                f"{global_name}Mag: "
+                f"{summary['global_violation_magnitude']:.4f}"
+            )
+        else:
+            global_parts.append("Global constraints: none")
     print(
         "Evaluation summary | "
         + " | ".join(global_parts)

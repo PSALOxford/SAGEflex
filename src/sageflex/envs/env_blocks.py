@@ -4,6 +4,7 @@ import chex
 import jax
 from pathlib import Path
 from importlib.resources import files
+from typing import Any, Mapping, Self
 
 from ..jaxmarl_util.spaces import Box, Discrete
 from ..networks.Network_3ph_pf_jax import Network_3ph_jax
@@ -65,19 +66,69 @@ class BlockStepResult:
 class BlockNonControllableDemand:
     """Stateless demand block with positive net-load convention."""
 
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scaler: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build the stateless demand block through the common device hook."""
+        del config, dt, episode_length, capacity_scaler, default_action_type
+        return cls()
+
     @staticmethod
-    def step(global_state: State) -> jnp.ndarray:
-        """Return sparse float32 demand contributions with shape ``(D,)``."""
-        return jnp.asarray(global_state.demand, dtype=jnp.float32)
+    def metadata_values() -> tuple[float, float, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return 0.0, 0.0, 0.0, 1.0
+
+    @staticmethod
+    def step_batch(
+        blocks: tuple["BlockNonControllableDemand", ...],
+        global_state: State,
+        device_indices: chex.Array,
+    ) -> jnp.ndarray:
+        """Gather positive demand contributions as float32 with shape ``(N,)``."""
+        del blocks
+        indices = jnp.asarray(device_indices, dtype=jnp.int32).reshape(-1)
+        return jnp.asarray(global_state.demand[indices], dtype=jnp.float32)
 
 
 class BlockNonControllableSolar:
     """Stateless solar block with negative net-load convention."""
 
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scaler: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build the stateless solar block through the common device hook."""
+        del config, dt, episode_length, capacity_scaler, default_action_type
+        return cls()
+
     @staticmethod
-    def step(global_state: State) -> jnp.ndarray:
-        """Return sparse float32 solar contributions with shape ``(D,)``."""
-        return -jnp.asarray(global_state.solar, dtype=jnp.float32)
+    def metadata_values() -> tuple[float, float, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return 0.0, 0.0, 0.0, 1.0
+
+    @staticmethod
+    def step_batch(
+        blocks: tuple["BlockNonControllableSolar", ...],
+        global_state: State,
+        device_indices: chex.Array,
+    ) -> jnp.ndarray:
+        """Gather negative solar contributions as float32 with shape ``(N,)``."""
+        del blocks
+        indices = jnp.asarray(device_indices, dtype=jnp.int32).reshape(-1)
+        return -jnp.asarray(global_state.solar[indices], dtype=jnp.float32)
 
 
 # =============================================================================
@@ -137,6 +188,85 @@ class BlockBattery:
     action_nbins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
     sim_real: str = struct.field(pytree_node=False, default="real")
+
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scaler: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build one battery while applying the global power scaler once."""
+        capacity_unscaled = float(config.get("capacity", 10.0))
+        capacity = capacity_unscaled * capacity_scaler
+        max_power = float(
+            config.get("max_power", 0.5 * capacity_unscaled)
+        ) * capacity_scaler
+        end_soc_target = float(
+            config.get("end_soc_target", 0.5 * capacity_unscaled)
+        ) * capacity_scaler
+
+        return cls(
+            battery_capacity=jnp.asarray(capacity, dtype=jnp.float32),
+            max_power=jnp.asarray(max_power, dtype=jnp.float32),
+            end_soc_target=jnp.asarray(end_soc_target, dtype=jnp.float32),
+            charge_eff=float(config.get("charge_eff", 0.95)),
+            discharge_eff=float(config.get("discharge_eff", 0.95)),
+            deg_cost_coeff=float(config.get("deg_cost_coeff", 0.005)),
+            soc_t_penalty_coeff=float(config.get("soc_t_penalty_coeff", 0.01)),
+            soc_end_penalty_coeff=float(
+                config.get("soc_end_penalty_coeff", 0.5)
+            ),
+            nonlinear_eff_mode=bool(
+                config.get("nonlinear_eff_mode", False)
+            ),
+            eta_1_chg=float(config.get("eta_1_chg", 90.0)),
+            eta_0_chg=float(config.get("eta_0_chg", 30.0)),
+            k_chg=float(config.get("k_chg", 5.0)),
+            eta_1_dis=float(config.get("eta_1_dis", 90.0)),
+            eta_0_dis=float(config.get("eta_0_dis", 40.0)),
+            k_dis=float(config.get("k_dis", 5.0)),
+            dt=float(dt),
+            episode_length=float(episode_length),
+            action_dim=int(config.get("action_dim", 1)),
+            action_nbins=int(config.get("action_nbins", 5)),
+            action_type=str(config.get("action_type", default_action_type)),
+            sim_real=str(config.get("sim_real", "real")),
+        )
+
+    def initial_state_bounds(
+        self,
+    ) -> tuple[chex.Array, chex.Array, chex.Array, chex.Array]:
+        """Return float32 scalar initial, bounds, and perturbation scale."""
+        initial = jnp.asarray(self.end_soc_target, dtype=jnp.float32)
+        lower = jnp.asarray(0.0, dtype=jnp.float32)
+        upper = jnp.asarray(self.battery_capacity, dtype=jnp.float32)
+        perturb_scale = jnp.asarray(0.5, dtype=jnp.float32)
+        return initial, lower, upper, perturb_scale
+
+    def observe(
+        self,
+        global_state: State,
+        device_idx: int,
+        remaining_steps: chex.Numeric,
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return float32 scalar normalized resource and terminal urgency."""
+        soc = jnp.asarray(global_state.soc[device_idx], dtype=jnp.float32)
+        capacity = jnp.asarray(self.battery_capacity, dtype=jnp.float32)
+        target = jnp.asarray(self.end_soc_target, dtype=jnp.float32)
+        remaining = jnp.asarray(remaining_steps, dtype=jnp.float32)
+        resource = soc / (capacity + 1e-5)
+        urgency = (target - soc) / remaining / ((capacity + 1e-5) / 2.0)
+        return resource.astype(jnp.float32), urgency.astype(jnp.float32)
+
+    def metadata_values(
+        self,
+    ) -> tuple[chex.Array, chex.Array, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return self.max_power, self.battery_capacity, 0.0, 1.0
 
     def get_action_space(self):
         if self.action_type == "discrete":
@@ -281,6 +411,75 @@ class BlockGen:
     action_type: str = struct.field(pytree_node=False, default="continuous")
     sim_real: str = struct.field(pytree_node=False, default="real")
 
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scaler: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build one dispatchable generator from its explicit config."""
+        p_min = float(config.get("p_min", 0.0)) * capacity_scaler
+        p_max = float(config.get("p_max", 10.0)) * capacity_scaler
+        return cls(
+            p_min=jnp.asarray(p_min, dtype=jnp.float32),
+            p_max=jnp.asarray(p_max, dtype=jnp.float32),
+            ramp_up=jnp.asarray(
+                config.get("ramp_up", 1.0), dtype=jnp.float32
+            ),
+            ramp_down=jnp.asarray(
+                config.get("ramp_down", 1.0), dtype=jnp.float32
+            ),
+            cost_coeff_linear=float(
+                config.get("cost_coeff_linear", 0.0916)
+            ),
+            cost_coeff_quad=float(config.get("cost_coeff_quad", 0.01)),
+            ramp_penalty_coeff=float(
+                config.get("ramp_penalty_coeff", 1.0)
+            ),
+            dt=float(dt),
+            episode_length=float(episode_length),
+            action_dim=int(config.get("action_dim", 1)),
+            action_nbins=int(config.get("action_nbins", 5)),
+            action_type=str(config.get("action_type", default_action_type)),
+            sim_real=str(config.get("sim_real", "real")),
+        )
+
+    def initial_state_bounds(
+        self,
+    ) -> tuple[chex.Array, chex.Array, chex.Array, chex.Array]:
+        """Return float32 scalar initial, bounds, and perturbation scale."""
+        lower = jnp.asarray(self.p_min, dtype=jnp.float32)
+        upper = jnp.asarray(self.p_max, dtype=jnp.float32)
+        perturb_scale = jnp.asarray(1.0, dtype=jnp.float32)
+        return lower, lower, upper, perturb_scale
+
+    def observe(
+        self,
+        global_state: State,
+        device_idx: int,
+        remaining_steps: chex.Numeric,
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return float32 scalar normalized output and zero urgency."""
+        del remaining_steps
+        current_power = jnp.asarray(
+            global_state.gen_p_prev[device_idx],
+            dtype=jnp.float32,
+        )
+        p_max = jnp.asarray(self.p_max, dtype=jnp.float32)
+        resource = current_power / (p_max + 1e-5)
+        urgency = jnp.asarray(0.0, dtype=jnp.float32)
+        return resource.astype(jnp.float32), urgency
+
+    def metadata_values(
+        self,
+    ) -> tuple[chex.Array, chex.Array, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return self.p_max, self.p_max, 0.0, 1.0
+
     def get_action_space(self):
         if self.action_type == "discrete":
             return Discrete(self.action_nbins)
@@ -397,6 +596,97 @@ class BlockHeatPump:
     action_nbins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
     sim_real: str = struct.field(pytree_node=False, default="real")
+
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scaler: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build one heat pump and scale only its electrical power rating."""
+        obsolete_penalty_keys = {
+            "comfort_penalty_coeff",
+            "comfort_end_penalty_coeff",
+        } & set(config)
+        if obsolete_penalty_keys:
+            raise ValueError(
+                "Heat-pump config uses obsolete penalty keys "
+                f"{sorted(obsolete_penalty_keys)}; use temp_t_penalty_coeff and "
+                "temp_end_penalty_coeff."
+            )
+        p_rated = float(config.get("p_rated", 5.6)) * capacity_scaler
+        theta_r = float(config.get("theta_r", 20.0))
+        deadband = max(float(config.get("deadband", 1.0)), 1e-3)
+        temp_penalty = float(config.get("temp_t_penalty_coeff", 1.0))
+        end_temp_penalty = max(
+            float(config.get("temp_end_penalty_coeff", temp_penalty)),
+            temp_penalty,
+        )
+        return cls(
+            c_th=float(config.get("c_th", 2.0)),
+            r_th=float(config.get("r_th", 2.0)),
+            p_rated=p_rated,
+            p_rated_ref=float(config.get("p_rated_ref", 5.6)),
+            cop=float(config.get("cop", 2.25)),
+            theta_r=theta_r,
+            end_temp_target=float(
+                config.get("end_temp_target", theta_r)
+            ),
+            deadband=deadband,
+            deg_cost_coeff=float(config.get("deg_cost_coeff", 0.005)),
+            comfort_penalty_coeff=temp_penalty,
+            comfort_end_penalty_coeff=end_temp_penalty,
+            dt=float(dt),
+            episode_length=float(episode_length),
+            action_dim=int(config.get("action_dim", 1)),
+            action_nbins=int(config.get("action_nbins", 5)),
+            action_type=str(config.get("action_type", default_action_type)),
+            sim_real=str(config.get("sim_real", "real")),
+        )
+
+    def initial_state_bounds(
+        self,
+    ) -> tuple[chex.Array, chex.Array, chex.Array, chex.Array]:
+        """Return float32 scalar initial, bounds, and perturbation scale."""
+        setpoint = jnp.asarray(self.theta_r, dtype=jnp.float32)
+        deadband = jnp.asarray(self.deadband, dtype=jnp.float32)
+        perturb_scale = jnp.asarray(0.5, dtype=jnp.float32)
+        return (
+            setpoint,
+            setpoint - deadband,
+            setpoint + deadband,
+            perturb_scale,
+        )
+
+    def observe(
+        self,
+        global_state: State,
+        device_idx: int,
+        remaining_steps: chex.Numeric,
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return float32 scalar normalized temperature and terminal urgency."""
+        indoor_temp = jnp.asarray(
+            global_state.indoor_temp[device_idx],
+            dtype=jnp.float32,
+        )
+        setpoint = jnp.asarray(self.theta_r, dtype=jnp.float32)
+        deadband = jnp.asarray(self.deadband, dtype=jnp.float32)
+        target = jnp.asarray(self.end_temp_target, dtype=jnp.float32)
+        remaining = jnp.asarray(remaining_steps, dtype=jnp.float32)
+        denominator = deadband + 1e-5
+        resource = (indoor_temp - setpoint) / denominator
+        urgency = (target - indoor_temp) / remaining / denominator
+        return resource.astype(jnp.float32), urgency.astype(jnp.float32)
+
+    def metadata_values(
+        self,
+    ) -> tuple[float, float, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return self.p_rated, self.p_rated, self.theta_r, self.deadband
 
     def _scaled_rc(self):
         """
@@ -807,12 +1097,7 @@ class BlockNetwork:
         v_upper_vio = jnp.max(jax.nn.relu(v_valid - self.v_max))
         total_v_vio = v_lower_vio + v_upper_vio
 
-        # Current Violations (Disabled/Zeroed if needed for stability, else ensure i_limit is correct)
-        i_vio = jnp.sum(jax.nn.relu(i_mag - self.line_amp_limit))
-        i_vio = 0.0 # currently skipped
-
-        penalty = (total_v_vio * voltage_penalty_coeff)
-                #   + (i_vio * self.current_penalty_coeff)
+        penalty = total_v_vio * voltage_penalty_coeff
 
         raw_v_vio = total_v_vio.astype(jnp.float32)
         # normalise these violation so that 1 represents a 100% violation

@@ -1,7 +1,7 @@
 """Grouped-agent IPPO trainer aligned with the current Python-config workflow."""
 
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import flax.linen as nn
 import jax
@@ -272,6 +272,20 @@ class IPPOTrainer:
             jax.random.PRNGKey(config.seed),
             episode_step=first_episode_step,
         )
+        for name in self.agent_names:
+            observation = jnp.asarray(dummy_obs[name])
+            if observation.dtype != jnp.float32 or observation.ndim != 1:
+                raise ValueError(
+                    "IPPOTrainer requires rank-one float32 observations; "
+                    f"agent {name!r} exposes {observation.dtype} "
+                    f"{observation.shape}."
+                )
+            if len(self.env.action_spaces[name].shape) != 1:
+                raise ValueError(
+                    "IPPOTrainer requires one flat action vector per agent; "
+                    f"agent {name!r} exposes shape "
+                    f"{self.env.action_spaces[name].shape}."
+                )
         self.agent_obs_dims = tuple(
             int(jnp.asarray(dummy_obs[name]).shape[-1]) for name in self.agent_names
         )
@@ -279,7 +293,10 @@ class IPPOTrainer:
             int(self.env.action_spaces[name].shape[0]) for name in self.agent_names
         )
         if len(set(self.agent_obs_dims)) != 1 or len(set(self.agent_action_dims)) != 1:
-            raise ValueError("IPPOTrainer requires all agents to share the same obs/action dims.")
+            raise ValueError(
+                "IPPOTrainer requires all agents to share the same observation "
+                "and action dimensions."
+            )
 
         self.config.num_agents = self.num_agents
         self.config.obs_dim = self.agent_obs_dims[0]
@@ -461,15 +478,13 @@ class IPPOTrainer:
                 env_actions,
                 next_episode_steps,
             )
-            del rewards
 
             next_obs_stack = stack_agent_obs(next_obs_dict, self.agent_names)
             normalised_infos = infos["normalised"]
-            agent_costs = jnp.asarray(
-                normalised_infos["agent_costs"],
-                dtype=jnp.float32,
+            base_reward = stack_agent_obs(rewards, self.agent_names)
+            constraint_penalty = jnp.zeros_like(
+                normalised_infos["agent_costs"], dtype=jnp.float32
             )
-            local_lag = agent_costs
 
             if self.agent_constraint_names:
                 agent_constraints = jnp.stack(
@@ -482,7 +497,7 @@ class IPPOTrainer:
                     ],
                     axis=-1,
                 )
-                local_lag = local_lag + jnp.tensordot(
+                constraint_penalty = constraint_penalty + jnp.tensordot(
                     agent_constraints,
                     self.agent_constraint_coeffs,
                     axes=([-1], [0]),
@@ -500,13 +515,11 @@ class IPPOTrainer:
                     axis=-1,
                 )
                 global_penalty = global_constraints @ self.global_constraint_coeffs
-                local_lag = local_lag + global_penalty[:, None]
+                constraint_penalty = constraint_penalty + global_penalty[:, None]
 
-            reward_stack = -jnp.swapaxes(
-                jax.lax.stop_gradient(local_lag),
-                0,
-                1,
-            ) / 1000.0
+            reward_stack = jax.lax.stop_gradient(
+                base_reward - jnp.swapaxes(constraint_penalty, 0, 1) / 1000.0
+            )
             done_env = jnp.asarray(dones["__all__"], dtype=jnp.float32)
             done_stack = jnp.broadcast_to(done_env, reward_stack.shape)
             step_cost = jnp.sum(
@@ -717,6 +730,11 @@ class IPPOTrainer:
         print(f"JIT compilation: {time.time() - warmup_start:.2f}s")
 
     def train(self, *, warmup: bool = True):
+        if type(self.config.print_every) is not int or self.config.print_every <= 0:
+            raise ValueError("print_every must be a positive integer.")
+
+        num_updates = int(self.config.num_primal_steps)
+        print_every = self.config.print_every
         history = {
             "cost": [],
             "actor_loss": [],
@@ -741,7 +759,7 @@ class IPPOTrainer:
 
         training_start = time.time()
         try:
-            for update_idx in range(int(self.config.num_primal_steps)):
+            for update_idx in range(num_updates):
                 rollout_batch = self._next_episode_batch()
                 self.rng, reset_rng = jax.random.split(self.rng)
                 rollout_state = self._init_rollout_state_jit(reset_rng, rollout_batch)
@@ -751,6 +769,35 @@ class IPPOTrainer:
                     rollout_state,
                     rollout_batch,
                 )
+
+                # This rollout measures the policy after update_idx completed updates.
+                mean_cost = jnp.mean(jnp.sum(traj_batch.info["cost"], axis=0))
+                mean_vios = jnp.mean(
+                    jnp.sum(traj_batch.info["all_vio"], axis=0),
+                    axis=0,
+                )
+                if self.all_constraint_names:
+                    mean_vios = mean_vios / self.constraint_denoms
+
+                should_print = (
+                    update_idx == 0
+                    or update_idx % print_every == 0
+                    or update_idx == num_updates - 1
+                )
+                if should_print:
+                    if self.all_constraint_names:
+                        vio_str = " | ".join(
+                            f"{name}={float(mean_vios[idx]):.4f}"
+                            for idx, name in enumerate(self.all_constraint_names)
+                        )
+                        vio_str = f" | {vio_str}"
+                    else:
+                        vio_str = ""
+                    print(
+                        f"  Policy after {update_idx}/{num_updates} updates | "
+                        f"Cost: {float(mean_cost):.4f}{vio_str}"
+                    )
+
                 advantages, targets = self._compute_advantages_jit(
                     traj_batch,
                     final_values,
@@ -768,14 +815,6 @@ class IPPOTrainer:
                     agent_adv,
                     agent_tgt,
                 )
-
-                mean_cost = jnp.mean(jnp.sum(traj_batch.info["cost"], axis=0))
-                mean_vios = jnp.mean(
-                    jnp.sum(traj_batch.info["all_vio"], axis=0),
-                    axis=0,
-                )
-                if self.all_constraint_names:
-                    mean_vios = mean_vios / self.constraint_denoms
                 history["cost"].append(mean_cost)
                 history["actor_loss"].append(metrics["actor_loss"])
                 history["critic_loss"].append(metrics["critic_loss"])
@@ -783,24 +822,6 @@ class IPPOTrainer:
                 history["ratio"].append(metrics["ratio"])
                 for idx, name in enumerate(self.all_constraint_names):
                     history[f"vio_{name}"].append(mean_vios[idx])
-
-                if (update_idx + 1) % int(self.config.print_every) == 0:
-                    if self.all_constraint_names:
-                        vio_str = " | ".join(
-                            f"{name}={float(mean_vios[idx]):.4f}"
-                            for idx, name in enumerate(self.all_constraint_names)
-                        )
-                    else:
-                        vio_str = ""
-                    print(
-                        f"  Update {update_idx + 1}/{self.config.num_primal_steps} | "
-                        f"Cost: {float(mean_cost):.4f} | "
-                        f"{vio_str} | "
-                        f"Loss: {float(metrics['total_loss']):.4f} | "
-                        f"Actor: {float(metrics['actor_loss']):.4f} | "
-                        f"Critic: {float(metrics['critic_loss']):.4f} | "
-                        f"Entropy: {float(metrics['entropy']):.4f}"
-                    )
                 del (
                     rollout_batch,
                     rollout_state,
