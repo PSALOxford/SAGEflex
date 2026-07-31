@@ -75,6 +75,11 @@ the public entry-surface migration. The dependency contract in
 `tests/unit/test_public_api.py` is the hard gate; the recorded time and RSS are
 reference-machine evidence for the Phase 1 budget.
 
+`baselines/2026-07-31-phase2-runtime.json` records the clean-clone CPU smoke
+and 500-update GPU run after the explicit environment-protocol migration. The
+GPU record also reports its relative JIT, steady-state, throughput, and peak
+allocation changes from the Phase 0 record.
+
 `contracts/phase0_shape_signatures.json` freezes the two-agent HEMS and IEEE13
 distribution-network reset/state/step shapes before the environment protocol
 migration. It remains historical evidence. The accepted `EnvState + TimeStep`

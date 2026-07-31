@@ -1506,6 +1506,17 @@ Acceptance:
 
 **Goal:** make the actual SAGEflex environment interface explicit and honest.
 
+**Status:** complete and independently reviewed on 2026-07-31. The accepted
+runtime is the SAGEflex-owned `(EnvState, TimeStep)` protocol with scalar
+boundaries, explicit discount semantics, no auto-reset, opt-in telemetry, and
+strict action/state/timestep specs. Trainers, evaluation, visualization, and
+all six executable tutorials use that contract; the copied JaxMARL base and
+wrapper are gone. Clean-clone CPU/GPU records are stored in
+`benchmarks/architecture/baselines/2026-07-31-phase2-runtime.json`. On the
+reference GPU, the 500-update run measured 10.33 seconds JIT, 31.41 seconds
+steady state, 764,087.87 environment steps/second, and 120,137,216 bytes peak
+device allocation, passing the five-percent regression gate.
+
 Deliverables:
 
 1. Define SAGEflex `EnvState`, `TimeStep`, specs, and reset/step protocol.
