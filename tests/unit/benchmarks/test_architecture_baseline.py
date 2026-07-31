@@ -25,6 +25,19 @@ def test_current_baseline_matches_schema():
     )
 
 
+def test_current_baseline_comes_from_a_clean_tree_with_portable_commands():
+    baseline = json.loads(
+        (BENCHMARK_DIR / "baselines" / "2026-07-31-current.json").read_text()
+    )
+
+    commits = {record["source"]["commit"] for record in baseline["records"]}
+    assert len(commits) == 1
+    for record in baseline["records"]:
+        assert record["source"]["dirty_worktree"] is False
+        assert "uv" in record["command"]
+        assert all("/.venv/" not in argument for argument in record["command"])
+
+
 def test_phase_zero_shape_signatures_cover_hems_and_network_cases():
     signatures = json.loads(
         (BENCHMARK_DIR / "contracts" / "phase0_shape_signatures.json").read_text()
