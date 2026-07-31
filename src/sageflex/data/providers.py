@@ -27,6 +27,7 @@ DeviceStructureSignature: TypeAlias = tuple[tuple[str, str, str, float], ...]
 
 AUTO_MEMORY_LIMIT_BYTES = 512 * 1024 * 1024
 DATA_STORAGE_OPTIONS = ("auto", "memory", "disk")
+SPLIT_NAMES = ("train", "validation", "test")
 PROFILE_GROUP_UNITS = {
     "agent": {
         "import_price": "GBP_per_kWh",
@@ -44,7 +45,21 @@ class BaseEpisodeProvider:
     agent_signature: AgentStructureSignature
     device_signature: DeviceStructureSignature
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        allowed_splits: tuple[str, ...] = SPLIT_NAMES,
+    ) -> None:
+        if (
+            not isinstance(allowed_splits, tuple)
+            or not allowed_splits
+            or len(set(allowed_splits)) != len(allowed_splits)
+            or any(split not in SPLIT_NAMES for split in allowed_splits)
+        ):
+            raise ValueError(
+                f"allowed_splits must be a non-empty unique subset of {SPLIT_NAMES}."
+            )
+        self.allowed_splits = frozenset(allowed_splits)
         self.split = "train"
 
     def __iter__(self):
@@ -110,15 +125,26 @@ class BaseEpisodeProvider:
         split_name = self._validate_split(split)
         return int(self._split_epoch_blocks[split_name].size)
 
+    def get_split_episode_ids(self, split: str = "train") -> tuple[int, ...]:
+        """Return immutable source episode IDs in split-relative order."""
+        raise NotImplementedError
+
     def set_split(self, split: str) -> None:
         self.split = self._validate_split(split)
 
-    @staticmethod
-    def _validate_split(split: str) -> str:
+    def _validate_split(self, split: str) -> str:
         split_name = str(split).strip().lower()
-        if split_name not in {"train", "test", "validation"}:
+        if split_name not in SPLIT_NAMES:
             raise ValueError(
                 f"Unsupported split {split!r}. Expected train, test, or validation."
+            )
+        if split_name not in self.allowed_splits:
+            allowed = ", ".join(
+                name for name in SPLIT_NAMES if name in self.allowed_splits
+            )
+            raise PermissionError(
+                f"Split {split_name!r} is unavailable for this runtime purpose; "
+                f"allowed splits: {allowed}."
             )
         return split_name
 
@@ -151,8 +177,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         validation_prop: float = 0.0,
         seed: int = 42,
         data_storage: str = "auto",
+        allowed_splits: tuple[str, ...] = SPLIT_NAMES,
     ) -> None:
-        super().__init__()
+        super().__init__(allowed_splits=allowed_splits)
         if type(episode_length) is not int or episode_length <= 0:
             raise ValueError("episode_length must be a positive integer.")
         if type(episodes_per_batch) is not int or episodes_per_batch <= 0:
@@ -376,10 +403,19 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for group_name, group_signals in episode.items()
         }
 
+    def get_split_episode_ids(self, split: str = "train") -> tuple[int, ...]:
+        """Return immutable global episode-block IDs for one data split."""
+        split_name = self._validate_split(split)
+        return tuple(
+            int(block_id) for block_id in self._split_epoch_blocks[split_name]
+        )
+
     def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
         """Fit agent tariff/net-demand and device temperature extrema by split."""
         stats_by_split: dict[str, dict[str, chex.Array]] = {}
-        for split, block_ids in self._split_epoch_blocks.items():
+        for split, block_ids in (
+            ("train", self._split_epoch_blocks["train"]),
+        ):
             if block_ids.size == 0:
                 continue
 
@@ -496,6 +532,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         split: str | None = None,
     ) -> dict[str, chex.Array]:
         split_name = self._validate_split(split or self.split)
+        if split_name != "train":
+            raise PermissionError(
+                "Normalization statistics are fitted on the training split only."
+            )
         if split_name not in self._normalization_stats:
             raise ValueError(f"The {split_name} split contains no episodes.")
         return self._normalization_stats[split_name]

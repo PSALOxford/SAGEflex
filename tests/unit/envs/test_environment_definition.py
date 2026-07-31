@@ -5,6 +5,7 @@ from dataclasses import replace
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from sageflex.envs.environment_definition import (
     DEFAULT_ENVIRONMENT_DEFINITION,
@@ -13,7 +14,10 @@ from sageflex.envs.environment_definition import (
 )
 from sageflex.envs.hems import HEMS
 from sageflex.jaxmarl_util.spaces import Box
-from sageflex.utils.evaluate_stateful_episodes import run_stateful_evaluation
+from sageflex.utils.evaluate_stateful_episodes import (
+    run_chronological_carry_evaluation,
+    run_independent_evaluation,
+)
 
 from .test_env_base import (
     _ArrayEpisodeProvider,
@@ -147,13 +151,82 @@ class _NoGlobalConstraintHEMS(HEMS):
 
 
 class _EvaluationEpisodeProvider(_ArrayEpisodeProvider):
-    """Expose complete episodes for the stateful evaluator."""
+    """Expose complete episodes and explicit source IDs for evaluation."""
+
+    def __init__(
+        self,
+        *,
+        num_agents: int,
+        num_devices: int,
+        episode_length: int,
+        device_types: tuple[str, ...] | None = None,
+        split_episode_count: int = 3,
+        source_episode_ids: tuple[int, ...] | None = None,
+    ) -> None:
+        super().__init__(
+            num_agents=num_agents,
+            num_devices=num_devices,
+            episode_length=episode_length,
+            device_types=device_types,
+            split_episode_count=split_episode_count,
+        )
+        if source_episode_ids is None:
+            source_episode_ids = tuple(range(split_episode_count))
+        if len(source_episode_ids) != split_episode_count:
+            raise ValueError(
+                "source_episode_ids must contain one ID per split episode."
+            )
+        self._source_episode_ids = tuple(
+            int(value) for value in source_episode_ids
+        )
 
     def get_episode(self, split_index: int, split: str = "test"):
         self._validate_split(split)
         if not 0 <= split_index < self.split_episode_count:
             raise IndexError(split_index)
         return jax.tree.map(lambda values: values[0], self._batch)
+
+    def get_split_episode_ids(self, split: str = "train") -> tuple[int, ...]:
+        self._validate_split(split)
+        return self._source_episode_ids
+
+
+def _battery_evaluation_env(source_episode_ids: tuple[int, ...]) -> HEMS:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                _battery_cfg(
+                    capacity=10.0,
+                    end_soc_target=0.0,
+                    max_power=1.0,
+                    device_name="battery",
+                )
+            ],
+        }
+    ]
+    provider = _EvaluationEpisodeProvider(
+        num_agents=1,
+        num_devices=1,
+        episode_length=1,
+        device_types=("battery",),
+        split_episode_count=len(source_episode_ids),
+        source_episode_ids=source_episode_ids,
+    )
+    provider.agent_signature = ("home",)
+    provider.device_signature = (("home", "battery", "battery", 1.0),)
+    return HEMS(
+        agent_configs=configs,
+        hours=1,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=provider,
+    )
+
+
+def _full_charge_action(observations, state, key):
+    del observations, state
+    return {"home": jnp.ones((1,), dtype=jnp.float32)}, key
 
 
 def _two_component_action_spaces(env):
@@ -314,7 +387,7 @@ def test_custom_components_vectorise_over_parallel_environments():
     np.testing.assert_allclose(rewards["home"], [10.25, 10.75])
 
 
-def test_stateful_evaluation_supports_zero_global_constraints():
+def test_independent_evaluation_supports_zero_global_constraints():
     configs = [
         {
             "agent_name": "home",
@@ -342,7 +415,7 @@ def test_stateful_evaluation_supports_zero_global_constraints():
         del observations, state
         return {"home": jnp.zeros((1,), dtype=jnp.float32)}, key
 
-    result = run_stateful_evaluation(
+    result = run_independent_evaluation(
         env,
         zero_action,
         jax.random.PRNGKey(7),
@@ -363,7 +436,7 @@ def test_stateful_evaluation_supports_zero_global_constraints():
     assert result["summary_metrics"]["soc_end_violation_frequency"] == 1.0
 
 
-def test_stateful_evaluation_does_not_count_absent_terminal_events():
+def test_independent_evaluation_does_not_count_absent_terminal_events():
     configs = [
         {
             "agent_name": "home",
@@ -406,7 +479,7 @@ def test_stateful_evaluation_does_not_count_absent_terminal_events():
         del observations, state
         return {"home": jnp.zeros((1,), dtype=jnp.float32)}, key
 
-    result = run_stateful_evaluation(
+    result = run_independent_evaluation(
         env,
         zero_action,
         jax.random.PRNGKey(8),
@@ -417,6 +490,72 @@ def test_stateful_evaluation_does_not_count_absent_terminal_events():
     assert result["daily_terminal_vio"].shape == (1, 0)
     assert result["summary_metrics"]["global_step_violation_frequency"] == 1.0
     assert result["summary_metrics"]["overall_violation_frequency"] == 1.0
+
+
+def test_evaluation_reset_policy_and_source_episode_ids_are_explicit():
+    env = _battery_evaluation_env((4, 5))
+    # Physical-state arrays are float32 (D,), in env.physical_state_fields order.
+    init_state_arrays = tuple(
+        jnp.zeros((env.num_devices,), dtype=jnp.float32)
+        for _ in env.physical_state_fields
+    )
+
+    independent = run_independent_evaluation(
+        env,
+        _full_charge_action,
+        jax.random.PRNGKey(9),
+        num_days=2,
+        init_state_arrays=init_state_arrays,
+    )
+    chronological = run_chronological_carry_evaluation(
+        env,
+        _full_charge_action,
+        jax.random.PRNGKey(9),
+        num_days=2,
+        init_state_arrays=init_state_arrays,
+    )
+
+    assert independent["evaluation_mode"] == "independent"
+    assert chronological["evaluation_mode"] == "chronological_carry"
+    np.testing.assert_allclose(
+        independent["end_soc"][:, 0],
+        np.repeat(independent["end_soc"][0, 0], 2),
+    )
+    assert chronological["end_soc"][1, 0] > chronological["end_soc"][0, 0]
+    np.testing.assert_array_equal(independent["source_episode_ids"], [4, 5])
+    np.testing.assert_array_equal(
+        independent["daily_metrics_df"]["source_episode_id"],
+        [4, 5],
+    )
+    np.testing.assert_array_equal(
+        independent["daily_metrics_df"]["data_idx"],
+        [0, 1],
+    )
+
+
+def test_chronological_carry_rejects_nonconsecutive_source_episodes():
+    env = _battery_evaluation_env((4, 6))
+
+    with pytest.raises(ValueError, match="consecutive and strictly increasing"):
+        run_chronological_carry_evaluation(
+            env,
+            _full_charge_action,
+            jax.random.PRNGKey(10),
+            num_days=2,
+        )
+
+
+def test_evaluation_rejects_selection_past_split_end():
+    env = _battery_evaluation_env((4, 5))
+
+    with pytest.raises(ValueError, match="contains 2 episodes"):
+        run_independent_evaluation(
+            env,
+            _full_charge_action,
+            jax.random.PRNGKey(11),
+            num_days=2,
+            start_day=1,
+        )
 
 
 def test_full_transition_uses_an_opaque_telemetry_context():

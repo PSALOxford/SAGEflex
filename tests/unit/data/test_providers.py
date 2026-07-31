@@ -378,6 +378,21 @@ def test_get_episode_returns_split_relative_compact_tree(
         provider.close()
 
 
+def test_split_episode_ids_are_immutable_global_block_ids(
+    mixed_config: ProviderConfig,
+) -> None:
+    provider = _build_provider(mixed_config)
+    try:
+        episode_ids = provider.get_split_episode_ids("train")
+
+        assert isinstance(episode_ids, tuple)
+        assert episode_ids == tuple(
+            int(block_id) for block_id in provider._split_epoch_blocks["train"]
+        )
+    finally:
+        provider.close()
+
+
 def test_normalization_stats_use_agent_and_global_device_shapes(
     mixed_config: ProviderConfig,
 ) -> None:
@@ -630,6 +645,100 @@ def test_split_block_counts_are_exact() -> None:
         np.sort(np.concatenate(list(splits.values()))),
         np.arange(10, dtype=np.int32),
     )
+    split_names = tuple(splits)
+    for left_index, left_name in enumerate(split_names):
+        for right_name in split_names[left_index + 1 :]:
+            assert set(splits[left_name]).isdisjoint(splits[right_name])
+
+    # Episode ID n owns the half-open raw window [n * T, (n + 1) * T).
+    episode_length = 4
+    raw_windows = {
+        split_name: {
+            (int(block_id) * episode_length, (int(block_id) + 1) * episode_length)
+            for block_id in block_ids
+        }
+        for split_name, block_ids in splits.items()
+    }
+    for left_index, left_name in enumerate(split_names):
+        for right_name in split_names[left_index + 1 :]:
+            assert raw_windows[left_name].isdisjoint(raw_windows[right_name])
+
+
+def test_training_normalization_uses_only_training_episode_ids(
+    mixed_config: ProviderConfig,
+) -> None:
+    agent_configs, profile_data = mixed_config
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_data=profile_data,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=1 / 3,
+        validation_prop=0.0,
+        seed=19,
+        data_storage="memory",
+    )
+    try:
+        train_ids = provider.get_split_episode_ids("train")
+        test_ids = provider.get_split_episode_ids("test")
+        assert set(train_ids).isdisjoint(test_ids)
+
+        source_rows = provider.agent_layout["source_indices"]
+        import_profiles = provider.signal_data["agent"]["import_price"]
+        # Selected training data is float32 (A, N_train * T).
+        selected_training_values = np.concatenate(
+            [
+                import_profiles[
+                    source_rows,
+                    episode_id * provider.episode_length : (
+                        episode_id + 1
+                    )
+                    * provider.episode_length,
+                ]
+                for episode_id in train_ids
+            ],
+            axis=1,
+        )
+        stats = provider.get_normalization_stats("train")
+
+        np.testing.assert_array_equal(
+            stats["import_price_min"],
+            selected_training_values.min(axis=1),
+        )
+        np.testing.assert_array_equal(
+            stats["import_price_max"],
+            selected_training_values.max(axis=1),
+        )
+    finally:
+        provider.close()
+
+
+def test_training_provider_allows_validation_but_rejects_test(
+    mixed_config: ProviderConfig,
+) -> None:
+    agent_configs, profile_data = mixed_config
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_data=profile_data,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=1 / 3,
+        validation_prop=1 / 3,
+        seed=23,
+        data_storage="memory",
+        allowed_splits=("train", "validation"),
+    )
+    try:
+        assert provider.get_split_episode_count("validation") == 1
+        validation_episode = provider.get_episode(0, split="validation")
+        assert validation_episode["agent"]["import_price"].dtype == np.float32
+
+        with pytest.raises(PermissionError, match="runtime purpose"):
+            provider.get_split_episode_ids("test")
+        with pytest.raises(PermissionError, match="training split only"):
+            provider.get_normalization_stats("validation")
+    finally:
+        provider.close()
 
 
 @pytest.mark.parametrize(

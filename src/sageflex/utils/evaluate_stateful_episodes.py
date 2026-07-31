@@ -1,9 +1,4 @@
-"""
-Utilities for stateful multi-day evaluation with end-state carry-over.
-
-Split membership may be randomized, so adjacent evaluated episodes are not
-necessarily adjacent calendar days in the source data.
-"""
+"""Evaluate held-out episodes with explicit reset or chronological semantics."""
 
 from __future__ import annotations
 
@@ -31,20 +26,72 @@ def _stack_agent_dict(
     )
 
 
-def run_stateful_evaluation(
+ActionFn = Callable[
+    [dict[str, jnp.ndarray], Any, jnp.ndarray],
+    tuple[dict[str, jnp.ndarray], jnp.ndarray],
+]
+
+
+def run_independent_evaluation(
     env: DistNetEnv,
-    action_fn: Callable[
-        [dict[str, jnp.ndarray], Any, jnp.ndarray],
-        tuple[dict[str, jnp.ndarray], jnp.ndarray],
-    ],
+    action_fn: ActionFn,
     key: jnp.ndarray,
     num_days: int = 30,
     start_day: int = 0,
     init_state_arrays: tuple[jnp.ndarray, ...] | None = None,
     save_prefix: str | None = None,
     violation_eps: float = 1e-8,
-):
-    """Evaluate ordered split episodes with end-state carry-over.
+) -> dict[str, Any]:
+    """Evaluate held-out episodes, resetting physical state before each episode."""
+    return _run_evaluation(
+        env=env,
+        action_fn=action_fn,
+        key=key,
+        num_days=num_days,
+        start_day=start_day,
+        init_state_arrays=init_state_arrays,
+        save_prefix=save_prefix,
+        violation_eps=violation_eps,
+        carry_physical_state=False,
+    )
+
+
+def run_chronological_carry_evaluation(
+    env: DistNetEnv,
+    action_fn: ActionFn,
+    key: jnp.ndarray,
+    num_days: int = 30,
+    start_day: int = 0,
+    init_state_arrays: tuple[jnp.ndarray, ...] | None = None,
+    save_prefix: str | None = None,
+    violation_eps: float = 1e-8,
+) -> dict[str, Any]:
+    """Carry physical state across strictly consecutive source episodes."""
+    return _run_evaluation(
+        env=env,
+        action_fn=action_fn,
+        key=key,
+        num_days=num_days,
+        start_day=start_day,
+        init_state_arrays=init_state_arrays,
+        save_prefix=save_prefix,
+        violation_eps=violation_eps,
+        carry_physical_state=True,
+    )
+
+
+def _run_evaluation(
+    env: DistNetEnv,
+    action_fn: ActionFn,
+    key: jnp.ndarray,
+    num_days: int,
+    start_day: int,
+    init_state_arrays: tuple[jnp.ndarray, ...] | None,
+    save_prefix: str | None,
+    violation_eps: float,
+    carry_physical_state: bool,
+) -> dict[str, Any]:
+    """Run the shared compiled evaluator after validating episode selection.
 
     Args:
         env: DistNetEnv in test mode.
@@ -53,23 +100,51 @@ def run_stateful_evaluation(
         num_days: number of split episodes to evaluate.
         start_day: day index inside env test split.
         init_state_arrays: optional arrays in ``env.physical_state_fields`` order.
-        save_prefix: output path prefix, e.g. "results/stateful_eval_xxx".
+        save_prefix: output path prefix, e.g. "results/eval_xxx".
         violation_eps: threshold for counting a violation event.
+        carry_physical_state: whether final physical state initializes the next
+            selected episode. Callers must use the public entry points above.
     """
-    if num_days <= 0:
-        raise ValueError(f"num_days must be positive, got {num_days}")
+    if type(num_days) is not int or num_days <= 0:
+        raise ValueError(f"num_days must be a positive integer, got {num_days!r}.")
+    if type(start_day) is not int or start_day < 0:
+        raise ValueError(
+            f"start_day must be a non-negative integer, got {start_day!r}."
+        )
 
     provider_split = "test" if env.mode == "test" else "train"
-    effective_days = env.episode_provider.get_split_episode_count(provider_split)
+    split_episode_ids = env.episode_provider.get_split_episode_ids(provider_split)
+    effective_days = len(split_episode_ids)
     if effective_days <= 0:
         raise ValueError("Environment has empty dataset slice for this mode.")
 
-    num_days = int(min(num_days, effective_days))
-    day_indices = [int((start_day + i) % effective_days) for i in range(num_days)]
+    end_day = start_day + num_days
+    if end_day > effective_days:
+        raise ValueError(
+            f"Requested split episodes [{start_day}, {end_day}), but the "
+            f"{provider_split} split contains {effective_days} episodes."
+        )
+
+    day_indices = tuple(range(start_day, end_day))
+    source_episode_ids = split_episode_ids[start_day:end_day]
+    if carry_physical_state and any(
+        next_id != source_id + 1
+        for source_id, next_id in zip(
+            source_episode_ids[:-1],
+            source_episode_ids[1:],
+            strict=True,
+        )
+    ):
+        raise ValueError(
+            "Chronological carry requires source episode IDs to be consecutive "
+            f"and strictly increasing; selected IDs are {source_episode_ids}."
+        )
+
     day_episodes = [
         env.episode_provider.get_episode(day_index, split=provider_split)
         for day_index in day_indices
     ]
+    # Every float32 leaf has shape (E, P_group, T), where E is num_days.
     episode_batch = jax.tree.map(
         lambda *values: jnp.stack(values, axis=0),
         *day_episodes,
@@ -236,10 +311,13 @@ def run_stateful_evaluation(
                 "daily_terminal_vio": day_terminal_vio,
                 "daily_end_total_vio": jnp.sum(day_terminal_vio),
             }
-            next_init_state = tuple(
-                jnp.asarray(getattr(final_state, field), dtype=jnp.float32)
-                for field in env.physical_state_fields
-            )
+            if carry_physical_state:
+                next_init_state = tuple(
+                    jnp.asarray(getattr(final_state, field), dtype=jnp.float32)
+                    for field in env.physical_state_fields
+                )
+            else:
+                next_init_state = init_state
             return (day_key, next_init_state), day_out
 
         (_, _), eval_out = jax.lax.scan(
@@ -292,9 +370,12 @@ def run_stateful_evaluation(
         eval_out["daily_end_total_vio"], dtype=np.float32
     )
 
+    # Daily scalar/vector leaves use shape (E,), with E equal to num_days.
+    source_episode_ids_array = np.asarray(source_episode_ids, dtype=np.int32)
     daily_metrics = {
         "eval_day": np.arange(num_days, dtype=np.int32),
         "data_idx": np.asarray(day_indices, dtype=np.int32),
+        "source_episode_id": source_episode_ids_array,
         "daily_cost": daily_cost,
         "daily_global_vio": np.sum(daily_global_vio, axis=1),
         "daily_global_step_violation_count": np.sum(
@@ -397,6 +478,7 @@ def run_stateful_evaluation(
             actual_power=actual_power_arr,
             aggregate_dispatch=aggregate_dispatch_arr,
             day_data_indices=np.asarray(day_indices, dtype=np.int32),
+            source_episode_ids=source_episode_ids_array,
             daily_cost=daily_metrics_df["daily_cost"].to_numpy(dtype=np.float32),
             daily_global_vio=daily_metrics_df["daily_global_vio"].to_numpy(
                 dtype=np.float32
@@ -479,6 +561,10 @@ def run_stateful_evaluation(
         "v_min_C_hist": v_min_C_hist_arr,
         "v_max_C_hist": v_max_C_hist_arr,
         "global_constraint_name": primary_global_constraint_name,
+        "source_episode_ids": source_episode_ids_array,
+        "evaluation_mode": (
+            "chronological_carry" if carry_physical_state else "independent"
+        ),
         "daily_terminal_vio": daily_terminal_vio,
         "terminal_constraint_names": terminal_constraint_names,
         "output_files": output_files,
@@ -488,8 +574,8 @@ def run_stateful_evaluation(
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Stateful split-episode evaluation utility. "
-            "Use run_stateful_evaluation(...) from your training script."
+            "Split-episode evaluation utility. Use run_independent_evaluation(...) "
+            "or run_chronological_carry_evaluation(...) from your training script."
         )
     )
     parser.add_argument(
@@ -502,5 +588,6 @@ if __name__ == "__main__":
     _build_parser().parse_args()
     print(
         "This module is intended to be imported and called from training code.\n"
-        "Use run_stateful_evaluation(env, action_fn, key, ...) for evaluation."
+        "Use run_independent_evaluation(env, action_fn, key, ...) for the default "
+        "held-out evaluation."
     )

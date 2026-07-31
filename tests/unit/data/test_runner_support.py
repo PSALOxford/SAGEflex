@@ -139,6 +139,7 @@ def test_build_episode_provider_returns_compact_grain_provider(
         test_prop=0.0,
         validation_prop=0.0,
         seed=7,
+        purpose="training",
         data_storage="memory",
     )
     try:

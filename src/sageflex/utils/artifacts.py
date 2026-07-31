@@ -1,9 +1,11 @@
 """Save and load model checkpoints, training history, and metadata."""
 
 import json
+import math
 import os
 import re
 import time
+from typing import Any
 
 import numpy as np
 from flax import serialization
@@ -66,6 +68,47 @@ def save_model(params, artifact_stem: str, output_dir: str, metadata: dict | Non
 def load_model(model_path: str, params_template):
     with open(model_path, "rb") as f:
         return serialization.from_bytes(params_template, f.read())
+
+
+def select_validation_checkpoint(
+    records: list[dict[str, Any]],
+    *,
+    metric: str,
+    direction: str = "minimize",
+) -> str:
+    """Select a checkpoint from validation metrics without opening test data."""
+    if not records:
+        raise ValueError("records must contain at least one validation result.")
+    if direction not in {"minimize", "maximize"}:
+        raise ValueError("direction must be exactly 'minimize' or 'maximize'.")
+
+    candidates: list[tuple[float, str]] = []
+    for record_index, record in enumerate(records):
+        if record.get("split") != "validation":
+            raise PermissionError(
+                "Checkpoint selection accepts validation results only; "
+                f"records[{record_index}].split={record.get('split')!r}."
+            )
+        checkpoint = record.get("checkpoint")
+        metrics = record.get("metrics")
+        if not isinstance(checkpoint, str) or not checkpoint:
+            raise ValueError(
+                f"records[{record_index}].checkpoint must be a non-empty string."
+            )
+        if not isinstance(metrics, dict) or metric not in metrics:
+            raise ValueError(
+                f"records[{record_index}].metrics is missing {metric!r}."
+            )
+        value = float(metrics[metric])
+        if not math.isfinite(value):
+            raise ValueError(
+                f"records[{record_index}].metrics[{metric!r}] must be finite."
+            )
+        candidates.append((value, checkpoint))
+
+    if direction == "maximize":
+        candidates = [(-value, checkpoint) for value, checkpoint in candidates]
+    return min(candidates)[1]
 
 
 def save_history(history: dict, artifact_stem: str, output_dir: str) -> str:

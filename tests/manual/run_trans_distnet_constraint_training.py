@@ -179,6 +179,7 @@ def run_training(args) -> pd.DataFrame:
             test_prop=config.test_prop,
             validation_prop=config.validation_prop,
             seed=config.seed,
+            purpose="training",
             data_storage=config.data_storage,
         )
         config.episode_provider = provider

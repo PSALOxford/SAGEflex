@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from sageflex.utils.artifacts import (
     build_artifact_stem,
@@ -9,6 +10,7 @@ from sageflex.utils.artifacts import (
     load_model,
     save_history,
     save_model,
+    select_validation_checkpoint,
 )
 
 
@@ -85,6 +87,40 @@ def test_save_model_creates_checkpoints_subdir(tmp_path):
     params = {"w": np.array([0.0])}
     path, _ = save_model(params, "stem", str(tmp_path))
     assert Path(path).parent.name == "checkpoints"
+
+
+def test_validation_metrics_select_a_checkpoint_without_test_data():
+    selected = select_validation_checkpoint(
+        [
+            {
+                "checkpoint": "checkpoints/update_10.msgpack",
+                "split": "validation",
+                "metrics": {"economic_cost": 12.0},
+            },
+            {
+                "checkpoint": "checkpoints/update_20.msgpack",
+                "split": "validation",
+                "metrics": {"economic_cost": 9.0},
+            },
+        ],
+        metric="economic_cost",
+    )
+
+    assert selected == "checkpoints/update_20.msgpack"
+
+
+def test_checkpoint_selection_rejects_test_metrics():
+    with pytest.raises(PermissionError, match="validation results only"):
+        select_validation_checkpoint(
+            [
+                {
+                    "checkpoint": "checkpoints/update_20.msgpack",
+                    "split": "test",
+                    "metrics": {"economic_cost": 8.0},
+                }
+            ],
+            metric="economic_cost",
+        )
 
 
 # ==============================================================================

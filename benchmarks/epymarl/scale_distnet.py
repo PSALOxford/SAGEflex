@@ -409,6 +409,7 @@ def _run_sageflex_distnet_inprocess(
         test_prop=cfg.test_prop,
         validation_prop=cfg.validation_prop,
         seed=cfg.seed,
+        purpose="training",
         data_storage=cfg.data_storage,
     )
 

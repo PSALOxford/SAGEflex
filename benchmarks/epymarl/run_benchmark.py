@@ -303,6 +303,7 @@ def _run_sageflex(n_agents: int, n_updates: int,
         test_prop=cfg.test_prop,
         validation_prop=cfg.validation_prop,
         seed=cfg.seed,
+        purpose="training",
         data_storage=cfg.data_storage,
     )
 

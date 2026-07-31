@@ -33,7 +33,7 @@ from sageflex.data.runner_support import build_episode_provider
 from sageflex.envs import make_training_env
 from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, load_model
 from sageflex.utils.config_loader import load_config
-from sageflex.utils.evaluate_stateful_episodes import run_stateful_evaluation
+from sageflex.utils.evaluate_stateful_episodes import run_independent_evaluation
 from sageflex.viz.rollout_viz_tools import animate_rollout, run_and_plot_rollout
 
 OUTPUT_DIR = "outputs"
@@ -78,6 +78,7 @@ def main():
         test_prop=config.test_prop,
         validation_prop=config.validation_prop,
         seed=config.seed,
+        purpose="evaluation",
         data_storage=config.data_storage,
     )
     config.episode_provider = provider
@@ -219,10 +220,10 @@ def main():
                 actions = jnp.clip(action_means, -1.0, 1.0)
         return actions_to_env_dict(agent_names, actions), subkey
 
-    # Carry device state across held-out episodes in split order.
-    print("\nRunning stateful held-out evaluation...")
-    eval_prefix = os.path.join(results_dir, f"stateful_eval_{eval_artifact_stem}")
-    eval_result = run_stateful_evaluation(
+    # Each held-out source episode starts from the same physical initial state.
+    print("\nRunning independent held-out evaluation...")
+    eval_prefix = os.path.join(results_dir, f"independent_eval_{eval_artifact_stem}")
+    eval_result = run_independent_evaluation(
         env=env,
         action_fn=action_fn,
         key=jax.random.PRNGKey(config.seed + 12345),

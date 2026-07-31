@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from .providers import GrainEpisodeProvider
 
@@ -16,9 +16,17 @@ def build_episode_provider(
     test_prop: float,
     validation_prop: float,
     seed: int,
+    purpose: Literal["training", "evaluation"],
     data_storage: str = "auto",
 ) -> GrainEpisodeProvider:
     """Build the unified compact Grain episode provider."""
+    if purpose == "training":
+        allowed_splits = ("train", "validation")
+    elif purpose == "evaluation":
+        # Evaluation needs train only to reuse its fitted normalization.
+        allowed_splits = ("train", "test")
+    else:
+        raise ValueError("purpose must be exactly 'training' or 'evaluation'.")
     return GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_data=profile_data,
@@ -28,4 +36,5 @@ def build_episode_provider(
         validation_prop=validation_prop,
         seed=seed,
         data_storage=data_storage,
+        allowed_splits=allowed_splits,
     )
