@@ -100,8 +100,8 @@ class BaseTrainingConfig:
     """EpisodeProvider instance responsible for loading and serving timeseries data
     in batches during training and evaluation."""
 
-    device_data: dict[str, dict] = field(default_factory=dict)
-    """One strict ``path``/``shared`` CSV configuration per used device type."""
+    profile_data: dict = field(default_factory=dict)
+    """Dataset directory and per-group sharing policy for compact profile data."""
 
     data_storage: str = "auto"
     """Compact data backing: ``"auto"``, ``"memory"``, or ``"disk"``."""

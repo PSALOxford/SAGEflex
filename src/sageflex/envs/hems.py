@@ -21,7 +21,7 @@ from ..data.providers import BaseEpisodeProvider
 from ..jaxmarl_util.spaces import Box
 from .distnet_env import DistNetEnv, EpisodeStep
 from .env_base import SAGEflexBase
-from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockNetworkSimple
+from .env_blocks import BlockNetworkSimple
 from .registry import register_env
 
 
@@ -42,8 +42,9 @@ class EnvParams:
 class State:
     """Grouped-agent HEMS state matching DistNetEnv's public protocol.
 
-    Device state and exogenous arrays are float32 with shape ``(D,)``. Network
-    summaries and penalty coefficients are scalar float32 values.
+    Physical device state, demand, solar, and outdoor temperature are float32
+    with shape ``(D,)``. Import and export prices are float32 with shape
+    ``(A,)``. Network summaries and penalty coefficients are scalar float32.
     """
 
     t: int
@@ -65,11 +66,6 @@ class State:
     p_imp: chex.Array
     p_exp: chex.Array
     episode_length: int
-    soc_t_penalty_coeff: float = 0.0
-    soc_end_penalty_coeff: float = 0.0
-    ramp_penalty_coeff: float = 0.0
-    temp_t_penalty_coeff: float = 0.0
-    temp_end_penalty_coeff: float = 0.0
     voltage_penalty_coeff: float = 0.0
     overflow_penalty_coeff: float = 0.0
 
@@ -133,17 +129,29 @@ class HEMS(DistNetEnv):
             agent_names,
             requested_device_net_indices,
             agent_device_indices,
+            agent_controllable_device_indices,
             agent_device_types,
             agent_device_names,
             device_to_agent,
         ) = self._process_agent_configs(agent_configs, action_type, action_nbins)
         num_devices = len(device_configs)
+        num_controllable_devices = sum(
+            len(indices) for indices in agent_controllable_device_indices
+        )
+        if episode_provider is None:
+            raise ValueError(
+                "HEMS requires an episode_provider built from the same agent_configs."
+            )
+        self._validate_provider_structure(
+            episode_provider,
+            agent_configs_complete,
+        )
 
         # --- 2) Configure the HEMS-specific simple network -------------------
         env_params = self._resolve_capacity_scaler(
             env_params=env_params,
             network_name=network_name,
-            num_devices=num_devices,
+            num_devices=num_controllable_devices,
         )
         self.env_params = env_params
         self.profile_seed = int(network_seed)
@@ -156,11 +164,21 @@ class HEMS(DistNetEnv):
             jnp.asarray(device_indices, dtype=jnp.int32)
             for device_indices in self.agent_device_indices
         )
+        self.agent_controllable_device_indices = tuple(
+            agent_controllable_device_indices
+        )
+        self.agent_controllable_device_indices_jax = tuple(
+            jnp.asarray(device_indices, dtype=jnp.int32)
+            for device_indices in self.agent_controllable_device_indices
+        )
         self.agent_device_types = tuple(agent_device_types)
         self.agent_device_names = tuple(agent_device_names)
         self.device_to_agent = device_to_agent
+        self.num_agents = num_control_agents
+        self.agents = list(agent_names)
         self.agent_action_dims = tuple(
-            len(device_indices) for device_indices in self.agent_device_indices
+            len(device_indices)
+            for device_indices in self.agent_controllable_device_indices
         )
 
         # HEMS replaces the three-phase feeder with an aggregate substation cap.
@@ -198,14 +216,18 @@ class HEMS(DistNetEnv):
         self.device_net_indices = jnp.asarray(
             resolved_device_net_indices, dtype=jnp.int32
         )
-        type_to_code = {"battery": 0, "heat_pump": 1, "gen": 2}
+        type_to_code = {
+            "battery": 0,
+            "heat_pump": 1,
+            "gen": 2,
+            "demand": 3,
+            "solar": 4,
+        }
         self.device_type_codes = jnp.asarray(
             [type_to_code[a_type] for a_type in self.device_types_list],
             dtype=jnp.int32,
         )
 
-        self.num_agents = num_control_agents
-        self.agents = list(agent_names)
         self.action_spaces = {
             agent: Box(-1, 1, (self.agent_action_dims[agent_idx],))
             for agent_idx, agent in enumerate(self.agents)
@@ -217,10 +239,15 @@ class HEMS(DistNetEnv):
         )
         self.agent_type_codes = tuple(
             self.device_type_codes[device_indices]
-            for device_indices in self.agent_device_indices_jax
+            for device_indices in self.agent_controllable_device_indices_jax
         )
         self.agent_types_list = [
-            "+".join(device_types) for device_types in self.agent_device_types
+            "+".join(
+                device_type
+                for device_type in device_types
+                if device_type in self.CONTROLLABLE_DEVICE_TYPES
+            )
+            for device_types in self.agent_device_types
         ]
         self.device_owner_names = [
             self.agents[int(self.device_to_agent[device_idx])]
@@ -236,6 +263,12 @@ class HEMS(DistNetEnv):
         self.n_bat = int(self.bat_indices.shape[0])
         self.n_hp = int(self.hp_indices.shape[0])
         self.n_gen = int(self.gen_indices.shape[0])
+        self.n_demand = int(self.demand_indices.shape[0])
+        self.n_solar = int(self.solar_indices.shape[0])
+        self.mean_power_scale = jnp.maximum(
+            self.max_power_list[self.controllable_indices].mean(),
+            jnp.asarray(1e-6, dtype=jnp.float32),
+        )
 
         # --- 5) Publish the trainer-facing constraint interface --------------
         self.agent_constraint_names = [
@@ -287,8 +320,8 @@ class HEMS(DistNetEnv):
     ) -> State:
         # Input shapes:
         # t, step_count: scalar ints
-        # soc, indoor_temp, gen_p, outdoor_temp, demand, solar, p_imp, p_exp:
-        # float32 (D,)
+        # soc, indoor_temp, gen_p, outdoor_temp, demand, solar: float32 (D,)
+        # p_imp, p_exp: float32 (A,)
         # sub_power, voltage summaries, line_load: scalar float32
         dtype = jnp.float32
         return State(
@@ -311,11 +344,6 @@ class HEMS(DistNetEnv):
             p_imp=jnp.asarray(p_imp, dtype=dtype),
             p_exp=jnp.asarray(p_exp, dtype=dtype),
             episode_length=self.episode_length,
-            soc_t_penalty_coeff=self.soc_t_penalty_coeff,
-            soc_end_penalty_coeff=self.soc_end_penalty_coeff,
-            ramp_penalty_coeff=self.ramp_penalty_coeff,
-            temp_t_penalty_coeff=self.temp_t_penalty_coeff,
-            temp_end_penalty_coeff=self.temp_end_penalty_coeff,
             voltage_penalty_coeff=jnp.asarray(0.0, dtype=dtype),
             overflow_penalty_coeff=jnp.asarray(
                 self.env_params.overflow_penalty_coeff,
@@ -340,89 +368,44 @@ class HEMS(DistNetEnv):
         substation-capacity block.
         """
         del key
+        # Fixed protocol:
+        # non-controllable block batch -> controllable batches:
+        # battery -> heat pump -> generator -> network.
+        buffers = self._run_non_controllable_blocks(state)
         raw_action_batch = self._agent_actions_to_device_actions(actions)
-
-        next_soc = state.soc
-        next_indoor_temp = state.indoor_temp
-        next_gen_p = state.gen_p_prev
-        buffers = self._init_step_buffers()
-        bat_idc = self.bat_indices if self.batched_batteries is not None else None
-        hp_idc = self.hp_indices if self.batched_heat_pumps is not None else None
-        gen_idc = self.gen_indices if self.batched_gens is not None else None
-
-        next_soc, buffers, res_bat = self._run_typed_block(
-            batched_block=self.batched_batteries,
-            block_cls=BlockBattery,
-            device_idx=bat_idc,
-            next_state_array=next_soc,
-            state=state,
-            raw_action_batch=raw_action_batch,
-            buffers=buffers,
+        device_step = self._run_controllable_blocks(
+            state,
+            raw_action_batch,
+            buffers,
         )
-        next_indoor_temp, buffers, res_hp = self._run_typed_block(
-            batched_block=self.batched_heat_pumps,
-            block_cls=BlockHeatPump,
-            device_idx=hp_idc,
-            next_state_array=next_indoor_temp,
-            state=state,
-            raw_action_batch=raw_action_batch,
-            buffers=buffers,
-        )
-        next_gen_p, buffers, res_gen = self._run_typed_block(
-            batched_block=self.batched_gens,
-            block_cls=BlockGen,
-            device_idx=gen_idc,
-            next_state_array=next_gen_p,
-            state=state,
-            raw_action_batch=raw_action_batch,
-            buffers=buffers,
-        )
+        buffers = device_step.buffers
 
-        agent_net_load_contribs = self._sum_devices_to_agents(buffers.net_load_contribs)
-        res_network = self.network.step(state, agent_net_load_contribs)
+        agent_metrics = self._aggregate_agent_step(state, buffers)
+        agent_raw_cost = agent_metrics.raw_cost
+        res_network = self.network.step(state, agent_metrics.net_load)
         substation_power, _, _ = res_network.next_phys_state
         total_raw_substation_vio_kW = res_network.raw_substation_power_vio
         normalised_substation_vio = res_network.normalised_substation_power_vio
 
-        # Each device is billed against its own configured tariff before costs
-        # are aggregated to agent order.
-        device_energy_cost = (
-            jax.nn.relu(buffers.net_load_contribs) * state.p_imp
-            - jax.nn.relu(-buffers.net_load_contribs) * state.p_exp
-        ) * self.dt
-        agent_energy_cost = self._sum_devices_to_agents(device_energy_cost)
-        agent_local_raw_cost = self._sum_devices_to_agents(buffers.local_raw_cost)
-        agent_raw_cost = (agent_local_raw_cost + agent_energy_cost).astype(jnp.float32)
+        agent_normalised_soc_vio = agent_metrics.normalised_soc_vio
+        agent_normalised_end_soc_vio = agent_metrics.normalised_end_soc_vio
+        agent_normalised_temp_vio = agent_metrics.normalised_temp_vio
+        agent_normalised_end_temp_vio = agent_metrics.normalised_end_temp_vio
+        agent_normalised_ramp_vio = agent_metrics.normalised_ramp_vio
 
-        agent_normalised_soc_vio = self._sum_devices_to_agents(
-            buffers.normalised_soc_vio
+        raw_vios = self._aggregate_raw_violations(
+            bat_idx=self.bat_indices,
+            bat_result=device_step.battery_result,
+            hp_idx=self.hp_indices,
+            hp_result=device_step.heat_pump_result,
+            gen_idx=self.gen_indices,
+            gen_result=device_step.generator_result,
         )
-        agent_normalised_end_soc_vio = self._sum_devices_to_agents(
-            buffers.normalised_end_soc_vio
-        )
-        agent_normalised_temp_vio = self._sum_devices_to_agents(
-            buffers.normalised_temp_vio
-        )
-        agent_normalised_end_temp_vio = self._sum_devices_to_agents(
-            buffers.normalised_end_temp_vio
-        )
-        agent_normalised_ramp_vio = self._sum_devices_to_agents(
-            buffers.normalised_ramp_vio
-        )
-
-        raw_vios = self._build_raw_violation_buffers(
-            bat_idx=bat_idc,
-            bat_result=res_bat,
-            hp_idx=hp_idc,
-            hp_result=res_hp,
-            gen_idx=gen_idc,
-            gen_result=res_gen,
-        )
-        agent_raw_soc_vio = self._sum_devices_to_agents(raw_vios.soc_step)
-        agent_raw_end_soc_vio = self._sum_devices_to_agents(raw_vios.soc_end)
-        agent_raw_temp_vio = self._sum_devices_to_agents(raw_vios.temp_step)
-        agent_raw_end_temp_vio = self._sum_devices_to_agents(raw_vios.temp_end)
-        agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
+        agent_raw_soc_vio = raw_vios.soc_step
+        agent_raw_end_soc_vio = raw_vios.soc_end
+        agent_raw_temp_vio = raw_vios.temp_step
+        agent_raw_end_temp_vio = raw_vios.temp_end
+        agent_raw_ramp_vio = raw_vios.ramp
 
         # Expand only the next compact step; episode time series stay outside State.
         next_exogenous = self._global_exogenous_from_episode_step(next_episode_step)
@@ -430,9 +413,9 @@ class HEMS(DistNetEnv):
         next_state = self._build_state(
             t=state.t + 1,
             step_count=state.step_count + 1,
-            soc=next_soc,
-            indoor_temp=next_indoor_temp,
-            gen_p=next_gen_p,
+            soc=device_step.next_soc,
+            indoor_temp=device_step.next_indoor_temp,
+            gen_p=device_step.next_gen_p,
             outdoor_temp=next_exogenous.outdoor_temp,
             sub_power=substation_power,
             v_min_A=v_const,
@@ -452,13 +435,9 @@ class HEMS(DistNetEnv):
         dones = {a: done for a in self.agents}
         dones["__all__"] = done
 
-        mean_power_scale = jnp.maximum(
-            self.max_power_list.mean(),
-            jnp.asarray(1e-6, dtype=jnp.float32),
-        )
         infos = {
             "normalised": {
-                "agent_costs": (agent_raw_cost / mean_power_scale * 200).astype(
+                "agent_costs": (agent_raw_cost / self.mean_power_scale * 200).astype(
                     jnp.float32
                 ),
                 "agent_constraints": {
@@ -494,99 +473,3 @@ class HEMS(DistNetEnv):
             voltage_obs=jnp.ones(self.num_devices, dtype=jnp.float32),
         )
         return obs_dict, next_state, {}, dones, infos
-
-    def get_obs(self, state: State, voltage_obs: chex.Array) -> dict[str, chex.Array]:
-        t_safe = jnp.minimum(state.t, self.episode_length - 1)
-        curr_demand = state.demand
-        curr_solar = state.solar
-        curr_outdoor_temp = state.outdoor_temp
-        curr_p_imp = state.p_imp
-        curr_p_exp = state.p_exp
-        remaining_steps = (
-            jnp.maximum(
-                jnp.asarray(1.0, dtype=jnp.float32),
-                jnp.asarray(self.episode_length - t_safe, dtype=jnp.float32),
-            )
-            / self.episode_length
-        )
-
-        norm_resource = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        urgency = jnp.zeros(self.num_devices, dtype=jnp.float32)
-        caps = self.capacity_list + 1e-5
-        pmaxs = self.max_power_list + 1e-5
-        net_demand_raw = curr_demand - curr_solar
-
-        if self.batched_batteries is not None:
-            b_idx = self.bat_indices
-            bat_targets = jnp.asarray(
-                self.batched_batteries.end_soc_target, dtype=jnp.float32
-            )
-            norm_resource = norm_resource.at[b_idx].set(state.soc[b_idx] / caps[b_idx])
-            urgency = urgency.at[b_idx].set(
-                (bat_targets - state.soc[b_idx]) / remaining_steps / (caps[b_idx] / 2)
-            )
-
-        if self.batched_heat_pumps is not None:
-            h_idx = self.hp_indices
-            hp_targets = jnp.asarray(
-                self.batched_heat_pumps.end_temp_target, dtype=jnp.float32
-            )
-            temp_dev = (state.indoor_temp[h_idx] - self.hp_setpoint_list[h_idx]) / (
-                self.hp_deadband_list[h_idx] + 1e-5
-            )
-            norm_resource = norm_resource.at[h_idx].set(temp_dev)
-            urgency = urgency.at[h_idx].set(
-                (hp_targets - state.indoor_temp[h_idx])
-                / remaining_steps
-                / (self.hp_deadband_list[h_idx] + 1e-5)
-            )
-
-        if self.batched_gens is not None:
-            g_idx = self.gen_indices
-            norm_resource = norm_resource.at[g_idx].set(
-                state.gen_p_prev[g_idx] / pmaxs[g_idx]
-            )
-
-        net_demand_norm = (net_demand_raw - self.net_demand_min) / (
-            self.net_demand_max - self.net_demand_min + 1e-5
-        )
-        curr_p_imp_norm = (curr_p_imp - self.import_price_min) / (
-            self.import_price_max - self.import_price_min + 1e-5
-        )
-        curr_p_exp_norm = (curr_p_exp - self.export_price_min) / (
-            self.export_price_max - self.export_price_min + 1e-5
-        )
-        curr_outdoor_temp_norm = (curr_outdoor_temp - self.outdoor_temp_min) / (
-            self.outdoor_temp_max - self.outdoor_temp_min + 1e-5
-        )
-        t_norm = jnp.broadcast_to(
-            jnp.asarray(t_safe, dtype=jnp.float32)
-            / jnp.asarray(self.episode_length, dtype=jnp.float32),
-            (self.num_devices,),
-        )
-        voltage_half_band = jnp.maximum(
-            jnp.asarray(
-                (self.env_params.v_max - self.env_params.v_min) / 2.0,
-                dtype=jnp.float32,
-            ),
-            jnp.asarray(1e-6, dtype=jnp.float32),
-        )
-        v_local_norm = (
-            jnp.asarray(voltage_obs, dtype=jnp.float32) - 1.0
-        ) / voltage_half_band
-
-        obs_vecs = jnp.stack(
-            [
-                t_norm,
-                norm_resource,
-                net_demand_norm,
-                curr_p_imp_norm,
-                curr_p_exp_norm,
-                curr_outdoor_temp_norm,
-                urgency,
-                v_local_norm,
-            ],
-            axis=-1,
-        ).astype(jnp.float32)
-        agent_obs = self._build_agent_obs(obs_vecs)
-        return {a: agent_obs[i] for i, a in enumerate(self.agents)}

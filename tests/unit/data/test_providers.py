@@ -1,16 +1,26 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+import sageflex.data.profile_data as profile_data_module
 import sageflex.data.providers as providers_module
-from sageflex.data.device_data import DEVICE_DATA_SCHEMA
 from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
 
 
+GROUP_SCHEMAS = {
+    "agent": {
+        "import_price": "import_price__GBP_per_kWh",
+        "export_price": "export_price__GBP_per_kWh",
+    },
+    "demand": {"demand": "demand__unitless"},
+    "solar": {"solar": "solar__unitless"},
+    "heat_pump": {"outdoor_temp": "outdoor_temp__degC"},
+}
 _SIGNAL_OFFSETS = {
     "import_price": 0.0,
     "export_price": 10.0,
@@ -19,90 +29,159 @@ _SIGNAL_OFFSETS = {
     "outdoor_temp": 40.0,
 }
 
+ProviderConfig = tuple[
+    list[dict],
+    dict[str, object],
+]
+
 
 def _agents() -> list[dict]:
-    """Return devices interleaved by type in global config order."""
+    """Return data-backed and static devices interleaved in global order."""
     return [
         {
             "agent_name": "home_0",
             "devices": [
-                {"type": "battery", "device_name": "battery_main"},
-                {"type": "heat_pump", "device_name": "heat_pump_main"},
+                {"type": "battery", "device_name": "battery"},
+                {
+                    "type": "demand",
+                    "device_name": "demand",
+                    "peak_power_kW": 4.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar",
+                    "peak_power_kW": 3.0,
+                },
+                {"type": "heat_pump", "device_name": "heat_pump"},
             ],
         },
         {
             "agent_name": "home_1",
             "devices": [
                 {"type": "gen", "device_name": "generator"},
-                {"type": "battery", "device_name": "battery_main"},
-                {"type": "heat_pump", "device_name": "heat_pump_main"},
+                {
+                    "type": "demand",
+                    "device_name": "demand",
+                    "peak_power_kW": 5.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar",
+                    "peak_power_kW": 2.0,
+                },
+                {"type": "battery", "device_name": "battery"},
+                {"type": "heat_pump", "device_name": "heat_pump"},
             ],
         },
     ]
 
 
-def _write_device_csv(
+def _write_profile_csv(
     path: Path,
     *,
-    device_type: str,
-    device_values: dict[str, float],
-    num_steps: int = 12,
+    id_column: str,
+    schema: dict[str, str],
+    source_values: dict[str, float],
+    num_steps: int,
 ) -> None:
     rows: list[dict[str, float | int | str]] = []
-    for device_id, base_value in device_values.items():
+    for source_id, base_value in source_values.items():
         for time_idx in range(num_steps):
             row: dict[str, float | int | str] = {
                 "time_idx": time_idx,
-                "device_id": device_id,
+                id_column: source_id,
             }
-            for signal_name, column_name in DEVICE_DATA_SCHEMA[
-                device_type
-            ].items():
-                row[column_name] = (
-                    base_value + _SIGNAL_OFFSETS[signal_name] + time_idx
-                )
+            for signal_name, column_name in schema.items():
+                value = base_value + _SIGNAL_OFFSETS[signal_name] + time_idx
+                if signal_name in {"demand", "solar"}:
+                    value /= 1000.0
+                row[column_name] = value
             rows.append(row)
     pd.DataFrame(rows).to_csv(path, index=False)
 
 
-@pytest.fixture
-def mixed_config(tmp_path: Path) -> tuple[list[dict], dict[str, dict]]:
-    battery_path = tmp_path / "battery.csv"
+def _make_config(tmp_path: Path, *, num_steps: int = 12) -> ProviderConfig:
+    agent_path = tmp_path / "agent.csv"
+    demand_path = tmp_path / "demand.csv"
+    solar_path = tmp_path / "solar.csv"
     heat_pump_path = tmp_path / "heat_pump.csv"
-    gen_path = tmp_path / "gen.csv"
-    _write_device_csv(
-        battery_path,
-        device_type="battery",
-        device_values={"battery_z": 200.0, "battery_a": 100.0},
+
+    _write_profile_csv(
+        agent_path,
+        id_column="agent_id",
+        schema=GROUP_SCHEMAS["agent"],
+        source_values={"tariff_z": 200.0, "tariff_a": 100.0},
+        num_steps=num_steps,
     )
-    _write_device_csv(
+    _write_profile_csv(
+        demand_path,
+        id_column="device_id",
+        schema=GROUP_SCHEMAS["demand"],
+        source_values={"demand_z": 400.0, "demand_a": 300.0},
+        num_steps=num_steps,
+    )
+    _write_profile_csv(
+        solar_path,
+        id_column="device_id",
+        schema=GROUP_SCHEMAS["solar"],
+        source_values={"solar_z": 150.0, "solar_a": 50.0},
+        num_steps=num_steps,
+    )
+    _write_profile_csv(
         heat_pump_path,
-        device_type="heat_pump",
-        device_values={"hp_z": 400.0, "hp_a": 300.0},
+        id_column="device_id",
+        schema=GROUP_SCHEMAS["heat_pump"],
+        source_values={"hp_z": 400.0, "hp_a": 300.0},
+        num_steps=num_steps,
     )
-    _write_device_csv(
-        gen_path,
-        device_type="gen",
-        device_values={"gen_a": 500.0},
-    )
-    device_data = {
-        "battery": {"path": battery_path, "shared": False},
-        "heat_pump": {"path": heat_pump_path, "shared": True},
-        "gen": {"path": gen_path, "shared": False},
+    manifest = {
+        "schema_version": "0.2.0",
+        "dataset_id": "provider-test-data",
+        "time_axis": {"column": "time_idx", "step": 1},
+        "groups": {
+            group_name: {
+                "file": f"{group_name}.csv",
+                "id_column": (
+                    "agent_id" if group_name == "agent" else "device_id"
+                ),
+                "signals": schema,
+            }
+            for group_name, schema in GROUP_SCHEMAS.items()
+        },
     }
-    return _agents(), device_data
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(manifest),
+        encoding="utf-8",
+    )
+    return (
+        _agents(),
+        {
+            "path": tmp_path,
+            "shared": {
+                "agent": False,
+                "demand": False,
+                "solar": True,
+                "heat_pump": True,
+            },
+        },
+    )
+
+
+@pytest.fixture
+def mixed_config(tmp_path: Path) -> ProviderConfig:
+    return _make_config(tmp_path)
 
 
 def _build_provider(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
     *,
     data_storage: str = "memory",
     episodes_per_batch: int = 2,
 ) -> GrainEpisodeProvider:
-    agent_configs, device_data = mixed_config
+    agent_configs, profile_data = mixed_config
     return GrainEpisodeProvider(
         agent_configs=agent_configs,
-        device_data=device_data,
+        profile_data=profile_data,
         episode_length=4,
         episodes_per_batch=episodes_per_batch,
         test_prop=0.0,
@@ -114,18 +193,18 @@ def _build_provider(
 
 def _assert_same_tree_and_values(left: dict, right: dict) -> None:
     assert set(left) == set(right)
-    for device_type in left:
-        assert set(left[device_type]) == set(right[device_type])
-        for signal_name in left[device_type]:
+    for group_name in left:
+        assert set(left[group_name]) == set(right[group_name])
+        for signal_name in left[group_name]:
             np.testing.assert_array_equal(
-                np.asarray(left[device_type][signal_name]),
-                np.asarray(right[device_type][signal_name]),
+                np.asarray(left[group_name][signal_name]),
+                np.asarray(right[group_name][signal_name]),
             )
 
 
 @pytest.mark.parametrize("episodes_per_batch", [2, 5])
 def test_compact_batches_are_nested_fixed_size_and_infinite(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
     episodes_per_batch: int,
 ) -> None:
     provider = _build_provider(
@@ -136,94 +215,104 @@ def test_compact_batches_are_nested_fixed_size_and_infinite(
         iterator = iter(provider)
         for _ in range(5):
             batch = next(iterator)
-            assert set(batch) == {"battery", "heat_pump", "gen"}
-            assert set(batch["battery"]) == {
+            assert set(batch) == {"agent", "demand", "solar", "heat_pump"}
+            assert set(batch["agent"]) == {
                 "import_price",
                 "export_price",
-                "demand",
-                "solar",
             }
-            assert set(batch["heat_pump"]) == {
-                "import_price",
-                "export_price",
-                "demand",
-                "solar",
-                "outdoor_temp",
-            }
-            assert set(batch["gen"]) == {
-                "import_price",
-                "export_price",
-                "demand",
-                "solar",
-            }
-            assert batch["battery"]["demand"].shape == (
-                episodes_per_batch,
-                2,
-                4,
-            )
-            assert batch["heat_pump"]["demand"].shape == (
-                episodes_per_batch,
-                1,
-                4,
-            )
-            assert batch["heat_pump"]["outdoor_temp"].shape == (
-                episodes_per_batch,
-                1,
-                4,
-            )
-            assert batch["gen"]["demand"].shape == (
-                episodes_per_batch,
-                1,
-                4,
-            )
-            for type_signals in batch.values():
-                for values in type_signals.values():
-                    assert values.dtype == np.float32
+            assert set(batch["demand"]) == {"demand"}
+            assert set(batch["solar"]) == {"solar"}
+            assert set(batch["heat_pump"]) == {"outdoor_temp"}
 
-        # Interleaved configured-device mappings are static provider metadata.
+            expected_shapes = {
+                ("agent", "import_price"): (episodes_per_batch, 2, 4),
+                ("agent", "export_price"): (episodes_per_batch, 2, 4),
+                ("demand", "demand"): (episodes_per_batch, 2, 4),
+                ("solar", "solar"): (episodes_per_batch, 1, 4),
+                ("heat_pump", "outdoor_temp"): (
+                    episodes_per_batch,
+                    1,
+                    4,
+                ),
+            }
+            for (group_name, signal_name), expected_shape in expected_shapes.items():
+                values = batch[group_name][signal_name]
+                assert values.dtype == np.float32
+                assert values.shape == expected_shape
+
+        assert provider.num_agents == 2
+        assert provider.num_devices == 9
+        assert provider.agent_signature == ("home_0", "home_1")
+        assert provider.device_signature == (
+            ("home_0", "battery", "battery", 1.0),
+            ("home_0", "demand", "demand", 4.0),
+            ("home_0", "solar", "solar", 3.0),
+            ("home_0", "heat_pump", "heat_pump", 1.0),
+            ("home_1", "generator", "gen", 1.0),
+            ("home_1", "demand", "demand", 5.0),
+            ("home_1", "solar", "solar", 2.0),
+            ("home_1", "battery", "battery", 1.0),
+            ("home_1", "heat_pump", "heat_pump", 1.0),
+        )
         np.testing.assert_array_equal(
-            provider.device_layouts["battery"]["device_indices"],
-            np.asarray([0, 3], dtype=np.int32),
+            provider.agent_layout["source_indices"],
+            np.asarray([0, 1], dtype=np.int32),
+        )
+        np.testing.assert_array_equal(
+            provider.device_layouts["demand"]["device_indices"],
+            np.asarray([1, 5], dtype=np.int32),
+        )
+        np.testing.assert_array_equal(
+            provider.device_layouts["solar"]["device_indices"],
+            np.asarray([2, 6], dtype=np.int32),
         )
         np.testing.assert_array_equal(
             provider.device_layouts["heat_pump"]["device_indices"],
-            np.asarray([1, 4], dtype=np.int32),
+            np.asarray([3, 8], dtype=np.int32),
         )
+        assert set(provider.device_layouts).isdisjoint({"battery", "gen"})
         assert all(
-            mapping_name not in type_signals
-            for type_signals in batch.values()
-            for mapping_name in ("device_indices", "source_indices", "source_ids")
+            mapping_name not in group_signals
+            for group_signals in batch.values()
+            for mapping_name in (
+                "device_indices",
+                "source_indices",
+                "source_ids",
+            )
         )
     finally:
         provider.close()
 
 
 def test_batch_larger_than_split_reads_every_episode_before_repeating(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
 ) -> None:
     provider = _build_provider(mixed_config, episodes_per_batch=5)
     try:
         batch = next(iter(provider))
-        # The train split has three four-step episodes. Grain repeats the
-        # iterator-level permutation, so a five-episode batch includes all three.
-        episode_starts = np.asarray(batch["battery"]["demand"])[:, 0, 0]
-        assert set(episode_starts.tolist()) == {120.0, 124.0, 128.0}
+        # Three four-step episodes exist, so one five-row batch contains all
+        # episode starts before the fixed shuffled cycle repeats.
+        episode_starts = np.asarray(batch["demand"]["demand"])[:, 0, 0]
+        np.testing.assert_allclose(
+            np.unique(episode_starts),
+            np.asarray([0.32, 0.324, 0.328], dtype=np.float32),
+        )
     finally:
         provider.close()
 
 
 def test_iterator_repeats_one_shuffled_split_cycle(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
 ) -> None:
     provider = _build_provider(mixed_config, episodes_per_batch=2)
     try:
         iterator = iter(provider)
         first_cycle = [
-            np.asarray(next(iterator)["battery"]["demand"])
+            np.asarray(next(iterator)["demand"]["demand"])
             for _ in range(3)
         ]
         second_cycle = [
-            np.asarray(next(iterator)["battery"]["demand"])
+            np.asarray(next(iterator)["demand"]["demand"])
             for _ in range(3)
         ]
 
@@ -238,7 +327,7 @@ def test_iterator_repeats_one_shuffled_split_cycle(
 
 
 def test_provider_batches_before_starting_grain_iteration(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def fail_slow_transform(*args, **kwargs):
@@ -259,13 +348,14 @@ def test_provider_batches_before_starting_grain_iteration(
     provider = _build_provider(mixed_config, episodes_per_batch=5)
     try:
         batch = next(iter(provider))
-        assert batch["battery"]["demand"].shape == (5, 2, 4)
+        assert batch["agent"]["import_price"].shape == (5, 2, 4)
+        assert batch["demand"]["demand"].shape == (5, 2, 4)
     finally:
         provider.close()
 
 
 def test_get_episode_returns_split_relative_compact_tree(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
 ) -> None:
     provider = _build_provider(mixed_config)
     try:
@@ -275,9 +365,9 @@ def test_get_episode_returns_split_relative_compact_tree(
 
         episode = provider.get_episode(0, split="train")
 
-        for device_type, type_signals in provider.signal_data.items():
-            for signal_name, source_values in type_signals.items():
-                values = episode[device_type][signal_name]
+        for group_name, group_signals in provider.signal_data.items():
+            for signal_name, source_values in group_signals.items():
+                values = episode[group_name][signal_name]
                 assert values.dtype == np.float32
                 assert values.flags.c_contiguous
                 np.testing.assert_array_equal(
@@ -288,27 +378,48 @@ def test_get_episode_returns_split_relative_compact_tree(
         provider.close()
 
 
-def test_normalization_stats_expand_compact_profiles_in_global_device_order(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+def test_normalization_stats_use_agent_and_global_device_shapes(
+    mixed_config: ProviderConfig,
 ) -> None:
     provider = _build_provider(mixed_config)
     try:
         stats = provider.get_normalization_stats("train")
 
         expected = {
-            "import_price_min": [100.0, 300.0, 500.0, 200.0, 300.0],
-            "import_price_max": [111.0, 311.0, 511.0, 211.0, 311.0],
-            "export_price_min": [110.0, 310.0, 510.0, 210.0, 310.0],
-            "export_price_max": [121.0, 321.0, 521.0, 221.0, 321.0],
-            "net_demand_min": [-10.0, -10.0, -10.0, -10.0, -10.0],
-            "net_demand_max": [-10.0, -10.0, -10.0, -10.0, -10.0],
-            "outdoor_temp_min": [0.0, 340.0, 0.0, 0.0, 340.0],
-            "outdoor_temp_max": [0.0, 351.0, 0.0, 0.0, 351.0],
+            "import_price_min": [100.0, 200.0],
+            "import_price_max": [111.0, 211.0],
+            "export_price_min": [110.0, 210.0],
+            "export_price_max": [121.0, 221.0],
+            "net_demand_min": [1.04, 1.94],
+            "net_demand_max": [1.051, 1.973],
+            "outdoor_temp_min": [
+                0.0,
+                0.0,
+                0.0,
+                340.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                340.0,
+            ],
+            "outdoor_temp_max": [
+                0.0,
+                0.0,
+                0.0,
+                351.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                351.0,
+            ],
         }
         assert set(stats) == set(expected)
         for name, expected_values in expected.items():
+            expected_shape = (9,) if name.startswith("outdoor_temp") else (2,)
             assert stats[name].dtype == np.float32
-            assert stats[name].shape == (5,)
+            assert stats[name].shape == expected_shape
             np.testing.assert_allclose(
                 np.asarray(stats[name]),
                 np.asarray(expected_values, dtype=np.float32),
@@ -318,23 +429,26 @@ def test_normalization_stats_expand_compact_profiles_in_global_device_order(
 
 
 def test_memory_and_disk_storage_have_identical_trees_and_values(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
 ) -> None:
     memory = _build_provider(mixed_config, data_storage="memory")
     disk = _build_provider(mixed_config, data_storage="disk")
-    assert disk._temporary_directory is not None
-    temporary_path = Path(disk._temporary_directory.name)
+    cache_path = disk.profile_cache_path
 
     try:
+        assert memory.profile_cache_hit is False
+        assert disk.profile_cache_hit is True
+        assert memory.profile_cache_path == cache_path
+        assert cache_path.is_dir()
         assert all(
             not isinstance(values, np.memmap)
-            for type_signals in memory.signal_data.values()
-            for values in type_signals.values()
+            for group_signals in memory.signal_data.values()
+            for values in group_signals.values()
         )
         assert all(
             isinstance(values, np.memmap)
-            for type_signals in disk.signal_data.values()
-            for values in type_signals.values()
+            for group_signals in disk.signal_data.values()
+            for values in group_signals.values()
         )
         _assert_same_tree_and_values(memory.signal_data, disk.signal_data)
         _assert_same_tree_and_values(
@@ -349,19 +463,115 @@ def test_memory_and_disk_storage_have_identical_trees_and_values(
         memory.close()
         disk.close()
 
-    assert not temporary_path.exists()
+    assert cache_path.is_dir()
     disk.close()
 
 
+def test_profile_cache_hit_does_not_read_csv_rows(
+    mixed_config: ProviderConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _build_provider(mixed_config, data_storage="memory")
+    cache_path = first.profile_cache_path
+    first.close()
+
+    def fail_csv_load(**_: object) -> None:
+        raise AssertionError("A cache hit must not parse profile CSV rows.")
+
+    monkeypatch.setattr(profile_data_module, "_load_profile_csv", fail_csv_load)
+    second = _build_provider(mixed_config, data_storage="disk")
+    try:
+        assert second.profile_cache_hit is True
+        assert second.profile_cache_path == cache_path
+    finally:
+        second.close()
+
+
+def test_profile_cache_invalidates_when_source_csv_changes(
+    mixed_config: ProviderConfig,
+) -> None:
+    agent_configs, profile_data = mixed_config
+    first = _build_provider(mixed_config, data_storage="memory")
+    first_cache_path = first.profile_cache_path
+    first_value = float(first.signal_data["demand"]["demand"][0, 0])
+    first.close()
+
+    demand_path = Path(profile_data["path"]) / "demand.csv"
+    frame = pd.read_csv(demand_path)
+    first_source_row = (frame["device_id"] == "demand_a") & (
+        frame["time_idx"] == 0
+    )
+    frame.loc[first_source_row, "demand__unitless"] = first_value + 0.123456
+    frame.to_csv(demand_path, index=False)
+
+    second = _build_provider(
+        (agent_configs, profile_data),
+        data_storage="memory",
+    )
+    try:
+        assert second.profile_cache_hit is False
+        assert second.profile_cache_path != first_cache_path
+        assert second.profile_cache_path.is_dir()
+        assert float(second.signal_data["demand"]["demand"][0, 0]) != first_value
+    finally:
+        second.close()
+
+
+def test_corrupt_profile_cache_fails_without_csv_fallback(
+    mixed_config: ProviderConfig,
+) -> None:
+    first = _build_provider(mixed_config, data_storage="memory")
+    cache_manifest = first.profile_cache_path / "cache.json"
+    first.close()
+    cache_manifest.write_text("{", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        _build_provider(mixed_config, data_storage="memory")
+
+
+def test_cache_publish_accepts_an_identical_concurrent_winner(
+    mixed_config: ProviderConfig,
+) -> None:
+    provider = _build_provider(mixed_config, data_storage="memory")
+    _, profile_data = mixed_config
+    cache_path = Path(profile_data["path"]) / "concurrent-cache"
+    data = (
+        provider.timeline,
+        provider.signal_data,
+        provider.agent_layout,
+        provider.device_layouts,
+        provider.data_assignments,
+        provider.num_devices,
+    )
+    try:
+        profile_data_module._write_profile_cache(
+            cache_path=cache_path,
+            data=data,
+            fingerprint="concurrent-test",
+        )
+        profile_data_module._write_profile_cache(
+            cache_path=cache_path,
+            data=data,
+            fingerprint="concurrent-test",
+        )
+        assert (cache_path / "cache.json").is_file()
+    finally:
+        provider.close()
+
+
 def test_auto_storage_uses_exact_compact_byte_formula(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     num_steps = 12
-    # battery: 4 signals * P=2; shared HP: 5 * P=1; gen: 4 * P=1.
-    expected_bytes = num_steps * (4 * 2 + 5 * 1 + 4 * 1) * np.dtype(
-        np.float32
-    ).itemsize
+    # Two tariff signals with P=2, demand P=2, shared solar P=1,
+    # and shared heat-pump temperature P=1: eight float32 values per timestep.
+    compact_values_per_step = 2 * 2 + 2 + 1 + 1
+    expected_bytes = (
+        num_steps
+        * compact_values_per_step
+        * np.dtype(np.float32).itemsize
+    )
 
     monkeypatch.setattr(
         providers_module,
@@ -374,7 +584,7 @@ def test_auto_storage_uses_exact_compact_byte_formula(
         expected_batch_bytes = (
             memory.episodes_per_batch
             * memory.episode_length
-            * (4 * 2 + 5 * 1 + 4 * 1)
+            * compact_values_per_step
             * np.dtype(np.float32).itemsize
         )
         assert memory.episode_batch_bytes == expected_batch_bytes
@@ -390,6 +600,7 @@ def test_auto_storage_uses_exact_compact_byte_formula(
     disk = _build_provider(mixed_config, data_storage="auto")
     try:
         assert disk.compact_bytes == expected_bytes
+        assert disk.episode_batch_bytes == expected_batch_bytes
         assert disk.data_storage == "disk"
     finally:
         disk.close()
@@ -429,16 +640,16 @@ def test_split_block_counts_are_exact() -> None:
     ],
 )
 def test_nonzero_split_proportions_must_produce_an_episode(
-    mixed_config: tuple[list[dict], dict[str, dict]],
+    mixed_config: ProviderConfig,
     test_prop: float,
     validation_prop: float,
     message: str,
 ) -> None:
-    agent_configs, device_data = mixed_config
+    agent_configs, profile_data = mixed_config
     with pytest.raises(ValueError, match=message):
         GrainEpisodeProvider(
             agent_configs=agent_configs,
-            device_data=device_data,
+            profile_data=profile_data,
             episode_length=4,
             episodes_per_batch=1,
             test_prop=test_prop,
@@ -467,25 +678,15 @@ def test_invalid_split_proportions_fail(
 def test_provider_requires_dataset_length_divisible_by_episode_length(
     tmp_path: Path,
 ) -> None:
-    path = tmp_path / "battery.csv"
-    _write_device_csv(
-        path,
-        device_type="battery",
-        device_values={"battery_0": 1.0},
+    agent_configs, profile_data = _make_config(
+        tmp_path,
         num_steps=5,
     )
 
     with pytest.raises(ValueError, match="must be divisible"):
         GrainEpisodeProvider(
-            agent_configs=[
-                {
-                    "agent_name": "home",
-                    "devices": [
-                        {"type": "battery", "device_name": "battery_main"},
-                    ],
-                }
-            ],
-            device_data={"battery": {"path": path, "shared": True}},
+            agent_configs=agent_configs,
+            profile_data=profile_data,
             episode_length=2,
             episodes_per_batch=1,
         )
@@ -508,7 +709,7 @@ def test_provider_requires_positive_integer_sizes(
     with pytest.raises(ValueError, match=message):
         GrainEpisodeProvider(
             agent_configs=[],
-            device_data={},
+            profile_data={},
             episode_length=episode_length,
             episodes_per_batch=episodes_per_batch,
         )
@@ -518,7 +719,7 @@ def test_provider_rejects_unknown_storage_mode() -> None:
     with pytest.raises(ValueError, match="data_storage"):
         GrainEpisodeProvider(
             agent_configs=[],
-            device_data={},
+            profile_data={},
             episode_length=1,
             episodes_per_batch=1,
             data_storage="cache",

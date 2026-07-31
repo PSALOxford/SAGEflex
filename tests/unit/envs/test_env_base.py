@@ -24,12 +24,14 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
     def __init__(
         self,
         *,
+        num_agents: int,
         num_devices: int,
         episode_length: int,
         device_types: tuple[str, ...] | None = None,
         split_episode_count: int = 3,
     ) -> None:
         super().__init__()
+        self.num_agents = num_agents
         self.num_devices = num_devices
         self.episode_length = episode_length
         self.episodes_per_batch = 1
@@ -39,9 +41,21 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         if len(configured_types) != num_devices:
             raise ValueError("device_types must contain one entry per device.")
 
+        self.agent_layout = {
+            "source_indices": np.arange(num_agents, dtype=np.int32),
+            "source_ids": tuple(
+                f"agent_{source_index}" for source_index in range(num_agents)
+            ),
+        }
+        agent_shape = (1, num_agents, episode_length)
+        self._batch = {
+            "agent": {
+                "import_price": jnp.full(agent_shape, 0.2, dtype=jnp.float32),
+                "export_price": jnp.full(agent_shape, 0.1, dtype=jnp.float32),
+            }
+        }
         self.device_layouts = {}
-        self._batch = {}
-        for device_type in ("battery", "heat_pump", "gen"):
+        for device_type in ("demand", "solar", "heat_pump"):
             device_indices = np.asarray(
                 [
                     device_index
@@ -56,21 +70,21 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
             num_sources = int(device_indices.size)
             # Batch leaves are float32 (B, P_type, T).
             shape = (1, num_sources, episode_length)
+            signal_name = {
+                "demand": "demand",
+                "solar": "solar",
+                "heat_pump": "outdoor_temp",
+            }[device_type]
+            fill_value = 15.0 if device_type == "heat_pump" else 1.0
             type_batch = {
-                "import_price": jnp.full(shape, 0.2, dtype=jnp.float32),
-                "export_price": jnp.full(shape, 0.1, dtype=jnp.float32),
-                "demand": jnp.full(shape, 1.0, dtype=jnp.float32),
-                "solar": jnp.zeros(shape, dtype=jnp.float32),
+                signal_name: jnp.full(shape, fill_value, dtype=jnp.float32)
             }
-            if device_type == "heat_pump":
-                type_batch["outdoor_temp"] = jnp.full(
-                    shape, 15.0, dtype=jnp.float32
-                )
 
             self._batch[device_type] = type_batch
             self.device_layouts[device_type] = {
                 "device_indices": device_indices,
                 "source_indices": np.arange(num_sources, dtype=np.int32),
+                "profile_scales": np.ones(num_sources, dtype=np.float32),
                 "source_ids": tuple(
                     f"{device_type}_{source_index}"
                     for source_index in range(num_sources)
@@ -89,32 +103,77 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
 
     def get_normalization_stats(self, split: str | None = None):
         del split
-        zeros = jnp.zeros((self.num_devices,), dtype=jnp.float32)
-        ones = jnp.ones((self.num_devices,), dtype=jnp.float32)
+        agent_zeros = jnp.zeros((self.num_agents,), dtype=jnp.float32)
+        agent_ones = jnp.ones((self.num_agents,), dtype=jnp.float32)
+        device_zeros = jnp.zeros((self.num_devices,), dtype=jnp.float32)
+        device_ones = jnp.ones((self.num_devices,), dtype=jnp.float32)
         return {
-            "import_price_min": zeros,
-            "import_price_max": ones,
-            "export_price_min": zeros,
-            "export_price_max": ones,
-            "net_demand_min": zeros,
-            "net_demand_max": ones,
-            "outdoor_temp_min": zeros,
-            "outdoor_temp_max": ones,
+            "import_price_min": agent_zeros,
+            "import_price_max": agent_ones,
+            "export_price_min": agent_zeros,
+            "export_price_max": agent_ones,
+            "net_demand_min": agent_zeros,
+            "net_demand_max": agent_ones,
+            "outdoor_temp_min": device_zeros,
+            "outdoor_temp_max": device_ones,
         }
 
 
 def _provider(
+    num_agents: int,
     num_devices: int,
     episode_length: int = 24,
     device_types: tuple[str, ...] | None = None,
     split_episode_count: int = 3,
 ) -> BaseEpisodeProvider:
     return _ArrayEpisodeProvider(
+        num_agents=num_agents,
         num_devices=num_devices,
         episode_length=episode_length,
         device_types=device_types,
         split_episode_count=split_episode_count,
     )
+
+
+def _provider_for(
+    agent_configs: list[dict],
+    episode_length: int = 24,
+    split_episode_count: int = 3,
+) -> BaseEpisodeProvider:
+    flat_devices = [
+        (str(agent["agent_name"]), device)
+        for agent in agent_configs
+        for device in agent["devices"]
+    ]
+    provider = _provider(
+        num_agents=len(agent_configs),
+        num_devices=len(flat_devices),
+        episode_length=episode_length,
+        device_types=tuple(str(device["type"]) for _, device in flat_devices),
+        split_episode_count=split_episode_count,
+    )
+    provider.agent_signature = tuple(
+        str(agent["agent_name"]) for agent in agent_configs
+    )
+    provider.device_signature = tuple(
+        (
+            agent_name,
+            str(device["device_name"]),
+            str(device["type"]),
+            float(device.get("peak_power_kW", 1.0)),
+        )
+        for agent_name, device in flat_devices
+    )
+    for device_type, layout in provider.device_layouts.items():
+        layout["profile_scales"] = np.asarray(
+            [
+                float(device.get("peak_power_kW", 1.0))
+                for _, device in flat_devices
+                if device["type"] == device_type
+            ],
+            dtype=np.float32,
+        )
+    return provider
 
 
 def _params(
@@ -188,6 +247,28 @@ def _hp_cfg(theta_r: float = 21.0, p_rated: float = 4.0) -> dict:
     }
 
 
+def _demand_cfg(
+    device_name: str = "demand_main",
+    peak_power_kW: float = 4.0,
+) -> dict:
+    return {
+        "type": "demand",
+        "device_name": device_name,
+        "peak_power_kW": peak_power_kW,
+    }
+
+
+def _solar_cfg(
+    device_name: str = "solar_main",
+    peak_power_kW: float = 3.0,
+) -> dict:
+    return {
+        "type": "solar",
+        "device_name": device_name,
+        "peak_power_kW": peak_power_kW,
+    }
+
+
 def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
     configs = [
         {
@@ -202,7 +283,7 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
         agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider(num_devices=n_batteries),
+        episode_provider=_provider_for(configs),
         **kwargs,
     )
     return env
@@ -217,7 +298,7 @@ def _two_agent_battery_env() -> HEMS:
         agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider(num_devices=2),
+        episode_provider=_provider_for(configs),
     )
     return env
 
@@ -228,7 +309,7 @@ def test_missing_agent_configs_raises():
             agent_configs=None,
             dt=1.0,
             env_params=_params(),
-            episode_provider=_provider(num_devices=1),
+            episode_provider=_provider(num_agents=1, num_devices=1),
         )
 
 
@@ -260,11 +341,76 @@ def test_action_space_matches_device_count_for_multi_device_agent():
         agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider(num_devices=2),
+        episode_provider=_provider_for(configs),
     )
     assert env.num_agents == 1
     assert env.num_devices == 2
     assert env.action_space("prosumer").shape == (2,)
+
+
+def test_passive_blocks_do_not_expand_policy_spaces():
+    configs = [
+        {
+            "agent_name": "prosumer",
+            "devices": [_battery_cfg(), _demand_cfg(), _solar_cfg()],
+        }
+    ]
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=_provider_for(configs),
+    )
+
+    obs, state = _reset_env(env, jax.random.PRNGKey(0))
+    device_actions = env._agent_actions_to_device_actions(
+        {"prosumer": jnp.asarray([0.75], dtype=jnp.float32)}
+    )
+
+    assert env.action_space("prosumer").shape == (1,)
+    assert obs["prosumer"].shape == (OBS_DIM_PER_DEVICE,)
+    assert state.demand.shape == (3,)
+    assert state.solar.shape == (3,)
+    assert state.p_imp.shape == (1,)
+    np.testing.assert_array_equal(
+        np.asarray(device_actions[:, 0]),
+        np.asarray([0.75, 0.0, 0.0], dtype=np.float32),
+    )
+
+
+def test_hems_step_includes_passive_net_load():
+    """HEMS sends demand minus solar through the explicit device protocol."""
+    configs = [
+        {
+            "agent_name": "prosumer",
+            "devices": [_battery_cfg(), _demand_cfg(), _solar_cfg()],
+        }
+    ]
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=_provider_for(configs),
+    )
+    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state = state.replace(
+        demand=jnp.asarray([0.0, 2.0, 0.0], dtype=jnp.float32),
+        solar=jnp.asarray([0.0, 0.0, 1.0], dtype=jnp.float32),
+    )
+    actions = {"prosumer": jnp.asarray([0.0], dtype=jnp.float32)}
+
+    _, next_state, _, _, infos = _step_env(
+        env,
+        jax.random.PRNGKey(1),
+        state,
+        actions,
+    )
+
+    assert float(next_state.substation_power) == pytest.approx(1.0)
+    np.testing.assert_allclose(
+        np.asarray(infos["original"]["agent_costs_GBP"]),
+        np.asarray([0.2], dtype=np.float32),
+    )
 
 
 def test_reset_obs_keys_match_agents():
@@ -274,11 +420,12 @@ def test_reset_obs_keys_match_agents():
 
 
 def test_reset_requires_explicit_episode_step():
+    configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
     env = HEMS(
-        agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
+        agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider(num_devices=1),
+        episode_provider=_provider_for(configs),
     )
     with pytest.raises(TypeError, match="episode_step"):
         env.reset(jax.random.PRNGKey(0))
@@ -302,10 +449,7 @@ def test_reset_obs_shape_multi_device_agent():
         agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider(
-            num_devices=2,
-            device_types=("battery", "heat_pump"),
-        ),
+        episode_provider=_provider_for(configs),
     )
     obs, _ = _reset_env(env, jax.random.PRNGKey(0))
     assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
@@ -336,11 +480,12 @@ def test_step_increments_time():
 
 
 def test_step_done_at_episode_end():
+    configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
     env = HEMS(
-        agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
+        agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider(num_devices=1),
+        episode_provider=_provider_for(configs),
     )
     _, state = _reset_env(env, jax.random.PRNGKey(0))
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
@@ -390,10 +535,7 @@ def mixed_home_env() -> HEMS:
         agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider(
-            num_devices=4,
-            device_types=("battery", "heat_pump", "battery", "heat_pump"),
-        ),
+        episode_provider=_provider_for(configs),
     )
     return env
 
@@ -461,7 +603,7 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
         agent_configs=configs,
         dt=1.0,
         env_params=_params(substation_cap=0.1, substation_cap_reverse=0.1),
-        episode_provider=_provider(num_devices=2),
+        episode_provider=_provider_for(configs),
     )
     _, state = _reset_env(env, jax.random.PRNGKey(0))
     actions = {

@@ -173,7 +173,7 @@ def run_training(args) -> pd.DataFrame:
         config = make_config(args, constraint_lrs)
         provider = build_episode_provider(
             agent_configs=config.agent_configs,
-            device_data=config.device_data,
+            profile_data=config.profile_data,
             episode_length=config.episode_length,
             episodes_per_batch=config.episodes_per_batch,
             test_prop=config.test_prop,

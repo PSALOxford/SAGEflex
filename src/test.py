@@ -72,7 +72,7 @@ def main():
 
     provider = build_episode_provider(
         agent_configs=config.agent_configs,
-        device_data=config.device_data,
+        profile_data=config.profile_data,
         episode_length=config.episode_length,
         episodes_per_batch=1,
         test_prop=config.test_prop,
@@ -84,10 +84,12 @@ def main():
     print(provider.assignment_summary)
     print(
         "Episode data: Grain | "
+        f"cache={'hit' if provider.profile_cache_hit else 'built'} | "
         f"storage={provider.data_storage} | "
         f"host_compact={provider.compact_bytes / (1024**2):.2f} MiB | "
         f"accelerator_batch={provider.episode_batch_bytes / (1024**2):.2f} MiB"
     )
+    print(f"Profile cache: {provider.profile_cache_path}")
     provider.set_split("test")
     episode_batch = next(iter(provider))
 

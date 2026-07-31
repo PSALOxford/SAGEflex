@@ -8,13 +8,18 @@ from sageflex.data.grain_sources import GrainEpisodeDataSource
 
 def _compact_signal_data() -> dict[str, dict[str, np.ndarray]]:
     return {
-        "battery": {
-            "demand": np.arange(16, dtype=np.float32).reshape(2, 8),
-            "solar": np.arange(16, 32, dtype=np.float32).reshape(2, 8),
+        "agent": {
+            "import_price": np.arange(16, dtype=np.float32).reshape(2, 8),
+            "export_price": np.arange(16, 32, dtype=np.float32).reshape(2, 8),
+        },
+        "demand": {
+            "demand": np.arange(32, 48, dtype=np.float32).reshape(2, 8),
+        },
+        "solar": {
+            "solar": np.arange(48, 56, dtype=np.float32).reshape(1, 8),
         },
         "heat_pump": {
-            "demand": np.arange(8, dtype=np.float32).reshape(1, 8),
-            "outdoor_temp": np.arange(40, 48, dtype=np.float32).reshape(1, 8),
+            "outdoor_temp": np.arange(56, 64, dtype=np.float32).reshape(1, 8),
         },
     }
 
@@ -29,18 +34,21 @@ def test_source_returns_nested_compact_episode() -> None:
 
     assert len(source) == 2
     episode = source[0]
-    assert set(episode) == {"battery", "heat_pump"}
-    assert set(episode["battery"]) == {"demand", "solar"}
-    assert set(episode["heat_pump"]) == {"demand", "outdoor_temp"}
-    assert "outdoor_temp" not in episode["battery"]
+    assert set(episode) == {"agent", "demand", "solar", "heat_pump"}
+    assert set(episode["agent"]) == {"import_price", "export_price"}
+    assert set(episode["demand"]) == {"demand"}
+    assert set(episode["solar"]) == {"solar"}
+    assert set(episode["heat_pump"]) == {"outdoor_temp"}
 
-    # A record leaf is float32 (P_type, T).
-    assert episode["battery"]["demand"].dtype == np.float32
-    assert episode["battery"]["demand"].shape == (2, 4)
+    # A record leaf is float32 with shape (P_group, T).
+    assert episode["agent"]["import_price"].dtype == np.float32
+    assert episode["agent"]["import_price"].shape == (2, 4)
+    assert episode["demand"]["demand"].shape == (2, 4)
+    assert episode["solar"]["solar"].shape == (1, 4)
     assert episode["heat_pump"]["outdoor_temp"].shape == (1, 4)
     np.testing.assert_array_equal(
-        episode["battery"]["demand"],
-        signal_data["battery"]["demand"][:, 4:8],
+        episode["agent"]["import_price"],
+        signal_data["agent"]["import_price"][:, 4:8],
     )
     np.testing.assert_array_equal(
         episode["heat_pump"]["outdoor_temp"],
@@ -81,27 +89,33 @@ def test_source_rejects_invalid_episode_ids() -> None:
     ("signal_data", "message"),
     [
         (
-            {"battery": {"demand": np.ones((2, 8), dtype=np.float64)}},
+            {"agent": {"import_price": np.ones((2, 8), dtype=np.float64)}},
             "float32",
         ),
         (
-            {"battery": {"demand": np.ones((2, 8, 1), dtype=np.float32)}},
+            {
+                "demand": {
+                    "demand": np.ones((2, 8, 1), dtype=np.float32),
+                }
+            },
             r"shape \(P, L\)",
         ),
         (
             {
-                "battery": {
-                    "demand": np.ones((2, 8), dtype=np.float32),
-                    "solar": np.ones((1, 8), dtype=np.float32),
+                "agent": {
+                    "import_price": np.ones((2, 8), dtype=np.float32),
+                    "export_price": np.ones((1, 8), dtype=np.float32),
                 }
             },
             "source count",
         ),
         (
             {
-                "battery": {"demand": np.ones((2, 8), dtype=np.float32)},
+                "agent": {
+                    "import_price": np.ones((2, 8), dtype=np.float32),
+                },
                 "heat_pump": {
-                    "outdoor_temp": np.ones((1, 12), dtype=np.float32)
+                    "outdoor_temp": np.ones((1, 12), dtype=np.float32),
                 },
             },
             "share length",

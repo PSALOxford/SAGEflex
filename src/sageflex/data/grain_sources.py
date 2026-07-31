@@ -1,4 +1,4 @@
-"""Grain random-access source for compact device-type episode data."""
+"""Grain random-access source for compact agent and device episode data."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import TypeAlias
 import grain
 import numpy as np
 
-from .device_data import CompactSignalData
+from .profile_data import CompactProfileData
 
 
 CompactEpisode: TypeAlias = dict[str, dict[str, np.ndarray]]
@@ -19,7 +19,7 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
     def __init__(
         self,
         *,
-        signal_data: CompactSignalData,
+        signal_data: CompactProfileData,
         episode_length: int,
         episode_ids: np.ndarray,
     ) -> None:
@@ -29,7 +29,7 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
         if self.episode_length <= 0:
             raise ValueError("episode_length must be positive.")
         if not self.signal_data:
-            raise ValueError("signal_data must contain at least one device type.")
+            raise ValueError("signal_data must contain at least one profile group.")
 
         raw_episode_ids = np.asarray(episode_ids)
         if raw_episode_ids.ndim != 1 or not np.issubdtype(
@@ -39,28 +39,28 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
         self.episode_ids = np.ascontiguousarray(raw_episode_ids, dtype=np.int32)
 
         num_steps: int | None = None
-        for device_type, type_signals in self.signal_data.items():
-            if not type_signals:
+        for group_name, group_signals in self.signal_data.items():
+            if not group_signals:
                 raise ValueError(
-                    f"signal_data[{device_type!r}] must contain at least one signal."
+                    f"signal_data[{group_name!r}] must contain at least one signal."
                 )
             num_sources: int | None = None
-            for signal_name, values in type_signals.items():
+            for signal_name, values in group_signals.items():
                 if values.dtype != np.float32 or values.ndim != 2:
                     raise ValueError(
-                        f"signal_data[{device_type!r}][{signal_name!r}] must be "
+                        f"signal_data[{group_name!r}][{signal_name!r}] must be "
                         f"float32 with shape (P, L), got {values.dtype} {values.shape}."
                     )
                 if values.shape[0] == 0 or values.shape[1] == 0:
                     raise ValueError(
-                        f"signal_data[{device_type!r}][{signal_name!r}] must "
+                        f"signal_data[{group_name!r}][{signal_name!r}] must "
                         "contain at least one source and timestep."
                     )
                 if num_sources is None:
                     num_sources = int(values.shape[0])
                 elif int(values.shape[0]) != num_sources:
                     raise ValueError(
-                        f"All {device_type!r} signals must share source count P."
+                        f"All {group_name!r} signals must share source count P."
                     )
                 if num_steps is None:
                     num_steps = int(values.shape[1])
@@ -92,12 +92,12 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
         start = block_id * self.episode_length
         end = start + self.episode_length
         return {
-            device_type: {
-                # Each record leaf is a float32 (P_type, T) ndarray or memmap view.
+            group_name: {
+                # Each record leaf is a float32 (P_group, T) ndarray or memmap view.
                 signal_name: values[:, start:end]
-                for signal_name, values in type_signals.items()
+                for signal_name, values in group_signals.items()
             }
-            for device_type, type_signals in self.signal_data.items()
+            for group_name, group_signals in self.signal_data.items()
         }
 
     def __repr__(self) -> str:

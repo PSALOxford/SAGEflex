@@ -43,20 +43,29 @@ def _agent_configs():
                     "end_temp_target": 20.0,
                     "deadband": 1.0,
                 },
+                {
+                    "type": "demand",
+                    "device_name": "demand_main",
+                    "peak_power_kW": 4.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar_main",
+                    "peak_power_kW": 3.0,
+                },
             ],
         }
     ]
 
 
-def _device_data():
+def _profile_data():
     return {
-        "battery": {
-            "path": EXAMPLE_DEVICE_DATA / "battery.csv",
-            "shared": False,
-        },
-        "heat_pump": {
-            "path": EXAMPLE_DEVICE_DATA / "heat_pump.csv",
-            "shared": False,
+        "path": EXAMPLE_DEVICE_DATA,
+        "shared": {
+            "agent": False,
+            "demand": False,
+            "solar": False,
+            "heat_pump": False,
         },
     }
 
@@ -64,7 +73,7 @@ def _device_data():
 def _provider(episode_length: int = 96) -> GrainEpisodeProvider:
     return GrainEpisodeProvider(
         agent_configs=_agent_configs(),
-        device_data=_device_data(),
+        profile_data=_profile_data(),
         episode_length=episode_length,
         episodes_per_batch=1,
     )
@@ -91,7 +100,7 @@ def test_ippo_policy_builds_for_grouped_hems_env():
         ppo_epochs=1,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        device_data=_device_data(),
+        profile_data=_profile_data(),
         episode_provider=_provider(),
     )
     env = make_training_env(config, mode="test")
@@ -111,6 +120,8 @@ def test_ippo_policy_builds_for_grouped_hems_env():
         jax.random.PRNGKey(1),
         episode_step=first_episode_step,
     )
+    assert env.action_spaces["home_0"].shape == (2,)
+    assert obs["home_0"].shape == (16,)
     obs_stack = stack_agent_obs(obs, tuple(env.agents))
     action_means, values, log_stds = apply_policy(model, params, obs_stack)
 
@@ -137,7 +148,7 @@ def test_ippo_trainer_runs_single_update():
             "substation": 5.5,
         },
         agent_configs=_agent_configs(),
-        device_data=_device_data(),
+        profile_data=_profile_data(),
         episode_provider=_provider(),
     )
     trainer = IPPOTrainer(config)
@@ -175,14 +186,15 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls():
         num_minibatches=1,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        device_data=_device_data(),
+        profile_data=_profile_data(),
         episode_provider=_provider(),
     )
     trainer = IPPOTrainer(config)
     batch_a = trainer._next_episode_batch()
     batch_b = jax.tree.map(lambda values: values, batch_a)
-    for type_batch in batch_b.values():
-        type_batch["demand"] = type_batch["demand"] + jnp.float32(2.0)
+    batch_b["demand"]["demand"] = (
+        batch_b["demand"]["demand"] + jnp.float32(2.0)
+    )
 
     rollout_key = jax.random.PRNGKey(123)
     state_a = trainer._init_rollout_state_jit(rollout_key, batch_a)
@@ -213,5 +225,8 @@ def test_ippo_episode_provider_samples_with_replacement_for_large_batches():
 
     batch = next(iter(provider))
 
-    assert batch["battery"]["demand"].shape == (999, 1, 96)
-    assert batch["heat_pump"]["solar"].shape == (999, 1, 96)
+    assert set(batch) == {"agent", "demand", "solar", "heat_pump"}
+    assert batch["agent"]["import_price"].shape == (999, 1, 96)
+    assert batch["demand"]["demand"].shape == (999, 1, 96)
+    assert batch["solar"]["solar"].shape == (999, 1, 96)
+    assert batch["heat_pump"]["outdoor_temp"].shape == (999, 1, 96)

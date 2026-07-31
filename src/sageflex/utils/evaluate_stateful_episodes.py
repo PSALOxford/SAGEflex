@@ -334,11 +334,22 @@ def run_stateful_evaluation(
 
         gen_p_min_list = np.full((env.num_agents,), np.nan, dtype=np.float32)
         gen_p_max_list = np.full((env.num_agents,), np.nan, dtype=np.float32)
-        for i, a_type in enumerate(env.agent_types_list):
-            if a_type == "gen":
-                gen_obj = env.all_device_instances[i]
-                gen_p_min_list[i] = float(np.asarray(jnp.asarray(gen_obj.p_min)).reshape(-1)[0])
-                gen_p_max_list[i] = float(np.asarray(jnp.asarray(gen_obj.p_max)).reshape(-1)[0])
+        for agent_index, agent_types in enumerate(env.agent_device_types):
+            for device_index, device_type in zip(
+                env.agent_device_indices[agent_index],
+                agent_types,
+                strict=True,
+            ):
+                if device_type != "gen":
+                    continue
+                gen_obj = env.all_device_instances[device_index]
+                gen_p_min_list[agent_index] = float(
+                    np.asarray(jnp.asarray(gen_obj.p_min)).reshape(-1)[0]
+                )
+                gen_p_max_list[agent_index] = float(
+                    np.asarray(jnp.asarray(gen_obj.p_max)).reshape(-1)[0]
+                )
+                break
 
         np.savez_compressed(
             actions_path,
@@ -368,7 +379,7 @@ def run_stateful_evaluation(
             v_max_B_hist=v_max_B_hist_arr,
             v_min_C_hist=v_min_C_hist_arr,
             v_max_C_hist=v_max_C_hist_arr,
-            agent_types=np.asarray(env.agent_types_list, dtype="<U16"),
+            agent_types=np.asarray(env.agent_types_list, dtype="<U64"),
             capacity_list=np.asarray(env.capacity_list, dtype=np.float32),
             max_power_list=np.asarray(env.max_power_list, dtype=np.float32),
             hp_setpoint_list=np.asarray(env.hp_setpoint_list, dtype=np.float32),

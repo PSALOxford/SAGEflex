@@ -1,9 +1,7 @@
-"""Compact Grain episode provider for configured per-device CSV data."""
+"""Compact Grain episode provider for configured agent and device CSV data."""
 
 from __future__ import annotations
 
-import tempfile
-from pathlib import Path
 from types import TracebackType
 from typing import Any, TypeAlias
 
@@ -13,22 +11,38 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from .device_data import (
-    CompactSignalData,
-    format_device_assignments,
-    load_device_data,
-)
 from .grain_sources import CompactEpisode, GrainEpisodeDataSource
+from .profile_data import (
+    AGENT_DATA_GROUP,
+    CompactProfileData,
+    flatten_config_devices,
+    format_data_assignments,
+    load_cached_profile_data,
+)
 
 
 EpisodeBatch: TypeAlias = dict[str, dict[str, chex.Array]]
+AgentStructureSignature: TypeAlias = tuple[str, ...]
+DeviceStructureSignature: TypeAlias = tuple[tuple[str, str, str, float], ...]
 
 AUTO_MEMORY_LIMIT_BYTES = 512 * 1024 * 1024
 DATA_STORAGE_OPTIONS = ("auto", "memory", "disk")
+PROFILE_GROUP_UNITS = {
+    "agent": {
+        "import_price": "GBP_per_kWh",
+        "export_price": "GBP_per_kWh",
+    },
+    "demand": {"demand": "unitless"},
+    "solar": {"solar": "unitless"},
+    "heat_pump": {"outdoor_temp": "degC"},
+}
 
 
 class BaseEpisodeProvider:
     """Base interface shared by dataset-backed episode providers."""
+
+    agent_signature: AgentStructureSignature
+    device_signature: DeviceStructureSignature
 
     def __init__(self) -> None:
         self.split = "train"
@@ -119,18 +133,18 @@ class BaseEpisodeProvider:
 
 
 class GrainEpisodeProvider(BaseEpisodeProvider):
-    """Serve compact per-type episode batches through a Grain pipeline.
+    """Serve compact profile-group episode batches through a Grain pipeline.
 
-    Every batch leaf has shape ``(B, P_type, T)`` and dtype ``float32``.
-    Static configured-device mappings live in ``device_layouts`` and are never
-    duplicated across episodes or included in a Grain batch.
+    Every batch leaf has shape ``(B, P_group, T)`` and dtype ``float32``.
+    Static configured-agent and configured-device mappings stay outside Grain
+    batches, so shared profiles are never expanded to target count.
     """
 
     def __init__(
         self,
         *,
         agent_configs: list[dict[str, Any]],
-        device_data: dict[str, dict[str, Any]],
+        profile_data: dict[str, Any],
         episode_length: int,
         episodes_per_batch: int,
         test_prop: float = 0.2,
@@ -159,20 +173,40 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self.requested_data_storage = requested_storage
         self._closed = False
         self._iterator = None
-        self._temporary_directory: tempfile.TemporaryDirectory[str] | None = None
-        self.signal_data: CompactSignalData = {}
+        self.signal_data: CompactProfileData = {}
         self._split_sources: dict[str, GrainEpisodeDataSource] = {}
 
+        cached_profiles = load_cached_profile_data(
+            agent_configs=agent_configs,
+            profile_data=profile_data,
+            group_units=PROFILE_GROUP_UNITS,
+        )
         (
             self.timeline,
             loaded_signal_data,
+            self.agent_layout,
             self.device_layouts,
-            self.device_assignments,
-        ) = load_device_data(
-            agent_configs=agent_configs,
-            device_data=device_data,
+            self.data_assignments,
+            self.num_devices,
+        ) = cached_profiles["data"]
+        self.profile_cache_path = cached_profiles["path"]
+        self.profile_cache_hit = cached_profiles["hit"]
+        self.signal_data = loaded_signal_data
+        flat_devices = flatten_config_devices(agent_configs)
+        self.agent_signature = tuple(
+            str(agent_config["agent_name"]).strip()
+            for agent_config in agent_configs
         )
-        self.num_devices = len(self.device_assignments)
+        self.device_signature = tuple(
+            (
+                str(device["agent_name"]),
+                str(device["device_name"]),
+                str(device["device_type"]),
+                float(device["profile_scale"]),
+            )
+            for device in flat_devices
+        )
+        self.num_agents = len(self.agent_signature)
         num_steps = int(self.timeline.shape[0])
         if num_steps % self.episode_length != 0:
             raise ValueError(
@@ -183,27 +217,38 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self.num_episode_blocks = num_steps // self.episode_length
         self.compact_bytes = sum(
             int(values.nbytes)
-            for type_signals in loaded_signal_data.values()
-            for values in type_signals.values()
+            for group_signals in self.signal_data.values()
+            for values in group_signals.values()
         )
         self.episode_batch_bytes = sum(
             self.episodes_per_batch
             * self.episode_length
             * int(values.shape[0])
             * np.dtype(np.float32).itemsize
-            for type_signals in loaded_signal_data.values()
-            for values in type_signals.values()
+            for group_signals in self.signal_data.values()
+            for values in group_signals.values()
         )
         self.data_storage = self._resolve_data_storage(
             requested_storage,
             self.compact_bytes,
         )
-        if self.data_storage == "disk":
-            self.signal_data = self._write_provider_memmaps(loaded_signal_data)
-        else:
-            self.signal_data = loaded_signal_data
-            for type_signals in self.signal_data.values():
-                for values in type_signals.values():
+        if self.data_storage == "memory":
+            memory_signal_data = {
+                group_name: {
+                    signal_name: np.array(
+                        values,
+                        dtype=np.float32,
+                        order="C",
+                        copy=True,
+                    )
+                    for signal_name, values in group_signals.items()
+                }
+                for group_name, group_signals in self.signal_data.items()
+            }
+            self._close_memmaps(self.signal_data)
+            self.signal_data = memory_signal_data
+            for group_signals in self.signal_data.values():
+                for values in group_signals.values():
                     values.setflags(write=False)
 
         self.rng = np.random.default_rng(self.seed)
@@ -242,48 +287,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             return "memory" if compact_bytes <= AUTO_MEMORY_LIMIT_BYTES else "disk"
         return requested_storage
 
-    def _write_provider_memmaps(
-        self,
-        signal_data: CompactSignalData,
-    ) -> CompactSignalData:
-        """Write compact arrays to a private temporary directory and reopen read-only."""
-        temporary_directory = tempfile.TemporaryDirectory(
-            prefix="sageflex-episode-data-"
-        )
-        mapped_data: CompactSignalData = {}
-        try:
-            root = Path(temporary_directory.name)
-            for type_index, (device_type, type_signals) in enumerate(
-                signal_data.items()
-            ):
-                mapped_data[device_type] = {}
-                for signal_index, (signal_name, values) in enumerate(
-                    type_signals.items()
-                ):
-                    array_path = root / f"{type_index}_{signal_index}.npy"
-                    np.save(array_path, values, allow_pickle=False)
-                    mapped = np.load(
-                        array_path,
-                        mmap_mode="r",
-                        allow_pickle=False,
-                    )
-                    if mapped.dtype != np.float32 or mapped.shape != values.shape:
-                        raise ValueError(
-                            f"Invalid provider memmap for {device_type}/{signal_name}."
-                        )
-                    mapped_data[device_type][signal_name] = mapped
-        except Exception:
-            self._close_memmaps(mapped_data)
-            temporary_directory.cleanup()
-            raise
-
-        self._temporary_directory = temporary_directory
-        return mapped_data
-
     @staticmethod
-    def _close_memmaps(signal_data: CompactSignalData) -> None:
-        for type_signals in signal_data.values():
-            for values in type_signals.values():
+    def _close_memmaps(signal_data: CompactProfileData) -> None:
+        for group_signals in signal_data.values():
+            for values in group_signals.values():
                 if isinstance(values, np.memmap):
                     mmap_handle = getattr(values, "_mmap", None)
                     if mmap_handle is not None:
@@ -291,7 +298,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
 
     @property
     def assignment_summary(self) -> str:
-        return format_device_assignments(self.device_assignments)
+        return format_data_assignments(self.data_assignments)
 
     def begin_epoch(self) -> None:
         self._ensure_open()
@@ -331,10 +338,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
 
         raw_batch = next(self._iterator)
         batch: EpisodeBatch = {}
-        for device_type, type_signals in self.signal_data.items():
-            batch[device_type] = {}
-            for signal_name, source_values in type_signals.items():
-                values = np.asarray(raw_batch[device_type][signal_name])
+        for group_name, group_signals in self.signal_data.items():
+            batch[group_name] = {}
+            for signal_name, source_values in group_signals.items():
+                values = np.asarray(raw_batch[group_name][signal_name])
                 expected_shape = (
                     self.episodes_per_batch,
                     int(source_values.shape[0]),
@@ -342,13 +349,13 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 )
                 if values.dtype != np.float32 or values.shape != expected_shape:
                     raise ValueError(
-                        f"Grain batch {device_type}/{signal_name} has "
+                        f"Grain batch {group_name}/{signal_name} has "
                         f"{values.dtype} {values.shape}, expected float32 "
                         f"{expected_shape}."
                     )
                 # Grain's batch-size-one fast path can retain a strided view.
                 contiguous = np.ascontiguousarray(values, dtype=np.float32)
-                batch[device_type][signal_name] = jax.device_put(contiguous)
+                batch[group_name][signal_name] = jax.device_put(contiguous)
         return batch
 
     def get_episode(
@@ -356,123 +363,121 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         split_index: int,
         split: str = "test",
     ) -> CompactEpisode:
-        """Return one split-relative episode with leaves shaped ``(P_type, T)``."""
+        """Return one split-relative episode with leaves shaped ``(P_group, T)``."""
         self._ensure_open()
         split_name = self._validate_split(split)
         source = self._split_sources[split_name]
         episode = source[int(split_index)]
         return {
-            device_type: {
+            group_name: {
                 signal_name: np.ascontiguousarray(values, dtype=np.float32)
-                for signal_name, values in type_signals.items()
+                for signal_name, values in group_signals.items()
             }
-            for device_type, type_signals in episode.items()
+            for group_name, group_signals in episode.items()
         }
 
     def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
-        """Build global-device stats directly from compact source profiles."""
+        """Fit agent tariff/net-demand and device temperature extrema by split."""
         stats_by_split: dict[str, dict[str, chex.Array]] = {}
         for split, block_ids in self._split_epoch_blocks.items():
             if block_ids.size == 0:
                 continue
 
-            import_min = np.zeros((self.num_devices,), dtype=np.float32)
-            import_max = np.zeros((self.num_devices,), dtype=np.float32)
-            export_min = np.zeros((self.num_devices,), dtype=np.float32)
-            export_max = np.zeros((self.num_devices,), dtype=np.float32)
-            net_min = np.zeros((self.num_devices,), dtype=np.float32)
-            net_max = np.zeros((self.num_devices,), dtype=np.float32)
+            import_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
+            import_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
+            export_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
+            export_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
+            net_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
+            net_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
             outdoor_min = np.zeros((self.num_devices,), dtype=np.float32)
             outdoor_max = np.zeros((self.num_devices,), dtype=np.float32)
 
-            for device_type, type_signals in self.signal_data.items():
-                layout = self.device_layouts[device_type]
-                device_indices = layout["device_indices"]
-                source_indices = layout["source_indices"]
-                num_sources = int(type_signals["demand"].shape[0])
+            agent_source_indices = self.agent_layout["source_indices"]
+            agent_signals = self.signal_data[AGENT_DATA_GROUP]
+            demand_layout = self.device_layouts.get("demand")
+            solar_layout = self.device_layouts.get("solar")
 
-                source_import_min = np.full(
-                    (num_sources,), np.inf, dtype=np.float32
+            hp_layout = self.device_layouts.get("heat_pump")
+            hp_source_min: np.ndarray | None = None
+            hp_source_max: np.ndarray | None = None
+            if hp_layout is not None:
+                num_hp_sources = len(hp_layout["source_ids"])
+                hp_source_min = np.full(
+                    (num_hp_sources,), np.inf, dtype=np.float32
                 )
-                source_import_max = np.full(
-                    (num_sources,), -np.inf, dtype=np.float32
+                hp_source_max = np.full(
+                    (num_hp_sources,), -np.inf, dtype=np.float32
                 )
-                source_export_min = np.full(
-                    (num_sources,), np.inf, dtype=np.float32
-                )
-                source_export_max = np.full(
-                    (num_sources,), -np.inf, dtype=np.float32
-                )
-                source_net_min = np.full(
-                    (num_sources,), np.inf, dtype=np.float32
-                )
-                source_net_max = np.full(
-                    (num_sources,), -np.inf, dtype=np.float32
-                )
-                source_outdoor_min = np.zeros(
-                    (num_sources,), dtype=np.float32
-                )
-                source_outdoor_max = np.zeros(
-                    (num_sources,), dtype=np.float32
-                )
-                has_outdoor_temp = "outdoor_temp" in type_signals
-                if has_outdoor_temp:
-                    source_outdoor_min.fill(np.inf)
-                    source_outdoor_max.fill(-np.inf)
 
-                for block_id in block_ids:
-                    start = int(block_id) * self.episode_length
-                    end = start + self.episode_length
-                    import_price = type_signals["import_price"][:, start:end]
-                    export_price = type_signals["export_price"][:, start:end]
-                    net_demand = (
-                        type_signals["demand"][:, start:end]
-                        - type_signals["solar"][:, start:end]
+            for block_id in block_ids:
+                start = int(block_id) * self.episode_length
+                end = start + self.episode_length
+
+                import_price = agent_signals["import_price"][
+                    agent_source_indices, start:end
+                ]
+                export_price = agent_signals["export_price"][
+                    agent_source_indices, start:end
+                ]
+                import_min = np.minimum(import_min, import_price.min(axis=1))
+                import_max = np.maximum(import_max, import_price.max(axis=1))
+                export_min = np.minimum(export_min, export_price.min(axis=1))
+                export_max = np.maximum(export_max, export_price.max(axis=1))
+
+                # One temporary float32 (A, T) array represents household
+                # non-controllable net demand for the current episode block.
+                agent_net_demand = np.zeros(
+                    (self.num_agents, self.episode_length),
+                    dtype=np.float32,
+                )
+                # Gather float32 (N_type, T) values, then sum by owner in O(DT).
+                if demand_layout is not None:
+                    demand = self.signal_data["demand"]["demand"][
+                        demand_layout["source_indices"], start:end
+                    ]
+                    demand = demand * demand_layout["profile_scales"][:, None]
+                    np.add.at(
+                        agent_net_demand,
+                        demand_layout["agent_indices"],
+                        demand,
+                    )
+                if solar_layout is not None:
+                    solar = self.signal_data["solar"]["solar"][
+                        solar_layout["source_indices"], start:end
+                    ]
+                    solar = solar * solar_layout["profile_scales"][:, None]
+                    np.subtract.at(
+                        agent_net_demand,
+                        solar_layout["agent_indices"],
+                        solar,
+                    )
+                net_min = np.minimum(net_min, agent_net_demand.min(axis=1))
+                net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
+
+                if hp_layout is not None:
+                    outdoor_temp = self.signal_data["heat_pump"]["outdoor_temp"][
+                        :, start:end
+                    ]
+                    assert hp_source_min is not None
+                    assert hp_source_max is not None
+                    hp_source_min = np.minimum(
+                        hp_source_min,
+                        outdoor_temp.min(axis=1),
+                    )
+                    hp_source_max = np.maximum(
+                        hp_source_max,
+                        outdoor_temp.max(axis=1),
                     )
 
-                    source_import_min = np.minimum(
-                        source_import_min,
-                        import_price.min(axis=1),
-                    )
-                    source_import_max = np.maximum(
-                        source_import_max,
-                        import_price.max(axis=1),
-                    )
-                    source_export_min = np.minimum(
-                        source_export_min,
-                        export_price.min(axis=1),
-                    )
-                    source_export_max = np.maximum(
-                        source_export_max,
-                        export_price.max(axis=1),
-                    )
-                    source_net_min = np.minimum(
-                        source_net_min,
-                        net_demand.min(axis=1),
-                    )
-                    source_net_max = np.maximum(
-                        source_net_max,
-                        net_demand.max(axis=1),
-                    )
-                    if has_outdoor_temp:
-                        outdoor_temp = type_signals["outdoor_temp"][:, start:end]
-                        source_outdoor_min = np.minimum(
-                            source_outdoor_min,
-                            outdoor_temp.min(axis=1),
-                        )
-                        source_outdoor_max = np.maximum(
-                            source_outdoor_max,
-                            outdoor_temp.max(axis=1),
-                        )
-
-                import_min[device_indices] = source_import_min[source_indices]
-                import_max[device_indices] = source_import_max[source_indices]
-                export_min[device_indices] = source_export_min[source_indices]
-                export_max[device_indices] = source_export_max[source_indices]
-                net_min[device_indices] = source_net_min[source_indices]
-                net_max[device_indices] = source_net_max[source_indices]
-                outdoor_min[device_indices] = source_outdoor_min[source_indices]
-                outdoor_max[device_indices] = source_outdoor_max[source_indices]
+            if hp_layout is not None:
+                assert hp_source_min is not None
+                assert hp_source_max is not None
+                outdoor_min[hp_layout["device_indices"]] = hp_source_min[
+                    hp_layout["source_indices"]
+                ]
+                outdoor_max[hp_layout["device_indices"]] = hp_source_max[
+                    hp_layout["source_indices"]
+                ]
 
             stats_by_split[split] = {
                 "import_price_min": jnp.asarray(import_min, dtype=jnp.float32),
@@ -513,7 +518,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             raise RuntimeError("The episode provider is closed.")
 
     def close(self) -> None:
-        """Close Grain readers and provider-owned memmaps before deleting temp files."""
+        """Close Grain readers and read-only persistent-cache memmaps."""
         if self._closed:
             return
         self._closed = True
@@ -521,9 +526,6 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self._split_sources.clear()
         self._close_memmaps(self.signal_data)
         self.signal_data.clear()
-        if self._temporary_directory is not None:
-            self._temporary_directory.cleanup()
-            self._temporary_directory = None
 
     def __enter__(self) -> GrainEpisodeProvider:
         self._ensure_open()

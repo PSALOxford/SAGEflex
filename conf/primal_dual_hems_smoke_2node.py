@@ -9,14 +9,13 @@ config = dict(
     seed=42,
     episode_length=96,
     data_storage="disk",
-    device_data={
-        "battery": {
-            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
-            "shared": False,
-        },
-        "heat_pump": {
-            "path": "src/sageflex/data/envs/example_device_data/heat_pump.csv",
-            "shared": False,
+    profile_data={
+        "path": "src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": False,
+            "demand": False,
+            "solar": False,
+            "heat_pump": False,
         },
     },
     learning_rate=3e-4,
@@ -53,7 +52,6 @@ config = dict(
                     capacity=8.0,
                     max_power=3.5,
                     end_soc_target=4.0,
-                    solar_scaler=0.8,
                 ),
                 dict(
                     type="heat_pump",
@@ -69,6 +67,8 @@ config = dict(
                     temp_t_penalty_coeff=1.0,
                     temp_end_penalty_coeff=2.0,
                 ),
+                dict(type="demand", device_name="demand_main", peak_power_kW=4.0),
+                dict(type="solar", device_name="solar_main", peak_power_kW=3.0),
             ],
         ),
     ],

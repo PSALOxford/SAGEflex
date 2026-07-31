@@ -52,8 +52,8 @@ def _populate_dataclass(config_cls: type[ConfigT], raw_config: dict[str, Any]) -
     if type(config.episode_length) is not int or config.episode_length < 1:
         raise ValueError("config.episode_length must be a positive integer.")
 
-    if not isinstance(config.device_data, dict) or not config.device_data:
-        raise ValueError("config.device_data must be a non-empty dict.")
+    if not isinstance(config.profile_data, dict) or not config.profile_data:
+        raise ValueError("config.profile_data must be a non-empty dict.")
 
     config.data_storage = str(config.data_storage).strip().lower()
     if config.data_storage not in {"auto", "memory", "disk"}:

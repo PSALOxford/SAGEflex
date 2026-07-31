@@ -28,10 +28,6 @@ def _stack_agent_dict(values: jnp.ndarray, agent_names: list[str]):
     )
 
 
-def _uses_grouped_device_rollout(env) -> bool:
-    return hasattr(env, "agent_device_indices") and hasattr(env, "device_display_names")
-
-
 def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None):
     """
     Collect one deterministic rollout for plotting.
@@ -44,8 +40,7 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     """
     agent_names = tuple(env.agents)
     num_agents = int(env.num_agents)
-    num_devices = int(getattr(env, "num_devices", num_agents))
-    grouped_agent_env = _uses_grouped_device_rollout(env)
+    num_devices = int(env.num_devices)
     has_transmission_rollout = hasattr(env, "transmission_network")
     episode_length = int(env.episode_length)
     provider_split = "test" if env.mode == "test" else "train"
@@ -82,18 +77,14 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                 next_episode_step,
             )
 
-            if grouped_agent_env:
-                power_hist = jnp.asarray(device_power, dtype=jnp.float32)
-                logical_power_hist = jnp.asarray(agent_power, dtype=jnp.float32)
-            else:
-                power_hist = jnp.asarray(agent_power, dtype=jnp.float32)
-                logical_power_hist = power_hist
+            power_hist = jnp.asarray(device_power, dtype=jnp.float32)
+            logical_power_hist = jnp.asarray(agent_power, dtype=jnp.float32)
 
             step_out = {
                 "soc_hist": jnp.asarray(next_state.soc, dtype=jnp.float32),
                 "indoor_temp_hist": jnp.asarray(next_state.indoor_temp, dtype=jnp.float32),
                 "gen_p_hist": jnp.asarray(next_state.gen_p_prev, dtype=jnp.float32),
-                "power_hist": power_hist.reshape((num_devices if grouped_agent_env else num_agents,)),
+                "power_hist": power_hist.reshape((num_devices,)),
                 "logical_power_hist": logical_power_hist.reshape((num_agents,)),
                 "solar_hist": jnp.asarray(curr_state.solar, dtype=jnp.float32),
                 "demand_hist": jnp.asarray(curr_state.demand, dtype=jnp.float32),
@@ -269,16 +260,17 @@ def plot_grouped_rollout(
     for device_idx in range(n_devices):
         device_type = env.device_types_list[device_idx]
         device_title = env.device_display_names[device_idx]
+        owner_idx = int(env.device_to_agent[device_idx])
 
         ax = axes[0, device_idx]
         ax.plot(
             timesteps,
-            import_price_hist[device_idx, :T],
+            import_price_hist[owner_idx, :T],
             label="Import Price",
         )
         ax.plot(
             timesteps,
-            export_price_hist[device_idx, :T],
+            export_price_hist[owner_idx, :T],
             label="Export Price",
         )
         ax.set_title(device_title)
@@ -337,13 +329,33 @@ def plot_grouped_rollout(
         elif device_type == "heat_pump":
             max_p = float(env.max_power_list[device_idx])
             min_p = 0.0
-        else:
+        elif device_type == "gen":
             gen_obj = env.all_device_instances[device_idx]
             min_p = float(jnp.asarray(gen_obj.p_min).reshape(-1)[0])
             max_p = float(jnp.asarray(gen_obj.p_max).reshape(-1)[0])
-        ax.axhline(max_p, color="r", linestyle="--", label="Max Power")
-        ax.axhline(min_p, color="g", linestyle="--", label="Min Power")
-        ax.step(timesteps, power_hist[device_idx, :T], where="post", label="Actual Power", zorder=3)
+        else:
+            min_p = None
+            max_p = None
+        if min_p is not None and max_p is not None:
+            ax.axhline(max_p, color="r", linestyle="--", label="Max Power")
+            ax.axhline(min_p, color="g", linestyle="--", label="Min Power")
+            ax.step(
+                timesteps,
+                power_hist[device_idx, :T],
+                where="post",
+                label="Actual Power",
+                zorder=3,
+            )
+        else:
+            ax.text(
+                0.5,
+                0.5,
+                "No control action",
+                transform=ax.transAxes,
+                ha="center",
+                va="center",
+                color="gray",
+            )
         if device_idx == 0:
             ax.set_ylabel("Power (kW)")
         ax.grid(True)
@@ -504,50 +516,32 @@ def plot_grouped_rollout(
 
 
 def plot_rollout(env, rollout, data_idx, save_path):
-    if _uses_grouped_device_rollout(env):
-        plot_grouped_rollout(
-            env,
-            rollout["soc_hist"],
-            rollout["indoor_temp_hist"],
-            rollout["gen_p_hist"],
-            rollout["power_hist"],
-            rollout["solar_hist"],
-            rollout["demand_hist"],
-            rollout["import_price_hist"],
-            rollout["export_price_hist"],
-            rollout["substation_power_hist"],
-            rollout["v_min_A_hist"],
-            rollout["v_max_A_hist"],
-            rollout["v_min_B_hist"],
-            rollout["v_max_B_hist"],
-            rollout["v_min_C_hist"],
-            rollout["v_max_C_hist"],
-            data_idx=data_idx,
-            save_path=save_path,
-            transmission_voltage_min_hist=rollout.get("transmission_voltage_min_hist"),
-            transmission_voltage_max_hist=rollout.get("transmission_voltage_max_hist"),
-            transmission_voltage_vio_hist=rollout.get("transmission_voltage_vio_hist"),
-            transmission_lineflow_actual_mva_hist=rollout.get(
-                "transmission_lineflow_actual_mva_hist"
-            ),
-        )
-    else:
-        env._plot_rollout(
-            rollout["soc_hist"],
-            rollout["power_hist"],
-            rollout["solar_hist"],
-            rollout["demand_hist"],
-            rollout["substation_power_hist"],
-            rollout["v_min_A_hist"],
-            rollout["v_max_A_hist"],
-            rollout["v_min_B_hist"],
-            rollout["v_max_B_hist"],
-            rollout["v_min_C_hist"],
-            rollout["v_max_C_hist"],
-            data_idx=data_idx,
-            save_path=save_path,
-            indoor_temp_hist=rollout["indoor_temp_hist"],
-        )
+    plot_grouped_rollout(
+        env,
+        rollout["soc_hist"],
+        rollout["indoor_temp_hist"],
+        rollout["gen_p_hist"],
+        rollout["power_hist"],
+        rollout["solar_hist"],
+        rollout["demand_hist"],
+        rollout["import_price_hist"],
+        rollout["export_price_hist"],
+        rollout["substation_power_hist"],
+        rollout["v_min_A_hist"],
+        rollout["v_max_A_hist"],
+        rollout["v_min_B_hist"],
+        rollout["v_max_B_hist"],
+        rollout["v_min_C_hist"],
+        rollout["v_max_C_hist"],
+        data_idx=data_idx,
+        save_path=save_path,
+        transmission_voltage_min_hist=rollout.get("transmission_voltage_min_hist"),
+        transmission_voltage_max_hist=rollout.get("transmission_voltage_max_hist"),
+        transmission_voltage_vio_hist=rollout.get("transmission_voltage_vio_hist"),
+        transmission_lineflow_actual_mva_hist=rollout.get(
+            "transmission_lineflow_actual_mva_hist"
+        ),
+    )
 
 
 def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None):
@@ -556,8 +550,7 @@ def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_ar
     rollout = collect_rollout(env, action_fn, key, data_idx=data_idx, init_state_arrays=init_state_arrays)
     print("Formatting data...")
     print_cmd_power_ranges(env, rollout["logical_power_hist"])
-    if _uses_grouped_device_rollout(env):
-        print_grouped_device_power_ranges(env, rollout["power_hist"])
+    print_grouped_device_power_ranges(env, rollout["power_hist"])
     print("Generating Rollout Plot...")
     plot_rollout(env, rollout, data_idx=data_idx, save_path=save_path)
     return rollout
@@ -613,8 +606,7 @@ def run_and_animate_rollout(
     )
     print("Formatting data...")
     print_cmd_power_ranges(env, rollout["logical_power_hist"])
-    if _uses_grouped_device_rollout(env):
-        print_grouped_device_power_ranges(env, rollout["power_hist"])
+    print_grouped_device_power_ranges(env, rollout["power_hist"])
     print("Generating Rollout Animation...")
     animate_rollout(
         env,

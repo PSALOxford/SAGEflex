@@ -1,4 +1,4 @@
-"""Build the configured device-data episode provider."""
+"""Build the configured agent/device profile episode provider."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from .providers import GrainEpisodeProvider
 def build_episode_provider(
     *,
     agent_configs: list[dict[str, Any]],
-    device_data: dict[str, dict[str, Any]],
+    profile_data: dict[str, Any],
     episode_length: int,
     episodes_per_batch: int,
     test_prop: float,
@@ -21,7 +21,7 @@ def build_episode_provider(
     """Build the unified compact Grain episode provider."""
     return GrainEpisodeProvider(
         agent_configs=agent_configs,
-        device_data=device_data,
+        profile_data=profile_data,
         episode_length=episode_length,
         episodes_per_batch=episodes_per_batch,
         test_prop=test_prop,

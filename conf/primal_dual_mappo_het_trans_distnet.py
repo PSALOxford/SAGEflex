@@ -27,18 +27,13 @@ config = dict(
     action_nbins=5,
     seed=11,
     episode_length=96,
-    device_data={
-        "battery": {
-            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
-            "shared": True,
-        },
-        "heat_pump": {
-            "path": "src/sageflex/data/envs/example_device_data/heat_pump.csv",
-            "shared": True,
-        },
-        "gen": {
-            "path": "src/sageflex/data/envs/example_device_data/gen.csv",
-            "shared": True,
+    profile_data={
+        "path": "src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
+            "heat_pump": True,
         },
     },
     learning_rate=1e-3,

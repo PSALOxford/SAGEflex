@@ -11,10 +11,12 @@ config = dict(
     action_nbins=5,
     seed=42,
     episode_length=96,
-    device_data={
-        "battery": {
-            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
-            "shared": True,
+    profile_data={
+        "path": "src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
         },
     },
     learning_rate=3e-4,
@@ -49,21 +51,27 @@ config = dict(
             agent_name="bat_0",
             devices=[
                 dict(type="battery", device_name="battery_main",
-                     capacity=8.0, max_power=3.5, end_soc_target=4.0, solar_scaler=0.8),
+                     capacity=8.0, max_power=3.5, end_soc_target=4.0),
+                dict(type="demand", device_name="demand_main", peak_power_kW=4.0),
+                dict(type="solar", device_name="solar_main", peak_power_kW=3.0),
             ],
         ),
         dict(
             agent_name="bat_1",
             devices=[
                 dict(type="battery", device_name="battery_main",
-                     capacity=9.0, max_power=4.0, end_soc_target=4.5, solar_scaler=1.0),
+                     capacity=9.0, max_power=4.0, end_soc_target=4.5),
+                dict(type="demand", device_name="demand_main", peak_power_kW=4.0),
+                dict(type="solar", device_name="solar_main", peak_power_kW=3.0),
             ],
         ),
         dict(
             agent_name="bat_2",
             devices=[
                 dict(type="battery", device_name="battery_main",
-                     capacity=7.5, max_power=3.2, end_soc_target=3.75, solar_scaler=1.1),
+                     capacity=7.5, max_power=3.2, end_soc_target=3.75),
+                dict(type="demand", device_name="demand_main", peak_power_kW=4.0),
+                dict(type="solar", device_name="solar_main", peak_power_kW=3.0),
             ],
         ),
     ],

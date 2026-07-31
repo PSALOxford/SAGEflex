@@ -208,7 +208,7 @@ def test_validator_uses_default_manifest_when_missing(tmp_path: Path):
 
 def test_validator_basic_accepts_smoke_dataset():
     dataset = Path("src/sageflex/data/envs/example_2_nodes_csv")
-    agent_configs = _load_agent_configs(Path("conf/ippo_hems_smoke_2node.py"))
+    agent_configs = _load_agent_configs(dataset / "agent_config.py")
 
     report = validator.validate_dataset(dataset, agent_configs=agent_configs)
 

@@ -39,20 +39,29 @@ def _agent_configs():
                     "end_temp_target": 20.0,
                     "deadband": 1.0,
                 },
+                {
+                    "type": "demand",
+                    "device_name": "demand_main",
+                    "peak_power_kW": 4.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar_main",
+                    "peak_power_kW": 3.0,
+                },
             ],
         }
     ]
 
 
-def _device_data():
+def _profile_data():
     return {
-        "battery": {
-            "path": EXAMPLE_DEVICE_DATA / "battery.csv",
-            "shared": False,
-        },
-        "heat_pump": {
-            "path": EXAMPLE_DEVICE_DATA / "heat_pump.csv",
-            "shared": False,
+        "path": EXAMPLE_DEVICE_DATA,
+        "shared": {
+            "agent": False,
+            "demand": False,
+            "solar": False,
+            "heat_pump": False,
         },
     }
 
@@ -72,7 +81,7 @@ def minimal_dual_trainer():
         episode_length=96,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        device_data=_device_data(),
+        profile_data=_profile_data(),
         episode_provider=_provider(),
         constraint_lrs={
             "soc_step": 1.0,
@@ -89,7 +98,7 @@ def minimal_dual_trainer():
 def _provider(episode_length: int = 96) -> GrainEpisodeProvider:
     return GrainEpisodeProvider(
         agent_configs=_agent_configs(),
-        device_data=_device_data(),
+        profile_data=_profile_data(),
         episode_length=episode_length,
         episodes_per_batch=1,
     )
@@ -117,7 +126,7 @@ def test_fixed_constraint_mode_keeps_penalties_constant():
         episode_length=96,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        device_data=_device_data(),
+        profile_data=_profile_data(),
         episode_provider=_provider(),
         constraint_coeffs={
             "soc_step": 1.5,
@@ -156,7 +165,7 @@ def test_dual_constraint_mode_updates_lambdas():
         episode_length=96,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        device_data=_device_data(),
+        profile_data=_profile_data(),
         episode_provider=_provider(),
         constraint_lrs={
             "soc_step": 2.0,
@@ -185,8 +194,11 @@ def test_primal_dual_episode_provider_samples_with_replacement_for_large_batches
 
     batch = next(iter(provider))
 
-    assert batch["battery"]["demand"].shape == (999, 1, 96)
-    assert batch["heat_pump"]["solar"].shape == (999, 1, 96)
+    assert set(batch) == {"agent", "demand", "solar", "heat_pump"}
+    assert batch["agent"]["export_price"].shape == (999, 1, 96)
+    assert batch["demand"]["demand"].shape == (999, 1, 96)
+    assert batch["solar"]["solar"].shape == (999, 1, 96)
+    assert batch["heat_pump"]["outdoor_temp"].shape == (999, 1, 96)
 
 
 def test_primal_dual_full_episode_accepts_compact_vmap_batch(

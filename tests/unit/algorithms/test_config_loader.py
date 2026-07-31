@@ -27,16 +27,20 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
                 "agent_name": "home_0",
                 "devices": [
                     {"type": "battery", "device_name": "battery_main"},
+                    {"type": "demand", "device_name": "demand_main", "peak_power_kW": 4.0},
+                    {"type": "solar", "device_name": "solar_main", "peak_power_kW": 3.0},
                 ],
             }
         ],
         "episode_length": 4,
         "episodes_per_batch": 1,
-        "device_data": {
-            "battery": {
-                "path": "battery.csv",
-                "shared": False,
-            }
+        "profile_data": {
+            "path": "dataset",
+            "shared": {
+                "agent": False,
+                "demand": False,
+                "solar": False,
+            },
         },
     }
 
@@ -94,7 +98,7 @@ def test_populate_dataclass_sets_fields_and_normalizes_algorithm():
     assert config.seed == 99
     assert config.episode_length == 96
     assert config.episodes_per_batch == 7
-    assert config.device_data == raw["device_data"]
+    assert config.profile_data == raw["profile_data"]
 
 
 def test_populate_dataclass_requires_explicit_episodes_per_batch():
@@ -113,11 +117,19 @@ def test_populate_dataclass_requires_explicit_episode_length():
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_populate_dataclass_requires_explicit_device_data():
+def test_populate_dataclass_requires_explicit_profile_data():
     raw = _valid_raw_config()
-    del raw["device_data"]
+    del raw["profile_data"]
 
-    with pytest.raises(ValueError, match="device_data must be a non-empty dict"):
+    with pytest.raises(ValueError, match="profile_data must be a non-empty dict"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_rejects_non_dict_profile_data():
+    raw = _valid_raw_config()
+    raw["profile_data"] = []
+
+    with pytest.raises(ValueError, match="profile_data must be a non-empty dict"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 

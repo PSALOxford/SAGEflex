@@ -45,6 +45,7 @@ htmlcov/
 .coverage
 .coverage.*
 .cache
+.sageflex-cache/
 nosetests.xml
 coverage.xml
 *.cover

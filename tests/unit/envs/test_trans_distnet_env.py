@@ -21,27 +21,57 @@ def _battery_cfg():
     }
 
 
+def _home_devices():
+    return [
+        _battery_cfg(),
+        {"type": "demand", "device_name": "demand_main", "peak_power_kW": 4.0},
+        {"type": "solar", "device_name": "solar_main", "peak_power_kW": 3.0},
+    ]
+
+
 class _DummyEpisodeProvider(BaseEpisodeProvider):
     def __init__(self):
         super().__init__()
         self.episodes_per_batch = 1
-        self.num_devices = 1
+        self.num_agents = 1
+        self.num_devices = 3
         self.episode_length = 1
+        self.agent_signature = ("home_0",)
+        self.device_signature = (
+            ("home_0", "battery_main", "battery", 1.0),
+            ("home_0", "demand_main", "demand", 4.0),
+            ("home_0", "solar_main", "solar", 3.0),
+        )
+        self.agent_layout = {
+            "source_indices": np.asarray([0], dtype=np.int32),
+            "source_ids": ("home_0",),
+        }
         self.device_layouts = {
-            "battery": {
-                "device_indices": np.asarray([0], dtype=np.int32),
+            "demand": {
+                "device_indices": np.asarray([1], dtype=np.int32),
                 "source_indices": np.asarray([0], dtype=np.int32),
-                "source_ids": ("battery_0",),
-            }
+                "profile_scales": np.asarray([4.0], dtype=np.float32),
+                "source_ids": ("demand_0",),
+            },
+            "solar": {
+                "device_indices": np.asarray([2], dtype=np.int32),
+                "source_indices": np.asarray([0], dtype=np.int32),
+                "profile_scales": np.asarray([3.0], dtype=np.float32),
+                "source_ids": ("solar_0",),
+            },
         }
         # Batch leaves are float32 (B, P_type, T).
         self._batch = {
-            "battery": {
+            "agent": {
                 "import_price": jnp.array([[[0.5]]], dtype=jnp.float32),
                 "export_price": jnp.array([[[0.25]]], dtype=jnp.float32),
+            },
+            "demand": {
                 "demand": jnp.array([[[1.0]]], dtype=jnp.float32),
+            },
+            "solar": {
                 "solar": jnp.array([[[0.0]]], dtype=jnp.float32),
-            }
+            },
         }
 
     def __iter__(self):
@@ -56,17 +86,19 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
 
     def get_normalization_stats(self, split: str | None = None):
         del split
-        zeros = jnp.array([0.0], dtype=jnp.float32)
-        ones = jnp.array([1.0], dtype=jnp.float32)
+        agent_zeros = jnp.zeros((1,), dtype=jnp.float32)
+        agent_ones = jnp.ones((1,), dtype=jnp.float32)
+        device_zeros = jnp.zeros((3,), dtype=jnp.float32)
+        device_ones = jnp.ones((3,), dtype=jnp.float32)
         return {
-            "import_price_min": zeros,
-            "import_price_max": ones,
-            "export_price_min": zeros,
-            "export_price_max": ones,
-            "net_demand_min": zeros,
-            "net_demand_max": ones,
-            "outdoor_temp_min": zeros,
-            "outdoor_temp_max": ones,
+            "import_price_min": agent_zeros,
+            "import_price_max": agent_ones,
+            "export_price_min": agent_zeros,
+            "export_price_max": agent_ones,
+            "net_demand_min": agent_zeros,
+            "net_demand_max": agent_ones,
+            "outdoor_temp_min": device_zeros,
+            "outdoor_temp_max": device_ones,
         }
 
     def get_episode(self, split_index: int, split: str = "test"):
@@ -93,7 +125,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
 
 def _env():
     return TransDistNetEnv(
-        agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
+        agent_configs=[{"agent_name": "home_0", "devices": _home_devices()}],
         hours=1,
         dt=1.0,
         mode="test",
@@ -115,7 +147,7 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     )
 
     assert set(obs) == {"home_0"}
-    assert state.demand.shape == (1,)
+    assert state.demand.shape == (3,)
     assert state.demand.dtype == jnp.float32
     state_fields = set(state.__dataclass_fields__)
     assert "episode_batch_idx" not in state_fields
@@ -141,6 +173,10 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     assert "transmission_constraint_voltage_max_pu" in original_global
     assert float(original_global["transmission_lineflow_mva"]) == pytest.approx(0.0)
     assert float(original_global["transmission_lineflow_actual_mva"]) > 0.0
+    np.testing.assert_allclose(
+        np.asarray(infos["original"]["agent_costs_GBP"]),
+        np.asarray([2.0], dtype=np.float32),
+    )
 
 
 def test_rollout_network_outputs_match_the_completed_transition():
@@ -209,7 +245,7 @@ def test_make_training_env_can_select_trans_distnet_without_renaming_feeder():
     class Config:
         env_name = "trans_distnet"
         network_name = "ieee13"
-        agent_configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
+        agent_configs = [{"agent_name": "home_0", "devices": _home_devices()}]
         action_type = "continuous"
         action_nbins = 5
         episode_length = 1

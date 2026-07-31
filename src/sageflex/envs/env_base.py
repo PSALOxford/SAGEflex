@@ -1,4 +1,3 @@
-import os
 from typing import Any
 
 import jax
@@ -6,13 +5,17 @@ import jax.numpy as jnp
 import numpy as onp
 import chex
 from flax import struct
-import matplotlib.pyplot as plt
-import matplotlib
 
 from ..data.providers import BaseEpisodeProvider
 from ..jaxmarl_util.spaces import Box
 from ..jaxmarl_util.multi_agent_env import MultiAgentEnv
-from .env_blocks import BlockBattery, BlockGen, BlockHeatPump
+from .env_blocks import (
+    BlockBattery,
+    BlockGen,
+    BlockHeatPump,
+    BlockNonControllableDemand,
+    BlockNonControllableSolar,
+)
 
 # =============================================================================
 # 1. State & Params Definition
@@ -65,6 +68,8 @@ class SAGEflexBase(MultiAgentEnv):
         self._BlockBattery = BlockBattery
         self._BlockGen = BlockGen
         self._BlockHeatPump = BlockHeatPump
+        self._BlockNonControllableDemand = BlockNonControllableDemand
+        self._BlockNonControllableSolar = BlockNonControllableSolar
 
         self.env_params = env_params
         self.dt = float(dt)
@@ -115,10 +120,10 @@ class SAGEflexBase(MultiAgentEnv):
         )
 
     def _init_action_state_space(self):
-        # --- 4. Device-level spaces used by concrete subclasses ---
+        # Passive demand and solar blocks have no action space.
         self.device_action_spaces = {
             self.device_agents[i]: self.all_device_instances[i].get_action_space()
-            for i in range(self.num_devices)
+            for i in self.controllable_indices_list
         }
 
     def _get_default_configs(self, num_devices, action_type):
@@ -157,26 +162,19 @@ class SAGEflexBase(MultiAgentEnv):
         Populates:
 
           - all_device_instances, batched_batteries, batched_heat_pumps, batched_gens
-          - bat_indices, hp_indices, gen_indices
+          - bat_indices, hp_indices, gen_indices, demand_indices, solar_indices
+          - controllable_indices
           - hp_setpoint_list, hp_deadband_list
-          - per-device penalty coeff vectors:
-              soc_t_penalty_coeff, soc_end_penalty_coeff,
-              ramp_penalty_coeff, temp_t_penalty_coeff, temp_end_penalty_coeff
           - max_power_list, capacity_list, device_types_list, act_dim
         """
         capacity_scaler = float(getattr(self.env_params, "capacity_scaler", 1.0))
-        default_soc_t = float(getattr(self.env_params, "soc_t_penalty_coeff", 0.01))
-        default_soc_end = float(getattr(self.env_params, "soc_end_penalty_coeff", 0.5))
-        default_ramp = float(getattr(self.env_params, "ramp_penalty_coeff", 1.0))
-        default_temp_t = float(getattr(self.env_params, "temp_t_penalty_coeff", 1.0))
-        default_temp_end_raw = float(
-            getattr(self.env_params, "temp_end_penalty_coeff", default_temp_t)
-        )
-        default_temp_end = max(default_temp_end_raw, default_temp_t)
 
         self.bat_indices = []
         self.hp_indices = []
         self.gen_indices = []
+        self.demand_indices = []
+        self.solar_indices = []
+        self.controllable_indices_list = []
         bat_objs = []
         hp_objs = []
         gen_objs = []
@@ -184,15 +182,8 @@ class SAGEflexBase(MultiAgentEnv):
         self.device_types_list = []
         self.max_power_list = []
         self.capacity_list = []
-        self.solar_scaler_list = []
-
         self.hp_setpoint_list = []
         self.hp_deadband_list = []
-        self.soc_t_penalty_coeff_list = []
-        self.soc_end_penalty_coeff_list = []
-        self.ramp_penalty_coeff_list = []
-        self.temp_t_penalty_coeff_list = []
-        self.temp_end_penalty_coeff_list = []
 
         self.all_device_instances = []
 
@@ -226,6 +217,8 @@ class SAGEflexBase(MultiAgentEnv):
                     eta_1_dis=cfg.get("eta_1_dis", 90.0),
                     eta_0_dis=cfg.get("eta_0_dis", 40.0),
                     k_dis=cfg.get("k_dis", 5.0),
+                    soc_t_penalty_coeff=cfg.get("soc_t_penalty_coeff", 0.01),
+                    soc_end_penalty_coeff=cfg.get("soc_end_penalty_coeff", 0.5),
                     dt=self.dt,
                     action_type=act_type,
                     action_nbins=action_nbins,
@@ -239,17 +232,8 @@ class SAGEflexBase(MultiAgentEnv):
                 self.hp_deadband_list.append(1.0)
                 self.max_power_list.append(max_p)
                 self.capacity_list.append(cap)
-                self.solar_scaler_list.append(cfg.get("solar_scaler", 1.0))
-                self.soc_t_penalty_coeff_list.append(
-                    float(cfg.get("soc_t_penalty_coeff", default_soc_t))
-                )
-                self.soc_end_penalty_coeff_list.append(
-                    float(cfg.get("soc_end_penalty_coeff", default_soc_end))
-                )
-                self.ramp_penalty_coeff_list.append(0.0)
-                self.temp_t_penalty_coeff_list.append(0.0)
-                self.temp_end_penalty_coeff_list.append(0.0)
                 self.bat_indices.append(i)
+                self.controllable_indices_list.append(i)
 
             elif a_type == "heat_pump":
                 p_rated = cfg.get("p_rated", 5.6) * capacity_scaler
@@ -259,6 +243,16 @@ class SAGEflexBase(MultiAgentEnv):
                 theta_r = cfg.get("theta_r", 20)
                 deadband = max(float(cfg.get("deadband", 1)), 1e-3)
                 end_temp_target = cfg.get("end_temp_target", theta_r)
+                temp_penalty = float(
+                    cfg.get(
+                        "temp_t_penalty_coeff",
+                        cfg.get("comfort_penalty_coeff", 1.0),
+                    )
+                )
+                end_temp_penalty = max(
+                    float(cfg.get("temp_end_penalty_coeff", temp_penalty)),
+                    temp_penalty,
+                )
 
                 agent = self._BlockHeatPump(
                     c_th=cfg.get("c_th", 2.0),
@@ -269,7 +263,8 @@ class SAGEflexBase(MultiAgentEnv):
                     theta_r=theta_r,
                     end_temp_target=end_temp_target,
                     deadband=deadband,
-                    comfort_penalty_coeff=cfg.get("comfort_penalty_coeff", 1.0),
+                    comfort_penalty_coeff=temp_penalty,
+                    comfort_end_penalty_coeff=end_temp_penalty,
                     dt=self.dt,
                     action_type=act_type,
                     action_nbins=action_nbins,
@@ -283,16 +278,8 @@ class SAGEflexBase(MultiAgentEnv):
                 self.hp_deadband_list.append(deadband)
                 self.max_power_list.append(p_rated)
                 self.capacity_list.append(p_rated)
-                self.solar_scaler_list.append(cfg.get("solar_scaler", 1.0))
-                self.soc_t_penalty_coeff_list.append(0.0)
-                self.soc_end_penalty_coeff_list.append(0.0)
-                self.ramp_penalty_coeff_list.append(0.0)
-                hp_temp_t = float(cfg.get("temp_t_penalty_coeff", default_temp_t))
-                hp_temp_end = float(cfg.get("temp_end_penalty_coeff", default_temp_end))
-                hp_temp_end = max(hp_temp_end, hp_temp_t)
-                self.temp_t_penalty_coeff_list.append(hp_temp_t)
-                self.temp_end_penalty_coeff_list.append(hp_temp_end)
                 self.hp_indices.append(i)
+                self.controllable_indices_list.append(i)
 
             elif a_type == "gen":
                 p_max = cfg.get("p_max", 10.0) * capacity_scaler
@@ -305,6 +292,7 @@ class SAGEflexBase(MultiAgentEnv):
                     p_max=jnp.array(p_max, dtype=jnp.float32),
                     ramp_up=jnp.array(ramp_up, dtype=jnp.float32),
                     ramp_down=jnp.array(ramp_down, dtype=jnp.float32),
+                    ramp_penalty_coeff=cfg.get("ramp_penalty_coeff", 1.0),
                     # cost_coeff_linear=cfg.get("cost_coeff", 0.05),
                     # cost_coeff_quad=cfg.get("cost_coeff_quad", 0.01),
                     dt=self.dt,
@@ -320,49 +308,67 @@ class SAGEflexBase(MultiAgentEnv):
                 self.hp_deadband_list.append(1.0)
                 self.max_power_list.append(p_max)
                 self.capacity_list.append(p_max)
-                self.solar_scaler_list.append(cfg.get("solar_scaler", 1.0))
-                self.soc_t_penalty_coeff_list.append(0.0)
-                self.soc_end_penalty_coeff_list.append(0.0)
-                self.ramp_penalty_coeff_list.append(
-                    float(cfg.get("ramp_penalty_coeff", default_ramp))
-                )
-                self.temp_t_penalty_coeff_list.append(0.0)
-                self.temp_end_penalty_coeff_list.append(0.0)
                 self.gen_indices.append(i)
+                self.controllable_indices_list.append(i)
+
+            elif a_type in {"demand", "solar"}:
+                if a_type == "demand":
+                    passive_block = self._BlockNonControllableDemand()
+                    self.demand_indices.append(i)
+                else:
+                    passive_block = self._BlockNonControllableSolar()
+                    self.solar_indices.append(i)
+                self.all_device_instances.append(passive_block)
+                self.hp_setpoint_list.append(0.0)
+                self.hp_deadband_list.append(1.0)
+                self.max_power_list.append(0.0)
+                self.capacity_list.append(0.0)
             else:
                 raise ValueError(f"Unknown agent type: {a_type}")
 
         self.max_power_list = jnp.array(self.max_power_list, dtype=jnp.float32)
         self.capacity_list = jnp.array(self.capacity_list, dtype=jnp.float32)
-        self.solar_scaler_list = jnp.array(self.solar_scaler_list, dtype=jnp.float32)
-
-        action_dims = [cfg.get("action_dim", 1) for cfg in agent_configs]
+        action_dims = [
+            agent_configs[index].get("action_dim", 1)
+            for index in self.controllable_indices_list
+        ]
         if len(set(action_dims)) != 1:
             raise ValueError(
-                f"All agents must currently share the same action_dim, got {action_dims}."
+                "All controllable devices must share the same action_dim, "
+                f"got {action_dims}."
             )
+        if not action_dims:
+            raise ValueError("At least one controllable device must be configured.")
         self.act_dim = action_dims[0]
 
-        self.bat_indices = jnp.array(self.bat_indices, dtype=jnp.int32)
-        self.hp_indices = jnp.array(self.hp_indices, dtype=jnp.int32)
-        self.gen_indices = jnp.array(self.gen_indices, dtype=jnp.int32)
+        control_position = {
+            device_index: position
+            for position, device_index in enumerate(self.controllable_indices_list)
+        }
+        self.bat_control_positions = jnp.asarray(
+            [control_position[index] for index in self.bat_indices],
+            dtype=jnp.int32,
+        )
+        self.hp_control_positions = jnp.asarray(
+            [control_position[index] for index in self.hp_indices],
+            dtype=jnp.int32,
+        )
+        self.gen_control_positions = jnp.asarray(
+            [control_position[index] for index in self.gen_indices],
+            dtype=jnp.int32,
+        )
+        self.num_controllable_devices = len(self.controllable_indices_list)
+        self.bat_indices = jnp.asarray(self.bat_indices, dtype=jnp.int32)
+        self.hp_indices = jnp.asarray(self.hp_indices, dtype=jnp.int32)
+        self.gen_indices = jnp.asarray(self.gen_indices, dtype=jnp.int32)
+        self.demand_indices = jnp.array(self.demand_indices, dtype=jnp.int32)
+        self.solar_indices = jnp.array(self.solar_indices, dtype=jnp.int32)
+        self.controllable_indices = jnp.array(
+            self.controllable_indices_list,
+            dtype=jnp.int32,
+        )
         self.hp_setpoint_list = jnp.array(self.hp_setpoint_list, dtype=jnp.float32)
         self.hp_deadband_list = jnp.array(self.hp_deadband_list, dtype=jnp.float32)
-        self.soc_t_penalty_coeff = jnp.array(
-            self.soc_t_penalty_coeff_list, dtype=jnp.float32
-        )
-        self.soc_end_penalty_coeff = jnp.array(
-            self.soc_end_penalty_coeff_list, dtype=jnp.float32
-        )
-        self.ramp_penalty_coeff = jnp.array(
-            self.ramp_penalty_coeff_list, dtype=jnp.float32
-        )
-        self.temp_t_penalty_coeff = jnp.array(
-            self.temp_t_penalty_coeff_list, dtype=jnp.float32
-        )
-        self.temp_end_penalty_coeff = jnp.array(
-            self.temp_end_penalty_coeff_list, dtype=jnp.float32
-        )
 
         if len(bat_objs) > 0:
             self.batched_batteries = jax.tree_util.tree_map(
@@ -405,8 +411,14 @@ class SAGEflexBase(MultiAgentEnv):
         """
         Decodes raw actions -> physical power (kW), aligned with DistNetEnv utility.
         """
-        raw_action_batch = jnp.stack([actions[a] for a in self.device_agents]).astype(
-            jnp.float32
+        controlled_actions = jnp.stack(
+            [actions[self.device_agents[i]] for i in self.controllable_indices_list]
+        ).astype(jnp.float32)
+        raw_action_batch = jnp.zeros(
+            (self.num_devices, *controlled_actions.shape[1:]),
+            dtype=jnp.float32,
+        ).at[self.controllable_indices].set(
+            controlled_actions
         )
         power_vals = jnp.zeros([self.num_devices, self.act_dim], dtype=jnp.float32)
 
@@ -426,224 +438,3 @@ class SAGEflexBase(MultiAgentEnv):
             power_vals = power_vals.at[self.gen_indices].set(p)
 
         return power_vals
-
-    def _plot_rollout(
-        self,
-        soc_hist,
-        power_hist,
-        solar_hist,
-        demand_hist,
-        substation_power_hist,
-        v_min_A_hist,
-        v_max_A_hist,
-        v_min_B_hist,
-        v_max_B_hist,
-        v_min_C_hist,
-        v_max_C_hist,
-        data_idx,
-        save_path=None,
-        plot_voltage=True,
-        indoor_temp_hist=None,
-    ):
-        """Visualize rollout with subplots where each column corresponds to one device."""
-        timesteps = onp.arange(soc_hist.shape[-1])
-        T = len(timesteps)
-        n_devices = self.num_devices
-
-        # configure matplotlib for better aesthetics
-        matplotlib.rcParams.update(
-            {
-                "font.size": 16,
-            }
-        )
-
-        fig, axes = plt.subplots(
-            5, n_devices, figsize=(5 * n_devices, 12), sharex=True, squeeze=False
-        )
-        for aidx in range(n_devices):
-            a_type = self.device_types_list[aidx]
-            if (
-                hasattr(self, "device_display_names")
-                and len(getattr(self, "device_display_names")) == n_devices
-            ):
-                device_name = str(self.device_display_names[aidx])
-            elif hasattr(self, "agents") and len(getattr(self, "agents")) == n_devices:
-                device_name = f"{self.agents[aidx]} ({a_type})"
-            else:
-                device_name = f"{self.device_agents[aidx]} ({a_type})"
-
-            # Row 0: Prices (same for all devices)
-            ax = axes[0, aidx]
-            # Note: import_price has shape [Data, Device, Time]
-            ax.plot(
-                timesteps, self.import_price[data_idx, aidx, :T], label="Import Price"
-            )
-            ax.plot(
-                timesteps, self.export_price[data_idx, aidx, :T], label="Export Price"
-            )
-            ax.set_title(device_name)
-            if aidx == 0:
-                ax.set_ylabel("Price (£/kWh)")
-            ax.grid(True)
-            if aidx == 0:
-                ax.legend()
-
-            # Row 1: Solar and Demand (per device)
-            ax = axes[1, aidx]
-            ax.plot(timesteps, solar_hist[aidx, :T], label="Solar")
-            ax.plot(timesteps, demand_hist[aidx, :T], label="Demand")
-            if aidx == 0:
-                ax.set_ylabel("Power (kW)")
-                ax.legend()
-            ax.grid(True)
-
-            # Row 2: Resource state
-            ax = axes[2, aidx]
-            if a_type == "battery":
-                ax.step(timesteps, soc_hist[aidx, :], where="post", label="SoC")
-                cap = self.capacity_list[aidx]
-                ax.axhline(cap, color="r", linestyle="--", label="Max SoC")
-                ax.axhline(0, color="g", linestyle="--", label="Min SoC")
-                if aidx == 0:
-                    ax.set_ylabel("SoC (kWh)")
-                    # ax.legend()
-                ax.grid(True)
-            elif a_type == "heat_pump":
-                if indoor_temp_hist is not None:
-                    temp_series = indoor_temp_hist[aidx, :]
-                else:
-                    # Backward-compat fallback when older callers only pass soc_hist.
-                    temp_series = soc_hist[aidx, :]
-                ax.step(timesteps, temp_series, where="post", label="Indoor Temp")
-                setpoint = float(self.hp_setpoint_list[aidx])
-                deadband = float(self.hp_deadband_list[aidx])
-                ax.axhline(setpoint, color="r", linestyle="--", label="Setpoint")
-                ax.axhline(
-                    setpoint + deadband,
-                    color="gray",
-                    linestyle="--",
-                    label="Upper Band",
-                )
-                ax.axhline(
-                    setpoint - deadband,
-                    color="gray",
-                    linestyle="--",
-                    label="Lower Band",
-                )
-                if aidx == 0:
-                    ax.set_ylabel("Indoor Temp (degC)")
-                    # ax.legend()
-                ax.grid(True)
-            else:
-                pass
-
-            # Row 3: Commanded Power
-            ax = axes[3, aidx]
-            if a_type == "battery":
-                limit_p = self.max_power_list[aidx]
-                min_p = -limit_p
-                max_p = limit_p
-            elif a_type == "heat_pump":
-                max_p = self.max_power_list[aidx]
-                min_p = 0.0
-            elif a_type == "gen":
-                # Decode mapping uses [p_min, p_max] for generators.
-                gen_obj = self.all_device_instances[aidx]
-                min_p = float(jnp.asarray(gen_obj.p_min).reshape(-1)[0])
-                max_p = float(jnp.asarray(gen_obj.p_max).reshape(-1)[0])
-            else:
-                limit_p = self.max_power_list[aidx]
-                min_p = -limit_p
-                max_p = limit_p
-
-            ax.axhline(max_p, color="r", linestyle="--", label="Max Power")
-            ax.axhline(min_p, color="g", linestyle="--", label="Min Power")
-            ax.step(
-                timesteps,
-                power_hist[aidx, :],
-                where="post",
-                label="Actual Power",
-                zorder=3,
-            )
-            if aidx == 0:
-                ax.set_ylabel("Power (kW)")
-                # ax.legend()
-            ax.grid(True)
-
-        # --- Handle the bottom row spanning columns --- #
-        # Clean up existing axes in last row
-        bottom_row = list(axes[-1, :])
-        for ax in bottom_row:
-            if ax in fig.axes:
-                fig.delaxes(ax)
-
-        # Create three separate subplots at bottom: Phase A, Phase B, Phase C Voltages
-        gs = axes[0, 0].get_gridspec()
-        sub_gs = gs[-1, :].subgridspec(1, 3)
-        ax_volt_a = fig.add_subplot(sub_gs[0, 0])
-        ax_volt_b = fig.add_subplot(sub_gs[0, 1])
-        ax_volt_c = fig.add_subplot(sub_gs[0, 2])
-
-        # Voltage Plot
-        if plot_voltage:
-            # Phase A
-            ax_volt_a.fill_between(
-                timesteps,
-                v_min_A_hist[:T],
-                v_max_A_hist[:T],
-                color="blue",
-                alpha=0.3,
-                label="Voltage Range",
-            )
-            ax_volt_a.axhline(self.network.v_min, color="r", linestyle="--")
-            ax_volt_a.axhline(self.network.v_max, color="r", linestyle="--")
-            ax_volt_a.set_ylabel("Phase A (p.u.)")
-            ax_volt_a.set_xlabel("Time step")
-            ax_volt_a.grid(True)
-
-            # Phase B
-            ax_volt_b.fill_between(
-                timesteps,
-                v_min_B_hist[:T],
-                v_max_B_hist[:T],
-                color="green",
-                alpha=0.3,
-                label="Voltage Range",
-            )
-            ax_volt_b.axhline(self.network.v_min, color="r", linestyle="--")
-            ax_volt_b.axhline(self.network.v_max, color="r", linestyle="--")
-            ax_volt_b.set_ylabel("Phase B (p.u.)")
-            ax_volt_b.set_xlabel("Time step")
-            ax_volt_b.grid(True)
-
-            # Phase C
-            ax_volt_c.fill_between(
-                timesteps,
-                v_min_C_hist[:T],
-                v_max_C_hist[:T],
-                color="orange",
-                alpha=0.3,
-                label="Voltage Range",
-            )
-            ax_volt_c.axhline(self.network.v_min, color="r", linestyle="--")
-            ax_volt_c.axhline(self.network.v_max, color="r", linestyle="--")
-            ax_volt_c.set_ylabel("Phase C (p.u.)")
-            ax_volt_c.set_xlabel("Time step")
-            ax_volt_c.grid(True)
-
-        plt.tight_layout()
-        if save_path is None:
-            # save to the file directory of the script
-            save_path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)),
-                "figures",
-                "env_network_rollout.png",
-            )
-            os.makedirs(os.path.dirname(save_path), exist_ok=True)
-            plt.savefig(save_path)
-            print(f"\nPlot saved to {save_path}")
-        else:
-            plt.savefig(save_path)
-            print(f"\nPlot saved to {save_path}")
-        plt.show()
-        return

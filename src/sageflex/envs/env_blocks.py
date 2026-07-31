@@ -34,10 +34,6 @@ class State:
     init_soc: jnp.ndarray
     init_indoor_temp: jnp.ndarray
     episode_length: int
-    soc_t_penalty_coeff: chex.Numeric = 0.01
-    soc_end_penalty_coeff: chex.Numeric = 0.5
-    ramp_penalty_coeff: chex.Numeric = 1.0
-    temp_t_penalty_coeff: chex.Numeric = 1.0
     overflow_penalty_coeff: float = 0.0
 
 @struct.dataclass
@@ -64,6 +60,25 @@ class BlockStepResult:
     normalised_end_temp_vio: chex.Numeric = 0.0   # Heat-pump terminal comfort violation (normalised)
     normalised_ramp_vio: chex.Numeric = 0.0       # Generator ramp-tracking violation (normalised)
     slack_p_kw: chex.Numeric = 0.0
+
+
+class BlockNonControllableDemand:
+    """Stateless demand block with positive net-load convention."""
+
+    @staticmethod
+    def step(global_state: State) -> jnp.ndarray:
+        """Return sparse float32 demand contributions with shape ``(D,)``."""
+        return jnp.asarray(global_state.demand, dtype=jnp.float32)
+
+
+class BlockNonControllableSolar:
+    """Stateless solar block with negative net-load convention."""
+
+    @staticmethod
+    def step(global_state: State) -> jnp.ndarray:
+        """Return sparse float32 solar contributions with shape ``(D,)``."""
+        return -jnp.asarray(global_state.solar, dtype=jnp.float32)
+
 
 # =============================================================================
 # Battery Block
@@ -103,6 +118,8 @@ class BlockBattery:
     charge_eff: float = 0.95
     discharge_eff: float = 0.95
     deg_cost_coeff: float = 0.005 # degradation cost proportional to energy throughput (based on OPLEM)
+    soc_t_penalty_coeff: float = 0.01
+    soc_end_penalty_coeff: float = 0.5
 
     # --- Nonlinear Efficiency Mode ---
     nonlinear_eff_mode: bool = struct.field(pytree_node=False, default=False)
@@ -150,16 +167,6 @@ class BlockBattery:
         # 1. Physics: Calculate Next SoC
         soc = global_state.soc[bat_idx]
         action = global_action[bat_idx]
-        ctx_demand = global_state.demand[bat_idx]
-        ctx_solar = global_state.solar[bat_idx]
-        soc_t_source = getattr(global_state, "soc_t_penalty_coeff", 0.01)
-        soc_end_source = getattr(global_state, "soc_end_penalty_coeff", 0.5)
-        soc_t_penalty_coeff = jnp.asarray(soc_t_source, dtype=jnp.float32)
-        soc_end_penalty_coeff = jnp.asarray(soc_end_source, dtype=jnp.float32)
-        if soc_t_penalty_coeff.ndim > 0:
-            soc_t_penalty_coeff = soc_t_penalty_coeff[bat_idx]
-        if soc_end_penalty_coeff.ndim > 0:
-            soc_end_penalty_coeff = soc_end_penalty_coeff[bat_idx]
 
         done = (global_state.t >= global_state.episode_length - 1)
 
@@ -187,8 +194,8 @@ class BlockBattery:
         # Back-calculate actual power (Consumption > 0)
         actual_power = (new_soc - soc) / self.dt / eff
 
-        # 2. Net Load Calculation (Battery adds load when charging)
-        net_load_local = ctx_demand - ctx_solar + actual_power.sum()
+        # Battery charging is positive net load; discharging is negative.
+        net_load_local = actual_power.sum()
 
         # 3. Reward Calculation
         # 3.1 Local Device Cost
@@ -201,7 +208,7 @@ class BlockBattery:
         # raw_soc_vio for Lagrangian
         raw_soc_vio = upper + lower
 
-        step_penalty = jnp.sum(raw_soc_vio) * soc_t_penalty_coeff
+        step_penalty = jnp.sum(raw_soc_vio) * self.soc_t_penalty_coeff
 
         # 3.3 End of Episode Penalty
         # Penalize if final SoC is lower than initial SoC
@@ -212,7 +219,7 @@ class BlockBattery:
         # raw_end_soc_vio for Lagrangian (only at last step)
         raw_end_soc_vio = end_diff * done
 
-        end_penalty = end_diff * soc_end_penalty_coeff * done
+        end_penalty = end_diff * self.soc_end_penalty_coeff * done
 
         total_reward = (-deg_cost - step_penalty - end_penalty).sum().astype(jnp.float32)
 
@@ -301,12 +308,6 @@ class BlockGen:
         # 1. Physics: Calculate Next Power
         current_power = global_state.gen_p_prev[gen_idx]
         action = global_action[gen_idx]
-        ctx_demand = global_state.demand[gen_idx]
-        ctx_solar = global_state.solar[gen_idx]
-        ramp_source = getattr(global_state, "ramp_penalty_coeff", self.ramp_penalty_coeff)
-        ramp_penalty_coeff = jnp.asarray(ramp_source, dtype=jnp.float32)
-        if ramp_penalty_coeff.ndim > 0:
-            ramp_penalty_coeff = ramp_penalty_coeff[gen_idx]
 
         target_p = self.decode_action(action)
 
@@ -324,9 +325,8 @@ class BlockGen:
 
         # 2. Net Load Calculation (Generator reduces load)
         actual_power_gen = next_p
-        # Net Load = Demand - Solar - Generation
-        # Note: actual_power_gen is positive, so we subtract it
-        net_load_local = ctx_demand - ctx_solar - actual_power_gen.sum()
+        # Generator output reduces net load.
+        net_load_local = -actual_power_gen.sum()
 
         # 3. Reward Calculation
         # 3.1 Fuel Cost
@@ -338,7 +338,7 @@ class BlockGen:
         # 3.2 Ramp Penalty (Soft constraint violation)
         # Penalize if physics prevented reaching the desired target
         violation = jnp.abs(next_p_desired - actual_power_gen)
-        ramp_pen = violation * ramp_penalty_coeff
+        ramp_pen = violation * self.ramp_penalty_coeff
 
         total_reward = (-fuel_cost - ramp_pen).sum().astype(jnp.float32)
 
@@ -388,6 +388,7 @@ class BlockHeatPump:
 
     # --- Penalty ---
     comfort_penalty_coeff: float = 1.0
+    comfort_end_penalty_coeff: float = 1.0
 
     # --- Configuration ---
     dt: float = struct.field(pytree_node=False, default=0.5)
@@ -442,10 +443,6 @@ class BlockHeatPump:
         indoor_temp: chex.Array,
         raw_action: chex.Array,
         outdoor_temp: chex.Array,
-        demand: chex.Numeric = 0.0,
-        solar: chex.Numeric = 0.0,
-        p_imp: chex.Numeric = 0.0,
-        p_exp: chex.Numeric = 0.0,
         comfort_penalty_coeff: chex.Numeric | None = None,
         comfort_end_penalty_coeff: chex.Numeric | None = None,
         done: chex.Numeric = 0.0,
@@ -457,8 +454,6 @@ class BlockHeatPump:
         """
         indoor_temp = jnp.asarray(indoor_temp, dtype=jnp.float32)
         outdoor_temp = jnp.asarray(outdoor_temp, dtype=jnp.float32)
-        demand = jnp.asarray(demand, dtype=jnp.float32)
-        solar = jnp.asarray(solar, dtype=jnp.float32)
 
         power_cmd = self.decode_action(raw_action)
         power_cmd = jnp.asarray(power_cmd, dtype=jnp.float32).sum()
@@ -489,7 +484,7 @@ class BlockHeatPump:
             (temp_delta_real * c_eff / self.dt) - ((outdoor_temp - indoor_temp) / r_eff)
         ) / cop_safe
 
-        net_load_local = demand - solar + actual_power
+        net_load_local = actual_power
         # Grid import/export is accounted for once at the logical-agent meter in DistNetEnv.
         # Keep only the local heat-pump degradation term here.
         deg_cost = jnp.abs(actual_power) * self.deg_cost_coeff * self.dt
@@ -537,39 +532,20 @@ class BlockHeatPump:
         """
         Global-state wrapper for coordinator environments.
 
-        Expected state fields:
-
-          - indoor_temp, outdoor_temp, demand, solar, p_imp, p_exp
-          - temp_t_penalty_coeff
+        Household demand, solar, and tariff accounting belong to their own
+        blocks and the logical-agent meter.
         """
         action = global_action[hp_idx]
         indoor_temp = global_state.indoor_temp[hp_idx]
         outdoor_temp = global_state.outdoor_temp[hp_idx]
-        demand = global_state.demand[hp_idx]
-        solar = global_state.solar[hp_idx]
-        p_imp = global_state.p_imp[hp_idx]
-        p_exp = global_state.p_exp[hp_idx]
         done = (global_state.t >= global_state.episode_length - 1)
-        temp_source = getattr(global_state, "temp_t_penalty_coeff", self.comfort_penalty_coeff)
-        temp_end_source = getattr(global_state, "temp_end_penalty_coeff", temp_source)
-        temp_t_penalty_coeff = jnp.asarray(temp_source, dtype=jnp.float32)
-        temp_end_penalty_coeff = jnp.asarray(temp_end_source, dtype=jnp.float32)
-        if temp_t_penalty_coeff.ndim > 0:
-            temp_t_penalty_coeff = temp_t_penalty_coeff[hp_idx]
-        if temp_end_penalty_coeff.ndim > 0:
-            temp_end_penalty_coeff = temp_end_penalty_coeff[hp_idx]
-        temp_end_penalty_coeff = jnp.maximum(temp_end_penalty_coeff, temp_t_penalty_coeff)
 
         return self.step_temperature(
             indoor_temp=indoor_temp,
             raw_action=action,
             outdoor_temp=outdoor_temp,
-            demand=demand,
-            solar=solar,
-            p_imp=p_imp,
-            p_exp=p_exp,
-            comfort_penalty_coeff=temp_t_penalty_coeff,
-            comfort_end_penalty_coeff=temp_end_penalty_coeff,
+            comfort_penalty_coeff=self.comfort_penalty_coeff,
+            comfort_end_penalty_coeff=self.comfort_end_penalty_coeff,
             done=done,
         )
 

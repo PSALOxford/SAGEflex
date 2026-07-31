@@ -10,18 +10,13 @@ config = dict(
     action_nbins=5,
     seed=42,
     episode_length=96,
-    device_data={
-        "battery": {
-            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
-            "shared": True,
-        },
-        "heat_pump": {
-            "path": "src/sageflex/data/envs/example_device_data/heat_pump.csv",
-            "shared": True,
-        },
-        "gen": {
-            "path": "src/sageflex/data/envs/example_device_data/gen.csv",
-            "shared": True,
+    profile_data={
+        "path": "src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
+            "heat_pump": True,
         },
     },
     learning_rate=5e-4,
@@ -58,7 +53,6 @@ config = dict(
                     capacity=9.0,
                     max_power=4.0,
                     end_soc_target=4.5,
-                    solar_scaler=0.8,
                     net_index=0,
                 ),
                 dict(
@@ -82,8 +76,19 @@ config = dict(
                     p_min=0.9,
                     ramp_up=0.5,
                     ramp_down=0.5,
-                    solar_scaler=1.0,
                     net_index=14,
+                ),
+                dict(
+                    type="demand",
+                    device_name="demand_main",
+                    peak_power_kW=4.0,
+                    net_index=0,
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar_main",
+                    peak_power_kW=3.0,
+                    net_index=0,
                 ),
             ],
         ),
@@ -96,7 +101,7 @@ config = dict(
                     capacity=10.5,
                     max_power=5.0,
                     end_soc_target=5.25,
-                    solar_scaler=1.0,
+                    net_index=18,
                 ),
                 dict(
                     type="heat_pump",
@@ -127,6 +132,18 @@ config = dict(
                     temp_t_penalty_coeff=1.0,
                     temp_end_penalty_coeff=2.0,
                 ),
+                dict(
+                    type="demand",
+                    device_name="demand_main",
+                    peak_power_kW=4.0,
+                    net_index=18,
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar_main",
+                    peak_power_kW=3.0,
+                    net_index=18,
+                ),
             ],
         ),
         dict(
@@ -138,7 +155,6 @@ config = dict(
                     capacity=11.0,
                     max_power=5.5,
                     end_soc_target=5.5,
-                    solar_scaler=1.2,
                     net_index=23,
                 ),
                 dict(
@@ -148,7 +164,6 @@ config = dict(
                     p_min=0.96,
                     ramp_up=0.5,
                     ramp_down=0.5,
-                    solar_scaler=0.9,
                     net_index=31,
                 ),
                 dict(
@@ -158,7 +173,18 @@ config = dict(
                     p_min=1.06,
                     ramp_up=0.5,
                     ramp_down=0.5,
-                    solar_scaler=1.15,
+                ),
+                dict(
+                    type="demand",
+                    device_name="demand_main",
+                    peak_power_kW=4.0,
+                    net_index=23,
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar_main",
+                    peak_power_kW=3.0,
+                    net_index=23,
                 ),
             ],
         ),

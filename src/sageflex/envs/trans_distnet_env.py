@@ -11,15 +11,15 @@ import jax
 import jax.numpy as jnp
 from flax import struct
 
+from ..data.providers import BaseEpisodeProvider
 from .distnet_env import (
     DistNetEnv,
     EnvParams as DistNetEnvParams,
     EpisodeStep,
     State,
 )
-from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockTransmissionNetwork
+from .env_blocks import BlockTransmissionNetwork
 from .registry import register_env
-from ..data.providers import BaseEpisodeProvider
 
 
 @struct.dataclass
@@ -121,44 +121,18 @@ class TransDistNetEnv(DistNetEnv):
         next_episode_step: EpisodeStep,
     ) -> tuple[dict[str, chex.Array], State, dict, dict[str, bool], dict[str, Any]]:
         del key
+        # Fixed protocol:
+        # non-controllable block batch -> controllable batches:
+        # battery -> heat pump -> generator -> distribution network
+        # -> transmission network.
+        buffers = self._run_non_controllable_blocks(state)
         raw_action_batch = self._agent_actions_to_device_actions(actions)
-
-        # 1) Run device physics blocks and collect their net-load contributions.
-        next_soc = state.soc
-        next_indoor_temp = state.indoor_temp
-        next_gen_p = state.gen_p_prev
-        buffers = self._init_step_buffers()
-        bat_idc = self.bat_indices if self.batched_batteries is not None else None
-        hp_idc = self.hp_indices if self.batched_heat_pumps is not None else None
-        gen_idc = self.gen_indices if self.batched_gens is not None else None
-
-        next_soc, buffers, res_bat = self._run_typed_block(
-            batched_block=self.batched_batteries,
-            block_cls=BlockBattery,
-            device_idx=bat_idc,
-            next_state_array=next_soc,
-            state=state,
-            raw_action_batch=raw_action_batch,
-            buffers=buffers,
+        device_step = self._run_controllable_blocks(
+            state,
+            raw_action_batch,
+            buffers,
         )
-        next_indoor_temp, buffers, res_hp = self._run_typed_block(
-            batched_block=self.batched_heat_pumps,
-            block_cls=BlockHeatPump,
-            device_idx=hp_idc,
-            next_state_array=next_indoor_temp,
-            state=state,
-            raw_action_batch=raw_action_batch,
-            buffers=buffers,
-        )
-        next_gen_p, buffers, res_gen = self._run_typed_block(
-            batched_block=self.batched_gens,
-            block_cls=BlockGen,
-            device_idx=gen_idc,
-            next_state_array=next_gen_p,
-            state=state,
-            raw_action_batch=raw_action_batch,
-            buffers=buffers,
-        )
+        buffers = device_step.buffers
 
         # 2) Solve distribution PF with device net loads.
         device_net_load_contribs_va = (
@@ -182,39 +156,27 @@ class TransDistNetEnv(DistNetEnv):
             self.transmission_network.voltage_constraint_idx
         ]
 
-        # Each device is billed against its own configured tariff before costs
-        # are aggregated to agent order.
-        device_energy_cost = (
-            jax.nn.relu(buffers.net_load_contribs) * state.p_imp
-            - jax.nn.relu(-buffers.net_load_contribs) * state.p_exp
-        ) * self.dt
-        agent_energy_cost = self._sum_devices_to_agents(device_energy_cost)
-        agent_local_raw_cost = self._sum_devices_to_agents(buffers.local_raw_cost)
-        agent_raw_cost = (agent_local_raw_cost + agent_energy_cost).astype(jnp.float32)
+        agent_metrics = self._aggregate_agent_step(state, buffers)
+        agent_raw_cost = agent_metrics.raw_cost
+        agent_normalised_soc_vio = agent_metrics.normalised_soc_vio
+        agent_normalised_end_soc_vio = agent_metrics.normalised_end_soc_vio
+        agent_normalised_temp_vio = agent_metrics.normalised_temp_vio
+        agent_normalised_end_temp_vio = agent_metrics.normalised_end_temp_vio
+        agent_normalised_ramp_vio = agent_metrics.normalised_ramp_vio
 
-        agent_normalised_soc_vio = self._sum_devices_to_agents(buffers.normalised_soc_vio)
-        agent_normalised_end_soc_vio = self._sum_devices_to_agents(
-            buffers.normalised_end_soc_vio
+        raw_vios = self._aggregate_raw_violations(
+            bat_idx=self.bat_indices,
+            bat_result=device_step.battery_result,
+            hp_idx=self.hp_indices,
+            hp_result=device_step.heat_pump_result,
+            gen_idx=self.gen_indices,
+            gen_result=device_step.generator_result,
         )
-        agent_normalised_temp_vio = self._sum_devices_to_agents(buffers.normalised_temp_vio)
-        agent_normalised_end_temp_vio = self._sum_devices_to_agents(
-            buffers.normalised_end_temp_vio
-        )
-        agent_normalised_ramp_vio = self._sum_devices_to_agents(buffers.normalised_ramp_vio)
-
-        raw_vios = self._build_raw_violation_buffers(
-            bat_idx=bat_idc,
-            bat_result=res_bat,
-            hp_idx=hp_idc,
-            hp_result=res_hp,
-            gen_idx=gen_idc,
-            gen_result=res_gen,
-        )
-        agent_raw_soc_vio = self._sum_devices_to_agents(raw_vios.soc_step)
-        agent_raw_end_soc_vio = self._sum_devices_to_agents(raw_vios.soc_end)
-        agent_raw_temp_vio = self._sum_devices_to_agents(raw_vios.temp_step)
-        agent_raw_end_temp_vio = self._sum_devices_to_agents(raw_vios.temp_end)
-        agent_raw_ramp_vio = self._sum_devices_to_agents(raw_vios.ramp)
+        agent_raw_soc_vio = raw_vios.soc_step
+        agent_raw_end_soc_vio = raw_vios.soc_end
+        agent_raw_temp_vio = raw_vios.temp_step
+        agent_raw_end_temp_vio = raw_vios.temp_end
+        agent_raw_ramp_vio = raw_vios.ramp
 
         non_zero_idx = self.distribution_network.non_zero_idx
         v_valid = v_mag[non_zero_idx]
@@ -228,9 +190,9 @@ class TransDistNetEnv(DistNetEnv):
         next_state = self._build_state(
             t=state.t + 1,
             step_count=state.step_count + 1,
-            soc=next_soc,
-            indoor_temp=next_indoor_temp,
-            gen_p=next_gen_p,
+            soc=device_step.next_soc,
+            indoor_temp=device_step.next_indoor_temp,
+            gen_p=device_step.next_gen_p,
             outdoor_temp=next_exogenous.outdoor_temp,
             sub_power=substation_power,
             v_min_A=jnp.nanmin(v_A),
@@ -250,13 +212,10 @@ class TransDistNetEnv(DistNetEnv):
         dones = {a: done for a in self.agents}
         dones["__all__"] = done
 
-        mean_power_scale = jnp.maximum(
-            self.max_power_list.mean(), jnp.asarray(1e-6, dtype=jnp.float32)
-        )
         # 4) Publish separate distribution and transmission global constraints.
         infos = {
             "normalised": {
-                "agent_costs": (agent_raw_cost / mean_power_scale * 200).astype(
+                "agent_costs": (agent_raw_cost / self.mean_power_scale * 200).astype(
                     jnp.float32
                 ),
                 "agent_constraints": {

@@ -1,11 +1,11 @@
 """IPPO config for 5-agent discrete IEEE13 DistNet batteries."""
 
 _BATTERIES = [
-    dict(capacity=8.0, max_power=3.5, end_soc_target=4.0, solar_scaler=0.8, net_index=0),
-    dict(capacity=9.0, max_power=4.0, end_soc_target=4.5, solar_scaler=1.0, net_index=5),
-    dict(capacity=7.5, max_power=3.2, end_soc_target=3.75, solar_scaler=1.1, net_index=14),
-    dict(capacity=8.5, max_power=3.7, end_soc_target=4.25, solar_scaler=0.9, net_index=23),
-    dict(capacity=10.0, max_power=4.4, end_soc_target=5.0, solar_scaler=1.2, net_index=31),
+    dict(capacity=8.0, max_power=3.5, end_soc_target=4.0, net_index=0),
+    dict(capacity=9.0, max_power=4.0, end_soc_target=4.5, net_index=5),
+    dict(capacity=7.5, max_power=3.2, end_soc_target=3.75, net_index=14),
+    dict(capacity=8.5, max_power=3.7, end_soc_target=4.25, net_index=23),
+    dict(capacity=10.0, max_power=4.4, end_soc_target=5.0, net_index=31),
 ]
 
 
@@ -16,10 +16,12 @@ config = dict(
     action_nbins=5,
     seed=42,
     episode_length=96,
-    device_data={
-        "battery": {
-            "path": "src/sageflex/data/envs/example_device_data/battery.csv",
-            "shared": True,
+    profile_data={
+        "path": "src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
         },
     },
     learning_rate=3e-4,
@@ -52,7 +54,21 @@ config = dict(
     agent_configs=[
         dict(
             agent_name=f"bat_{idx}",
-            devices=[dict(type="battery", device_name="battery_main", **bat)],
+            devices=[
+                dict(type="battery", device_name="battery_main", **bat),
+                dict(
+                    type="demand",
+                    device_name="demand_main",
+                    peak_power_kW=4.0,
+                    net_index=bat["net_index"],
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar_main",
+                    peak_power_kW=3.0,
+                    net_index=bat["net_index"],
+                ),
+            ],
         )
         for idx, bat in enumerate(_BATTERIES)
     ],

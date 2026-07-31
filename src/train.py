@@ -56,7 +56,7 @@ def main():
 
     config.episode_provider = build_episode_provider(
         agent_configs=config.agent_configs,
-        device_data=config.device_data,
+        profile_data=config.profile_data,
         episode_length=config.episode_length,
         episodes_per_batch=config.episodes_per_batch,
         test_prop=config.test_prop,
@@ -67,10 +67,12 @@ def main():
     print(config.episode_provider.assignment_summary)
     print(
         "Episode data: Grain | "
+        f"cache={'hit' if config.episode_provider.profile_cache_hit else 'built'} | "
         f"storage={config.episode_provider.data_storage} | "
         f"host_compact={config.episode_provider.compact_bytes / (1024**2):.2f} MiB | "
         f"accelerator_batch={config.episode_provider.episode_batch_bytes / (1024**2):.2f} MiB"
     )
+    print(f"Profile cache: {config.episode_provider.profile_cache_path}")
 
     # Build trainer
     if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:

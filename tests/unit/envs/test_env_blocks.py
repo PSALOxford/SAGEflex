@@ -11,6 +11,8 @@ from sageflex.envs.env_blocks import (
     BlockGen,
     BlockHeatPump,
     BlockNetworkSimple,
+    BlockNonControllableDemand,
+    BlockNonControllableSolar,
     State,
     interpretable_efficiency_curve,
 )
@@ -85,10 +87,6 @@ def make_state(
         init_soc=soc,
         init_indoor_temp=indoor_temp,
         episode_length=episode_length,
-        soc_t_penalty_coeff=jnp.ones(num_devices, dtype=jnp.float32) * 0.01,
-        soc_end_penalty_coeff=jnp.ones(num_devices, dtype=jnp.float32) * 0.5,
-        ramp_penalty_coeff=jnp.ones(num_devices, dtype=jnp.float32) * 1.0,
-        temp_t_penalty_coeff=jnp.ones(num_devices, dtype=jnp.float32) * 1.0,
         overflow_penalty_coeff=0.0,
     )
 
@@ -156,6 +154,32 @@ def test_efficiency_curve_symmetric_about_zero():
 
 
 # ---------------------------------------------------------------------------
+# Passive profile blocks
+# ---------------------------------------------------------------------------
+
+
+def test_passive_demand_is_positive_and_solar_is_negative():
+    """Passive profiles follow the net-load sign convention."""
+    state = make_state(
+        num_devices=4,
+        demand=[0.0, 2.5, 0.0, 4.0],
+        solar=[0.0, 0.0, 1.5, 3.0],
+    )
+
+    demand = BlockNonControllableDemand.step(state)
+    solar = BlockNonControllableSolar.step(state)
+
+    np.testing.assert_array_equal(
+        np.asarray(demand),
+        np.asarray([0.0, 2.5, 0.0, 4.0], dtype=np.float32),
+    )
+    np.testing.assert_array_equal(
+        np.asarray(solar),
+        np.asarray([0.0, 0.0, -1.5, -3.0], dtype=np.float32),
+    )
+
+
+# ---------------------------------------------------------------------------
 # BlockBattery
 # ---------------------------------------------------------------------------
 
@@ -185,7 +209,7 @@ def test_battery_discharging_decreases_soc():
     result = bat.step(state, action, bat_idx=0)
 
     assert float(result.next_phys_state) < init_soc
-    assert float(result.net_load_contrib) < 1.0  # discharge reduces or negates demand
+    assert float(result.net_load_contrib) < 0.0
 
 
 def test_battery_soc_clamped_within_bounds():
@@ -239,6 +263,16 @@ def test_battery_discharge_produces_negative_net_load_contrib():
     assert float(result_discharge.reward) < float(result_idle.reward)
     # Discharging reduces net load (export to grid → negative contribution)
     assert float(result_discharge.net_load_contrib) < float(result_idle.net_load_contrib)
+
+
+def test_battery_contribution_excludes_household_baseline():
+    """Battery net load contains only battery power."""
+    bat = make_battery()
+    state = make_state(demand=[8.0], solar=[3.0])
+
+    result = bat.step(state, jnp.asarray([[0.0]], dtype=jnp.float32), bat_idx=0)
+
+    assert float(result.net_load_contrib) == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------
@@ -311,6 +345,21 @@ def test_heatpump_actual_power_nonnegative():
         )
 
 
+def test_heatpump_contribution_excludes_household_baseline():
+    """Heat-pump net load contains only electrical heating power."""
+    hp = make_heat_pump()
+    state = make_state(
+        demand=[8.0],
+        solar=[3.0],
+        indoor_temp=[20.0],
+        outdoor_temp=[20.0],
+    )
+
+    result = hp.step(state, jnp.asarray([[-1.0]], dtype=jnp.float32), hp_idx=0)
+
+    assert float(result.net_load_contrib) == pytest.approx(0.0)
+
+
 # ---------------------------------------------------------------------------
 # BlockGen
 # ---------------------------------------------------------------------------
@@ -358,6 +407,16 @@ def test_gen_output_clipped_to_pmin_pmax():
 
     assert float(result_max.next_phys_state) <= 8.0 + 1e-4
     assert float(result_min.next_phys_state) >= 2.0 - 1e-4
+
+
+def test_gen_contribution_excludes_household_baseline():
+    """Generator net load contains only negative generator output."""
+    gen = make_gen(p_min=0.0, ramp_up=1.0, ramp_down=1.0)
+    state = make_state(gen_p=[0.0], demand=[8.0], solar=[3.0])
+
+    result = gen.step(state, jnp.asarray([[-1.0]], dtype=jnp.float32), gen_idx=0)
+
+    assert float(result.net_load_contrib) == pytest.approx(0.0)
 
 
 # ---------------------------------------------------------------------------
