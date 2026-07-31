@@ -84,6 +84,9 @@ tutorials/index
 
 contributing
 architecture-roadmap
+api-stability
+architecture/adr/template
+architecture/certifications/hems-v0-action-v1
 ```
 
 ```{toctree}

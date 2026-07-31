@@ -313,6 +313,10 @@ config = dict(
 
 ### Trainer construction
 
+Build the provider with `purpose="training"`. It exposes train and validation
+episodes but rejects test access; held-out evaluation must build a separate
+`purpose="evaluation"` provider.
+
 ```python
 from sageflex.algorithms.my_algorithm import MyAlgorithmTrainer, TrainingConfig
 from sageflex.data.runner_support import build_episode_provider
@@ -354,6 +358,7 @@ def make_test_config(num_primal_steps):
         test_prop=config.test_prop,
         validation_prop=config.validation_prop,
         seed=config.seed,
+        purpose="training",
         data_storage=config.data_storage,
     )
     return config

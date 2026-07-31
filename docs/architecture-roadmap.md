@@ -863,11 +863,16 @@ The learning contract therefore preserves all of the following as JAX values:
   callbacks.
 
 Each task defines signed constraint margins with one convention: positive means
-violated. A non-negative violation magnitude is derived as `relu(margin)` when
-an algorithm needs it. Boolean violation flags and violation frequencies are
-evaluation summaries, not substitutes for either continuous value. The
-environment core must not apply a global `stop_gradient`; an algorithm may
-choose to stop selected paths itself.
+violated. A physical constraint instance derives its non-negative violation as
+`relu(margin)`. When one agent owns several devices with the same constraint,
+the established violation metric remains the sum of those instance violations,
+while the agent-facing signed margin is their applicability-aware worst-case
+maximum. Signed margins are never summed because safe negative slack from one
+device must not cancel another device's violation. A static applicability mask
+distinguishes an absent constraint from a real zero margin. Boolean violation
+flags and violation frequencies are evaluation summaries, not substitutes for
+either continuous value. The environment core must not apply a global
+`stop_gradient`; an algorithm may choose to stop selected paths itself.
 
 At the public boundary, rewards and constraints retain their agent names and
 constraint names. The resolved compiled layout fixes those name orders and
@@ -900,11 +905,13 @@ The initial certification scope is deliberately narrow:
 
 For HEMS, the certification fixture must include the passive demand and solar
 blocks plus representative battery, heat-pump, and generator dynamics. Episode
-profiles are treated as fixed inputs. Environment certification covers actions
-and explicitly selected environment parameters to each reward/constraint
-output. A separate algorithm-integration test differentiates a small policy
-through `jax.lax.scan`; changing that policy does not invalidate the
-environment certificate.
+profiles are treated as fixed inputs. The first certificate covers finite
+continuous actions to every reward/constraint output; profiles, initial state,
+and static device/environment parameters remain fixed and are not certified
+derivative inputs. Selected parameter derivatives require their own later
+signature and tests. A separate algorithm-integration test differentiates a
+small policy through `jax.lax.scan`; changing that policy does not invalidate
+the environment certificate.
 
 Network backends expose a small build-time differentiability report with
 capabilities such as action/input gradients, selected parameter gradients, and
@@ -1427,9 +1434,11 @@ Deliverables:
 6. Add a short architecture-decision template under `docs/architecture/adr/`.
 7. Label current public, provisional, and internal APIs.
 8. Expose signed constraint margins additively from the existing HEMS
-   constraint equations and derive existing violation magnitudes as
-   `relu(margin)`. Compatibility tests must prove that rewards, transitions,
-   and every existing violation output are numerically unchanged.
+   constraint equations. Each device instance derives its existing violation
+   as `relu(margin)`; established agent violation sums remain unchanged, while
+   agent signed margins use an applicability-aware worst-case maximum.
+   Compatibility tests must prove that rewards, transitions, and every existing
+   violation output are numerically unchanged.
 9. Add the HEMS differentiability fixture and certification report. Test a
    fixed-length rollout with the exact current `HEMS-v0 + BlockNetworkSimple`
    signature containing passive demand/solar and representative controllable
@@ -1447,8 +1456,9 @@ Acceptance:
 - the HEMS certification passes finite/finite-difference, active and inactive
   path, eager/JIT/scan, boundary, and separate policy-integration gates, while
   no untested environment inherits that claim;
-- the signed-margin output is additive and leaves existing reward, transition,
-  and violation values unchanged;
+- the signed-margin output is additive, cannot hide a device violation through
+  signed cancellation, and leaves existing reward, transition, and violation
+  values unchanged;
 - no other training or environment numerical behavior changes; the evaluation
   reset correction is called out as an intentional correctness change.
 
