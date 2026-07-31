@@ -116,15 +116,34 @@ def episode_next_time_indices(
     num_steps: int,
     episode_length: int,
 ) -> jax.Array:
-    """Return int32 ``(num_steps,)`` indices for successive exogenous inputs.
+    """Return int32 ``(num_steps,)`` indices for transition input profiles.
 
-    An episode starts from compact timestep zero. Each transition receives the
-    following timestep; indices at the episode boundary reuse the last
-    available exogenous values.
+    Transition ``t`` applies ``action_t`` to state/profile ``x_t`` and records
+    its reward at ``t``. The returned index selects the profile used to build
+    the next state and observation. A partial rollout therefore selects
+    ``[x_1, ..., x_num_steps]`` so its final state can be bootstrapped. A full
+    ``T``-step episode selects ``[x_1, ..., x_{T-1}, x_{T-1}]``: the repeated
+    final sample is the single explicit no-bootstrap sentinel.
     """
-    return jnp.minimum(
-        jnp.arange(1, num_steps + 1, dtype=jnp.int32),
-        jnp.asarray(episode_length - 1, dtype=jnp.int32),
+    if type(num_steps) is not int:
+        raise TypeError("num_steps must be a Python int")
+    if type(episode_length) is not int:
+        raise TypeError("episode_length must be a Python int")
+    if num_steps <= 0:
+        raise ValueError("num_steps must be positive")
+    if episode_length <= 0:
+        raise ValueError("episode_length must be positive")
+    if num_steps > episode_length:
+        raise ValueError("num_steps must not exceed episode_length")
+
+    if num_steps < episode_length:
+        return jnp.arange(1, num_steps + 1, dtype=jnp.int32)
+
+    return jnp.concatenate(
+        (
+            jnp.arange(1, episode_length, dtype=jnp.int32),
+            jnp.asarray([episode_length - 1], dtype=jnp.int32),
+        )
     )
 
 

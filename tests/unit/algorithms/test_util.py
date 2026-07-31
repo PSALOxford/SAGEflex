@@ -5,7 +5,13 @@ import jax.numpy as jnp
 
 import pytest
 
-from sageflex.algorithms.util import batchify, linear_schedule, unbatchify, gae
+from sageflex.algorithms.util import (
+    batchify,
+    episode_next_time_indices,
+    gae,
+    linear_schedule,
+    unbatchify,
+)
 from sageflex.types import Transition
 
 
@@ -101,6 +107,80 @@ def test_roundtrip_batchify_unbatchify_with_padding():
     # out['x'] will have been padded to feat_y; check the original part matches
     np.testing.assert_array_equal(np.asarray(out["x"])[:, :feat_x], x["x"])
     np.testing.assert_array_equal(np.asarray(out["y"]), x["y"])
+
+
+def test_episode_next_time_indices_align_partial_rollout_profiles() -> None:
+    """A partial rollout ends at a real next profile for value bootstrapping."""
+    profiles = jnp.asarray([10.0, 20.0, 30.0, 40.0, 50.0], dtype=jnp.float32)
+
+    indices = episode_next_time_indices(num_steps=3, episode_length=5)
+
+    assert indices.shape == (3,)
+    assert indices.dtype == jnp.int32
+    np.testing.assert_array_equal(indices, np.asarray([1, 2, 3], dtype=np.int32))
+    np.testing.assert_array_equal(
+        profiles[indices],
+        np.asarray([20.0, 30.0, 40.0], dtype=np.float32),
+    )
+
+
+def test_episode_next_time_indices_use_one_full_episode_sentinel() -> None:
+    indices = episode_next_time_indices(num_steps=5, episode_length=5)
+
+    assert indices.shape == (5,)
+    assert indices.dtype == jnp.int32
+    np.testing.assert_array_equal(
+        indices,
+        np.asarray([1, 2, 3, 4, 4], dtype=np.int32),
+    )
+
+
+def test_episode_next_time_indices_support_single_sample_episode() -> None:
+    np.testing.assert_array_equal(
+        episode_next_time_indices(num_steps=1, episode_length=1),
+        np.asarray([0], dtype=np.int32),
+    )
+
+
+@pytest.mark.parametrize(
+    ("argument", "value"),
+    [
+        ("num_steps", True),
+        ("num_steps", np.int32(2)),
+        ("num_steps", jnp.asarray(2, dtype=jnp.int32)),
+        ("episode_length", False),
+        ("episode_length", np.int64(5)),
+        ("episode_length", jnp.asarray(5, dtype=jnp.int32)),
+    ],
+)
+def test_episode_next_time_indices_require_python_ints(argument, value) -> None:
+    kwargs = {"num_steps": 2, "episode_length": 5}
+    kwargs[argument] = value
+
+    with pytest.raises(TypeError, match=rf"{argument} must be a Python int"):
+        episode_next_time_indices(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("num_steps", "episode_length", "message"),
+    [
+        (0, 5, "num_steps must be positive"),
+        (-1, 5, "num_steps must be positive"),
+        (1, 0, "episode_length must be positive"),
+        (1, -1, "episode_length must be positive"),
+        (6, 5, "num_steps must not exceed episode_length"),
+    ],
+)
+def test_episode_next_time_indices_reject_invalid_ranges(
+    num_steps: int,
+    episode_length: int,
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        episode_next_time_indices(
+            num_steps=num_steps,
+            episode_length=episode_length,
+        )
 
 
 def test_gae():
