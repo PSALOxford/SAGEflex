@@ -25,7 +25,6 @@ from .environment_definition import (
     NetworkStep,
 )
 from .differentiability import hems_differentiability_signature
-from .registry import register_env
 
 
 @struct.dataclass
@@ -74,8 +73,6 @@ class State:
     overflow_penalty_coeff: float = 0.0
 
 
-@register_env("HEMS-v0")
-@register_env("hems")
 class HEMS(DistNetEnv):
     """
     Grouped-agent HEMS with simple aggregate network constraints.

@@ -1,35 +1,98 @@
-# SAGEflex registry of environments
-# Future resources (like incoming data streams) should also be registered here
-# with their own register_<resource>() function
+"""Strict construction of the built-in SAGEflex environments."""
 
-ENVS = {}
+from __future__ import annotations
 
+from types import MappingProxyType
+from typing import Any, Final
 
-def register_env(name: str):
-    def decorator(cls):
-        ENVS[name] = cls
-        return cls
-
-    return decorator
+from sageflex.envs.distnet_env import DistNetEnv
+from sageflex.envs.hems import HEMS
+from sageflex.envs.interface import validate_env
+from sageflex.envs.trans_distnet_env import TransDistNetEnv
 
 
-def deprecated(name: str):
-    def decorator(cls):
-        print(f"WARNING: Environment {name} is deprecated and should not be used.")
-        return cls
+BUILTIN_ENVS: Final = MappingProxyType(
+    {
+        "distnet": DistNetEnv,
+        "hems": HEMS,
+        "trans_distnet": TransDistNetEnv,
+    }
+)
 
-    return decorator
+_REQUIRED_CONFIG_FIELDS = (
+    "action_nbins",
+    "action_type",
+    "agent_configs",
+    "env_kwargs",
+    "env_name",
+    "episode_length",
+    "episode_provider",
+    "network_name",
+)
+_FACTORY_ARGUMENTS = {
+    "action_nbins",
+    "action_type",
+    "agent_configs",
+    "episode_provider",
+    "mode",
+    "network_name",
+}
 
 
-def make_env(config: dict):
-    if "ENV_NAME" not in config:
-        raise KeyError("Configuration missing ENV_NAME")
-    name = config["ENV_NAME"]
-    if name not in ENVS:
-        raise KeyError(
-            f"Environment {name!r} not registered, use sageflex.registry.register_env() as a decorator"
+def make_env(config: Any, *, mode: str):
+    """Build the exact built-in environment named by ``config.env_name``."""
+    if mode not in ("train", "test"):
+        raise ValueError("mode must be exactly 'train' or 'test'.")
+
+    missing_fields = [
+        field_name
+        for field_name in _REQUIRED_CONFIG_FIELDS
+        if not hasattr(config, field_name)
+    ]
+    if missing_fields:
+        raise ValueError(f"Environment config is missing fields: {missing_fields}")
+
+    env_name = config.env_name
+    if not isinstance(env_name, str) or env_name not in BUILTIN_ENVS:
+        available = ", ".join(BUILTIN_ENVS)
+        raise ValueError(
+            f"Unknown config.env_name={env_name!r}. Available environments: "
+            f"{available}."
         )
-    env_cls = ENVS[name]
-    return env_cls(**config["ENV_KWARGS"])
 
+    network_name = config.network_name
+    if not isinstance(network_name, str) or not network_name.strip():
+        raise ValueError("config.network_name must be a non-empty string.")
 
+    env_kwargs = config.env_kwargs
+    if not isinstance(env_kwargs, dict):
+        raise TypeError("config.env_kwargs must be a dict.")
+    if config.episode_provider is None:
+        raise ValueError(
+            "config.episode_provider must be injected before environment construction."
+        )
+    conflicting_kwargs = sorted(_FACTORY_ARGUMENTS.intersection(env_kwargs))
+    if conflicting_kwargs:
+        raise ValueError(
+            "config.env_kwargs cannot override factory arguments: "
+            f"{conflicting_kwargs}"
+        )
+
+    env_type = BUILTIN_ENVS[env_name]
+    env = env_type(
+        agent_configs=config.agent_configs,
+        mode=mode,
+        network_name=network_name,
+        action_type=config.action_type,
+        action_nbins=config.action_nbins,
+        episode_provider=config.episode_provider,
+        **env_kwargs,
+    )
+    if int(env.episode_length) != int(config.episode_length):
+        raise ValueError(
+            f"config.episode_length={config.episode_length} does not match the "
+            f"environment horizon {env.episode_length}. Set env_kwargs['hours'] "
+            "and env_kwargs['dt'] consistently."
+        )
+    validate_env(env)
+    return env

@@ -14,6 +14,7 @@ from sageflex.algorithms.primal_dual_marl import (
     TRAINER_NAME as PRIMAL_DUAL_TRAINER_NAME,
     TrainingConfig as PrimalDualTrainingConfig,
 )
+from sageflex.envs.registry import BUILTIN_ENVS
 
 ConfigT = TypeVar("ConfigT")
 
@@ -43,6 +44,13 @@ def _populate_dataclass(config_cls: type[ConfigT], raw_config: dict[str, Any]) -
 
     if getattr(config, "agent_configs", None) is None:
         raise ValueError("config.agent_configs must be provided in the config file.")
+
+    if not isinstance(config.env_name, str) or config.env_name not in BUILTIN_ENVS:
+        available = ", ".join(BUILTIN_ENVS)
+        raise ValueError(
+            f"Unknown config.env_name={config.env_name!r}. Available environments: "
+            f"{available}."
+        )
 
     if type(config.episodes_per_batch) is not int or config.episodes_per_batch < 1:
         if config.episodes_per_batch == 0:

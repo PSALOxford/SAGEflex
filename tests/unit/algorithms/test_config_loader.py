@@ -22,6 +22,7 @@ def _write_config(tmp_path: Path, body: str) -> Path:
 def _valid_raw_config(algorithm: str = "ippo") -> dict:
     return {
         "algorithm": algorithm,
+        "env_name": "hems",
         "agent_configs": [
             {
                 "agent_name": "home_0",
@@ -85,6 +86,26 @@ def test_populate_dataclass_missing_agent_configs_raises():
     del raw["agent_configs"]
     with pytest.raises(ValueError, match="agent_configs must be provided"):
         _populate_dataclass(PrimalDualTrainingConfig, raw)
+
+
+def test_populate_dataclass_requires_explicit_environment_name():
+    raw = _valid_raw_config()
+    del raw["env_name"]
+
+    with pytest.raises(ValueError, match="Unknown config.env_name=None"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+@pytest.mark.parametrize("env_name", ["", "HEMS", " hems", "unknown"])
+def test_populate_dataclass_rejects_noncanonical_environment_name(env_name):
+    raw = _valid_raw_config()
+    raw["env_name"] = env_name
+
+    with pytest.raises(
+        ValueError,
+        match="Available environments: distnet, hems, trans_distnet",
+    ):
+        _populate_dataclass(IPPOTrainingConfig, raw)
 
 
 def test_populate_dataclass_sets_fields_and_normalizes_algorithm():

@@ -20,7 +20,6 @@ from .environment_definition import (
     NetworkStateUpdate,
     NetworkStep,
 )
-from .registry import register_env
 
 
 @struct.dataclass
@@ -75,7 +74,6 @@ class State:
     voltage_penalty_coeff: float = 0.0
 
 
-@register_env("DistNet-v0")
 class DistNetEnv(SAGEflexBase):
     """Grouped agents controlling typed devices on a distribution feeder."""
 

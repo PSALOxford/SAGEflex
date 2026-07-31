@@ -3,6 +3,7 @@
 config = dict(
     algorithm="primal_dual_marl",
     policy_variant="ippo",
+    env_name="hems",
     network_name="hems",
     action_type="continuous",
     action_nbins=5,

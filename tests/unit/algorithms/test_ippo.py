@@ -18,7 +18,7 @@ from sageflex.algorithms.util import (
     slice_episode_step,
 )
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.envs import make_training_env
+from sageflex.envs import make_env
 from sageflex.utils.artifacts import load_model, save_model
 
 
@@ -95,6 +95,7 @@ def test_episode_next_time_indices_respect_rollout_and_episode_lengths() -> None
 
 def test_ippo_policy_builds_for_grouped_hems_env():
     config = TrainingConfig(
+        env_name="hems",
         network_name="hems",
         episodes_per_batch=1,
         episode_length=96,
@@ -106,7 +107,7 @@ def test_ippo_policy_builds_for_grouped_hems_env():
         profile_data=_profile_data(),
         episode_provider=_provider(),
     )
-    env = make_training_env(config, mode="test")
+    env = make_env(config, mode="test")
     model = build_policy_network(config, env)
     episode_batch = next(iter(config.episode_provider))
     params = init_policy_params(
@@ -136,6 +137,7 @@ def test_ippo_policy_builds_for_grouped_hems_env():
 def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
     """The Phase 0 checkpoint path must preserve deterministic policy outputs."""
     config = TrainingConfig(
+        env_name="hems",
         network_name="hems",
         episodes_per_batch=1,
         episode_length=96,
@@ -147,7 +149,7 @@ def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
         profile_data=_profile_data(),
         episode_provider=_provider(),
     )
-    env = make_training_env(config, mode="test")
+    env = make_env(config, mode="test")
     model = build_policy_network(config, env)
     episode_batch = next(iter(config.episode_provider))
     params = init_policy_params(
@@ -179,6 +181,7 @@ def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
 
 def test_ippo_trainer_runs_multiple_updates(capsys):
     config = TrainingConfig(
+        env_name="hems",
         network_name="hems",
         episodes_per_batch=1,
         episode_length=96,
@@ -230,6 +233,7 @@ def test_ippo_trainer_runs_multiple_updates(capsys):
 @pytest.mark.parametrize("print_every", [0, -1])
 def test_ippo_trainer_rejects_nonpositive_print_interval(print_every):
     config = TrainingConfig(
+        env_name="hems",
         network_name="hems",
         episodes_per_batch=1,
         episode_length=96,
@@ -251,6 +255,7 @@ def test_ippo_trainer_rejects_nonpositive_print_interval(print_every):
 
 def test_ippo_compact_batch_is_dynamic_across_jit_calls():
     config = TrainingConfig(
+        env_name="hems",
         network_name="hems",
         episodes_per_batch=1,
         episode_length=96,

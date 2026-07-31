@@ -2,6 +2,7 @@
 
 config = dict(
     algorithm="ippo",
+    env_name="hems",
     network_name="hems",
     action_type="discrete",
     action_nbins=5,

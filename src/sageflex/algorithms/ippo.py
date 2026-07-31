@@ -10,7 +10,7 @@ import optax
 from flax import struct
 from flax.linen.initializers import constant, orthogonal
 
-from sageflex.envs import make_training_env
+from sageflex.envs import make_env
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.types import Transition
 
@@ -238,7 +238,7 @@ class IPPOTrainer:
             raise ValueError("config.episodes_per_batch must be set to a positive integer.")
         self._configure_episode_provider_for_training()
 
-        self.env = make_training_env(config, mode="train")
+        self.env = make_env(config, mode="train")
         if int(config.num_envstep_per_update) > int(self.env.episode_length):
             raise ValueError(
                 "num_envstep_per_update cannot exceed the episode length."

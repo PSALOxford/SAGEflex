@@ -5,6 +5,7 @@ enable_voltage_penalty = False
 config = dict(
     algorithm="primal_dual_marl",
     policy_variant="mappo_het",
+    env_name="distnet",
     network_name="ieee13",
     action_type="continuous",
     action_nbins=5,

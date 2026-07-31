@@ -10,7 +10,7 @@ import optax
 import flax.linen as nn
 from flax.linen.initializers import constant, orthogonal
 
-from sageflex.envs import make_training_env
+from sageflex.envs import make_env
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.util import (
     actions_to_env_dict,
@@ -269,7 +269,7 @@ class MARLTrainer:
             )
         self._configure_episode_provider_for_training()
 
-        self.env = make_training_env(config, mode="train")
+        self.env = make_env(config, mode="train")
         self.num_agents = int(self.env.num_agents)
         self.agent_names = tuple(self.env.agents)
         self.episode_length = self.env.episode_length

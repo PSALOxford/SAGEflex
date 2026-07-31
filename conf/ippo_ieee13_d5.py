@@ -11,6 +11,7 @@ _BATTERIES = [
 
 config = dict(
     algorithm="ippo",
+    env_name="distnet",
     network_name="ieee13",
     action_type="discrete",
     action_nbins=5,

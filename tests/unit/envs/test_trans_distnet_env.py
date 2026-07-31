@@ -5,7 +5,7 @@ import jax.numpy as jnp
 
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.env_blocks import BlockTransmissionNetwork
-from sageflex.envs import make_training_env
+from sageflex.envs import make_env
 from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
 from sageflex.viz.rollout_viz_tools import collect_rollout
 
@@ -304,7 +304,7 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     assert float(result.normalised_voltage_vio) < 0.01
 
 
-def test_make_training_env_can_select_trans_distnet_without_renaming_feeder():
+def test_make_env_can_select_trans_distnet_without_renaming_feeder():
     class Config:
         env_name = "trans_distnet"
         network_name = "ieee13"
@@ -315,7 +315,7 @@ def test_make_training_env_can_select_trans_distnet_without_renaming_feeder():
         episode_provider = _DummyEpisodeProvider()
         env_kwargs = {"hours": 1, "dt": 1.0}
 
-    env = make_training_env(Config(), mode="test")
+    env = make_env(Config(), mode="test")
 
     assert isinstance(env, TransDistNetEnv)
     assert env.network_name == "ieee13"

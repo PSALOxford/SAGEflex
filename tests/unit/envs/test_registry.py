@@ -1,50 +1,132 @@
+from types import MappingProxyType, SimpleNamespace
+
 import pytest
 
-from sageflex.envs.registry import ENVS, deprecated, make_env, register_env
+import sageflex.envs.registry as registry
+from sageflex.envs import DistNetEnv, HEMS, TransDistNetEnv
 
 
-def test_register_env_adds_class_to_registry():
-    @register_env("_test_register")
+def _config(**overrides):
+    values = {
+        "action_nbins": 5,
+        "action_type": "continuous",
+        "agent_configs": [],
+        "env_kwargs": {},
+        "env_name": "hems",
+        "episode_length": 4,
+        "episode_provider": object(),
+        "network_name": "hems",
+    }
+    values.update(overrides)
+    return SimpleNamespace(**values)
+
+
+def test_builtin_environment_mapping_is_exact_and_immutable():
+    assert dict(registry.BUILTIN_ENVS) == {
+        "distnet": DistNetEnv,
+        "hems": HEMS,
+        "trans_distnet": TransDistNetEnv,
+    }
+    with pytest.raises(TypeError):
+        registry.BUILTIN_ENVS["other"] = object
+
+
+def test_registry_has_no_decorator_api():
+    assert not hasattr(registry, "register_env")
+    assert not hasattr(registry, "deprecated")
+
+
+def test_make_env_requires_all_config_fields():
+    config = _config()
+    del config.env_name
+
+    with pytest.raises(ValueError, match=r"missing fields: \['env_name'\]"):
+        registry.make_env(config, mode="train")
+
+
+@pytest.mark.parametrize("env_name", [None, "", "HEMS", " hems", "unknown"])
+def test_make_env_rejects_noncanonical_environment_names(env_name):
+    with pytest.raises(
+        ValueError,
+        match="Available environments: distnet, hems, trans_distnet",
+    ):
+        registry.make_env(_config(env_name=env_name), mode="train")
+
+
+@pytest.mark.parametrize("mode", ["", "TRAIN", "evaluation", None])
+def test_make_env_rejects_unknown_modes(mode):
+    with pytest.raises(ValueError, match="exactly 'train' or 'test'"):
+        registry.make_env(_config(), mode=mode)
+
+
+@pytest.mark.parametrize("network_name", ["", "   "])
+def test_make_env_requires_nonempty_network_name(network_name: str):
+    with pytest.raises(ValueError, match="network_name must be a non-empty string"):
+        registry.make_env(_config(network_name=network_name), mode="train")
+
+
+def test_make_env_requires_dict_env_kwargs():
+    with pytest.raises(TypeError, match="env_kwargs must be a dict"):
+        registry.make_env(_config(env_kwargs=None), mode="train")
+
+
+def test_make_env_requires_an_injected_episode_provider():
+    with pytest.raises(ValueError, match="episode_provider must be injected"):
+        registry.make_env(_config(episode_provider=None), mode="train")
+
+
+def test_make_env_rejects_factory_argument_overrides():
+    with pytest.raises(ValueError, match=r"\['mode', 'network_name'\]"):
+        registry.make_env(
+            _config(env_kwargs={"mode": "test", "network_name": "other"}),
+            mode="train",
+        )
+
+
+def test_make_env_passes_explicit_arguments(monkeypatch):
     class _Env:
-        pass
+        def __init__(self, **kwargs):
+            self.episode_length = 4
+            self.kwargs = kwargs
 
-    assert "_test_register" in ENVS
-    assert ENVS["_test_register"] is _Env
+    monkeypatch.setattr(
+        registry,
+        "BUILTIN_ENVS",
+        MappingProxyType({"hems": _Env}),
+    )
+    monkeypatch.setattr(registry, "validate_env", lambda env: None)
+    provider = object()
+    config = _config(
+        agent_configs=[{"agent_name": "home_0"}],
+        episode_provider=provider,
+        env_kwargs={"hours": 1, "dt": 0.25},
+    )
+
+    env = registry.make_env(config, mode="test")
+
+    assert env.kwargs == {
+        "action_nbins": 5,
+        "action_type": "continuous",
+        "agent_configs": [{"agent_name": "home_0"}],
+        "dt": 0.25,
+        "episode_provider": provider,
+        "hours": 1,
+        "mode": "test",
+        "network_name": "hems",
+    }
 
 
-def test_register_env_returns_class_unchanged():
-    @register_env("_test_passthrough")
+def test_make_env_rejects_horizon_mismatch(monkeypatch):
     class _Env:
-        value = 42
+        def __init__(self, **kwargs):
+            del kwargs
+            self.episode_length = 5
 
-    assert _Env.value == 42
+    monkeypatch.setattr(
+        registry,
+        "BUILTIN_ENVS",
+        MappingProxyType({"hems": _Env}),
+    )
 
-
-def test_make_env_missing_env_name_raises():
-    with pytest.raises(KeyError, match="ENV_NAME"):
-        make_env({})
-
-
-def test_make_env_unknown_name_raises():
-    with pytest.raises(KeyError, match="not registered"):
-        make_env({"ENV_NAME": "__no_such_env__"})
-
-
-def test_make_env_creates_instance_with_kwargs():
-    @register_env("_test_kwargs_env")
-    class _Env:
-        def __init__(self, value=0):
-            self.value = value
-
-    env = make_env({"ENV_NAME": "_test_kwargs_env", "ENV_KWARGS": {"value": 7}})
-    assert env.value == 7
-
-
-def test_deprecated_prints_warning(capsys):
-    @deprecated("_old_env")
-    class _OldEnv:
-        pass
-
-    captured = capsys.readouterr()
-    assert "_old_env" in captured.out
-    assert "deprecated" in captured.out.lower()
+    with pytest.raises(ValueError, match="does not match the environment horizon 5"):
+        registry.make_env(_config(), mode="test")

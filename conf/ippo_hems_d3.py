@@ -6,6 +6,7 @@ Hyperparameters match ippo_hems.py for fair comparison; action_type changed to
 
 config = dict(
     algorithm="ippo",
+    env_name="hems",
     network_name="hems",
     action_type="discrete",
     action_nbins=5,

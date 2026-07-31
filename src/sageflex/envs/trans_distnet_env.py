@@ -23,7 +23,6 @@ from .environment_definition import (
     NetworkStep,
     TelemetryField,
 )
-from .registry import register_env
 
 
 @struct.dataclass
@@ -35,9 +34,6 @@ class EnvParams(DistNetEnvParams):
     transmission_line_mva_limit: float | None = None
 
 
-@register_env("TransDistNet-v0")
-@register_env("trans_distnet_env")
-@register_env("trans_distnet")
 class TransDistNetEnv(DistNetEnv):
     """
     Distribution-first environment with an AC transmission solve.

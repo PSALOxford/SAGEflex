@@ -59,8 +59,8 @@ class BaseTrainingConfig:
     """Optional short label used in saved checkpoint/result filenames."""
 
     env_name: str | None = None
-    """Optional registered environment name. If unset, ``network_name`` is used
-    for backwards-compatible environment selection."""
+    """Required exact built-in environment name: ``"distnet"``, ``"hems"``,
+    or ``"trans_distnet"``."""
 
     env_kwargs: dict = field(default_factory=dict)
     """Optional keyword arguments passed through to the selected environment."""
