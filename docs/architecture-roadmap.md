@@ -1415,6 +1415,13 @@ Behavior-preserving phases must compare results against a frozen baseline.
 
 **Goal:** make later simplification measurable.
 
+**Status:** complete and independently reviewed on 2026-07-31. The accepted
+evidence includes clean-clone CPU/GPU/import records in
+`benchmarks/architecture/baselines/2026-07-31-current.json`, executable shape
+contracts, split-safety tests, numerical compatibility tests, and the exact
+HEMS action-differentiability certificate. Distribution and
+transmission-distribution differentiability remain pending as planned.
+
 Deliverables:
 
 1. Record one CPU smoke benchmark and one GPU representative benchmark with:
