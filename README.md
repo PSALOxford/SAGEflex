@@ -91,6 +91,29 @@ export prices apply once at each logical agent's meter. Their datasets contain
 unitless `[0, 1]` shapes; each block's required `peak_power_kW` converts the
 gathered current value to physical power without expanding shared histories.
 
+Device execution is driven by an explicit catalog. Configured blocks are
+grouped into exact-size typed JAX batches, with passive batches executed before
+controllable batches and the selected network; catalog order is preserved
+inside each phase. Different static variants or dynamic-leaf shapes of one type
+form separate batches, so the runtime does not pad devices into a universal
+tensor. See the [custom environment
+guide](docs/custom-environment.md#add-a-device-type) for the extension
+contract.
+
+Experiment behavior is composed with an immutable `EnvironmentDefinition`
+rather than an environment subclass. A Python config can replace the device
+catalog, fixed-shape user state, agent action mapping, observations,
+accounting/reward, termination, transition, and evaluation telemetry. These
+pure functions are expanded during JIT tracing; training keeps telemetry out of
+its hot path, while `step_with_telemetry` returns schema-checked diagnostics for
+evaluation. The public `env.mapping` toolkit exposes the exact agent/device
+index maps plus float32 gather, scatter-sum, and action-broadcast operations,
+so custom definitions do not rebuild ownership matrices or padded tensors.
+See the [custom environment
+guide](docs/custom-environment.md#compose-behavior-with-environmentdefinition)
+and the executable [environment-composition
+tutorial](docs/tutorials/06_training_tutorial_3.ipynb).
+
 See the [training guide](docs/training.md) and
 [dataset authoring guide](docs/tutorials/06_dataset_authoring.md). The bundled
 files in `src/sageflex/data/envs/example_device_data/` are a complete example.

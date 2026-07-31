@@ -34,8 +34,9 @@ src/
     envs/
       distnet_env.py           Distribution network environment (IEEE-13, etc.)
       hems.py                  HEMS grouped-household environment
-      env_base.py              Base environment class
-      env_blocks.py            Device blocks (battery, heat pump, generator)
+      env_base.py              Shared layout and typed-device batch execution
+      device_catalog.py        Explicit device protocol and constraint metadata
+      env_blocks.py            Passive and controllable physical blocks
       registry.py              Environment registry (@register_env)
       interface.py             Environment interface validation
     utils/

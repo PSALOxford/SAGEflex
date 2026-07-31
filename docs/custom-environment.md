@@ -1,40 +1,38 @@
 # Custom environments
 
-This guide describes the runtime contract a custom SAGEflex environment must
-keep. Data is validated and loaded before environment construction;
-environments consume episode batches and must not open, resample, repair, or
-reinterpret CSV files.
+This guide describes the composable runtime contract for custom SAGEflex
+experiments. Most experiments keep a built-in network shell and pass one
+immutable `EnvironmentDefinition`; they do not subclass an environment or
+override `step_env`.
 
-## Register an environment
+Data is validated and loaded before environment construction. Environments
+consume episode batches and must not open, resample, repair, or reinterpret
+CSV files.
 
-For an environment that keeps the built-in device and network behavior,
-subclass and register `DistNetEnv`:
+For a runnable baseline-versus-custom HEMS experiment, see
+[Tutorial 6: Composing Environment Logic](tutorials/06_training_tutorial_3.ipynb).
 
-```python
-from sageflex.envs.distnet_env import DistNetEnv
-from sageflex.envs.registry import register_env
+## Choose an environment shell
 
-
-@register_env("myenv-v0")
-class MyEnv(DistNetEnv):
-    """Experiment-specific distribution environment."""
-```
-
-Import the module from the experiment config so the decorator runs, then
-select it with `env_name`:
+Select the built-in network model with `env_name` and pass a definition through
+`env_kwargs`:
 
 ```python
-import mypackage.my_env
+from mypackage.my_env import MY_DEFINITION
 
 config = dict(
     algorithm="ippo",
-    env_name="myenv-v0",
-    network_name="ieee13",
+    env_name="hems",
+    network_name="hems",
     action_type="continuous",
     seed=42,
     episode_length=96,
     data_storage="auto",
-    env_kwargs={"hours": 24, "dt": 0.25},
+    env_kwargs={
+        "hours": 24,
+        "dt": 0.25,
+        "environment_definition": MY_DEFINITION,
+    },
     profile_data={
         "path": "data/myenv",
         "shared": {
@@ -74,6 +72,9 @@ config = dict(
 
 `make_training_env` chooses `env_name` when provided. Otherwise a registered
 `network_name` is selected directly, or `DistNetEnv` treats it as a topology.
+Register a new environment class only when introducing a genuinely new network
+shell. State, actions, observations, rewards, termination, telemetry, and the
+device catalog are experiment-definition concerns.
 
 ## Provider injection
 
@@ -84,7 +85,8 @@ The train/test entrypoints build one Grain provider from:
 - episode length, storage, split, batch-size, and seed settings.
 
 They assign it to `config.episode_provider` before constructing the
-environment. A custom constructor accepts and forwards that provider:
+environment. The built-in shells receive that provider automatically. A new
+network-shell constructor must accept and forward it:
 
 ```python
 class MyEnv(DistNetEnv):
@@ -98,13 +100,277 @@ class MyEnv(DistNetEnv):
 
 Do not construct a second provider inside the environment.
 
+## Compose behavior with `EnvironmentDefinition`
+
+The standard transition is a fixed, readable pipeline:
+
+```text
+exact device batches
+    -> network
+    -> next exogenous values and provisional physical state
+    -> user_state
+    -> accounting and authoritative reward
+    -> termination
+    -> observation
+```
+
+The environment instance and its frozen definition are static JIT arguments.
+The selected pure functions are therefore expanded while JAX traces
+`step_env`; there is no registry lookup or Python callback dispatch at every
+timestep.
+
+Use `dataclasses.replace` to change only the components an experiment needs.
+The following definition is valid in a Python config. It adds fixed-shape user
+state, broadcasts one scalar agent command to all controllable devices owned by
+that agent, appends one observation feature, adjusts the reward, and declares
+one evaluation-only telemetry field:
+
+```python
+from dataclasses import replace
+
+import jax.numpy as jnp
+
+from sageflex.envs import DEFAULT_ENVIRONMENT_DEFINITION, TelemetryField
+from sageflex.jaxmarl_util.spaces import Box
+
+
+def init_user_state(env, key, state):
+    del key, state
+    return {
+        "elapsed_steps": jnp.zeros((env.num_agents,), dtype=jnp.float32),
+    }
+
+
+def update_user_state(env, key, previous_state, actions, provisional_next_state):
+    del key, actions, provisional_next_state
+    return {
+        "elapsed_steps": previous_state.user_state["elapsed_steps"]
+        + jnp.ones((env.num_agents,), dtype=jnp.float32),
+    }
+
+
+def action_spaces(env):
+    return {agent: Box(-1.0, 1.0, (1,)) for agent in env.agents}
+
+
+def map_actions(env, actions):
+    # Each action leaf is float32 (1,); result is float32 (D, 1).
+    return env.mapping.broadcast_agent_commands(actions)
+
+
+def observation(env, state, voltage_observation):
+    base = env.standard_observation(state, voltage_observation)
+    elapsed = state.user_state["elapsed_steps"]
+    return {
+        agent: jnp.concatenate([base[agent], elapsed[index : index + 1]]).astype(
+            jnp.float32
+        )
+        for index, agent in enumerate(env.agents)
+    }
+
+
+def accounting(
+    env,
+    previous_state,
+    actions,
+    device_step,
+    agent_metrics,
+    network_step,
+    next_state,
+):
+    result = env.standard_accounting(
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        next_state,
+    )
+    elapsed_penalty = (
+        next_state.user_state["elapsed_steps"]
+        * jnp.asarray(1e-5, dtype=jnp.float32)
+    )
+    return result._replace(rewards=result.rewards - elapsed_penalty)
+
+
+def termination(env, previous_state, next_state, accounting_output):
+    del previous_state, accounting_output
+    return next_state.t >= env.episode_length
+
+
+def telemetry_schema(env):
+    return (
+        *env.standard_telemetry_schema(),
+        TelemetryField("elapsed_steps", ("agent",), "step"),
+    )
+
+
+def telemetry(env, transition):
+    return {
+        **env.standard_telemetry(transition),
+        "elapsed_steps": transition.next_state.user_state["elapsed_steps"],
+    }
+
+
+MY_DEFINITION = replace(
+    DEFAULT_ENVIRONMENT_DEFINITION,
+    init_user_state=init_user_state,
+    update_user_state=update_user_state,
+    action_spaces=action_spaces,
+    map_actions=map_actions,
+    observation=observation,
+    accounting=accounting,
+    termination=termination,
+    telemetry_schema=telemetry_schema,
+    telemetry=telemetry,
+)
+```
+
+`user_state` may be any JAX-compatible PyTree, but its PyTree definition, leaf
+shapes, and leaf dtypes must remain exact across transitions. Observations must
+have exactly the configured agent keys, and every value must be a rank-one
+`float32` array. The standard typed-device path maps actions to canonical
+`float32 (D, 1)` device rows.
+
+### Agent/device mapping toolkit
+
+Every built-in shell exposes one immutable `env.mapping`. It derives all
+reverse indices from the configured agent names, the device-to-agent ownership
+vector, and the controllable-device rows. No dense `(A, D)` ownership matrix or
+padding is created.
+
+| Field | Shape | Meaning |
+| --- | --- | --- |
+| `device_to_agent` | `int32 (D,)` | physical device row to logical agent row |
+| `controllable_device_indices` | `int32 (C,)` | controllable row to physical device row |
+| `device_to_controllable_position` | `int32 (D,)` | physical row to controllable row; passive rows are `-1` |
+| `controllable_to_agent` | `int32 (C,)` | controllable row to logical agent row |
+| `agent_device_indices` | ragged tuple of `int32` arrays | physical rows owned by each agent |
+| `agent_controllable_device_indices` | ragged tuple of `int32` arrays | controllable physical rows owned by each agent |
+| `agent_controllable_positions` | ragged tuple of `int32` arrays | controllable rows owned by each agent |
+
+The mapping methods preserve trailing feature axes and use explicit float32
+array contracts:
+
+```python
+def map_actions(env, actions):
+    # Each action leaf is float32 (1,); the result is float32 (D, 1).
+    return env.mapping.broadcast_agent_commands(actions)
+
+
+def aggregate_metric(env, device_metric):
+    # device_metric: float32 (D, F) -> agent_metric: float32 (A, F).
+    return env.mapping.sum_device_values_to_agents(device_metric)
+```
+
+`stack_agent_dict` converts equal-shaped agent leaves to `(A, *F)` in the
+configured agent order, and `agent_array_to_dict` performs the inverse split.
+`agent_values_to_devices` gathers `(A, *F)` values into all or an explicit
+static subset of device rows. `sum_device_values_to_agents` performs one
+scatter-sum. `controllable_actions_to_device_buffer` places an exact
+`float32 (C, 1)` array into the canonical zero-filled `(D, 1)` action buffer.
+These operations are expanded into ordinary JAX gather/scatter primitives when
+the environment is traced; they add no per-step Python dispatch.
+
+Accounting returns an `AccountingOutput`. Its `rewards` leaf is the objective
+used by the trainers; `infos` contains the separate fixed cost and constraint
+schema. Calling `env.standard_accounting(...)` and replacing the intended leaf
+is the smallest safe customization when the existing constraint interface is
+unchanged.
+
+`EnvironmentDefinition.transition` is the advanced escape hatch for research
+models whose order or state transition cannot use the standard pipeline. The
+custom function receives `(env, key, state, actions, next_episode_step)` and
+must return a complete `CoreTransition`. Its `State` PyTree, leaf shapes, and
+leaf dtypes must remain fixed. Prefer the component hooks above when the
+standard pipeline is sufficient: a full transition also owns device/network
+execution, state construction, accounting, dones, observations, infos, and the
+opaque `telemetry_context`. A custom transition does not need to construct the
+standard device/network `TransitionContext`, but it must also replace the
+telemetry builder when its context has a different structure.
+
+There is intentionally no plugin registry, behavior DSL, optional callback, or
+runtime fallback in this path. Each definition is an explicit immutable Python
+value.
+
+## Trainer and telemetry boundary
+
+The bundled IPPO and primal-dual trainers deliberately expose a narrower
+compiled-policy boundary than `EnvironmentDefinition`:
+
+- every agent observation is rank-one `float32` and has the same length;
+- every agent action is a flat vector with the same length and distribution;
+- rollouts are synchronous and scan a fixed configured horizon;
+- primal-dual discrete training supports exactly one action component per
+  agent; use IPPO or continuous actions for a larger flat action vector.
+
+Custom environment loops may use a broader policy interface, but the bundled
+trainers reject incompatible shapes rather than silently padding or adapting
+them.
+
+Training calls `step_env`, whose five outputs contain no telemetry payload.
+Evaluation and visualization call `step_with_telemetry`, which performs the
+same transition once and returns telemetry as a sixth output. Telemetry keys,
+units, dtypes, and shapes must match `telemetry_schema` exactly; do not place
+diagnostic histories in trainer `infos`.
+
+### Inspect custom logic with a short rollout
+
+Use the built-in eager diagnostic runner instead of rewriting reset/step loops
+inside an experiment or notebook:
+
+```python
+import jax
+import jax.numpy as jnp
+
+from sageflex.viz.rollout_viz_tools import collect_debug_rollout
+
+
+def constant_actions(_observations, _state, key):
+    actions = {
+        agent: jnp.full(
+            env.action_space(agent).shape,
+            0.25,
+            dtype=jnp.float32,
+        )
+        for agent in env.agents
+    }
+    return actions, key
+
+
+rollout = collect_debug_rollout(
+    env,
+    constant_actions,
+    jax.random.PRNGKey(0),
+    data_idx=0,
+    num_steps=4,
+)
+
+# A leading T_scenario dimension is added to every public transition output.
+rollout["actions"]
+rollout["observations"]
+rollout["states"].user_state
+rollout["rewards"]
+rollout["dones"]
+rollout["infos"]
+rollout["telemetry"]
+```
+
+This path deliberately runs eagerly so short custom-state and accounting
+experiments stay easy to inspect. Use the compiled `collect_rollout` helper for
+a standard full-episode visualization. Invalid step counts and episode indices
+raise immediately instead of being clamped or wrapped. At the normal episode
+boundary, the final transition explicitly reuses the last available exogenous
+sample, matching the trainer's fixed-horizon protocol.
+
 ## Dimensions and batch contract
 
 Keep these dimensions distinct:
 
 - `A`: logical agents and meter tariffs;
 - `D`: all physical devices, including passive demand and solar;
-- `C`: controllable battery, heat-pump, and generator devices.
+- `C`: controllable catalog entries (battery, heat pump, and generator in the
+  built-in catalog).
 
 Every compact Grain leaf is `float32 (B, P_group, T)`:
 
@@ -151,9 +417,164 @@ All owned-device contributions are summed to `float32 (A,)` meter load.
 Import/export prices are agent-level signals and are applied once after this
 aggregation. Local degradation, comfort, and generator costs are then added.
 
-Passive devices have no actions and do not add policy-observation rows. Their
-aggregated net demand is gathered by owner when controllable-device
-observations are assembled.
+Passive devices have no actions and do not add policy-observation rows. The
+standard net-demand observation gathers only the built-in `state.demand` and
+`state.solar` arrays by owner. A custom passive type still contributes to meter
+accounting and the network through its device-step result, but it is not
+automatically included in that observation feature. Replace the
+`EnvironmentDefinition.observation` component when agents must observe its
+power or state.
+
+## Add a device type
+
+Device execution is explicit rather than discovered through imports. The
+default catalog in `sageflex.envs.device_catalog` defines the built-in types
+and their order within each execution phase:
+
+```python
+tuple(
+    spec.type_name
+    for spec in DEFAULT_ENVIRONMENT_DEFINITION.device_specs
+)
+# ("demand", "solar", "battery", "heat_pump", "gen")
+```
+
+At construction, the environment:
+
+1. validates every configured type against this catalog;
+2. builds each block through its `from_config(...)` class method;
+3. groups blocks by device type, exact JAX PyTree definition, and dynamic-leaf
+   shape/dtype signature;
+4. creates immutable, exact-size `DeviceBatchPlan` objects;
+5. runs all passive plans, then all controllable plans, then the network.
+
+The Python plan loop is expanded while `step_env` is traced because the
+environment is a static JIT argument. It is not a per-step Python loop. There
+is no heterogeneous padded tensor, runtime type switch, or implicit subclass
+registry. Devices of the same type with different genuinely static execution
+options, such as `sim_real` or `nonlinear_eff_mode`, become separate exact-size
+plans. Numeric physical parameters remain batched JAX leaves. A passive type
+listed later in the catalog still runs in the passive phase; catalog order is
+preserved within the passive and controllable phases separately.
+
+A new static passive block implements three small hooks:
+
+```python
+from dataclasses import dataclass
+
+import jax.numpy as jnp
+
+
+@dataclass(frozen=True, slots=True)
+class BlockFixedLoad:
+    power_kW: float
+
+    @classmethod
+    def from_config(
+        cls,
+        config,
+        *,
+        dt,
+        episode_length,
+        capacity_scaler,
+        default_action_type,
+    ):
+        del dt, episode_length, capacity_scaler, default_action_type
+        return cls(power_kW=float(config["power_kW"]))
+
+    def metadata_values(self):
+        # max power, capacity, setpoint, deadband
+        return self.power_kW, 0.0, 0.0, 1.0
+
+    @staticmethod
+    def step_batch(blocks, global_state, device_indices):
+        del global_state
+        assert len(blocks) == device_indices.shape[0]
+        return jnp.asarray(
+            [block.power_kW for block in blocks],
+            dtype=jnp.float32,
+        )
+```
+
+Add it to one explicit experiment definition:
+
+```python
+from dataclasses import replace
+
+from sageflex.envs import DEFAULT_ENVIRONMENT_DEFINITION
+from sageflex.envs.device_catalog import DeviceSpec
+
+
+FIXED_LOAD_SPEC = DeviceSpec(
+    type_name="fixed_load",
+    block_cls=BlockFixedLoad,
+    controllable=False,
+    state_field=None,
+    constraints=(),
+    type_code=5,
+    q_over_p=0.2,
+)
+
+
+MY_DEFINITION = replace(
+    DEFAULT_ENVIRONMENT_DEFINITION,
+    device_specs=(
+        *DEFAULT_ENVIRONMENT_DEFINITION.device_specs,
+        FIXED_LOAD_SPEC,
+    ),
+)
+```
+
+`q_over_p` is the fixed reactive-to-active power ratio used by the
+distribution network. HEMS ignores reactive power.
+
+A controllable block additionally implements:
+
+- `initial_state_bounds()` returning scalar float32
+  `(initial, lower, upper, perturb_scale)`;
+- `observe(state, device_idx, remaining_steps)` returning scalar float32
+  `(resource, urgency)`;
+- `decode_action(...)` and `step(...)`.
+
+The controllable block must be a registered JAX PyTree, normally a
+`flax.struct.dataclass`. All dynamic leaves in one exact batch have the same
+shape and dtype. A different leaf shape or dtype creates another exact-size
+plan rather than padding either variant. Plain Python dataclasses are suitable
+for passive blocks, whose `step_batch` receives the tuple directly, but not for
+vmapped controllable blocks.
+
+Its `DeviceSpec` sets `controllable=True`, names the existing global-state
+array updated by the block, and lists any `ConstraintSpec` mappings. The block
+may return its own Flax result dataclass; the coordinator only requires the
+common power, cost, next-state fields and the result fields named by its
+constraint specs.
+
+Set `ConstraintSpec.terminal=True` only for a violation evaluated at the final
+transition of each episode. Stateful evaluation reports terminal constraints
+for configured device types; ordinary per-step constraints keep the default
+`terminal=False`.
+
+The canonical typed-device contract remains one scalar action per controllable
+device. `EnvironmentDefinition.action_spaces` and `map_actions` may expose a
+different flat agent-level policy interface, but `map_actions` must produce
+`float32 (D, 1)` for the standard device pipeline.
+
+The standard transition always keeps float32 `(D,)` arrays named `soc`,
+`indoor_temp`, and `gen_p_prev`, even when the selected catalog omits one of
+their built-in device types. A new block that reuses one of those state
+semantics needs only the block, its `DeviceSpec`, and the replaced
+`device_specs` tuple. Additional experiment state belongs in `user_state`. A
+genuinely new first-class physical state field requires a new State/environment
+shell and transition model; it is never inferred at runtime.
+
+Built-in heat-pump configs use `temp_t_penalty_coeff` and
+`temp_end_penalty_coeff`. The obsolete `comfort_*_penalty_coeff` config names
+are rejected instead of being treated as aliases.
+
+Similarly, a static block needs no dataset change. A new profile-backed type
+must declare its exact signal units in the compact profile schema and extend
+the current-step mapping and State. The loader will not guess a column, unit,
+or missing signal.
 
 ## Required invariants
 
@@ -167,6 +588,11 @@ Construction or stepping should fail if:
 - current device signals are not `float32 (D,)`;
 - an agent has no controllable device;
 - passive devices define action fields;
+- a controllable block is not a registered JAX PyTree or has a non-array leaf;
+- custom user state changes PyTree structure, leaf shape, or dtype;
+- observations are not same-key rank-one `float32` arrays;
+- mapped device actions are not exactly `float32 (D, 1)`;
+- accounting or telemetry keys, shapes, or dtypes differ from their schemas;
 - the batch pytree or scan-carry shapes change across steps.
 
 Do not tile shared profiles, pad irrelevant histories, truncate timelines, or
@@ -176,14 +602,23 @@ put mappings into the batch.
 
 A focused custom-environment suite should cover:
 
-1. registration and factory construction;
+1. factory construction with the selected `EnvironmentDefinition`;
 2. provider count and episode-length mismatches;
 3. exact compact batch groups, shapes, and dtypes;
 4. `shared=True` retaining one profile for several targets;
 5. passive blocks contributing power but no action/observation rows;
 6. agent-level net metering and tariff application;
 7. a jitted, vmapped reset and complete `lax.scan`;
-8. state fields containing no episode histories.
+8. state fields containing no episode histories;
+9. catalog plan order, exact device indices, and control positions;
+10. devices with different static PyTree metadata forming separate plans;
+11. every block receiving the environment's actual `episode_length`;
+12. custom user-state PyTree stability under `jit`, `vmap`, and a complete
+    `lax.scan`;
+13. custom observation, reward, termination, and action mappings at their exact
+    trainer-facing shapes;
+14. `step_with_telemetry` matching its schema without adding telemetry to
+    training `infos`.
 
 Run:
 
