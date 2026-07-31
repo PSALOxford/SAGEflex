@@ -30,6 +30,9 @@ dependencies = [
     "grain>=0.2.16",
 ]
 
+[project.scripts]
+sageflex = "sageflex.cli:main"
+
 [project.optional-dependencies]
 cuda12 = ["jax[cuda12]==0.9.*"]
 tpu = ["jax[tpu]==0.9.*"]

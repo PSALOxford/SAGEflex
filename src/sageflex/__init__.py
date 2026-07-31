@@ -1,11 +1,6 @@
-import importlib
-from pathlib import Path
+"""Small public entry surface for SAGEflex."""
 
-def gather_envs() -> list[str]:
-    root = Path(__file__).parent / "envs"
-    paths = list(root.glob("*.py"))
-    return [p.stem for p in paths if p.stem != "__init__"]
+from sageflex.api import evaluate, load_config, make_env, train
 
-for env in gather_envs():
-    importlib.import_module(f"sageflex.envs.{env}")
 
+__all__ = ("evaluate", "load_config", "make_env", "train")
