@@ -300,6 +300,21 @@ class DistNetEnv(SAGEflexBase):
                     network_result.raw_voltage_vio, dtype=dtype
                 )
             },
+            normalised_constraint_margins={
+                "voltage": jnp.asarray(
+                    network_result.normalised_voltage_margin,
+                    dtype=dtype,
+                )
+            },
+            raw_constraint_margins={
+                "voltage_pu": jnp.asarray(
+                    network_result.raw_voltage_margin,
+                    dtype=dtype,
+                )
+            },
+            constraint_applicability={
+                "voltage": jnp.asarray(True, dtype=jnp.bool_)
+            },
             telemetry={},
         )
 

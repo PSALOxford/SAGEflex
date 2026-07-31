@@ -24,6 +24,7 @@ from .environment_definition import (
     NetworkStateUpdate,
     NetworkStep,
 )
+from .differentiability import hems_differentiability_signature
 from .registry import register_env
 
 
@@ -134,6 +135,7 @@ class HEMS(DistNetEnv):
             episode_provider=episode_provider,
             environment_definition=environment_definition,
         )
+        self.differentiability_signature = hems_differentiability_signature(self)
 
     def _network_definition(
         self,
@@ -264,6 +266,21 @@ class HEMS(DistNetEnv):
                 "substation_kW": jnp.asarray(
                     res_network.raw_substation_power_vio, dtype=dtype
                 )
+            },
+            normalised_constraint_margins={
+                "substation": jnp.asarray(
+                    res_network.normalised_substation_power_margin,
+                    dtype=dtype,
+                )
+            },
+            raw_constraint_margins={
+                "substation_kW": jnp.asarray(
+                    res_network.raw_substation_power_margin,
+                    dtype=dtype,
+                )
+            },
+            constraint_applicability={
+                "substation": jnp.asarray(True, dtype=jnp.bool_)
             },
             telemetry={},
         )

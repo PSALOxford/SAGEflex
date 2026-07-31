@@ -31,6 +31,11 @@ class NetworkStep(NamedTuple):
     voltage_observation: jnp.ndarray  # float32 (D,)
     normalised_constraints: dict[str, jnp.ndarray]  # scalar float32 values
     raw_constraints: dict[str, jnp.ndarray]  # scalar float32 values
+    # Signed scalar margins use the same keys as their violation dictionaries.
+    # Positive means violated; normalised values are dimensionless float32.
+    normalised_constraint_margins: dict[str, jnp.ndarray]
+    raw_constraint_margins: dict[str, jnp.ndarray]
+    constraint_applicability: dict[str, jnp.ndarray]  # scalar bool values
     telemetry: dict[str, jnp.ndarray]  # additional scalar/array diagnostics
 
 

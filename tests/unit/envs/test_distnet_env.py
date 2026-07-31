@@ -901,6 +901,59 @@ def test_step_returns_finite_infos():
     assert_standard_info_schema(env, infos)
 
 
+def test_distribution_voltage_outputs_preserve_pre_margin_equations():
+    """Signed margins leave the established feeder outputs unchanged."""
+    env = _two_agent_battery_env()
+    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    actions = {
+        agent: jnp.ones(env.action_space(agent).shape, dtype=jnp.float32)
+        for agent in env.agents
+    }
+    device_step = env._step_devices(state, actions)
+    active_power_kw = device_step.buffers.net_load_contribs
+    device_power_va = (
+        active_power_kw + 1j * env.device_q_over_p * active_power_kw
+    ).astype(jnp.complex64) * 1000.0
+    result = env.network.step(state, device_power_va, pf_method=env.pf_method)
+
+    voltage = result.next_phys_state[0][env.network.non_zero_idx]
+    legacy_raw = (
+        jnp.max(jax.nn.relu(env.network.v_min - voltage))
+        + jnp.max(jax.nn.relu(voltage - env.network.v_max))
+    ).astype(jnp.float32)
+    legacy_normalised = (
+        legacy_raw
+        / ((env.network.v_max - env.network.v_min) / 2 * env.network.episode_length)
+    ).astype(jnp.float32)
+    np.testing.assert_allclose(result.raw_voltage_vio, legacy_raw)
+    np.testing.assert_allclose(result.normalised_voltage_vio, legacy_normalised)
+    np.testing.assert_allclose(jax.nn.relu(result.raw_voltage_margin), legacy_raw)
+    np.testing.assert_allclose(
+        jax.nn.relu(result.normalised_voltage_margin),
+        legacy_normalised,
+    )
+    np.testing.assert_allclose(
+        result.reward,
+        -legacy_raw * state.voltage_penalty_coeff,
+    )
+
+    _, next_state, _, _, infos = _step_env(
+        env,
+        jax.random.PRNGKey(1),
+        state,
+        actions,
+    )
+    np.testing.assert_allclose(
+        infos["original"]["global_constraints"]["voltage_pu"],
+        legacy_raw,
+    )
+    np.testing.assert_allclose(
+        infos["normalised"]["global_constraints"]["voltage"],
+        legacy_normalised,
+    )
+    np.testing.assert_allclose(next_state.substation_power, result.net_load_contrib)
+
+
 def test_step_rewards_are_authoritative_normalised_cost_objective():
     """Each agent receives the default negative normalised-cost reward."""
     env = _two_agent_battery_env()

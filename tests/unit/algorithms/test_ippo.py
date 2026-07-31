@@ -19,6 +19,7 @@ from sageflex.algorithms.util import (
 )
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs import make_training_env
+from sageflex.utils.artifacts import load_model, save_model
 
 
 EXAMPLE_DEVICE_DATA = Path("src/sageflex/data/envs/example_device_data")
@@ -130,6 +131,50 @@ def test_ippo_policy_builds_for_grouped_hems_env():
     assert action_means.shape[0] == env.num_agents
     assert values.shape[0] == env.num_agents
     assert log_stds.shape[0] == env.num_agents
+
+
+def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
+    """The Phase 0 checkpoint path must preserve deterministic policy outputs."""
+    config = TrainingConfig(
+        network_name="hems",
+        episodes_per_batch=1,
+        episode_length=96,
+        num_envstep_per_update=2,
+        num_primal_steps=1,
+        ppo_epochs=1,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        profile_data=_profile_data(),
+        episode_provider=_provider(),
+    )
+    env = make_training_env(config, mode="test")
+    model = build_policy_network(config, env)
+    episode_batch = next(iter(config.episode_provider))
+    params = init_policy_params(
+        model,
+        config,
+        env,
+        jax.random.PRNGKey(10),
+        episode_batch,
+    )
+    initial_step = jax.tree.map(
+        lambda values: values[0],
+        slice_episode_step(episode_batch, 0),
+    )
+    observations, _ = env.reset(
+        jax.random.PRNGKey(11),
+        episode_step=initial_step,
+    )
+    # Public observations stack to float32 (A, O) before policy application.
+    observation_batch = stack_agent_obs(observations, tuple(env.agents))
+    expected_outputs = apply_policy(model, params, observation_batch)
+
+    checkpoint_path, _ = save_model(params, "phase0_ippo", str(tmp_path))
+    restored_params = load_model(checkpoint_path, params)
+    restored_outputs = apply_policy(model, restored_params, observation_batch)
+
+    for expected, restored in zip(expected_outputs, restored_outputs, strict=True):
+        np.testing.assert_array_equal(restored, expected)
 
 
 def test_ippo_trainer_runs_multiple_updates(capsys):

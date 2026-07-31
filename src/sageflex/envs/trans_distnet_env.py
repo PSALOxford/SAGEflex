@@ -197,6 +197,42 @@ class TransDistNetEnv(DistNetEnv):
                     res_transmission.raw_substation_power_vio, dtype=dtype
                 ),
             },
+            normalised_constraint_margins={
+                "distribution_voltage": jnp.asarray(
+                    res_distribution.normalised_voltage_margin,
+                    dtype=dtype,
+                ),
+                "transmission_voltage": jnp.asarray(
+                    res_transmission.normalised_voltage_margin,
+                    dtype=dtype,
+                ),
+                "transmission_lineflow": jnp.asarray(
+                    res_transmission.normalised_substation_power_margin,
+                    dtype=dtype,
+                ),
+            },
+            raw_constraint_margins={
+                "distribution_voltage_pu": jnp.asarray(
+                    res_distribution.raw_voltage_margin,
+                    dtype=dtype,
+                ),
+                "transmission_voltage_pu": jnp.asarray(
+                    res_transmission.raw_voltage_margin,
+                    dtype=dtype,
+                ),
+                "transmission_lineflow_mva": jnp.asarray(
+                    res_transmission.raw_substation_power_margin,
+                    dtype=dtype,
+                ),
+            },
+            constraint_applicability={
+                "distribution_voltage": jnp.asarray(True, dtype=jnp.bool_),
+                "transmission_voltage": jnp.asarray(True, dtype=jnp.bool_),
+                "transmission_lineflow": jnp.asarray(
+                    self.transmission_network.line_mva_limit > 0,
+                    dtype=jnp.bool_,
+                ),
+            },
             telemetry={
                 "distribution_slack_p_kW": jnp.asarray(
                     res_distribution.slack_p_kw, dtype=dtype

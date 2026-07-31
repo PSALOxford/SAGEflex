@@ -76,6 +76,9 @@ class StepBuffers(NamedTuple):
     local_raw_cost: jnp.ndarray  # float32 (D,)
     raw_constraints: jnp.ndarray  # float32 (D, K)
     normalised_constraints: jnp.ndarray  # float32 (D, K)
+    # Missing device/constraint pairs use -inf until owner-wise max reduction.
+    raw_constraint_margins: jnp.ndarray  # float32 (D, K)
+    normalised_constraint_margins: jnp.ndarray  # float32 (D, K)
 
 
 class AgentStepMetrics(NamedTuple):
@@ -85,6 +88,9 @@ class AgentStepMetrics(NamedTuple):
     raw_cost: jnp.ndarray  # float32 (A,)
     raw_constraints: jnp.ndarray  # float32 (A, K)
     normalised_constraints: jnp.ndarray  # float32 (A, K)
+    raw_constraint_margins: jnp.ndarray  # float32 (A, K), absent entries are zero
+    normalised_constraint_margins: jnp.ndarray  # float32 (A, K), absent entries are zero
+    constraint_applicability: jnp.ndarray  # bool (A, K)
 
 
 class DeviceStep(NamedTuple):
@@ -560,6 +566,22 @@ class SAGEflexBase(MultiAgentEnv):
         self.agent_constraint_names = [
             constraint.name for constraint in self.agent_constraint_specs
         ]
+        # Static bool (A, K): ownership/type layout fixes applicability for the
+        # lifetime of a compiled environment.
+        agent_constraint_applicability = jnp.zeros(
+            (self.num_agents, self.num_agent_constraints),
+            dtype=jnp.bool_,
+        )
+        for device_idx, device_type in enumerate(self.device_types_list):
+            owner = int(self.device_to_agent[device_idx])
+            for constraint in self.device_specs_by_type[device_type].constraints:
+                agent_constraint_applicability = (
+                    agent_constraint_applicability.at[
+                        owner,
+                        self.constraint_index[constraint.name],
+                    ].set(True)
+                )
+        self.agent_constraint_applicability = agent_constraint_applicability
         self.agent_constraint_denoms = {
             constraint.name: max(
                 1,
@@ -881,6 +903,11 @@ class SAGEflexBase(MultiAgentEnv):
             net_load = net_load.at[passive_indices].set(passive_values)
 
         constraint_shape = (self.num_devices, self.num_agent_constraints)
+        missing_margin = jnp.full(
+            constraint_shape,
+            -jnp.inf,
+            dtype=jnp.float32,
+        )
         return StepBuffers(
             net_load_contribs=net_load,
             actual_power=jnp.zeros((self.num_devices,), dtype=jnp.float32),
@@ -889,6 +916,8 @@ class SAGEflexBase(MultiAgentEnv):
             normalised_constraints=jnp.zeros(
                 constraint_shape, dtype=jnp.float32
             ),
+            raw_constraint_margins=missing_margin,
+            normalised_constraint_margins=missing_margin,
         )
 
     def _constraint_rows(
@@ -896,39 +925,52 @@ class SAGEflexBase(MultiAgentEnv):
         spec: DeviceSpec,
         result: Any,
         batch_size: int,
-    ) -> tuple[jnp.ndarray, jnp.ndarray]:
-        """Pack one typed result into canonical float32 ``(N_batch, K)`` rows."""
+    ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
+        """Pack violations and signed margins into float32 ``(N_batch, K)``."""
         fields = {constraint.name: constraint for constraint in spec.constraints}
         zero = jnp.zeros((batch_size,), dtype=jnp.float32)
+        missing = jnp.full((batch_size,), -jnp.inf, dtype=jnp.float32)
         raw_columns: list[jnp.ndarray] = []
         normalised_columns: list[jnp.ndarray] = []
+        raw_margin_columns: list[jnp.ndarray] = []
+        normalised_margin_columns: list[jnp.ndarray] = []
         for constraint in self.agent_constraint_specs:
             binding = fields.get(constraint.name)
             if binding is None:
                 raw_columns.append(zero)
                 normalised_columns.append(zero)
+                raw_margin_columns.append(missing)
+                normalised_margin_columns.append(missing)
             else:
-                raw_columns.append(
-                    jnp.ravel(
-                        jnp.asarray(
-                            getattr(result, binding.raw_result_field),
-                            dtype=jnp.float32,
-                        )
+                raw_margin = jnp.ravel(
+                    jnp.asarray(
+                        getattr(result, binding.raw_margin_result_field),
+                        dtype=jnp.float32,
                     )
                 )
-                normalised_columns.append(
-                    jnp.ravel(
-                        jnp.asarray(
-                            getattr(result, binding.normalised_result_field),
-                            dtype=jnp.float32,
-                        )
+                normalised_margin = jnp.ravel(
+                    jnp.asarray(
+                        getattr(
+                            result,
+                            binding.normalised_margin_result_field,
+                        ),
+                        dtype=jnp.float32,
                     )
                 )
+                # Violation is defined once, before owner aggregation, so slack
+                # from another device can never cancel an active violation.
+                raw_columns.append(jax.nn.relu(raw_margin))
+                normalised_columns.append(jax.nn.relu(normalised_margin))
+                raw_margin_columns.append(raw_margin)
+                normalised_margin_columns.append(normalised_margin)
         if not raw_columns:
             empty = jnp.empty((batch_size, 0), dtype=jnp.float32)
-            return empty, empty
-        return jnp.stack(raw_columns, axis=1), jnp.stack(
-            normalised_columns, axis=1
+            return empty, empty, empty, empty
+        return (
+            jnp.stack(raw_columns, axis=1),
+            jnp.stack(normalised_columns, axis=1),
+            jnp.stack(raw_margin_columns, axis=1),
+            jnp.stack(normalised_margin_columns, axis=1),
         )
 
     def _run_controllable_blocks(
@@ -948,6 +990,8 @@ class SAGEflexBase(MultiAgentEnv):
         actual_power: list[jnp.ndarray] = []
         raw_constraints: list[jnp.ndarray] = []
         normalised_constraints: list[jnp.ndarray] = []
+        raw_constraint_margins: list[jnp.ndarray] = []
+        normalised_constraint_margins: list[jnp.ndarray] = []
 
         for plan in self.controllable_device_batch_plans:
             result = jax.vmap(
@@ -968,7 +1012,12 @@ class SAGEflexBase(MultiAgentEnv):
             state_updates[state_field] = state_updates[state_field].at[
                 plan.device_indices
             ].set(jnp.ravel(jnp.asarray(result.next_phys_state, dtype=jnp.float32)))
-            raw_rows, normalised_rows = self._constraint_rows(
+            (
+                raw_rows,
+                normalised_rows,
+                raw_margin_rows,
+                normalised_margin_rows,
+            ) = self._constraint_rows(
                 plan.spec,
                 result,
                 int(plan.device_indices.shape[0]),
@@ -987,6 +1036,8 @@ class SAGEflexBase(MultiAgentEnv):
             )
             raw_constraints.append(raw_rows)
             normalised_constraints.append(normalised_rows)
+            raw_constraint_margins.append(raw_margin_rows)
+            normalised_constraint_margins.append(normalised_margin_rows)
 
         indices = jnp.concatenate(result_indices)
         return DeviceStep(
@@ -1007,6 +1058,17 @@ class SAGEflexBase(MultiAgentEnv):
                 normalised_constraints=buffers.normalised_constraints.at[
                     indices
                 ].set(jnp.concatenate(normalised_constraints, axis=0)),
+                raw_constraint_margins=buffers.raw_constraint_margins.at[
+                    indices
+                ].set(jnp.concatenate(raw_constraint_margins, axis=0)),
+                normalised_constraint_margins=(
+                    buffers.normalised_constraint_margins.at[indices].set(
+                        jnp.concatenate(
+                            normalised_constraint_margins,
+                            axis=0,
+                        )
+                    )
+                ),
             ),
         )
 
@@ -1043,6 +1105,22 @@ class SAGEflexBase(MultiAgentEnv):
             jax.nn.relu(agent_net_load) * state.p_imp
             - jax.nn.relu(-agent_net_load) * state.p_exp
         ) * self.dt
+        # A constraint owned by several devices uses the worst signed margin.
+        # Inapplicable pairs remain -inf internally, then become finite zero in
+        # the public API and are distinguished by the boolean mask.
+        margin_shape = (self.num_agents, self.num_agent_constraints)
+        missing_margins = jnp.full(
+            margin_shape,
+            -jnp.inf,
+            dtype=jnp.float32,
+        )
+        raw_margins = missing_margins.at[self.device_to_agent].max(
+            buffers.raw_constraint_margins
+        )
+        normalised_margins = missing_margins.at[self.device_to_agent].max(
+            buffers.normalised_constraint_margins
+        )
+        applicability = self.agent_constraint_applicability
         return AgentStepMetrics(
             net_load=agent_net_load.astype(jnp.float32),
             raw_cost=(agent_metrics[:, 1] + energy_cost).astype(jnp.float32),
@@ -1052,6 +1130,17 @@ class SAGEflexBase(MultiAgentEnv):
             normalised_constraints=agent_metrics[
                 :, normalised_start:
             ].astype(jnp.float32),
+            raw_constraint_margins=jnp.where(
+                applicability,
+                raw_margins,
+                0.0,
+            ).astype(jnp.float32),
+            normalised_constraint_margins=jnp.where(
+                applicability,
+                normalised_margins,
+                0.0,
+            ).astype(jnp.float32),
+            constraint_applicability=applicability,
         )
 
     def _agent_constraint_infos(
@@ -1072,6 +1161,39 @@ class SAGEflexBase(MultiAgentEnv):
             )
         }
         return normalised, original
+
+    def _agent_margin_infos(
+        self,
+        metrics: AgentStepMetrics,
+    ) -> tuple[
+        dict[str, jnp.ndarray],
+        dict[str, jnp.ndarray],
+        dict[str, jnp.ndarray],
+    ]:
+        """Expose owner-wise margins and their static applicability mask."""
+        normalised = {
+            constraint.name: metrics.normalised_constraint_margins[
+                :, constraint_idx
+            ]
+            for constraint_idx, constraint in enumerate(
+                self.agent_constraint_specs
+            )
+        }
+        original = {
+            constraint.raw_name: metrics.raw_constraint_margins[
+                :, constraint_idx
+            ]
+            for constraint_idx, constraint in enumerate(
+                self.agent_constraint_specs
+            )
+        }
+        applicability = {
+            constraint.name: metrics.constraint_applicability[:, constraint_idx]
+            for constraint_idx, constraint in enumerate(
+                self.agent_constraint_specs
+            )
+        }
+        return normalised, original, applicability
 
     # ------------------------------------------------------------------
     # Composable transition, accounting, termination, and telemetry
@@ -1119,6 +1241,19 @@ class SAGEflexBase(MultiAgentEnv):
         if array.dtype != jnp.float32 or array.shape != shape:
             raise ValueError(
                 f"{name} must have dtype float32 and shape {shape}; received "
+                f"{array.dtype} {array.shape}."
+            )
+
+    @staticmethod
+    def _require_bool_shape(
+        value: chex.Array,
+        name: str,
+        shape: tuple[int, ...],
+    ) -> None:
+        array = jnp.asarray(value)
+        if array.dtype != jnp.bool_ or array.shape != shape:
+            raise ValueError(
+                f"{name} must have dtype bool and shape {shape}; received "
                 f"{array.dtype} {array.shape}."
             )
 
@@ -1213,10 +1348,35 @@ class SAGEflexBase(MultiAgentEnv):
                 "Network raw constraints must match "
                 f"{tuple(sorted(expected_raw_names))} exactly."
             )
+        if set(network_step.normalised_constraint_margins) != set(
+            self.global_constraint_names
+        ):
+            raise ValueError(
+                "Network normalised constraint margins must match "
+                f"{tuple(self.global_constraint_names)} exactly."
+            )
+        if set(network_step.raw_constraint_margins) != expected_raw_names:
+            raise ValueError(
+                "Network raw constraint margins must match "
+                f"{tuple(sorted(expected_raw_names))} exactly."
+            )
+        if set(network_step.constraint_applicability) != set(
+            self.global_constraint_names
+        ):
+            raise ValueError(
+                "Network constraint applicability must match "
+                f"{tuple(self.global_constraint_names)} exactly."
+            )
         for name, value in network_step.normalised_constraints.items():
             self._require_float32_shape(value, name, ())
         for name, value in network_step.raw_constraints.items():
             self._require_float32_shape(value, name, ())
+        for name, value in network_step.normalised_constraint_margins.items():
+            self._require_float32_shape(value, name, ())
+        for name, value in network_step.raw_constraint_margins.items():
+            self._require_float32_shape(value, name, ())
+        for name, value in network_step.constraint_applicability.items():
+            self._require_bool_shape(value, name, ())
 
     def _validate_observations(
         self,
@@ -1276,10 +1436,10 @@ class SAGEflexBase(MultiAgentEnv):
             if value.dtype != jnp.bool_ or value.shape != ():
                 raise ValueError(f"done[{name!r}] must be a scalar bool.")
 
-        if set(transition.infos) != {"normalised", "original"}:
+        if set(transition.infos) != {"normalised", "original", "margins"}:
             raise ValueError(
-                "Transition infos must contain exactly 'normalised' and "
-                "'original'; evaluation telemetry belongs in "
+                "Transition infos must contain exactly 'normalised', "
+                "'original', and 'margins'; evaluation telemetry belongs in "
                 "step_with_telemetry()."
             )
         normalised = transition.infos["normalised"]
@@ -1317,6 +1477,62 @@ class SAGEflexBase(MultiAgentEnv):
             raw_global_constraints=original["global_constraints"],
         )
         self._validate_accounting(public_accounting)
+        self._validate_margin_infos(transition.infos["margins"])
+
+    def _validate_margin_infos(self, margins: dict[str, Any]) -> None:
+        """Validate the fixed signed-margin schema exposed to learners."""
+        if set(margins) != {"normalised", "original", "applicability"}:
+            raise ValueError(
+                "margins must contain exactly 'normalised', 'original', and "
+                "'applicability'."
+            )
+        for section_name in ("normalised", "original", "applicability"):
+            section = margins[section_name]
+            if set(section) != {"agent_constraints", "global_constraints"}:
+                raise ValueError(
+                    f"margins[{section_name!r}] must contain exactly "
+                    "'agent_constraints' and 'global_constraints'."
+                )
+
+        normalised = margins["normalised"]
+        original = margins["original"]
+        applicability = margins["applicability"]
+        expected_agent_names = set(self.agent_constraint_names)
+        expected_raw_agent_names = {
+            constraint.raw_name for constraint in self.agent_constraint_specs
+        }
+        expected_global_names = set(self.global_constraint_names)
+        expected_raw_global_names = set(
+            self.global_constraint_original_names.values()
+        )
+        if set(normalised["agent_constraints"]) != expected_agent_names:
+            raise ValueError("Normalised agent margin keys do not match the catalog.")
+        if set(original["agent_constraints"]) != expected_raw_agent_names:
+            raise ValueError("Raw agent margin keys do not match the catalog.")
+        if set(applicability["agent_constraints"]) != expected_agent_names:
+            raise ValueError(
+                "Agent margin applicability keys do not match the catalog."
+            )
+        if set(normalised["global_constraints"]) != expected_global_names:
+            raise ValueError("Normalised global margin keys do not match the network.")
+        if set(original["global_constraints"]) != expected_raw_global_names:
+            raise ValueError("Raw global margin keys do not match the network.")
+        if set(applicability["global_constraints"]) != expected_global_names:
+            raise ValueError(
+                "Global margin applicability keys do not match the network."
+            )
+
+        agent_shape = (self.num_agents,)
+        for section_name in ("normalised", "original"):
+            section = margins[section_name]
+            for name, value in section["agent_constraints"].items():
+                self._require_float32_shape(value, name, agent_shape)
+            for name, value in section["global_constraints"].items():
+                self._require_float32_shape(value, name, ())
+        for name, value in applicability["agent_constraints"].items():
+            self._require_bool_shape(value, name, agent_shape)
+        for name, value in applicability["global_constraints"].items():
+            self._require_bool_shape(value, name, ())
 
     def standard_accounting(
         self,
@@ -1389,8 +1605,18 @@ class SAGEflexBase(MultiAgentEnv):
             user_state=state.user_state,
         )
 
-    def _build_infos(self, accounting: AccountingOutput) -> dict[str, Any]:
+    def _build_infos(
+        self,
+        accounting: AccountingOutput,
+        agent_metrics: AgentStepMetrics,
+        network_step: NetworkStep,
+    ) -> dict[str, Any]:
         """Keep optimisation signals compact and separate from telemetry."""
+        (
+            normalised_agent_margins,
+            raw_agent_margins,
+            agent_applicability,
+        ) = self._agent_margin_infos(agent_metrics)
         return {
             "normalised": {
                 "agent_costs": accounting.normalised_agent_costs,
@@ -1403,6 +1629,22 @@ class SAGEflexBase(MultiAgentEnv):
                 "agent_constraints": accounting.raw_agent_constraints,
                 "global_cost_extra_GBP": accounting.raw_global_cost_extra,
                 "global_constraints": accounting.raw_global_constraints,
+            },
+            "margins": {
+                "normalised": {
+                    "agent_constraints": normalised_agent_margins,
+                    "global_constraints": (
+                        network_step.normalised_constraint_margins
+                    ),
+                },
+                "original": {
+                    "agent_constraints": raw_agent_margins,
+                    "global_constraints": network_step.raw_constraint_margins,
+                },
+                "applicability": {
+                    "agent_constraints": agent_applicability,
+                    "global_constraints": network_step.constraint_applicability,
+                },
             },
         }
 
@@ -1463,7 +1705,7 @@ class SAGEflexBase(MultiAgentEnv):
             next_state=next_state,
             rewards=rewards,
             dones=dones,
-            infos=self._build_infos(accounting),
+            infos=self._build_infos(accounting, agent_metrics, network_step),
             telemetry_context=TransitionContext(
                 key=key,
                 previous_state=state,

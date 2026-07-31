@@ -233,6 +233,7 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
         case_name="case14",
         connection_bus=10,
         distribution_base_p_mw=distribution_base_p_mw,
+        line_mva_limit=1.0,
     )
 
     assert block.connection_bus == 10
@@ -245,6 +246,61 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     assert block.distribution_power_scale == pytest.approx(9.0 / distribution_base_p_mw)
 
     result = block.step(distribution_base_p_mw * 1000.0)
+    voltage, _, branch_mva = result.next_phys_state
+    constrained_voltage = voltage[block.voltage_constraint_idx]
+    legacy_voltage_vio = (
+        jnp.max(jax.nn.relu(block.v_min - constrained_voltage))
+        + jnp.max(jax.nn.relu(constrained_voltage - block.v_max))
+    ).astype(jnp.float32)
+    voltage_denominator = jnp.asarray(
+        (block.v_max - block.v_min) / 2 * block.episode_length,
+        dtype=jnp.float32,
+    )
+    legacy_line_vio = jax.nn.relu(
+        jnp.max(branch_mva) - block.line_mva_limit
+    ).astype(jnp.float32)
+    line_denominator = jnp.asarray(
+        block.line_mva_limit * block.episode_length,
+        dtype=jnp.float32,
+    )
+
+    np.testing.assert_allclose(
+        result.raw_voltage_vio,
+        legacy_voltage_vio,
+        rtol=1e-5,
+        atol=2e-8,
+    )
+    np.testing.assert_allclose(
+        result.normalised_voltage_vio,
+        legacy_voltage_vio / voltage_denominator,
+        rtol=1e-5,
+        atol=2e-8,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(result.raw_voltage_margin),
+        legacy_voltage_vio,
+        rtol=1e-5,
+        atol=2e-8,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(result.normalised_voltage_margin),
+        legacy_voltage_vio / voltage_denominator,
+        rtol=1e-5,
+        atol=2e-8,
+    )
+    np.testing.assert_allclose(result.raw_substation_power_vio, legacy_line_vio)
+    np.testing.assert_allclose(
+        result.normalised_substation_power_vio,
+        legacy_line_vio / line_denominator,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(result.raw_substation_power_margin),
+        legacy_line_vio,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(result.normalised_substation_power_margin),
+        legacy_line_vio / line_denominator,
+    )
     assert float(result.normalised_voltage_vio) < 0.01
 
 

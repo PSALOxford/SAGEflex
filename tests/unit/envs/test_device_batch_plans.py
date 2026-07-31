@@ -333,8 +333,8 @@ def test_catalog_rejects_different_constraints_with_the_same_raw_name():
     conflicting_constraint = ConstraintSpec(
         name="conflicting_constraint",
         raw_name="soc_step_kWh",
-        raw_result_field="raw_soc_vio",
-        normalised_result_field="normalised_soc_vio",
+        raw_margin_result_field="raw_soc_margin",
+        normalised_margin_result_field="normalised_soc_margin",
     )
     conflicting_battery_spec = replace(
         battery_spec,
@@ -381,8 +381,8 @@ def test_agent_and_global_constraint_names_must_be_disjoint(
     conflicting_constraint = ConstraintSpec(
         name=constraint_name,
         raw_name=raw_name,
-        raw_result_field="raw_soc_vio",
-        normalised_result_field="normalised_soc_vio",
+        raw_margin_result_field="raw_soc_margin",
+        normalised_margin_result_field="normalised_soc_margin",
     )
     definition = replace(
         DEFAULT_ENVIRONMENT_DEFINITION,
@@ -482,23 +482,69 @@ def test_standard_transition_rejects_an_unknown_physical_state_field():
         _hems(configs, environment_definition=definition)
 
 
-def test_constraint_buffers_keep_five_catalog_columns_and_info_keys():
+def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     configs = [
         {
             "agent_name": "home",
             "devices": [
-                _generator("generator"),
+                {**_generator("generator"), "ramp_up": 0.1, "ramp_down": 0.1},
                 _battery("battery"),
                 _heat_pump("heat_pump"),
             ],
         }
     ]
     env = _hems(configs)
-    state = _reset(env)
-    actions = {"home": jnp.zeros((3,), dtype=jnp.float32)}
+    state = _reset(env).replace(
+        soc=jnp.asarray([0.0, 19.5, 0.0], dtype=jnp.float32),
+        indoor_temp=jnp.asarray([0.0, 0.0, 10.0], dtype=jnp.float32),
+        gen_p_prev=jnp.zeros((3,), dtype=jnp.float32),
+    )
+    actions = {"home": jnp.asarray([1.0, 1.0, -1.0], dtype=jnp.float32)}
 
     device_step = env._step_devices(state, actions)
     metrics = env._aggregate_agent_step(state, device_step.buffers)
+    action_batch = env._agent_actions_to_device_actions(actions)
+    legacy_fields = {
+        "soc_step": ("raw_soc_vio", "normalised_soc_vio"),
+        "soc_end": ("raw_end_soc_vio", "normalised_end_soc_vio"),
+        "temp_step": ("raw_temp_vio", "normalised_temp_vio"),
+        "temp_end": ("raw_end_temp_vio", "normalised_end_temp_vio"),
+        "gen_ramp": ("raw_ramp_vio", "normalised_ramp_vio"),
+    }
+    # Reconstruct the pre-Phase-0 (D, K) buffers from the retained block
+    # violation fields, independently of the new signed-margin path.
+    legacy_raw = jnp.zeros(
+        (env.num_devices, env.num_agent_constraints), dtype=jnp.float32
+    )
+    legacy_normalised = jnp.zeros_like(legacy_raw)
+    for plan in env.controllable_device_batch_plans:
+        result = jax.vmap(plan.spec.block_cls.step, in_axes=(0, None, None, 0))(
+            plan.batched_blocks,
+            state,
+            action_batch,
+            plan.device_indices,
+        )
+        for constraint in plan.spec.constraints:
+            raw_field, normalised_field = legacy_fields[constraint.name]
+            column = env.constraint_index[constraint.name]
+            legacy_raw = legacy_raw.at[plan.device_indices, column].set(
+                jnp.ravel(jnp.asarray(getattr(result, raw_field), dtype=jnp.float32))
+            )
+            legacy_normalised = legacy_normalised.at[
+                plan.device_indices, column
+            ].set(
+                jnp.ravel(
+                    jnp.asarray(getattr(result, normalised_field), dtype=jnp.float32)
+                )
+            )
+
+    legacy_agent_raw = jnp.zeros(
+        (env.num_agents, env.num_agent_constraints), dtype=jnp.float32
+    ).at[env.device_to_agent].add(legacy_raw)
+    legacy_agent_normalised = jnp.zeros_like(legacy_agent_raw).at[
+        env.device_to_agent
+    ].add(legacy_normalised)
+
     assert env.num_agent_constraints == 5
     assert device_step.buffers.raw_constraints.shape == (3, 5)
     assert device_step.buffers.raw_constraints.dtype == jnp.float32
@@ -506,8 +552,18 @@ def test_constraint_buffers_keep_five_catalog_columns_and_info_keys():
     assert device_step.buffers.normalised_constraints.dtype == jnp.float32
     assert metrics.raw_constraints.shape == (1, 5)
     assert metrics.normalised_constraints.shape == (1, 5)
+    np.testing.assert_allclose(device_step.buffers.raw_constraints, legacy_raw)
+    np.testing.assert_allclose(
+        device_step.buffers.normalised_constraints,
+        legacy_normalised,
+    )
+    np.testing.assert_allclose(metrics.raw_constraints, legacy_agent_raw)
+    np.testing.assert_allclose(
+        metrics.normalised_constraints,
+        legacy_agent_normalised,
+    )
 
-    _, _, _, _, infos = _jitted_step(
+    _, next_state, rewards, _, infos = _jitted_step(
         env,
         state,
         actions["home"],
@@ -526,6 +582,21 @@ def test_constraint_buffers_keep_five_catalog_columns_and_info_keys():
         "temp_end_degC",
         "gen_ramp_kW",
     }
+    for constraint_index, constraint in enumerate(env.agent_constraint_specs):
+        np.testing.assert_allclose(
+            infos["original"]["agent_constraints"][constraint.raw_name],
+            legacy_agent_raw[:, constraint_index],
+        )
+        np.testing.assert_allclose(
+            infos["normalised"]["agent_constraints"][constraint.name],
+            legacy_agent_normalised[:, constraint_index],
+            rtol=1e-6,
+            atol=1e-7,
+        )
+    for state_field, expected_values in device_step.state_updates.items():
+        np.testing.assert_allclose(getattr(next_state, state_field), expected_values)
+    expected_rewards = -metrics.raw_cost / env.mean_power_scale * 0.2
+    np.testing.assert_allclose(rewards["home"], expected_rewards[0])
     assert_standard_info_schema(env, infos)
 
 

@@ -53,6 +53,14 @@ class BlockStepResult:
     raw_temp_vio: chex.Numeric = 0.0                  # Heat-pump comfort violation (physical: degC)
     raw_end_temp_vio: chex.Numeric = 0.0          # Heat-pump terminal comfort violation (physical: degC)
     raw_ramp_vio: chex.Numeric = 0.0              # Generator ramp-tracking violation (physical: kW)
+    # Signed physical margins use one convention: positive means violated.
+    raw_soc_margin: chex.Numeric = 0.0
+    raw_end_soc_margin: chex.Numeric = 0.0
+    raw_temp_margin: chex.Numeric = 0.0
+    raw_end_temp_margin: chex.Numeric = 0.0
+    raw_ramp_margin: chex.Numeric = 0.0
+    raw_voltage_margin: chex.Numeric = 0.0
+    raw_substation_power_margin: chex.Numeric = 0.0
     normalised_soc_vio: chex.Numeric = 0.0        # Step SoC violation (normalised)
     normalised_end_soc_vio: chex.Numeric = 0.0    # End-of-episode SoC violation (normalised)
     normalised_voltage_vio: chex.Numeric = 0.0        # Network voltage violation (normalised)
@@ -60,7 +68,28 @@ class BlockStepResult:
     normalised_temp_vio: chex.Numeric = 0.0       # Heat-pump comfort violation (normalised)
     normalised_end_temp_vio: chex.Numeric = 0.0   # Heat-pump terminal comfort violation (normalised)
     normalised_ramp_vio: chex.Numeric = 0.0       # Generator ramp-tracking violation (normalised)
+    normalised_soc_margin: chex.Numeric = 0.0
+    normalised_end_soc_margin: chex.Numeric = 0.0
+    normalised_temp_margin: chex.Numeric = 0.0
+    normalised_end_temp_margin: chex.Numeric = 0.0
+    normalised_ramp_margin: chex.Numeric = 0.0
+    normalised_voltage_margin: chex.Numeric = 0.0
+    normalised_substation_power_margin: chex.Numeric = 0.0
     slack_p_kw: chex.Numeric = 0.0
+
+
+def _combine_two_sided_margins(
+    first_margin: chex.Array,
+    second_margin: chex.Array,
+) -> tuple[chex.Array, chex.Array]:
+    """Combine lower/upper margins while preserving their summed violation."""
+    violation = jax.nn.relu(first_margin) + jax.nn.relu(second_margin)
+    margin = jnp.where(
+        violation > 0.0,
+        violation,
+        jnp.maximum(first_margin, second_margin),
+    )
+    return margin, violation
 
 
 class BlockNonControllableDemand:
@@ -333,21 +362,23 @@ class BlockBattery:
         deg_cost = jnp.abs(actual_power) * self.deg_cost_coeff * self.dt
 
         # 3.2 Step Penalty (Constraints)
-        upper = jax.nn.relu(new_soc_unclipped - self.battery_capacity)
-        lower = jax.nn.relu(0.0 - new_soc_unclipped)
-        # raw_soc_vio for Lagrangian
-        raw_soc_vio = upper + lower
+        upper_margin = new_soc_unclipped - self.battery_capacity
+        lower_margin = -new_soc_unclipped
+        soc_margin, raw_soc_vio = _combine_two_sided_margins(
+            upper_margin,
+            lower_margin,
+        )
 
         step_penalty = jnp.sum(raw_soc_vio) * self.soc_t_penalty_coeff
 
         # 3.3 End of Episode Penalty
         # Penalize if final SoC is lower than initial SoC
         # Only applied if done=True
-        soc_diff = self.end_soc_target - new_soc
-        end_diff = jax.nn.relu(soc_diff)
+        end_soc_margin = (self.end_soc_target - new_soc) * done
+        end_diff = jax.nn.relu(end_soc_margin)
 
         # raw_end_soc_vio for Lagrangian (only at last step)
-        raw_end_soc_vio = end_diff * done
+        raw_end_soc_vio = end_diff
 
         end_penalty = end_diff * self.soc_end_penalty_coeff * done
 
@@ -358,6 +389,14 @@ class BlockBattery:
         # normalise these violation so that 1 represents a 100% violation
         norm_soc_vio = (raw_soc_vio / self.max_power / self.episode_length).mean().astype(jnp.float32)
         norm_end_soc_vio = (raw_end_soc_vio / self.end_soc_target).mean().astype(jnp.float32)
+        phys_soc_margin = soc_margin.mean().astype(jnp.float32)
+        phys_end_soc_margin = end_soc_margin.mean().astype(jnp.float32)
+        norm_soc_margin = (
+            soc_margin / self.max_power / self.episode_length
+        ).mean().astype(jnp.float32)
+        norm_end_soc_margin = (
+            end_soc_margin / self.end_soc_target
+        ).mean().astype(jnp.float32)
 
         return BlockStepResult(
             next_phys_state=new_soc.squeeze(),
@@ -371,12 +410,16 @@ class BlockBattery:
             raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            raw_soc_margin=phys_soc_margin,
+            raw_end_soc_margin=phys_end_soc_margin,
             normalised_soc_vio=norm_soc_vio,
             normalised_end_soc_vio=norm_end_soc_vio,
             normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_soc_margin=norm_soc_margin,
+            normalised_end_soc_margin=norm_end_soc_margin,
         )
 
 
@@ -519,9 +562,6 @@ class BlockGen:
         else:
             next_p = target_p
 
-        # Unclipped logic for penalty (simplified)
-        next_p_desired = current_power + delta_req
-
         # 2. Net Load Calculation (Generator reduces load)
         actual_power_gen = next_p
         # Generator output reduces net load.
@@ -534,9 +574,16 @@ class BlockGen:
                      self.cost_coeff_quad / self.p_max * (actual_power_gen**2)) * self.dt
         # jax.debug.print("{}, {}, {}", self.cost_coeff_linear, self.cost_coeff_quad, fuel_cost)
 
-        # 3.2 Ramp Penalty (Soft constraint violation)
-        # Penalize if physics prevented reaching the desired target
-        violation = jnp.abs(next_p_desired - actual_power_gen)
+        # Positive margin means the requested change exceeds either ramp limit.
+        if self.sim_real == "real":
+            ramp_margin, violation = _combine_two_sided_margins(
+                delta_req - self.ramp_up * self.p_max * self.dt,
+                -delta_req - self.ramp_down * self.p_max * self.dt,
+            )
+        else:
+            # Virtual dynamics intentionally disable the physical ramp constraint.
+            ramp_margin = jnp.zeros_like(delta_req, dtype=jnp.float32)
+            violation = jnp.zeros_like(delta_req, dtype=jnp.float32)
         ramp_pen = violation * self.ramp_penalty_coeff
 
         total_reward = (-fuel_cost - ramp_pen).sum().astype(jnp.float32)
@@ -544,6 +591,11 @@ class BlockGen:
         phys_ramp_vio = violation.mean().astype(jnp.float32)
         # normalise these violation so that 1 represents a 100% violation
         norm_ramp_vio = (violation / ((self.ramp_up + self.ramp_down) / 2 * self.p_max * self.episode_length)).mean().astype(jnp.float32)
+        phys_ramp_margin = ramp_margin.mean().astype(jnp.float32)
+        norm_ramp_margin = (
+            ramp_margin
+            / ((self.ramp_up + self.ramp_down) / 2 * self.p_max * self.episode_length)
+        ).mean().astype(jnp.float32)
 
         return BlockStepResult(
             next_phys_state=next_p.squeeze(),
@@ -557,12 +609,14 @@ class BlockGen:
             raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_ramp_vio=phys_ramp_vio,
+            raw_ramp_margin=phys_ramp_margin,
             normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_ramp_vio=norm_ramp_vio,
+            normalised_ramp_margin=norm_ramp_margin,
         )
 
 
@@ -780,9 +834,13 @@ class BlockHeatPump:
         deg_cost = jnp.abs(actual_power) * self.deg_cost_coeff * self.dt
 
         # Keep violation logic on unclipped dynamics for optimization signal.
-        comfort_vio = jax.nn.relu(comfort_lo - next_temp_unclipped) + jax.nn.relu(next_temp_unclipped - comfort_hi)
+        comfort_margin, comfort_vio = _combine_two_sided_margins(
+            comfort_lo - next_temp_unclipped,
+            next_temp_unclipped - comfort_hi,
+        )
         comfort_penalty = comfort_vio * comfort_penalty_coeff
-        end_comfort_vio = jax.nn.relu(self.end_temp_target - next_temp) * done
+        end_temp_margin = (self.end_temp_target - next_temp) * done
+        end_comfort_vio = jax.nn.relu(end_temp_margin)
         end_comfort_penalty = end_comfort_vio * comfort_end_penalty_coeff
 
         reward = (-deg_cost - comfort_penalty - end_comfort_penalty).astype(jnp.float32)
@@ -792,6 +850,14 @@ class BlockHeatPump:
         # normalise these violation so that 1 represents a 100% violation
         norm_temp_vio = (comfort_vio / self.deadband / self.episode_length).astype(jnp.float32)
         norm_end_temp_vio = (end_comfort_vio / self.deadband).astype(jnp.float32)
+        raw_temp_margin = comfort_margin.astype(jnp.float32)
+        raw_end_temp_margin = end_temp_margin.astype(jnp.float32)
+        normalised_temp_margin = (
+            comfort_margin / self.deadband / self.episode_length
+        ).astype(jnp.float32)
+        normalised_end_temp_margin = (
+            end_temp_margin / self.deadband
+        ).astype(jnp.float32)
 
         return BlockStepResult(
             next_phys_state=next_temp.squeeze(),
@@ -805,12 +871,16 @@ class BlockHeatPump:
             raw_temp_vio=phys_temp_vio,
             raw_end_temp_vio=phys_end_temp_vio,
             raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            raw_temp_margin=raw_temp_margin,
+            raw_end_temp_margin=raw_end_temp_margin,
             normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_temp_vio=norm_temp_vio,
             normalised_end_temp_vio=norm_end_temp_vio,
             normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_temp_margin=normalised_temp_margin,
+            normalised_end_temp_margin=normalised_end_temp_margin,
         )
 
     def step(
@@ -1093,15 +1163,24 @@ class BlockNetwork:
         ### calculate safety reward ###
         v_valid = v_mag[self.non_zero_idx]
 
-        v_lower_vio = jnp.max(jax.nn.relu(self.v_min - v_valid))
-        v_upper_vio = jnp.max(jax.nn.relu(v_valid - self.v_max))
-        total_v_vio = v_lower_vio + v_upper_vio
+        v_lower_margin = jnp.max(self.v_min - v_valid)
+        v_upper_margin = jnp.max(v_valid - self.v_max)
+        voltage_margin, total_v_vio = _combine_two_sided_margins(
+            v_lower_margin,
+            v_upper_margin,
+        )
+        # Several buses can violate opposite limits simultaneously. Preserve
+        # their established summed magnitude when infeasible and report the
+        # worst (negative) slack when every bus is feasible.
 
         penalty = total_v_vio * voltage_penalty_coeff
 
         raw_v_vio = total_v_vio.astype(jnp.float32)
         # normalise these violation so that 1 represents a 100% violation
         normalised_v_vio = (total_v_vio / ((self.v_max - self.v_min)/2 * self.episode_length)).astype(jnp.float32)
+        normalised_v_margin = (
+            voltage_margin / ((self.v_max - self.v_min) / 2 * self.episode_length)
+        ).astype(jnp.float32)
 
         return BlockStepResult(
             next_phys_state=(v_mag, i_mag, v_agent_local),
@@ -1112,12 +1191,14 @@ class BlockNetwork:
             raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_voltage_vio=raw_v_vio,
+            raw_voltage_margin=voltage_margin.astype(jnp.float32),
             raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_voltage_vio=normalised_v_vio,
+            normalised_voltage_margin=normalised_v_margin,
             normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
@@ -1253,26 +1334,45 @@ class BlockTransmissionNetwork:
         # PV/slack voltage magnitudes are fixed by transmission setpoints; only
         # PQ buses contribute to the RL-facing voltage safety signal.
         v_constraint = v_mag[self.voltage_constraint_idx]
-        voltage_vio = (
-            jnp.max(jax.nn.relu(self.v_min - v_constraint))
-            + jnp.max(jax.nn.relu(v_constraint - self.v_max))
-        ).astype(jnp.float32)
+        lower_voltage_margin = jnp.max(self.v_min - v_constraint)
+        upper_voltage_margin = jnp.max(v_constraint - self.v_max)
+        voltage_margin, voltage_vio = _combine_two_sided_margins(
+            lower_voltage_margin,
+            upper_voltage_margin,
+        )
+        voltage_vio = voltage_vio.astype(jnp.float32)
+        # Composite voltage constraints sum simultaneous lower/upper
+        # violations, then use the worst negative slack in the feasible set.
+        voltage_margin = voltage_margin.astype(jnp.float32)
         voltage_den = jnp.maximum(
             jnp.asarray((self.v_max - self.v_min) / 2.0 * self.episode_length, dtype=jnp.float32),
             jnp.asarray(1e-6, dtype=jnp.float32),
         )
         normalised_voltage_vio = (voltage_vio / voltage_den).astype(jnp.float32)
+        normalised_voltage_margin = (
+            voltage_margin / voltage_den
+        ).astype(jnp.float32)
 
         if self.line_mva_limit > 0:
             # Lineflow violation is reported in MVA and normalised over one episode.
-            line_vio = jax.nn.relu(max_line_mva - self.line_mva_limit).astype(jnp.float32)
+            line_margin = (max_line_mva - self.line_mva_limit).astype(jnp.float32)
+            line_vio = jax.nn.relu(line_margin).astype(jnp.float32)
             normalised_line_vio = (
                 line_vio
                 / jnp.asarray(self.line_mva_limit * self.episode_length, dtype=jnp.float32)
             ).astype(jnp.float32)
+            normalised_line_margin = (
+                line_margin
+                / jnp.asarray(
+                    self.line_mva_limit * self.episode_length,
+                    dtype=jnp.float32,
+                )
+            ).astype(jnp.float32)
         else:
+            line_margin = jnp.asarray(0.0, dtype=jnp.float32)
             line_vio = jnp.asarray(0.0, dtype=jnp.float32)
             normalised_line_vio = jnp.asarray(0.0, dtype=jnp.float32)
+            normalised_line_margin = jnp.asarray(0.0, dtype=jnp.float32)
 
         return BlockStepResult(
             next_phys_state=(v_mag.astype(jnp.float32), theta.astype(jnp.float32), branch_mva),
@@ -1281,8 +1381,12 @@ class BlockTransmissionNetwork:
             actual_power=max_line_mva.astype(jnp.float32),
             raw_voltage_vio=voltage_vio,
             raw_substation_power_vio=line_vio,
+            raw_voltage_margin=voltage_margin,
+            raw_substation_power_margin=line_margin,
             normalised_voltage_vio=normalised_voltage_vio,
             normalised_substation_power_vio=normalised_line_vio,
+            normalised_voltage_margin=normalised_voltage_margin,
+            normalised_substation_power_margin=normalised_line_margin,
         )
 
 
@@ -1319,15 +1423,26 @@ class BlockNetworkSimple:
         """
         penalty_coeff = state.overflow_penalty_coeff
         substation_net_import = jnp.sum(agent_loads, axis=0)
-        import_vio = jnp.maximum(0.0, substation_net_import - self.substation_cap)
-        export_vio = jnp.maximum(0.0, -substation_net_import - self.substation_cap_reverse)
-        raw_vio_kW = (import_vio + export_vio).astype(jnp.float32)
+        import_margin = substation_net_import - self.substation_cap
+        export_margin = -substation_net_import - self.substation_cap_reverse
+        substation_margin, raw_vio_kW = _combine_two_sided_margins(
+            import_margin,
+            export_margin,
+        )
+        import_vio = jax.nn.relu(import_margin)
+        export_vio = jax.nn.relu(export_margin)
+        # Keep the established violation calculation byte-for-byte additive;
+        # the signed margin is a separate differentiable signal.
+        raw_vio_kW = raw_vio_kW.astype(jnp.float32)
 
         cap_scale = jnp.maximum(
             jnp.asarray(max(self.substation_cap, self.substation_cap_reverse), dtype=jnp.float32),
             jnp.asarray(1e-6, dtype=jnp.float32),
         )
         normalised_vio = (raw_vio_kW / cap_scale / self.episode_length).astype(jnp.float32)
+        normalised_margin = (
+            substation_margin / cap_scale / self.episode_length
+        ).astype(jnp.float32)
 
         substation_penalty = import_vio * penalty_coeff
         substation_reverse_penalty = export_vio * penalty_coeff
@@ -1341,12 +1456,14 @@ class BlockNetworkSimple:
             raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_substation_power_vio=raw_vio_kW,
+            raw_substation_power_margin=substation_margin.astype(jnp.float32),
             raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_substation_power_vio=normalised_vio,
+            normalised_substation_power_margin=normalised_margin,
             normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
             normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),

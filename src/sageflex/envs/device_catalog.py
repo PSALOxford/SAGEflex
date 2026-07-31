@@ -18,8 +18,8 @@ class ConstraintSpec:
 
     name: str
     raw_name: str
-    raw_result_field: str
-    normalised_result_field: str
+    raw_margin_result_field: str
+    normalised_margin_result_field: str
     terminal: bool = False
 
 
@@ -64,14 +64,14 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
             ConstraintSpec(
                 name="soc_step",
                 raw_name="soc_step_kWh",
-                raw_result_field="raw_soc_vio",
-                normalised_result_field="normalised_soc_vio",
+                raw_margin_result_field="raw_soc_margin",
+                normalised_margin_result_field="normalised_soc_margin",
             ),
             ConstraintSpec(
                 name="soc_end",
                 raw_name="soc_end_kWh",
-                raw_result_field="raw_end_soc_vio",
-                normalised_result_field="normalised_end_soc_vio",
+                raw_margin_result_field="raw_end_soc_margin",
+                normalised_margin_result_field="normalised_end_soc_margin",
                 terminal=True,
             ),
         ),
@@ -87,14 +87,14 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
             ConstraintSpec(
                 name="temp_step",
                 raw_name="temp_step_degC",
-                raw_result_field="raw_temp_vio",
-                normalised_result_field="normalised_temp_vio",
+                raw_margin_result_field="raw_temp_margin",
+                normalised_margin_result_field="normalised_temp_margin",
             ),
             ConstraintSpec(
                 name="temp_end",
                 raw_name="temp_end_degC",
-                raw_result_field="raw_end_temp_vio",
-                normalised_result_field="normalised_end_temp_vio",
+                raw_margin_result_field="raw_end_temp_margin",
+                normalised_margin_result_field="normalised_end_temp_margin",
                 terminal=True,
             ),
         ),
@@ -110,8 +110,8 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
             ConstraintSpec(
                 name="gen_ramp",
                 raw_name="gen_ramp_kW",
-                raw_result_field="raw_ramp_vio",
-                normalised_result_field="normalised_ramp_vio",
+                raw_margin_result_field="raw_ramp_margin",
+                normalised_margin_result_field="normalised_ramp_margin",
             ),
         ),
         type_code=2,

@@ -28,7 +28,7 @@ def _assert_agent_vector(value: object, expected_size: int, label: str) -> None:
 def assert_standard_info_schema(env: object, infos: Mapping[str, object]) -> None:
     """Assert that *infos* matches the current standard step-env payload contract."""
     assert isinstance(infos, Mapping), f"infos must be a mapping, got {type(infos).__name__}"
-    assert set(infos) == {"normalised", "original"}
+    assert set(infos) == {"normalised", "original", "margins"}
 
     normalised = infos["normalised"]
     original = infos["original"]
@@ -93,3 +93,40 @@ def assert_standard_info_schema(env: object, infos: Mapping[str, object]) -> Non
             value,
             f"original.global_constraints[{name!r}]",
         )
+
+    margins = infos["margins"]
+    assert set(margins) == {"normalised", "original", "applicability"}
+    for section in margins.values():
+        assert set(section) == {"agent_constraints", "global_constraints"}
+
+    normalised_margins = margins["normalised"]
+    original_margins = margins["original"]
+    applicability = margins["applicability"]
+    assert set(normalised_margins["agent_constraints"]) == set(
+        env.agent_constraint_names
+    )
+    assert set(normalised_margins["global_constraints"]) == set(
+        env.global_constraint_names
+    )
+    assert set(applicability["agent_constraints"]) == set(
+        env.agent_constraint_names
+    )
+    assert set(applicability["global_constraints"]) == set(
+        env.global_constraint_names
+    )
+    for name, value in normalised_margins["agent_constraints"].items():
+        _assert_agent_vector(value, env.num_agents, f"margin.normalised[{name!r}]")
+    for name, value in original_margins["agent_constraints"].items():
+        _assert_agent_vector(value, env.num_agents, f"margin.original[{name!r}]")
+    for name, value in normalised_margins["global_constraints"].items():
+        _assert_scalar_like(value, f"margin.normalised.global[{name!r}]")
+    for name, value in original_margins["global_constraints"].items():
+        _assert_scalar_like(value, f"margin.original.global[{name!r}]")
+    for name, value in applicability["agent_constraints"].items():
+        array = np.asarray(value)
+        assert array.dtype == np.bool_
+        assert array.shape == (env.num_agents,), name
+    for name, value in applicability["global_constraints"].items():
+        array = np.asarray(value)
+        assert array.dtype == np.bool_
+        assert array.shape == (), name

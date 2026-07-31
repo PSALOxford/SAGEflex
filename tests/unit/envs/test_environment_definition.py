@@ -147,6 +147,9 @@ class _NoGlobalConstraintHEMS(HEMS):
         return result._replace(
             normalised_constraints={},
             raw_constraints={},
+            normalised_constraint_margins={},
+            raw_constraint_margins={},
+            constraint_applicability={},
         )
 
 

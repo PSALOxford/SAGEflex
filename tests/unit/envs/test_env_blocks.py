@@ -2,6 +2,7 @@
 Tests for individual env blocks: BlockBattery, BlockHeatPump, BlockGen, BlockNetworkSimple.
 """
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -14,6 +15,7 @@ from sageflex.envs.env_blocks import (
     BlockNonControllableDemand,
     BlockNonControllableSolar,
     State,
+    _combine_two_sided_margins,
     interpretable_efficiency_curve,
 )
 
@@ -246,6 +248,14 @@ def test_battery_end_penalty_fires_only_on_done():
     assert float(result_done.reward) < float(result_mid.reward)
     assert float(result_done.raw_end_soc_vio) > 0.0
     assert float(result_mid.raw_end_soc_vio) == 0.0
+    np.testing.assert_allclose(
+        jax.nn.relu(result_done.raw_end_soc_margin),
+        result_done.raw_end_soc_vio,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(result_done.normalised_end_soc_margin),
+        result_done.normalised_end_soc_vio,
+    )
 
 
 def test_battery_discharge_produces_negative_net_load_contrib():
@@ -485,3 +495,194 @@ def test_network_simple_reverse_overload_penalty():
     _, forward_pen, reverse_pen = result.next_phys_state
     np.testing.assert_allclose(float(forward_pen), 0.0, atol=1e-5)
     np.testing.assert_allclose(float(reverse_pen), 4.0 * 1.5, atol=1e-4)
+
+
+def test_signed_margins_preserve_pre_phase_zero_block_equations():
+    """Margins reproduce the established block violations, states, and rewards."""
+    battery = make_battery(capacity=10.0, max_power=5.0)
+    battery_state = make_state(soc=[9.5], t=23, episode_length=24)
+    battery_result = battery.step(
+        battery_state,
+        jnp.asarray([[1.0]], dtype=jnp.float32),
+        bat_idx=0,
+    )
+    battery_unclipped_soc = 9.5 + 5.0 * battery.charge_eff * battery.dt
+    old_battery_violation = jax.nn.relu(
+        battery_unclipped_soc - battery.battery_capacity
+    ) + jax.nn.relu(-battery_unclipped_soc)
+    old_battery_end_violation = jax.nn.relu(
+        battery.end_soc_target - battery_result.next_phys_state
+    )
+    old_battery_reward = -(
+        jnp.abs(battery_result.actual_power)
+        * battery.deg_cost_coeff
+        * battery.dt
+        + old_battery_violation * battery.soc_t_penalty_coeff
+        + old_battery_end_violation * battery.soc_end_penalty_coeff
+    )
+    np.testing.assert_allclose(
+        battery_result.raw_soc_vio,
+        old_battery_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(battery_result.raw_soc_margin),
+        old_battery_violation,
+    )
+    np.testing.assert_allclose(
+        battery_result.normalised_soc_vio,
+        old_battery_violation / battery.max_power / battery.episode_length,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(battery_result.normalised_soc_margin),
+        battery_result.normalised_soc_vio,
+    )
+    np.testing.assert_allclose(
+        battery_result.raw_end_soc_vio,
+        old_battery_end_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(battery_result.raw_end_soc_margin),
+        old_battery_end_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(battery_result.normalised_end_soc_margin),
+        battery_result.normalised_end_soc_vio,
+    )
+    np.testing.assert_allclose(battery_result.reward, old_battery_reward)
+    np.testing.assert_allclose(battery_result.next_phys_state, 10.0)
+
+    heat_pump = make_heat_pump(theta_r=20.0, deadband=1.0, dt=1.0)
+    heat_pump_result = heat_pump.step_temperature(
+        indoor_temp=jnp.asarray(10.0, dtype=jnp.float32),
+        raw_action=jnp.asarray(-1.0, dtype=jnp.float32),
+        outdoor_temp=jnp.asarray(0.0, dtype=jnp.float32),
+        done=jnp.asarray(1.0, dtype=jnp.float32),
+    )
+    r_eff, c_eff = heat_pump._scaled_rc()
+    old_unclipped_temp = 10.0 + heat_pump.dt / c_eff * (
+        (0.0 - 10.0) / r_eff
+    )
+    old_temp_violation = jax.nn.relu(
+        heat_pump.theta_r - heat_pump.deadband - old_unclipped_temp
+    ) + jax.nn.relu(
+        old_unclipped_temp - heat_pump.theta_r - heat_pump.deadband
+    )
+    old_end_temp_violation = jax.nn.relu(
+        heat_pump.end_temp_target - heat_pump_result.next_phys_state
+    )
+    old_heat_pump_reward = -(
+        jnp.abs(heat_pump_result.actual_power)
+        * heat_pump.deg_cost_coeff
+        * heat_pump.dt
+        + old_temp_violation * heat_pump.comfort_penalty_coeff
+        + old_end_temp_violation * heat_pump.comfort_end_penalty_coeff
+    )
+    np.testing.assert_allclose(
+        heat_pump_result.raw_temp_vio,
+        old_temp_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(heat_pump_result.raw_temp_margin),
+        old_temp_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(heat_pump_result.normalised_temp_margin),
+        heat_pump_result.normalised_temp_vio,
+    )
+    np.testing.assert_allclose(
+        heat_pump_result.raw_end_temp_vio,
+        old_end_temp_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(heat_pump_result.raw_end_temp_margin),
+        old_end_temp_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(heat_pump_result.normalised_end_temp_margin),
+        heat_pump_result.normalised_end_temp_vio,
+    )
+    np.testing.assert_allclose(heat_pump_result.reward, old_heat_pump_reward)
+
+    generator = make_gen(
+        p_min=0.0,
+        p_max=10.0,
+        ramp_up=0.1,
+        ramp_down=0.1,
+        dt=1.0,
+    )
+    generator_state = make_state(gen_p=[0.0])
+    generator_result = generator.step(
+        generator_state,
+        jnp.asarray([[1.0]], dtype=jnp.float32),
+        gen_idx=0,
+    )
+    target_power = generator.decode_action(jnp.asarray([1.0], dtype=jnp.float32))
+    old_ramp_violation = jnp.abs(target_power - generator_result.next_phys_state)
+    old_fuel_cost = (
+        generator.cost_coeff_linear * generator_result.actual_power
+        + generator.cost_coeff_quad
+        / generator.p_max
+        * generator_result.actual_power**2
+    ) * generator.dt
+    old_generator_reward = -(
+        old_fuel_cost + old_ramp_violation * generator.ramp_penalty_coeff
+    )
+    np.testing.assert_allclose(
+        generator_result.raw_ramp_vio,
+        old_ramp_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(generator_result.raw_ramp_margin),
+        old_ramp_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(generator_result.normalised_ramp_margin),
+        generator_result.normalised_ramp_vio,
+    )
+    np.testing.assert_allclose(generator_result.reward, old_generator_reward)
+
+    virtual_generator = generator.replace(sim_real="virtual")
+    virtual_result = virtual_generator.step(
+        generator_state,
+        jnp.asarray([[1.0]], dtype=jnp.float32),
+        gen_idx=0,
+    )
+    np.testing.assert_allclose(virtual_result.raw_ramp_vio, 0.0)
+    np.testing.assert_allclose(virtual_result.raw_ramp_margin, 0.0)
+
+    network = BlockNetworkSimple.create(
+        substation_cap=10.0,
+        substation_cap_reverse=5.0,
+    )
+    network_state = make_state(num_devices=2).replace(
+        overflow_penalty_coeff=2.0
+    )
+    network_result = network.step(
+        network_state,
+        jnp.asarray([6.0, 7.0], dtype=jnp.float32),
+    )
+    old_network_violation = jax.nn.relu(13.0 - 10.0) + jax.nn.relu(-13.0 - 5.0)
+    np.testing.assert_allclose(
+        network_result.raw_substation_power_vio,
+        old_network_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(network_result.raw_substation_power_margin),
+        old_network_violation,
+    )
+    np.testing.assert_allclose(
+        jax.nn.relu(network_result.normalised_substation_power_margin),
+        network_result.normalised_substation_power_vio,
+    )
+    np.testing.assert_allclose(network_result.reward, -6.0)
+
+
+def test_combined_margin_preserves_simultaneous_violation_magnitude():
+    margin, violation = _combine_two_sided_margins(
+        jnp.asarray(0.1, dtype=jnp.float32),
+        jnp.asarray(0.2, dtype=jnp.float32),
+    )
+
+    np.testing.assert_allclose(violation, 0.3)
+    np.testing.assert_allclose(margin, 0.3)
+    np.testing.assert_allclose(jax.nn.relu(margin), violation)

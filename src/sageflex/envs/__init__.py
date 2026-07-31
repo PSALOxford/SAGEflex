@@ -1,6 +1,12 @@
 """Environment exports and factory helpers."""
 
 from sageflex.envs.distnet_env import DistNetEnv
+from sageflex.envs.differentiability import (
+    DifferentiabilitySignature,
+    DISTNET_V0_DIFFERENTIABILITY,
+    HEMS_V0_ACTION_DIFFERENTIABILITY,
+    TRANSDISTNET_V0_DIFFERENTIABILITY,
+)
 from sageflex.envs.environment_definition import (
     AccountingOutput,
     CoreTransition,
@@ -23,15 +29,19 @@ __all__ = (
     "AgentDeviceMapping",
     "CoreTransition",
     "DEFAULT_ENVIRONMENT_DEFINITION",
+    "DISTNET_V0_DIFFERENTIABILITY",
+    "DifferentiabilitySignature",
     "DistNetEnv",
     "ENVS",
     "EnvironmentDefinition",
     "EnvInterfaceError",
     "HEMS",
+    "HEMS_V0_ACTION_DIFFERENTIABILITY",
     "NetworkStateUpdate",
     "NetworkStep",
     "TelemetryField",
     "TransDistNetEnv",
+    "TRANSDISTNET_V0_DIFFERENTIABILITY",
     "TransitionContext",
     "make_training_env",
     "register_env",
