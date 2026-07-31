@@ -90,37 +90,34 @@ def test_agent_margin_is_worst_case_without_changing_violation_sum():
         jnp.max(device_margins),
     )
 
-    _, _, _, _, infos = env.step_env(
+    _, time_step = env.step(
         jax.random.PRNGKey(1),
         state,
         actions,
         _episode_step(env.episode_provider, 1),
     )
-    public = infos["margins"]
     np.testing.assert_array_equal(
-        public["applicability"]["agent_constraints"]["soc_step"],
+        time_step.constraints.agent_applicability["soc_step"],
         [True],
     )
     np.testing.assert_array_equal(
-        public["applicability"]["agent_constraints"]["temp_step"],
+        time_step.constraints.agent_applicability["temp_step"],
         [False],
     )
     np.testing.assert_array_equal(
-        public["original"]["agent_constraints"]["temp_step_degC"],
+        time_step.constraints.raw_agent_margins["temp_step_degC"],
         np.zeros((1,), dtype=np.float32),
     )
 
 
 def test_substation_margin_active_inactive_and_boundary():
     env = _two_battery_env()
-    state = _reset(env)
     for load, expected_margin, expected_violation in (
         (12.0, 2.0, 2.0),
         (5.0, -5.0, 0.0),
         (10.0, 0.0, 0.0),
     ):
         result = env.network.step(
-            state,
             jnp.asarray([load], dtype=jnp.float32),  # float32 (A,)
         )
         np.testing.assert_allclose(
@@ -133,11 +130,9 @@ def test_substation_margin_active_inactive_and_boundary():
         )
 
     margin = lambda load: env.network.step(
-        state,
         jnp.asarray([load], dtype=jnp.float32),
     ).raw_substation_power_margin
     violation = lambda load: env.network.step(
-        state,
         jnp.asarray([load], dtype=jnp.float32),
     ).raw_substation_power_vio
     # The inactive signed margin still carries useful local sensitivity.
@@ -176,29 +171,29 @@ def _rollout_outputs(env, initial_state, actions):
     next_step = _episode_step(env.episode_provider, 1)
 
     def step(state, action):
-        _, next_state, rewards, _, infos = env.step_env(
+        next_state, time_step = env.step(
             jax.random.PRNGKey(2),
             state,
             {"home": action},
             next_step,
         )
-        raw_margins = infos["margins"]["original"]
-        normalised_margins = infos["margins"]["normalised"]
+        raw_margins = time_step.constraints.raw_agent_margins
+        normalised_margins = time_step.constraints.normalised_agent_margins
         values = jnp.stack(
             [
-                rewards["home"],
-                raw_margins["agent_constraints"]["soc_step_kWh"][0],
-                raw_margins["agent_constraints"]["soc_end_kWh"][0],
-                raw_margins["agent_constraints"]["temp_step_degC"][0],
-                raw_margins["agent_constraints"]["temp_end_degC"][0],
-                raw_margins["agent_constraints"]["gen_ramp_kW"][0],
-                raw_margins["global_constraints"]["substation_kW"],
-                normalised_margins["agent_constraints"]["soc_step"][0],
-                normalised_margins["agent_constraints"]["soc_end"][0],
-                normalised_margins["agent_constraints"]["temp_step"][0],
-                normalised_margins["agent_constraints"]["temp_end"][0],
-                normalised_margins["agent_constraints"]["gen_ramp"][0],
-                normalised_margins["global_constraints"]["substation"],
+                time_step.rewards["home"],
+                raw_margins["soc_step_kWh"][0],
+                raw_margins["soc_end_kWh"][0],
+                raw_margins["temp_step_degC"][0],
+                raw_margins["temp_end_degC"][0],
+                raw_margins["gen_ramp_kW"][0],
+                time_step.constraints.raw_global_margins["substation_kW"],
+                normalised_margins["soc_step"][0],
+                normalised_margins["soc_end"][0],
+                normalised_margins["temp_step"][0],
+                normalised_margins["temp_end"][0],
+                normalised_margins["gen_ramp"][0],
+                time_step.constraints.normalised_global_margins["substation"],
             ]
         ).astype(jnp.float32)
         return next_state, values
@@ -257,9 +252,7 @@ def test_action_jacobian_matches_jit_and_finite_difference():
 
 def test_nonfinite_network_inputs_do_not_produce_plausible_finite_outputs():
     env = _full_fleet_env()
-    state = _reset(env)
     margin = lambda load: env.network.step(
-        state,
         jnp.asarray([load], dtype=jnp.float32),
     ).raw_substation_power_margin
 

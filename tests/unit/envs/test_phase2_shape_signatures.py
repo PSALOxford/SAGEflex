@@ -1,4 +1,4 @@
-"""Runtime checks for the frozen Phase 0 environment shape signatures."""
+"""Runtime checks for the accepted Phase 2 transition shape signatures."""
 
 from dataclasses import fields
 import json
@@ -11,12 +11,12 @@ import pytest
 
 from .test_distnet_env import (
     _reset_env as reset_distnet,
-    _step_env as step_distnet,
+    _step as step_distnet,
     _two_agent_battery_env as build_distnet,
 )
 from .test_env_base import (
     _reset_env as reset_hems,
-    _step_env as step_hems,
+    _step as step_hems,
     _two_agent_battery_env as build_hems,
 )
 
@@ -26,31 +26,31 @@ SIGNATURE_PATH = (
     / "benchmarks"
     / "architecture"
     / "contracts"
-    / "phase0_shape_signatures.json"
+    / "phase2_shape_signatures.json"
 )
 
 
 @pytest.mark.parametrize(
-    ("case_name", "build_env", "reset_env", "step_env"),
+    ("case_name", "build_env", "reset_env", "step_fn"),
     [
         ("two_node_hems", build_hems, reset_hems, step_hems),
         ("two_node_distnet", build_distnet, reset_distnet, step_distnet),
     ],
 )
-def test_phase_zero_shape_signatures_match_runtime(
+def test_phase_two_shape_signatures_match_runtime(
     case_name,
     build_env,
     reset_env,
-    step_env,
+    step_fn,
 ):
     expected = json.loads(SIGNATURE_PATH.read_text())["cases"][case_name]
     env = build_env()
-    observations, state = reset_env(env, jax.random.PRNGKey(0))
+    state, reset_time_step = reset_env(env, jax.random.PRNGKey(0))
     actions = {
         agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    _, next_state, rewards, dones, infos = step_env(
+    next_state, time_step = step_fn(
         env,
         jax.random.PRNGKey(1),
         state,
@@ -63,7 +63,7 @@ def test_phase_zero_shape_signatures_match_runtime(
         expected["C"],
     )
     for agent, observation_spec in expected["reset_observations"].items():
-        observation = np.asarray(observations[agent])
+        observation = np.asarray(reset_time_step.observations[agent])
         assert observation.dtype.name == observation_spec["dtype"]
         assert list(observation.shape) == observation_spec["shape"]
 
@@ -111,16 +111,31 @@ def test_phase_zero_shape_signatures_match_runtime(
     assert jax.tree.structure(next_state) == jax.tree.structure(state)
 
     reward_spec = expected["step"]["reward"]
-    assert set(rewards) == set(env.agents)
-    for reward in rewards.values():
+    assert set(time_step.rewards) == set(env.agents)
+    for reward in time_step.rewards.values():
         value = np.asarray(reward)
         assert value.dtype.name == reward_spec["dtype"]
         assert list(value.shape) == reward_spec["shape_by_agent"]
 
-    done_spec = expected["step"]["done"]
-    assert set(dones) == {*env.agents, "__all__"}
-    for done in dones.values():
-        value = np.asarray(done)
-        assert value.dtype.name == done_spec["dtype"]
-        assert list(value.shape) == done_spec["shape"]
-    assert list(infos) == expected["step"]["info_sections"]
+    global_spec = expected["step"]["global_observation"]
+    global_observation = np.asarray(time_step.global_observation)
+    assert global_observation.dtype.name == global_spec["dtype"]
+    assert list(global_observation.shape) == global_spec["shape"]
+    np.testing.assert_array_equal(
+        global_observation,
+        np.concatenate(
+            [np.asarray(time_step.observations[agent]) for agent in env.agents]
+        ),
+    )
+
+    flag_spec = expected["step"]["flags"]
+    for flag in (time_step.first, time_step.terminated, time_step.truncated):
+        value = np.asarray(flag)
+        assert value.dtype.name == flag_spec["dtype"]
+        assert list(value.shape) == flag_spec["shape"]
+    discount = np.asarray(time_step.discount)
+    assert discount.dtype.name == expected["step"]["discount"]["dtype"]
+    assert list(discount.shape) == expected["step"]["discount"]["shape"]
+    agent_cost = np.asarray(time_step.costs.normalised_agent)
+    assert agent_cost.dtype.name == expected["step"]["agent_cost"]["dtype"]
+    assert list(agent_cost.shape) == expected["step"]["agent_cost"]["shape"]

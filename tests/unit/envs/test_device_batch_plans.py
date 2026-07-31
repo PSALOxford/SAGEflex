@@ -16,7 +16,6 @@ from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.hems import HEMS
 from sageflex.jaxmarl_util.spaces import Box
 
-from ._info_schema import assert_standard_info_schema
 from .test_env_base import _episode_step, _params, _provider_for
 
 
@@ -80,7 +79,7 @@ def _hems(
 
 
 def _reset(env: HEMS, *, soc: float | None = None):
-    _, state = env.reset(
+    state, _ = env.reset(
         jax.random.PRNGKey(0),
         _episode_step(env.episode_provider, 0),
     )
@@ -92,7 +91,7 @@ def _reset(env: HEMS, *, soc: float | None = None):
 
 
 def _jitted_step(env: HEMS, state, action: jax.Array):
-    return env.step_env(
+    return env.step(
         jax.random.PRNGKey(1),
         state,
         {env.agents[0]: action},
@@ -191,7 +190,7 @@ def test_static_battery_variants_split_without_overwriting_state(
     np.testing.assert_array_equal(plans[1].control_positions, [2])
 
     state = _reset(env, soc=initial_soc)
-    _, next_state, _, _, _ = _jitted_step(
+    next_state, _ = _jitted_step(
         env,
         state,
         jnp.ones((3,), dtype=jnp.float32),
@@ -312,14 +311,14 @@ def test_new_passive_spec_batches_and_steps_without_coordinator_changes():
     assert env.device_q_over_p.dtype == jnp.float32
 
     state = _reset(env, soc=5.0)
-    _, next_state, _, _, infos = _jitted_step(
+    next_state, time_step = _jitted_step(
         env,
         state,
         jnp.zeros((1,), dtype=jnp.float32),
     )
     assert float(next_state.substation_power) == pytest.approx(5.0)
     np.testing.assert_allclose(
-        infos["original"]["agent_costs_GBP"],
+        time_step.costs.original_agent,
         np.asarray([1.0], dtype=np.float32),
     )
 
@@ -451,7 +450,7 @@ def test_catalog_subset_keeps_the_standard_state_shape():
     assert state.indoor_temp.shape == (1,)
     assert state.gen_p_prev.shape == (1,)
 
-    _, next_state, _, _, _ = _jitted_step(
+    next_state, _ = _jitted_step(
         env,
         state,
         jnp.zeros((1,), dtype=jnp.float32),
@@ -563,19 +562,19 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
         legacy_agent_normalised,
     )
 
-    _, next_state, rewards, _, infos = _jitted_step(
+    next_state, time_step = _jitted_step(
         env,
         state,
         actions["home"],
     )
-    assert set(infos["normalised"]["agent_constraints"]) == {
+    assert set(time_step.constraints.normalised_agent_violations) == {
         "soc_step",
         "soc_end",
         "temp_step",
         "temp_end",
         "gen_ramp",
     }
-    assert set(infos["original"]["agent_constraints"]) == {
+    assert set(time_step.constraints.raw_agent_violations) == {
         "soc_step_kWh",
         "soc_end_kWh",
         "temp_step_degC",
@@ -584,11 +583,11 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     }
     for constraint_index, constraint in enumerate(env.agent_constraint_specs):
         np.testing.assert_allclose(
-            infos["original"]["agent_constraints"][constraint.raw_name],
+            time_step.constraints.raw_agent_violations[constraint.raw_name],
             legacy_agent_raw[:, constraint_index],
         )
         np.testing.assert_allclose(
-            infos["normalised"]["agent_constraints"][constraint.name],
+            time_step.constraints.normalised_agent_violations[constraint.name],
             legacy_agent_normalised[:, constraint_index],
             rtol=1e-6,
             atol=1e-7,
@@ -596,8 +595,7 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     for state_field, expected_values in device_step.state_updates.items():
         np.testing.assert_allclose(getattr(next_state, state_field), expected_values)
     expected_rewards = -metrics.raw_cost / env.mean_power_scale * 0.2
-    np.testing.assert_allclose(rewards["home"], expected_rewards[0])
-    assert_standard_info_schema(env, infos)
+    np.testing.assert_allclose(time_step.rewards["home"], expected_rewards[0])
 
 
 def test_multi_agent_actions_and_observation_rows_follow_configured_control_order():
@@ -818,7 +816,7 @@ def test_dynamic_leaf_shapes_split_controllable_plans_and_step():
     assert plans[1].batched_blocks.coefficients.shape == (1, 1)
 
     state = _reset(env, soc=0.0)
-    _, next_state, _, _, _ = _jitted_step(
+    next_state, _ = _jitted_step(
         env,
         state,
         jnp.ones((3,), dtype=jnp.float32),
@@ -912,11 +910,10 @@ class BlockImaginaryProbeNetwork:
 
     def step(
         self,
-        state: Any,
         device_loads_va: jax.Array,
         pf_method: str | None = None,
     ) -> BlockStepResult:
-        del state, pf_method
+        del pf_method
         reactive_power_kvar = (
             jnp.imag(device_loads_va).sum(dtype=jnp.float32) / 1000.0
         )
@@ -978,7 +975,7 @@ def test_custom_q_over_p_reaches_distribution_network_complex_input():
     )
 
     state = _reset(env, soc=5.0)
-    _, next_state, _, _, _ = _jitted_step(
+    next_state, _ = _jitted_step(
         env,
         state,
         jnp.ones((1,), dtype=jnp.float32),

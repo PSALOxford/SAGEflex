@@ -136,31 +136,32 @@ def _env():
 def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     env = _env()
     episode_step = env.episode_provider.episode_step()
-    obs, state = env.reset(jax.random.PRNGKey(0), episode_step)
+    state, reset_time_step = env.reset(jax.random.PRNGKey(0), episode_step)
     actions = {"home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32)}
-    obs, state, rewards, dones, infos, telemetry = env.step_with_telemetry(
+    state, time_step, telemetry = env.step_with_telemetry(
         jax.random.PRNGKey(1),
         state,
         actions,
         episode_step,
     )
 
-    assert set(obs) == {"home_0"}
+    assert set(reset_time_step.observations) == {"home_0"}
+    assert set(time_step.observations) == {"home_0"}
     assert state.demand.shape == (3,)
     assert state.demand.dtype == jnp.float32
     state_fields = set(state.__dataclass_fields__)
     assert "episode_batch_idx" not in state_fields
     assert not any(field_name.endswith("_ts") for field_name in state_fields)
-    assert set(rewards) == {"home_0"}
-    assert rewards["home_0"].shape == ()
-    assert rewards["home_0"].dtype == jnp.float32
+    assert set(time_step.rewards) == {"home_0"}
+    assert time_step.rewards["home_0"].shape == ()
+    assert time_step.rewards["home_0"].dtype == jnp.float32
     np.testing.assert_allclose(
-        rewards["home_0"],
-        -infos["normalised"]["agent_costs"][0] / 1000.0,
+        time_step.rewards["home_0"],
+        -time_step.costs.normalised_agent[0] / 1000.0,
         rtol=1e-6,
     )
-    assert bool(dones["__all__"])
-    assert set(infos["normalised"]["global_constraints"]) == {
+    assert bool(time_step.truncated)
+    assert set(time_step.constraints.normalised_global_violations) == {
         "distribution_voltage",
         "transmission_voltage",
         "transmission_lineflow",
@@ -170,7 +171,7 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
         "transmission_voltage": "transmission_voltage_pu",
         "transmission_lineflow": "transmission_lineflow_mva",
     }
-    original_global = infos["original"]["global_constraints"]
+    original_global = time_step.constraints.raw_global_violations
     assert "distribution_voltage_pu" in original_global
     assert "transmission_voltage_pu" in original_global
     assert "transmission_lineflow_mva" in original_global
@@ -181,7 +182,7 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     assert telemetry["transmission_constraint_voltage_min_pu"].shape == ()
     assert telemetry["transmission_constraint_voltage_max_pu"].shape == ()
     np.testing.assert_allclose(
-        np.asarray(infos["original"]["agent_costs_GBP"]),
+        np.asarray(time_step.costs.original_agent),
         np.asarray([2.0], dtype=np.float32),
     )
 
@@ -189,16 +190,16 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
 def test_rollout_network_outputs_match_the_completed_transition():
     env = _env()
     episode_step = env.episode_provider.episode_step()
-    obs, state = env.reset(jax.random.PRNGKey(0), episode_step)
+    state, _ = env.reset(jax.random.PRNGKey(0), episode_step)
     actions = {"home_0": jnp.zeros((1,), dtype=jnp.float32)}
-    _, expected_state, _, _, _ = env.step_env(
+    expected_state, _ = env.step(
         jax.random.PRNGKey(1),
         state,
         actions,
         episode_step,
     )
 
-    def action_fn(_obs, _state, key):
+    def action_fn(_time_step, _state, key):
         return actions, key
 
     rollout = collect_rollout(

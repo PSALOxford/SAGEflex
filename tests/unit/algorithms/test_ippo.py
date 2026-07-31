@@ -1,24 +1,32 @@
 from pathlib import Path
+from types import SimpleNamespace
 
+from flax import struct
 import jax
 import jax.numpy as jnp
 import numpy as np
+import optax
 import pytest
 
 from sageflex.algorithms.ippo import (
+    IPPORolloutState,
+    IPPOPolicy,
     IPPOTrainer,
     TrainingConfig,
     apply_policy,
     build_policy_network,
     init_policy_params,
 )
-from sageflex.algorithms.primal_dual_marl import stack_agent_obs
 from sageflex.algorithms.util import (
     episode_next_time_indices,
     slice_episode_step,
+    sample_gaussian,
+    stack_agent_obs,
 )
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs import make_env
+from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
+from sageflex.types import Transition
 from sageflex.utils.artifacts import load_model, save_model
 
 
@@ -82,6 +90,79 @@ def _provider(episode_length: int = 96) -> GrainEpisodeProvider:
     )
 
 
+@struct.dataclass
+class _EarlyStopState:
+    step_count: jax.Array  # int32 scalar
+    stop_after: jax.Array  # int32 scalar
+
+
+def _inapplicable_constraints(value: jax.Array) -> ConstraintValues:
+    agent_value = {"local": (100.0 * value)[None]}
+    global_value = {"global": 1000.0 * value}
+    return ConstraintValues(
+        normalised_agent_violations=agent_value,
+        raw_agent_violations=agent_value,
+        normalised_global_violations=global_value,
+        raw_global_violations=global_value,
+        normalised_agent_margins=agent_value,
+        raw_agent_margins=agent_value,
+        normalised_global_margins=global_value,
+        raw_global_margins=global_value,
+        agent_applicability={
+            "local": jnp.zeros((1,), dtype=jnp.bool_),
+        },
+        global_applicability={
+            "global": jnp.asarray(False, dtype=jnp.bool_),
+        },
+    )
+
+
+class _EarlyStopEnv:
+    episode_length = 4
+
+    def step(self, key, state, actions, next_episode_step):
+        del key, actions, next_episode_step
+        next_count = state.step_count + jnp.asarray(1, dtype=jnp.int32)
+        terminated = next_count >= state.stop_after
+        next_state = state.replace(step_count=next_count)
+        count_float = next_count.astype(jnp.float32)
+        return next_state, TimeStep(
+            observations={"agent": count_float[None]},
+            global_observation=count_float[None],
+            rewards={"agent": count_float},
+            first=jnp.asarray(False, dtype=jnp.bool_),
+            terminated=terminated,
+            truncated=jnp.asarray(False, dtype=jnp.bool_),
+            discount=jnp.where(terminated, 0.0, 1.0).astype(jnp.float32),
+            costs=StepCosts(
+                normalised_agent=count_float[None],
+                original_agent=count_float[None],
+                normalised_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
+                original_global_extra=jnp.asarray(7.0, dtype=jnp.float32),
+            ),
+            constraints=_inapplicable_constraints(count_float),
+        )
+
+
+class _ScalarPolicy:
+    def apply(self, params, observations):
+        del params
+        action_means = jnp.zeros(
+            observations.shape[:-1] + (1,), dtype=jnp.float32
+        )
+        values = observations[..., 0]
+        log_stds = jnp.zeros((1,), dtype=jnp.float32)
+        return action_means, values, log_stds
+
+
+class _ParametricScalarPolicy:
+    def apply(self, params, observations):
+        action_means = params * observations[..., :1]
+        values = params * observations[..., 0]
+        log_stds = jnp.zeros((1,), dtype=jnp.float32)
+        return action_means, values, log_stds
+
+
 def test_episode_next_time_indices_respect_rollout_and_episode_lengths() -> None:
     np.testing.assert_array_equal(
         episode_next_time_indices(num_steps=3, episode_length=5),
@@ -91,6 +172,241 @@ def test_episode_next_time_indices_respect_rollout_and_episode_lengths() -> None
         episode_next_time_indices(num_steps=5, episode_length=5),
         np.asarray([1, 2, 3, 4, 4], dtype=np.int32),
     )
+
+
+def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
+    trainer = object.__new__(IPPOTrainer)
+    trainer.config = SimpleNamespace(
+        action_type="continuous",
+        episodes_per_batch=2,
+        num_envstep_per_update=4,
+    )
+    trainer.env = _EarlyStopEnv()
+    trainer.network = _ScalarPolicy()
+    trainer.is_discrete = False
+    trainer.num_agents = 1
+    trainer.agent_names = ("agent",)
+    trainer.agent_constraint_names = ("local",)
+    trainer.global_constraint_names = ("global",)
+    trainer.agent_constraint_coeffs = jnp.ones((1,), dtype=jnp.float32)
+    trainer.global_constraint_coeffs = jnp.ones((1,), dtype=jnp.float32)
+
+    rollout_state = IPPORolloutState(
+        env_state=_EarlyStopState(
+            step_count=jnp.zeros((2,), dtype=jnp.int32),
+            stop_after=jnp.asarray([1, 3], dtype=jnp.int32),
+        ),
+        obs_stack=jnp.zeros((1, 2, 1), dtype=jnp.float32),
+        active=jnp.ones((2,), dtype=jnp.bool_),
+        rng=jax.random.PRNGKey(0),
+    )
+    # Only the leading environment/time dimensions matter to this fake env.
+    episode_batch = {
+        "unused": {
+            "signal": jnp.zeros((2, 4), dtype=jnp.float32),
+        }
+    }
+
+    final_state, trajectory, _ = trainer._collect_trajectories(
+        params=jnp.zeros((1,), dtype=jnp.float32),
+        rollout_state=rollout_state,
+        episode_batch=episode_batch,
+    )
+
+    expected_valid = np.asarray(
+        [
+            [True, True],
+            [False, True],
+            [False, True],
+            [False, False],
+        ]
+    )
+    np.testing.assert_array_equal(trajectory.valid[:, 0, :], expected_valid)
+    np.testing.assert_array_equal(
+        trajectory.reward[:, 0, :],
+        np.asarray(
+            [[1.0, 1.0], [0.0, 2.0], [0.0, 3.0], [0.0, 0.0]],
+            dtype=np.float32,
+        ),
+    )
+    np.testing.assert_array_equal(
+        trajectory.discount[:, 0, :],
+        np.asarray(
+            [[0.0, 1.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]],
+            dtype=np.float32,
+        ),
+    )
+    # Global cost is added once per environment, not once per agent.
+    np.testing.assert_array_equal(
+        trajectory.info["cost"],
+        np.asarray(
+            [[8.0, 8.0], [0.0, 9.0], [0.0, 10.0], [0.0, 0.0]],
+            dtype=np.float32,
+        ),
+    )
+    assert float(jnp.mean(jnp.sum(trajectory.info["cost"], axis=0))) == 17.5
+    # Inapplicable violations affect neither the penalty nor violation KPI.
+    np.testing.assert_array_equal(
+        trajectory.info["all_vio"],
+        np.zeros((4, 2, 2), dtype=np.float32),
+    )
+    np.testing.assert_array_equal(final_state.env_state.step_count, [1, 3])
+    np.testing.assert_array_equal(final_state.obs_stack[0, :, 0], [1.0, 3.0])
+    np.testing.assert_array_equal(final_state.active, [False, False])
+
+
+def test_ippo_masked_loss_is_unchanged_by_early_termination_filler() -> None:
+    trainer = object.__new__(IPPOTrainer)
+    trainer.network = _ScalarPolicy()
+    trainer.is_discrete = False
+    trainer.config = SimpleNamespace(
+        clip_eps=0.2,
+        vf_coef=0.5,
+        ent_coef=0.01,
+    )
+
+    base = Transition(
+        discount=jnp.asarray([1.0, 0.0], dtype=jnp.float32),
+        valid=jnp.asarray([True, True], dtype=jnp.bool_),
+        action=jnp.zeros((2, 1), dtype=jnp.float32),
+        value=jnp.asarray([0.0, 1.0], dtype=jnp.float32),
+        reward=jnp.asarray([1.0, 2.0], dtype=jnp.float32),
+        log_prob=jnp.zeros((2,), dtype=jnp.float32),
+        obs=jnp.asarray([[0.0], [1.0]], dtype=jnp.float32),
+        info=jnp.zeros((2,), dtype=jnp.float32),
+    )
+    padded = Transition(
+        discount=jnp.asarray([1.0, 0.0, 0.0, 0.0], dtype=jnp.float32),
+        valid=jnp.asarray([True, True, False, False], dtype=jnp.bool_),
+        action=jnp.zeros((4, 1), dtype=jnp.float32),
+        value=jnp.asarray([0.0, 1.0, 80.0, -80.0], dtype=jnp.float32),
+        reward=jnp.asarray([1.0, 2.0, 90.0, -90.0], dtype=jnp.float32),
+        log_prob=jnp.asarray([0.0, 0.0, 40.0, -40.0], dtype=jnp.float32),
+        obs=jnp.asarray([[0.0], [1.0], [70.0], [-70.0]], dtype=jnp.float32),
+        info=jnp.zeros((4,), dtype=jnp.float32),
+    )
+    base_advantages = jnp.asarray([1.0, 2.0], dtype=jnp.float32)
+    base_targets = jnp.asarray([0.5, 1.5], dtype=jnp.float32)
+    padded_advantages = jnp.asarray([1.0, 2.0, 100.0, -100.0], dtype=jnp.float32)
+    padded_targets = jnp.asarray([0.5, 1.5, 100.0, -100.0], dtype=jnp.float32)
+
+    base_loss, base_metrics = trainer._loss_fn(
+        jnp.asarray(0.0), base, base_advantages, base_targets
+    )
+    padded_loss, padded_metrics = trainer._loss_fn(
+        jnp.asarray(0.0), padded, padded_advantages, padded_targets
+    )
+
+    np.testing.assert_allclose(padded_loss, base_loss)
+    for name in base_metrics:
+        np.testing.assert_allclose(padded_metrics[name], base_metrics[name])
+
+
+def test_empty_minibatch_preserves_adam_momentum_and_parameters() -> None:
+    trainer = object.__new__(IPPOTrainer)
+    trainer.network = _ParametricScalarPolicy()
+    trainer.is_discrete = False
+    trainer.num_agents = 1
+    trainer.config = SimpleNamespace(
+        clip_eps=0.2,
+        vf_coef=1.0,
+        ent_coef=0.0,
+    )
+    trainer.tx = optax.adam(0.1)
+
+    params = jnp.asarray([0.5], dtype=jnp.float32)
+    opt_state = trainer.tx.init(params)
+    trajectory = Transition(
+        discount=jnp.ones((1, 1), dtype=jnp.float32),
+        valid=jnp.ones((1, 1), dtype=jnp.bool_),
+        action=jnp.zeros((1, 1, 1), dtype=jnp.float32),
+        value=jnp.zeros((1, 1), dtype=jnp.float32),
+        reward=jnp.ones((1, 1), dtype=jnp.float32),
+        log_prob=jnp.zeros((1, 1), dtype=jnp.float32),
+        obs=jnp.ones((1, 1, 1), dtype=jnp.float32),
+        info=jnp.zeros((1, 1), dtype=jnp.float32),
+    )
+    advantages = jnp.ones((1, 1), dtype=jnp.float32)
+    targets = jnp.zeros((1, 1), dtype=jnp.float32)
+
+    (updated_params, updated_opt_state), _ = trainer._update_minibatch(
+        params,
+        opt_state,
+        trajectory,
+        advantages,
+        targets,
+    )
+    assert not np.array_equal(updated_params, params)
+
+    # A normal zero-gradient Adam call would still apply the stored momentum.
+    momentum_updates, _ = trainer.tx.update(
+        jnp.zeros_like(updated_params),
+        updated_opt_state,
+        updated_params,
+    )
+    momentum_params = optax.apply_updates(updated_params, momentum_updates)
+    assert not np.array_equal(momentum_params, updated_params)
+
+    empty_trajectory = trajectory._replace(
+        valid=jnp.zeros((1, 1), dtype=jnp.bool_),
+    )
+    (final_params, final_opt_state), metrics = trainer._update_minibatch(
+        updated_params,
+        updated_opt_state,
+        empty_trajectory,
+        100.0 * advantages,
+        100.0 * targets,
+    )
+
+    np.testing.assert_array_equal(final_params, updated_params)
+    for final_leaf, updated_leaf in zip(
+        jax.tree.leaves(final_opt_state),
+        jax.tree.leaves(updated_opt_state),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(final_leaf, updated_leaf)
+    for value in metrics.values():
+        assert float(value) == 0.0
+
+
+def test_ippo_continuous_policy_and_sampling_stay_float32_with_x64_enabled() -> None:
+    with jax.enable_x64(True):
+        policy = IPPOPolicy(action_dim=2, hidden_dim=4)
+        variables = policy.init(
+            jax.random.PRNGKey(10),
+            jnp.ones((3,), dtype=jnp.float32),
+        )
+        action_mean, _, log_std = policy.apply(
+            variables,
+            jnp.ones((3,), dtype=jnp.float32),
+        )
+        action, log_prob = sample_gaussian(
+            action_mean.astype(jnp.float64),
+            log_std.astype(jnp.float64),
+            jax.random.PRNGKey(11),
+        )
+
+    assert variables["params"]["log_std"].dtype == jnp.float32
+    assert action.dtype == jnp.float32
+    assert log_prob.dtype == jnp.float32
+
+
+def test_ippo_discrete_sampling_stays_int32_with_x64_enabled() -> None:
+    trainer = object.__new__(IPPOTrainer)
+    trainer.is_discrete = True
+    logits = jnp.zeros((2, 3, 1, 5), dtype=jnp.float32)
+    values = jnp.zeros((2, 3), dtype=jnp.float32)
+
+    with jax.enable_x64(True):
+        actions, log_probs = trainer._sample_actions(
+            (logits, values),
+            jax.random.PRNGKey(12),
+        )
+
+    assert actions.shape == (2, 3, 1)
+    assert actions.dtype == jnp.int32
+    assert log_probs.shape == (2, 3)
+    assert log_probs.dtype == jnp.float32
 
 
 def test_ippo_policy_builds_for_grouped_hems_env():
@@ -120,10 +436,11 @@ def test_ippo_policy_builds_for_grouped_hems_env():
 
     initial_steps = slice_episode_step(episode_batch, 0)
     first_episode_step = jax.tree.map(lambda values: values[0], initial_steps)
-    obs, _ = env.reset(
+    _, time_step = env.reset(
         jax.random.PRNGKey(1),
         episode_step=first_episode_step,
     )
+    obs = time_step.observations
     assert env.action_spaces["home_0"].shape == (2,)
     assert obs["home_0"].shape == (16,)
     obs_stack = stack_agent_obs(obs, tuple(env.agents))
@@ -163,10 +480,11 @@ def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
         lambda values: values[0],
         slice_episode_step(episode_batch, 0),
     )
-    observations, _ = env.reset(
+    _, time_step = env.reset(
         jax.random.PRNGKey(11),
         episode_step=initial_step,
     )
+    observations = time_step.observations
     # Public observations stack to float32 (A, O) before policy application.
     observation_batch = stack_agent_obs(observations, tuple(env.agents))
     expected_outputs = apply_policy(model, params, observation_batch)

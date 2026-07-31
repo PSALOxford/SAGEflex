@@ -10,6 +10,8 @@ from sageflex.algorithms.util import (
     episode_next_time_indices,
     gae,
     linear_schedule,
+    masked_mean,
+    select_env_rows,
     unbatchify,
 )
 from sageflex.types import Transition
@@ -189,7 +191,8 @@ def test_gae():
 
     T = 3  # number of timesteps
 
-    done = jnp.array([0.0, 0.0, 1.0], dtype=jnp.float32)
+    discount = jnp.array([1.0, 1.0, 0.0], dtype=jnp.float32)
+    valid = jnp.ones((T,), dtype=jnp.bool_)
     value = jnp.array([0.5, 0.5, 0.5], dtype=jnp.float32)
     reward = jnp.array([1.0, 1.0, 1.0], dtype=jnp.float32)
 
@@ -201,7 +204,8 @@ def test_gae():
     info = jnp.zeros((T,), dtype=jnp.float32)
 
     traj = Transition(
-        done=done,
+        discount=discount,
+        valid=valid,
         action=action,
         value=value,
         reward=reward,
@@ -219,15 +223,15 @@ def test_gae():
         lam=jnp.asarray(lam, jnp.float32),
     )
 
-    # t=2 (done=1):
-    #   delta2 = r2 + gamma*nextV*(1-done2) - V2 = 1 + 0 - 0.5 = 0.5
-    #   gae2   = delta2 + gamma*lam*(1-done2)*gae_next = 0.5 + 0 = 0.5
+    # t=2 (discount=0):
+    #   delta2 = r2 + gamma*discount2*nextV - V2 = 1 + 0 - 0.5 = 0.5
+    #   gae2   = delta2 + gamma*lam*discount2*gae_next = 0.5 + 0 = 0.5
     #
-    # t=1 (done=0), nextV = V2 = 0.5:
+    # t=1 (discount=1), nextV = V2 = 0.5:
     #   delta1 = 1 + 0.9*0.5 - 0.5 = 0.95
     #   gae1   = 0.95 + 0.9*0.95*gae2 = 0.95 + 0.855*0.5 = 1.3775
     #
-    # t=0 (done=0), nextV = V1 = 0.5:
+    # t=0 (discount=1), nextV = V1 = 0.5:
     #   delta0 = 1 + 0.9*0.5 - 0.5 = 0.95
     #   gae0   = 0.95 + 0.9*0.95*gae1 = 0.95 + 0.855*1.3775 = 2.1272625
     expected_adv = np.array([2.1277625, 1.3775, 0.5], dtype=np.float32)
@@ -240,6 +244,112 @@ def test_gae():
         np.asarray(advantages), expected_adv, rtol=1e-6, atol=1e-6
     )
     np.testing.assert_allclose(np.asarray(targets), expected_tgt, rtol=1e-6, atol=1e-6)
+
+
+def _transition(
+    *,
+    discount: jax.Array,
+    valid: jax.Array,
+    value: jax.Array,
+    reward: jax.Array,
+) -> Transition:
+    """Build one time-major scalar trajectory for focused GAE tests."""
+    num_steps = reward.shape[0]
+    return Transition(
+        discount=discount,
+        valid=valid,
+        action=jnp.zeros((num_steps, 1), dtype=jnp.float32),
+        value=value,
+        reward=reward,
+        log_prob=jnp.zeros((num_steps,), dtype=jnp.float32),
+        obs=jnp.zeros((num_steps, 1), dtype=jnp.float32),
+        info=jnp.zeros((num_steps,), dtype=jnp.float32),
+    )
+
+
+def test_gae_bootstraps_partial_rollout_when_discount_is_one() -> None:
+    trajectory = _transition(
+        discount=jnp.ones((2,), dtype=jnp.float32),
+        valid=jnp.ones((2,), dtype=jnp.bool_),
+        value=jnp.asarray([0.5, 0.75], dtype=jnp.float32),
+        reward=jnp.asarray([1.0, 2.0], dtype=jnp.float32),
+    )
+
+    advantages, _ = gae(
+        trajectory,
+        last_val=jnp.asarray(4.0, dtype=jnp.float32),
+        gamma=jnp.asarray(0.9, dtype=jnp.float32),
+        lam=jnp.asarray(0.8, dtype=jnp.float32),
+    )
+
+    # Last delta includes the value of the real state after a partial rollout.
+    last_advantage = 2.0 + 0.9 * 4.0 - 0.75
+    first_advantage = 1.0 + 0.9 * 0.75 - 0.5 + 0.9 * 0.8 * last_advantage
+    np.testing.assert_allclose(
+        advantages,
+        np.asarray([first_advantage, last_advantage], dtype=np.float32),
+    )
+
+
+def test_gae_ignores_fixed_length_filler_after_early_termination() -> None:
+    real_trajectory = _transition(
+        discount=jnp.asarray([1.0, 0.0], dtype=jnp.float32),
+        valid=jnp.ones((2,), dtype=jnp.bool_),
+        value=jnp.asarray([0.5, 0.75], dtype=jnp.float32),
+        reward=jnp.asarray([1.0, 2.0], dtype=jnp.float32),
+    )
+    padded_trajectory = _transition(
+        discount=jnp.asarray([1.0, 0.0, 0.0, 0.0], dtype=jnp.float32),
+        valid=jnp.asarray([True, True, False, False], dtype=jnp.bool_),
+        value=jnp.asarray([0.5, 0.75, 99.0, -99.0], dtype=jnp.float32),
+        reward=jnp.asarray([1.0, 2.0, 500.0, -500.0], dtype=jnp.float32),
+    )
+    gamma = jnp.asarray(0.9, dtype=jnp.float32)
+    lam = jnp.asarray(0.8, dtype=jnp.float32)
+
+    real_advantages, real_targets = gae(
+        real_trajectory,
+        last_val=jnp.asarray(3.0, dtype=jnp.float32),
+        gamma=gamma,
+        lam=lam,
+    )
+    padded_advantages, padded_targets = gae(
+        padded_trajectory,
+        last_val=jnp.asarray(-200.0, dtype=jnp.float32),
+        gamma=gamma,
+        lam=lam,
+    )
+
+    np.testing.assert_array_equal(padded_advantages[2:], 0.0)
+    np.testing.assert_array_equal(padded_targets[2:], 0.0)
+    np.testing.assert_allclose(padded_advantages[:2], real_advantages)
+    np.testing.assert_allclose(padded_targets[:2], real_targets)
+
+
+def test_masked_mean_excludes_filler_and_handles_empty_batches() -> None:
+    values = jnp.asarray(
+        [[1.0, 3.0], [100.0, 200.0]], dtype=jnp.float32
+    )
+
+    assert float(masked_mean(values, jnp.asarray([True, False]))) == 2.0
+    assert float(masked_mean(values, jnp.asarray([False, False]))) == 0.0
+
+
+def test_select_env_rows_freezes_inactive_pytree_rows() -> None:
+    active = jnp.asarray([True, False], dtype=jnp.bool_)
+    old_tree = {
+        "vector": jnp.asarray([[1.0, 2.0], [3.0, 4.0]], dtype=jnp.float32),
+        "scalar": jnp.asarray([5, 6], dtype=jnp.int32),
+    }
+    new_tree = {
+        "vector": jnp.asarray([[10.0, 20.0], [30.0, 40.0]], dtype=jnp.float32),
+        "scalar": jnp.asarray([50, 60], dtype=jnp.int32),
+    }
+
+    selected = select_env_rows(active, new_tree, old_tree)
+
+    np.testing.assert_array_equal(selected["vector"], [[10.0, 20.0], [3.0, 4.0]])
+    np.testing.assert_array_equal(selected["scalar"], [50, 6])
 
 
 # ==============================================================================

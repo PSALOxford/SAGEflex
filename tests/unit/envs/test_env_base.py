@@ -12,8 +12,10 @@ import pytest
 
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.hems import HEMS, EnvParams
+from sageflex.envs.interface import validate_env
+from sageflex.envs.types import tree_specs
+from sageflex.jaxmarl_util.spaces import MultiDiscrete
 from sageflex.viz.rollout_viz_tools import collect_debug_rollout
-from ._info_schema import assert_standard_info_schema
 
 
 OBS_DIM_PER_DEVICE = 8
@@ -217,7 +219,7 @@ def _reset_env(env: HEMS, key: jax.Array):
     return env.reset(key, _episode_step(env.episode_provider, 0))
 
 
-def _step_env(
+def _step(
     env: HEMS,
     key: jax.Array,
     state,
@@ -225,7 +227,7 @@ def _step_env(
 ):
     # The terminal transition repeats the last valid data step explicitly.
     next_time_index = min(int(state.t) + 1, env.episode_length - 1)
-    return env.step_env(
+    return env.step(
         key,
         state,
         actions,
@@ -358,6 +360,65 @@ def test_action_space_matches_device_count_for_multi_device_agent():
     assert env.action_space("prosumer").shape == (2,)
 
 
+def test_discrete_action_space_exposes_int32_categorical_indices():
+    env = _single_agent_env(
+        n_batteries=2,
+        action_type="discrete",
+        action_nbins=5,
+    )
+
+    action_space = env.action_space("home_0")
+    action_spec = env.action_spec()["home_0"]
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
+    _, time_step = _step(
+        env,
+        jax.random.PRNGKey(1),
+        state,
+        {"home_0": jnp.asarray([0, 4], dtype=jnp.int32)},
+    )
+
+    assert isinstance(action_space, MultiDiscrete)
+    np.testing.assert_array_equal(
+        action_space.num_categories,
+        np.asarray([5, 5], dtype=np.int32),
+    )
+    assert action_spec.shape == (2,)
+    assert action_spec.dtype == np.dtype(np.int32)
+    assert time_step.rewards["home_0"].dtype == jnp.float32
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"action_type": "Discrete"}, "action_type"),
+        ({"action_nbins": 1}, "action_nbins"),
+    ],
+)
+def test_environment_rejects_invalid_action_domain(kwargs, message):
+    with pytest.raises(ValueError, match=message):
+        _single_agent_env(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("device_override", "message"),
+    [
+        ({"action_type": "discrete"}, "must match the environment action_type"),
+        ({"action_nbins": 7}, "must match the environment action_nbins"),
+    ],
+)
+def test_device_action_domain_must_match_environment(device_override, message):
+    battery = {**_battery_cfg(), **device_override}
+    configs = [{"agent_name": "home_0", "devices": [battery]}]
+
+    with pytest.raises(ValueError, match=message):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=_provider_for(configs),
+        )
+
+
 def test_passive_blocks_do_not_expand_policy_spaces():
     configs = [
         {
@@ -372,13 +433,13 @@ def test_passive_blocks_do_not_expand_policy_spaces():
         episode_provider=_provider_for(configs),
     )
 
-    obs, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, time_step = _reset_env(env, jax.random.PRNGKey(0))
     device_actions = env._agent_actions_to_device_actions(
         {"prosumer": jnp.asarray([0.75], dtype=jnp.float32)}
     )
 
     assert env.action_space("prosumer").shape == (1,)
-    assert obs["prosumer"].shape == (OBS_DIM_PER_DEVICE,)
+    assert time_step.observations["prosumer"].shape == (OBS_DIM_PER_DEVICE,)
     assert state.demand.shape == (3,)
     assert state.solar.shape == (3,)
     assert state.p_imp.shape == (1,)
@@ -402,14 +463,14 @@ def test_hems_step_includes_passive_net_load():
         env_params=_params(),
         episode_provider=_provider_for(configs),
     )
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     state = state.replace(
         demand=jnp.asarray([0.0, 2.0, 0.0], dtype=jnp.float32),
         solar=jnp.asarray([0.0, 0.0, 1.0], dtype=jnp.float32),
     )
     actions = {"prosumer": jnp.asarray([0.0], dtype=jnp.float32)}
 
-    _, next_state, _, _, infos = _step_env(
+    next_state, time_step = _step(
         env,
         jax.random.PRNGKey(1),
         state,
@@ -418,15 +479,50 @@ def test_hems_step_includes_passive_net_load():
 
     assert float(next_state.substation_power) == pytest.approx(1.0)
     np.testing.assert_allclose(
-        np.asarray(infos["original"]["agent_costs_GBP"]),
+        np.asarray(time_step.costs.original_agent),
         np.asarray([0.2], dtype=np.float32),
     )
 
 
+def test_step_accounts_for_x_t_and_returns_the_next_profile_row():
+    """Reward uses current signals while returned state contains x_(t+1)."""
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [_battery_cfg(), _demand_cfg(peak_power_kW=1.0)],
+        }
+    ]
+    provider = _provider_for(configs)
+    provider._batch["agent"]["import_price"] = provider._batch["agent"][
+        "import_price"
+    ].at[0, 0, :2].set(jnp.asarray([0.5, 0.9], dtype=jnp.float32))
+    provider._batch["demand"]["demand"] = provider._batch["demand"][
+        "demand"
+    ].at[0, 0, :2].set(jnp.asarray([2.0, 9.0], dtype=jnp.float32))
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=provider,
+    )
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
+
+    next_state, time_step = _step(
+        env,
+        jax.random.PRNGKey(1),
+        state,
+        {"home": jnp.asarray([0.0], dtype=jnp.float32)},
+    )
+
+    np.testing.assert_allclose(time_step.costs.original_agent, [1.0])
+    assert float(next_state.demand[1]) == pytest.approx(9.0)
+    assert float(next_state.p_imp[0]) == pytest.approx(0.9)
+
+
 def test_reset_obs_keys_match_agents():
     env = _two_agent_battery_env()
-    obs, _ = _reset_env(env, jax.random.PRNGKey(0))
-    assert set(obs.keys()) == set(env.agents)
+    _, time_step = _reset_env(env, jax.random.PRNGKey(0))
+    assert set(time_step.observations) == set(env.agents)
 
 
 def test_reset_requires_explicit_episode_step():
@@ -443,9 +539,9 @@ def test_reset_requires_explicit_episode_step():
 
 def test_reset_obs_shape_single_device_agent():
     env = _two_agent_battery_env()
-    obs, _ = _reset_env(env, jax.random.PRNGKey(0))
+    _, time_step = _reset_env(env, jax.random.PRNGKey(0))
     for agent in env.agents:
-        assert obs[agent].shape == (OBS_DIM_PER_DEVICE,)
+        assert time_step.observations[agent].shape == (OBS_DIM_PER_DEVICE,)
 
 
 def test_reset_obs_shape_multi_device_agent():
@@ -461,13 +557,15 @@ def test_reset_obs_shape_multi_device_agent():
         env_params=_params(),
         episode_provider=_provider_for(configs),
     )
-    obs, _ = _reset_env(env, jax.random.PRNGKey(0))
-    assert obs["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
+    _, time_step = _reset_env(env, jax.random.PRNGKey(0))
+    assert time_step.observations["prosumer"].shape == (
+        2 * OBS_DIM_PER_DEVICE,
+    )
 
 
 def test_reset_state_shapes_and_voltage_placeholders():
     env = _two_agent_battery_env()
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     assert state.soc.shape == (env.num_devices,)
     assert state.indoor_temp.shape == (env.num_devices,)
     assert int(state.t) == 0
@@ -477,13 +575,45 @@ def test_reset_state_shapes_and_voltage_placeholders():
     state_fields = set(state.__dataclass_fields__)
     assert "episode_batch_idx" not in state_fields
     assert not any(field_name.endswith("_ts") for field_name in state_fields)
+    assert "step_count" not in state_fields
+    assert "episode_length" not in state_fields
+    assert "overflow_penalty_coeff" not in state_fields
+
+
+def test_protocol_specs_match_real_reset_without_reading_episode_storage():
+    env = _two_agent_battery_env()
+    state, time_step = _reset_env(env, jax.random.PRNGKey(0))
+    expected_state_specs = tree_specs(state)
+    expected_time_step_specs = tree_specs(time_step)
+
+    # Spec construction uses static provider layouts and the real eager reset
+    # implementation; it never samples or reads an episode payload.
+    env.episode_provider._batch = {}
+    validate_env(env)
+
+    assert env.observation_spec() == {
+        agent: expected_time_step_specs.observations[agent]
+        for agent in env.agents
+    }
+    assert jax.tree.structure(env.state_spec()) == jax.tree.structure(
+        expected_state_specs
+    )
+    assert jax.tree.leaves(env.state_spec()) == jax.tree.leaves(
+        expected_state_specs
+    )
+    assert jax.tree.structure(env.time_step_spec()) == jax.tree.structure(
+        expected_time_step_specs
+    )
+    assert jax.tree.leaves(env.time_step_spec()) == jax.tree.leaves(
+        expected_time_step_specs
+    )
 
 
 def test_step_increments_time():
     env = _two_agent_battery_env()
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
-    _, next_state, _, _, _ = _step_env(
+    next_state, _ = _step(
         env, jax.random.PRNGKey(0), state, actions
     )
     assert int(next_state.t) == 1
@@ -492,7 +622,7 @@ def test_step_increments_time():
 def test_debug_rollout_collects_public_transition_outputs():
     env = _two_agent_battery_env()
 
-    def constant_actions(_observations, _state, key):
+    def constant_actions(_time_step, _state, key):
         actions = {
             agent: jnp.full(
                 env.action_space(agent).shape,
@@ -511,14 +641,14 @@ def test_debug_rollout_collects_public_transition_outputs():
     )
 
     assert rollout["actions"]["home_0"].shape == (3, 1)
-    assert rollout["observations"]["home_0"].shape == (
+    assert rollout["time_steps"].observations["home_0"].shape == (
         3,
         OBS_DIM_PER_DEVICE,
     )
     assert rollout["states"].soc.shape == (3, env.num_devices)
-    assert rollout["rewards"]["home_0"].shape == (3,)
-    assert rollout["dones"]["__all__"].shape == (3,)
-    assert rollout["infos"]["original"]["agent_costs_GBP"].shape == (
+    assert rollout["time_steps"].rewards["home_0"].shape == (3,)
+    assert rollout["time_steps"].truncated.shape == (3,)
+    assert rollout["time_steps"].costs.original_agent.shape == (
         3,
         env.num_agents,
     )
@@ -532,7 +662,7 @@ def test_debug_rollout_collects_public_transition_outputs():
 def test_debug_rollout_rejects_invalid_step_and_episode_selection():
     env = _two_agent_battery_env()
 
-    def unused_action_fn(_observations, _state, key):
+    def unused_action_fn(_time_step, _state, key):
         return {}, key
 
     with pytest.raises(TypeError, match="num_steps"):
@@ -567,7 +697,7 @@ def test_debug_rollout_uses_explicit_full_episode_time_indices():
         (1, env.num_agents, episode_length),
     )
 
-    def zero_actions(_observations, _state, key):
+    def zero_actions(_time_step, _state, key):
         return {
             agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
             for agent in env.agents
@@ -596,30 +726,33 @@ def test_step_done_at_episode_end():
         env_params=_params(),
         episode_provider=_provider_for(configs),
     )
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
 
     for _ in range(env.episode_length - 1):
-        _, state, _, dones, _ = _step_env(
+        state, time_step = _step(
             env, jax.random.PRNGKey(0), state, actions
         )
-    assert not bool(dones["__all__"])
+    assert not bool(time_step.truncated)
 
-    _, _, _, dones, _ = _step_env(env, jax.random.PRNGKey(0), state, actions)
-    assert bool(dones["__all__"])
+    _, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
+    assert bool(time_step.truncated)
+    assert not bool(time_step.terminated)
+    assert float(time_step.discount) == 0.0
 
 
 def test_step_infos_use_substation_constraint_namespace():
     env = _two_agent_battery_env()
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(3)) for a in env.agents}
-    _, _, _, _, infos = _step_env(env, jax.random.PRNGKey(0), state, actions)
+    _, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
 
-    assert_standard_info_schema(env, infos)
-    assert "substation" in infos["normalised"]["global_constraints"]
-    assert np.isfinite(float(infos["normalised"]["global_constraints"]["substation"]))
-    assert len(infos["original"]["global_constraints"]) == 1
-    assert np.isfinite(float(next(iter(infos["original"]["global_constraints"].values()))))
+    normalised = time_step.constraints.normalised_global_violations
+    raw = time_step.constraints.raw_global_violations
+    assert "substation" in normalised
+    assert np.isfinite(float(normalised["substation"]))
+    assert len(raw) == 1
+    assert np.isfinite(float(next(iter(raw.values()))))
 
 
 @pytest.fixture(scope="module")
@@ -658,14 +791,14 @@ def _idle_actions(env: HEMS) -> dict:
 
 def test_battery_soc_increases_when_charging(mixed_home_env):
     env = mixed_home_env
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     soc_before = float(state.soc[0])
 
     actions = {
         "home_0": jnp.array([1.0, 0.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0, 0.0], dtype=jnp.float32),
     }
-    _, next_state, _, _, _ = _step_env(
+    next_state, _ = _step(
         env, jax.random.PRNGKey(0), state, actions
     )
     assert float(next_state.soc[0]) > soc_before
@@ -673,14 +806,14 @@ def test_battery_soc_increases_when_charging(mixed_home_env):
 
 def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
     env = mixed_home_env
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))
 
     actions = {
         "home_0": jnp.array([0.0, 1.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0, 0.0], dtype=jnp.float32),
     }
-    _, next_state, _, _, _ = _step_env(
+    next_state, _ = _step(
         env, jax.random.PRNGKey(0), state, actions
     )
     assert float(next_state.indoor_temp[1]) > 15.0
@@ -688,10 +821,10 @@ def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
 
 def test_idle_battery_soc_unchanged(mixed_home_env):
     env = mixed_home_env
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     soc_before = float(state.soc[0])
 
-    _, next_state, _, _, _ = _step_env(
+    next_state, _ = _step(
         env, jax.random.PRNGKey(0), state, _idle_actions(env)
     )
     np.testing.assert_allclose(float(next_state.soc[0]), soc_before, atol=1e-4)
@@ -714,10 +847,12 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
         env_params=_params(substation_cap=0.1, substation_cap_reverse=0.1),
         episode_provider=_provider_for(configs),
     )
-    _, state = _reset_env(env, jax.random.PRNGKey(0))
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
     actions = {
         "home_0": jnp.array([1.0], dtype=jnp.float32),
         "home_1": jnp.array([1.0], dtype=jnp.float32),
     }
-    _, _, _, _, infos = _step_env(env, jax.random.PRNGKey(0), state, actions)
-    assert float(next(iter(infos["original"]["global_constraints"].values()))) > 0.0
+    _, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
+    assert float(
+        next(iter(time_step.constraints.raw_global_violations.values()))
+    ) > 0.0

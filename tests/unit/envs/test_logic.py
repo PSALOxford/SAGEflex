@@ -21,6 +21,11 @@ from sageflex.utils.evaluate_stateful_episodes import (
     run_chronological_carry_evaluation,
     run_independent_evaluation,
 )
+from sageflex.viz.rollout_viz_tools import (
+    collect_rollout,
+    run_and_animate_rollout,
+    run_and_plot_rollout,
+)
 
 from .test_env_base import (
     _ArrayEpisodeProvider,
@@ -105,6 +110,32 @@ def _terminate_after_two_user_steps(env, previous_state, next_state, accounting)
     return next_state.user_state["step_count"] >= 2
 
 
+def _remember_reset_user_state_key(env, key, state):
+    del env, state
+    return {"reset_user_state_key": key}
+
+
+def _action_detecting_reused_reset_key(time_step, state, key):
+    del time_step
+    expected_if_reused = jax.random.split(key)[0]
+    reused = jnp.all(
+        expected_if_reused == state.user_state["reset_user_state_key"]
+    )
+    return {"home": reused.astype(jnp.float32)[None]}, key
+
+
+def _nan_action_after_termination(time_step, state, key):
+    del time_step
+    is_filler = state.user_state["step_count"] >= 2
+    action = jnp.where(is_filler, jnp.float32(jnp.nan), jnp.float32(0.0))
+    return {"home": action[None]}, key
+
+
+def _zero_battery_action(time_step, state, key):
+    del time_step, state
+    return {"home": jnp.zeros((1,), dtype=jnp.float32)}, key
+
+
 def _telemetry_schema_with_action_sum(env):
     return (
         *env.standard_telemetry_schema(),
@@ -165,6 +196,63 @@ class _NoGlobalConstraintHEMS(HEMS):
         )
 
 
+class _InapplicableGlobalConstraintHEMS(HEMS):
+    def _step_network(self, state, device_step, agent_metrics):
+        result = super()._step_network(state, device_step, agent_metrics)
+        return result._replace(
+            normalised_constraints={
+                name: jnp.asarray(5.0, dtype=jnp.float32)
+                for name in result.normalised_constraints
+            },
+            raw_constraints={
+                name: jnp.asarray(5.0, dtype=jnp.float32)
+                for name in result.raw_constraints
+            },
+            constraint_applicability={
+                name: jnp.asarray(False, dtype=jnp.bool_)
+                for name in result.constraint_applicability
+            },
+        )
+
+
+class _MixedGlobalApplicabilityHEMS(HEMS):
+    def _configure_global_constraint_interface(self):
+        self.global_constraint_names = [
+            "applicable_global",
+            "inapplicable_global",
+        ]
+        self.global_constraint_original_names = {
+            "applicable_global": "applicable_global_kW",
+            "inapplicable_global": "inapplicable_global_kW",
+        }
+
+    def _step_network(self, state, device_step, agent_metrics):
+        result = super()._step_network(state, device_step, agent_metrics)
+        violation = jnp.asarray(5.0, dtype=jnp.float32)
+        return result._replace(
+            normalised_constraints={
+                "applicable_global": violation,
+                "inapplicable_global": violation,
+            },
+            raw_constraints={
+                "applicable_global_kW": violation,
+                "inapplicable_global_kW": violation,
+            },
+            normalised_constraint_margins={
+                "applicable_global": violation,
+                "inapplicable_global": violation,
+            },
+            raw_constraint_margins={
+                "applicable_global_kW": violation,
+                "inapplicable_global_kW": violation,
+            },
+            constraint_applicability={
+                "applicable_global": jnp.asarray(True, dtype=jnp.bool_),
+                "inapplicable_global": jnp.asarray(False, dtype=jnp.bool_),
+            },
+        )
+
+
 class _EvaluationEpisodeProvider(_ArrayEpisodeProvider):
     """Expose complete episodes and explicit source IDs for evaluation."""
 
@@ -206,14 +294,21 @@ class _EvaluationEpisodeProvider(_ArrayEpisodeProvider):
         return self._source_episode_ids
 
 
-def _battery_evaluation_env(source_episode_ids: tuple[int, ...]) -> HEMS:
+def _battery_evaluation_env(
+    source_episode_ids: tuple[int, ...],
+    *,
+    env_cls=HEMS,
+    env_logic=DEFAULT_ENV_LOGIC,
+    episode_length: int = 1,
+    end_soc_target: float = 0.0,
+) -> HEMS:
     configs = [
         {
             "agent_name": "home",
             "devices": [
                 _battery_cfg(
                     capacity=10.0,
-                    end_soc_target=0.0,
+                    end_soc_target=end_soc_target,
                     max_power=1.0,
                     device_name="battery",
                 )
@@ -223,24 +318,25 @@ def _battery_evaluation_env(source_episode_ids: tuple[int, ...]) -> HEMS:
     provider = _EvaluationEpisodeProvider(
         num_agents=1,
         num_devices=1,
-        episode_length=1,
+        episode_length=episode_length,
         device_types=("battery",),
         split_episode_count=len(source_episode_ids),
         source_episode_ids=source_episode_ids,
     )
     provider.agent_signature = ("home",)
     provider.device_signature = (("home", "battery", "battery", 1.0),)
-    return HEMS(
+    return env_cls(
         agent_configs=configs,
-        hours=1,
+        hours=episode_length,
         dt=1.0,
         env_params=_params(),
         episode_provider=provider,
+        env_logic=env_logic,
     )
 
 
-def _full_charge_action(observations, state, key):
-    del observations, state
+def _full_charge_action(time_step, state, key):
+    del time_step, state
     return {"home": jnp.ones((1,), dtype=jnp.float32)}, key
 
 
@@ -259,7 +355,8 @@ def test_components_compose_under_reset_step_and_telemetry_jit():
     env = _custom_env()
     first_episode_step = _episode_step(env.episode_provider, 0)
     next_episode_step = _episode_step(env.episode_provider, 1)
-    observations, state = env.reset(jax.random.PRNGKey(0), first_episode_step)
+    state, time_step = env.reset(jax.random.PRNGKey(0), first_episode_step)
+    observations = time_step.observations
 
     assert observations["home"].shape == (9,)
     assert observations["home"].dtype == jnp.float32
@@ -268,6 +365,17 @@ def test_components_compose_under_reset_step_and_telemetry_jit():
     assert state.user_state["action_sum"].dtype == jnp.float32
     assert state.user_state["step_count"].shape == ()
     assert state.user_state["step_count"].dtype == jnp.int32
+    assert bool(time_step.first)
+    assert not bool(time_step.terminated)
+    assert not bool(time_step.truncated)
+    assert float(time_step.discount) == 1.0
+    np.testing.assert_array_equal(time_step.costs.original_agent, [0.0])
+    for constraint_field in jax.tree.leaves(time_step.constraints):
+        np.testing.assert_array_equal(
+            constraint_field,
+            np.zeros_like(np.asarray(constraint_field)),
+        )
+    assert time_step.global_observation.shape == (9,)
 
     actions = {"home": jnp.asarray([0.8], dtype=jnp.float32)}
     mapped_actions = env._agent_actions_to_device_actions(actions)
@@ -276,14 +384,7 @@ def test_components_compose_under_reset_step_and_telemetry_jit():
         np.asarray([[0.2]], dtype=np.float32),
     )
 
-    (
-        next_observations,
-        next_state,
-        rewards,
-        dones,
-        _,
-        telemetry,
-    ) = env.step_with_telemetry(
+    next_state, next_time_step, telemetry = env.step_with_telemetry(
         jax.random.PRNGKey(1),
         state,
         actions,
@@ -295,22 +396,157 @@ def test_components_compose_under_reset_step_and_telemetry_jit():
     )
     np.testing.assert_allclose(next_state.user_state["action_sum"], [0.8])
     assert int(next_state.user_state["step_count"]) == 1
-    assert next_observations["home"].shape == (9,)
-    assert float(next_observations["home"][-1]) == np.float32(0.8)
-    assert float(rewards["home"]) == np.float32(10.8)
-    assert not bool(dones["__all__"])
+    assert next_time_step.observations["home"].shape == (9,)
+    assert float(next_time_step.observations["home"][-1]) == np.float32(0.8)
+    assert float(next_time_step.rewards["home"]) == np.float32(10.8)
+    assert not bool(next_time_step.terminated)
+    assert not bool(next_time_step.truncated)
     np.testing.assert_allclose(telemetry["user_action_sum"], [0.8])
     assert telemetry["user_action_sum"].shape == (1,)
     assert telemetry["user_action_sum"].dtype == jnp.float32
 
 
-def test_user_state_and_custom_components_keep_fixed_structure_in_scan():
+def test_task_termination_does_not_reset_or_become_horizon_truncation():
     env = _custom_env()
-    observations, state = env.reset(
+    state, _ = env.reset(
         jax.random.PRNGKey(0),
         _episode_step(env.episode_provider, 0),
     )
-    del observations
+    actions = {"home": jnp.asarray([0.5], dtype=jnp.float32)}
+    state, _ = env.step(
+        jax.random.PRNGKey(1),
+        state,
+        actions,
+        _episode_step(env.episode_provider, 1),
+    )
+    state, terminated_step = env.step(
+        jax.random.PRNGKey(2),
+        state,
+        actions,
+        _episode_step(env.episode_provider, 2),
+    )
+    next_state, post_termination_step = env.step(
+        jax.random.PRNGKey(3),
+        state,
+        actions,
+        _episode_step(env.episode_provider, 3),
+    )
+
+    assert bool(terminated_step.terminated)
+    assert not bool(terminated_step.truncated)
+    assert float(terminated_step.discount) == 0.0
+    assert int(next_state.t) == 3
+    assert int(next_state.user_state["step_count"]) == 3
+    assert not bool(post_termination_step.first)
+
+
+@pytest.mark.parametrize("returned_time_delta", [0, 2, -1])
+@pytest.mark.parametrize("with_telemetry", [False, True])
+def test_core_owns_time_progression_for_custom_transitions(
+    returned_time_delta: int,
+    with_telemetry: bool,
+):
+    """A custom hook cannot freeze, skip, or reverse the episode clock."""
+
+    def transition(env, key, state, actions, next_episode_step):
+        standard = env.standard_transition(
+            key, state, actions, next_episode_step
+        )
+        custom_time = state.t + jnp.asarray(
+            returned_time_delta, dtype=jnp.int32
+        )
+        return standard._replace(
+            next_state=standard.next_state.replace(t=custom_time)
+        )
+
+    env = _custom_env(
+        replace(DEFAULT_ENV_LOGIC, transition=transition)
+    )
+    state, _ = env.reset(
+        jax.random.PRNGKey(0),
+        _episode_step(env.episode_provider, 0),
+    )
+    state = state.replace(
+        t=jnp.asarray(env.episode_length - 1, dtype=jnp.int32)
+    )
+    args = (
+        jax.random.PRNGKey(1),
+        state,
+        {"home": jnp.zeros((1,), dtype=jnp.float32)},
+        _episode_step(env.episode_provider, env.episode_length - 1),
+    )
+
+    if with_telemetry:
+        next_state, time_step, _ = env.step_with_telemetry(*args)
+    else:
+        next_state, time_step = env.step(*args)
+
+    assert int(next_state.t) == env.episode_length
+    assert bool(time_step.truncated)
+    assert float(time_step.discount) == 0.0
+
+
+def test_empty_constraint_trees_work_under_jit_and_scan():
+    battery_spec = next(
+        spec
+        for spec in DEFAULT_ENV_LOGIC.device_specs
+        if spec.type_name == "battery"
+    )
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        device_specs=(replace(battery_spec, constraints=()),),
+    )
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [_battery_cfg(device_name="battery")],
+        }
+    ]
+    env = _NoGlobalConstraintHEMS(
+        agent_configs=configs,
+        hours=2,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=_provider_for(configs, episode_length=2),
+        env_logic=logic,
+    )
+    state, reset_step = env.reset(
+        jax.random.PRNGKey(0),
+        _episode_step(env.episode_provider, 0),
+    )
+    assert all(
+        constraint_field == {}
+        for constraint_field in reset_step.constraints.__dict__.values()
+    )
+
+    steps = jax.tree.map(
+        lambda value: jnp.stack([value, value]),
+        _episode_step(env.episode_provider, 1),
+    )
+
+    def scan_step(current_state, episode_step):
+        return env.step(
+            jax.random.PRNGKey(1),
+            current_state,
+            {"home": jnp.zeros((1,), dtype=jnp.float32)},
+            episode_step,
+        )
+
+    final_state, time_steps = jax.jit(
+        lambda initial_state: jax.lax.scan(scan_step, initial_state, steps)
+    )(state)
+    assert int(final_state.t) == 2
+    assert time_steps.constraints.normalised_agent_violations == {}
+    assert time_steps.constraints.normalised_global_violations == {}
+
+
+def test_user_state_and_custom_components_keep_fixed_structure_in_scan():
+    env = _custom_env()
+    state, time_step = env.reset(
+        jax.random.PRNGKey(0),
+        _episode_step(env.episode_provider, 0),
+    )
+    del time_step
     actions = {"home": jnp.asarray([0.5], dtype=jnp.float32)}
     episode_steps = jax.tree.map(
         lambda *leaves: jnp.stack(leaves),
@@ -321,16 +557,16 @@ def test_user_state_and_custom_components_keep_fixed_structure_in_scan():
 
     def scan_step(current_state, inputs):
         key, episode_step = inputs
-        observation, next_state, rewards, dones, _ = env.step_env(
+        next_state, next_time_step = env.step(
             key,
             current_state,
             actions,
             episode_step,
         )
         outputs = (
-            observation["home"],
-            rewards["home"],
-            dones["__all__"],
+            next_time_step.observations["home"],
+            next_time_step.rewards["home"],
+            next_time_step.terminated,
         )
         return next_state, outputs
 
@@ -382,24 +618,26 @@ def test_custom_components_vectorise_over_parallel_environments():
         next_step,
     )
     keys = jax.random.split(jax.random.PRNGKey(5), batch_size)
-    observations, states = jax.vmap(env.reset)(keys, initial_steps)
+    states, time_steps = jax.vmap(env.reset)(keys, initial_steps)
     actions = {
         "home": jnp.asarray([[0.25], [0.75]], dtype=jnp.float32),
     }
 
-    _, next_states, rewards, _, _ = jax.vmap(env.step_env)(
+    next_states, next_time_steps = jax.vmap(env.step)(
         keys,
         states,
         actions,
         next_steps,
     )
 
-    assert observations["home"].shape == (batch_size, 9)
+    assert time_steps.observations["home"].shape == (batch_size, 9)
     np.testing.assert_allclose(
         next_states.user_state["action_sum"],
         np.asarray([[0.25], [0.75]], dtype=np.float32),
     )
-    np.testing.assert_allclose(rewards["home"], [10.25, 10.75])
+    np.testing.assert_allclose(
+        next_time_steps.rewards["home"], [10.25, 10.75]
+    )
 
 
 def test_independent_evaluation_supports_zero_global_constraints():
@@ -426,8 +664,8 @@ def test_independent_evaluation_supports_zero_global_constraints():
         episode_provider=provider,
     )
 
-    def zero_action(observations, state, key):
-        del observations, state
+    def zero_action(time_step, state, key):
+        del time_step, state
         return {"home": jnp.zeros((1,), dtype=jnp.float32)}, key
 
     result = run_independent_evaluation(
@@ -449,6 +687,204 @@ def test_independent_evaluation_supports_zero_global_constraints():
     np.testing.assert_allclose(result["daily_terminal_vio"], [[5.0]])
     assert result["daily_metrics_df"]["daily_soc_end_vio"].iloc[0] == 5.0
     assert result["summary_metrics"]["soc_end_violation_frequency"] == 1.0
+
+
+def test_evaluation_masks_inapplicable_global_constraint_values():
+    env = _battery_evaluation_env(
+        (0,),
+        env_cls=_InapplicableGlobalConstraintHEMS,
+    )
+
+    result = run_independent_evaluation(
+        env,
+        _full_charge_action,
+        jax.random.PRNGKey(12),
+        num_days=1,
+    )
+
+    assert result["daily_metrics_df"]["daily_global_vio"].iloc[0] == 0.0
+    assert result["summary_metrics"]["global_step_violation_frequency"] == 0.0
+
+
+def test_evaluation_masks_inapplicable_terminal_agent_values():
+    env = _battery_evaluation_env((0,), end_soc_target=5.0)
+    terminal_index = env.constraint_index["soc_end"]
+    env.agent_constraint_applicability = (
+        env.agent_constraint_applicability.at[:, terminal_index].set(False)
+    )
+    init_state_arrays = tuple(
+        jnp.zeros((env.num_devices,), dtype=jnp.float32)
+        for _ in env.physical_state_fields
+    )
+
+    result = run_independent_evaluation(
+        env,
+        _zero_battery_action,
+        jax.random.PRNGKey(13),
+        num_days=1,
+        init_state_arrays=init_state_arrays,
+    )
+
+    assert result["terminal_constraint_names"] == ("soc_end",)
+    np.testing.assert_array_equal(result["daily_terminal_vio"], [[0.0]])
+    assert result["summary_metrics"]["soc_end_violation_frequency"] == 0.0
+
+
+def test_evaluation_global_frequency_excludes_inapplicable_constraints():
+    env = _battery_evaluation_env(
+        (0,),
+        env_cls=_MixedGlobalApplicabilityHEMS,
+    )
+
+    result = run_independent_evaluation(
+        env,
+        _full_charge_action,
+        jax.random.PRNGKey(18),
+        num_days=1,
+    )
+
+    applicable_event_count = result["daily_global_applicable_event_count"]
+    assert applicable_event_count.dtype == np.int32
+    np.testing.assert_array_equal(
+        applicable_event_count,
+        [[1, 0]],
+    )
+    summary = result["summary_metrics"]
+    assert summary["applicable_global_step_violation_frequency"] == 1.0
+    assert summary["inapplicable_global_step_violation_frequency"] == 0.0
+    assert summary["global_step_violation_frequency"] == 1.0
+
+
+def test_evaluation_overall_frequency_excludes_inapplicable_terminal_events():
+    env = _battery_evaluation_env(
+        (0,),
+        env_cls=_MixedGlobalApplicabilityHEMS,
+    )
+    terminal_index = env.constraint_index["soc_end"]
+    env.agent_constraint_applicability = (
+        env.agent_constraint_applicability.at[:, terminal_index].set(False)
+    )
+
+    result = run_independent_evaluation(
+        env,
+        _full_charge_action,
+        jax.random.PRNGKey(19),
+        num_days=1,
+    )
+
+    applicable_event_count = result["daily_terminal_applicable_event_count"]
+    assert applicable_event_count.dtype == np.int32
+    np.testing.assert_array_equal(
+        applicable_event_count,
+        [[0]],
+    )
+    summary = result["summary_metrics"]
+    assert summary["end_state_violation_frequency"] == 0.0
+    assert summary["overall_violation_frequency"] == 1.0
+
+
+def test_evaluation_excludes_early_termination_from_terminal_denominator():
+    env = _battery_evaluation_env(
+        (0,),
+        env_cls=_MixedGlobalApplicabilityHEMS,
+        env_logic=CUSTOM_LOGIC,
+        episode_length=4,
+    )
+
+    result = run_independent_evaluation(
+        env,
+        _full_charge_action,
+        jax.random.PRNGKey(20),
+        num_days=1,
+    )
+
+    np.testing.assert_array_equal(
+        result["daily_terminal_applicable_event_count"],
+        [[0]],
+    )
+    assert result["summary_metrics"]["overall_violation_frequency"] == 1.0
+
+
+def test_evaluation_rejects_missing_global_raw_name_mapping():
+    env = _battery_evaluation_env((0,))
+    env.global_constraint_original_names = {}
+
+    with pytest.raises(ValueError, match="missing mappings for.*substation"):
+        run_independent_evaluation(
+            env,
+            _full_charge_action,
+            jax.random.PRNGKey(14),
+            num_days=1,
+        )
+
+
+def test_evaluation_masks_nan_early_termination_fillers():
+    env = _battery_evaluation_env(
+        (0,),
+        env_logic=CUSTOM_LOGIC,
+        episode_length=4,
+    )
+
+    result = run_independent_evaluation(
+        env,
+        _nan_action_after_termination,
+        jax.random.PRNGKey(15),
+        num_days=1,
+    )
+
+    np.testing.assert_array_equal(
+        result["valid_hist"],
+        [[True, True, False, False]],
+    )
+    np.testing.assert_array_equal(result["raw_actions"][0, 2:], 0.0)
+    np.testing.assert_array_equal(result["actual_power"][0, 2:], 0.0)
+    assert np.isfinite(result["daily_metrics_df"]["daily_cost"].iloc[0])
+
+
+def test_compiled_rollout_uses_distinct_reset_and_action_keys():
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        init_user_state=_remember_reset_user_state_key,
+    )
+    env = _battery_evaluation_env(
+        (0,),
+        env_logic=logic,
+        episode_length=4,
+    )
+
+    rollout = collect_rollout(
+        env,
+        _action_detecting_reused_reset_key,
+        jax.random.PRNGKey(16),
+        data_idx=0,
+    )
+
+    assert rollout["logical_power_hist"][0, 0] == 0.0
+
+
+@pytest.mark.parametrize(
+    "runner",
+    (run_and_plot_rollout, run_and_animate_rollout),
+)
+@pytest.mark.parametrize(
+    ("data_idx", "error_type"),
+    (("0", TypeError), (True, TypeError), (-1, IndexError), (1, IndexError)),
+)
+def test_rollout_wrappers_preserve_strict_data_index_validation(
+    runner,
+    data_idx,
+    error_type,
+):
+    env = _battery_evaluation_env((0,))
+
+    with pytest.raises(error_type):
+        runner(
+            env,
+            _zero_battery_action,
+            jax.random.PRNGKey(17),
+            data_idx=data_idx,
+            save_path=None,
+        )
 
 
 def test_independent_evaluation_does_not_count_absent_terminal_events():
@@ -490,8 +926,8 @@ def test_independent_evaluation_does_not_count_absent_terminal_events():
         episode_provider=provider,
     )
 
-    def zero_action(observations, state, key):
-        del observations, state
+    def zero_action(time_step, state, key):
+        del time_step, state
         return {"home": jnp.zeros((1,), dtype=jnp.float32)}, key
 
     result = run_independent_evaluation(
@@ -604,9 +1040,9 @@ def test_full_transition_uses_an_opaque_telemetry_context():
     env = _custom_env(logic)
     initial_step = _episode_step(env.episode_provider, 0)
     next_step = _episode_step(env.episode_provider, 1)
-    _, state = env.reset(jax.random.PRNGKey(0), initial_step)
+    state, _ = env.reset(jax.random.PRNGKey(0), initial_step)
 
-    *_, telemetry_output = env.step_with_telemetry(
+    _, _, telemetry_output = env.step_with_telemetry(
         jax.random.PRNGKey(1),
         state,
         {"home": jnp.zeros((1,), dtype=jnp.float32)},

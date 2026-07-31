@@ -357,18 +357,18 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
         np.asarray([0.25, 0.0, 0.25, 0.0, -0.5], dtype=np.float32),
     )
 
-    _, state = env.reset(
+    state, _ = env.reset(
         jax.random.PRNGKey(0),
         _episode_step(env.episode_provider, 0),
     )
-    _, next_state, rewards, _, _ = env.step_env(
+    next_state, time_step = env.step(
         jax.random.PRNGKey(1),
         state,
         actions,
         _episode_step(env.episode_provider, 1),
     )
     assert int(next_state.t) == 1
-    assert set(rewards) == {"alpha", "beta"}
+    assert set(time_step.rewards) == {"alpha", "beta"}
 
 
 def test_device_construction_rejects_controllable_order_mismatch(monkeypatch):

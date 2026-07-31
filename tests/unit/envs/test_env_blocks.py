@@ -14,10 +14,10 @@ from sageflex.envs.env_blocks import (
     BlockNetworkSimple,
     BlockNonControllableDemand,
     BlockNonControllableSolar,
-    State,
     _combine_two_sided_margins,
     interpretable_efficiency_curve,
 )
+from sageflex.envs.types import EnvState
 
 
 def make_state(
@@ -32,8 +32,9 @@ def make_state(
     p_imp=None,
     p_exp=None,
     outdoor_temp=None,
-) -> State:
+) -> EnvState:
     """Build a minimal HEMS State for block-level tests."""
+    del episode_length
     soc = (
         jnp.zeros(num_devices, dtype=jnp.float32)
         if soc is None
@@ -74,22 +75,17 @@ def make_state(
         if outdoor_temp is None
         else jnp.asarray(outdoor_temp, dtype=jnp.float32)
     )
-    return State(
-        t=t,
-        step_count=t,
+    return EnvState(
+        t=jnp.asarray(t, dtype=jnp.int32),
         soc=soc,
         indoor_temp=indoor_temp,
         gen_p_prev=gen_p,
         outdoor_temp=outdoor_temp,
-        substation_power=jnp.array(0.0, dtype=jnp.float32),
         demand=demand,
         solar=solar,
         p_imp=p_imp,
         p_exp=p_exp,
-        init_soc=soc,
-        init_indoor_temp=indoor_temp,
-        episode_length=episode_length,
-        overflow_penalty_coeff=0.0,
+        user_state=(),
     )
 
 
@@ -452,11 +448,13 @@ def test_gen_contribution_excludes_household_baseline():
 
 def test_network_simple_no_penalty_within_cap():
     """When total load is within capacity limits, there should be no penalty."""
-    net = BlockNetworkSimple.create(substation_cap=20.0, substation_cap_reverse=10.0)
+    net = BlockNetworkSimple.create(
+        substation_cap=20.0,
+        substation_cap_reverse=10.0,
+        overflow_penalty_coeff=1.0,
+    )
     agent_loads = jnp.array([3.0, 4.0, 5.0], dtype=jnp.float32)  # total = 12 < 20
-    state = make_state(num_devices=3).replace(overflow_penalty_coeff=1.0)
-
-    result = net.step(state, agent_loads)
+    result = net.step(agent_loads)
 
     np.testing.assert_allclose(
         float(result.next_phys_state[1]), 0.0, atol=1e-5
@@ -468,11 +466,13 @@ def test_network_simple_no_penalty_within_cap():
 
 def test_network_simple_forward_overload_penalty():
     """Total import above cap should produce a positive penalty proportional to the excess."""
-    net = BlockNetworkSimple.create(substation_cap=10.0, substation_cap_reverse=5.0)
+    net = BlockNetworkSimple.create(
+        substation_cap=10.0,
+        substation_cap_reverse=5.0,
+        overflow_penalty_coeff=2.0,
+    )
     agent_loads = jnp.array([6.0, 7.0], dtype=jnp.float32)  # total = 13, excess = 3
-    state = make_state(num_devices=2).replace(overflow_penalty_coeff=2.0)
-
-    result = net.step(state, agent_loads)
+    result = net.step(agent_loads)
 
     substation_net, forward_pen, reverse_pen = result.next_phys_state
     np.testing.assert_allclose(float(substation_net), 13.0, atol=1e-4)
@@ -484,13 +484,15 @@ def test_network_simple_forward_overload_penalty():
 
 def test_network_simple_reverse_overload_penalty():
     """Large net export (negative total load) above reverse cap triggers reverse penalty."""
-    net = BlockNetworkSimple.create(substation_cap=10.0, substation_cap_reverse=5.0)
+    net = BlockNetworkSimple.create(
+        substation_cap=10.0,
+        substation_cap_reverse=5.0,
+        overflow_penalty_coeff=1.5,
+    )
     agent_loads = jnp.array(
         [-4.0, -5.0], dtype=jnp.float32
     )  # total = -9, excess export = 4
-    state = make_state(num_devices=2).replace(overflow_penalty_coeff=1.5)
-
-    result = net.step(state, agent_loads)
+    result = net.step(agent_loads)
 
     _, forward_pen, reverse_pen = result.next_phys_state
     np.testing.assert_allclose(float(forward_pen), 0.0, atol=1e-5)
@@ -653,13 +655,10 @@ def test_signed_margins_preserve_pre_phase_zero_block_equations():
     network = BlockNetworkSimple.create(
         substation_cap=10.0,
         substation_cap_reverse=5.0,
-    )
-    network_state = make_state(num_devices=2).replace(
-        overflow_penalty_coeff=2.0
+        overflow_penalty_coeff=2.0,
     )
     network_result = network.step(
-        network_state,
-        jnp.asarray([6.0, 7.0], dtype=jnp.float32),
+        jnp.asarray([6.0, 7.0], dtype=jnp.float32)
     )
     old_network_violation = jax.nn.relu(13.0 - 10.0) + jax.nn.relu(-13.0 - 5.0)
     np.testing.assert_allclose(

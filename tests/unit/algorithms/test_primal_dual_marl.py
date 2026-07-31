@@ -1,21 +1,113 @@
-import pytest
-import numpy as np
+from pathlib import Path
+from types import SimpleNamespace
+
+from flax import struct
 import jax
 import jax.numpy as jnp
-from pathlib import Path
+import numpy as np
+import optax
+import pytest
 
 from sageflex.algorithms.primal_dual_marl import (
+    MARLPolicy,
     MARLTrainer,
     TrainingConfig,
-    get_active_constraint_weights,
-    normalize_policy_variant,
-    make_critic_obs,
     build_type_signature_one_hot,
+    get_active_constraint_weights,
+    make_critic_obs,
+    normalize_policy_variant,
+    sample_categorical,
 )
 from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
+from sageflex.experiments.evaluation import (
+    _build_primal_policy,
+    _greedy_discrete_actions,
+)
+from sageflex.jaxmarl_util.spaces import Box
+from sageflex.utils.artifacts import load_model, save_model
 
 
 EXAMPLE_DEVICE_DATA = Path("src/sageflex/data/envs/example_device_data")
+
+
+@struct.dataclass
+class _EarlyStopState:
+    step_count: jax.Array  # int32 scalar
+    stop_after: jax.Array  # int32 scalar
+
+
+def _inapplicable_constraints(value: jax.Array) -> ConstraintValues:
+    agent_value = {"local": (100.0 * value)[None]}
+    global_value = {"global": 1000.0 * value}
+    return ConstraintValues(
+        normalised_agent_violations=agent_value,
+        raw_agent_violations=agent_value,
+        normalised_global_violations=global_value,
+        raw_global_violations=global_value,
+        normalised_agent_margins=agent_value,
+        raw_agent_margins=agent_value,
+        normalised_global_margins=global_value,
+        raw_global_margins=global_value,
+        agent_applicability={
+            "local": jnp.zeros((1,), dtype=jnp.bool_),
+        },
+        global_applicability={
+            "global": jnp.asarray(False, dtype=jnp.bool_),
+        },
+    )
+
+
+def _early_stop_time_step(step_count, *, first=False, terminated=False) -> TimeStep:
+    count = jnp.asarray(step_count, dtype=jnp.float32)
+    terminated = jnp.asarray(terminated, dtype=jnp.bool_)
+    return TimeStep(
+        observations={"agent": count[None]},
+        global_observation=(count + 10.0)[None],
+        rewards={"agent": count},
+        first=jnp.asarray(first, dtype=jnp.bool_),
+        terminated=terminated,
+        truncated=jnp.asarray(False, dtype=jnp.bool_),
+        discount=jnp.where(terminated, 0.0, 1.0).astype(jnp.float32),
+        costs=StepCosts(
+            normalised_agent=count[None],
+            original_agent=count[None],
+            normalised_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
+            original_global_extra=jnp.asarray(7.0, dtype=jnp.float32),
+        ),
+        constraints=_inapplicable_constraints(count),
+    )
+
+
+class _EarlyStopEnv:
+    def reset(self, key, episode_step):
+        del key
+        state = _EarlyStopState(
+            step_count=jnp.asarray(0, dtype=jnp.int32),
+            stop_after=episode_step["stop_after"],
+        )
+        return state, _early_stop_time_step(0, first=True)
+
+    def step(self, key, state, actions, next_episode_step):
+        del key, actions, next_episode_step
+        next_count = state.step_count + jnp.asarray(1, dtype=jnp.int32)
+        terminated = next_count >= state.stop_after
+        next_state = state.replace(step_count=next_count)
+        return next_state, _early_stop_time_step(
+            next_count,
+            terminated=terminated,
+        )
+
+
+class _ScalarMARLPolicy:
+    def apply(self, params, local_observations, critic_observations):
+        del params, critic_observations
+        action_means = jnp.zeros(
+            local_observations.shape[:-1] + (1,),
+            dtype=jnp.float32,
+        )
+        values = local_observations[..., 0]
+        return action_means, values, jnp.zeros_like(action_means)
 
 
 def _agent_configs():
@@ -217,10 +309,119 @@ def test_primal_dual_full_episode_accepts_compact_vmap_batch(
         episode_batch,
     )
 
-    obs, _, _, _, _, dones, _, _ = rollout
-    assert obs.shape[:2] == (1, trainer.episode_length)
-    assert dones.shape == (1, trainer.episode_length)
-    assert bool(np.asarray(dones)[0, -1])
+    (
+        local_obs,
+        global_obs,
+        _,
+        _,
+        _,
+        _,
+        discounts,
+        valid,
+        _,
+        _,
+    ) = rollout
+    assert local_obs.shape[:2] == (1, trainer.episode_length)
+    assert global_obs.shape == (
+        1,
+        trainer.episode_length,
+        trainer.global_obs_dim,
+    )
+    assert discounts.shape == (1, trainer.episode_length)
+    assert valid.shape == (1, trainer.episode_length)
+    assert bool(np.asarray(valid)[0, -1])
+    assert float(np.asarray(discounts)[0, -1]) == 0.0
+
+
+def test_primal_dual_rollout_masks_early_termination_fillers():
+    trainer = object.__new__(MARLTrainer)
+    trainer.config = SimpleNamespace(
+        action_type="continuous",
+        episodes_per_batch=2,
+    )
+    trainer.action_type = "continuous"
+    trainer.env = _EarlyStopEnv()
+    trainer.model = _ScalarMARLPolicy()
+    trainer.num_agents = 1
+    trainer.agent_names = ("agent",)
+    trainer.episode_length = 4
+    trainer.policy_variant = "ippo"
+    trainer.device_type_one_hot = jnp.ones((1, 1), dtype=jnp.float32)
+    trainer.agent_constraint_names = ("local",)
+    trainer.global_constraint_names = ("global",)
+    trainer.n_agent_constraints = 1
+    trainer.constraint_mode = "dual"
+    trainer.lrs = jnp.ones((2,), dtype=jnp.float32)
+
+    episode_batch = {
+        "stop_after": jnp.asarray(
+            [[1, 1, 1, 1], [3, 3, 3, 3]],
+            dtype=jnp.int32,
+        )
+    }
+    rollout = trainer._collect_batch(
+        params=jnp.zeros((1,), dtype=jnp.float32),
+        rng_key=jax.random.PRNGKey(0),
+        dual_state={"lambdas": jnp.ones((2,), dtype=jnp.float32)},
+        episode_batch=episode_batch,
+    )
+    (
+        local_obs,
+        global_obs,
+        _,
+        _,
+        rewards,
+        _,
+        discounts,
+        valid,
+        _,
+        step_metrics,
+    ) = rollout
+
+    np.testing.assert_array_equal(
+        valid,
+        np.asarray(
+            [[True, False, False, False], [True, True, True, False]],
+            dtype=np.bool_,
+        ),
+    )
+    np.testing.assert_array_equal(
+        rewards[..., 0],
+        np.asarray(
+            [[1.0, 0.0, 0.0, 0.0], [1.0, 2.0, 3.0, 0.0]],
+            dtype=np.float32,
+        ),
+    )
+    np.testing.assert_array_equal(
+        discounts,
+        np.asarray(
+            [[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0]],
+            dtype=np.float32,
+        ),
+    )
+    np.testing.assert_array_equal(
+        step_metrics["total_cost_GBP"],
+        np.asarray(
+            [[8.0, 0.0, 0.0, 0.0], [8.0, 9.0, 10.0, 0.0]],
+            dtype=np.float32,
+        ),
+    )
+    np.testing.assert_array_equal(
+        step_metrics["all_vio"],
+        np.zeros((2, 4, 2), dtype=np.float32),
+    )
+    mean_violations = jnp.mean(
+        jnp.sum(step_metrics["all_vio"], axis=1), axis=0
+    )
+    updated_dual = trainer._dual_update_step(
+        {"lambdas": jnp.ones((2,), dtype=jnp.float32)},
+        mean_violations,
+    )
+    np.testing.assert_array_equal(updated_dual["lambdas"], [1.0, 1.0])
+    np.testing.assert_array_equal(local_obs[0, :, 0, 0], [0.0, 1.0, 1.0, 1.0])
+    np.testing.assert_array_equal(local_obs[1, :, 0, 0], [0.0, 1.0, 2.0, 3.0])
+    np.testing.assert_array_equal(global_obs[0, :, 0], [10.0, 11.0, 11.0, 11.0])
+    np.testing.assert_array_equal(global_obs[1, :, 0], [10.0, 11.0, 12.0, 13.0])
 
 
 # ==============================================================================
@@ -249,35 +450,187 @@ def test_normalize_policy_variant_invalid_raises():
 
 def test_make_critic_obs_ippo_returns_obs_unchanged():
     obs = jnp.ones((3, 4))
-    result = make_critic_obs(obs, "ippo")
+    global_obs = jnp.arange(7, dtype=jnp.float32)
+    result = make_critic_obs(obs, global_obs, "ippo")
     np.testing.assert_array_equal(result, obs)
 
 
-def test_make_critic_obs_mappo_homo_flattens_to_1d():
+def test_make_critic_obs_mappo_homo_uses_single_global_vector():
     obs = jnp.ones((3, 4))
-    result = make_critic_obs(obs, "mappo_homo")
-    assert result.shape == (12,)
+    global_obs = jnp.arange(7, dtype=jnp.float32)
+    result = make_critic_obs(obs, global_obs, "mappo_homo")
+    np.testing.assert_array_equal(result, global_obs)
 
 
 def test_make_critic_obs_mappo_het_shape_with_one_hot():
-    N, D, T = 3, 4, 2
-    obs = jnp.ones((N, D))
-    one_hot = jnp.eye(N, T)
-    result = make_critic_obs(obs, "mappo_het", one_hot)
-    # global_tiled (N, N*D) + obs (N, D) + one_hot (N, T)
-    assert result.shape == (N, N * D + D + T)
+    num_agents, obs_dim, global_dim, num_types = 3, 4, 7, 2
+    obs = jnp.ones((num_agents, obs_dim))
+    global_obs = jnp.arange(global_dim, dtype=jnp.float32)
+    one_hot = jnp.eye(num_agents, num_types)
+    result = make_critic_obs(obs, global_obs, "mappo_het", one_hot)
+    assert result.shape == (num_agents, global_dim + obs_dim + num_types)
+    np.testing.assert_array_equal(
+        result[:, :global_dim],
+        jnp.broadcast_to(global_obs, (num_agents, global_dim)),
+    )
 
 
 def test_make_critic_obs_mappo_het_shape_without_one_hot():
-    N, D = 3, 4
-    obs = jnp.ones((N, D))
-    result = make_critic_obs(obs, "mappo_het")
-    assert result.shape == (N, N * D + D)
+    num_agents, obs_dim, global_dim = 3, 4, 7
+    obs = jnp.ones((num_agents, obs_dim))
+    global_obs = jnp.arange(global_dim, dtype=jnp.float32)
+    result = make_critic_obs(obs, global_obs, "mappo_het")
+    assert result.shape == (num_agents, global_dim + obs_dim)
 
 
 def test_make_critic_obs_invalid_variant_raises():
     with pytest.raises(ValueError, match="Unsupported policy_variant"):
-        make_critic_obs(jnp.ones((3, 4)), "bad_variant")
+        make_critic_obs(
+            jnp.ones((3, 4)),
+            jnp.ones((7,)),
+            "bad_variant",
+        )
+
+
+def test_sample_categorical_stays_int32_with_x64_enabled():
+    with jax.enable_x64(True):
+        action, log_prob = sample_categorical(
+            jnp.asarray([0.1, 0.2, 0.3], dtype=jnp.float32),
+            jax.random.PRNGKey(8),
+        )
+
+    assert action.dtype == jnp.int32
+    assert log_prob.dtype == jnp.float32
+
+
+def test_evaluation_discrete_primal_template_loads_training_checkpoint(tmp_path):
+    config = SimpleNamespace(
+        action_type="discrete",
+        action_nbins=5,
+        init_log_std=0.0,
+        policy_variant="ippo",
+    )
+    env = SimpleNamespace(
+        num_agents=1,
+        action_spaces={"agent": Box(-1.0, 1.0, (1,))},
+    )
+    observations = jnp.ones((1, 3), dtype=jnp.float32)
+
+    training_model = MARLPolicy(
+        num_agents=1,
+        action_dim=config.action_nbins,
+        action_type=config.action_type,
+        init_log_std=config.init_log_std,
+        policy_variant=config.policy_variant,
+    )
+    training_params = training_model.init(
+        jax.random.PRNGKey(1),
+        observations,
+        observations,
+    )
+    checkpoint_path, _ = save_model(
+        training_params,
+        "discrete_primal",
+        str(tmp_path),
+    )
+
+    evaluation_model = _build_primal_policy(config, env, ("agent",))
+    evaluation_template = evaluation_model.init(
+        jax.random.PRNGKey(2),
+        observations,
+        observations,
+    )
+    restored_params = load_model(checkpoint_path, evaluation_template)
+    logits, _ = evaluation_model.apply(
+        restored_params,
+        observations,
+        observations,
+    )
+
+    assert logits.shape == (1, config.action_nbins)
+    assert jax.tree.structure(restored_params) == jax.tree.structure(
+        training_params
+    )
+    assert jax.tree.map(lambda value: value.shape, restored_params) == jax.tree.map(
+        lambda value: value.shape,
+        training_params,
+    )
+
+
+def test_evaluation_continuous_primal_uses_environment_action_dimension():
+    config = SimpleNamespace(
+        action_type="continuous",
+        action_nbins=7,
+        init_log_std=0.0,
+        policy_variant="ippo",
+    )
+    env = SimpleNamespace(
+        num_agents=1,
+        action_spaces={"agent": Box(-1.0, 1.0, (2,))},
+    )
+    observations = jnp.ones((1, 3), dtype=jnp.float32)
+    model = _build_primal_policy(config, env, ("agent",))
+    params = model.init(
+        jax.random.PRNGKey(3),
+        observations,
+        observations,
+    )
+
+    action_means, _, _ = model.apply(params, observations, observations)
+
+    assert action_means.shape == (1, 2)
+
+
+def test_evaluation_greedy_actions_stay_int32_with_x64_enabled():
+    with jax.enable_x64(True):
+        primal_actions = _greedy_discrete_actions(
+            jnp.asarray([[0.1, 0.3, 0.2]], dtype=jnp.float32)
+        )[:, None]
+        ippo_actions = _greedy_discrete_actions(
+            jnp.asarray([[[0.1, 0.3], [0.9, 0.2]]], dtype=jnp.float32)
+        )
+
+    assert primal_actions.shape == (1, 1)
+    assert ippo_actions.shape == (1, 2)
+    assert primal_actions.dtype == jnp.int32
+    assert ippo_actions.dtype == jnp.int32
+
+
+@pytest.mark.parametrize("policy_variant", ("ippo", "mappo_homo", "mappo_het"))
+@pytest.mark.parametrize("action_type", ("continuous", "discrete"))
+def test_policy_variants_consume_one_global_observation(
+    policy_variant,
+    action_type,
+):
+    num_agents, obs_dim, global_dim, num_types = 3, 4, 7, 2
+    local_obs = jnp.ones((num_agents, obs_dim), dtype=jnp.float32)
+    global_obs = jnp.arange(global_dim, dtype=jnp.float32)
+    type_one_hot = jnp.eye(num_agents, num_types, dtype=jnp.float32)
+    critic_obs = make_critic_obs(
+        local_obs,
+        global_obs,
+        policy_variant,
+        type_one_hot,
+    )
+    action_dim = 5 if action_type == "discrete" else 2
+    model = MARLPolicy(
+        num_agents=num_agents,
+        action_dim=action_dim,
+        action_type=action_type,
+        policy_variant=policy_variant,
+    )
+    params = model.init(
+        jax.random.PRNGKey(3),
+        local_obs,
+        critic_obs,
+    )
+
+    output = jax.jit(model.apply)(params, local_obs, critic_obs)
+
+    assert output[0].shape == (num_agents, action_dim)
+    assert output[1].shape == (num_agents,)
+    if action_type == "continuous":
+        assert output[2].shape == (num_agents, action_dim)
 
 
 # ==============================================================================
@@ -356,35 +709,270 @@ def test_dual_update_step_zero_violations_leaves_lambdas_unchanged(
 # ==============================================================================
 
 
-def test_compute_gae_terminal_done_ignores_final_value(minimal_dual_trainer):
+def test_compute_gae_zero_discount_ignores_final_value(minimal_dual_trainer):
     trainer = minimal_dual_trainer
-    # A single terminal timestep: done=True must zero out the bootstrap term,
-    # making advantage == reward - value regardless of final_value.
+    # A terminal transition has discount=0, so its advantage does not bootstrap.
     f32 = jnp.float32
-    rewards = jnp.array([[2.0]], dtype=f32)  # (T=1, N=1)
+    rewards = jnp.array([[2.0]], dtype=f32)  # float32 (T=1, A=1)
     values = jnp.array([[1.0]], dtype=f32)
-    dones = jnp.array([True])
-    final_values = jnp.array([999.0], dtype=f32)  # multiplied by (1 - done) = 0
+    discounts = jnp.array([0.0], dtype=f32)
+    valid = jnp.array([True])
+    final_values = jnp.array([999.0], dtype=f32)
 
-    adv, tgt = trainer._compute_gae(rewards, values, dones, final_values)
+    adv, tgt = trainer._compute_gae(
+        rewards,
+        values,
+        discounts,
+        valid,
+        final_values,
+    )
 
     np.testing.assert_allclose(float(adv[0, 0]), 1.0, rtol=1e-5)  # reward - value
     np.testing.assert_allclose(float(tgt[0, 0]), 2.0, rtol=1e-5)  # reward
 
 
-def test_compute_gae_nonterminal_bootstraps_final_value(minimal_dual_trainer):
+def test_compute_gae_unit_discount_bootstraps_final_value(minimal_dual_trainer):
     trainer = minimal_dual_trainer
     gamma = trainer.config.gamma
-    # Single non-terminal step: advantage must include gamma * final_value.
     f32 = jnp.float32
     rewards = jnp.array([[1.0]], dtype=f32)
     values = jnp.array([[0.0]], dtype=f32)
-    dones = jnp.array([False])
+    discounts = jnp.array([1.0], dtype=f32)
+    valid = jnp.array([True])
     final_values = jnp.array([2.0], dtype=f32)
 
-    adv, _ = trainer._compute_gae(rewards, values, dones, final_values)
+    adv, _ = trainer._compute_gae(
+        rewards,
+        values,
+        discounts,
+        valid,
+        final_values,
+    )
 
-    # delta = reward + gamma * final_value * (1 - done) - value
+    # delta = reward + gamma * discount * final_value - value
     # Initial gae carry is 0, so gae = delta.
     expected_adv = 1.0 + gamma * 2.0
     np.testing.assert_allclose(float(adv[0, 0]), expected_adv, rtol=1e-5)
+
+
+def test_compute_gae_ignores_early_termination_fillers(minimal_dual_trainer):
+    trainer = minimal_dual_trainer
+    rewards = jnp.array([[2.0], [100.0], [100.0]], dtype=jnp.float32)
+    values = jnp.array([[1.0], [50.0], [50.0]], dtype=jnp.float32)
+    discounts = jnp.zeros((3,), dtype=jnp.float32)
+    valid = jnp.array([True, False, False])
+
+    advantages, targets = trainer._compute_gae(
+        rewards,
+        values,
+        discounts,
+        valid,
+        jnp.array([999.0], dtype=jnp.float32),
+    )
+
+    np.testing.assert_allclose(
+        np.asarray(advantages[:, 0]),
+        np.array([1.0, 0.0, 0.0], dtype=np.float32),
+    )
+    np.testing.assert_allclose(
+        np.asarray(targets[:, 0]),
+        np.array([2.0, 0.0, 0.0], dtype=np.float32),
+    )
+
+
+def test_ppo_metrics_ignore_early_termination_fillers(minimal_dual_trainer):
+    trainer = minimal_dual_trainer
+    num_agents = trainer.num_agents
+    obs_dim = trainer.agent_obs_dims[0]
+    global_dim = trainer.global_obs_dim
+
+    def run_update(num_rows, valid):
+        local_obs = jnp.zeros(
+            (num_rows, num_agents, obs_dim),
+            dtype=jnp.float32,
+        )
+        global_obs = jnp.zeros((num_rows, global_dim), dtype=jnp.float32)
+        actions = jnp.zeros(
+            (num_rows, num_agents, trainer.agent_action_dims[0]),
+            dtype=jnp.float32,
+        )
+        agent_values = jnp.arange(
+            num_rows * num_agents,
+            dtype=jnp.float32,
+        ).reshape(num_rows, num_agents)
+        advantages = agent_values + 1.0
+        targets = agent_values + 0.5
+        return trainer._ppo_update_epochs(
+            trainer.params,
+            trainer.opt_state,
+            jax.random.PRNGKey(11),
+            local_obs,
+            global_obs,
+            actions,
+            jnp.zeros((num_rows, num_agents), dtype=jnp.float32),
+            advantages,
+            targets,
+            agent_values,
+            valid,
+        )
+
+    base = run_update(2, jnp.asarray([True, True]))
+    padded = run_update(4, jnp.asarray([True, True, False, False]))
+
+    for padded_metric, base_metric in zip(padded[2:], base[2:]):
+        np.testing.assert_allclose(padded_metric, base_metric, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize(
+    ("num_rows", "num_minibatches", "message"),
+    [
+        (2, 0, "positive integer"),
+        (1, 2, "cannot exceed"),
+        (3, 2, "must be divisible"),
+    ],
+)
+def test_ppo_rejects_minibatches_that_would_drop_rollout_rows(
+    minimal_dual_trainer,
+    monkeypatch,
+    num_rows,
+    num_minibatches,
+    message,
+):
+    trainer = minimal_dual_trainer
+    monkeypatch.setattr(trainer.config, "num_minibatches", num_minibatches)
+    local_obs = jnp.zeros(
+        (num_rows, trainer.num_agents, trainer.agent_obs_dims[0]),
+        dtype=jnp.float32,
+    )
+    global_obs = jnp.zeros(
+        (num_rows, trainer.global_obs_dim),
+        dtype=jnp.float32,
+    )
+    actions = jnp.zeros(
+        (num_rows, trainer.num_agents, trainer.agent_action_dims[0]),
+        dtype=jnp.float32,
+    )
+    agent_values = jnp.zeros(
+        (num_rows, trainer.num_agents),
+        dtype=jnp.float32,
+    )
+
+    with pytest.raises(ValueError, match=message):
+        trainer._ppo_update_epochs(
+            trainer.params,
+            trainer.opt_state,
+            jax.random.PRNGKey(12),
+            local_obs,
+            global_obs,
+            actions,
+            agent_values,
+            agent_values,
+            agent_values,
+            agent_values,
+            jnp.ones((num_rows,), dtype=jnp.bool_),
+        )
+
+
+def test_all_invalid_minibatch_preserves_adam_state_after_valid_update(
+    minimal_dual_trainer,
+):
+    trainer = minimal_dual_trainer
+    num_rows = 2
+    local_obs = jnp.ones(
+        (num_rows, trainer.num_agents, trainer.agent_obs_dims[0]),
+        dtype=jnp.float32,
+    )
+    global_obs = jnp.ones(
+        (num_rows, trainer.global_obs_dim),
+        dtype=jnp.float32,
+    )
+    actions = jnp.zeros(
+        (
+            num_rows,
+            trainer.num_agents,
+            trainer.agent_action_dims[0],
+        ),
+        dtype=jnp.float32,
+    )
+    old_log_probs = jnp.zeros(
+        (num_rows, trainer.num_agents), dtype=jnp.float32
+    )
+    advantages = jnp.arange(
+        1,
+        num_rows * trainer.num_agents + 1,
+        dtype=jnp.float32,
+    ).reshape(num_rows, trainer.num_agents)
+    targets = jnp.ones(
+        (num_rows, trainer.num_agents), dtype=jnp.float32
+    )
+    old_values = jnp.zeros_like(targets)
+
+    valid_result = trainer._ppo_update_epochs(
+        trainer.params,
+        trainer.opt_state,
+        jax.random.PRNGKey(20),
+        local_obs,
+        global_obs,
+        actions,
+        old_log_probs,
+        advantages,
+        targets,
+        old_values,
+        jnp.ones((num_rows,), dtype=jnp.bool_),
+    )
+    updated_params, updated_opt_state = valid_result[:2]
+    assert any(
+        not np.array_equal(before, after)
+        for before, after in zip(
+            jax.tree.leaves(trainer.params),
+            jax.tree.leaves(updated_params),
+            strict=True,
+        )
+    )
+
+    # Calling Adam with zero gradients would still apply its stored momentum.
+    zero_grads = jax.tree.map(jnp.zeros_like, updated_params)
+    momentum_updates, _ = trainer.tx.update(
+        zero_grads,
+        updated_opt_state,
+        updated_params,
+    )
+    momentum_params = optax.apply_updates(updated_params, momentum_updates)
+    assert any(
+        not np.array_equal(before, after)
+        for before, after in zip(
+            jax.tree.leaves(updated_params),
+            jax.tree.leaves(momentum_params),
+            strict=True,
+        )
+    )
+
+    invalid_result = trainer._ppo_update_epochs(
+        updated_params,
+        updated_opt_state,
+        jax.random.PRNGKey(21),
+        local_obs,
+        global_obs,
+        actions,
+        old_log_probs,
+        100.0 * advantages,
+        100.0 * targets,
+        old_values,
+        jnp.zeros((num_rows,), dtype=jnp.bool_),
+    )
+    final_params, final_opt_state = invalid_result[:2]
+
+    for final_leaf, updated_leaf in zip(
+        jax.tree.leaves(final_params),
+        jax.tree.leaves(updated_params),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(final_leaf, updated_leaf)
+    for final_leaf, updated_leaf in zip(
+        jax.tree.leaves(final_opt_state),
+        jax.tree.leaves(updated_opt_state),
+        strict=True,
+    ):
+        np.testing.assert_array_equal(final_leaf, updated_leaf)
+    for metric in invalid_result[2:]:
+        assert float(metric) == 0.0

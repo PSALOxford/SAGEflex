@@ -69,6 +69,24 @@ def test_phase_zero_shape_signatures_cover_hems_and_network_cases():
             assert observation == {"dtype": "float32", "shape": [8]}
 
 
+def test_phase_two_shape_signatures_preserve_the_typed_transition_contract():
+    signatures = json.loads(
+        (BENCHMARK_DIR / "contracts" / "phase2_shape_signatures.json").read_text()
+    )
+
+    assert signatures["schema_version"] == "sageflex-phase2-shapes-0.2"
+    for case in signatures["cases"].values():
+        assert case["state"]["scalar_int_fields"] == ["t"]
+        assert case["state"]["scalar_int_dtype"] == "int32"
+        assert case["step"] == {
+            "reward": {"dtype": "float32", "shape_by_agent": []},
+            "global_observation": {"dtype": "float32", "shape": [16]},
+            "flags": {"dtype": "bool", "shape": []},
+            "discount": {"dtype": "float32", "shape": []},
+            "agent_cost": {"dtype": "float32", "shape": [2]},
+        }
+
+
 @pytest.mark.parametrize(
     "arguments",
     [["--help"], ["import", "--help"], ["runtime", "--help"]],
