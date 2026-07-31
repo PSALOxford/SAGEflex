@@ -13,29 +13,12 @@ from ..networks.transmission_nr_sparse import (
     _resolve_case_bus_idx,
     make_pv_connection_case,
 )
+from .types import EnvState
 
 # =============================================================================
 # Helper Struct for Clean Interface
 # =============================================================================
 
-
-@struct.dataclass
-class State:
-    t: int
-    step_count: int
-    soc: jnp.ndarray
-    indoor_temp: jnp.ndarray
-    gen_p_prev: jnp.ndarray
-    outdoor_temp: jnp.ndarray
-    substation_power: jnp.ndarray
-    demand: jnp.ndarray
-    solar: jnp.ndarray
-    p_imp: jnp.ndarray
-    p_exp: jnp.ndarray
-    init_soc: jnp.ndarray
-    init_indoor_temp: jnp.ndarray
-    episode_length: int
-    overflow_penalty_coeff: float = 0.0
 
 @struct.dataclass
 class BlockStepResult:
@@ -117,7 +100,7 @@ class BlockNonControllableDemand:
     @staticmethod
     def step_batch(
         blocks: tuple["BlockNonControllableDemand", ...],
-        global_state: State,
+        global_state: EnvState,
         device_indices: chex.Array,
     ) -> jnp.ndarray:
         """Gather positive demand contributions as float32 with shape ``(N,)``."""
@@ -151,7 +134,7 @@ class BlockNonControllableSolar:
     @staticmethod
     def step_batch(
         blocks: tuple["BlockNonControllableSolar", ...],
-        global_state: State,
+        global_state: EnvState,
         device_indices: chex.Array,
     ) -> jnp.ndarray:
         """Gather negative solar contributions as float32 with shape ``(N,)``."""
@@ -278,7 +261,7 @@ class BlockBattery:
 
     def observe(
         self,
-        global_state: State,
+        global_state: EnvState,
         device_idx: int,
         remaining_steps: chex.Numeric,
     ) -> tuple[chex.Array, chex.Array]:
@@ -300,8 +283,9 @@ class BlockBattery:
     def get_action_space(self):
         if self.action_type == "discrete":
             return Discrete(self.action_nbins)
-        else:
+        if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
+        raise ValueError(f"Unsupported battery action_type={self.action_type!r}.")
 
     def decode_action(self, raw_action: chex.Array) -> chex.Array:
         if self.action_type == "continuous":
@@ -311,14 +295,17 @@ class BlockBattery:
             control_signal = (act_float / (self.action_nbins - 1)) * 2.0 - 1.0
             control_signal = jnp.clip(control_signal, -1.0, 1.0)
         else:
-            control_signal = jnp.array(0.0)
+            raise ValueError(
+                f"Unsupported battery action_type={self.action_type!r}."
+            )
         return control_signal * self.max_power
 
-    def step(self,
-             global_state: State, # Current SoC (Sliced from Global State)
-             global_action: jnp.ndarray,         # Action
-             bat_idx: int,                # Battery index for context
-             ) -> BlockStepResult:
+    def step(
+        self,
+        global_state: EnvState,
+        global_action: jnp.ndarray,
+        bat_idx: int,
+    ) -> BlockStepResult:
         """
         All-in-one step function.
         Physics -> NetLoad -> Economy -> Penalty -> Result
@@ -327,7 +314,7 @@ class BlockBattery:
         soc = global_state.soc[bat_idx]
         action = global_action[bat_idx]
 
-        done = (global_state.t >= global_state.episode_length - 1)
+        done = global_state.t >= self.episode_length - 1
 
         target_power = self.decode_action(action)
 
@@ -502,7 +489,7 @@ class BlockGen:
 
     def observe(
         self,
-        global_state: State,
+        global_state: EnvState,
         device_idx: int,
         remaining_steps: chex.Numeric,
     ) -> tuple[chex.Array, chex.Array]:
@@ -526,23 +513,30 @@ class BlockGen:
     def get_action_space(self):
         if self.action_type == "discrete":
             return Discrete(self.action_nbins)
-        else:
+        if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
+        raise ValueError(
+            f"Unsupported generator action_type={self.action_type!r}."
+        )
 
     def decode_action(self, raw_action: chex.Array) -> chex.Array:
         if self.action_type == "continuous":
             sig = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
-            sig = (raw_action.astype(jnp.float32) / (self.action_nbins - 1)) * 2.0 - 1.0
+            sig = (
+                raw_action.astype(jnp.float32) / (self.action_nbins - 1)
+            ) * 2.0 - 1.0
         else:
-            sig = 0.0
+            raise ValueError(
+                f"Unsupported generator action_type={self.action_type!r}."
+            )
 
         sig_01 = (sig + 1.0) / 2.0
         target_p = self.p_min + sig_01 * (self.p_max - self.p_min)
         return target_p
 
     def step(self,
-            global_state: State,
+            global_state: EnvState,
             global_action: jnp.ndarray,
             gen_idx: int
             ) -> BlockStepResult:
@@ -718,7 +712,7 @@ class BlockHeatPump:
 
     def observe(
         self,
-        global_state: State,
+        global_state: EnvState,
         device_idx: int,
         remaining_steps: chex.Numeric,
     ) -> tuple[chex.Array, chex.Array]:
@@ -761,8 +755,11 @@ class BlockHeatPump:
     def get_action_space(self):
         if self.action_type == "discrete":
             return Discrete(self.action_nbins)
-        else:
+        if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
+        raise ValueError(
+            f"Unsupported heat-pump action_type={self.action_type!r}."
+        )
 
     def decode_action(self, raw_action: chex.Array) -> chex.Array:
         """
@@ -773,11 +770,14 @@ class BlockHeatPump:
         if self.action_type == "continuous":
             sig = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
-            denom = max(self.action_nbins - 1, 1)
-            sig = (raw_action.astype(jnp.float32) / denom) * 2.0 - 1.0
+            sig = (
+                raw_action.astype(jnp.float32) / (self.action_nbins - 1)
+            ) * 2.0 - 1.0
             sig = jnp.clip(sig, -1.0, 1.0)
         else:
-            sig = jnp.array(-1.0, dtype=jnp.float32)
+            raise ValueError(
+                f"Unsupported heat-pump action_type={self.action_type!r}."
+            )
 
         duty = (sig + 1.0) / 2.0
         return jnp.clip(duty, 0.0, 1.0) * self.p_rated
@@ -885,7 +885,7 @@ class BlockHeatPump:
 
     def step(
         self,
-        global_state: State,
+        global_state: EnvState,
         global_action: jnp.ndarray,
         hp_idx: int,
     ) -> BlockStepResult:
@@ -898,7 +898,7 @@ class BlockHeatPump:
         action = global_action[hp_idx]
         indoor_temp = global_state.indoor_temp[hp_idx]
         outdoor_temp = global_state.outdoor_temp[hp_idx]
-        done = (global_state.t >= global_state.episode_length - 1)
+        done = global_state.t >= self.episode_length - 1
 
         return self.step_temperature(
             indoor_temp=indoor_temp,
@@ -1118,7 +1118,7 @@ class BlockNetwork:
             non_zero_idx=non_zero_idx
         )
 
-    def step(self, state, agent_loads: chex.Array, pf_method: str | None = None):
+    def step(self, agent_loads: chex.Array, pf_method: str | None = None):
         """
         Runs the Physics Engine.
         Args:
@@ -1129,8 +1129,6 @@ class BlockNetwork:
             i_mag: Line current magnitude vector
             v_agent: Voltage magnitudes at the selected device locations
         """
-        voltage_penalty_coeff = state.voltage_penalty_coeff
-
         # 1. Update Injections
         S_L = self.base_sl.at[self.agent_net_indices].add(agent_loads).astype(jnp.complex128)
         S_W = self.base_sw.at[self.agent_net_indices].add(agent_loads * self.agent_is_wye).astype(jnp.complex128)
@@ -1173,7 +1171,9 @@ class BlockNetwork:
         # their established summed magnitude when infeasible and report the
         # worst (negative) slack when every bus is feasible.
 
-        penalty = total_v_vio * voltage_penalty_coeff
+        # Voltage costs are exposed as signed constraints. The built-in
+        # objective does not apply a second hidden network penalty.
+        penalty = jnp.asarray(0.0, dtype=jnp.float32)
 
         raw_v_vio = total_v_vio.astype(jnp.float32)
         # normalise these violation so that 1 represents a 100% violation
@@ -1401,6 +1401,9 @@ class BlockNetworkSimple:
     substation_cap: float = struct.field(pytree_node=False, default=0.0)
     substation_cap_reverse: float = struct.field(pytree_node=False, default=0.0)
     episode_length: float = struct.field(pytree_node=False, default=96.0)
+    overflow_penalty_coeff: float = struct.field(
+        pytree_node=False, default=1.0
+    )
 
     @classmethod
     def create(
@@ -1408,20 +1411,21 @@ class BlockNetworkSimple:
         substation_cap: float,
         substation_cap_reverse: float,
         episode_length: float = 96.0,
+        overflow_penalty_coeff: float = 1.0,
     ):
         return cls(
             substation_cap=float(substation_cap),
             substation_cap_reverse=float(substation_cap_reverse),
             episode_length=float(episode_length),
+            overflow_penalty_coeff=float(overflow_penalty_coeff),
         )
 
-    def step(self, state, agent_loads: chex.Array) -> BlockStepResult:
+    def step(self, agent_loads: chex.Array) -> BlockStepResult:
         """
         Args:
-            state: HEMS env state (expects overflow_penalty_coeff field).
             agent_loads: active net import of each agent (kW), shape [N_agents].
         """
-        penalty_coeff = state.overflow_penalty_coeff
+        penalty_coeff = self.overflow_penalty_coeff
         substation_net_import = jnp.sum(agent_loads, axis=0)
         import_margin = substation_net_import - self.substation_cap
         export_margin = -substation_net_import - self.substation_cap_reverse

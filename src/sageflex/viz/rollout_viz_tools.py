@@ -43,9 +43,9 @@ def collect_debug_rollout(
 ):
     """Run a short eager rollout and retain every public transition output.
 
-    ``action_fn(observations, state, key)`` returns ``(actions, next_key)``.
-    Every array leaf in the result has a leading time dimension of
-    ``num_steps``. This eager helper is intended for inspecting custom research
+    ``action_fn(time_step, state, key)`` returns ``(actions, next_key)``. The
+    result stores each typed ``TimeStep`` directly and stops at an episode
+    boundary. This eager helper is intended for inspecting custom research
     logic; use :func:`collect_rollout` for a compiled full-episode plot rollout.
     """
     if isinstance(num_steps, bool) or not isinstance(num_steps, int):
@@ -70,11 +70,8 @@ def collect_debug_rollout(
 
     histories = {
         "actions": [],
-        "observations": [],
         "states": [],
-        "rewards": [],
-        "dones": [],
-        "infos": [],
+        "time_steps": [],
         "telemetry": [],
     }
     key, reset_key = jax.random.split(key)
@@ -83,33 +80,25 @@ def collect_debug_rollout(
         episode_length=int(env.episode_length),
     ).tolist()
     with jax.disable_jit():
-        observations, state = env.reset(
+        state, time_step = env.reset(
             reset_key,
             slice_episode_step(episode, 0),
         )
         for next_time_index in next_time_indices:
-            actions, key = action_fn(observations, state, key)
+            actions, key = action_fn(time_step, state, key)
             key, step_key = jax.random.split(key)
-            (
-                observations,
-                state,
-                rewards,
-                dones,
-                infos,
-                telemetry,
-            ) = env.step_with_telemetry(
+            state, time_step, telemetry = env.step_with_telemetry(
                 step_key,
                 state,
                 actions,
                 slice_episode_step(episode, next_time_index),
             )
             histories["actions"].append(actions)
-            histories["observations"].append(observations)
             histories["states"].append(state)
-            histories["rewards"].append(rewards)
-            histories["dones"].append(dones)
-            histories["infos"].append(infos)
+            histories["time_steps"].append(time_step)
             histories["telemetry"].append(telemetry)
+            if bool(time_step.terminated | time_step.truncated):
+                break
 
     return {
         name: _stack_debug_history(history)
@@ -117,13 +106,19 @@ def collect_debug_rollout(
     }
 
 
-def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None):
+def collect_rollout(
+    env,
+    action_fn,
+    key,
+    data_idx=0,
+    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
+):
     """
     Collect one deterministic rollout for plotting.
 
     Args:
-      env: environment with reset/step_env API.
-      action_fn: callable(obs_dict, state, key) -> (actions_dict, next_key).
+      env: environment with the SAGEflex State + TimeStep protocol.
+      action_fn: callable(time_step, state, key) -> (actions_dict, next_key).
       key: PRNG key.
       data_idx: dataset day index for reset.
     """
@@ -136,7 +131,13 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     episode_length = int(env.episode_length)
     provider_split = "test" if env.mode == "test" else "train"
     split_size = env.episode_provider.get_split_episode_count(provider_split)
-    data_idx = int(data_idx) % split_size
+    if isinstance(data_idx, bool) or not isinstance(data_idx, int):
+        raise TypeError("data_idx must be an integer.")
+    if data_idx < 0 or data_idx >= split_size:
+        raise IndexError(
+            f"data_idx={data_idx} is outside {provider_split!r} split size "
+            f"{split_size}."
+        )
     episode_data = jax.tree.map(
         lambda values: jnp.asarray(values, dtype=jnp.float32),
         env.episode_provider.get_episode(data_idx, split=provider_split),
@@ -144,35 +145,61 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     init_state_arrays = _to_jax_init_state_arrays(init_state_arrays)
 
     def _collect_rollout(rollout_key, episode):
+        rollout_key, reset_key = jax.random.split(rollout_key)
         initial_step = slice_episode_step(episode, 0)
-        obs, state = env.reset(
-            rollout_key,
+        state, time_step = env.reset(
+            reset_key,
             episode_step=initial_step,
             init_state_arrays=init_state_arrays,
         )
 
         def _step(step_carry, next_time_index):
-            curr_obs, curr_state, step_key = step_carry
-            actions_dict, step_key = action_fn(curr_obs, curr_state, step_key)
+            curr_state, curr_time_step, active, step_key = step_carry
+            actions_dict, step_key = action_fn(
+                curr_time_step,
+                curr_state,
+                step_key,
+            )
 
             step_key, env_step_key = jax.random.split(step_key)
             next_episode_step = slice_episode_step(
                 episode,
                 next_time_index,
             )
-            next_obs, next_state, _, _, infos, telemetry = env.step_with_telemetry(
+            candidate_state, candidate_step, telemetry = env.step_with_telemetry(
                 env_step_key,
                 curr_state,
                 actions_dict,
                 next_episode_step,
             )
-
-            power_hist = telemetry["device_action_power_kW"]
-            logical_power_hist = telemetry["agent_action_power_kW"]
+            next_state = jax.tree.map(
+                lambda new, old: jnp.where(active, new, old),
+                candidate_state,
+                curr_state,
+            )
+            next_time_step = jax.tree.map(
+                lambda new, old: jnp.where(active, new, old),
+                candidate_step,
+                curr_time_step,
+            )
+            power_hist = jnp.where(
+                active,
+                telemetry["device_action_power_kW"],
+                jnp.zeros_like(telemetry["device_action_power_kW"]),
+            )
+            logical_power_hist = jnp.where(
+                active,
+                telemetry["agent_action_power_kW"],
+                jnp.zeros_like(telemetry["agent_action_power_kW"]),
+            )
 
             step_out = {
+                "valid": active,
                 "soc_hist": jnp.asarray(next_state.soc, dtype=jnp.float32),
-                "indoor_temp_hist": jnp.asarray(next_state.indoor_temp, dtype=jnp.float32),
+                "indoor_temp_hist": jnp.asarray(
+                    next_state.indoor_temp,
+                    dtype=jnp.float32,
+                ),
                 "gen_p_hist": jnp.asarray(next_state.gen_p_prev, dtype=jnp.float32),
                 "power_hist": power_hist.reshape((num_devices,)),
                 "logical_power_hist": logical_power_hist.reshape((num_agents,)),
@@ -180,7 +207,10 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                 "demand_hist": jnp.asarray(curr_state.demand, dtype=jnp.float32),
                 "import_price_hist": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
                 "export_price_hist": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
-                "substation_power_hist": jnp.asarray(next_state.substation_power, dtype=jnp.float32),
+                "substation_power_hist": jnp.asarray(
+                    next_state.substation_power,
+                    dtype=jnp.float32,
+                ),
                 "v_min_A_hist": jnp.asarray(next_state.v_min_A, dtype=jnp.float32),
                 "v_max_A_hist": jnp.asarray(next_state.v_max_A, dtype=jnp.float32),
                 "v_min_B_hist": jnp.asarray(next_state.v_min_B, dtype=jnp.float32),
@@ -204,9 +234,17 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                             dtype=jnp.float32,
                         ),
                         "transmission_voltage_vio_hist": jnp.asarray(
-                            infos["original"]["global_constraints"][
-                                "transmission_voltage_pu"
-                            ],
+                            jnp.where(
+                                active,
+                                candidate_step.constraints.raw_global_violations[
+                                    "transmission_voltage_pu"
+                                ],
+                                jnp.zeros_like(
+                                    candidate_step.constraints.raw_global_violations[
+                                        "transmission_voltage_pu"
+                                    ]
+                                ),
+                            ),
                             dtype=jnp.float32,
                         ),
                         "transmission_lineflow_actual_mva_hist": jnp.asarray(
@@ -215,7 +253,15 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
                         ),
                     }
                 )
-            return (next_obs, next_state, step_key), step_out
+            next_active = active & ~(
+                candidate_step.terminated | candidate_step.truncated
+            )
+            return (
+                next_state,
+                next_time_step,
+                next_active,
+                step_key,
+            ), step_out
 
         next_time_indices = episode_next_time_indices(
             num_steps=episode_length,
@@ -223,50 +269,87 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
         )
         _, traj = jax.lax.scan(
             _step,
-            (obs, state, rollout_key),
+            (
+                state,
+                time_step,
+                jnp.asarray(True, dtype=jnp.bool_),
+                rollout_key,
+            ),
             next_time_indices,
         )
         return traj
 
     rollout = jax.jit(_collect_rollout)(key, episode_data)
     rollout = jax.device_get(rollout)
+    valid_steps = int(np.asarray(rollout["valid"], dtype=np.int32).sum())
 
     result = {
-        "soc_hist": np.asarray(rollout["soc_hist"], dtype=np.float32).T,
-        "indoor_temp_hist": np.asarray(rollout["indoor_temp_hist"], dtype=np.float32).T,
-        "gen_p_hist": np.asarray(rollout["gen_p_hist"], dtype=np.float32).T,
-        "power_hist": np.asarray(rollout["power_hist"], dtype=np.float32).T,
-        "logical_power_hist": np.asarray(rollout["logical_power_hist"], dtype=np.float32).T,
-        "solar_hist": np.asarray(rollout["solar_hist"], dtype=np.float32).T,
-        "demand_hist": np.asarray(rollout["demand_hist"], dtype=np.float32).T,
+        "valid_steps": valid_steps,
+        "soc_hist": np.asarray(rollout["soc_hist"][:valid_steps], dtype=np.float32).T,
+        "indoor_temp_hist": np.asarray(
+            rollout["indoor_temp_hist"][:valid_steps], dtype=np.float32
+        ).T,
+        "gen_p_hist": np.asarray(
+            rollout["gen_p_hist"][:valid_steps], dtype=np.float32
+        ).T,
+        "power_hist": np.asarray(
+            rollout["power_hist"][:valid_steps], dtype=np.float32
+        ).T,
+        "logical_power_hist": np.asarray(
+            rollout["logical_power_hist"][:valid_steps], dtype=np.float32
+        ).T,
+        "solar_hist": np.asarray(
+            rollout["solar_hist"][:valid_steps], dtype=np.float32
+        ).T,
+        "demand_hist": np.asarray(
+            rollout["demand_hist"][:valid_steps], dtype=np.float32
+        ).T,
         "import_price_hist": np.asarray(
-            rollout["import_price_hist"], dtype=np.float32
+            rollout["import_price_hist"][:valid_steps], dtype=np.float32
         ).T,
         "export_price_hist": np.asarray(
-            rollout["export_price_hist"], dtype=np.float32
+            rollout["export_price_hist"][:valid_steps], dtype=np.float32
         ).T,
-        "substation_power_hist": np.asarray(rollout["substation_power_hist"], dtype=np.float32),
-        "v_min_A_hist": np.asarray(rollout["v_min_A_hist"], dtype=np.float32),
-        "v_max_A_hist": np.asarray(rollout["v_max_A_hist"], dtype=np.float32),
-        "v_min_B_hist": np.asarray(rollout["v_min_B_hist"], dtype=np.float32),
-        "v_max_B_hist": np.asarray(rollout["v_max_B_hist"], dtype=np.float32),
-        "v_min_C_hist": np.asarray(rollout["v_min_C_hist"], dtype=np.float32),
-        "v_max_C_hist": np.asarray(rollout["v_max_C_hist"], dtype=np.float32),
+        "substation_power_hist": np.asarray(
+            rollout["substation_power_hist"][:valid_steps], dtype=np.float32
+        ),
+        "v_min_A_hist": np.asarray(
+            rollout["v_min_A_hist"][:valid_steps], dtype=np.float32
+        ),
+        "v_max_A_hist": np.asarray(
+            rollout["v_max_A_hist"][:valid_steps], dtype=np.float32
+        ),
+        "v_min_B_hist": np.asarray(
+            rollout["v_min_B_hist"][:valid_steps], dtype=np.float32
+        ),
+        "v_max_B_hist": np.asarray(
+            rollout["v_max_B_hist"][:valid_steps], dtype=np.float32
+        ),
+        "v_min_C_hist": np.asarray(
+            rollout["v_min_C_hist"][:valid_steps], dtype=np.float32
+        ),
+        "v_max_C_hist": np.asarray(
+            rollout["v_max_C_hist"][:valid_steps], dtype=np.float32
+        ),
     }
     if has_transmission_rollout:
         result.update(
             {
                 "transmission_voltage_min_hist": np.asarray(
-                    rollout["transmission_voltage_min_hist"], dtype=np.float32
+                    rollout["transmission_voltage_min_hist"][:valid_steps],
+                    dtype=np.float32,
                 ),
                 "transmission_voltage_max_hist": np.asarray(
-                    rollout["transmission_voltage_max_hist"], dtype=np.float32
+                    rollout["transmission_voltage_max_hist"][:valid_steps],
+                    dtype=np.float32,
                 ),
                 "transmission_voltage_vio_hist": np.asarray(
-                    rollout["transmission_voltage_vio_hist"], dtype=np.float32
+                    rollout["transmission_voltage_vio_hist"][:valid_steps],
+                    dtype=np.float32,
                 ),
                 "transmission_lineflow_actual_mva_hist": np.asarray(
-                    rollout["transmission_lineflow_actual_mva_hist"], dtype=np.float32
+                    rollout["transmission_lineflow_actual_mva_hist"][:valid_steps],
+                    dtype=np.float32,
                 ),
             }
         )
@@ -635,10 +718,22 @@ def plot_rollout(env, rollout, data_idx, save_path):
     )
 
 
-def run_and_plot_rollout(env, action_fn, key, data_idx, save_path, init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None):
-    data_idx = int(data_idx) % int(env.split_episode_count)
+def run_and_plot_rollout(
+    env,
+    action_fn,
+    key,
+    data_idx,
+    save_path,
+    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
+):
     print("\nRunning visualization rollout...")
-    rollout = collect_rollout(env, action_fn, key, data_idx=data_idx, init_state_arrays=init_state_arrays)
+    rollout = collect_rollout(
+        env,
+        action_fn,
+        key,
+        data_idx=data_idx,
+        init_state_arrays=init_state_arrays,
+    )
     print("Formatting data...")
     print_cmd_power_ranges(env, rollout["logical_power_hist"])
     print_grouped_device_power_ranges(env, rollout["power_hist"])
@@ -686,7 +781,6 @@ def run_and_animate_rollout(
     show_bus_labels: bool = True,
     show_device_labels: bool = False,
 ):
-    data_idx = int(data_idx) % int(env.split_episode_count)
     print("\nRunning visualization rollout for animation...")
     rollout = collect_rollout(
         env,

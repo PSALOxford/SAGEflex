@@ -20,7 +20,9 @@ from .util import (
     gae,
     gaussian_entropy,
     gaussian_log_prob,
+    masked_mean,
     sample_gaussian,
+    select_env_rows,
     slice_episode_step,
     stack_agent_obs,
 )
@@ -30,11 +32,12 @@ TRAINER_NAME = "ippo"
 
 @struct.dataclass
 class IPPORolloutState:
-    """State carried across IPPO updates for continuous environment rollout."""
+    """Batched environment state carried through one fixed-length rollout."""
 
     env_state: object
-    obs_stack: jax.Array
-    rng: jax.Array
+    obs_stack: jax.Array  # float32 (A, B, O)
+    active: jax.Array  # bool (B,): rows that may emit one more transition
+    rng: jax.Array  # uint32 (2,)
 
 
 @dataclass
@@ -97,7 +100,7 @@ class IPPOPolicy(nn.Module):
         )(actor)
         log_std = self.param(
             "log_std",
-            nn.initializers.constant(self.init_log_std),
+            nn.initializers.constant(self.init_log_std, dtype=jnp.float32),
             (self.action_dim,),
         )
 
@@ -207,10 +210,11 @@ def init_policy_params(
 ):
     initial_steps = slice_episode_step(episode_batch, 0)
     first_episode_step = jax.tree.map(lambda values: values[0], initial_steps)
-    dummy_obs, _ = env.reset(
+    _, dummy_time_step = env.reset(
         key,
         episode_step=first_episode_step,
     )
+    dummy_obs = dummy_time_step.observations
     obs_dim = int(jnp.asarray(dummy_obs[env.agents[0]]).shape[-1])
     init_x = jnp.zeros((obs_dim,), dtype=jnp.float32)
     num_agents = int(getattr(config, "num_agents", 0) or env.num_agents)
@@ -268,10 +272,11 @@ class IPPOTrainer:
         init_batch = self._next_episode_batch()
         initial_steps = slice_episode_step(init_batch, 0)
         first_episode_step = jax.tree.map(lambda values: values[0], initial_steps)
-        dummy_obs, _ = self.env.reset(
+        _, dummy_time_step = self.env.reset(
             jax.random.PRNGKey(config.seed),
             episode_step=first_episode_step,
         )
+        dummy_obs = dummy_time_step.observations
         for name in self.agent_names:
             observation = jnp.asarray(dummy_obs[name])
             if observation.dtype != jnp.float32 or observation.ndim != 1:
@@ -365,7 +370,7 @@ class IPPOTrainer:
             flat_keys_2d = flat_keys.reshape(na * ne * ad, 2)
             flat_actions = jax.vmap(
                 lambda l, k: jax.random.categorical(k, l)
-            )(flat_logits, flat_keys_2d)
+            )(flat_logits, flat_keys_2d).astype(jnp.int32)
             flat_lp = jax.nn.log_softmax(flat_logits, axis=-1)
             flat_log_probs = flat_lp[jnp.arange(na * ne * ad), flat_actions]
             actions = flat_actions.reshape(na, ne, ad)
@@ -379,6 +384,7 @@ class IPPOTrainer:
     def _loss_fn(self, params, traj_batch: Transition, advantages, targets):
         policy_out = self.network.apply(params, traj_batch.obs)
         values = policy_out[1]
+        valid = traj_batch.valid
 
         if self.is_discrete:
             logits = policy_out[0]  # (mb, action_dim, action_nbins)
@@ -388,30 +394,50 @@ class IPPOTrainer:
                 log_sm, actions_idx[..., None], axis=-1
             ).squeeze(-1)
             log_probs = log_prob_per_dim.sum(axis=-1)  # (mb,)
-            entropy = -(jax.nn.softmax(logits, axis=-1) * log_sm).sum(axis=-1).sum(axis=-1).mean()
+            entropy_per_sample = -(
+                jax.nn.softmax(logits, axis=-1) * log_sm
+            ).sum(axis=-1).sum(axis=-1)
         else:
             action_means, _, log_stds = policy_out
             log_probs = gaussian_log_prob(traj_batch.action, action_means, log_stds)
-            entropy = gaussian_entropy(log_stds).mean()
+            entropy_per_sample = jnp.broadcast_to(
+                gaussian_entropy(log_stds), valid.shape
+            )
+
+        entropy = masked_mean(entropy_per_sample, valid)
 
         value_pred_clipped = traj_batch.value + (values - traj_batch.value).clip(
             -self.config.clip_eps,
             self.config.clip_eps,
         )
-        value_loss = 0.5 * jnp.maximum(
-            jnp.square(values - targets),
-            jnp.square(value_pred_clipped - targets),
-        ).mean()
+        value_loss = 0.5 * masked_mean(
+            jnp.maximum(
+                jnp.square(values - targets),
+                jnp.square(value_pred_clipped - targets),
+            ),
+            valid,
+        )
 
-        advantages = (advantages - advantages.mean()) / (advantages.std() + 1e-8)
-        ratio = jnp.exp(log_probs - traj_batch.log_prob)
+        advantage_mean = masked_mean(advantages, valid)
+        advantage_variance = masked_mean(
+            jnp.square(advantages - advantage_mean), valid
+        )
+        advantages = jnp.where(
+            valid,
+            (advantages - advantage_mean) / jnp.sqrt(advantage_variance + 1e-8),
+            0.0,
+        )
+        log_prob_delta = jnp.where(
+            valid, log_probs - traj_batch.log_prob, 0.0
+        )
+        ratio = jnp.exp(log_prob_delta)
         loss_actor_1 = ratio * advantages
         loss_actor_2 = jnp.clip(
             ratio,
             1.0 - self.config.clip_eps,
             1.0 + self.config.clip_eps,
         ) * advantages
-        actor_loss = -jnp.minimum(loss_actor_1, loss_actor_2).mean()
+        actor_loss = -masked_mean(jnp.minimum(loss_actor_1, loss_actor_2), valid)
 
         total_loss = (
             actor_loss
@@ -422,7 +448,7 @@ class IPPOTrainer:
             "actor_loss": actor_loss,
             "critic_loss": value_loss,
             "entropy": entropy,
-            "ratio": ratio.mean(),
+            "ratio": masked_mean(ratio, valid),
         }
 
     def _init_rollout_state(
@@ -434,14 +460,15 @@ class IPPOTrainer:
         batch_size = int(self.config.episodes_per_batch)
         reset_keys = jax.random.split(reset_rng, batch_size)
         initial_steps = slice_episode_step(episode_batch, 0)
-        obs_dict, env_state = jax.vmap(self.env.reset)(
+        env_state, time_step = jax.vmap(self.env.reset)(
             reset_keys,
             initial_steps,
         )
-        obs_stack = stack_agent_obs(obs_dict, self.agent_names)
+        obs_stack = stack_agent_obs(time_step.observations, self.agent_names)
         return IPPORolloutState(
             env_state=env_state,
             obs_stack=obs_stack,
+            active=jnp.ones((batch_size,), dtype=jnp.bool_),
             rng=rng,
         )
 
@@ -470,28 +497,50 @@ class IPPOTrainer:
                 episode_batch,
                 next_time_index,
             )
-            next_obs_dict, next_env_state, rewards, dones, infos = jax.vmap(
-                self.env.step_env
-            )(
+            candidate_state, time_step = jax.vmap(self.env.step)(
                 step_keys,
                 curr_rollout_state.env_state,
                 env_actions,
                 next_episode_steps,
             )
 
-            next_obs_stack = stack_agent_obs(next_obs_dict, self.agent_names)
-            normalised_infos = infos["normalised"]
-            base_reward = stack_agent_obs(rewards, self.agent_names)
+            # ``env.step`` remains vectorised for a static scan. Rows that ended
+            # earlier retain their terminal state and emit zero-valued filler.
+            active = curr_rollout_state.active  # bool (B,)
+            next_env_state = select_env_rows(
+                active,
+                candidate_state,
+                curr_rollout_state.env_state,
+            )
+            candidate_obs = stack_agent_obs(
+                time_step.observations, self.agent_names
+            )
+            next_obs_stack = jnp.where(
+                active[None, :, None],
+                candidate_obs,
+                curr_rollout_state.obs_stack,
+            )
+
+            base_reward = stack_agent_obs(time_step.rewards, self.agent_names)
             constraint_penalty = jnp.zeros_like(
-                normalised_infos["agent_costs"], dtype=jnp.float32
+                time_step.costs.normalised_agent, dtype=jnp.float32
             )
 
             if self.agent_constraint_names:
                 agent_constraints = jnp.stack(
                     [
-                        jnp.asarray(
-                            normalised_infos["agent_constraints"][name],
-                            dtype=jnp.float32,
+                        jnp.where(
+                            jnp.asarray(
+                                time_step.constraints.agent_applicability[name],
+                                dtype=jnp.bool_,
+                            ),
+                            jnp.asarray(
+                                time_step.constraints.normalised_agent_violations[
+                                    name
+                                ],
+                                dtype=jnp.float32,
+                            ),
+                            jnp.float32(0.0),
                         )
                         for name in self.agent_constraint_names
                     ],
@@ -506,9 +555,18 @@ class IPPOTrainer:
             if self.global_constraint_names:
                 global_constraints = jnp.stack(
                     [
-                        jnp.asarray(
-                            normalised_infos["global_constraints"][name],
-                            dtype=jnp.float32,
+                        jnp.where(
+                            jnp.asarray(
+                                time_step.constraints.global_applicability[name],
+                                dtype=jnp.bool_,
+                            ),
+                            jnp.asarray(
+                                time_step.constraints.normalised_global_violations[
+                                    name
+                                ],
+                                dtype=jnp.float32,
+                            ),
+                            jnp.float32(0.0),
                         )
                         for name in self.global_constraint_names
                     ],
@@ -520,11 +578,17 @@ class IPPOTrainer:
             reward_stack = jax.lax.stop_gradient(
                 base_reward - jnp.swapaxes(constraint_penalty, 0, 1) / 1000.0
             )
-            done_env = jnp.asarray(dones["__all__"], dtype=jnp.float32)
-            done_stack = jnp.broadcast_to(done_env, reward_stack.shape)
+            valid_stack = jnp.broadcast_to(active[None, :], reward_stack.shape)
+            reward_stack = jnp.where(valid_stack, reward_stack, 0.0)
+            discount_stack = jnp.broadcast_to(
+                time_step.discount[None, :], reward_stack.shape
+            )
+            discount_stack = jnp.where(valid_stack, discount_stack, 0.0)
             step_cost = jnp.sum(
-                jnp.asarray(infos["original"]["agent_costs_GBP"], dtype=jnp.float32),
+                jnp.asarray(time_step.costs.original_agent, dtype=jnp.float32),
                 axis=-1,
+            ) + jnp.asarray(
+                time_step.costs.original_global_extra, dtype=jnp.float32
             )
             all_vio_parts = []
             if self.agent_constraint_names:
@@ -534,11 +598,17 @@ class IPPOTrainer:
             all_vio = (
                 jnp.concatenate(all_vio_parts, axis=-1)
                 if all_vio_parts
-                else jnp.zeros((int(self.config.episodes_per_batch), 0), dtype=jnp.float32)
+                else jnp.zeros(
+                    (int(self.config.episodes_per_batch), 0),
+                    dtype=jnp.float32,
+                )
             )
+            step_cost = jnp.where(active, step_cost, 0.0)
+            all_vio = jnp.where(active[:, None], all_vio, 0.0)
 
             transition = Transition(
-                done=done_stack,
+                discount=discount_stack,
+                valid=valid_stack,
                 action=actions,
                 value=values,
                 reward=reward_stack,
@@ -549,9 +619,11 @@ class IPPOTrainer:
                     "all_vio": all_vio,
                 },
             )
+            ended = time_step.terminated | time_step.truncated
             next_rollout_state = curr_rollout_state.replace(
                 env_state=next_env_state,
                 obs_stack=next_obs_stack,
+                active=active & ~ended,
                 rng=next_rng,
             )
             return next_rollout_state, transition
@@ -577,7 +649,8 @@ class IPPOTrainer:
     def _prepare_agent_batches(self, traj_batch: Transition, advantages, targets):
         return (
             Transition(
-                done=_flatten_time_env(traj_batch.done),
+                discount=_flatten_time_env(traj_batch.discount),
+                valid=_flatten_time_env(traj_batch.valid),
                 action=_flatten_time_env(traj_batch.action),
                 value=_flatten_time_env(traj_batch.value),
                 reward=_flatten_time_env(traj_batch.reward),
@@ -589,29 +662,81 @@ class IPPOTrainer:
             _flatten_time_env(targets),
         )
 
-    def _update_epoch(self, params, opt_state, rng: jax.Array, agent_batch, agent_adv, agent_tgt):
-        per_agent_batch_size = agent_batch.done.shape[1]
+    def _update_minibatch(
+        self,
+        params,
+        opt_state,
+        trajectory: Transition,
+        advantages: jax.Array,
+        targets: jax.Array,
+    ):
+        """Update every agent, or preserve params and Adam state for empty filler."""
+
+        def apply_update(carry):
+            current_params, current_opt_state = carry
+            grad_fn = jax.vmap(jax.value_and_grad(self._loss_fn, has_aux=True))
+            (total_loss, aux_metrics), grads = grad_fn(
+                current_params,
+                trajectory,
+                advantages,
+                targets,
+            )
+            updates, next_opt_state = self.tx.update(
+                grads, current_opt_state, current_params
+            )
+            next_params = optax.apply_updates(current_params, updates)
+            metrics = {
+                "total_loss": total_loss.mean(),
+                "actor_loss": aux_metrics["actor_loss"].mean(),
+                "critic_loss": aux_metrics["critic_loss"].mean(),
+                "entropy": aux_metrics["entropy"].mean(),
+                "ratio": aux_metrics["ratio"].mean(),
+                "valid_minibatch": jnp.asarray(1.0, dtype=jnp.float32),
+            }
+            return (next_params, next_opt_state), metrics
+
+        def skip_update(carry):
+            zero = jnp.asarray(0.0, dtype=jnp.float32)
+            metrics = {
+                "total_loss": zero,
+                "actor_loss": zero,
+                "critic_loss": zero,
+                "entropy": zero,
+                "ratio": zero,
+                "valid_minibatch": zero,
+            }
+            return carry, metrics
+
+        return jax.lax.cond(
+            jnp.any(trajectory.valid),
+            apply_update,
+            skip_update,
+            (params, opt_state),
+        )
+
+    def _update_epoch(
+        self,
+        params,
+        opt_state,
+        rng: jax.Array,
+        agent_batch,
+        agent_adv,
+        agent_tgt,
+    ):
+        per_agent_batch_size = agent_batch.valid.shape[1]
         if per_agent_batch_size % self.config.num_minibatches != 0:
             raise ValueError(
                 "num_envstep_per_update * num_envs must be divisible by num_minibatches."
             )
         per_agent_mb_size = per_agent_batch_size // self.config.num_minibatches
-        agent_rngs = jax.random.split(rng, self.num_agents)
-
-        def _shuffle_agent(agent_rng, traj_i, adv_i, tgt_i):
-            permutation = jax.random.permutation(agent_rng, per_agent_batch_size)
-            return (
-                jax.tree.map(lambda x: jnp.take(x, permutation, axis=0), traj_i),
-                jnp.take(adv_i, permutation, axis=0),
-                jnp.take(tgt_i, permutation, axis=0),
-            )
-
-        shuffled_traj, shuffled_adv, shuffled_tgt = jax.vmap(_shuffle_agent)(
-            agent_rngs,
-            agent_batch,
-            agent_adv,
-            agent_tgt,
+        # All agents share one environment-validity mask, so a shared
+        # permutation makes every minibatch either valid or empty for all A.
+        permutation = jax.random.permutation(rng, per_agent_batch_size)
+        shuffled_traj = jax.tree.map(
+            lambda values: jnp.take(values, permutation, axis=1), agent_batch
         )
+        shuffled_adv = jnp.take(agent_adv, permutation, axis=1)
+        shuffled_tgt = jnp.take(agent_tgt, permutation, axis=1)
 
         def _make_minibatches(x):
             return x.reshape(
@@ -631,33 +756,29 @@ class IPPOTrainer:
         mb_adv = jnp.swapaxes(mb_adv, 0, 1)
         mb_tgt = jnp.swapaxes(mb_tgt, 0, 1)
 
-        def _update_minibatch(carry, mb_data):
+        def scan_minibatch(carry, mb_data):
             params_inner, opt_state_inner = carry
             traj_mb, adv_mb, tgt_mb = mb_data
-            grad_fn = jax.vmap(jax.value_and_grad(self._loss_fn, has_aux=True))
-            (total_loss, aux_metrics), grads = grad_fn(
+            return self._update_minibatch(
                 params_inner,
+                opt_state_inner,
                 traj_mb,
                 adv_mb,
                 tgt_mb,
             )
-            updates, new_opt_state = self.tx.update(grads, opt_state_inner, params_inner)
-            new_params = optax.apply_updates(params_inner, updates)
-            metrics = {
-                "total_loss": total_loss.mean(),
-                "actor_loss": aux_metrics["actor_loss"].mean(),
-                "critic_loss": aux_metrics["critic_loss"].mean(),
-                "entropy": aux_metrics["entropy"].mean(),
-                "ratio": aux_metrics["ratio"].mean(),
-            }
-            return (new_params, new_opt_state), metrics
 
         (params_out, opt_state_out), mb_metrics = jax.lax.scan(
-            _update_minibatch,
+            scan_minibatch,
             (params, opt_state),
             (mb_traj, mb_adv, mb_tgt),
         )
-        return params_out, opt_state_out, jax.tree.map(jnp.mean, mb_metrics)
+        valid_minibatches = mb_metrics["valid_minibatch"]
+        metrics = {
+            name: masked_mean(values, valid_minibatches)
+            for name, values in mb_metrics.items()
+            if name != "valid_minibatch"
+        }
+        return params_out, opt_state_out, metrics
 
     def _update_epochs(self, params, opt_state, rng: jax.Array, agent_batch, agent_adv, agent_tgt):
         epoch_rngs = jax.random.split(rng, self.config.ppo_epochs)

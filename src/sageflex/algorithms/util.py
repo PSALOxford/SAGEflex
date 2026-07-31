@@ -31,7 +31,7 @@ def unbatchify(
 def gae(
     traj_batch, last_val, gamma: jax.Array, lam: jax.Array
 ) -> tuple[jax.Array, jax.Array]:
-    """Generalised Advantage Estimate computation
+    """Compute GAE using environment discounts and fixed-rollout validity.
 
     Parameters
     ----------
@@ -40,7 +40,7 @@ def gae(
     last_val
         Last value
     gamma
-        Discount factor for future awards, scalar (0-D) array
+        Discount factor for future rewards, scalar (0-D) array
     lam
         Hyperparameter that controls the trade-off between bias
         and variance in the advantage estimate, scalar (0-D) array
@@ -48,18 +48,24 @@ def gae(
     Returns
     -------
     tuple[chex.Array, chex.Array]
-        Tuple of advantages and targets
+        Float32 advantages and value targets with shape ``(T, ...)``. Invalid
+        fixed-length filler is exactly zero in both outputs.
     """
 
     def _get_advantages(gae_and_next_value, transition):
         gae, next_value = gae_and_next_value
-        done, value, reward = (
-            transition.done,
+        discount, valid, value, reward = (
+            transition.discount,
+            transition.valid,
             transition.value,
             transition.reward,
         )
-        delta = reward + gamma * next_value * (1 - done) - value
-        gae = delta + gamma * lam * (1 - done) * gae
+        delta = reward + gamma * discount * next_value - value
+        gae = jnp.where(
+            valid,
+            delta + gamma * lam * discount * gae,
+            jnp.zeros_like(delta),
+        )
         return (gae, value), gae
 
     _, advantages = jax.lax.scan(
@@ -69,7 +75,12 @@ def gae(
         reverse=True,
         unroll=8,
     )
-    return advantages, advantages + traj_batch.value  # advantages, targets
+    targets = jnp.where(
+        traj_batch.valid,
+        advantages + traj_batch.value,
+        jnp.zeros_like(advantages),
+    )
+    return advantages, targets
 
 
 def linear_schedule(config: dict) -> Schedule:
@@ -108,6 +119,39 @@ def slice_episode_step(episode_data: dict, time_index: jax.Array | int) -> dict:
             keepdims=False,
         ),
         episode_data,
+    )
+
+
+def masked_mean(values: jax.Array, valid: jax.Array) -> jax.Array:
+    """Return the mean over valid leading rows, or zero when none are valid.
+
+    ``valid`` has shape ``(B, ...)`` and may omit trailing feature dimensions
+    present in ``values``. The explicit validity mask keeps this helper safe
+    for empty early-termination filler batches inside JIT-compiled PPO updates.
+    """
+    values = jnp.asarray(values)
+    valid = jnp.asarray(valid, dtype=jnp.bool_)
+    valid = valid.reshape(valid.shape + (1,) * (values.ndim - valid.ndim))
+    valid = jnp.broadcast_to(valid, values.shape)
+    numerator = jnp.sum(jnp.where(valid, values, jnp.zeros_like(values)))
+    denominator = jnp.maximum(jnp.sum(valid), 1)
+    return numerator / denominator
+
+
+def select_env_rows(active: jax.Array, new_tree, old_tree):
+    """Select candidate values for active environments in a batched PyTree.
+
+    ``active`` is bool ``(B,)`` and every PyTree leaf starts with the same
+    environment axis ``B``. Inactive rows retain their previous state exactly.
+    """
+    return jax.tree.map(
+        lambda new, old: jnp.where(
+            active.reshape((active.shape[0],) + (1,) * (new.ndim - 1)),
+            new,
+            old,
+        ),
+        new_tree,
+        old_tree,
     )
 
 
@@ -151,17 +195,29 @@ def episode_next_time_indices(
 # Gaussian policy helpers
 # ---------------------------------------------------------------------------
 
-def gaussian_log_prob(action: jax.Array, mean: jax.Array, log_std: jax.Array) -> jax.Array:
+def gaussian_log_prob(
+    action: jax.Array,
+    mean: jax.Array,
+    log_std: jax.Array,
+) -> jax.Array:
     """Diagonal-Gaussian log-probability, summed over the last (action) axis."""
+    action = jnp.asarray(action, dtype=jnp.float32)
+    mean = jnp.asarray(mean, dtype=jnp.float32)
+    log_std = jnp.asarray(log_std, dtype=jnp.float32)
+    log_two_pi = jnp.asarray(1.8378770664093453, dtype=jnp.float32)
     return -0.5 * jnp.sum(
-        ((action - mean) / jnp.exp(log_std)) ** 2 + jnp.log(2.0 * jnp.pi) + 2.0 * log_std,
+        ((action - mean) / jnp.exp(log_std)) ** 2
+        + log_two_pi
+        + 2.0 * log_std,
         axis=-1,
     )
 
 
 def gaussian_entropy(log_std: jax.Array) -> jax.Array:
     """Differential entropy of a diagonal Gaussian, summed over the last axis."""
-    return jnp.sum(log_std + 0.5 * jnp.log(2.0 * jnp.pi * jnp.e), axis=-1)
+    log_std = jnp.asarray(log_std, dtype=jnp.float32)
+    entropy_constant = jnp.asarray(1.4189385332046727, dtype=jnp.float32)
+    return jnp.sum(log_std + entropy_constant, axis=-1)
 
 
 def sample_gaussian(mean: jax.Array, log_std: jax.Array, key: jax.Array):
@@ -170,10 +226,13 @@ def sample_gaussian(mean: jax.Array, log_std: jax.Array, key: jax.Array):
     Sums over the last (action) axis so the function works correctly whether
     ``mean`` is a 1-D vector (double-vmap) or a 2-D batch (single-vmap over agents).
     """
+    mean = jnp.asarray(mean, dtype=jnp.float32)
+    log_std = jnp.asarray(log_std, dtype=jnp.float32)
     std = jnp.exp(log_std)
-    action = mean + std * jax.random.normal(key, shape=mean.shape)
-    log_prob = -0.5 * jnp.sum(
-        ((action - mean) / std) ** 2 + jnp.log(2.0 * jnp.pi) + 2.0 * log_std,
-        axis=-1,
+    noise = jax.random.normal(
+        key,
+        shape=mean.shape,
+        dtype=jnp.float32,
     )
-    return action, log_prob
+    action = mean + std * noise
+    return action, gaussian_log_prob(action, mean, log_std)

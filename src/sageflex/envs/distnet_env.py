@@ -20,6 +20,7 @@ from .logic import (
     NetworkStateUpdate,
     NetworkStep,
 )
+from .types import EnvState
 
 
 @struct.dataclass
@@ -44,34 +45,21 @@ _AUTO_CAPACITY_SCALER_RULES = {
 
 
 @struct.dataclass
-class State:
+class State(EnvState):
     """Global distribution state.
 
     Physical device and exogenous arrays use float32 shape ``(D,)``. Tariff
     arrays use float32 shape ``(A,)``. Network summaries are float32 scalars.
     """
 
-    t: int
-    step_count: int
-    soc: chex.Array
-    indoor_temp: chex.Array
-    gen_p_prev: chex.Array
-    outdoor_temp: chex.Array
-    substation_power: chex.Array
-    v_min_A: float
-    v_max_A: float
-    v_min_B: float
-    v_max_B: float
-    v_min_C: float
-    v_max_C: float
-    max_line_loading: float
-    demand: chex.Array
-    solar: chex.Array
-    p_imp: chex.Array
-    p_exp: chex.Array
-    episode_length: int
-    user_state: Any
-    voltage_penalty_coeff: float = 0.0
+    substation_power: chex.Array  # float32 scalar
+    v_min_A: chex.Array  # float32 scalar
+    v_max_A: chex.Array  # float32 scalar
+    v_min_B: chex.Array  # float32 scalar
+    v_max_B: chex.Array  # float32 scalar
+    v_min_C: chex.Array  # float32 scalar
+    v_max_C: chex.Array  # float32 scalar
+    max_line_loading: chex.Array  # float32 scalar
 
 
 class DistNetEnv(SAGEflexBase):
@@ -201,7 +189,6 @@ class DistNetEnv(SAGEflexBase):
     def _build_state(
         self,
         t,
-        step_count,
         soc,
         indoor_temp,
         gen_p,
@@ -223,8 +210,7 @@ class DistNetEnv(SAGEflexBase):
         """Build the typed state from float32 ``(D,)`` and ``(A,)`` arrays."""
         dtype = jnp.float32
         return State(
-            t=t,
-            step_count=step_count,
+            t=jnp.asarray(t, dtype=jnp.int32),
             soc=jnp.asarray(soc, dtype=dtype),
             indoor_temp=jnp.asarray(indoor_temp, dtype=dtype),
             gen_p_prev=jnp.asarray(gen_p, dtype=dtype),
@@ -241,7 +227,6 @@ class DistNetEnv(SAGEflexBase):
             solar=jnp.asarray(solar, dtype=dtype),
             p_imp=jnp.asarray(p_imp, dtype=dtype),
             p_exp=jnp.asarray(p_exp, dtype=dtype),
-            episode_length=self.episode_length,
             user_state=user_state,
         )
 
@@ -252,7 +237,7 @@ class DistNetEnv(SAGEflexBase):
         agent_metrics: AgentStepMetrics,
     ) -> NetworkStep:
         """Solve the three-phase feeder once for the common transition pipeline."""
-        del agent_metrics
+        del state, agent_metrics
         buffers = device_step.buffers
 
         # Each spec declares its fixed Q/P ratio. This keeps network convention
@@ -262,7 +247,7 @@ class DistNetEnv(SAGEflexBase):
             + 1j * self.device_q_over_p * buffers.net_load_contribs
         ).astype(jnp.complex64) * 1000.0
         network_result = self.network.step(
-            state, device_net_load_contribs_va, pf_method=self.pf_method
+            device_net_load_contribs_va, pf_method=self.pf_method
         )
         v_mag, _, v_local_obs = network_result.next_phys_state
         substation_power = network_result.net_load_contrib

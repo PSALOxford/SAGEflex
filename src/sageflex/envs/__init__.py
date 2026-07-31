@@ -18,16 +18,26 @@ from sageflex.envs.logic import (
     TransitionContext,
 )
 from sageflex.envs.hems import HEMS
-from sageflex.envs.interface import EnvInterfaceError, validate_env
+from sageflex.envs.interface import EnvInterfaceError, SAGEflexEnv, validate_env
 from sageflex.envs.layout import AgentDeviceMapping
 from sageflex.envs.trans_distnet_env import TransDistNetEnv
 from sageflex.envs.registry import BUILTIN_ENVS, make_env
+from sageflex.envs.types import (
+    ArraySpec,
+    ConstraintValues,
+    EnvState,
+    StepCosts,
+    TimeStep,
+    array_spec,
+    tree_specs,
+)
 
 
 __all__ = (
     "AccountingOutput",
     "AgentDeviceMapping",
     "CoreTransition",
+    "ConstraintValues",
     "DEFAULT_ENV_LOGIC",
     "DISTNET_V0_DIFFERENTIABILITY",
     "DifferentiabilitySignature",
@@ -39,10 +49,17 @@ __all__ = (
     "HEMS_V0_ACTION_DIFFERENTIABILITY",
     "NetworkStateUpdate",
     "NetworkStep",
+    "SAGEflexEnv",
+    "EnvState",
+    "StepCosts",
+    "TimeStep",
+    "ArraySpec",
     "TelemetryField",
     "TransDistNetEnv",
     "TRANSDISTNET_V0_DIFFERENTIABILITY",
     "TransitionContext",
     "make_env",
+    "array_spec",
+    "tree_specs",
     "validate_env",
 )

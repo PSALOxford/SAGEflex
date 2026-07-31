@@ -3,21 +3,22 @@
 import time
 from dataclasses import dataclass, field
 
+import flax.linen as nn
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
-import flax.linen as nn
 from flax.linen.initializers import constant, orthogonal
 
 from sageflex.envs import make_env
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.util import (
-    actions_to_env_dict,
     episode_next_time_indices,
     gaussian_entropy,
     gaussian_log_prob,
+    masked_mean,
     sample_gaussian,
+    select_env_rows,
     slice_episode_step,
     stack_agent_obs,
 )
@@ -92,16 +93,29 @@ def normalize_policy_variant(policy_variant: str) -> str:
 # ==============================================================================
 
 
-def make_critic_obs(obs_stack, policy_variant, device_type_one_hot=None):
+def make_critic_obs(
+    local_observations,
+    global_observation,
+    policy_variant,
+    device_type_one_hot=None,
+):
+    """Build the critic input without repeating global state in the environment.
+
+    ``local_observations`` is float32 ``(A, O)`` and
+    ``global_observation`` is float32 ``(S,)``. Only the heterogeneous MAPPO
+    critic needs one temporary ``(A, S)`` broadcast at its network boundary.
+    """
     if policy_variant == "ippo":
-        return obs_stack
+        return local_observations
     if policy_variant == "mappo_homo":
-        return obs_stack.flatten()
+        return global_observation
     if policy_variant == "mappo_het":
-        N = obs_stack.shape[0]
-        global_obs = obs_stack.flatten()
-        global_tiled = jnp.tile(global_obs, (N, 1))
-        parts = [global_tiled, obs_stack]
+        num_agents = local_observations.shape[0]
+        global_by_agent = jnp.broadcast_to(
+            global_observation[None, :],
+            (num_agents, global_observation.shape[0]),
+        )
+        parts = [global_by_agent, local_observations]
         if device_type_one_hot is not None:
             parts.append(device_type_one_hot)
         return jnp.concatenate(parts, axis=-1)
@@ -124,6 +138,12 @@ def build_type_signature_one_hot(type_labels):
     return jax.nn.one_hot(type_ids, len(label_order), dtype=jnp.float32), tuple(
         label_order
     )
+
+
+def sample_categorical(logits, key):
+    """Sample one categorical action and return its scalar log-probability."""
+    action = jax.random.categorical(key, logits).astype(jnp.int32)
+    return action, jax.nn.log_softmax(logits)[action]
 
 
 # ==============================================================================
@@ -280,12 +300,12 @@ class MARLTrainer:
         init_batch = self._next_episode_batch()
         initial_steps = slice_episode_step(init_batch, 0)
         first_episode_step = jax.tree.map(lambda values: values[0], initial_steps)
-        dummy_obs, _ = self.env.reset(
+        _, dummy_time_step = self.env.reset(
             jax.random.PRNGKey(config.seed),
             episode_step=first_episode_step,
         )
         for name in self.agent_names:
-            observation = jnp.asarray(dummy_obs[name])
+            observation = jnp.asarray(dummy_time_step.observations[name])
             if observation.dtype != jnp.float32 or observation.ndim != 1:
                 raise ValueError(
                     "PrimalDualMARLTrainer requires rank-one float32 "
@@ -299,8 +319,17 @@ class MARLTrainer:
                     f"{self.env.action_spaces[name].shape}."
                 )
         self.agent_obs_dims = tuple(
-            int(jnp.asarray(dummy_obs[n]).shape[0]) for n in self.agent_names
+            int(jnp.asarray(dummy_time_step.observations[n]).shape[0])
+            for n in self.agent_names
         )
+        dummy_global_obs = jnp.asarray(dummy_time_step.global_observation)
+        if dummy_global_obs.dtype != jnp.float32 or dummy_global_obs.ndim != 1:
+            raise ValueError(
+                "PrimalDualMARLTrainer requires one rank-one float32 global "
+                f"observation; the environment exposes {dummy_global_obs.dtype} "
+                f"{dummy_global_obs.shape}."
+            )
+        self.global_obs_dim = int(dummy_global_obs.shape[0])
 
         if len(set(self.agent_action_dims)) != 1 or len(set(self.agent_obs_dims)) != 1:
             raise ValueError("All agents must share the same obs and action dims.")
@@ -367,9 +396,13 @@ class MARLTrainer:
         )
 
         self.rng = jax.random.PRNGKey(config.seed)
-        dummy_obs_stack = stack_agent_obs(dummy_obs, self.agent_names)
+        dummy_obs_stack = stack_agent_obs(
+            dummy_time_step.observations,
+            self.agent_names,
+        )
         dummy_critic_obs = make_critic_obs(
             dummy_obs_stack,
+            dummy_global_obs,
             self.policy_variant,
             self.device_type_one_hot,
         )
@@ -408,189 +441,298 @@ class MARLTrainer:
     def _next_episode_batch(self):
         return next(self._episode_iterator)
 
-    def _single_episode_rollout(self, params, rng_key, dual_state, episode_data):
-        is_discrete = self.action_type == "discrete"
-        k1, k2 = jax.random.split(rng_key)
-        initial_step = slice_episode_step(episode_data, 0)
-        obs, state = self.env.reset(
-            k1,
-            episode_step=initial_step,
+    def _apply_model(self, params, local_observations, global_observation):
+        critic_observation = make_critic_obs(
+            local_observations,
+            global_observation,
+            self.policy_variant,
+            self.device_type_one_hot,
         )
-        obs_stack = stack_agent_obs(obs, self.agent_names)
+        return self.model.apply(
+            params,
+            local_observations,
+            critic_observation,
+        )
 
-        lambdas = dual_state["lambdas"]  # (n_constraints,) — one per constraint type
+    def _collect_batch(self, params, rng_key, dual_state, episode_batch):
+        """Collect one fixed-shape batch and mask rows after task termination.
+
+        Runtime arrays use ``B`` environments, ``A`` agents, ``O`` local
+        features, and one non-repeated ``S``-feature global observation.
+        The scan remains length ``T`` for stable compilation; only the
+        terminating transition is valid, and all later rows are fillers.
+        """
+        batch_size = int(self.config.episodes_per_batch)
+        is_discrete = self.action_type == "discrete"
+        batch_keys = jax.random.split(rng_key, batch_size)
+        reset_and_scan_keys = jax.vmap(jax.random.split)(batch_keys)
+        reset_keys = reset_and_scan_keys[:, 0]
+        scan_keys = reset_and_scan_keys[:, 1]
+        initial_steps = slice_episode_step(episode_batch, 0)
+        states, time_steps = jax.vmap(self.env.reset)(reset_keys, initial_steps)
+        # float32 (B, A, O) and float32 (B, S).
+        local_observations = jnp.stack(
+            [time_steps.observations[name] for name in self.agent_names],
+            axis=1,
+        )
+        global_observations = time_steps.global_observation
+        active = jnp.ones((batch_size,), dtype=jnp.bool_)
+
+        # float32 (C_a,), (C_g,), and (C_a + C_g,).
+        lambdas = dual_state["lambdas"]
+        local_lambdas = lambdas[: self.n_agent_constraints]
+        global_lambdas = lambdas[self.n_agent_constraints :]
+
+        batched_model = jax.vmap(self._apply_model, in_axes=(None, 0, 0))
 
         def step_fn(carry, next_time_index):
-            c_obs_stack, c_state, c_rng = carry
-            c_rng, sample_rng, step_rng = jax.random.split(c_rng, 3)
-            critic_obs = make_critic_obs(
-                c_obs_stack,
-                self.policy_variant,
-                self.device_type_one_hot,
-            )
+            c_states, c_local_obs, c_global_obs, c_active, c_rngs = carry
+            split_keys = jax.vmap(lambda key: jax.random.split(key, 3))(c_rngs)
+            next_rngs = split_keys[:, 0]
+            sample_rngs = split_keys[:, 1]
+            step_keys = split_keys[:, 2]
+            agent_keys = jax.vmap(
+                lambda key: jax.random.split(key, self.num_agents)
+            )(sample_rngs)
 
             if is_discrete:
-                logits, values = self.model.apply(params, c_obs_stack, critic_obs)
-                agent_rngs = jax.random.split(sample_rng, self.num_agents)
-
-                def sample_categorical(logit, rng):
-                    action = jax.random.categorical(rng, logit)
-                    log_prob = jax.nn.log_softmax(logit)[action]
-                    return action, log_prob
-
-                actions, log_probs = jax.vmap(sample_categorical)(logits, agent_rngs)
+                logits, values = batched_model(params, c_local_obs, c_global_obs)
+                actions, log_probs = jax.vmap(jax.vmap(sample_categorical))(
+                    logits,
+                    agent_keys,
+                )
+                env_actions = actions[..., None]
             else:
-                action_means, values, log_stds = self.model.apply(
-                    params, c_obs_stack, critic_obs
+                action_means, values, log_stds = batched_model(
+                    params,
+                    c_local_obs,
+                    c_global_obs,
                 )
-                agent_rngs = jax.random.split(sample_rng, self.num_agents)
-                actions, log_probs = jax.vmap(sample_gaussian)(
-                    action_means, log_stds, agent_rngs
+                actions, log_probs = jax.vmap(jax.vmap(sample_gaussian))(
+                    action_means,
+                    log_stds,
+                    agent_keys,
                 )
+                env_actions = actions
 
-            env_actions = actions[:, None] if is_discrete else actions
-            actions_dict = actions_to_env_dict(self.agent_names, env_actions)
+            # Each leaf is (B, action_dim): float32 continuous commands or
+            # int32 discrete-bin indices.
+            actions_dict = {
+                name: env_actions[:, agent_idx]
+                for agent_idx, name in enumerate(self.agent_names)
+            }
             next_episode_step = slice_episode_step(
-                episode_data,
+                episode_batch,
                 next_time_index,
             )
-            next_obs, next_state, rewards, dones, infos = self.env.step_env(
-                step_rng,
-                c_state,
+            candidate_states, candidate_steps = jax.vmap(self.env.step)(
+                step_keys,
+                c_states,
                 actions_dict,
                 next_episode_step,
             )
 
-            n = infos["normalised"]
-            ac = n["agent_constraints"]
-            gc = n["global_constraints"]
-            base_reward = stack_agent_obs(rewards, self.agent_names)
-
-            # Stack per-agent constraint violations — shape (N, C_a).
-            ac_stack = (
-                jnp.stack([ac[k] for k in self.agent_constraint_names], axis=-1)
+            # float32 (B, A), (B, A, C_a), and (B, C_g).
+            base_rewards = jnp.stack(
+                [candidate_steps.rewards[name] for name in self.agent_names],
+                axis=1,
+            )
+            agent_violations = (
+                jnp.stack(
+                    [
+                        jnp.where(
+                            candidate_steps.constraints.agent_applicability[name],
+                            candidate_steps.constraints.normalised_agent_violations[
+                                name
+                            ],
+                            jnp.float32(0.0),
+                        )
+                        for name in self.agent_constraint_names
+                    ],
+                    axis=-1,
+                )
                 if self.agent_constraint_names
-                else jnp.zeros((self.num_agents, 0), dtype=jnp.float32)
+                else jnp.zeros(
+                    (batch_size, self.num_agents, 0),
+                    dtype=jnp.float32,
+                )
             )
-            # Global constraint values — shape (C_g,).
-            gc_stack = (
-                jnp.stack([gc[k] for k in self.global_constraint_names])
+            global_violations = (
+                jnp.stack(
+                    [
+                        jnp.where(
+                            candidate_steps.constraints.global_applicability[name],
+                            candidate_steps.constraints.normalised_global_violations[
+                                name
+                            ],
+                            jnp.float32(0.0),
+                        )
+                        for name in self.global_constraint_names
+                    ],
+                    axis=-1,
+                )
                 if self.global_constraint_names
-                else jnp.zeros((0,), dtype=jnp.float32)
+                else jnp.zeros((batch_size, 0), dtype=jnp.float32)
             )
-
-            # Aggregate same-type constraints across all agents for the dual update signal.
-            # all_vio[c] = total violation for constraint type c — shape (n_constraints,)
-            all_vio = jnp.concatenate(
-                [
-                    jnp.sum(ac_stack, axis=0),  # (C_a,)
-                    gc_stack,  # (C_g,)
-                ]
+            # float32 (B, C_a + C_g): one dual signal per constraint type.
+            all_violations = jnp.concatenate(
+                (
+                    jnp.sum(agent_violations, axis=1),
+                    global_violations,
+                ),
+                axis=-1,
             )
-
-            # Split unified lambdas back into agent-level and global parts for reward shaping.
-            lambdas_ac = lambdas[: self.n_agent_constraints]  # (C_a,)
-            lambdas_gc = lambdas[self.n_agent_constraints :]  # (C_g,)
 
             if self.policy_variant == "mappo_homo":
-                # A homogeneous critic receives the mean base reward plus an
-                # equal share of local penalties and the shared global penalty.
-                shared_reward = (
-                    jnp.mean(base_reward)
-                    - jnp.dot(lambdas_ac, jnp.sum(ac_stack, axis=0))
+                shared_rewards = (
+                    jnp.mean(base_rewards, axis=1)
+                    - (jnp.sum(agent_violations, axis=1) @ local_lambdas)
                     / self.num_agents
                     / 1000.0
-                    - jnp.dot(lambdas_gc, gc_stack) / 1000.0
+                    - (global_violations @ global_lambdas) / 1000.0
                 )
-                shaped_reward = jnp.full(
-                    (self.num_agents,), shared_reward, dtype=jnp.float32
+                shaped_rewards = jnp.broadcast_to(
+                    shared_rewards[:, None],
+                    (batch_size, self.num_agents),
                 )
             else:
-                # Per-agent constraints retain local credit assignment. Global
-                # penalties are shared because every policy affects the network.
-                shaped_reward = base_reward - (
-                    ac_stack @ lambdas_ac
-                    + jnp.dot(lambdas_gc, gc_stack)
+                shaped_rewards = base_rewards - (
+                    agent_violations @ local_lambdas
+                    + (global_violations @ global_lambdas)[:, None]
                 ) / 1000.0
 
-            shaped_reward = jax.lax.stop_gradient(shaped_reward)
-            next_obs_stack = stack_agent_obs(next_obs, self.agent_names)
+            # The terminal transition is valid. Rows after it contribute zero
+            # to rewards, GAE, PPO losses, KPIs, and dual updates.
+            valid = c_active
+            shaped_rewards = jnp.where(valid[:, None], shaped_rewards, 0.0)
+            shaped_rewards = jax.lax.stop_gradient(shaped_rewards)
+            discounts = jnp.where(valid, candidate_steps.discount, 0.0)
+            total_costs = jnp.where(
+                valid,
+                jnp.sum(candidate_steps.costs.original_agent, axis=1)
+                + candidate_steps.costs.original_global_extra,
+                0.0,
+            )
+            all_violations = jnp.where(
+                valid[:, None],
+                all_violations,
+                0.0,
+            )
+
+            candidate_local_obs = jnp.stack(
+                [
+                    candidate_steps.observations[name]
+                    for name in self.agent_names
+                ],
+                axis=1,
+            )
+            next_states = select_env_rows(c_active, candidate_states, c_states)
+            next_local_obs = select_env_rows(
+                c_active,
+                candidate_local_obs,
+                c_local_obs,
+            )
+            next_global_obs = select_env_rows(
+                c_active,
+                candidate_steps.global_observation,
+                c_global_obs,
+            )
+            next_active = c_active & ~(
+                candidate_steps.terminated | candidate_steps.truncated
+            )
+
             transition = (
-                c_obs_stack,
+                c_local_obs,
+                c_global_obs,
                 actions,
                 log_probs,
-                shaped_reward,
+                shaped_rewards,
                 values,
-                dones["__all__"],
+                discounts,
+                valid,
             )
-            info_data = {
-                "total_cost_GBP": jnp.sum(infos["original"]["agent_costs_GBP"]),
-                "all_vio": all_vio,  # (n_constraints,)
+            step_metrics = {
+                "total_cost_GBP": total_costs,
+                "all_vio": all_violations,
             }
-            return (next_obs_stack, next_state, c_rng), (transition, info_data)
+            next_carry = (
+                next_states,
+                next_local_obs,
+                next_global_obs,
+                next_active,
+                next_rngs,
+            )
+            return next_carry, (transition, step_metrics)
 
         next_time_indices = episode_next_time_indices(
             num_steps=self.episode_length,
             episode_length=self.episode_length,
         )
-        (final_obs_stack, _, _), (transitions, info_data) = jax.lax.scan(
+        carry = (states, local_observations, global_observations, active, scan_keys)
+        final_carry, (transitions, step_metrics) = jax.lax.scan(
             step_fn,
-            (obs_stack, state, k2),
+            carry,
             next_time_indices,
         )
+        _, final_local_obs, final_global_obs, _, _ = final_carry
 
-        final_critic_obs = make_critic_obs(
-            final_obs_stack,
-            self.policy_variant,
-            self.device_type_one_hot,
+        final_model_output = batched_model(
+            params,
+            final_local_obs,
+            final_global_obs,
         )
-        if is_discrete:
-            _, final_values = self.model.apply(
-                params, final_obs_stack, final_critic_obs
-            )
-        else:
-            _, final_values, _ = self.model.apply(
-                params, final_obs_stack, final_critic_obs
-            )
+        final_values = final_model_output[1]
 
+        # Convert scan-major arrays from (T, B, ...) to (B, T, ...).
+        transitions = jax.tree.map(lambda value: jnp.swapaxes(value, 0, 1), transitions)
+        step_metrics = jax.tree.map(
+            lambda value: jnp.swapaxes(value, 0, 1),
+            step_metrics,
+        )
         (
-            obs_traj,
+            local_obs_traj,
+            global_obs_traj,
             actions_traj,
             log_probs_traj,
             rewards_traj,
             values_traj,
-            dones_traj,
+            discounts_traj,
+            valid_traj,
         ) = transitions
         return (
-            obs_traj,
+            local_obs_traj,
+            global_obs_traj,
             actions_traj,
             log_probs_traj,
             rewards_traj,
             values_traj,
-            dones_traj,
+            discounts_traj,
+            valid_traj,
             final_values,
-            info_data,
+            step_metrics,
         )
 
-    def _compute_gae(self, rewards, values, dones, final_values):
+    def _compute_gae(self, rewards, values, discounts, valid, final_values):
         config = self.config
 
         def _per_agent_gae(agent_rewards, agent_values, agent_final_val):
             def _get_advantages(gae_and_next_value, t_data):
                 gae, next_value = gae_and_next_value
-                reward, value, done = t_data
-                delta = reward + config.gamma * next_value * (1 - done) - value
-                gae = delta + config.gamma * config.gae_lambda * (1 - done) * gae
+                reward, value, discount, is_valid = t_data
+                delta = reward + config.gamma * discount * next_value - value
+                gae = delta + config.gamma * config.gae_lambda * discount * gae
+                gae = jnp.where(is_valid, gae, 0.0)
                 return (gae, value), gae
 
             _, advantages = jax.lax.scan(
                 _get_advantages,
                 (jnp.zeros_like(agent_final_val, dtype=jnp.float32), agent_final_val),
-                (agent_rewards, agent_values, dones),
+                (agent_rewards, agent_values, discounts, valid),
                 reverse=True,
                 unroll=8,
             )
-            return advantages, advantages + agent_values
+            targets = jnp.where(valid, advantages + agent_values, 0.0)
+            return advantages, targets
 
         return jax.vmap(_per_agent_gae, in_axes=(1, 1, 0), out_axes=(1, 1))(
             rewards, values, final_values
@@ -601,31 +743,46 @@ class MARLTrainer:
         params,
         opt_state,
         rng_key,
-        obs_flat,
+        local_obs_flat,
+        global_obs_flat,
         actions_flat,
         old_log_probs_flat,
         advantages_flat,
         targets_flat,
         old_values_flat,
+        valid_flat,
     ):
         config = self.config
         is_discrete = self.action_type == "discrete"
-        batch_size_total = obs_flat.shape[0]
-        num_minibatches = config.num_minibatches
+        batch_size_total = local_obs_flat.shape[0]
+        num_minibatches = int(config.num_minibatches)
+        if num_minibatches <= 0:
+            raise ValueError("num_minibatches must be a positive integer.")
+        if num_minibatches > batch_size_total:
+            raise ValueError(
+                "num_minibatches cannot exceed the flattened rollout size."
+            )
+        if batch_size_total % num_minibatches != 0:
+            raise ValueError(
+                "episodes_per_batch * num_envstep_per_update must be "
+                "divisible by num_minibatches."
+            )
         minibatch_size = batch_size_total // num_minibatches
 
-        def _loss_fn(p, obs_mb, act_mb, old_lp_mb, adv_mb, tgt_mb, old_val_mb):
-            def _apply_with_critic_obs(obs):
-                critic_obs = make_critic_obs(
-                    obs,
-                    self.policy_variant,
-                    self.device_type_one_hot,
-                )
-                return self.model.apply(p, obs, critic_obs)
-
-            batched_apply = jax.vmap(_apply_with_critic_obs)
+        def _loss_fn(
+            p,
+            local_obs_mb,
+            global_obs_mb,
+            act_mb,
+            old_lp_mb,
+            adv_mb,
+            tgt_mb,
+            old_val_mb,
+            valid_mb,
+        ):
+            batched_apply = jax.vmap(self._apply_model, in_axes=(None, 0, 0))
             if is_discrete:
-                logits, values = batched_apply(obs_mb)
+                logits, values = batched_apply(p, local_obs_mb, global_obs_mb)
 
                 def _lp_ent(logit, action):
                     log_softmax = jax.nn.log_softmax(logit)
@@ -635,7 +792,11 @@ class MARLTrainer:
 
                 log_probs, entropies = jax.vmap(jax.vmap(_lp_ent))(logits, act_mb)
             else:
-                action_means, values, log_stds = batched_apply(obs_mb)
+                action_means, values, log_stds = batched_apply(
+                    p,
+                    local_obs_mb,
+                    global_obs_mb,
+                )
 
                 def _lp_ent(mean, log_std, action):
                     return (
@@ -647,75 +808,140 @@ class MARLTrainer:
                     action_means, log_stds, act_mb
                 )
 
-            ratio = jnp.exp(log_probs - old_lp_mb)
-            if self.policy_variant == "mappo_homo":
-                adv_mean = adv_mb.mean()
-                adv_std = adv_mb.std()
-            else:
-                adv_mean = adv_mb.mean(axis=0, keepdims=True)
-                adv_std = adv_mb.std(axis=0, keepdims=True)
-            adv_mb = (adv_mb - adv_mean) / (adv_std + 1e-8)
-
-            loss_a1 = ratio * adv_mb
-            loss_a2 = (
-                jnp.clip(ratio, 1.0 - config.clip_eps, 1.0 + config.clip_eps) * adv_mb
+            valid_by_agent = valid_mb[:, None]
+            log_prob_delta = jnp.where(
+                valid_by_agent,
+                log_probs - old_lp_mb,
+                0.0,
             )
-            loss_actor = -jnp.minimum(loss_a1, loss_a2).mean()
+            ratio = jnp.exp(log_prob_delta)
+            if self.policy_variant == "mappo_homo":
+                adv_mean = masked_mean(adv_mb, valid_mb)
+                adv_variance = masked_mean(
+                    jnp.square(adv_mb - adv_mean),
+                    valid_mb,
+                )
+            else:
+                adv_mean = jax.vmap(
+                    lambda agent_adv: masked_mean(agent_adv, valid_mb),
+                    in_axes=1,
+                )(adv_mb)
+                adv_variance = jax.vmap(
+                    lambda agent_adv, mean: masked_mean(
+                        jnp.square(agent_adv - mean),
+                        valid_mb,
+                    ),
+                    in_axes=(1, 0),
+                )(adv_mb, adv_mean)
+            normalised_advantages = jnp.where(
+                valid_by_agent,
+                (adv_mb - adv_mean) / (jnp.sqrt(adv_variance) + 1e-8),
+                0.0,
+            )
+
+            loss_a1 = ratio * normalised_advantages
+            loss_a2 = (
+                jnp.clip(ratio, 1.0 - config.clip_eps, 1.0 + config.clip_eps)
+                * normalised_advantages
+            )
+            loss_actor = -masked_mean(jnp.minimum(loss_a1, loss_a2), valid_mb)
 
             value_pred_clipped = old_val_mb + (values - old_val_mb).clip(
                 -config.clip_eps, config.clip_eps
             )
-            value_loss = (
-                0.5
-                * jnp.maximum(
+            value_loss = 0.5 * masked_mean(
+                jnp.maximum(
                     jnp.square(values - tgt_mb),
                     jnp.square(value_pred_clipped - tgt_mb),
-                ).mean()
+                ),
+                valid_mb,
             )
-            entropy = entropies.mean()
+            entropy = masked_mean(entropies, valid_mb)
+            mean_ratio = masked_mean(ratio, valid_mb)
             total_loss = (
                 loss_actor + config.vf_coef * value_loss - config.ent_coef * entropy
             )
-            return total_loss, (loss_actor, value_loss, entropy, ratio.mean())
+            return total_loss, (loss_actor, value_loss, entropy, mean_ratio)
 
         def _update_minibatch(carry, minibatch):
-            params_inner, opt_state_inner = carry
-            obs_mb, act_mb, old_lp_mb, adv_mb, tgt_mb, old_val_mb = minibatch
-            (total_loss, aux), grads = jax.value_and_grad(_loss_fn, has_aux=True)(
-                params_inner, obs_mb, act_mb, old_lp_mb, adv_mb, tgt_mb, old_val_mb
+            (
+                local_obs_mb,
+                global_obs_mb,
+                act_mb,
+                old_lp_mb,
+                adv_mb,
+                tgt_mb,
+                old_val_mb,
+                valid_mb,
+            ) = minibatch
+
+            def apply_update(current):
+                params_inner, opt_state_inner = current
+                (total_loss, aux), grads = jax.value_and_grad(
+                    _loss_fn, has_aux=True
+                )(
+                    params_inner,
+                    local_obs_mb,
+                    global_obs_mb,
+                    act_mb,
+                    old_lp_mb,
+                    adv_mb,
+                    tgt_mb,
+                    old_val_mb,
+                    valid_mb,
+                )
+                updates, next_opt_state = self.tx.update(
+                    grads, opt_state_inner, params_inner
+                )
+                next_params = optax.apply_updates(params_inner, updates)
+                return (next_params, next_opt_state), (
+                    total_loss,
+                    *aux,
+                    jnp.asarray(1.0, dtype=jnp.float32),
+                )
+
+            def skip_update(current):
+                zero = jnp.asarray(0.0, dtype=jnp.float32)
+                return current, (zero, zero, zero, zero, zero, zero)
+
+            return jax.lax.cond(
+                jnp.any(valid_mb),
+                apply_update,
+                skip_update,
+                carry,
             )
-            updates, new_opt_state = self.tx.update(
-                grads, opt_state_inner, params_inner
-            )
-            new_params = optax.apply_updates(params_inner, updates)
-            return (new_params, new_opt_state), (total_loss, *aux)
 
         def _update_epoch(carry, epoch_rng):
             params_inner, opt_state_inner = carry
             permutation = jax.random.permutation(epoch_rng, batch_size_total)
 
             def _shuffle_and_split(x):
-                return x[permutation][: num_minibatches * minibatch_size].reshape(
+                return x[permutation].reshape(
                     (num_minibatches, minibatch_size) + x.shape[1:]
                 )
 
             minibatches = tuple(
                 _shuffle_and_split(x)
                 for x in (
-                    obs_flat,
+                    local_obs_flat,
+                    global_obs_flat,
                     actions_flat,
                     old_log_probs_flat,
                     advantages_flat,
                     targets_flat,
                     old_values_flat,
+                    valid_flat,
                 )
             )
             (params_inner, opt_state_inner), mb_metrics = jax.lax.scan(
                 _update_minibatch, (params_inner, opt_state_inner), minibatches
             )
-            return (params_inner, opt_state_inner), jax.tree_util.tree_map(
-                jnp.mean, mb_metrics
+            valid_minibatches = mb_metrics[-1]
+            metrics = tuple(
+                masked_mean(values, valid_minibatches)
+                for values in mb_metrics[:-1]
             )
+            return (params_inner, opt_state_inner), metrics
 
         epoch_rngs = jax.random.split(rng_key, config.ppo_epochs)
         (final_params, final_opt_state), epoch_metrics = jax.lax.scan(
@@ -741,18 +967,14 @@ class MARLTrainer:
             "lambdas": jnp.maximum(0.0, dual_state["lambdas"] + self.lrs * mean_vios)
         }
 
-    def _collect_batch(self, params, rng_key, dual_state, episode_batch):
-        batch_size = int(self.config.episodes_per_batch)
-        batch_keys = jax.random.split(rng_key, batch_size)
-        return jax.vmap(self._single_episode_rollout, in_axes=(None, 0, None, 0))(
-            params,
-            batch_keys,
-            dual_state,
-            episode_batch,
+    def _batch_gae(self, rewards, values, discounts, valid, final_values):
+        return jax.vmap(self._compute_gae)(
+            rewards,
+            values,
+            discounts,
+            valid,
+            final_values,
         )
-
-    def _batch_gae(self, rewards, values, dones, final_values):
-        return jax.vmap(self._compute_gae)(rewards, values, dones, final_values)
 
     def train(self):
         config = self.config
@@ -764,19 +986,38 @@ class MARLTrainer:
         warmup_rollout = self._collect_batch_jit(
             self.params, warmup_rng1, self.dual_state, warmup_batch
         )
-        obs_w, act_w, lp_w, rew_w, val_w, done_w, fv_w, vio_w = warmup_rollout
-        adv_w, tgt_w = self._batch_gae_jit(rew_w, val_w, done_w, fv_w)
+        (
+            local_obs_w,
+            global_obs_w,
+            act_w,
+            lp_w,
+            rew_w,
+            val_w,
+            discount_w,
+            valid_w,
+            fv_w,
+            metrics_w,
+        ) = warmup_rollout
+        adv_w, tgt_w = self._batch_gae_jit(
+            rew_w,
+            val_w,
+            discount_w,
+            valid_w,
+            fv_w,
+        )
         BT_w = config.episodes_per_batch * self.episode_length
         warmup_update_result = self._ppo_update_epochs_jit(
             self.params,
             self.opt_state,
             warmup_rng2,
-            obs_w.reshape((BT_w,) + obs_w.shape[2:]),
+            local_obs_w.reshape((BT_w,) + local_obs_w.shape[2:]),
+            global_obs_w.reshape((BT_w,) + global_obs_w.shape[2:]),
             act_w.reshape((BT_w,) + act_w.shape[2:]),
             lp_w.reshape((BT_w,) + lp_w.shape[2:]),
             adv_w.reshape((BT_w,) + adv_w.shape[2:]),
             tgt_w.reshape((BT_w,) + tgt_w.shape[2:]),
             val_w.reshape((BT_w,) + val_w.shape[2:]),
+            valid_w.reshape((BT_w,)),
         )
         warmup_result = self._dual_update_step_jit(
             self.dual_state,
@@ -786,14 +1027,16 @@ class MARLTrainer:
         del (
             warmup_batch,
             warmup_rollout,
-            obs_w,
+            local_obs_w,
+            global_obs_w,
             act_w,
             lp_w,
             rew_w,
             val_w,
-            done_w,
+            discount_w,
+            valid_w,
             fv_w,
-            vio_w,
+            metrics_w,
             adv_w,
             tgt_w,
             warmup_update_result,
@@ -837,37 +1080,54 @@ class MARLTrainer:
                     self.rng, collect_rng = jax.random.split(self.rng)
                     rollout_batch = self._next_episode_batch()
                     (
-                        obs_traj,
+                        local_obs_traj,
+                        global_obs_traj,
                         actions_traj,
                         log_probs_traj,
                         rewards_traj,
                         values_traj,
-                        dones_traj,
+                        discounts_traj,
+                        valid_traj,
                         final_values,
-                        info_data,
+                        step_metrics,
                     ) = self._collect_batch_jit(
                         self.params, collect_rng, self.dual_state, rollout_batch
                     )
 
-                    # info_data shapes after vmap+scan: (batch, episode) or (batch, episode, C)
-                    cost_traj = info_data["total_cost_GBP"]  # (batch, episode)
-                    all_vio_traj = info_data[
-                        "all_vio"
-                    ]  # (batch, episode, n_constraints)
+                    # float32 (B, T) and float32 (B, T, C_a + C_g).
+                    cost_traj = step_metrics["total_cost_GBP"]
+                    all_vio_traj = step_metrics["all_vio"]
 
-                    mean_cost = jnp.mean(jnp.sum(cost_traj, axis=1))
-                    # Sum over episode, mean over batch, normalize by device count.
+                    # Preserve cumulative-episode KPI semantics while excluding
+                    # fixed-shape filler rows after task termination.
+                    valid_float = valid_traj.astype(jnp.float32)
+                    mean_cost = jnp.mean(jnp.sum(cost_traj * valid_float, axis=1))
                     mean_vios = (
-                        jnp.mean(jnp.sum(all_vio_traj, axis=1), axis=0)
+                        jnp.mean(
+                            jnp.sum(
+                                all_vio_traj * valid_float[..., None],
+                                axis=1,
+                            ),
+                            axis=0,
+                        )
                         / self.constraint_denoms
-                    )  # (n_constraints,)
+                    )  # float32 (C_a + C_g,)
 
                     advantages, targets = self._batch_gae_jit(
-                        rewards_traj, values_traj, dones_traj, final_values
+                        rewards_traj,
+                        values_traj,
+                        discounts_traj,
+                        valid_traj,
+                        final_values,
                     )
 
                     BT = config.episodes_per_batch * self.episode_length
-                    obs_flat = obs_traj.reshape((BT,) + obs_traj.shape[2:])
+                    local_obs_flat = local_obs_traj.reshape(
+                        (BT,) + local_obs_traj.shape[2:]
+                    )
+                    global_obs_flat = global_obs_traj.reshape(
+                        (BT,) + global_obs_traj.shape[2:]
+                    )
                     actions_flat = actions_traj.reshape((BT,) + actions_traj.shape[2:])
                     log_probs_flat = log_probs_traj.reshape(
                         (BT,) + log_probs_traj.shape[2:]
@@ -875,6 +1135,7 @@ class MARLTrainer:
                     advantages_flat = advantages.reshape((BT,) + advantages.shape[2:])
                     targets_flat = targets.reshape((BT,) + targets.shape[2:])
                     old_values_flat = values_traj.reshape((BT,) + values_traj.shape[2:])
+                    valid_flat = valid_traj.reshape((BT,))
 
                     self.rng, ppo_rng = jax.random.split(self.rng)
                     (
@@ -889,12 +1150,14 @@ class MARLTrainer:
                         self.params,
                         self.opt_state,
                         ppo_rng,
-                        obs_flat,
+                        local_obs_flat,
+                        global_obs_flat,
                         actions_flat,
                         log_probs_flat,
                         advantages_flat,
                         targets_flat,
                         old_values_flat,
+                        valid_flat,
                     )
 
                     history["cost"].append(mean_cost)
@@ -922,24 +1185,29 @@ class MARLTrainer:
                         )
                     del (
                         rollout_batch,
-                        obs_traj,
+                        local_obs_traj,
+                        global_obs_traj,
                         actions_traj,
                         log_probs_traj,
                         rewards_traj,
                         values_traj,
-                        dones_traj,
+                        discounts_traj,
+                        valid_traj,
                         final_values,
-                        info_data,
+                        step_metrics,
                         cost_traj,
                         all_vio_traj,
+                        valid_float,
                         advantages,
                         targets,
-                        obs_flat,
+                        local_obs_flat,
+                        global_obs_flat,
                         actions_flat,
                         log_probs_flat,
                         advantages_flat,
                         targets_flat,
                         old_values_flat,
+                        valid_flat,
                     )
 
                 self.dual_state = self._dual_update_step_jit(self.dual_state, mean_vios)

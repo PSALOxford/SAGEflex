@@ -13,8 +13,7 @@ import jax.numpy as jnp
 
 from ..data.profile_data import AGENT_DATA_GROUP, flatten_config_devices
 from ..data.providers import BaseEpisodeProvider
-from ..jaxmarl_util.multi_agent_env import MultiAgentEnv
-from ..jaxmarl_util.spaces import Box
+from ..jaxmarl_util.spaces import Box, Discrete, MultiDiscrete, Space
 from .device_catalog import ConstraintSpec, DeviceSpec
 from .logic import (
     AccountingOutput,
@@ -27,6 +26,15 @@ from .logic import (
     TransitionContext,
 )
 from .layout import AgentDeviceLayout, AgentDeviceMapping, DeviceBatchPlan
+from .types import (
+    ArraySpec,
+    ConstraintValues,
+    EnvState,
+    StepCosts,
+    TimeStep,
+    array_spec,
+    tree_specs,
+)
 
 
 EpisodeStep: TypeAlias = dict[str, dict[str, chex.Array]]
@@ -38,24 +46,6 @@ STANDARD_PHYSICAL_STATE_FIELDS = ("soc", "indoor_temp", "gen_p_prev")
 @struct.dataclass
 class EnvParams:
     """Base environment parameters."""
-
-
-@struct.dataclass
-class State:
-    """Minimum state interface used by typed device blocks."""
-
-    t: int
-    step_count: int
-    soc: chex.Array  # float32 (D,)
-    indoor_temp: chex.Array  # float32 (D,)
-    gen_p_prev: chex.Array  # float32 (D,)
-    outdoor_temp: chex.Array  # float32 (D,)
-    demand: chex.Array  # float32 (D,)
-    solar: chex.Array  # float32 (D,)
-    p_imp: chex.Array  # float32 (A,)
-    p_exp: chex.Array  # float32 (A,)
-    episode_length: int
-    user_state: Any
 
 
 class ExogenousStep(NamedTuple):
@@ -100,7 +90,7 @@ class DeviceStep(NamedTuple):
     buffers: StepBuffers
 
 
-class SAGEflexBase(MultiAgentEnv):
+class SAGEflexBase:
     """Common static layout, typed batching, profiles, reset, and observations."""
 
     def __init__(
@@ -127,6 +117,11 @@ class SAGEflexBase(MultiAgentEnv):
         self.network_name = str(network_name)
         self.action_type = str(action_type)
         self.episode_provider = episode_provider
+        self._protocol_specs: tuple[
+            dict[str, ArraySpec],
+            Any,
+            Any,
+        ] | None = None
 
         if self.episode_length <= 0:
             raise ValueError("hours / dt must define a positive episode length.")
@@ -292,6 +287,16 @@ class SAGEflexBase(MultiAgentEnv):
         device_specs: tuple[DeviceSpec, ...],
     ) -> AgentDeviceLayout:
         """Validate grouped config and produce one explicit static layout."""
+        if action_type not in {"continuous", "discrete"}:
+            raise ValueError(
+                "action_type must be exactly 'continuous' or 'discrete', "
+                f"got {action_type!r}."
+            )
+        if type(action_nbins) is not int or action_nbins < 2:
+            raise ValueError(
+                "action_nbins must be an integer greater than or equal to 2."
+            )
+
         specs_by_type = {spec.type_name: spec for spec in device_specs}
         if len(specs_by_type) != len(device_specs):
             raise ValueError(
@@ -362,12 +367,35 @@ class SAGEflexBase(MultiAgentEnv):
                 device_config["device_name"] = device_name
                 device_idx = len(device_configs)
                 if spec.controllable:
-                    device_config["action_type"] = device_config.get(
+                    device_action_type = device_config.get(
                         "action_type", action_type
                     )
-                    device_config["action_nbins"] = device_config.get(
+                    if device_action_type != action_type:
+                        raise ValueError(
+                            f"agent_configs[{agent_idx}].devices[{local_idx}] "
+                            f"action_type={device_action_type!r} must match the "
+                            f"environment action_type={action_type!r}."
+                        )
+                    device_action_nbins = device_config.get(
                         "action_nbins", action_nbins
                     )
+                    if (
+                        type(device_action_nbins) is not int
+                        or device_action_nbins < 2
+                    ):
+                        raise ValueError(
+                            f"agent_configs[{agent_idx}].devices[{local_idx}] "
+                            "action_nbins must be an integer greater than or "
+                            "equal to 2."
+                        )
+                    if device_action_nbins != action_nbins:
+                        raise ValueError(
+                            f"agent_configs[{agent_idx}].devices[{local_idx}] "
+                            f"action_nbins={device_action_nbins} must match the "
+                            f"environment action_nbins={action_nbins}."
+                        )
+                    device_config["action_type"] = action_type
+                    device_config["action_nbins"] = action_nbins
                     action_dim = int(device_config.get("action_dim", 1))
                     if action_dim != 1:
                         raise ValueError(
@@ -811,7 +839,7 @@ class SAGEflexBase(MultiAgentEnv):
 
     def _step_network(
         self,
-        state: State,
+        state: EnvState,
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
     ) -> NetworkStep:
@@ -822,15 +850,76 @@ class SAGEflexBase(MultiAgentEnv):
     # Shared typed execution and grouped accounting
     # ------------------------------------------------------------------
 
-    def standard_action_spaces(self) -> dict[str, Box]:
-        """Return one flat action vector per logical agent."""
-        return {
-            agent: Box(-1, 1, (self.agent_action_dims[agent_idx],))
-            for agent_idx, agent in enumerate(self.agents)
-        }
+    def standard_action_spaces(self) -> dict[str, Space]:
+        """Return the actual flat action domain exposed by each agent."""
+        action_spaces: dict[str, Space] = {}
+        for agent_idx, agent in enumerate(self.agents):
+            component_spaces = tuple(
+                self.all_device_instances[device_idx].get_action_space()
+                for device_idx in self.agent_controllable_device_indices[agent_idx]
+            )
+            if self.action_type == "continuous":
+                if any(
+                    not isinstance(space, Box)
+                    or space.shape != (1,)
+                    or jnp.dtype(space.dtype) != jnp.float32
+                    or space.low != -1.0
+                    or space.high != 1.0
+                    for space in component_spaces
+                ):
+                    raise TypeError(
+                        "Standard continuous control requires one float32 "
+                        "Box[-1, 1] scalar per controllable device owned by "
+                        f"{agent!r}."
+                    )
+                action_spaces[agent] = Box(
+                    -1.0,
+                    1.0,
+                    (len(component_spaces),),
+                    dtype=jnp.float32,
+                )
+            elif self.action_type == "discrete":
+                if any(
+                    not isinstance(space, Discrete)
+                    for space in component_spaces
+                ):
+                    raise TypeError(
+                        "Standard discrete control requires one categorical "
+                        f"scalar per controllable device owned by {agent!r}."
+                    )
+                action_spaces[agent] = MultiDiscrete(
+                    tuple(int(space.n) for space in component_spaces)
+                )
+            else:
+                raise ValueError(
+                    f"Unsupported environment action_type={self.action_type!r}."
+                )
+        return action_spaces
 
     def action_space(self, agent: str) -> Any:
         return self.action_spaces[agent]
+
+    def action_spec(self) -> dict[str, ArraySpec]:
+        """Describe each public action array in configured agent order."""
+        specs: dict[str, ArraySpec] = {}
+        for agent in self.agents:
+            space = self.action_spaces[agent]
+            if not isinstance(space.shape, tuple) or any(
+                type(size) is not int or size < 0 for size in space.shape
+            ):
+                raise TypeError(
+                    f"Action space for {agent!r} must expose a tuple of "
+                    "non-negative integer dimensions."
+                )
+            if not hasattr(space, "dtype"):
+                raise TypeError(
+                    f"Action space for {agent!r} must expose an explicit dtype."
+                )
+            specs[agent] = ArraySpec(
+                shape=space.shape,
+                dtype=jnp.dtype(space.dtype),
+            )
+        return specs
 
     def _build_agent_obs(
         self,
@@ -881,7 +970,7 @@ class SAGEflexBase(MultiAgentEnv):
             )
         return device_actions
 
-    def _run_non_controllable_blocks(self, state: State) -> StepBuffers:
+    def _run_non_controllable_blocks(self, state: EnvState) -> StepBuffers:
         """Run every passive plan and initialize float32 ``(D, ...)`` buffers."""
         net_load = jnp.zeros((self.num_devices,), dtype=jnp.float32)
         if self.passive_device_batch_plans:
@@ -973,7 +1062,7 @@ class SAGEflexBase(MultiAgentEnv):
 
     def _run_controllable_blocks(
         self,
-        state: State,
+        state: EnvState,
         raw_action_batch: jnp.ndarray,
         buffers: StepBuffers,
     ) -> DeviceStep:
@@ -1072,7 +1161,7 @@ class SAGEflexBase(MultiAgentEnv):
 
     def _step_devices(
         self,
-        state: State,
+        state: EnvState,
         actions: dict[str, chex.Array],
     ) -> DeviceStep:
         """Execute passive then controllable batches in catalog protocol order."""
@@ -1082,7 +1171,7 @@ class SAGEflexBase(MultiAgentEnv):
 
     def _aggregate_agent_step(
         self,
-        state: State,
+        state: EnvState,
         buffers: StepBuffers,
     ) -> AgentStepMetrics:
         """Aggregate load, local cost, and all constraints with one scatter-add."""
@@ -1255,6 +1344,19 @@ class SAGEflexBase(MultiAgentEnv):
                 f"{array.dtype} {array.shape}."
             )
 
+    @staticmethod
+    def _require_int32_shape(
+        value: chex.Array,
+        name: str,
+        shape: tuple[int, ...],
+    ) -> None:
+        array = jnp.asarray(value)
+        if array.dtype != jnp.int32 or array.shape != shape:
+            raise ValueError(
+                f"{name} must have dtype int32 and shape {shape}; received "
+                f"{array.dtype} {array.shape}."
+            )
+
     def _validate_accounting(self, accounting: AccountingOutput) -> None:
         """Validate the fixed trainer-facing cost and constraint schema."""
         if not isinstance(accounting, AccountingOutput):
@@ -1396,14 +1498,12 @@ class SAGEflexBase(MultiAgentEnv):
 
     def _validate_transition(
         self,
-        previous_state: State,
+        previous_state: EnvState,
         transition: CoreTransition,
     ) -> None:
-        """Validate the stable boundary required by JIT, scan, and trainers."""
+        """Validate the boundary returned by statically selected logic."""
         if not isinstance(transition, CoreTransition):
-            raise TypeError(
-                "EnvLogic.transition must return CoreTransition."
-            )
+            raise TypeError("EnvLogic.transition must return CoreTransition.")
         previous_state_signature = self._tree_signature(
             previous_state, "previous state"
         )
@@ -1424,122 +1524,133 @@ class SAGEflexBase(MultiAgentEnv):
         for agent, reward in transition.rewards.items():
             self._require_float32_shape(reward, f"reward[{agent!r}]", ())
 
-        expected_done_keys = {*self.agents, "__all__"}
-        if set(transition.dones) != expected_done_keys:
-            raise ValueError(
-                "Dones must have every agent key and '__all__' exactly."
-            )
-        for name, done in transition.dones.items():
-            value = jnp.asarray(done)
-            if value.dtype != jnp.bool_ or value.shape != ():
-                raise ValueError(f"done[{name!r}] must be a scalar bool.")
-
-        if set(transition.infos) != {"normalised", "original", "margins"}:
-            raise ValueError(
-                "Transition infos must contain exactly 'normalised', "
-                "'original', and 'margins'; evaluation telemetry belongs in "
-                "step_with_telemetry()."
-            )
-        normalised = transition.infos["normalised"]
-        original = transition.infos["original"]
-        expected_section_keys = {
-            "agent_costs",
-            "agent_constraints",
-            "global_cost_extra",
-            "global_constraints",
-        }
-        expected_original_keys = {
-            "agent_costs_GBP",
-            "agent_constraints",
-            "global_cost_extra_GBP",
-            "global_constraints",
-        }
-        if (
-            set(normalised) != expected_section_keys
-            or set(original) != expected_original_keys
-        ):
-            raise ValueError(
-                "Transition infos do not match the fixed accounting schema."
-            )
-        public_accounting = AccountingOutput(
-            rewards=jnp.stack(
-                [transition.rewards[agent] for agent in self.agents]
-            ),
-            normalised_agent_costs=normalised["agent_costs"],
-            raw_agent_costs=original["agent_costs_GBP"],
-            normalised_agent_constraints=normalised["agent_constraints"],
-            raw_agent_constraints=original["agent_constraints"],
-            normalised_global_cost_extra=normalised["global_cost_extra"],
-            raw_global_cost_extra=original["global_cost_extra_GBP"],
-            normalised_global_constraints=normalised["global_constraints"],
-            raw_global_constraints=original["global_constraints"],
+        self._validate_costs(transition.costs)
+        self._validate_constraints(transition.constraints)
+        self._require_bool_shape(transition.terminated, "terminated", ())
+        self._tree_signature(
+            transition.telemetry_context, "telemetry_context"
         )
-        self._validate_accounting(public_accounting)
-        self._validate_margin_infos(transition.infos["margins"])
 
-    def _validate_margin_infos(self, margins: dict[str, Any]) -> None:
-        """Validate the fixed signed-margin schema exposed to learners."""
-        if set(margins) != {"normalised", "original", "applicability"}:
-            raise ValueError(
-                "margins must contain exactly 'normalised', 'original', and "
-                "'applicability'."
+    def _validate_costs(self, costs: StepCosts) -> None:
+        """Require the fixed float32 cost shapes consumed by learners."""
+        if not isinstance(costs, StepCosts):
+            raise TypeError("CoreTransition.costs must be StepCosts.")
+        agent_shape = (self.num_agents,)
+        self._require_float32_shape(
+            costs.normalised_agent, "normalised_agent costs", agent_shape
+        )
+        self._require_float32_shape(
+            costs.original_agent, "original_agent costs", agent_shape
+        )
+        self._require_float32_shape(
+            costs.normalised_global_extra,
+            "normalised_global_extra cost",
+            (),
+        )
+        self._require_float32_shape(
+            costs.original_global_extra, "original_global_extra cost", ()
+        )
+
+    def _validate_constraints(self, values: ConstraintValues) -> None:
+        """Require exact names, dtypes, and axes for every constraint field."""
+        if not isinstance(values, ConstraintValues):
+            raise TypeError(
+                "CoreTransition.constraints must be ConstraintValues."
             )
-        for section_name in ("normalised", "original", "applicability"):
-            section = margins[section_name]
-            if set(section) != {"agent_constraints", "global_constraints"}:
-                raise ValueError(
-                    f"margins[{section_name!r}] must contain exactly "
-                    "'agent_constraints' and 'global_constraints'."
-                )
-
-        normalised = margins["normalised"]
-        original = margins["original"]
-        applicability = margins["applicability"]
-        expected_agent_names = set(self.agent_constraint_names)
-        expected_raw_agent_names = {
+        normalised_agent_names = set(self.agent_constraint_names)
+        raw_agent_names = {
             constraint.raw_name for constraint in self.agent_constraint_specs
         }
-        expected_global_names = set(self.global_constraint_names)
-        expected_raw_global_names = set(
-            self.global_constraint_original_names.values()
+        normalised_global_names = set(self.global_constraint_names)
+        raw_global_names = set(self.global_constraint_original_names.values())
+        expected_names = (
+            (values.normalised_agent_violations, normalised_agent_names),
+            (values.raw_agent_violations, raw_agent_names),
+            (values.normalised_global_violations, normalised_global_names),
+            (values.raw_global_violations, raw_global_names),
+            (values.normalised_agent_margins, normalised_agent_names),
+            (values.raw_agent_margins, raw_agent_names),
+            (values.normalised_global_margins, normalised_global_names),
+            (values.raw_global_margins, raw_global_names),
+            (values.agent_applicability, normalised_agent_names),
+            (values.global_applicability, normalised_global_names),
         )
-        if set(normalised["agent_constraints"]) != expected_agent_names:
-            raise ValueError("Normalised agent margin keys do not match the catalog.")
-        if set(original["agent_constraints"]) != expected_raw_agent_names:
-            raise ValueError("Raw agent margin keys do not match the catalog.")
-        if set(applicability["agent_constraints"]) != expected_agent_names:
-            raise ValueError(
-                "Agent margin applicability keys do not match the catalog."
-            )
-        if set(normalised["global_constraints"]) != expected_global_names:
-            raise ValueError("Normalised global margin keys do not match the network.")
-        if set(original["global_constraints"]) != expected_raw_global_names:
-            raise ValueError("Raw global margin keys do not match the network.")
-        if set(applicability["global_constraints"]) != expected_global_names:
-            raise ValueError(
-                "Global margin applicability keys do not match the network."
-            )
+        for mapping, names in expected_names:
+            if set(mapping) != names:
+                raise ValueError(
+                    "Constraint keys do not match the configured static schema; "
+                    f"expected {tuple(sorted(names))}, received "
+                    f"{tuple(sorted(mapping))}."
+                )
 
         agent_shape = (self.num_agents,)
-        for section_name in ("normalised", "original"):
-            section = margins[section_name]
-            for name, value in section["agent_constraints"].items():
+        agent_float_fields = (
+            values.normalised_agent_violations,
+            values.raw_agent_violations,
+            values.normalised_agent_margins,
+            values.raw_agent_margins,
+        )
+        global_float_fields = (
+            values.normalised_global_violations,
+            values.raw_global_violations,
+            values.normalised_global_margins,
+            values.raw_global_margins,
+        )
+        for field in agent_float_fields:
+            for name, value in field.items():
                 self._require_float32_shape(value, name, agent_shape)
-            for name, value in section["global_constraints"].items():
+        for field in global_float_fields:
+            for name, value in field.items():
                 self._require_float32_shape(value, name, ())
-        for name, value in applicability["agent_constraints"].items():
+        for name, value in values.agent_applicability.items():
             self._require_bool_shape(value, name, agent_shape)
-        for name, value in applicability["global_constraints"].items():
+        for name, value in values.global_applicability.items():
             self._require_bool_shape(value, name, ())
+
+    def _global_observation(
+        self, observations: dict[str, chex.Array]
+    ) -> jnp.ndarray:
+        """Concatenate local observations once in configured agent order."""
+        return jnp.concatenate(
+            tuple(observations[agent] for agent in self.agents), axis=0
+        ).astype(jnp.float32)
+
+    def _validate_time_step(self, time_step: TimeStep) -> None:
+        """Validate the complete public reset/step output contract."""
+        if not isinstance(time_step, TimeStep):
+            raise TypeError("reset/step output must be TimeStep.")
+        self._validate_observations(time_step.observations)
+        global_observation = jnp.asarray(time_step.global_observation)
+        expected_size = sum(
+            time_step.observations[agent].shape[0] for agent in self.agents
+        )
+        if (
+            global_observation.dtype != jnp.float32
+            or global_observation.shape != (expected_size,)
+        ):
+            raise ValueError(
+                "global_observation must be one concatenated float32 vector "
+                f"with shape ({expected_size},); received "
+                f"{global_observation.dtype} {global_observation.shape}."
+            )
+        if set(time_step.rewards) != set(self.agents):
+            raise ValueError("TimeStep rewards must match configured agents.")
+        for agent, reward in time_step.rewards.items():
+            self._require_float32_shape(reward, f"reward[{agent!r}]", ())
+        for name in ("first", "terminated", "truncated"):
+            self._require_bool_shape(getattr(time_step, name), name, ())
+        self._require_float32_shape(time_step.discount, "discount", ())
+        self._validate_costs(time_step.costs)
+        self._validate_constraints(time_step.constraints)
 
     def standard_accounting(
         self,
-        previous_state: State,
+        previous_state: EnvState,
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
         network_step: NetworkStep,
-        next_state: State,
+        next_state: EnvState,
     ) -> AccountingOutput:
         """Preserve the built-in objective while making reward authoritative."""
         del previous_state, actions, device_step, next_state
@@ -1563,27 +1674,26 @@ class SAGEflexBase(MultiAgentEnv):
 
     def standard_termination(
         self,
-        previous_state: State,
-        next_state: State,
+        previous_state: EnvState,
+        next_state: EnvState,
         accounting: AccountingOutput,
     ) -> chex.Array:
-        """Terminate all logical agents at the fixed episode horizon."""
-        del previous_state, accounting
-        return next_state.t >= self.episode_length
+        """Return task termination; the core owns horizon truncation."""
+        del previous_state, next_state, accounting
+        return jnp.asarray(False, dtype=jnp.bool_)
 
     def _build_next_state(
         self,
-        state: State,
+        state: EnvState,
         device_step: DeviceStep,
         network_step: NetworkStep,
         next_exogenous: ExogenousStep,
-    ) -> State:
+    ) -> EnvState:
         """Build the common next state before updating the custom user subtree."""
         update = network_step.state_update
         state_updates = device_step.state_updates
         return self._build_state(
             t=state.t + 1,
-            step_count=state.step_count + 1,
             soc=state_updates["soc"],
             indoor_temp=state_updates["indoor_temp"],
             gen_p=state_updates["gen_p_prev"],
@@ -1603,53 +1713,122 @@ class SAGEflexBase(MultiAgentEnv):
             user_state=state.user_state,
         )
 
-    def _build_infos(
+    def _build_constraint_values(
         self,
         accounting: AccountingOutput,
         agent_metrics: AgentStepMetrics,
         network_step: NetworkStep,
-    ) -> dict[str, Any]:
-        """Keep optimisation signals compact and separate from telemetry."""
+    ) -> ConstraintValues:
+        """Build the typed learner constraint payload for one transition."""
         (
             normalised_agent_margins,
             raw_agent_margins,
             agent_applicability,
         ) = self._agent_margin_infos(agent_metrics)
-        return {
-            "normalised": {
-                "agent_costs": accounting.normalised_agent_costs,
-                "agent_constraints": accounting.normalised_agent_constraints,
-                "global_cost_extra": accounting.normalised_global_cost_extra,
-                "global_constraints": accounting.normalised_global_constraints,
-            },
-            "original": {
-                "agent_costs_GBP": accounting.raw_agent_costs,
-                "agent_constraints": accounting.raw_agent_constraints,
-                "global_cost_extra_GBP": accounting.raw_global_cost_extra,
-                "global_constraints": accounting.raw_global_constraints,
-            },
-            "margins": {
-                "normalised": {
-                    "agent_constraints": normalised_agent_margins,
-                    "global_constraints": (
-                        network_step.normalised_constraint_margins
-                    ),
-                },
-                "original": {
-                    "agent_constraints": raw_agent_margins,
-                    "global_constraints": network_step.raw_constraint_margins,
-                },
-                "applicability": {
-                    "agent_constraints": agent_applicability,
-                    "global_constraints": network_step.constraint_applicability,
-                },
-            },
+        return ConstraintValues(
+            normalised_agent_violations=(
+                accounting.normalised_agent_constraints
+            ),
+            raw_agent_violations=accounting.raw_agent_constraints,
+            normalised_global_violations=(
+                accounting.normalised_global_constraints
+            ),
+            raw_global_violations=accounting.raw_global_constraints,
+            normalised_agent_margins=normalised_agent_margins,
+            raw_agent_margins=raw_agent_margins,
+            normalised_global_margins=(
+                network_step.normalised_constraint_margins
+            ),
+            raw_global_margins=network_step.raw_constraint_margins,
+            agent_applicability=agent_applicability,
+            global_applicability=network_step.constraint_applicability,
+        )
+
+    def _zero_constraint_values(self) -> ConstraintValues:
+        """Return reset-time zeros with the configured static constraint tree."""
+        agent_zeros = jnp.zeros((self.num_agents,), dtype=jnp.float32)
+        scalar_zero = jnp.asarray(0.0, dtype=jnp.float32)
+        agent_false = jnp.zeros((self.num_agents,), dtype=jnp.bool_)
+        scalar_false = jnp.asarray(False, dtype=jnp.bool_)
+        normalised_agent = {
+            name: agent_zeros for name in self.agent_constraint_names
         }
+        raw_agent = {
+            constraint.raw_name: agent_zeros
+            for constraint in self.agent_constraint_specs
+        }
+        normalised_global = {
+            name: scalar_zero for name in self.global_constraint_names
+        }
+        raw_global = {
+            raw_name: scalar_zero
+            for raw_name in self.global_constraint_original_names.values()
+        }
+        return ConstraintValues(
+            normalised_agent_violations=normalised_agent,
+            raw_agent_violations=raw_agent,
+            normalised_global_violations=normalised_global,
+            raw_global_violations=raw_global,
+            normalised_agent_margins=normalised_agent,
+            raw_agent_margins=raw_agent,
+            normalised_global_margins=normalised_global,
+            raw_global_margins=raw_global,
+            agent_applicability={
+                name: agent_false for name in self.agent_constraint_names
+            },
+            global_applicability={
+                name: scalar_false for name in self.global_constraint_names
+            },
+        )
+
+    def _finalize_transition(
+        self,
+        previous_state: EnvState,
+        transition: CoreTransition,
+    ) -> CoreTransition:
+        """Apply core-owned time progression before validating public output."""
+        if not isinstance(transition, CoreTransition):
+            raise TypeError("EnvLogic.transition must return CoreTransition.")
+        self._require_int32_shape(previous_state.t, "state.t", ())
+        next_t = previous_state.t + jnp.asarray(1, dtype=jnp.int32)
+        # Time is an environment-boundary value, not a custom logic output.
+        transition = transition._replace(
+            next_state=transition.next_state.replace(t=next_t)
+        )
+        self._validate_transition(previous_state, transition)
+        return transition
+
+    def _time_step_from_transition(
+        self,
+        previous_state: EnvState,
+        transition: CoreTransition,
+    ) -> TimeStep:
+        """Apply the fixed episode boundary to one validated logic result."""
+        completed_actions = previous_state.t + jnp.asarray(1, dtype=jnp.int32)
+        truncated = jnp.asarray(
+            completed_actions >= self.episode_length, dtype=jnp.bool_
+        )
+        ended = jnp.logical_or(transition.terminated, truncated)
+        time_step = TimeStep(
+            observations=transition.observations,
+            global_observation=self._global_observation(
+                transition.observations
+            ),
+            rewards=transition.rewards,
+            first=jnp.asarray(False, dtype=jnp.bool_),
+            terminated=transition.terminated,
+            truncated=truncated,
+            discount=jnp.where(ended, 0.0, 1.0).astype(jnp.float32),
+            costs=transition.costs,
+            constraints=transition.constraints,
+        )
+        self._validate_time_step(time_step)
+        return time_step
 
     def standard_transition(
         self,
         key: chex.PRNGKey,
-        state: State,
+        state: EnvState,
         actions: dict[str, chex.Array],
         next_episode_step: EpisodeStep,
     ) -> CoreTransition:
@@ -1681,12 +1860,12 @@ class SAGEflexBase(MultiAgentEnv):
             next_state,
         )
         self._validate_accounting(accounting)
-        done = jnp.asarray(
+        terminated = jnp.asarray(
             self.env_logic.termination(
                 self, state, next_state, accounting
             )
         )
-        if done.dtype != jnp.bool_ or done.shape != ():
+        if terminated.dtype != jnp.bool_ or terminated.shape != ():
             raise ValueError(
                 "EnvLogic.termination must return a scalar bool."
             )
@@ -1696,14 +1875,22 @@ class SAGEflexBase(MultiAgentEnv):
             agent: accounting.rewards[agent_idx]
             for agent_idx, agent in enumerate(self.agents)
         }
-        dones = {agent: done for agent in self.agents}
-        dones["__all__"] = done
         return CoreTransition(
-            observations=observations,
             next_state=next_state,
+            observations=observations,
             rewards=rewards,
-            dones=dones,
-            infos=self._build_infos(accounting, agent_metrics, network_step),
+            costs=StepCosts(
+                normalised_agent=accounting.normalised_agent_costs,
+                original_agent=accounting.raw_agent_costs,
+                normalised_global_extra=(
+                    accounting.normalised_global_cost_extra
+                ),
+                original_global_extra=accounting.raw_global_cost_extra,
+            ),
+            constraints=self._build_constraint_values(
+                accounting, agent_metrics, network_step
+            ),
+            terminated=terminated,
             telemetry_context=TransitionContext(
                 key=key,
                 previous_state=state,
@@ -1716,49 +1903,39 @@ class SAGEflexBase(MultiAgentEnv):
         )
 
     @partial(jax.jit, static_argnums=(0,))
-    def step_env(
+    def step(
         self,
         key: chex.PRNGKey,
-        state: State,
+        state: EnvState,
         actions: dict[str, chex.Array],
         next_episode_step: EpisodeStep,
-    ) -> tuple[dict, State, dict, dict, dict]:
-        """Execute the selected static transition without telemetry payloads."""
+    ) -> tuple[EnvState, TimeStep]:
+        """Execute one transition without automatic reset or telemetry."""
         transition = self.env_logic.transition(
             self, key, state, actions, next_episode_step
         )
-        self._validate_transition(state, transition)
-        return (
-            transition.observations,
-            transition.next_state,
-            transition.rewards,
-            transition.dones,
-            transition.infos,
+        transition = self._finalize_transition(state, transition)
+        return transition.next_state, self._time_step_from_transition(
+            state, transition
         )
 
     @partial(jax.jit, static_argnums=(0,))
     def step_with_telemetry(
         self,
         key: chex.PRNGKey,
-        state: State,
+        state: EnvState,
         actions: dict[str, chex.Array],
         next_episode_step: EpisodeStep,
-    ) -> tuple[dict, State, dict, dict, dict, dict]:
+    ) -> tuple[EnvState, TimeStep, dict[str, chex.Array]]:
         """Execute one transition and materialise its declared telemetry once."""
         transition = self.env_logic.transition(
             self, key, state, actions, next_episode_step
         )
-        self._validate_transition(state, transition)
+        transition = self._finalize_transition(state, transition)
         telemetry = self.env_logic.telemetry(self, transition)
         self._validate_telemetry(telemetry)
-        return (
-            transition.observations,
-            transition.next_state,
-            transition.rewards,
-            transition.dones,
-            transition.infos,
-            telemetry,
-        )
+        time_step = self._time_step_from_transition(state, transition)
+        return transition.next_state, time_step, telemetry
 
     def standard_telemetry_schema(self) -> tuple[TelemetryField, ...]:
         """Describe evaluation-only leaves; symbolic axes resolve at construction."""
@@ -1820,7 +1997,7 @@ class SAGEflexBase(MultiAgentEnv):
             "reward": jnp.stack(
                 [transition.rewards[agent] for agent in self.agents]
             ),
-            "agent_cost_GBP": transition.infos["original"]["agent_costs_GBP"],
+            "agent_cost_GBP": transition.costs.original_agent,
             "substation_power_kW": next_state.substation_power,
             "v_min_A_pu": next_state.v_min_A,
             "v_max_A_pu": next_state.v_max_A,
@@ -2023,14 +2200,13 @@ class SAGEflexBase(MultiAgentEnv):
             values.append(jnp.asarray(initial, dtype=jnp.float32))
         return tuple(values)
 
-    @partial(jax.jit, static_argnums=(0,))
-    def reset(
+    def _reset_impl(
         self,
         key: chex.PRNGKey,
         episode_step: EpisodeStep,
         init_state_arrays: tuple[chex.Array, ...] | None = None,
-    ) -> tuple[dict[str, chex.Array], Any]:
-        """Build one initial state from compact current-step profiles."""
+    ) -> tuple[EnvState, TimeStep]:
+        """Implement reset once for both compiled execution and static specs."""
         user_state_key, init_state_key = jax.random.split(key)
         if init_state_arrays is None:
             init_state_arrays = self._default_init_state_arrays(key=init_state_key)
@@ -2043,7 +2219,6 @@ class SAGEflexBase(MultiAgentEnv):
         exogenous = self._global_exogenous_from_episode_step(episode_step)
         state = self._build_state(
             t=0,
-            step_count=0,
             soc=physical_state["soc"],
             indoor_temp=physical_state["indoor_temp"],
             gen_p=physical_state["gen_p_prev"],
@@ -2068,22 +2243,107 @@ class SAGEflexBase(MultiAgentEnv):
         self._tree_signature(user_state, "initial user_state")
         state = state.replace(user_state=user_state)
         voltage = jnp.ones((self.num_devices,), dtype=jnp.float32)
-        return self.get_obs(state, voltage), state
+        observations = self.get_obs(state, voltage)
+        agent_zeros = jnp.zeros((self.num_agents,), dtype=jnp.float32)
+        time_step = TimeStep(
+            observations=observations,
+            global_observation=self._global_observation(observations),
+            rewards={
+                agent: agent_zeros[agent_idx]
+                for agent_idx, agent in enumerate(self.agents)
+            },
+            first=jnp.asarray(True, dtype=jnp.bool_),
+            terminated=jnp.asarray(False, dtype=jnp.bool_),
+            truncated=jnp.asarray(False, dtype=jnp.bool_),
+            discount=jnp.asarray(1.0, dtype=jnp.float32),
+            costs=StepCosts(
+                normalised_agent=agent_zeros,
+                original_agent=agent_zeros,
+                normalised_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
+                original_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
+            ),
+            constraints=self._zero_constraint_values(),
+        )
+        self._validate_time_step(time_step)
+        return state, time_step
 
     @partial(jax.jit, static_argnums=(0,))
-    def step(
+    def reset(
         self,
         key: chex.PRNGKey,
-        state: Any,
-        actions: dict[str, chex.Array],
-        next_episode_step: EpisodeStep,
-    ):
-        """Execute one fixed-episode transition without automatic reset."""
-        return self.step_env(key, state, actions, next_episode_step)
+        episode_step: EpisodeStep,
+        init_state_arrays: tuple[chex.Array, ...] | None = None,
+    ) -> tuple[EnvState, TimeStep]:
+        """Build state ``x_0`` and its zero-valued first ``TimeStep``."""
+        return self._reset_impl(key, episode_step, init_state_arrays)
+
+    def _protocol_episode_step(self) -> EpisodeStep:
+        """Build a finite shape-only reset input without reading episode data."""
+        num_agent_sources = len(
+            self.episode_provider.agent_layout["source_ids"]
+        )
+        episode_step: EpisodeStep = {
+            AGENT_DATA_GROUP: {
+                "import_price": jnp.zeros(
+                    (num_agent_sources,), dtype=jnp.float32
+                ),
+                "export_price": jnp.zeros(
+                    (num_agent_sources,), dtype=jnp.float32
+                ),
+            }
+        }
+        profile_signals = {
+            "demand": "demand",
+            "solar": "solar",
+            "heat_pump": "outdoor_temp",
+        }
+        for device_type, signal_name in profile_signals.items():
+            layout = self.episode_provider.device_layouts.get(device_type)
+            if layout is not None:
+                episode_step[device_type] = {
+                    signal_name: jnp.zeros(
+                        (len(layout["source_ids"]),), dtype=jnp.float32
+                    )
+                }
+        return episode_step
+
+    def _get_protocol_specs(
+        self,
+    ) -> tuple[dict[str, ArraySpec], Any, TimeStep]:
+        """Derive reset-output specs eagerly, without provider I/O or JIT."""
+        if self._protocol_specs is None:
+            initial_state = self._default_init_state_arrays(perturb=False)
+            state, time_step = self._reset_impl(
+                jax.random.PRNGKey(0),
+                self._protocol_episode_step(),
+                initial_state,
+            )
+            observation_specs = {
+                agent: array_spec(time_step.observations[agent])
+                for agent in self.agents
+            }
+            self._protocol_specs = (
+                observation_specs,
+                tree_specs(state),
+                tree_specs(time_step),
+            )
+        return self._protocol_specs
+
+    def observation_spec(self) -> dict[str, ArraySpec]:
+        """Return reset-derived local observation specs in agent order."""
+        return dict(self._get_protocol_specs()[0])
+
+    def state_spec(self) -> Any:
+        """Return the reset-derived state PyTree with ``ArraySpec`` leaves."""
+        return self._get_protocol_specs()[1]
+
+    def time_step_spec(self) -> TimeStep:
+        """Return the reset-derived ``TimeStep`` tree with ``ArraySpec`` leaves."""
+        return self._get_protocol_specs()[2]
 
     def get_obs(
         self,
-        state: State,
+        state: EnvState,
         voltage_obs: chex.Array,
     ) -> dict[str, chex.Array]:
         """Apply and validate the statically selected observation model."""
@@ -2095,7 +2355,7 @@ class SAGEflexBase(MultiAgentEnv):
 
     def standard_observation(
         self,
-        state: State,
+        state: EnvState,
         voltage_obs: chex.Array,
     ) -> dict[str, chex.Array]:
         """Build eight float32 features per controllable device."""

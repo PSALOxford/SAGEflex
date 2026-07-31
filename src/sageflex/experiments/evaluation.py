@@ -15,15 +15,17 @@ from sageflex.algorithms.ippo import (
     init_policy_params,
 )
 from sageflex.algorithms.primal_dual_marl import (
-    actions_to_env_dict,
     MARLPolicy,
     TRAINER_NAME as PRIMAL_DUAL_TRAINER_NAME,
     build_type_signature_one_hot,
     get_active_constraint_weights,
     make_critic_obs,
+)
+from sageflex.algorithms.util import (
+    actions_to_env_dict,
+    slice_episode_step,
     stack_agent_obs,
 )
-from sageflex.algorithms.util import slice_episode_step
 from sageflex.data.runner_support import build_episode_provider
 from sageflex.envs import make_env
 from sageflex.utils.artifacts import build_artifact_stem, build_run_tag, load_model
@@ -32,6 +34,30 @@ from sageflex.viz.rollout_viz_tools import animate_rollout, run_and_plot_rollout
 
 
 OUTPUT_DIR = "outputs"
+
+
+def _build_primal_policy(
+    config: Any,
+    env: Any,
+    agent_names: tuple[str, ...],
+) -> MARLPolicy:
+    """Match training's categorical-bin or continuous-action head width."""
+    if config.action_type == "discrete":
+        action_dim = int(config.action_nbins)
+    else:
+        action_dim = int(env.action_spaces[agent_names[0]].shape[0])
+    return MARLPolicy(
+        num_agents=int(env.num_agents),
+        action_dim=action_dim,
+        action_type=config.action_type,
+        init_log_std=config.init_log_std,
+        policy_variant=getattr(config, "policy_variant", None),
+    )
+
+
+def _greedy_discrete_actions(logits: jax.Array) -> jax.Array:
+    """Return deterministic categorical indices as int32 arrays."""
+    return jnp.argmax(logits, axis=-1).astype(jnp.int32)
 
 
 def run_evaluation(
@@ -78,17 +104,7 @@ def run_evaluation(
         num_agents = int(env.num_agents)
         policy_variant = getattr(config, "policy_variant", None)
         if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
-            action_dims = tuple(
-                int(env.action_spaces[agent].shape[0])
-                for agent in agent_names
-            )
-            model = MARLPolicy(
-                num_agents=num_agents,
-                action_dim=action_dims[0],
-                action_type=config.action_type,
-                init_log_std=config.init_log_std,
-                policy_variant=policy_variant,
-            )
+            model = _build_primal_policy(config, env, agent_names)
             run_tag = build_run_tag(
                 config.env_name,
                 num_agents,
@@ -135,13 +151,17 @@ def run_evaluation(
                 lambda values: values[0],
                 initial_steps,
             )
-            dummy_obs, _ = env.reset(
+            _, dummy_time_step = env.reset(
                 jax.random.PRNGKey(config.seed),
                 episode_step=first_episode_step,
             )
-            dummy_obs_stack = stack_agent_obs(dummy_obs, agent_names)
+            dummy_obs_stack = stack_agent_obs(
+                dummy_time_step.observations,
+                agent_names,
+            )
             dummy_critic_obs = make_critic_obs(
                 dummy_obs_stack,
+                dummy_time_step.global_observation,
                 policy_variant,
                 device_type_one_hot,
             )
@@ -182,13 +202,14 @@ def run_evaluation(
 
         is_discrete = config.action_type == "discrete"
 
-        def action_fn(obs, state, key):
+        def action_fn(time_step, state, key):
             del state
             key, subkey = jax.random.split(key)
-            obs_stack = stack_agent_obs(obs, agent_names)
+            obs_stack = stack_agent_obs(time_step.observations, agent_names)
             if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
                 critic_obs = make_critic_obs(
                     obs_stack,
+                    time_step.global_observation,
                     policy_variant,
                     device_type_one_hot,
                 )
@@ -196,7 +217,7 @@ def run_evaluation(
                     logits, _ = model.apply(params, obs_stack, critic_obs)
                     # Categorical policies emit one scalar action per agent;
                     # the environment boundary expects vectors with shape (A, 1).
-                    actions = jnp.argmax(logits, axis=-1)[:, None]
+                    actions = _greedy_discrete_actions(logits)[:, None]
                 else:
                     action_means, _, _ = model.apply(
                         params,
@@ -208,7 +229,7 @@ def run_evaluation(
                 policy_out = apply_ippo_policy(model, params, obs_stack)
                 if is_discrete:
                     # Logits have shape (A, action_dim, action_nbins).
-                    actions = jnp.argmax(policy_out[0], axis=-1)
+                    actions = _greedy_discrete_actions(policy_out[0])
                 else:
                     actions = jnp.clip(policy_out[0], -1.0, 1.0)
             return actions_to_env_dict(agent_names, actions), subkey

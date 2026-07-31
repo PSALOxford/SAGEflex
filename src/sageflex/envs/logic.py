@@ -9,6 +9,7 @@ import chex
 import jax.numpy as jnp
 
 from .device_catalog import DEVICE_SPECS, DeviceSpec
+from .types import ConstraintValues, StepCosts
 
 
 class NetworkStateUpdate(NamedTuple):
@@ -66,13 +67,21 @@ class TransitionContext(NamedTuple):
 
 
 class CoreTransition(NamedTuple):
-    """Complete pure-JAX transition before optional telemetry is materialised."""
+    """Boundary-incomplete transition produced by an ``EnvLogic``.
 
-    observations: dict[str, chex.Array]
+    Custom transition logic owns task semantics and model outputs. The bound
+    environment always advances ``next_state.t`` by exactly one and derives
+    horizon truncation, discount, and the public
+    :class:`~sageflex.envs.types.TimeStep` from the previous state. A custom
+    hook therefore cannot bypass or accelerate the fixed episode boundary.
+    """
+
     next_state: Any
+    observations: dict[str, chex.Array]
     rewards: dict[str, chex.Array]
-    dones: dict[str, chex.Array]
-    infos: dict[str, Any]
+    costs: StepCosts
+    constraints: ConstraintValues
+    terminated: chex.Array  # bool scalar: task termination only
     telemetry_context: Any
 
 

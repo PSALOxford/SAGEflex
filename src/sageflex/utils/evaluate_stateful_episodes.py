@@ -14,6 +14,7 @@ import pandas as pd
 
 from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
 from sageflex.envs.distnet_env import DistNetEnv
+from sageflex.envs.types import TimeStep
 
 
 def _stack_agent_dict(
@@ -27,9 +28,16 @@ def _stack_agent_dict(
 
 
 ActionFn = Callable[
-    [dict[str, jnp.ndarray], Any, jnp.ndarray],
+    [TimeStep, Any, jnp.ndarray],
     tuple[dict[str, jnp.ndarray], jnp.ndarray],
 ]
+
+
+def _event_frequency(violation_events: int, applicable_events: int) -> float:
+    """Return an event frequency, or zero when the event is never applicable."""
+    if applicable_events == 0:
+        return 0.0
+    return float(violation_events / applicable_events)
 
 
 def run_independent_evaluation(
@@ -95,7 +103,7 @@ def _run_evaluation(
 
     Args:
         env: DistNetEnv in test mode.
-        action_fn: callable(obs, state, key) -> (actions_dict, next_key)
+        action_fn: callable(time_step, state, key) -> (actions_dict, next_key)
         key: JAX PRNG key.
         num_days: number of split episodes to evaluate.
         start_day: day index inside env test split.
@@ -162,6 +170,16 @@ def _run_evaluation(
     episode_length = int(env.episode_length)
     global_constraint_names = tuple(env.global_constraint_names)
     global_constraint_original_names = env.global_constraint_original_names
+    missing_global_mappings = tuple(
+        name
+        for name in global_constraint_names
+        if name not in global_constraint_original_names
+    )
+    if missing_global_mappings:
+        raise ValueError(
+            "Every global constraint requires an explicit raw-name mapping; "
+            f"missing mappings for {missing_global_mappings}."
+        )
     global_original_keys = tuple(
         str(global_constraint_original_names[name])
         for name in global_constraint_names
@@ -177,9 +195,6 @@ def _run_evaluation(
     terminal_constraint_names = tuple(
         constraint.name for constraint in terminal_constraints
     )
-    terminal_raw_keys = tuple(
-        constraint.raw_name for constraint in terminal_constraints
-    )
     primary_global_constraint_name = (
         str(global_constraint_names[0]) if global_constraint_names else ""
     )
@@ -192,15 +207,19 @@ def _run_evaluation(
             day_key, day_init_state = carry
             day_key, reset_key = jax.random.split(day_key)
             initial_step = slice_episode_step(episode_data, 0)
-            obs, state = env.reset(
+            state, time_step = env.reset(
                 reset_key,
                 episode_step=initial_step,
                 init_state_arrays=day_init_state,
             )
 
             def _step(step_carry, next_time_index):
-                curr_obs, curr_state, step_key = step_carry
-                actions_dict, step_key = action_fn(curr_obs, curr_state, step_key)
+                curr_state, curr_time_step, active, step_key = step_carry
+                actions_dict, step_key = action_fn(
+                    curr_time_step,
+                    curr_state,
+                    step_key,
+                )
                 raw_action_batch = _stack_agent_dict(
                     actions_dict, agent_names
                 ).reshape((num_agents, -1))
@@ -210,22 +229,42 @@ def _run_evaluation(
                     episode_data,
                     next_time_index,
                 )
-                (
-                    next_obs,
-                    next_state,
-                    _,
-                    _,
-                    infos,
-                    telemetry,
-                ) = env.step_with_telemetry(
+                candidate_state, candidate_step, telemetry = env.step_with_telemetry(
                     env_step_key, curr_state, actions_dict, next_episode_step
                 )
+                next_state = jax.tree.map(
+                    lambda new, old: jnp.where(active, new, old),
+                    candidate_state,
+                    curr_state,
+                )
+                next_time_step = jax.tree.map(
+                    lambda new, old: jnp.where(active, new, old),
+                    candidate_step,
+                    curr_time_step,
+                )
 
+                # Violations are float32 (C_g,) and float32 (C_t,).
                 global_step_vio = (
                     jnp.stack(
                         [
-                            infos["original"]["global_constraints"][name]
-                            for name in global_original_keys
+                            jnp.where(
+                                candidate_step.constraints.global_applicability[
+                                    normalised_name
+                                ],
+                                candidate_step.constraints.raw_global_violations[
+                                    raw_name
+                                ],
+                                jnp.zeros_like(
+                                    candidate_step.constraints.raw_global_violations[
+                                        raw_name
+                                    ]
+                                ),
+                            )
+                            for normalised_name, raw_name in zip(
+                                global_constraint_names,
+                                global_original_keys,
+                                strict=True,
+                            )
                         ]
                     )
                     if global_original_keys
@@ -235,50 +274,149 @@ def _run_evaluation(
                     jnp.stack(
                         [
                             jnp.sum(
-                                infos["original"]["agent_constraints"][name]
+                                jnp.where(
+                                    candidate_step.constraints.agent_applicability[
+                                        constraint.name
+                                    ],
+                                    candidate_step.constraints.raw_agent_violations[
+                                        constraint.raw_name
+                                    ],
+                                    jnp.zeros_like(
+                                        candidate_step.constraints.raw_agent_violations[
+                                            constraint.raw_name
+                                        ]
+                                    ),
+                                )
                             )
-                            for name in terminal_raw_keys
+                            for constraint in terminal_constraints
                         ]
                     )
-                    if terminal_raw_keys
+                    if terminal_constraints
                     else jnp.zeros((0,), dtype=jnp.float32)
+                )
+                # Applicability is bool (C_g,) for step events and bool (C_t,)
+                # for horizon-terminal events. Task termination is not a
+                # terminal-constraint event because built-in terminal values
+                # are only evaluated at horizon truncation.
+                global_step_applicable = (
+                    jnp.stack(
+                        [
+                            candidate_step.constraints.global_applicability[
+                                name
+                            ]
+                            for name in global_constraint_names
+                        ]
+                    )
+                    if global_constraint_names
+                    else jnp.zeros((0,), dtype=jnp.bool_)
+                )
+                ended = (
+                    candidate_step.terminated | candidate_step.truncated
+                )
+                terminal_event_applicable = (
+                    jnp.stack(
+                        [
+                            jnp.any(
+                                candidate_step.constraints.agent_applicability[
+                                    constraint.name
+                                ]
+                            )
+                            for constraint in terminal_constraints
+                        ]
+                    )
+                    if terminal_constraints
+                    else jnp.zeros((0,), dtype=jnp.bool_)
+                )
+                global_step_vio = jnp.where(
+                    active,
+                    global_step_vio,
+                    jnp.zeros_like(global_step_vio),
+                )
+                horizon_terminal_event = active & candidate_step.truncated
+                terminal_step_vio = jnp.where(
+                    horizon_terminal_event,
+                    terminal_step_vio,
+                    jnp.zeros_like(terminal_step_vio),
+                )
+                global_step_applicable = global_step_applicable & active
+                terminal_event_applicable = (
+                    terminal_event_applicable & horizon_terminal_event
+                )
+
+                step_cost = (
+                    jnp.sum(candidate_step.costs.original_agent)
+                    + candidate_step.costs.original_global_extra
                 )
 
                 step_out = {
-                    "raw_actions": raw_action_batch.astype(jnp.float32),
-                    "actual_power": telemetry["agent_action_power_kW"],
-                    "soc": telemetry["soc_kWh"],
-                    "indoor_temp": telemetry["indoor_temp_degC"],
-                    "gen_p_prev": telemetry["generator_power_kW"],
-                    "demand": telemetry["demand_kW"],
-                    "solar": telemetry["solar_kW"],
-                    "p_imp": telemetry["import_price_GBP_per_kWh"],
-                    "p_exp": telemetry["export_price_GBP_per_kWh"],
-                    "substation_power": telemetry["substation_power_kW"],
-                    "v_min_A": telemetry["v_min_A_pu"],
-                    "v_max_A": telemetry["v_max_A_pu"],
-                    "v_min_B": telemetry["v_min_B_pu"],
-                    "v_max_B": telemetry["v_max_B_pu"],
-                    "v_min_C": telemetry["v_min_C_pu"],
-                    "v_max_C": telemetry["v_max_C_pu"],
-                    "step_cost": jnp.sum(infos["original"]["agent_costs_GBP"]),
+                    "valid": active,
+                    "raw_actions": jnp.where(
+                        active,
+                        raw_action_batch.astype(jnp.float32),
+                        jnp.zeros_like(raw_action_batch, dtype=jnp.float32),
+                    ),
+                    "actual_power": jnp.where(
+                        active,
+                        telemetry["agent_action_power_kW"],
+                        jnp.zeros_like(telemetry["agent_action_power_kW"]),
+                    ),
+                    "soc": jnp.asarray(next_state.soc, dtype=jnp.float32),
+                    "indoor_temp": jnp.asarray(
+                        next_state.indoor_temp, dtype=jnp.float32
+                    ),
+                    "gen_p_prev": jnp.asarray(
+                        next_state.gen_p_prev, dtype=jnp.float32
+                    ),
+                    "demand": jnp.asarray(curr_state.demand, dtype=jnp.float32),
+                    "solar": jnp.asarray(curr_state.solar, dtype=jnp.float32),
+                    "p_imp": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
+                    "p_exp": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
+                    "substation_power": jnp.asarray(
+                        next_state.substation_power, dtype=jnp.float32
+                    ),
+                    "v_min_A": jnp.asarray(next_state.v_min_A, dtype=jnp.float32),
+                    "v_max_A": jnp.asarray(next_state.v_max_A, dtype=jnp.float32),
+                    "v_min_B": jnp.asarray(next_state.v_min_B, dtype=jnp.float32),
+                    "v_max_B": jnp.asarray(next_state.v_max_B, dtype=jnp.float32),
+                    "v_min_C": jnp.asarray(next_state.v_min_C, dtype=jnp.float32),
+                    "v_max_C": jnp.asarray(next_state.v_max_C, dtype=jnp.float32),
+                    "step_cost": jnp.where(
+                        active,
+                        step_cost,
+                        jnp.zeros_like(step_cost),
+                    ),
                     "step_global_vio": global_step_vio,
                     "step_terminal_vio": terminal_step_vio,
+                    "global_step_applicable": global_step_applicable,
+                    "terminal_event_applicable": terminal_event_applicable,
                 }
-                return (next_obs, next_state, step_key), step_out
+                next_active = active & ~ended
+                return (
+                    next_state,
+                    next_time_step,
+                    next_active,
+                    step_key,
+                ), step_out
 
             next_time_indices = episode_next_time_indices(
                 num_steps=episode_length,
                 episode_length=episode_length,
             )
-            (_, final_state, day_key), traj = jax.lax.scan(
+            (final_state, _, _, day_key), traj = jax.lax.scan(
                 _step,
-                (obs, state, day_key),
+                (
+                    state,
+                    time_step,
+                    jnp.asarray(True, dtype=jnp.bool_),
+                    day_key,
+                ),
                 next_time_indices,
             )
 
-            day_terminal_vio = traj["step_terminal_vio"][-1]
+            # float32 (C_t,): summed terminal violations for this episode.
+            day_terminal_vio = jnp.sum(traj["step_terminal_vio"], axis=0)
             day_out = {
+                "valid_hist": traj["valid"],
                 "raw_actions": traj["raw_actions"],
                 "actual_power": traj["actual_power"],
                 "aggregate_dispatch": jnp.sum(traj["actual_power"], axis=1),
@@ -308,8 +446,20 @@ def _run_evaluation(
                     axis=0,
                     dtype=jnp.int32,
                 ),
+                # Applicable-event counts are int32 (C_g,) and (C_t,).
+                "daily_global_applicable_event_count": jnp.sum(
+                    traj["global_step_applicable"],
+                    axis=0,
+                    dtype=jnp.int32,
+                ),
                 "daily_terminal_vio": day_terminal_vio,
+                "daily_terminal_applicable_event_count": jnp.sum(
+                    traj["terminal_event_applicable"],
+                    axis=0,
+                    dtype=jnp.int32,
+                ),
                 "daily_end_total_vio": jnp.sum(day_terminal_vio),
+                "valid_steps": jnp.sum(traj["valid"], dtype=jnp.int32),
             }
             if carry_physical_state:
                 next_init_state = tuple(
@@ -363,12 +513,23 @@ def _run_evaluation(
         eval_out["daily_global_step_violation_count"],
         dtype=np.int32,
     )
+    # Applicable-event counts are int32 (E, C_g) and int32 (E, C_t).
+    daily_global_applicable_event_count = np.asarray(
+        eval_out["daily_global_applicable_event_count"],
+        dtype=np.int32,
+    )
     daily_terminal_vio = np.asarray(
         eval_out["daily_terminal_vio"], dtype=np.float32
+    )
+    daily_terminal_applicable_event_count = np.asarray(
+        eval_out["daily_terminal_applicable_event_count"],
+        dtype=np.int32,
     )
     daily_end_total_vio = np.asarray(
         eval_out["daily_end_total_vio"], dtype=np.float32
     )
+    valid_hist_arr = np.asarray(eval_out["valid_hist"], dtype=np.bool_)
+    valid_steps_arr = np.asarray(eval_out["valid_steps"], dtype=np.int32)
 
     # Daily scalar/vector leaves use shape (E,), with E equal to num_days.
     source_episode_ids_array = np.asarray(source_episode_ids, dtype=np.int32)
@@ -376,10 +537,23 @@ def _run_evaluation(
         "eval_day": np.arange(num_days, dtype=np.int32),
         "data_idx": np.asarray(day_indices, dtype=np.int32),
         "source_episode_id": source_episode_ids_array,
+        "valid_steps": valid_steps_arr,
         "daily_cost": daily_cost,
         "daily_global_vio": np.sum(daily_global_vio, axis=1),
         "daily_global_step_violation_count": np.sum(
-            daily_global_step_violation_count, axis=1
+            daily_global_step_violation_count,
+            axis=1,
+            dtype=np.int32,
+        ),
+        "daily_global_applicable_event_count": np.sum(
+            daily_global_applicable_event_count,
+            axis=1,
+            dtype=np.int32,
+        ),
+        "daily_terminal_applicable_event_count": np.sum(
+            daily_terminal_applicable_event_count,
+            axis=1,
+            dtype=np.int32,
         ),
         "daily_end_total_vio": daily_end_total_vio,
     }
@@ -388,21 +562,33 @@ def _run_evaluation(
         daily_metrics[f"daily_{name}_step_violation_count"] = (
             daily_global_step_violation_count[:, i]
         )
+        daily_metrics[f"daily_{name}_step_applicable_event_count"] = (
+            daily_global_applicable_event_count[:, i]
+        )
     for i, name in enumerate(terminal_constraint_names):
         daily_metrics[f"daily_{name}_vio"] = daily_terminal_vio[:, i]
+        daily_metrics[f"daily_{name}_terminal_applicable_event_count"] = (
+            daily_terminal_applicable_event_count[:, i]
+        )
     daily_metrics_df = pd.DataFrame(daily_metrics)
 
     total_global_step_viol = int(daily_global_step_violation_count.sum())
-    total_end_state_viol = int(np.sum(daily_end_total_vio > violation_eps))
+    total_global_applicable_events = int(
+        daily_global_applicable_event_count.sum()
+    )
+    total_terminal_viol = int(np.sum(daily_terminal_vio > violation_eps))
+    total_terminal_applicable_events = int(
+        daily_terminal_applicable_event_count.sum()
+    )
 
-    total_steps = int(num_days * env.episode_length)
-    total_end_days = int(num_days)
+    # Magnitudes remain mean cumulative violation per selected day.
+    # Applicability changes event-frequency denominators, not this definition.
     global_mag = float(daily_metrics_df["daily_global_vio"].mean())
     end_total_mag = float(daily_metrics_df["daily_end_total_vio"].mean())
-    global_event_count = total_steps * len(global_constraint_names)
-    terminal_event_count = total_end_days if terminal_constraint_names else 0
-    overall_freq_denom = float(global_event_count + terminal_event_count)
-    overall_freq_num = float(total_global_step_viol + total_end_state_viol)
+    overall_applicable_events = (
+        total_global_applicable_events + total_terminal_applicable_events
+    )
+    overall_violation_events = total_global_step_viol + total_terminal_viol
 
     summary_metrics = {
         "num_days": int(num_days),
@@ -411,31 +597,36 @@ def _run_evaluation(
         "start_day": int(start_day),
         "global_constraint_name": primary_global_constraint_name,
         "global_constraint_original_key": primary_global_original_key,
-        "global_step_violation_frequency": float(
-            total_global_step_viol / max(1, global_event_count)
+        "global_step_violation_frequency": _event_frequency(
+            total_global_step_viol,
+            total_global_applicable_events,
         ),
         "global_violation_magnitude": global_mag,
-        "end_state_violation_frequency": float(
-            total_end_state_viol / max(1, total_end_days)
+        "end_state_violation_frequency": _event_frequency(
+            total_terminal_viol,
+            total_terminal_applicable_events,
         ),
         "end_state_violation_magnitude": end_total_mag,
-        "overall_violation_frequency": float(
-            overall_freq_num / max(1.0, overall_freq_denom)
+        "overall_violation_frequency": _event_frequency(
+            overall_violation_events,
+            overall_applicable_events,
         ),
         "total_cost": float(daily_metrics_df["daily_cost"].sum()),
         "mean_daily_cost": float(daily_metrics_df["daily_cost"].mean()),
     }
     for i, name in enumerate(global_constraint_names):
-        summary_metrics[f"{name}_step_violation_frequency"] = float(
-            daily_global_step_violation_count[:, i].sum() / max(1, total_steps)
+        summary_metrics[f"{name}_step_violation_frequency"] = _event_frequency(
+            int(daily_global_step_violation_count[:, i].sum()),
+            int(daily_global_applicable_event_count[:, i].sum()),
         )
         summary_metrics[f"{name}_violation_magnitude"] = float(
             daily_global_vio[:, i].mean()
         )
     for i, name in enumerate(terminal_constraint_names):
         values = daily_terminal_vio[:, i]
-        summary_metrics[f"{name}_violation_frequency"] = float(
-            np.sum(values > violation_eps) / max(1, total_end_days)
+        summary_metrics[f"{name}_violation_frequency"] = _event_frequency(
+            int(np.sum(values > violation_eps)),
+            int(daily_terminal_applicable_event_count[:, i].sum()),
         )
         summary_metrics[f"{name}_violation_magnitude"] = float(values.mean())
 
@@ -479,11 +670,19 @@ def _run_evaluation(
             aggregate_dispatch=aggregate_dispatch_arr,
             day_data_indices=np.asarray(day_indices, dtype=np.int32),
             source_episode_ids=source_episode_ids_array,
+            valid_hist=valid_hist_arr,
+            valid_steps=valid_steps_arr,
             daily_cost=daily_metrics_df["daily_cost"].to_numpy(dtype=np.float32),
             daily_global_vio=daily_metrics_df["daily_global_vio"].to_numpy(
                 dtype=np.float32
             ),
             daily_terminal_vio=daily_terminal_vio,
+            daily_global_applicable_event_count=(
+                daily_global_applicable_event_count
+            ),
+            daily_terminal_applicable_event_count=(
+                daily_terminal_applicable_event_count
+            ),
             daily_end_total_vio=daily_metrics_df[
                 "daily_end_total_vio"
             ].to_numpy(dtype=np.float32),
@@ -562,6 +761,14 @@ def _run_evaluation(
         "v_max_C_hist": v_max_C_hist_arr,
         "global_constraint_name": primary_global_constraint_name,
         "source_episode_ids": source_episode_ids_array,
+        "valid_hist": valid_hist_arr,
+        "valid_steps": valid_steps_arr,
+        "daily_global_applicable_event_count": (
+            daily_global_applicable_event_count
+        ),
+        "daily_terminal_applicable_event_count": (
+            daily_terminal_applicable_event_count
+        ),
         "evaluation_mode": (
             "chronological_carry" if carry_physical_state else "independent"
         ),

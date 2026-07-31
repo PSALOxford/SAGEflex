@@ -5,17 +5,16 @@ This is the lightweight specialisation of ``DistNetEnv``.
 Most grouped-agent plumbing is inherited unchanged; HEMS mainly customizes:
 - the network block (simple substation-capacity physics)
 - the global constraint namespace (``substation`` instead of ``voltage``)
-- the network/accounting part of ``step_env``
+- the network/accounting part of ``step``
 """
 
 from typing import Any
 
-import chex
 import jax.numpy as jnp
 from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
-from .distnet_env import DistNetEnv
+from .distnet_env import DistNetEnv, State
 from .env_base import AgentStepMetrics, DeviceStep
 from .env_blocks import BlockNetworkSimple
 from .logic import (
@@ -38,39 +37,6 @@ class EnvParams:
     substation_cap: float = 10.0
     substation_cap_reverse: float = 8.0
     overflow_penalty_coeff: float = 1.0
-
-
-@struct.dataclass
-class State:
-    """Grouped-agent HEMS state matching DistNetEnv's public protocol.
-
-    Physical device state, demand, solar, and outdoor temperature are float32
-    with shape ``(D,)``. Import and export prices are float32 with shape
-    ``(A,)``. Network summaries and penalty coefficients are scalar float32.
-    """
-
-    t: int
-    step_count: int
-    soc: chex.Array
-    indoor_temp: chex.Array
-    gen_p_prev: chex.Array
-    outdoor_temp: chex.Array
-    substation_power: chex.Array
-    v_min_A: float
-    v_max_A: float
-    v_min_B: float
-    v_max_B: float
-    v_min_C: float
-    v_max_C: float
-    max_line_loading: float
-    demand: chex.Array
-    solar: chex.Array
-    p_imp: chex.Array
-    p_exp: chex.Array
-    episode_length: int
-    user_state: Any
-    voltage_penalty_coeff: float = 0.0
-    overflow_penalty_coeff: float = 0.0
 
 
 class HEMS(DistNetEnv):
@@ -150,6 +116,9 @@ class HEMS(DistNetEnv):
                 env_params.substation_cap_reverse * env_params.capacity_scaler
             ),
             "episode_length": float(int(round(hours / dt))),
+            "overflow_penalty_coeff": float(
+                env_params.overflow_penalty_coeff
+            ),
         }
         return BlockNetworkSimple, network_kwargs
 
@@ -166,64 +135,6 @@ class HEMS(DistNetEnv):
         self.global_constraint_names = ["substation"]
         self.global_constraint_original_names = {"substation": "substation_kW"}
 
-    # --- HEMS-specific state / step logic -----------------------------------
-
-    def _build_state(
-        self,
-        t,
-        step_count,
-        soc,
-        indoor_temp,
-        gen_p,
-        outdoor_temp,
-        sub_power,
-        v_min_A,
-        v_max_A,
-        v_min_B,
-        v_max_B,
-        v_min_C,
-        v_max_C,
-        line_load,
-        demand,
-        solar,
-        p_imp,
-        p_exp,
-        user_state,
-    ) -> State:
-        # Input shapes:
-        # t, step_count: scalar ints
-        # soc, indoor_temp, gen_p, outdoor_temp, demand, solar: float32 (D,)
-        # p_imp, p_exp: float32 (A,)
-        # sub_power, voltage summaries, line_load: scalar float32
-        dtype = jnp.float32
-        return State(
-            t=t,
-            step_count=step_count,
-            soc=jnp.asarray(soc, dtype=dtype),
-            indoor_temp=jnp.asarray(indoor_temp, dtype=dtype),
-            gen_p_prev=jnp.asarray(gen_p, dtype=dtype),
-            outdoor_temp=jnp.asarray(outdoor_temp, dtype=dtype),
-            substation_power=jnp.asarray(sub_power, dtype=dtype),
-            v_min_A=jnp.asarray(v_min_A, dtype=dtype),
-            v_max_A=jnp.asarray(v_max_A, dtype=dtype),
-            v_min_B=jnp.asarray(v_min_B, dtype=dtype),
-            v_max_B=jnp.asarray(v_max_B, dtype=dtype),
-            v_min_C=jnp.asarray(v_min_C, dtype=dtype),
-            v_max_C=jnp.asarray(v_max_C, dtype=dtype),
-            max_line_loading=jnp.asarray(line_load, dtype=dtype),
-            demand=jnp.asarray(demand, dtype=dtype),
-            solar=jnp.asarray(solar, dtype=dtype),
-            p_imp=jnp.asarray(p_imp, dtype=dtype),
-            p_exp=jnp.asarray(p_exp, dtype=dtype),
-            episode_length=self.episode_length,
-            user_state=user_state,
-            voltage_penalty_coeff=jnp.asarray(0.0, dtype=dtype),
-            overflow_penalty_coeff=jnp.asarray(
-                self.env_params.overflow_penalty_coeff,
-                dtype=dtype,
-            ),
-        )
-
     def _step_network(
         self,
         state: State,
@@ -231,8 +142,8 @@ class HEMS(DistNetEnv):
         agent_metrics: AgentStepMetrics,
     ) -> NetworkStep:
         """Run the aggregate substation model for the common transition."""
-        del device_step
-        res_network = self.network.step(state, agent_metrics.net_load)
+        del state, device_step
+        res_network = self.network.step(agent_metrics.net_load)
         substation_power, _, _ = res_network.next_phys_state
         dtype = jnp.float32
         v_const = jnp.asarray(1.0, dtype=dtype)

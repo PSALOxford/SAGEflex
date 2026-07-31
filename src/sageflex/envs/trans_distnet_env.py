@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import jax.numpy as jnp
@@ -110,10 +109,9 @@ class TransDistNetEnv(DistNetEnv):
 
     def _estimate_distribution_baseline_p_mw(self) -> float:
         """Estimate feeder baseline import used to scale against transmission load."""
-        dummy_state = SimpleNamespace(voltage_penalty_coeff=0.0)
         zero_loads = jnp.zeros((self.num_devices,), dtype=jnp.complex128)
         res_network = self.distribution_network.step(
-            dummy_state, zero_loads, pf_method="no_grad"
+            zero_loads, pf_method="no_grad"
         )
         return float(res_network.slack_p_kw) / 1000.0
 
@@ -124,7 +122,7 @@ class TransDistNetEnv(DistNetEnv):
         agent_metrics: AgentStepMetrics,
     ) -> NetworkStep:
         """Solve distribution and transmission networks in their fixed order."""
-        del agent_metrics
+        del state, agent_metrics
         device_net_load_contribs_va = (
             device_step.buffers.net_load_contribs
             + 1j
@@ -133,7 +131,7 @@ class TransDistNetEnv(DistNetEnv):
         ).astype(jnp.complex64) * 1000.0
 
         res_distribution = self.distribution_network.step(
-            state, device_net_load_contribs_va, pf_method=self.pf_method
+            device_net_load_contribs_va, pf_method=self.pf_method
         )
         v_mag, _, v_local_obs = res_distribution.next_phys_state
         substation_power = res_distribution.net_load_contrib
@@ -244,7 +242,7 @@ class TransDistNetEnv(DistNetEnv):
         )
 
     def _network_telemetry_schema(self) -> tuple[TelemetryField, ...]:
-        """Declare transmission diagnostics kept out of trainer infos."""
+        """Declare transmission diagnostics kept out of training TimeSteps."""
         return (
             TelemetryField("distribution_slack_p_kW", (), "kW"),
             TelemetryField("transmission_lineflow_actual_MVA", (), "MVA"),
