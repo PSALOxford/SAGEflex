@@ -29,6 +29,7 @@ REPRODUCIBILITY_ENV_VARS = (
     "CUDA_VISIBLE_DEVICES",
     "JAX_PLATFORMS",
     "JAX_ENABLE_X64",
+    "PYTHONPATH",
     "XLA_PYTHON_CLIENT_PREALLOCATE",
 )
 
@@ -155,16 +156,33 @@ def _required_match(
     return match
 
 
+def _reproducibility_environment() -> list[str]:
+    return [
+        f"{name}={os.environ[name]}"
+        for name in REPRODUCIBILITY_ENV_VARS
+        if name in os.environ
+    ]
+
+
 def _measure_import(module: str) -> dict[str, Any]:
-    command = [
-        sys.executable,
+    import_args = [
         "-c",
         "import importlib, sys; importlib.import_module(sys.argv[1])",
         module,
     ]
+    # Execute with the active interpreter, but record the portable command a
+    # clean checkout can run instead of this machine's absolute venv path.
     start = time.perf_counter()
-    subprocess.run(command, check=True)
+    subprocess.run([sys.executable, *import_args], check=True)
     import_seconds = time.perf_counter() - start
+    command = [
+        "env",
+        *_reproducibility_environment(),
+        "uv",
+        "run",
+        "python",
+        *import_args,
+    ]
     metrics = {
         "import_seconds": import_seconds,
         "wall_seconds": import_seconds,
@@ -178,14 +196,16 @@ def _measure_import(module: str) -> dict[str, Any]:
 
 
 def _measure_runtime(args: argparse.Namespace) -> dict[str, Any]:
-    environment = [
-        f"{name}={os.environ[name]}"
-        for name in REPRODUCIBILITY_ENV_VARS
-        if name in os.environ
-    ]
     # Store the documented clean-clone command instead of this machine's
     # absolute virtual-environment interpreter path.
-    benchmark_command = ["env", *environment, "uv", "run", "python", *sys.argv]
+    benchmark_command = [
+        "env",
+        *_reproducibility_environment(),
+        "uv",
+        "run",
+        "python",
+        *sys.argv,
+    ]
     script_args = list(args.script_args)
     if script_args[:1] == ["--"]:
         script_args.pop(0)
