@@ -70,6 +70,11 @@ from the commit hash alone.
 HEMS run, and CPU smoke run. The runtime records were produced in-process so
 JAX allocator peaks are populated whenever the active backend exposes them.
 
+`baselines/2026-07-31-phase1-import.json` records the clean-clone import after
+the public entry-surface migration. The dependency contract in
+`tests/unit/test_public_api.py` is the hard gate; the recorded time and RSS are
+reference-machine evidence for the Phase 1 budget.
+
 `contracts/phase0_shape_signatures.json` freezes the two-agent HEMS and IEEE13
 distribution-network reset/state/step shapes before the environment protocol
 migration. A later intentional protocol change must update this record and its

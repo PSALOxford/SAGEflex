@@ -10,13 +10,16 @@ import pytest
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 BENCHMARK_DIR = REPOSITORY_ROOT / "benchmarks" / "architecture"
+BASELINE_DIR = BENCHMARK_DIR / "baselines"
+BASELINE_PATHS = tuple(sorted(BASELINE_DIR.glob("*.json")))
 
 
-def test_current_baseline_matches_schema():
+@pytest.mark.parametrize(
+    "baseline_path", BASELINE_PATHS, ids=lambda path: path.stem
+)
+def test_architecture_baseline_matches_schema(baseline_path: Path):
     schema = json.loads((BENCHMARK_DIR / "baseline.schema.json").read_text())
-    baseline = json.loads(
-        (BENCHMARK_DIR / "baselines" / "2026-07-31-current.json").read_text()
-    )
+    baseline = json.loads(baseline_path.read_text())
 
     validator_class = jsonschema.validators.validator_for(schema)
     validator_class.check_schema(schema)
@@ -25,17 +28,27 @@ def test_current_baseline_matches_schema():
     )
 
 
-def test_current_baseline_comes_from_a_clean_tree_with_portable_commands():
-    baseline = json.loads(
-        (BENCHMARK_DIR / "baselines" / "2026-07-31-current.json").read_text()
-    )
+@pytest.mark.parametrize(
+    "baseline_path", BASELINE_PATHS, ids=lambda path: path.stem
+)
+def test_architecture_baseline_has_clean_portable_provenance(baseline_path: Path):
+    records = json.loads(baseline_path.read_text())["records"]
 
-    commits = {record["source"]["commit"] for record in baseline["records"]}
-    assert len(commits) == 1
-    for record in baseline["records"]:
+    assert len({record["source"]["commit"] for record in records}) == 1
+    for record in records:
         assert record["source"]["dirty_worktree"] is False
         assert "uv" in record["command"]
         assert all("/.venv/" not in argument for argument in record["command"])
+
+
+def test_phase_one_public_import_meets_the_reference_budget():
+    baseline = json.loads(
+        (BASELINE_DIR / "2026-07-31-phase1-import.json").read_text()
+    )
+    metrics = baseline["records"][0]["metrics"]
+
+    assert metrics["import_seconds"] < 0.5
+    assert metrics["peak_rss_kib"] < 80 * 1024
 
 
 def test_phase_zero_shape_signatures_cover_hems_and_network_cases():
