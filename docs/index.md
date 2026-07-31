@@ -83,6 +83,7 @@ tutorials/index
 :hidden:
 
 contributing
+architecture-roadmap
 ```
 
 ```{toctree}
