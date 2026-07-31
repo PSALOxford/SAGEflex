@@ -12,7 +12,7 @@ import pytest
 from sageflex.envs.device_catalog import ConstraintSpec, DeviceSpec
 from sageflex.envs.distnet_env import DistNetEnv, EnvParams as DistNetParams
 from sageflex.envs.env_blocks import BlockStepResult
-from sageflex.envs.environment_definition import DEFAULT_ENVIRONMENT_DEFINITION
+from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.hems import HEMS
 from sageflex.jaxmarl_util.spaces import Box
 
@@ -63,7 +63,7 @@ def _hems(
     hours: int = 24,
     dt: float = 1.0,
     capacity_scaler: float = 1.0,
-    environment_definition=DEFAULT_ENVIRONMENT_DEFINITION,
+    env_logic=DEFAULT_ENV_LOGIC,
 ) -> HEMS:
     episode_length = int(round(hours / dt))
     return HEMS(
@@ -75,7 +75,7 @@ def _hems(
             agent_configs,
             episode_length=episode_length,
         ),
-        environment_definition=environment_definition,
+        env_logic=env_logic,
     )
 
 
@@ -291,11 +291,11 @@ def test_new_passive_spec_batches_and_steps_without_coordinator_changes():
             ],
         }
     ]
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
-        device_specs=(*DEFAULT_ENVIRONMENT_DEFINITION.device_specs, _FIXED_LOAD_SPEC),
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, _FIXED_LOAD_SPEC),
     )
-    env = _hems(configs, environment_definition=definition)
+    env = _hems(configs, env_logic=logic)
 
     assert env.action_space("home").shape == (1,)
     assert tuple(plan.spec.type_name for plan in env.device_batch_plans) == (
@@ -327,7 +327,7 @@ def test_new_passive_spec_batches_and_steps_without_coordinator_changes():
 def test_catalog_rejects_different_constraints_with_the_same_raw_name():
     battery_spec = next(
         spec
-        for spec in DEFAULT_ENVIRONMENT_DEFINITION.device_specs
+        for spec in DEFAULT_ENV_LOGIC.device_specs
         if spec.type_name == "battery"
     )
     conflicting_constraint = ConstraintSpec(
@@ -340,11 +340,11 @@ def test_catalog_rejects_different_constraints_with_the_same_raw_name():
         battery_spec,
         constraints=(*battery_spec.constraints, conflicting_constraint),
     )
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         device_specs=tuple(
             conflicting_battery_spec if spec.type_name == "battery" else spec
-            for spec in DEFAULT_ENVIRONMENT_DEFINITION.device_specs
+            for spec in DEFAULT_ENV_LOGIC.device_specs
         ),
     )
     configs = [
@@ -355,7 +355,7 @@ def test_catalog_rejects_different_constraints_with_the_same_raw_name():
     ]
 
     with pytest.raises(ValueError, match="share raw_name 'soc_step_kWh'"):
-        _hems(configs, environment_definition=definition)
+        _hems(configs, env_logic=logic)
 
 
 @pytest.mark.parametrize(
@@ -384,8 +384,8 @@ def test_agent_and_global_constraint_names_must_be_disjoint(
         raw_margin_result_field="raw_soc_margin",
         normalised_margin_result_field="normalised_soc_margin",
     )
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         device_specs=tuple(
             replace(
                 spec,
@@ -393,7 +393,7 @@ def test_agent_and_global_constraint_names_must_be_disjoint(
             )
             if spec.type_name == "battery"
             else spec
-            for spec in DEFAULT_ENVIRONMENT_DEFINITION.device_specs
+            for spec in DEFAULT_ENV_LOGIC.device_specs
         ),
     )
     configs = [
@@ -404,13 +404,13 @@ def test_agent_and_global_constraint_names_must_be_disjoint(
     ]
 
     with pytest.raises(ValueError, match=message):
-        _hems(configs, environment_definition=definition)
+        _hems(configs, env_logic=logic)
 
 
 def test_catalog_requires_an_explicit_device_spec_tuple():
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
-        device_specs=list(DEFAULT_ENVIRONMENT_DEFINITION.device_specs),
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        device_specs=list(DEFAULT_ENV_LOGIC.device_specs),
     )
     configs = [
         {
@@ -420,17 +420,17 @@ def test_catalog_requires_an_explicit_device_spec_tuple():
     ]
 
     with pytest.raises(TypeError, match="must be an explicit tuple"):
-        _hems(configs, environment_definition=definition)
+        _hems(configs, env_logic=logic)
 
 
 def test_catalog_subset_keeps_the_standard_state_shape():
     generator_spec = next(
         spec
-        for spec in DEFAULT_ENVIRONMENT_DEFINITION.device_specs
+        for spec in DEFAULT_ENV_LOGIC.device_specs
         if spec.type_name == "gen"
     )
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         device_specs=(generator_spec,),
     )
     configs = [
@@ -439,7 +439,7 @@ def test_catalog_subset_keeps_the_standard_state_shape():
             "devices": [_generator("generator")],
         }
     ]
-    env = _hems(configs, environment_definition=definition)
+    env = _hems(configs, env_logic=logic)
     state = _reset(env)
 
     assert env.physical_state_fields == (
@@ -464,11 +464,11 @@ def test_catalog_subset_keeps_the_standard_state_shape():
 def test_standard_transition_rejects_an_unknown_physical_state_field():
     battery_spec = next(
         spec
-        for spec in DEFAULT_ENVIRONMENT_DEFINITION.device_specs
+        for spec in DEFAULT_ENV_LOGIC.device_specs
         if spec.type_name == "battery"
     )
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         device_specs=(replace(battery_spec, state_field="custom_energy"),),
     )
     configs = [
@@ -479,7 +479,7 @@ def test_standard_transition_rejects_an_unknown_physical_state_field():
     ]
 
     with pytest.raises(ValueError, match="Put additional experiment state"):
-        _hems(configs, environment_definition=definition)
+        _hems(configs, env_logic=logic)
 
 
 def test_constraint_buffers_preserve_legacy_values_and_info_keys():
@@ -801,14 +801,14 @@ def test_dynamic_leaf_shapes_split_controllable_plans_and_step():
             ],
         }
     ]
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         device_specs=(
-            *DEFAULT_ENVIRONMENT_DEFINITION.device_specs,
+            *DEFAULT_ENV_LOGIC.device_specs,
             _VECTOR_CONTROL_SPEC,
         ),
     )
-    env = _hems(configs, environment_definition=definition)
+    env = _hems(configs, env_logic=logic)
 
     plans = env.device_plans_by_type["vector_control"]
     assert len(plans) == 2
@@ -880,15 +880,15 @@ def test_plain_controllable_dataclass_requires_registered_jax_pytree():
         }
     ]
 
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         device_specs=(
-            *DEFAULT_ENVIRONMENT_DEFINITION.device_specs,
+            *DEFAULT_ENV_LOGIC.device_specs,
             _PLAIN_CONTROL_SPEC,
         ),
     )
     with pytest.raises(TypeError) as error:
-        _hems(configs, environment_definition=definition)
+        _hems(configs, env_logic=logic)
     message = str(error.value)
     assert "plain_control" in message
     assert "registered JAX PyTree" in message
@@ -935,7 +935,7 @@ class BlockImaginaryProbeNetwork:
 
 _HIGH_Q_SPECS = tuple(
     replace(spec, q_over_p=0.75) if spec.type_name == "battery" else spec
-    for spec in DEFAULT_ENVIRONMENT_DEFINITION.device_specs
+    for spec in DEFAULT_ENV_LOGIC.device_specs
 )
 
 
@@ -967,8 +967,8 @@ def test_custom_q_over_p_reaches_distribution_network_complex_input():
         dt=1.0,
         env_params=DistNetParams(capacity_scaler=1.0),
         episode_provider=_provider_for(configs),
-        environment_definition=replace(
-            DEFAULT_ENVIRONMENT_DEFINITION,
+        env_logic=replace(
+            DEFAULT_ENV_LOGIC,
             device_specs=_HIGH_Q_SPECS,
         ),
     )

@@ -7,7 +7,7 @@ class _StubSpace:
     shape = (1,)
 
 
-class _StubDefinition:
+class _StubLogic:
     device_specs = ()
     init_user_state = staticmethod(lambda *args: ())
     update_user_state = staticmethod(lambda *args: ())
@@ -40,7 +40,7 @@ def _make_env(**overrides):
         "agent_constraint_names": [],
         "global_constraint_names": [],
         "agent_constraint_denoms": {},
-        "environment_definition": _StubDefinition(),
+        "env_logic": _StubLogic(),
         "reset": reset,
         "step_env": step_env,
         "step_with_telemetry": step_with_telemetry,

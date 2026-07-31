@@ -14,9 +14,9 @@ import jax.numpy as jnp
 from ..data.providers import BaseEpisodeProvider
 from .env_base import AgentStepMetrics, DeviceStep, SAGEflexBase
 from .env_blocks import BlockNetwork
-from .environment_definition import (
-    DEFAULT_ENVIRONMENT_DEFINITION,
-    EnvironmentDefinition,
+from .logic import (
+    DEFAULT_ENV_LOGIC,
+    EnvLogic,
     NetworkStateUpdate,
     NetworkStep,
 )
@@ -144,9 +144,7 @@ class DistNetEnv(SAGEflexBase):
         action_type: str = "continuous",
         action_nbins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
-        environment_definition: EnvironmentDefinition = (
-            DEFAULT_ENVIRONMENT_DEFINITION
-        ),
+        env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
     ):
         """Build the grouped device layout, typed batches, and feeder."""
         if agent_configs is None:
@@ -164,7 +162,7 @@ class DistNetEnv(SAGEflexBase):
             agent_configs,
             action_type,
             action_nbins,
-            environment_definition.device_specs,
+            env_logic.device_specs,
         )
         self._validate_provider_structure(episode_provider, layout.agent_configs)
         env_params = self._resolve_capacity_scaler(
@@ -192,7 +190,7 @@ class DistNetEnv(SAGEflexBase):
             env_params=env_params,
             action_type=action_type,
             episode_provider=episode_provider,
-            environment_definition=environment_definition,
+            env_logic=env_logic,
         )
 
         self._publish_grouped_interface(self._network_device_indices())

@@ -48,7 +48,7 @@ future roadmap phase.
 
 ## Current provisional interfaces
 
-- `EnvironmentDefinition`, `DeviceSpec`, device catalogues, layout helpers, and
+- `EnvLogic`, `DeviceSpec`, device catalogues, layout helpers, and
   custom reward, observation, constraint, or step hooks.
 - `GrainEpisodeProvider`, `build_episode_provider`, split selection,
   normalization statistics, and provider memory accounting.

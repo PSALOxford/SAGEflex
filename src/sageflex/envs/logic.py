@@ -1,4 +1,4 @@
-"""Static, composable definitions for SAGEflex environment behaviour."""
+"""Static, composable logic for SAGEflex environment behaviour."""
 
 from __future__ import annotations
 
@@ -171,8 +171,8 @@ def _standard_telemetry(
 
 
 @dataclass(frozen=True, slots=True, eq=False)
-class EnvironmentDefinition:
-    """Static functions composing one JIT-traceable environment definition.
+class EnvLogic:
+    """Static functions composing one JIT-traceable environment logic bundle.
 
     The environment instance is a static JIT argument, so these callables are
     expanded while tracing. They do not introduce per-step Python dispatch.
@@ -191,7 +191,7 @@ class EnvironmentDefinition:
     telemetry: Callable[..., dict[str, chex.Array]]
 
 
-DEFAULT_ENVIRONMENT_DEFINITION = EnvironmentDefinition(
+DEFAULT_ENV_LOGIC = EnvLogic(
     device_specs=DEVICE_SPECS,
     init_user_state=_standard_init_user_state,
     update_user_state=_standard_update_user_state,

@@ -6,7 +6,7 @@ from dataclasses import dataclass, fields, replace
 import math
 from typing import Literal, TYPE_CHECKING
 
-from .environment_definition import DEFAULT_ENVIRONMENT_DEFINITION
+from .logic import DEFAULT_ENV_LOGIC
 from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockNetworkSimple
 
 if TYPE_CHECKING:
@@ -39,7 +39,7 @@ HEMS_V0_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
     environment="HEMS-v0",
     network="BlockNetworkSimple",
     action_type="continuous",
-    environment_logic="DEFAULT_ENVIRONMENT_DEFINITION",
+    environment_logic="DEFAULT_ENV_LOGIC",
     supported_device_types=("demand", "solar", "battery", "heat_pump", "gen"),
     device_modes=(
         "battery:sim_real=real,nonlinear_eff_mode=False",
@@ -107,8 +107,8 @@ def hems_differentiability_signature(env: HEMS) -> DifferentiabilitySignature:
         reasons.append("network is not exactly BlockNetworkSimple")
     if env.action_type != "continuous":
         reasons.append("action_type is not continuous")
-    if env.environment_definition is not DEFAULT_ENVIRONMENT_DEFINITION:
-        reasons.append("environment logic is not DEFAULT_ENVIRONMENT_DEFINITION")
+    if env.env_logic is not DEFAULT_ENV_LOGIC:
+        reasons.append("environment logic is not DEFAULT_ENV_LOGIC")
     if not math.isfinite(env.dt) or env.dt <= 0:
         reasons.append("environment dt must be finite and > 0")
     if env.episode_length <= 0:

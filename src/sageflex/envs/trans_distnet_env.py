@@ -16,9 +16,9 @@ from .distnet_env import (
 )
 from .env_base import AgentStepMetrics, DeviceStep
 from .env_blocks import BlockTransmissionNetwork
-from .environment_definition import (
-    DEFAULT_ENVIRONMENT_DEFINITION,
-    EnvironmentDefinition,
+from .logic import (
+    DEFAULT_ENV_LOGIC,
+    EnvLogic,
     NetworkStateUpdate,
     NetworkStep,
     TelemetryField,
@@ -59,9 +59,7 @@ class TransDistNetEnv(DistNetEnv):
         transmission_connection_bus: int = 10,
         transmission_num_iterations: int = 10,
         transmission_power_scale: float | None = None,
-        environment_definition: EnvironmentDefinition = (
-            DEFAULT_ENVIRONMENT_DEFINITION
-        ),
+        env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
     ):
         # DistNetEnv builds the device blocks, distribution PF block, profiles,
         # and grouped-agent interface. This env then attaches transmission PF.
@@ -76,7 +74,7 @@ class TransDistNetEnv(DistNetEnv):
             action_type=action_type,
             action_nbins=action_nbins,
             episode_provider=episode_provider,
-            environment_definition=environment_definition,
+            env_logic=env_logic,
         )
         self.distribution_network = self.network
         self.transmission_case = str(transmission_case)

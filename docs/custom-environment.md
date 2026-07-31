@@ -2,7 +2,7 @@
 
 This guide describes the composable runtime contract for custom SAGEflex
 experiments. Most experiments keep a built-in network shell and pass one
-immutable `EnvironmentDefinition`; they do not subclass an environment or
+immutable `EnvLogic`; they do not subclass an environment or
 override `step_env`.
 
 Data is validated and loaded before environment construction. Environments
@@ -14,11 +14,11 @@ For a runnable baseline-versus-custom HEMS experiment, see
 
 ## Choose an environment shell
 
-Select the built-in network model with `env_name` and pass a definition through
+Select the built-in network model with `env_name` and pass a logic bundle through
 `env_kwargs`:
 
 ```python
-from mypackage.my_env import MY_DEFINITION
+from mypackage.my_env import MY_LOGIC
 
 config = dict(
     algorithm="ippo",
@@ -31,7 +31,7 @@ config = dict(
     env_kwargs={
         "hours": 24,
         "dt": 0.25,
-        "environment_definition": MY_DEFINITION,
+        "env_logic": MY_LOGIC,
     },
     profile_data={
         "path": "data/myenv",
@@ -76,7 +76,7 @@ selects the topology used by that shell. Unknown environment names fail with
 the available names; they never fall back to `DistNetEnv`.
 
 Most research extensions should keep one of these shells and replace its
-`EnvironmentDefinition`. Adding a genuinely new built-in network shell requires
+`EnvLogic`. Adding a genuinely new built-in network shell requires
 an explicit entry in `sageflex.envs.registry.BUILTIN_ENVS`; importing a module
 has no registration side effect.
 
@@ -110,7 +110,7 @@ provider. Direct environment-only use must inject a purpose-restricted provider
 first and remains a provisional lifecycle API. The planned context-managed
 experiment builder belongs to a later roadmap phase.
 
-## Compose behavior with `EnvironmentDefinition`
+## Compose behavior with `EnvLogic`
 
 The standard transition is a fixed, readable pipeline:
 
@@ -124,13 +124,13 @@ exact device batches
     -> observation
 ```
 
-The environment instance and its frozen definition are static JIT arguments.
+The environment instance and its frozen logic bundle are static JIT arguments.
 The selected pure functions are therefore expanded while JAX traces
 `step_env`; there is no registry lookup or Python callback dispatch at every
 timestep.
 
 Use `dataclasses.replace` to change only the components an experiment needs.
-The following definition is valid in a Python config. It adds fixed-shape user
+The following logic bundle is valid in a Python config. It adds fixed-shape user
 state, broadcasts one scalar agent command to all controllable devices owned by
 that agent, appends one observation feature, adjusts the reward, and declares
 one evaluation-only telemetry field:
@@ -140,7 +140,7 @@ from dataclasses import replace
 
 import jax.numpy as jnp
 
-from sageflex.envs import DEFAULT_ENVIRONMENT_DEFINITION, TelemetryField
+from sageflex.envs import DEFAULT_ENV_LOGIC, TelemetryField
 from sageflex.jaxmarl_util.spaces import Box
 
 
@@ -222,8 +222,8 @@ def telemetry(env, transition):
     }
 
 
-MY_DEFINITION = replace(
-    DEFAULT_ENVIRONMENT_DEFINITION,
+MY_LOGIC = replace(
+    DEFAULT_ENV_LOGIC,
     init_user_state=init_user_state,
     update_user_state=update_user_state,
     action_spaces=action_spaces,
@@ -288,7 +288,7 @@ schema. Calling `env.standard_accounting(...)` and replacing the intended leaf
 is the smallest safe customization when the existing constraint interface is
 unchanged.
 
-`EnvironmentDefinition.transition` is the advanced escape hatch for research
+`EnvLogic.transition` is the advanced escape hatch for research
 models whose order or state transition cannot use the standard pipeline. The
 custom function receives `(env, key, state, actions, next_episode_step)` and
 must return a complete `CoreTransition`. Its `State` PyTree, leaf shapes, and
@@ -300,13 +300,13 @@ standard device/network `TransitionContext`, but it must also replace the
 telemetry builder when its context has a different structure.
 
 There is intentionally no plugin registry, behavior DSL, optional callback, or
-runtime fallback in this path. Each definition is an explicit immutable Python
+runtime fallback in this path. Each logic bundle is an explicit immutable Python
 value.
 
 ## Trainer and telemetry boundary
 
 The bundled IPPO and primal-dual trainers deliberately expose a narrower
-compiled-policy boundary than `EnvironmentDefinition`:
+compiled-policy boundary than `EnvLogic`:
 
 - every agent observation is rank-one `float32` and has the same length;
 - every agent action is a flat vector with the same length and distribution;
@@ -432,7 +432,7 @@ standard net-demand observation gathers only the built-in `state.demand` and
 `state.solar` arrays by owner. A custom passive type still contributes to meter
 accounting and the network through its device-step result, but it is not
 automatically included in that observation feature. Replace the
-`EnvironmentDefinition.observation` component when agents must observe its
+`EnvLogic.observation` component when agents must observe its
 power or state.
 
 ## Add a device type
@@ -444,7 +444,7 @@ and their order within each execution phase:
 ```python
 tuple(
     spec.type_name
-    for spec in DEFAULT_ENVIRONMENT_DEFINITION.device_specs
+    for spec in DEFAULT_ENV_LOGIC.device_specs
 )
 # ("demand", "solar", "battery", "heat_pump", "gen")
 ```
@@ -506,12 +506,12 @@ class BlockFixedLoad:
         )
 ```
 
-Add it to one explicit experiment definition:
+Add it to one explicit experiment logic bundle:
 
 ```python
 from dataclasses import replace
 
-from sageflex.envs import DEFAULT_ENVIRONMENT_DEFINITION
+from sageflex.envs import DEFAULT_ENV_LOGIC
 from sageflex.envs.device_catalog import DeviceSpec
 
 
@@ -526,10 +526,10 @@ FIXED_LOAD_SPEC = DeviceSpec(
 )
 
 
-MY_DEFINITION = replace(
-    DEFAULT_ENVIRONMENT_DEFINITION,
+MY_LOGIC = replace(
+    DEFAULT_ENV_LOGIC,
     device_specs=(
-        *DEFAULT_ENVIRONMENT_DEFINITION.device_specs,
+        *DEFAULT_ENV_LOGIC.device_specs,
         FIXED_LOAD_SPEC,
     ),
 )
@@ -565,7 +565,7 @@ for configured device types; ordinary per-step constraints keep the default
 `terminal=False`.
 
 The canonical typed-device contract remains one scalar action per controllable
-device. `EnvironmentDefinition.action_spaces` and `map_actions` may expose a
+device. `EnvLogic.action_spaces` and `map_actions` may expose a
 different flat agent-level policy interface, but `map_actions` must produce
 `float32 (D, 1)` for the standard device pipeline.
 
@@ -612,7 +612,7 @@ put mappings into the batch.
 
 A focused custom-environment suite should cover:
 
-1. factory construction with the selected `EnvironmentDefinition`;
+1. factory construction with the selected `EnvLogic`;
 2. provider count and episode-length mismatches;
 3. exact compact batch groups, shapes, and dtypes;
 4. `shared=True` retaining one profile for several targets;

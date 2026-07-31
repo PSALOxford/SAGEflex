@@ -1,5 +1,6 @@
-"""Tests for statically composed user-defined environment behaviour."""
+"""Tests for statically composed user-defined environment logic."""
 
+import importlib
 from dataclasses import replace
 
 import jax
@@ -7,9 +8,11 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from sageflex.envs.environment_definition import (
-    DEFAULT_ENVIRONMENT_DEFINITION,
+import sageflex.envs as envs
+from sageflex.envs.logic import (
+    DEFAULT_ENV_LOGIC,
     AccountingOutput,
+    EnvLogic,
     TelemetryField,
 )
 from sageflex.envs.hems import HEMS
@@ -26,6 +29,15 @@ from .test_env_base import (
     _params,
     _provider_for,
 )
+
+
+def test_env_logic_has_no_legacy_public_alias_or_module():
+    assert envs.EnvLogic is EnvLogic
+    assert envs.DEFAULT_ENV_LOGIC is DEFAULT_ENV_LOGIC
+    assert not hasattr(envs, "EnvironmentDefinition")
+    assert not hasattr(envs, "DEFAULT_ENVIRONMENT_DEFINITION")
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module("sageflex.envs.environment_definition")
 
 
 def _init_user_state(env, key, state):
@@ -107,8 +119,8 @@ def _telemetry_with_action_sum(env, transition):
     }
 
 
-CUSTOM_DEFINITION = replace(
-    DEFAULT_ENVIRONMENT_DEFINITION,
+CUSTOM_LOGIC = replace(
+    DEFAULT_ENV_LOGIC,
     init_user_state=_init_user_state,
     update_user_state=_update_user_state,
     map_actions=_quarter_scale_actions,
@@ -120,7 +132,7 @@ CUSTOM_DEFINITION = replace(
 )
 
 
-def _custom_env(environment_definition=CUSTOM_DEFINITION) -> HEMS:
+def _custom_env(env_logic=CUSTOM_LOGIC) -> HEMS:
     configs = [
         {
             "agent_name": "home",
@@ -133,7 +145,7 @@ def _custom_env(environment_definition=CUSTOM_DEFINITION) -> HEMS:
         dt=1.0,
         env_params=_params(),
         episode_provider=_provider_for(configs, episode_length=4),
-        environment_definition=environment_definition,
+        env_logic=env_logic,
     )
 
 
@@ -342,12 +354,12 @@ def test_user_state_and_custom_components_keep_fixed_structure_in_scan():
 
 
 def test_action_space_and_mapping_define_the_agent_policy_boundary():
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         action_spaces=_two_component_action_spaces,
         map_actions=_difference_action_mapping,
     )
-    env = _custom_env(definition)
+    env = _custom_env(logic)
 
     assert env.action_space("home").shape == (2,)
     mapped = env._agent_actions_to_device_actions(
@@ -583,13 +595,13 @@ def test_full_transition_uses_an_opaque_telemetry_context():
             )
         }
 
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         transition=transition,
         telemetry_schema=telemetry_schema,
         telemetry=telemetry,
     )
-    env = _custom_env(definition)
+    env = _custom_env(logic)
     initial_step = _episode_step(env.episode_provider, 0)
     next_step = _episode_step(env.episode_provider, 1)
     _, state = env.reset(jax.random.PRNGKey(0), initial_step)

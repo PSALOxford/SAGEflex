@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from sageflex.envs import (
-    DEFAULT_ENVIRONMENT_DEFINITION,
+    DEFAULT_ENV_LOGIC,
     AgentDeviceMapping,
 )
 from sageflex.envs.hems import HEMS
@@ -302,8 +302,8 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
             ],
         },
     ]
-    definition = replace(
-        DEFAULT_ENVIRONMENT_DEFINITION,
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
         action_spaces=_scalar_action_spaces,
         map_actions=_broadcast_actions,
     )
@@ -311,7 +311,7 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
         configs,
         "continuous",
         5,
-        definition.device_specs,
+        logic.device_specs,
     )
     assert not hasattr(layout, "agent_device_indices")
     assert not hasattr(layout, "agent_controllable_device_indices")
@@ -327,7 +327,7 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
         dt=1.0,
         env_params=_params(),
         episode_provider=_provider_for(configs, episode_length=4),
-        environment_definition=definition,
+        env_logic=logic,
     )
 
     assert env.mapping is layout.mapping
@@ -390,7 +390,7 @@ def test_device_construction_rejects_controllable_order_mismatch(monkeypatch):
         configs,
         "continuous",
         5,
-        DEFAULT_ENVIRONMENT_DEFINITION.device_specs,
+        DEFAULT_ENV_LOGIC.device_specs,
     )
     mismatched_mapping = AgentDeviceMapping(
         agent_names=layout.mapping.agent_names,

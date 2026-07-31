@@ -608,10 +608,9 @@ For example, two closely related state helpers should stay together. A large
 numerical solver may remain in one file if its equations form one coherent
 unit.
 
-The current `EnvironmentDefinition` behavior bundle should be renamed before
-1.0 to a term that describes its role, preferably `EnvLogic`. “Definition” is
-too easily confused with the complete environment, its physical composition,
-or its config.
+The behavior bundle is named `EnvLogic` because “definition” is too easily
+confused with the complete environment, its physical composition, or its
+config.
 
 ### 4. Device extension contract
 
@@ -1513,8 +1512,8 @@ Deliverables:
 2. Remove inheritance from the copied incompatible `MultiAgentEnv`.
 3. Move compatibility behavior into opt-in adapters.
 4. Split Python build work from the compiled transition kernel.
-5. Rename `EnvironmentDefinition` to `EnvLogic` with a direct pre-1.0
-   migration, not a permanent alias chain.
+5. Use `EnvLogic` directly through a pre-1.0 migration, without a permanent
+   alias chain.
 6. Make terminated, truncated, discount, and no-auto-reset semantics explicit.
 7. Lock the `x_t -> observation_t -> action_t -> reward_t -> x_{t+1}` table,
    final-sample sentinel, and bootstrap behavior in contract tests.

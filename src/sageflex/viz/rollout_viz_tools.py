@@ -130,7 +130,7 @@ def collect_rollout(env, action_fn, key, data_idx=0, init_state_arrays: tuple[jn
     num_agents = int(env.num_agents)
     num_devices = int(env.num_devices)
     telemetry_names = {
-        field.name for field in env.environment_definition.telemetry_schema(env)
+        field.name for field in env.env_logic.telemetry_schema(env)
     }
     has_transmission_rollout = "transmission_lineflow_actual_MVA" in telemetry_names
     episode_length = int(env.episode_length)

@@ -18,9 +18,9 @@ from ..data.providers import BaseEpisodeProvider
 from .distnet_env import DistNetEnv
 from .env_base import AgentStepMetrics, DeviceStep
 from .env_blocks import BlockNetworkSimple
-from .environment_definition import (
-    DEFAULT_ENVIRONMENT_DEFINITION,
-    EnvironmentDefinition,
+from .logic import (
+    DEFAULT_ENV_LOGIC,
+    EnvLogic,
     NetworkStateUpdate,
     NetworkStep,
 )
@@ -107,9 +107,7 @@ class HEMS(DistNetEnv):
         action_type: str = "continuous",
         action_nbins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
-        environment_definition: EnvironmentDefinition = (
-            DEFAULT_ENVIRONMENT_DEFINITION
-        ),
+        env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
     ):
         """
         Build the grouped-agent HEMS variant.
@@ -130,7 +128,7 @@ class HEMS(DistNetEnv):
             action_type=action_type,
             action_nbins=action_nbins,
             episode_provider=episode_provider,
-            environment_definition=environment_definition,
+            env_logic=env_logic,
         )
         self.differentiability_signature = hems_differentiability_signature(self)
 

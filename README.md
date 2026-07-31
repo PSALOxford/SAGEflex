@@ -108,7 +108,7 @@ tensor. See the [custom environment
 guide](docs/custom-environment.md#add-a-device-type) for the extension
 contract.
 
-Experiment behavior is composed with an immutable `EnvironmentDefinition`
+Experiment behavior is composed with an immutable `EnvLogic`
 rather than an environment subclass. A Python config can replace the device
 catalog, fixed-shape user state, agent action mapping, observations,
 accounting/reward, termination, transition, and evaluation telemetry. These
@@ -116,9 +116,9 @@ pure functions are expanded during JIT tracing; training keeps telemetry out of
 its hot path, while `step_with_telemetry` returns schema-checked diagnostics for
 evaluation. The public `env.mapping` toolkit exposes the exact agent/device
 index maps plus float32 gather, scatter-sum, and action-broadcast operations,
-so custom definitions do not rebuild ownership matrices or padded tensors.
+so custom logic bundles do not rebuild ownership matrices or padded tensors.
 See the [custom environment
-guide](docs/custom-environment.md#compose-behavior-with-environmentdefinition)
+guide](docs/custom-environment.md#compose-behavior-with-envlogic)
 and the executable [environment-composition
 tutorial](docs/tutorials/06_training_tutorial_3.ipynb).
 

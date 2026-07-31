@@ -16,11 +16,11 @@ from ..data.providers import BaseEpisodeProvider
 from ..jaxmarl_util.multi_agent_env import MultiAgentEnv
 from ..jaxmarl_util.spaces import Box
 from .device_catalog import ConstraintSpec, DeviceSpec
-from .environment_definition import (
+from .logic import (
     AccountingOutput,
     CoreTransition,
-    DEFAULT_ENVIRONMENT_DEFINITION,
-    EnvironmentDefinition,
+    DEFAULT_ENV_LOGIC,
+    EnvLogic,
     NetworkStateUpdate,
     NetworkStep,
     TelemetryField,
@@ -115,11 +115,9 @@ class SAGEflexBase(MultiAgentEnv):
         env_params: EnvParams = EnvParams(),
         action_type: str = "continuous",
         episode_provider: BaseEpisodeProvider,
-        environment_definition: EnvironmentDefinition = (
-            DEFAULT_ENVIRONMENT_DEFINITION
-        ),
+        env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
     ):
-        self.environment_definition = environment_definition
+        self.env_logic = env_logic
         self.env_params = env_params
         self.dt = float(dt)
         self.mode = str(mode)
@@ -156,26 +154,26 @@ class SAGEflexBase(MultiAgentEnv):
 
     def _configure_device_catalog(self) -> None:
         """Validate the explicit protocol and derive immutable lookup metadata."""
-        device_specs = self.environment_definition.device_specs
+        device_specs = self.env_logic.device_specs
         if not isinstance(device_specs, tuple):
             raise TypeError(
-                "EnvironmentDefinition.device_specs must be an explicit tuple."
+                "EnvLogic.device_specs must be an explicit tuple."
             )
         if not device_specs:
             raise ValueError(
-                "EnvironmentDefinition.device_specs must contain at least one type."
+                "EnvLogic.device_specs must contain at least one type."
             )
 
         type_names = tuple(spec.type_name for spec in device_specs)
         if len(set(type_names)) != len(type_names):
             raise ValueError(
-                "EnvironmentDefinition.device_specs contains duplicate types: "
+                "EnvLogic.device_specs contains duplicate types: "
                 f"{type_names}."
             )
         type_codes = tuple(spec.type_code for spec in device_specs)
         if len(set(type_codes)) != len(type_codes):
             raise ValueError(
-                "EnvironmentDefinition.device_specs contains duplicate type codes: "
+                "EnvLogic.device_specs contains duplicate type codes: "
                 f"{type_codes}."
             )
         for spec in device_specs:
@@ -297,7 +295,7 @@ class SAGEflexBase(MultiAgentEnv):
         specs_by_type = {spec.type_name: spec for spec in device_specs}
         if len(specs_by_type) != len(device_specs):
             raise ValueError(
-                "EnvironmentDefinition.device_specs type names must be unique."
+                "EnvLogic.device_specs type names must be unique."
             )
 
         complete_agent_configs: list[dict[str, Any]] = []
@@ -519,7 +517,7 @@ class SAGEflexBase(MultiAgentEnv):
             ],
             dtype=jnp.float32,
         )
-        self.action_spaces = self.environment_definition.action_spaces(self)
+        self.action_spaces = self.env_logic.action_spaces(self)
         if set(self.action_spaces) != set(self.agents):
             raise ValueError(
                 "Action spaces must have exactly the configured agent keys; "
@@ -734,7 +732,7 @@ class SAGEflexBase(MultiAgentEnv):
         )
         # Execution has two explicit phases. Catalog order is preserved within
         # each phase even when a custom passive type is appended after a
-        # controllable type in the selected environment definition.
+        # controllable type in the selected environment logic.
         self.device_batch_plans = (
             *self.passive_device_batch_plans,
             *self.controllable_device_batch_plans,
@@ -873,11 +871,11 @@ class SAGEflexBase(MultiAgentEnv):
                 "Actions must have exactly the configured agent keys; "
                 f"received {tuple(actions)}."
             )
-        device_actions = self.environment_definition.map_actions(self, actions)
+        device_actions = self.env_logic.map_actions(self, actions)
         expected_shape = (self.num_devices, 1)
         if device_actions.shape != expected_shape or device_actions.dtype != jnp.float32:
             raise ValueError(
-                "EnvironmentDefinition.map_actions must return float32 with shape "
+                "EnvLogic.map_actions must return float32 with shape "
                 f"{expected_shape}; received {device_actions.dtype} "
                 f"{device_actions.shape}."
             )
@@ -1226,7 +1224,7 @@ class SAGEflexBase(MultiAgentEnv):
         next_signature = self._tree_signature(next_user_state, "next user_state")
         if previous_signature != next_signature:
             raise ValueError(
-                "EnvironmentDefinition.update_user_state changed the user_state "
+                "EnvLogic.update_user_state changed the user_state "
                 "PyTree, shape, or dtype. JAX scan carry structure must be fixed; "
                 f"previous={previous_signature}, next={next_signature}."
             )
@@ -1261,7 +1259,7 @@ class SAGEflexBase(MultiAgentEnv):
         """Validate the fixed trainer-facing cost and constraint schema."""
         if not isinstance(accounting, AccountingOutput):
             raise TypeError(
-                "EnvironmentDefinition.accounting must return AccountingOutput."
+                "EnvLogic.accounting must return AccountingOutput."
             )
         agent_shape = (self.num_agents,)
         self._require_float32_shape(accounting.rewards, "rewards", agent_shape)
@@ -1404,7 +1402,7 @@ class SAGEflexBase(MultiAgentEnv):
         """Validate the stable boundary required by JIT, scan, and trainers."""
         if not isinstance(transition, CoreTransition):
             raise TypeError(
-                "EnvironmentDefinition.transition must return CoreTransition."
+                "EnvLogic.transition must return CoreTransition."
             )
         previous_state_signature = self._tree_signature(
             previous_state, "previous state"
@@ -1414,7 +1412,7 @@ class SAGEflexBase(MultiAgentEnv):
         )
         if previous_state_signature != next_state_signature:
             raise ValueError(
-                "EnvironmentDefinition.transition changed the State PyTree, "
+                "EnvLogic.transition changed the State PyTree, "
                 "shape, or dtype."
             )
         self._validate_observations(transition.observations)
@@ -1664,7 +1662,7 @@ class SAGEflexBase(MultiAgentEnv):
         provisional_next_state = self._build_next_state(
             state, device_step, network_step, next_exogenous
         )
-        next_user_state = self.environment_definition.update_user_state(
+        next_user_state = self.env_logic.update_user_state(
             self,
             key,
             state,
@@ -1673,7 +1671,7 @@ class SAGEflexBase(MultiAgentEnv):
         )
         self._validate_user_state_update(state.user_state, next_user_state)
         next_state = provisional_next_state.replace(user_state=next_user_state)
-        accounting = self.environment_definition.accounting(
+        accounting = self.env_logic.accounting(
             self,
             state,
             actions,
@@ -1684,13 +1682,13 @@ class SAGEflexBase(MultiAgentEnv):
         )
         self._validate_accounting(accounting)
         done = jnp.asarray(
-            self.environment_definition.termination(
+            self.env_logic.termination(
                 self, state, next_state, accounting
             )
         )
         if done.dtype != jnp.bool_ or done.shape != ():
             raise ValueError(
-                "EnvironmentDefinition.termination must return a scalar bool."
+                "EnvLogic.termination must return a scalar bool."
             )
 
         observations = self.get_obs(next_state, network_step.voltage_observation)
@@ -1726,7 +1724,7 @@ class SAGEflexBase(MultiAgentEnv):
         next_episode_step: EpisodeStep,
     ) -> tuple[dict, State, dict, dict, dict]:
         """Execute the selected static transition without telemetry payloads."""
-        transition = self.environment_definition.transition(
+        transition = self.env_logic.transition(
             self, key, state, actions, next_episode_step
         )
         self._validate_transition(state, transition)
@@ -1747,11 +1745,11 @@ class SAGEflexBase(MultiAgentEnv):
         next_episode_step: EpisodeStep,
     ) -> tuple[dict, State, dict, dict, dict, dict]:
         """Execute one transition and materialise its declared telemetry once."""
-        transition = self.environment_definition.transition(
+        transition = self.env_logic.transition(
             self, key, state, actions, next_episode_step
         )
         self._validate_transition(state, transition)
-        telemetry = self.environment_definition.telemetry(self, transition)
+        telemetry = self.env_logic.telemetry(self, transition)
         self._validate_telemetry(telemetry)
         return (
             transition.observations,
@@ -1835,7 +1833,7 @@ class SAGEflexBase(MultiAgentEnv):
 
     def _validate_telemetry(self, telemetry: dict[str, chex.Array]) -> None:
         """Require telemetry to match its declared static key/shape/dtype schema."""
-        schema = self.environment_definition.telemetry_schema(self)
+        schema = self.env_logic.telemetry_schema(self)
         expected_names = tuple(field.name for field in schema)
         if len(set(expected_names)) != len(expected_names):
             raise ValueError("Telemetry schema field names must be unique.")
@@ -2064,7 +2062,7 @@ class SAGEflexBase(MultiAgentEnv):
             p_exp=exogenous.p_exp,
             user_state=(),
         )
-        user_state = self.environment_definition.init_user_state(
+        user_state = self.env_logic.init_user_state(
             self, user_state_key, state
         )
         self._tree_signature(user_state, "initial user_state")
@@ -2089,7 +2087,7 @@ class SAGEflexBase(MultiAgentEnv):
         voltage_obs: chex.Array,
     ) -> dict[str, chex.Array]:
         """Apply and validate the statically selected observation model."""
-        observations = self.environment_definition.observation(
+        observations = self.env_logic.observation(
             self, state, voltage_obs
         )
         self._validate_observations(observations)

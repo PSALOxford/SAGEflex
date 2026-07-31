@@ -58,7 +58,7 @@ def validate_env(env: Any) -> None:
         env.step_with_telemetry(...) # -> previous five outputs plus telemetry
         env.get_obs(state, voltage_observation)
                                      # -> dict[str, Array]
-        env.environment_definition   # frozen component functions
+        env.env_logic                # frozen component functions
 
         env.agent_constraint_names   # list[str]  — per-agent constraint keys
         env.global_constraint_names  # list[str]  — global constraint keys
@@ -147,11 +147,11 @@ def validate_env(env: Any) -> None:
 
     if _check_attr(
         env,
-        "environment_definition",
-        "immutable EnvironmentDefinition containing the selected components",
+        "env_logic",
+        "immutable EnvLogic containing the selected components",
         issues,
     ):
-        definition = env.environment_definition
+        env_logic = env.env_logic
         component_names = (
             "init_user_state",
             "update_user_state",
@@ -164,14 +164,14 @@ def validate_env(env: Any) -> None:
             "telemetry_schema",
             "telemetry",
         )
-        if not isinstance(getattr(definition, "device_specs", None), tuple):
+        if not isinstance(getattr(env_logic, "device_specs", None), tuple):
             issues.append(
-                "environment_definition.device_specs must be an explicit tuple."
+                "env_logic.device_specs must be an explicit tuple."
             )
         for component_name in component_names:
-            if not callable(getattr(definition, component_name, None)):
+            if not callable(getattr(env_logic, component_name, None)):
                 issues.append(
-                    "environment_definition."
+                    "env_logic."
                     f"{component_name} must be callable."
                 )
 

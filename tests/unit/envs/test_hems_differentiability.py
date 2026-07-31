@@ -7,7 +7,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.envs.differentiability import HEMS_V0_ACTION_DIFFERENTIABILITY
-from sageflex.envs.environment_definition import DEFAULT_ENVIRONMENT_DEFINITION
+from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 
 from .test_device_batch_plans import _battery, _hems, _reset
 from .test_env_base import _episode_step
@@ -290,14 +290,14 @@ def test_policy_parameter_gradient_is_a_separate_integration_check():
 
 
 def test_custom_environment_logic_does_not_inherit_the_certificate():
-    custom_definition = replace(DEFAULT_ENVIRONMENT_DEFINITION)
+    custom_logic = replace(DEFAULT_ENV_LOGIC)
     env = _hems(
         [{"agent_name": "home", "devices": [_battery("battery")]}],
         hours=4,
-        environment_definition=custom_definition,
+        env_logic=custom_logic,
     )
     assert env.differentiability_signature.status == "pending"
-    assert "DEFAULT_ENVIRONMENT_DEFINITION" in env.differentiability_signature.reason
+    assert "DEFAULT_ENV_LOGIC" in env.differentiability_signature.reason
 
 
 def test_zero_normalisation_denominator_is_pending():
