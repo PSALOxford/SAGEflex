@@ -70,15 +70,20 @@ config = dict(
 )
 ```
 
-`make_training_env` chooses `env_name` when provided. Otherwise a registered
-`network_name` is selected directly, or `DistNetEnv` treats it as a topology.
-Register a new environment class only when introducing a genuinely new network
-shell. State, actions, observations, rewards, termination, telemetry, and the
-device catalog are experiment-definition concerns.
+Top-level `sageflex.make_env(config, mode="train" | "test")` selects
+`config.env_name` from the explicit built-in mapping. `network_name` then
+selects the topology used by that shell. Unknown environment names fail with
+the available names; they never fall back to `DistNetEnv`.
+
+Most research extensions should keep one of these shells and replace its
+`EnvironmentDefinition`. Adding a genuinely new built-in network shell requires
+an explicit entry in `sageflex.envs.registry.BUILTIN_ENVS`; importing a module
+has no registration side effect.
 
 ## Provider injection
 
-The train/test entrypoints build one Grain provider from:
+The `sageflex train` and `sageflex evaluate` entrypoints build one Grain
+provider from:
 
 - `config.agent_configs`;
 - `config.profile_data`;
@@ -99,6 +104,11 @@ class MyEnv(DistNetEnv):
 ```
 
 Do not construct a second provider inside the environment.
+
+`make_env` is deliberately strict: it does not create, select, or close a
+provider. Direct environment-only use must inject a purpose-restricted provider
+first and remains a provisional lifecycle API. The planned context-managed
+experiment builder belongs to a later roadmap phase.
 
 ## Compose behavior with `EnvironmentDefinition`
 
@@ -624,7 +634,7 @@ Run:
 
 ```bash
 uv run pytest tests/unit/envs -q
-uv run src/train.py --config conf/ippo_myenv.py
+sageflex train conf/ippo_myenv.py
 ```
 
 See the [Dataset Authoring Guide](tutorials/06_dataset_authoring.md) and

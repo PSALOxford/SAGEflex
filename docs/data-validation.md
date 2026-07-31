@@ -1,8 +1,8 @@
 # Runtime data validation
 
 SAGEflex validates agent and device profile CSVs while constructing the Grain
-episode provider. The same strict path is used by `src/train.py` and
-`src/test.py` for `data_storage="auto"`, `"memory"`, and `"disk"`.
+episode provider. The same strict path is used by `sageflex train` and
+`sageflex evaluate` for `data_storage="auto"`, `"memory"`, and `"disk"`.
 
 There is no optional validation mode or legacy fallback.
 
@@ -109,7 +109,7 @@ arrays, and dtype or shape mismatches fail explicitly rather than falling back.
 The normal runner validates its inputs before constructing the trainer:
 
 ```bash
-uv run src/train.py --config conf/ippo_hems_smoke_2node.py
+sageflex train conf/ippo_hems_smoke_2node.py
 ```
 
 The exact authoring contract is in the
@@ -118,5 +118,5 @@ The exact authoring contract is in the
 ## Legacy tooling
 
 `src/sageflex/data/validation/` and the old training-store pipeline describe a
-separate v0.1 artifact format. The Grain train/test entrypoints do not invoke
-or fall back to that machinery.
+separate v0.1 artifact format. The public train/evaluate entrypoints do not
+invoke or fall back to that machinery.

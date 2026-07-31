@@ -5,9 +5,14 @@
 ```
 conf/                          Python config files
 src/
-  train.py                     Training entry point
-  test.py                      Evaluation entry point
+  train.py                     Temporary training compatibility wrapper
+  test.py                      Temporary evaluation compatibility wrapper
   sageflex/
+    cli.py                     Installable `sageflex` command parser
+    api.py                     Dependency-light public Python functions
+    experiments/
+      training.py              Shared training implementation
+      evaluation.py            Shared evaluation implementation
     algorithms/
       ippo.py                  Independent PPO trainer
       primal_dual_marl.py      Primal-Dual MARL trainer
@@ -37,7 +42,7 @@ src/
       env_base.py              Shared layout and typed-device batch execution
       device_catalog.py        Explicit device protocol and constraint metadata
       env_blocks.py            Passive and controllable physical blocks
-      registry.py              Environment registry (@register_env)
+      registry.py              Explicit built-in environment mapping and factory
       interface.py             Environment interface validation
     utils/
       config_loader.py         Python config file loader
@@ -205,7 +210,7 @@ When moving to a new minor version:
 
    ```shell
    bash ci/tests.sh
-   uv run src/train.py --config conf/ippo_hems_smoke.py
+   uv run sageflex train conf/ippo_hems_smoke.py
    ```
 
 ```{toctree}

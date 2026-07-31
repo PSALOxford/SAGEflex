@@ -338,14 +338,13 @@ statistics.
 ## 9. Run and diagnose
 
 ```bash
-uv run src/train.py --config conf/my_experiment.py
+sageflex train conf/my_experiment.py
 ```
 
 Evaluation reuses the same config and source mapping:
 
 ```bash
-uv run src/test.py \
-  --config conf/my_experiment.py \
+sageflex evaluate conf/my_experiment.py \
   --model outputs/rl/checkpoints/<stem>.msgpack
 ```
 

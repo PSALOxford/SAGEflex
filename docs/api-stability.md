@@ -26,20 +26,25 @@ Internal
 
 The following are the supported entry points in the current source tree:
 
-- Python experiment configuration loaded by
-  `sageflex.utils.config_loader.load_config`, including `agent_configs`,
+- The `sageflex train CONFIG` and `sageflex evaluate CONFIG --model PATH`
+  commands. The old `src/train.py` and `src/test.py` paths are temporary thin
+  wrappers for one release, not separate public workflows.
+- Top-level `sageflex.train(config)` and `sageflex.evaluate(config, ...)` for
+  already-loaded configs. Their side effects match the corresponding commands;
+  their return values are provisional.
+- Python experiment configuration loaded by top-level `sageflex.load_config`,
+  including `agent_configs`,
   `profile_data`, split proportions, and `data_storage`.
-- Environment construction through `sageflex.envs.make_training_env` and the
-  documented `reset`, `step_env`, and `step_with_telemetry` contracts.
+- Strict environment construction through top-level
+  `sageflex.make_env(config, mode="train" | "test")` after a
+  purpose-restricted provider has been assigned to `config.episode_provider`,
+  plus the documented `reset`, `step_env`, and `step_with_telemetry` contracts.
 - The compact profile-data manifest version documented in the
   [Dataset Authoring Guide](tutorials/06_dataset_authoring.md). Dataset arrays
   are `float32`; provider leaves have shape `(B, P_group, T)`.
-- The current research runners, `src/train.py` and `src/test.py`, including their
-  documented command-line arguments and saved outputs.
-
-These interfaces remain pre-1.0. The planned `sageflex train` and
-`sageflex evaluate` commands do not exist yet and are not presented here as
-current APIs.
+These interfaces remain pre-1.0. `make_env` intentionally does not create or
+own a provider; the ergonomic context-managed experiment lifecycle remains a
+future roadmap phase.
 
 ## Current provisional interfaces
 
@@ -50,6 +55,8 @@ current APIs.
 - Signed raw/normalised constraint margins and their applicability masks under
   `infos["margins"]`.
 - Trainer classes and algorithm configuration dataclasses.
+- The return values of top-level `sageflex.train` and `sageflex.evaluate`.
+- Direct environment-only lifecycle management around `make_env`.
 - Telemetry dictionaries, evaluation helpers, and visualization payloads.
 - Network-model adapters and solver diagnostics.
 

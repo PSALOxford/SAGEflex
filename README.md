@@ -49,6 +49,32 @@ Linux.
 
 ## Train and evaluate
 
+SAGEflex has one public command-line surface. Run the included smoke experiment
+from the repository root:
+
+```bash
+sageflex train conf/ippo_hems_smoke_2node.py
+```
+
+Evaluate a saved checkpoint with the same experiment config:
+
+```bash
+sageflex evaluate conf/ippo_hems_smoke_2node.py \
+  --model outputs/rl/checkpoints/<stem>.msgpack
+```
+
+The equivalent Python quickstart is deliberately small:
+
+```python
+import sageflex
+
+config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
+sageflex.train(config)
+```
+
+When the `uv` environment is not activated, prefix CLI commands with
+`uv run`, for example `uv run sageflex train ...`.
+
 All runtime data choices live in the Python experiment config. A config defines:
 
 - `agent_configs`: the logical agents and their ordered concrete devices
@@ -57,24 +83,6 @@ All runtime data choices live in the Python experiment config. A config defines:
 - `episode_length`: the number of timesteps in every episode
 - `data_storage`: `auto`, `memory`, or `disk` for persistent compact `.npy`
   arrays built once from the manifest-backed CSV dataset
-
-Run the included smoke experiment from the repository root:
-
-```bash
-uv run src/train.py --config conf/ippo_hems_smoke_2node.py
-```
-
-Evaluate it with a checkpoint or a random policy:
-
-```bash
-uv run src/test.py \
-  --config conf/ippo_hems_smoke_2node.py \
-  --model outputs/rl/checkpoints/<stem>.msgpack
-
-uv run src/test.py \
-  --config conf/ippo_hems_smoke_2node.py \
-  --force_random_policy
-```
 
 The normal runners intentionally have no `--data-path`, validation-mode, data
 generation, or provider-selection fallback. CSVs are checked strictly when the

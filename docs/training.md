@@ -1,15 +1,28 @@
 # Training
 
-`src/train.py` accepts one Python experiment config. The config is the single
+`sageflex train` accepts one Python experiment config. The config is the single
 source of truth for the algorithm, environment, physical devices, time-series
 paths, and episode length.
 
 ```bash
-uv run src/train.py --config conf/ippo_hems_smoke_2node.py
+sageflex train conf/ippo_hems_smoke_2node.py
 ```
 
 There is no runtime path override or automatic data generation. Run commands
 from the repository root when using repository-relative paths.
+
+The same entry is available from Python:
+
+```python
+import sageflex
+
+config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
+sageflex.train(config)
+```
+
+The return value of `sageflex.train` is provisional. Checkpoints, histories,
+and figures are currently persisted under `outputs/`; portable run bundles are
+a later roadmap phase.
 
 ## Minimal configuration
 
@@ -18,6 +31,7 @@ The important data and device fields look like this:
 ```python
 config = dict(
     algorithm="ippo",
+    env_name="hems",
     network_name="hems",
     action_type="discrete",
     action_nbins=5,
@@ -253,18 +267,16 @@ proportion must select at least one complete episode.
 Use the same config as training:
 
 ```bash
-uv run src/test.py \
-  --config conf/ippo_hems_smoke_2node.py \
+sageflex evaluate conf/ippo_hems_smoke_2node.py \
   --model outputs/rl/checkpoints/<stem>.msgpack
 ```
 
-For a random-policy smoke evaluation:
+Training and evaluation build different purpose-restricted providers.
+Training can access train/validation splits; evaluation can access train/test,
+and normalization statistics always come from train.
 
-```bash
-uv run src/test.py \
-  --config conf/ippo_hems_smoke_2node.py \
-  --force_random_policy
-```
+The legacy `src/train.py` and `src/test.py` files remain thin compatibility
+wrappers for one release. New scripts and documentation should use `sageflex`.
 
 ## Strict startup failures
 
@@ -282,5 +294,5 @@ contract.
 ## Legacy data tooling
 
 The manifest validator and manifest-based artifact pipeline remain standalone
-legacy tooling. `src/train.py` and `src/test.py` do not select or translate
-those datasets.
+legacy tooling. `sageflex train` and `sageflex evaluate` do not select or
+translate those datasets.

@@ -16,8 +16,8 @@ from dataclasses import dataclass
 
 import jax.numpy as jnp
 
+from sageflex import make_env
 from sageflex.algorithms.config import BaseTrainingConfig
-from sageflex.envs import make_training_env
 
 TRAINER_NAME = "my_algorithm"
 
@@ -45,7 +45,7 @@ class MyAlgorithmTrainer:
         self.config = config
         config.episode_provider.set_split("train")
         self.episode_iterator = iter(config.episode_provider)
-        self.env = make_training_env(config, mode="train")
+        self.env = make_env(config, mode="train")
         # Initialise networks, optimisers, etc.
 
     def train(self) -> tuple[object, dict]:
@@ -78,8 +78,8 @@ hyperparameters, `agent_configs`, compact profile data, data split, etc.) — se
 
 The runner constructs one `GrainEpisodeProvider`, assigns it to
 `config.episode_provider`, and only then constructs the trainer. A custom
-trainer must consume that provider through `make_training_env`; it must not
-open CSV files or build a second provider.
+trainer must consume that provider through `make_env`; it must not open CSV
+files or build a second provider.
 
 Grain batches are nested as `batch[group][signal]`. Every leaf is `float32`
 with shape `(B, P_group, T)`. Groups are agent tariffs, passive demand, passive
@@ -117,19 +117,20 @@ def load_config(config_path: str):
 
 ---
 
-## 3. Register in train.py
+## 3. Register with the shared training implementation
 
-`src/train.py` selects the trainer in an if/elif chain after calling
-`load_config`.  Add an import and a new branch:
+Both `sageflex train` and the temporary `src/train.py` wrapper call
+`sageflex.experiments.training.run_training`. Add the trainer import and branch
+there; do not add logic to either CLI surface:
 
 ```python
-# train.py — imports section
+# sageflex/experiments/training.py — imports section
 from sageflex.algorithms.my_algorithm import (
     MyAlgorithmTrainer,
     TRAINER_NAME as MY_ALGORITHM_TRAINER_NAME,
 )
 
-# train.py — main() trainer selection
+# run_training() trainer selection
 if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
     trainer = PrimalDualTrainer(config)
     constraint_weights = get_active_constraint_weights(config)
@@ -146,21 +147,22 @@ else:
     raise ValueError(...)
 ```
 
-## 4. Register in test.py
+## 4. Register with the shared evaluation implementation
 
-`src/test.py` has two algorithm-specific sections: one that builds the model
-architecture (to match the checkpoint shape) and one inside `action_fn` that
-calls the model at inference time.
+Both `sageflex evaluate` and the temporary `src/test.py` wrapper call
+`sageflex.experiments.evaluation.run_evaluation`. Its algorithm-specific
+sections build the checkpoint-compatible model and apply that model inside
+`action_fn`:
 
 ```python
-# test.py — imports section
+# sageflex/experiments/evaluation.py — imports section
 from sageflex.algorithms.my_algorithm import (
     TRAINER_NAME as MY_ALGORITHM_TRAINER_NAME,
     MyAlgorithmTrainer,
     # import your policy network class and any helpers
 )
 
-# test.py — model instantiation section
+# run_evaluation() model instantiation
 if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
     ...
 elif config.algorithm == IPPO_TRAINER_NAME:
@@ -174,15 +176,21 @@ elif config.algorithm == MY_ALGORITHM_TRAINER_NAME:                    # new
     )
     params_template = model.init(jax.random.PRNGKey(0), dummy_obs)
 
-# test.py — params template initialisation
+# checkpoint parameter-template initialisation
 if config.algorithm == MY_ALGORITHM_TRAINER_NAME:
     params_template = ...  # initialise with correct shapes
 
-# test.py — inside action_fn
+# inside action_fn
 elif config.algorithm == MY_ALGORITHM_TRAINER_NAME:
     action_means = model.apply(params, obs_stack)
     actions = jnp.clip(action_means, -1.0, 1.0)
 ```
+
+This dispatcher is provisional. Before the roadmap's `AlgorithmEntry` phase,
+adding an algorithm still requires coordinated changes to config loading,
+training, and evaluation. The shared experiment modules at least keep those
+changes out of the public CLI and its compatibility wrappers; they are not yet
+a plugin registry.
 
 
 ## 5. Write a config file
@@ -194,6 +202,7 @@ The `algorithm` key must match `TRAINER_NAME` exactly.
 # conf/my_algorithm_hems.py
 config = dict(
     algorithm="my_algorithm",
+    env_name="hems",
     network_name="hems",
     action_type="continuous",
     seed=42,
@@ -244,6 +253,15 @@ config = dict(
 The config loader rejects unknown keys. Helper variables may live in the Python
 module outside the `config` dictionary.
 
+Once all three provisional dispatch points support the algorithm, the public
+commands are the same as for built-ins:
+
+```bash
+sageflex train conf/my_algorithm_hems.py
+sageflex evaluate conf/my_algorithm_hems.py \
+  --model outputs/rl/checkpoints/<stem>.msgpack
+```
+
 The number of available episodes comes from the aligned CSV timeline divided
 by `episode_length`; there is no separate dataset-size field. `profile_data`
 selects one manifest-backed dataset and declares sharing for `agent` plus the
@@ -260,7 +278,7 @@ areas.
 
 ```python
 # tests/unit/algorithms/test_my_algorithm.py
-from sageflex.utils.config_loader import load_config
+from sageflex import load_config
 from sageflex.algorithms.my_algorithm import TRAINER_NAME, TrainingConfig
 
 def test_load_config(tmp_path):
@@ -269,6 +287,8 @@ def test_load_config(tmp_path):
         """
 config = dict(
     algorithm="my_algorithm",
+    env_name="hems",
+    network_name="hems",
     episode_length=96,
     episodes_per_batch=1,
     profile_data={

@@ -1,7 +1,7 @@
 # Runtime profile-data checklist
 
-Use this checklist for the CSV workflow consumed by `src/train.py` and
-`src/test.py`.
+Use this checklist for the CSV workflow consumed by `sageflex train` and
+`sageflex evaluate`.
 
 ## Config
 
@@ -71,7 +71,7 @@ Use this checklist for the CSV workflow consumed by `src/train.py` and
 Run from the repository root and inspect the printed mappings:
 
 ```bash
-uv run src/train.py --config conf/ippo_hems_smoke_2node.py
+uv run sageflex train conf/ippo_hems_smoke_2node.py
 ```
 
 The provider fails instead of guessing or repairing invalid input. It performs

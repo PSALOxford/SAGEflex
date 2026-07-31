@@ -15,6 +15,13 @@ Install the package and its dependencies:
 uv sync
 ```
 
+The install provides the `sageflex` command. If the `uv` environment is not
+activated, invoke it as `uv run sageflex`. Verify the public entry point with:
+
+```shell
+uv run sageflex --help
+```
+
 For GPU support, install the appropriate JAX backend as an extra:
 
 ```shell
@@ -43,4 +50,10 @@ the error message obtained.
 
 ## Next steps
 
-See the {doc}`training` page to run your first experiment.
+Run the CPU smoke experiment:
+
+```shell
+uv run sageflex train conf/ippo_hems_smoke_2node.py
+```
+
+See the {doc}`training` page for configuration, evaluation, and data details.

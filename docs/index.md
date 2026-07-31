@@ -55,6 +55,24 @@ The main goals of SAGEflex are to:
 
 SAGEflex is under active development. APIs, environments, and experiment configurations may change as the project evolves.
 
+## Quickstart
+
+After {doc}`installation`, train the bundled CPU smoke experiment:
+
+```bash
+sageflex train conf/ippo_hems_smoke_2node.py
+```
+
+The Python entry is three lines:
+
+```{literalinclude} quickstart.py
+:language: python
+```
+
+Training validates the configured dataset before JAX compilation and writes
+the checkpoint, metric history, and figures under `outputs/`. See
+{doc}`training` for evaluation.
+
 To create training data, start with the
 [Dataset Authoring Guide](tutorials/06_dataset_authoring.md), then review the
 [Runtime Data Validation](data-validation.md) contract.
