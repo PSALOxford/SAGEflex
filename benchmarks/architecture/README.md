@@ -77,5 +77,6 @@ reference-machine evidence for the Phase 1 budget.
 
 `contracts/phase0_shape_signatures.json` freezes the two-agent HEMS and IEEE13
 distribution-network reset/state/step shapes before the environment protocol
-migration. A later intentional protocol change must update this record and its
-contract tests explicitly.
+migration. It remains historical evidence. The accepted `EnvState + TimeStep`
+shapes live separately in `contracts/phase2_shape_signatures.json` and are
+checked against the current runtime.

@@ -421,17 +421,21 @@ import jax.numpy as jnp
 import pytest
 
 def test_my_advantage_fn_hand_computed():
-    # For a 2-step episode with r=[1,1], V=[0.5,0.5], done=[0,1], gamma=0.9:
-    #   t=1 (done=1): delta = 1 − 0.5 = 0.5
-    #   t=0 (done=0): delta = 1 + 0.9·0.5 − 0.5 = 0.95
+    # For r=[1,1], V=[0.5,0.5], TimeStep.discount=[1,0], gamma=0.9:
+    #   t=1: discount=0, so delta = 1 − 0.5 = 0.5
+    #   t=0: discount=1, so delta = 1 + 0.9·0.5 − 0.5 = 0.95
     advantages = my_advantage_fn(
         rewards=jnp.array([1.0, 1.0]),
         values=jnp.array([0.5, 0.5]),
-        dones=jnp.array([0.0, 1.0]),
+        discounts=jnp.array([1.0, 0.0]),
         gamma=0.9,
     )
     np.testing.assert_allclose(np.asarray(advantages), [0.95, 0.5], atol=1e-5)
 ```
+
+Use `TimeStep.discount` for both task termination and horizon truncation. If a
+compiled rollout keeps fixed-shape filler rows after early termination, carry a
+separate boolean `valid` mask and exclude those rows from advantages and losses.
 
 The built-in utilities (`gae`, `gaussian_log_prob`, `batchify`, etc.) are
 already covered by `tests/unit/algorithms/test_util.py` — no need to re-test

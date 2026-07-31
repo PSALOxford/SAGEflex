@@ -2,8 +2,8 @@
 
 This guide describes the composable runtime contract for custom SAGEflex
 experiments. Most experiments keep a built-in network shell and pass one
-immutable `EnvLogic`; they do not subclass an environment or
-override `step_env`.
+immutable `EnvLogic`; they do not subclass an environment or reimplement its
+public `reset` and `step` methods.
 
 Data is validated and loaded before environment construction. Environments
 consume episode batches and must not open, resample, repair, or reinterpret
@@ -110,6 +110,49 @@ provider. Direct environment-only use must inject a purpose-restricted provider
 first and remains a provisional lifecycle API. The planned context-managed
 experiment builder belongs to a later roadmap phase.
 
+## Environment protocol
+
+Direct environment loops use one explicit functional protocol:
+
+```python
+state, time_step = env.reset(key, episode_step)
+next_state, next_time_step = env.step(
+    step_key,
+    state,
+    actions,
+    next_episode_step,
+)
+```
+
+`EnvState` is the fixed-shape simulation carry. Treat its concrete fields as
+provisional unless a custom `EnvLogic` hook explicitly needs them. `TimeStep`
+is the public algorithm-facing value:
+
+| Field | Shape and dtype | Meaning |
+| --- | --- | --- |
+| `observations[agent]` | `float32 (O_agent,)` | local policy input |
+| `global_observation` | `float32 (S,)` | CTDE input, stored once |
+| `rewards[agent]` | `float32 scalar` | reward for the preceding action |
+| `first` | `bool scalar` | true only for the reset result |
+| `terminated` | `bool scalar` | task-defined terminal condition |
+| `truncated` | `bool scalar` | core-owned finite-horizon boundary |
+| `discount` | `float32 scalar` | `0` after termination or truncation, otherwise `1` |
+| `costs` | `StepCosts` | typed normalized and physical-unit costs |
+| `constraints` | `ConstraintValues` | named violations, margins, and applicability masks |
+
+`StepCosts` agent leaves are `float32 (A,)` and global leaves are float32
+scalars. `ConstraintValues` uses `float32 (A,)` or `bool (A,)` agent leaves and
+scalar global leaves.
+
+Reset returns the initial observation with zero rewards, costs, and constraints,
+`first=True`, and `discount=1`. `step` never resets automatically: callers stop
+or reset explicitly when either boundary flag is true. The final action uses a
+repeated last exogenous row as a sentinel, so algorithms must not bootstrap
+beyond a truncated finite-data episode.
+
+This is an intentional pre-1.0 breaking change. The old `(observations, state)`
+reset result and five-value `step_env` result have no compatibility aliases.
+
 ## Compose behavior with `EnvLogic`
 
 The standard transition is a fixed, readable pipeline:
@@ -126,7 +169,7 @@ exact device batches
 
 The environment instance and its frozen logic bundle are static JIT arguments.
 The selected pure functions are therefore expanded while JAX traces
-`step_env`; there is no registry lookup or Python callback dispatch at every
+`step`; there is no registry lookup or Python callback dispatch at every
 timestep.
 
 Use `dataclasses.replace` to change only the components an experiment needs.
@@ -204,8 +247,9 @@ def accounting(
 
 
 def termination(env, previous_state, next_state, accounting_output):
-    del previous_state, accounting_output
-    return next_state.t >= env.episode_length
+    del env, previous_state, accounting_output
+    # This example ends the task when every agent reaches its custom limit.
+    return jnp.all(next_state.user_state["elapsed_steps"] >= 48.0)
 
 
 def telemetry_schema(env):
@@ -283,21 +327,24 @@ These operations are expanded into ordinary JAX gather/scatter primitives when
 the environment is traced; they add no per-step Python dispatch.
 
 Accounting returns an `AccountingOutput`. Its `rewards` leaf is the objective
-used by the trainers; `infos` contains the separate fixed cost and constraint
-schema. Calling `env.standard_accounting(...)` and replacing the intended leaf
-is the smallest safe customization when the existing constraint interface is
-unchanged.
+used by the trainers; the environment exposes its fixed cost and constraint
+schema as `TimeStep.costs` and `TimeStep.constraints`. Calling
+`env.standard_accounting(...)` and replacing the intended leaf is the smallest
+safe customization when the existing constraint interface is unchanged.
 
 `EnvLogic.transition` is the advanced escape hatch for research
 models whose order or state transition cannot use the standard pipeline. The
 custom function receives `(env, key, state, actions, next_episode_step)` and
-must return a complete `CoreTransition`. Its `State` PyTree, leaf shapes, and
+must return a complete `CoreTransition`. Its `EnvState` PyTree, leaf shapes, and
 leaf dtypes must remain fixed. Prefer the component hooks above when the
 standard pipeline is sufficient: a full transition also owns device/network
-execution, state construction, accounting, dones, observations, infos, and the
-opaque `telemetry_context`. A custom transition does not need to construct the
-standard device/network `TransitionContext`, but it must also replace the
-telemetry builder when its context has a different structure.
+execution, state construction, accounting, task termination, observations,
+typed costs and constraints, and the opaque `telemetry_context`. The environment
+still owns time progression, horizon truncation, discount, and construction of
+the public `TimeStep`; a custom hook cannot bypass that boundary. A custom
+transition does not need to construct the standard device/network
+`TransitionContext`, but it must also replace the telemetry builder when its
+context has a different structure.
 
 There is intentionally no plugin registry, behavior DSL, optional callback, or
 runtime fallback in this path. Each logic bundle is an explicit immutable Python
@@ -310,6 +357,10 @@ compiled-policy boundary than `EnvLogic`:
 
 - every agent observation is rank-one `float32` and has the same length;
 - every agent action is a flat vector with the same length and distribution;
+- standard continuous vectors are `float32 Box[-1, 1]`, while standard
+  discrete vectors are `int32 MultiDiscrete` bin indices;
+- controllable-device `action_type` and `action_nbins` values must match the
+  environment-wide values;
 - rollouts are synchronous and scan a fixed configured horizon;
 - primal-dual discrete training supports exactly one action component per
   agent; use IPPO or continuous actions for a larger flat action vector.
@@ -318,11 +369,12 @@ Custom environment loops may use a broader policy interface, but the bundled
 trainers reject incompatible shapes rather than silently padding or adapting
 them.
 
-Training calls `step_env`, whose five outputs contain no telemetry payload.
-Evaluation and visualization call `step_with_telemetry`, which performs the
-same transition once and returns telemetry as a sixth output. Telemetry keys,
-units, dtypes, and shapes must match `telemetry_schema` exactly; do not place
-diagnostic histories in trainer `infos`.
+Training calls `step`, which returns only `(next_state, time_step)`. Evaluation
+and visualization may call `step_with_telemetry`, which performs the same
+transition once and returns `(next_state, time_step, telemetry)`. Telemetry is
+strictly opt-in: it is not materialized in the training path or stored in
+`TimeStep`. Its keys, units, dtypes, and shapes must match `telemetry_schema`
+exactly.
 
 ### Inspect custom logic with a short rollout
 
@@ -336,7 +388,7 @@ import jax.numpy as jnp
 from sageflex.viz.rollout_viz_tools import collect_debug_rollout
 
 
-def constant_actions(_observations, _state, key):
+def constant_actions(_time_step, _state, key):
     actions = {
         agent: jnp.full(
             env.action_space(agent).shape,
@@ -356,22 +408,26 @@ rollout = collect_debug_rollout(
     num_steps=4,
 )
 
-# A leading T_scenario dimension is added to every public transition output.
+# A leading T_scenario dimension is added to every rollout history.
 rollout["actions"]
-rollout["observations"]
 rollout["states"].user_state
-rollout["rewards"]
-rollout["dones"]
-rollout["infos"]
+rollout["time_steps"].observations
+rollout["time_steps"].rewards
+rollout["time_steps"].costs
+rollout["time_steps"].constraints
+rollout["time_steps"].terminated
+rollout["time_steps"].truncated
+rollout["time_steps"].discount
 rollout["telemetry"]
 ```
 
 This path deliberately runs eagerly so short custom-state and accounting
 experiments stay easy to inspect. Use the compiled `collect_rollout` helper for
 a standard full-episode visualization. Invalid step counts and episode indices
-raise immediately instead of being clamped or wrapped. At the normal episode
-boundary, the final transition explicitly reuses the last available exogenous
-sample, matching the trainer's fixed-horizon protocol.
+raise immediately instead of being clamped or wrapped. The helper stops when a
+task terminates or the horizon truncates; it never auto-resets. At the normal
+episode boundary, the final transition explicitly reuses the last available
+exogenous sample, matching the trainer's fixed-horizon protocol.
 
 ## Dimensions and batch contract
 
@@ -458,7 +514,7 @@ At construction, the environment:
 4. creates immutable, exact-size `DeviceBatchPlan` objects;
 5. runs all passive plans, then all controllable plans, then the network.
 
-The Python plan loop is expanded while `step_env` is traced because the
+The Python plan loop is expanded while `step` is traced because the
 environment is a static JIT argument. It is not a per-step Python loop. There
 is no heterogeneous padded tensor, runtime type switch, or implicit subclass
 registry. Devices of the same type with different genuinely static execution
@@ -627,8 +683,10 @@ A focused custom-environment suite should cover:
     `lax.scan`;
 13. custom observation, reward, termination, and action mappings at their exact
     trainer-facing shapes;
-14. `step_with_telemetry` matching its schema without adding telemetry to
-    training `infos`.
+14. task termination, horizon truncation, discount, and the no-auto-reset
+    boundary;
+15. `step_with_telemetry` matching its schema without adding telemetry to the
+    training `TimeStep`.
 
 Run:
 

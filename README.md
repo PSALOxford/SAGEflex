@@ -72,6 +72,20 @@ config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
 sageflex.train(config)
 ```
 
+Direct environment loops use SAGEflex's functional `EnvState + TimeStep`
+protocol:
+
+```python
+state, time_step = env.reset(key, episode_step)
+state, time_step = env.step(step_key, state, actions, next_episode_step)
+```
+
+`time_step.observations` and `time_step.rewards` are agent-keyed; its global
+observation is stored once. `terminated` is a task-defined end, `truncated` is
+the finite data horizon, and `discount` is zero for either boundary. `step`
+never auto-resets. This is a pre-1.0 breaking replacement for the old
+`(observations, state)`/five-value environment API.
+
 When the `uv` environment is not activated, prefix CLI commands with
 `uv run`, for example `uv run sageflex train ...`.
 
@@ -113,7 +127,8 @@ rather than an environment subclass. A Python config can replace the device
 catalog, fixed-shape user state, agent action mapping, observations,
 accounting/reward, termination, transition, and evaluation telemetry. These
 pure functions are expanded during JIT tracing; training keeps telemetry out of
-its hot path, while `step_with_telemetry` returns schema-checked diagnostics for
+its hot path, while the opt-in `step_with_telemetry` method returns
+`(next_state, time_step, telemetry)` with schema-checked diagnostics for
 evaluation. The public `env.mapping` toolkit exposes the exact agent/device
 index maps plus float32 gather, scatter-sum, and action-broadcast operations,
 so custom logic bundles do not rebuild ownership matrices or padded tensors.

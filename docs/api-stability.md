@@ -38,10 +38,41 @@ The following are the supported entry points in the current source tree:
 - Strict environment construction through top-level
   `sageflex.make_env(config, mode="train" | "test")` after a
   purpose-restricted provider has been assigned to `config.episode_provider`,
-  plus the documented `reset`, `step_env`, and `step_with_telemetry` contracts.
+  plus the documented `reset`, `step`, and opt-in `step_with_telemetry`
+  contracts. `reset` and `step` return `(EnvState, TimeStep)`; the core never
+  auto-resets.
 - The compact profile-data manifest version documented in the
   [Dataset Authoring Guide](tutorials/06_dataset_authoring.md). Dataset arrays
   are `float32`; provider leaves have shape `(B, P_group, T)`.
+
+The environment contract changed deliberately during the pre-1.0 Phase 2
+migration. The old `(observations, state)` reset result and five-value
+`step_env` result have been removed without aliases. Migrate direct loops as
+follows:
+
+```python
+state, time_step = env.reset(key, episode_step)
+next_state, next_time_step = env.step(
+    step_key,
+    state,
+    actions,
+    next_episode_step,
+)
+```
+
+`TimeStep` stores per-agent `observations` and `rewards`, one non-repeated
+`global_observation`, typed `costs` and `constraints`, scalar `first`,
+`terminated`, and `truncated` flags, and a scalar float32 `discount`.
+Task-defined termination and finite-data truncation are separate; either makes
+`discount == 0`. A reset timestep has `first=True`, zero reward/cost/constraint
+values, and `discount == 1`. Concrete `EnvState` fields remain provisional;
+algorithms should treat state as an opaque fixed-shape PyTree.
+
+`env.action_spec()` describes the exact public action leaves. Standard
+continuous actions are flat `float32` arrays in `[-1, 1]`; standard discrete
+actions are flat `int32` categorical indices in `[0, action_nbins)`. Device
+configs cannot silently override the environment-wide action distribution.
+
 These interfaces remain pre-1.0. `make_env` intentionally does not create or
 own a provider; the ergonomic context-managed experiment lifecycle remains a
 future roadmap phase.
@@ -52,8 +83,8 @@ future roadmap phase.
   custom reward, observation, constraint, or step hooks.
 - `GrainEpisodeProvider`, `build_episode_provider`, split selection,
   normalization statistics, and provider memory accounting.
-- Signed raw/normalised constraint margins and their applicability masks under
-  `infos["margins"]`.
+- `TimeStep.costs`, signed raw/normalised constraint margins, non-negative
+  violations, and their applicability masks under `TimeStep.constraints`.
 - Trainer classes and algorithm configuration dataclasses.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
 - Direct environment-only lifecycle management around `make_env`.
