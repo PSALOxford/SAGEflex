@@ -1473,6 +1473,13 @@ Acceptance:
 
 **Goal:** a user can understand how to enter the package in five minutes.
 
+**Status:** complete and independently reviewed on 2026-07-31. The package now
+has dependency-light top-level functions, one strict static environment
+factory, installable `sageflex train`/`sageflex evaluate` commands, temporary
+thin script wrappers, and an executable four-line Python quickstart. The
+clean-clone public import measured 0.0304 seconds and 14,108 KiB RSS on the
+reference machine; the forbidden-dependency test remains the hard gate.
+
 Deliverables:
 
 1. Replace root filesystem scanning with explicit, minimal exports.
