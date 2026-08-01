@@ -1,10 +1,10 @@
 # SAGEflex
 
-SAGEflex is a multi-agent reinforcement learning (MARL) research project focused
-on the coordination of grid-edge flexibility across system scales. Built on top
-of [JaxMARL](https://jaxmarl.foersterlab.com), the project explores how distributed energy resources can be
-controlled cooperatively using modern reinforcement learning methods, with an
-emphasis on scalability, composability, and reproducibility.
+SAGEflex is a JAX-native multi-agent reinforcement learning (MARL) research
+platform for coordinating grid-edge flexibility across system scales. Its
+explicit transition protocol, exact-size typed device batches, profile schemas,
+and network backends are designed for fast experiments without hiding the
+physical or learning equations behind a large framework.
 
 The core motivation behind SAGEflex is to study how decisions made at the grid
 edge (e.g. households, devices, or aggregations of flexible loads) can be
@@ -14,29 +14,30 @@ observability.
 
 ## Environments
 
-SAGEflex provides customized JaxMARL environment blocks that can be composed to
-create your own environment. Currently, the following environments are provided
-to capture different levels of abstraction and control granularity:
+SAGEflex exposes three built-in environment shells through the explicit
+environment mapping:
 
-1. **Distribution network environments**: These model grid-level interactions and
-   constraints using power flow representations.
-2. **HEMS - Home Energy Management System**: These model individual households
-   with flexible assets (e.g. storage, controllable loads) and can be used to
-   study decentralised decision-making and coordination across many homes. There
-   are two versions of this environment: `hems_discrete` with a discrete action
-   space and `hems_continuous` with a realistic continuous action space.
+1. `hems`: grouped household agents behind a typed copper-plate backend;
+2. `distnet`: the same device execution contract with three-phase distribution
+   power flow;
+3. `trans_distnet`: coupled distribution and transmission power flow.
+
+Each config selects `action_type="discrete"` or `"continuous"`; those are two
+action domains of the same environment, not separate registry names. Custom
+devices, profile schemas, task logic, and network backends are documented
+extension contracts.
 
 ## Algorithms
 
 SAGEflex is currently focused on a small, well-defined set of algorithms to ensure clarity and reproducibility.
 
-1. **Independent Proximal Policy Optimisation (IPPO)**: Each agent learns its own policy using PPO, treating other agents as part of the environment. Agents maintain independent actor and critic networks and are trained in parallel via JAX vectorisation.
+1. **Independent Proximal Policy Optimisation (IPPO)**: the standalone
+   unconstrained trainer vectorises independent actor/critic updates in JAX.
 
-2. **Multi-Agent PPO (MAPPO)**: A centralised-critic variant of PPO available in two flavours:
-   - `mappo_homo` — a single shared critic that receives the concatenated global observation and broadcasts one value estimate to all agents.
-   - `mappo_het` — a shared-weight critic that receives a per-agent view of the global observation (concatenation of the full state, local observation, and a device-type one-hot encoding), enabling heterogeneous agents to be handled with a single network.
-
-3. **Primal-Dual MARL** (`primal_dual_marl`): A constrained MARL trainer that wraps either IPPO or MAPPO (selectable via `policy_variant`) and adds explicit constraint handling through Lagrangian relaxation. Dual variables (Lagrange multipliers) are updated by projected subgradient ascent after each outer iteration, driving constraint violations towards zero over training. The algorithm supports:
+2. **Primal-Dual MARL** (`primal_dual_marl`): the constrained trainer selects
+   `ippo`, `mappo_homo`, or `mappo_het` through `policy_variant` and adds
+   Lagrangian constraint handling. MAPPO is currently a policy variant here,
+   not a separate algorithm entry. The trainer supports:
    - Per-agent constraints (e.g. device operating limits) with per-type dual variables.
    - Global constraints (e.g. network-level voltage or power limits) with a single dual variable per constraint.
    - A `dual` mode where multipliers are learned online, and a `fixed` mode where penalty coefficients are held constant throughout training.
@@ -103,9 +104,13 @@ tutorials/index
 contributing
 architecture-roadmap
 api-stability
+custom-network-backend
 architecture/adr/001-environment-transition-protocol
+architecture/adr/002-device-state-layout
+architecture/adr/003-network-backend-contract
 architecture/adr/template
 architecture/certifications/hems-v0-action-v1
+architecture/certifications/hems-copper-plate-action-v2
 ```
 
 ```{toctree}

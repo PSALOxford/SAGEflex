@@ -35,6 +35,11 @@ my_profiles/
 available profile group. Battery and generator devices use static config and
 do not have profile groups.
 
+The table below documents the built-in `AgentSpec`/`DeviceSpec` schemas. A
+custom data-backed device owns its own immutable `ProfileSchema`; the data
+loader receives the selected schema tuple and has no built-in device whitelist.
+Its schema `group` must exactly equal `DeviceSpec.type_name`.
+
 ### Manifest contract
 
 ```json
@@ -81,11 +86,17 @@ do not have profile groups.
 
 Group names and signal keys are the runtime semantics. File, ID, time, and
 signal-column names describe this particular dataset. They are case-sensitive;
-every signal column must use `<feature>__<unit>`. Runtime units are
+every signal column must use `<feature>__<unit>`. CSV/source units are
 `GBP_per_kWh` for prices, `unitless` for normalized demand/solar shapes, and
 `degC` for outdoor temperature. The feature portion may vary, but the unit
 suffix must match. Extra CSV columns are ignored. The runtime does not infer
 aliases or convert units.
+
+`ProfileSignal.unit` applies to this stored value. If a single-signal schema
+declares a static scale parameter, its block API and documentation state the
+post-scale device-input unit; built-in normalized demand and solar reach their
+blocks as kW after multiplication by `peak_power_kW`. Multi-signal schemas
+cannot apply one shared scale to signals with different meanings.
 
 A two-agent tariff file begins:
 
@@ -112,14 +123,20 @@ Rows may be interleaved. The loader sorts each selected profile by
 
 ## 2. Prepare one aligned timeline
 
-For every selected source ID:
+Every CSV row must have a non-empty ID, integer time, numeric finite signals,
+and satisfy the selected `ProfileSignal` bounds. Unused malformed rows are not
+ignored. For every selected source ID, the loader additionally requires:
 
-- the manifest-declared time value is an integer;
 - there is exactly one row per ID and timestep;
 - sorted timesteps are contiguous with the manifest-declared positive step;
 - all selected sources share the same complete timeline;
-- required signal values are numeric and finite.
-- demand and solar values lie in `[0, 1]`.
+
+Bounds are attached to signal semantics, not inferred from the unit string.
+The built-in demand and solar schemas declare `[0, 1]`. A custom `unitless`
+signal may be signed or unbounded; declare `minimum` and/or `maximum` only when
+those limits are part of its data contract. Each endpoint is rounded outward to
+a finite float32 value, matching the compact arrays used at runtime; source and
+stored values are both checked against that canonical endpoint.
 
 All configured CSVs must share that timeline. If its length is `L`:
 
@@ -241,10 +258,12 @@ dataset manifest. The runner prints every resolved mapping before training.
 
 The provider also stores the exact ordered structure of `agent_configs`:
 agent names and each device's owner, name, type, and canonical float32 profile
-scale. The scale is `peak_power_kW` for demand and solar and `1.0` otherwise.
-The environment rejects a same-sized but differently ordered config, or one
-with different passive peaks, instead of silently remapping or rescaling data.
-Construct a new provider after changing that structure.
+scale. Each scaled single-signal schema names the target config parameter used
+to resolve that value; an unscaled schema target uses `1.0`. The built-in demand
+and solar schemas use `peak_power_kW`. The environment rejects a same-sized but
+differently ordered config, or one with different resolved scales, instead of
+silently remapping or rescaling data. Construct a new provider after changing
+that structure.
 
 ## 6. Understand the physical model
 
@@ -305,9 +324,11 @@ The accelerator data payload is:
   * (2 * P_agent + P_demand + P_solar + P_heat_pump)
 ```
 
-bytes. The environment maps only current values to `float32 (A,)` agent
-tariffs and `float32 (D,)` device arrays. Actions and policy-observation rows
-remain sized by the controllable-device count `C`.
+bytes. The environment gathers only current values into immutable schema-named
+leaves. Agent tariffs are `float32 (A,)`; each device group is exactly
+`float32 (N_target,)` for that group. Profiles are never padded to `D`.
+Actions and policy-observation rows remain sized by the controllable-device
+count `C`.
 
 ## 8. Choose storage and splits
 
@@ -325,7 +346,7 @@ The compact host byte count is:
 The CSVs and manifest remain the source of truth. Their first strict validation
 builds a fingerprinted cache entry; unchanged runs skip CSV-row parsing. A
 manifest change, required CSV filesystem-identity change, different target
-count, different `shared` setting, or runtime-unit change builds a new entry.
+count, different `shared` setting, or runtime schema change builds a new entry.
 Every yielded compact batch is still transferred to the accelerator. Cache
 hits do not hash entire large files, so delete the generated `.sageflex-cache`
 directory if source metadata was deliberately preserved or cache corruption is

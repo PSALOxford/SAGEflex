@@ -103,12 +103,21 @@ device types that require time-series data:
 - `heat_pump` loads `outdoor_temp`;
 - `battery` and `gen` load no time-series data.
 
+These are the built-in schemas, not a provider-side whitelist. The build layer
+collects the immutable `ProfileSchema` from `AgentSpec` and each selected
+`DeviceSpec`, then passes a pure requirements tuple to the data package. The
+resolved plan fixes group/signal order, read-only `int32 (N_target,)` source
+rows, and read-only `float32 (N_target,)` scales without expanding any
+`float32 (B, P_group, T)` episode leaf.
+
 Static parameters such as battery capacity, heat-pump COP, generator limits,
 passive-device `peak_power_kW`, and network placement remain in
 `agent_configs`. Demand and solar datasets contain unitless normalized shapes
 in `[0, 1]`; the environment scales the current value by the corresponding
-block peak. Passive devices must not define action fields. Every logical agent
-must own at least one controllable `battery`, `heat_pump`, or `gen`.
+block peak. Passive devices must not define action, state, or constraint fields.
+Every logical agent must own at least one device whose selected `DeviceSpec`
+declares `controllable=True`; built-in examples are `battery`, `heat_pump`, and
+`gen`.
 
 `data_storage` is exactly `"auto"`, `"memory"`, or `"disk"`. It changes only
 the host backing for cached compact arrays. Grain is the episode loader in all
@@ -146,10 +155,10 @@ solar data: data/my_experiment/solar.csv [shared]
 ```
 
 The provider records the ordered agent names and each device's owner, name,
-type, and canonical float32 profile scale. The scale is `peak_power_kW` for
-demand and solar and `1.0` for other devices. Environment construction requires
-that signature to match `agent_configs` exactly. If the config changes, rebuild
-the provider; equal agent/device counts are not sufficient.
+type, selected schema, and canonical float32 profile scale. Environment
+construction requires that resolved plan to match `agent_configs` and the
+selected device catalog exactly. If either changes, rebuild the provider;
+equal agent/device counts are not sufficient.
 
 ## Physical and billing semantics
 
@@ -202,7 +211,7 @@ batch[group][signal].shape == (B, P_group, T)
 batch[group][signal].dtype == float32
 ```
 
-The groups and leaves are:
+For the built-in schemas, the groups and leaves are:
 
 ```text
 agent/import_price
@@ -215,17 +224,19 @@ heat_pump/outdoor_temp    # only when heat pumps are configured
 Mappings from agents or devices to compact source rows are static metadata
 outside the batch. `shared=True` therefore keeps one history rather than
 broadcasting it to all targets. At a step, only current values are gathered
-into transient `float32 (A,)` tariff arrays and `float32 (D,)` device arrays.
+into immutable exact-size leaves: tariffs are `float32 (A,)`, while each
+device profile group is `float32 (N_target,)`. No profile is padded to `D`.
 Policy actions and observation rows remain sized by `C`.
 
 Ignoring model and rollout storage, the accelerator data payload is:
 
 ```text
-4 * B * T
-  * (2 * P_agent + P_demand + P_solar + P_heat_pump)
+4 * B * T * sum_group(P_group * F_group)
 ```
 
-bytes. Omit a group term when that device type is not configured.
+bytes, where `F_group` is the exact number of signals in that selected schema.
+For the built-in schemas this expands to
+`4 * B * T * (2 * P_agent + P_demand + P_solar + P_heat_pump)`.
 
 ## Storage and splits
 
@@ -236,14 +247,15 @@ bytes. Omit a group term when that device type is not configured.
 The compact host byte count is:
 
 ```text
-4 * L
-  * (2 * P_agent + P_demand + P_solar + P_heat_pump)
+4 * L * sum_group(P_group * F_group)
 ```
+
+bytes; the built-in expansion uses the same terms shown above.
 
 On the first load, strict CSV validation creates an immutable cache entry under
 `<dataset>/.sageflex-cache`. Later runs reuse that entry while the manifest,
 required CSV file metadata, selected groups, target counts, `shared` settings,
-and runtime units are unchanged. A source change creates a new entry. Generated
+and source units are unchanged. A source change creates a new entry. Generated
 cache directories are ignored by Git.
 
 Disk mode lowers steady-state host RAM; it is not accelerator streaming and

@@ -82,8 +82,8 @@ trainer must consume that provider through `make_env`; it must not open CSV
 files or build a second provider.
 
 Grain batches are nested as `batch[group][signal]`. Every leaf is `float32`
-with shape `(B, P_group, T)`. Groups are agent tariffs, passive demand, passive
-solar, and heat-pump outdoor temperature when heat pumps are configured.
+with shape `(B, P_group, T)`. Groups come from the selected agent and device
+`ProfileSchema` values; profile-free device types add no group.
 Static target-to-source mappings stay outside the batch. Pass explicit current
 and next timestep slices to the environment; do not put full histories in
 environment state.
@@ -264,8 +264,9 @@ sageflex evaluate conf/my_algorithm_hems.py \
 
 The number of available episodes comes from the aligned CSV timeline divided
 by `episode_length`; there is no separate dataset-size field. `profile_data`
-selects one manifest-backed dataset and declares sharing for `agent` plus the
-configured data-backed types, never battery or generator. See
+selects one manifest-backed dataset and declares sharing for the agent schema
+plus every configured profile-backed device schema. A device type without a
+`ProfileSchema` adds no dataset group. See
 [Training](training.md) for the complete compact Grain contract.
 
 
@@ -340,6 +341,7 @@ episodes but rejects test access; held-out evaluation must build a separate
 ```python
 from sageflex.algorithms.my_algorithm import MyAlgorithmTrainer, TrainingConfig
 from sageflex.data.runner_support import build_episode_provider
+from sageflex.envs.device_catalog import build_profile_requirements
 
 AGENT_CONFIGS = [
     dict(agent_name="home_0", devices=[
@@ -372,6 +374,7 @@ def make_test_config(num_primal_steps):
     )
     config.episode_provider = build_episode_provider(
         agent_configs=config.agent_configs,
+        profile_requirements=build_profile_requirements(config.agent_configs),
         profile_data=config.profile_data,
         episode_length=config.episode_length,
         episodes_per_batch=config.episodes_per_batch,

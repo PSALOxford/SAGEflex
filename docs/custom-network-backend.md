@@ -1,0 +1,191 @@
+# Add a custom network backend
+
+A network backend receives the active and reactive power already aggregated at
+each logical agent's meter. It does not inspect devices, profiles, policies, or
+trainer state. This keeps a custom electrical model independent of the MARL
+algorithm.
+
+## The numerical boundary
+
+For `A` agents, `step` receives two exact arrays:
+
+- `p_kW`: float32 `(A,)`, positive for import and negative for export;
+- `q_kVAr`: float32 `(A,)`, positive for reactive import and negative for
+  reactive export.
+
+`meter_to_bus` is int32 `(A,)`. It maps each row to a location understood by
+the backend. The environment builds the device-to-agent and reverse mappings
+once, then sums device contributions before calling the backend. Do not add a
+device axis, zero padding, unit inference, or topology lookup inside `step`.
+
+## Minimal lossy copper example
+
+This example adds a fixed fractional active-power loss while reusing the HEMS
+copper-plate task interpretation. The extra typed measurement remains
+available to custom logic without inventing voltage or line arrays.
+
+```python
+from flax import struct
+import jax.numpy as jnp
+import numpy as np
+
+from sageflex.envs import HEMS
+from sageflex.envs.networks import (
+    CopperPlateMeasurements,
+    NetworkNumericBounds,
+    NetworkStep,
+    SolverStatus,
+    StatelessNetworkState,
+)
+from sageflex.envs.networks.api import validate_meter_injections
+
+
+@struct.dataclass
+class LossyMeasurements(CopperPlateMeasurements):
+    loss_kW: jnp.ndarray  # float32 scalar
+
+
+@struct.dataclass
+class LossyCopperBackend:
+    meter_to_bus: jnp.ndarray  # int32 (A,)
+    loss_fraction: float = struct.field(pytree_node=False, default=0.05)
+    substation_cap_kW: float = struct.field(pytree_node=False, default=10.0)
+    substation_reverse_cap_kW: float = struct.field(
+        pytree_node=False, default=8.0
+    )
+
+    @property
+    def injection_component_abs_limit(self) -> np.float32:
+        # Leave headroom for ``sum(p_kW) + loss_kW`` in float32.
+        limit = np.float32(
+            np.finfo(np.float32).max / (1.0 + self.loss_fraction)
+        )
+        return np.nextafter(limit, np.float32(0.0), dtype=np.float32)
+
+    @staticmethod
+    def initial_state() -> StatelessNetworkState:
+        return StatelessNetworkState()
+
+    def numeric_bounds(
+        self,
+        aggregate_p_abs_kW: np.float32,
+        aggregate_q_abs_kVAr: np.float32,
+    ) -> NetworkNumericBounds:
+        exact_p_bound = float(aggregate_p_abs_kW) * (
+            1.0 + self.loss_fraction
+        )
+        p_bound = np.float32(exact_p_bound)
+        if float(p_bound) < exact_p_bound:
+            p_bound = np.nextafter(
+                p_bound,
+                np.float32(np.inf),
+                dtype=np.float32,
+            )
+        return NetworkNumericBounds(
+            substation_p_abs_kW=p_bound,
+            substation_q_abs_kVAr=np.float32(aggregate_q_abs_kVAr),
+            voltage_abs_pu=np.float32(1.0),
+            line_current_abs_A=np.float32(0.0),
+            line_flow_abs_MVA=np.float32(0.0),
+        )
+
+    def step(self, state, p_kW, q_kVAr) -> NetworkStep:
+        p_kW, q_kVAr = validate_meter_injections(
+            p_kW, q_kVAr, self.meter_to_bus.shape[0]
+        )
+        loss_kW = jnp.sum(jnp.abs(p_kW), dtype=jnp.float32) * self.loss_fraction
+        substation_p_kW = jnp.sum(p_kW, dtype=jnp.float32) + loss_kW
+        substation_q_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
+        finite = jnp.all(
+            jnp.stack(
+                (
+                    jnp.all(jnp.isfinite(p_kW)),
+                    jnp.all(jnp.isfinite(q_kVAr)),
+                    jnp.isfinite(substation_p_kW),
+                    jnp.isfinite(substation_q_kVAr),
+                    jnp.isfinite(loss_kW),
+                )
+            )
+        )
+        return NetworkStep(
+            state=state,
+            substation_p_kW=substation_p_kW,
+            substation_q_kVAr=substation_q_kVAr,
+            status=SolverStatus(
+                converged=finite,
+                residual=jnp.where(finite, 0.0, jnp.inf).astype(jnp.float32),
+                iterations=jnp.asarray(1, dtype=jnp.int32),
+            ),
+            measurements=LossyMeasurements(loss_kW=loss_kW),
+        )
+```
+
+Select it before compilation by passing the instance when the environment is
+built:
+
+```python
+backend = LossyCopperBackend(
+    meter_to_bus=jnp.arange(num_agents, dtype=jnp.int32)
+)
+env = HEMS(..., network_backend=backend)
+```
+
+HEMS accepts this backend because `LossyMeasurements` refines the copper-plate
+measurement type and the backend declares the capacity parameters used by the
+HEMS task. A model with different measurements or constraints should provide a
+matching `EnvLogic.network` interpreter; trainers and device blocks still do
+not change.
+
+`injection_component_abs_limit` is a finite positive `np.float32` construction
+limit. It is compared component-wise with P in kW and Q in kVAr; it is a numeric
+domain limit, not a new physical unit. It must cover the absolute value of every
+meter and aggregate P/Q input that the backend can process safely, including
+headroom for its own intermediate arithmetic. SAGEflex proves the configured
+device bounds fit below this limit before tracing; the backend still reports any
+runtime non-finite result as a failed solve.
+
+`numeric_bounds(aggregate_p_abs_kW, aggregate_q_abs_kVAr)` receives the
+experiment-specific, reduction-safe aggregate input magnitudes as exact
+`np.float32` scalars. It returns exact scalar bounds for every successful
+substation P/Q output, voltage magnitude, line-current component, and
+transmission line flow. Set a measurement bound to zero only when that
+measurement does not exist. A lossy or otherwise transforming backend must
+include its own arithmetic and directed rounding, as above; the environment
+does not assume that output P/Q equals input P/Q. The backend must report
+`converged=False` whenever a runtime output leaves its declared successful
+domain. Standard task shells check the same bounds independently and reject a
+constraint or observation normalization that could overflow before JAX
+tracing.
+
+## Failure and KPI rules
+
+Return `converged=False` for numerical failure or any non-finite physical
+output. Keep the real residual and measurements for diagnostics. The standard
+environment then applies its declared finite solver-failure penalty,
+terminates the task, and marks affected physical constraints inapplicable.
+Never replace a failed voltage, flow, or loss with a nominal value.
+
+For a multi-solver backend, keep typed sub-statuses in the measurement tree.
+Use the overall logical conjunction for `NetworkStep.status`; use each
+sub-status only for the KPIs produced by that solver.
+
+## What to test
+
+At minimum, test:
+
+1. exact P/Q shape, dtype, units, and sign with eager and `jax.jit` calls;
+2. exact scalar `np.float32`, positive, finite
+   `injection_component_abs_limit`, with a safe boundary case accepted and a
+   meter or aggregate bound above the limit rejected before tracing;
+3. exact non-negative finite `NetworkNumericBounds` covering successful
+   substation P/Q and measurement components after backend-specific
+   transformations;
+4. the meter map and substation P/Q on a small hand-computable case;
+5. converged, forced-failure, and non-finite paths;
+6. termination, finite penalty, diagnostics, and KPI applicability;
+7. compilation time, steady-state throughput, and peak memory on a
+   representative experiment.
+
+The backend is not differentiability-certified merely because it uses JAX.
+Claim gradients only after a versioned certificate fixes the environment,
+backend, logic, allowed inputs, requested outputs, and numerical evidence.

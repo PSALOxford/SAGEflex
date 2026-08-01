@@ -19,35 +19,31 @@ src/
       config.py                BaseTrainingConfig and shared fields
       util.py                  Shared JAX utilities (GAE, Gaussian helpers, etc.)
     data/
-      contracts/               Contracts specifying required signals for HEMS dataset
-      dependencies/
-        block_contracts.py     Registry, Env and JSON block contract parsing
-        resolver.py            Block contract dependency resolver
-        types.py               Dataclasses for block contracts
-      envs/
-      networks/
-      validation/
-        docs/                  Additional documentation on data validation
-        schemas/               JSON schemas for manifest and contract validation
-        toy_data_[...]/        Example datasets - passing and failing
-        default-manifest-v0.1.json  Manifest fallback
-        preprocessor.py        Preprocessing pipeline implementation
-        README.md              Data validation documentation and usage instructions
-        validator.py           Validation entry point
+      profile_schema.py        Stable ProfileSchema and ResolvedProfilePlan contracts
+      profile_data.py          Strict v0.2 CSV/manifest validation and persistent cache
+      providers.py             Grain episode provider and split semantics
+      grain_sources.py         Compact exact-size Grain source
+      envs/                    Example manifest-backed datasets
+      validation/              Legacy preprocessing prototype; not the runtime path
       CHECKLIST.md             Data validation checklist for new datasets
-      providers.py             Episode batch providers
     envs/
       distnet_env.py           Distribution network environment (IEEE-13, etc.)
       hems.py                  HEMS grouped-household environment
       env_base.py              Shared layout and typed-device batch execution
       device_catalog.py        Explicit device protocol and constraint metadata
       env_blocks.py            Passive and controllable physical blocks
+      networks/
+        api.py                 Stable NetworkBackend and NetworkStep boundary
+        copper_plate.py        HEMS aggregate backend
+        distribution.py        Three-phase distribution adapter
+        transmission_distribution.py Coupled typed backend
       registry.py              Explicit built-in environment mapping and factory
       interface.py             Environment interface validation
     utils/
       config_loader.py         Python config file loader
       artifacts.py             Checkpoint save/load helpers
-      evaluate_stateful_episodes.py Multi-day evaluation with state carry-over
+      evaluate_stateful_episodes.py Independent held-out evaluation by default;
+                                  explicit chronological carry only when requested
     viz/
       rollout_viz_tools.py     Rollout plotting
       training_curves.py       Training curve plotting
@@ -91,9 +87,10 @@ All scripts live in `ci/` and can be run from any working directory.
 
 Runs the unit test suite with `pytest -vv`. Tests are discovered from `tests/unit/`.
 
-Optional manual checks and longer benchmark experiments are documented in
-[`tests/manual/README.md`](../tests/manual/README.md). These scripts are not
-part of the default CI test suite.
+Optional manual checks and longer benchmark experiments are documented in the
+repository's
+[`tests/manual/README.md`](https://github.com/PSALOxford/SAGEflex/blob/main/tests/manual/README.md).
+These scripts are not part of the default CI test suite.
 
 ### Notebook tests
 

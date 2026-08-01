@@ -124,6 +124,26 @@ next_state, next_time_step = env.step(
 )
 ```
 
+`reset` is fully JIT-compatible. It samples the configured physical initial
+state and clips that sample to the construction-time device domain. To start
+an eager evaluation from an explicit physical state, use the host validation
+boundary instead:
+
+```python
+state, time_step = env.reset_from_state(
+    key,
+    episode_step,
+    init_state_arrays,
+)
+```
+
+`init_state_arrays` is a tuple in `env.physical_state_fields` order. Every
+leaf must be exact `float32 (D,)`, finite, and inside the configured bounds for
+all `D` devices. Invalid values fail before JAX traces environment arithmetic.
+`reset_from_state` is therefore an eager API and must not be called from inside
+`jax.jit`; compiled evaluators validate an external state once on the host and
+then carry only environment-produced state through the compiled rollout.
+
 `EnvState` is the fixed-shape simulation carry. Treat its concrete fields as
 provisional unless a custom `EnvLogic` hook explicitly needs them. `TimeStep`
 is the public algorithm-facing value:
@@ -452,20 +472,32 @@ Agent and device layouts map configured targets to compact source rows. These
 layouts are static provider metadata, not batch leaves. With `shared=True`,
 `P_group` remains one even when several targets use the profile.
 
-Environment state contains current values only:
+Environment state contains current values only, in an immutable schema-named
+tree:
 
 ```text
-p_imp, p_exp:                 float32 (A,)
-demand, solar, outdoor_temp:  float32 (D,)
-actions and policy rows:      sized by C
+profile_values["agent"]["import_price"]:       float32 (A,)
+profile_values["agent"]["export_price"]:       float32 (A,)
+profile_values["demand"]["demand"]:             float32 (N_demand,)
+profile_values["solar"]["solar"]:               float32 (N_solar,)
+profile_values["heat_pump"]["outdoor_temp"]:    float32 (N_heat_pump,)
+actions and policy rows:                          sized by C
 ```
 
-Full `(P_group, T)` or `(D, T)` histories remain outside state and
-`jax.lax.scan`. Current profile slices may be gathered into transient arrays.
+Full `(P_group, T)` histories remain outside state and `jax.lax.scan`. The
+provider's static `source_rows` and `scales` gather each current compact slice
+directly into its exact `(N_target,)` leaf; there is no transient `(D,)`
+profile padding.
 
 If a custom environment requires another time series, extend the exact schema,
-compact batch, static layout, and current-step mapping together. Do not read an
-optional column or provide a runtime default.
+compact batch, and explicit block profile use together. Do not read an optional
+column or provide a runtime default.
+
+`EnvLogic.agent_spec` selects the agent-level schema passed to the provider and
+environment. The current provider and standard accounting require the canonical
+`import_price` and `export_price` signals; a custom task may add exact signals
+such as carbon intensity and consume them in its observation or accounting
+hook. Removing either tariff is not a supported fallback path.
 
 ## Physical accounting contract
 
@@ -484,12 +516,12 @@ Import/export prices are agent-level signals and are applied once after this
 aggregation. Local degradation, comfort, and generator costs are then added.
 
 Passive devices have no actions and do not add policy-observation rows. The
-standard net-demand observation gathers only the built-in `state.demand` and
-`state.solar` arrays by owner. A custom passive type still contributes to meter
-accounting and the network through its device-step result, but it is not
-automatically included in that observation feature. Replace the
-`EnvLogic.observation` component when agents must observe its
-power or state.
+standard net-demand observation reads only the built-in demand and solar schema
+leaves from `state.profile_values` and aggregates their exact target rows by
+owner. A custom passive type still contributes to meter accounting and the
+network through its device-step result, but it is not automatically included
+in that observation feature. Replace the `EnvLogic.observation` component when
+agents must observe its power or state.
 
 ## Add a device type
 
@@ -523,12 +555,15 @@ plans. Numeric physical parameters remain batched JAX leaves. A passive type
 listed later in the catalog still runs in the passive phase; catalog order is
 preserved within the passive and controllable phases separately.
 
-A new static passive block implements three small hooks:
+A new static passive block implements four small hooks:
 
 ```python
 from dataclasses import dataclass
 
 import jax.numpy as jnp
+import numpy as np
+
+from sageflex.envs import DeviceNumericBounds
 
 
 @dataclass(frozen=True, slots=True)
@@ -552,10 +587,17 @@ class BlockFixedLoad:
         # max power, capacity, setpoint, deadband
         return self.power_kW, 0.0, 0.0, 1.0
 
+    def numeric_bounds(self):
+        # Exact float32 construction bounds for one device and one step.
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(abs(self.power_kW)),
+            local_cost_abs=np.float32(0.0),
+            constraints=(),
+        )
+
     @staticmethod
-    def step_batch(blocks, global_state, device_indices):
-        del global_state
-        assert len(blocks) == device_indices.shape[0]
+    def step_batch(blocks, global_state, device_indices, profile_values):
+        del global_state, profile_values
         return jnp.asarray(
             [block.power_kW for block in blocks],
             dtype=jnp.float32,
@@ -567,8 +609,7 @@ Add it to one explicit experiment logic bundle:
 ```python
 from dataclasses import replace
 
-from sageflex.envs import DEFAULT_ENV_LOGIC
-from sageflex.envs.device_catalog import DeviceSpec
+from sageflex.envs import DEFAULT_ENV_LOGIC, DeviceSpec
 
 
 FIXED_LOAD_SPEC = DeviceSpec(
@@ -592,15 +633,44 @@ MY_LOGIC = replace(
 ```
 
 `q_over_p` is the fixed reactive-to-active power ratio used by the
-distribution network. HEMS ignores reactive power.
+network backend. The built-in HEMS task does not place a constraint on the
+reported copper-plate reactive total.
+
+Every selected `type_name` and `type_code` must be unique. Passive specs cannot
+declare a state field or constraints, and their `step_batch` must return exactly
+one float32 power contribution per block with shape `(N_batch,)`.
+`net_load_abs_kW` must conservatively bound the absolute meter contribution for
+every valid one-step input. `local_cost_abs` must likewise bound the absolute
+one-step `raw_cost` after `dt`, in the same monetary unit as agent tariff
+accounting. A controllable block also returns one `ConstraintNumericBounds` per
+declared `ConstraintSpec`, in the same order and with the same name. Its raw and
+normalised maxima bound `relu(margin)` for every valid state, action, and profile
+value. All bound scalars must be finite non-negative `np.float32` values.
+Understating any bound invalidates the numerical construction contract; the
+environment uses them to reject owner and network reductions that could
+overflow before JAX tracing.
 
 A controllable block additionally implements:
 
+- `get_action_space()` returning the scalar `Box` or `Discrete` space consumed
+  during environment construction;
 - `initial_state_bounds()` returning scalar float32
   `(initial, lower, upper, perturb_scale)`;
-- `observe(state, device_idx, remaining_steps)` returning scalar float32
-  `(resource, urgency)`;
-- `decode_action(...)` and `step(...)`.
+- `observe(state, device_idx, remaining_steps, profile_values)` returning
+  scalar float32 `(resource, urgency)`;
+- `step(state, actions, device_idx, profile_values)` returning scalar float32
+  next-state, net-load, actual-power, and raw-cost fields plus every signed
+  margin named by its `ConstraintSpec` values.
+
+`decode_action(...)` is an optional device-local helper, not a coordinator
+hook. The environment validates the vmapped step leaves as float32
+`(N_batch,)` before scattering them into the global buffers.
+
+For each exact device batch, `profile_values` is an immutable mapping from the
+signals declared by that batch's `ProfileSchema` to `float32 (N_batch,)`
+values. Profile-free blocks receive an empty mapping. Under `jax.vmap`, a
+controllable block sees one scalar from each signal; a passive `step_batch`
+receives the full exact batch vector.
 
 The controllable block must be a registered JAX PyTree, normally a
 `flax.struct.dataclass`. All dynamic leaves in one exact batch have the same
@@ -633,14 +703,44 @@ semantics needs only the block, its `DeviceSpec`, and the replaced
 genuinely new first-class physical state field requires a new State/environment
 shell and transition model; it is never inferred at runtime.
 
-Built-in heat-pump configs use `temp_t_penalty_coeff` and
-`temp_end_penalty_coeff`. The obsolete `comfort_*_penalty_coeff` config names
-are rejected instead of being treated as aliases.
+Device configs describe physics and local operating costs; they do not contain
+reward or penalty coefficients. Reward shaping belongs in
+`EnvLogic.accounting`, where costs and signed constraint margins are available
+without coupling task choices to device equations. Legacy device-level penalty
+keys are rejected as unknown config fields.
 
 Similarly, a static block needs no dataset change. A new profile-backed type
-must declare its exact signal units in the compact profile schema and extend
-the current-step mapping and State. The loader will not guess a column, unit,
-or missing signal.
+adds one immutable `ProfileSchema` to its `DeviceSpec`. That alone makes the
+manifest group available to the strict compact provider; the resolved plan
+contains its static source rows and scales. Its block then reads the named
+values passed explicitly to `step_batch`, `step`, or `observe`. No new
+`EnvState` field or central current-step switch is required. The loader will
+not guess a column, alias, unit, conversion, or missing signal.
+
+Bounds are optional per signal, not inferred from the unit. For example, a
+normalized availability profile can state its semantics directly. The schema
+`group` must exactly equal its owning `DeviceSpec.type_name`; this keeps the
+manifest, resolved plan, and typed device batch on one canonical key.
+
+```python
+from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
+
+
+ProfileSchema(
+    group="flexible_load",
+    signals=(
+        ProfileSignal(
+            "availability",
+            "unitless",
+            minimum=0.0,
+            maximum=1.0,
+        ),
+    ),
+)
+```
+
+A signed or otherwise unbounded `unitless` custom signal omits those bounds;
+it is still checked for numeric finite values.
 
 ## Required invariants
 
@@ -649,15 +749,21 @@ Construction or stepping should fail if:
 - provider agent/device counts differ from the flattened config;
 - provider `episode_length` differs from `round(hours / dt)`;
 - a batch leaf is not exactly `float32 (B, P_group, T)`;
+- a data-backed `DeviceSpec.profile_schema.group` differs from its `type_name`;
 - a layout length or source index is invalid;
-- agent tariffs are not `float32 (A,)`;
-- current device signals are not `float32 (D,)`;
+- any current profile leaf is not `float32 (N_target,)` for its resolved group;
+- a device batch's `profile_target_rows` does not exactly map its configured
+  devices into that group;
 - an agent has no controllable device;
 - passive devices define action fields;
 - a controllable block is not a registered JAX PyTree or has a non-array leaf;
 - custom user state changes PyTree structure, leaf shape, or dtype;
 - observations are not same-key rank-one `float32` arrays;
 - mapped device actions are not exactly `float32 (D, 1)`;
+- `DeviceNumericBounds` is missing, malformed, or understates any net-load,
+  local-cost, or named raw/normalised violation maximum;
+- a device-to-owner or network-wide bound plus its float32 reduction guard is
+  not finite;
 - accounting or telemetry keys, shapes, or dtypes differ from their schemas;
 - the batch pytree or scan-carry shapes change across steps.
 
@@ -686,7 +792,13 @@ A focused custom-environment suite should cover:
 14. task termination, horizon truncation, discount, and the no-auto-reset
     boundary;
 15. `step_with_telemetry` matching its schema without adding telemetry to the
-    training `TimeStep`.
+    training `TimeStep`;
+16. exact `DeviceNumericBounds` and ordered `ConstraintNumericBounds` failures
+    for wrong type, shape, dtype, name, count, sign, and finiteness;
+17. startup rejection when device, owner, cost, constraint, reactive-power, or
+    network-wide aggregation can exceed a finite float32 bound;
+18. backend-declared successful substation P/Q bounds covering any loss or
+    transformation before task constraint normalization.
 
 Run:
 

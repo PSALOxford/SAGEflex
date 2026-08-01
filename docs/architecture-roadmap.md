@@ -1,7 +1,7 @@
 # SAGEflex research architecture roadmap
 
-**Status:** proposal
-**Last reviewed:** 2026-07-31
+**Status:** active roadmap
+**Last reviewed:** 2026-08-01
 **Target:** a widely adopted, research-first JAX platform for multi-agent grid-flexibility experiments
 
 ## Executive decision
@@ -155,10 +155,12 @@ executable tutorials, strict profile validation, and end-to-end CPU/GPU smoke
 runs. The roadmap should extend this culture to API, reproducibility, and
 performance regression tests rather than replacing it.
 
-## Current architectural debt
+## Baseline architectural debt (recorded before Phase 0)
 
-The following items are concrete boundary problems, not general complaints
-about code style.
+This section preserves the evidence that motivated the roadmap. Phase status
+and acceptance evidence later in this document are the current source of truth;
+some baseline problems below have already been resolved. The items are concrete
+boundary problems, not general complaints about code style.
 
 ### 1. Import-time environment discovery
 
@@ -294,7 +296,7 @@ code. A new data-backed device therefore crosses the data and environment
 packages even when the compact manifest already describes its columns.
 
 Each built-in agent/device specification should own a small immutable
-`ProfileSchema` containing canonical signal names, runtime units, and an
+`ProfileSchema` containing canonical signal names, CSV/source units, and an
 optional static scaling parameter. The provider should validate the union of
 schemas selected by the resolved experiment. This remains strict and static;
 it is not schema inference or a runtime registry.
@@ -517,18 +519,29 @@ Conceptually:
 
 ```python
 class Env(Protocol):
-    def reset(self, key, params, episode_step) -> tuple[EnvState, TimeStep]: ...
+    def reset(self, key, episode_step) -> tuple[EnvState, TimeStep]: ...
+    def reset_from_state(
+        self,
+        key,
+        episode_step,
+        init_state_arrays,
+    ) -> tuple[EnvState, TimeStep]: ...
     def step(
         self,
         key,
-        params,
         state,
         actions,
         next_episode_step,
     ) -> tuple[EnvState, TimeStep]: ...
-    def action_spec(self, params) -> AgentSpecs: ...
-    def observation_spec(self, params) -> AgentSpecs: ...
+    def action_spec(self) -> AgentSpecs: ...
+    def observation_spec(self) -> AgentSpecs: ...
 ```
+
+The ordinary `reset` path samples a validated configured state and remains
+fully JIT-compatible. `reset_from_state` is an eager host boundary for explicit
+research initial conditions: every leaf is exact finite `float32 (D,)`, follows
+the declared physical-state field order, and lies inside construction-time
+device bounds. Compiled evaluation validates such input once before tracing.
 
 `TimeStep` should be one pytree with documented fields:
 
@@ -614,17 +627,24 @@ config.
 
 ### 4. Device extension contract
 
-Keep the existing catalog-driven typed batch design. A device implementation
-should declare only what the builder and kernel need:
+Keep the existing catalog-driven typed batch design. Every device declares only
+the common construction information the builder needs:
 
 - canonical type name;
 - controllable or passive phase;
 - validated static config parser;
-- dynamic state type and initializer;
-- exact-size batch builder;
-- pure batched step function;
-- action and constraint metadata when applicable;
+- four scalar metadata values and exact float32
+  `DeviceNumericBounds(net_load_abs_kW, local_cost_abs, constraints)`, where the
+  ordered constraints are
+  `ConstraintNumericBounds(name, raw_violation_max, normalised_violation_max)`;
 - immutable `ProfileSchema` only when the device consumes time-series data.
+
+A passive device declares no dynamic state, action, observation row, or device
+constraint. It provides one exact-size `step_batch` over its configured batch.
+A controllable device additionally declares its state field and initializer,
+action and constraint metadata, exact-size PyTree batch, pure batched step, and
+observation function. The ADR below defines how genuinely novel controllable
+state will migrate to a named exact-size state tree.
 
 The long-term physical-state representation must let a stable new device own
 novel state without editing the environment shell. Before replacing the current
@@ -635,10 +655,16 @@ JAXPR size, compile time, peak memory, gather/scatter ergonomics, observation
 access, checkpoint migration, and eager readability. Adopt the smallest option
 that solves a demonstrated device need.
 
-`ProfileSchema` declares canonical signal names, runtime units, and an optional
-static scale parameter such as `peak_power_kW`. It does not declare CSV column
-aliases or conversions: the dataset manifest maps stored columns to canonical
-signals and must already use accepted runtime units.
+`ProfileSchema` declares canonical signal names, CSV/source units, optional
+finite signal bounds, and at most one `scale_parameter`: the name of a target
+config key such as `peak_power_kW`. Bounds express signal semantics rather than
+being inferred from units. Each `ProfileTarget` resolves its own float32
+`scale`, and `ResolvedProfileGroup.scales` stores the resulting
+`float32 (N_target,)` vector. The source row is gathered and multiplied by that
+target scale exactly once. The schema does not declare CSV aliases or unit
+conversions; the manifest maps stored columns to canonical signals and must
+already use accepted source units. Only a single-signal schema may name a scale
+parameter, and its block contract documents the post-scale device-input unit.
 
 The build layer gathers schemas from the selected agent/device specifications
 and passes a pure tuple of requirements into the data package; the data package
@@ -650,11 +676,13 @@ Episode.profiles[group][signal]            float32[P_group, T]
 EpisodeStep.profiles[group][signal]        float32[P_group]
 EpisodeBatch.profiles[group][signal]       float32[B, P_group, T]
 BatchedEpisodeStep.profiles[group][signal] float32[B, P_group]
-target_source_rows[group]                  int32[N_target]
-target_scales[group]                       float32[N_target]
+ResolvedProfileGroup.source_rows           int32[N_target]
+ResolvedProfileGroup.scales                float32[N_target]
+EnvState.profile_values[group][signal]     float32[N_target]
 ```
 
-There is no padding across groups or signals. Device batch plans store the
+There is no padding across groups or signals, including in current environment
+state. Device batch plans store the
 resolved static tuple positions and integer gather rows, so JIT execution does
 no string matching or schema lookup. This contract, rather than moving a unit
 table between files, is what makes a new data-backed device local.
@@ -682,12 +710,15 @@ contract should be small and numerical:
 
 ```python
 class NetworkBackend(Protocol):
-    def initial_state(self, params) -> NetworkState: ...
+    meter_to_bus: Array          # int32[A]
+    injection_component_abs_limit: np.float32
+
+    def initial_state(self) -> NetworkState: ...
     def step(
         self,
-        params,
         state,
-        meter_injections,  # p_kW/q_kVAr: float32[A]
+        p_kW,    # float32[A], import positive
+        q_kVAr,  # float32[A], import positive
     ) -> NetworkStep: ...
 ```
 
@@ -697,6 +728,12 @@ for consumption/import and negative for generation/export; reactive power uses
 the same import-positive convention in kVAr. Backend parameters own the static
 `int32 (A,)` meter-to-bus mapping and topology, so neither the copper-plate nor
 power-flow backend has to discover agent ownership at runtime.
+The finite `injection_component_abs_limit` additionally declares the largest
+absolute meter and aggregate P/Q input supported by the backend's own float32
+arithmetic. It applies component-wise in each signal's native unit rather than
+claiming that P and Q share a physical unit. Environment construction combines
+device bounds with reduction-error guards and rejects unsafe configurations
+before tracing.
 
 `NetworkStep` has a small common shell: updated backend state, scalar
 substation P/Q, and `SolverStatus(converged: bool[], residual: float32[],
@@ -708,12 +745,13 @@ and it never exposes solver-specific mutable objects.
 
 The backend reports physics; `EnvLogic` turns the selected measurement type
 into task constraints, rewards, and metrics. Non-convergence is never silently
-replaced by a previous solution or hidden through NaN coercion. Every benchmark
-declares a solver-failure policy, whose default is a named failure constraint,
-an explicit reward penalty, and episode termination using the solver's last
-finite iterate. Non-finite output is always a failed step. Evaluation reports
-failure counts and states whether invalid physical values are excluded from or
-included in each KPI denominator.
+replaced by a previous solution or hidden through NaN coercion. The standard
+policy preserves the backend's returned residual and measurements for
+diagnostics, exposes an always-applicable named failure constraint, adds one
+finite failure cost, terminates the episode, and marks physics-dependent
+network constraints and KPIs inapplicable for that transition. It does not
+cache or reuse an undeclared earlier iterate. Non-finite output is always a
+failed step, and evaluation reports failure counts plus KPI applicability.
 
 Initial backends should be:
 
@@ -897,7 +935,7 @@ The initial certification scope is deliberately narrow:
 
 | Environment path | Certification scope | Status |
 | --- | --- | --- |
-| exact `HEMS-v0 + BlockNetworkSimple` differentiability signature, later expressed as `CopperPlateBackend` | fixed-length action VJPs to cumulative reward and every signed continuous constraint margin; one policy integration test is reported separately | first certification target; support is claimed only after the Phase 0 gradient gates pass, and the Phase 3 backend extraction must recertify it |
+| exact `HEMS-v0 + CopperPlateBackend` differentiability signature | fixed-length action VJPs to cumulative reward and every signed continuous constraint margin; one policy integration test is reported separately | Phase 3 `action-v2` recertification; the Phase 0 baseline was `action-v1` over `BlockNetworkSimple`, and backend changes never inherit it |
 | distribution-network environment | no differentiability claim yet | pending certification |
 | transmission-distribution environment | no differentiability claim yet | pending certification |
 | new device or network backend | inherits no certification automatically | pending its own capability report |
@@ -1417,8 +1455,9 @@ Behavior-preserving phases must compare results against a frozen baseline.
 **Status:** complete and independently reviewed on 2026-07-31. The accepted
 evidence includes clean-clone CPU/GPU/import records in
 `benchmarks/architecture/baselines/2026-07-31-current.json`, executable shape
-contracts, split-safety tests, numerical compatibility tests, and the exact
-HEMS action-differentiability certificate. Distribution and
+contracts, split-safety tests, numerical compatibility tests, and the legacy
+`HEMS-v0/action-v1` differentiability certificate over `BlockNetworkSimple`.
+Distribution and
 transmission-distribution differentiability remain pending as planned.
 
 Deliverables:
@@ -1446,8 +1485,9 @@ Deliverables:
    Compatibility tests must prove that rewards, transitions, and every existing
    violation output are numerically unchanged.
 9. Add the HEMS differentiability fixture and certification report. Test a
-   fixed-length rollout with the exact current `HEMS-v0 + BlockNetworkSimple`
-   signature containing passive demand/solar and representative controllable
+   fixed-length rollout with the exact Phase 0
+   `HEMS-v0 + BlockNetworkSimple` signature containing passive demand/solar and
+   representative controllable
    devices. Certify action VJPs to cumulative reward and every signed continuous
    constraint margin, and separately test one policy integration. Mark
    distribution, transmission-distribution, and all other backend combinations
@@ -1572,6 +1612,8 @@ Acceptance:
 - forced convergence failure and non-finite solver tests exercise the declared
   termination, penalty, diagnostic, and KPI-denominator policy;
 - exact-size typed batching and no-padding memory properties remain intact;
+- unsafe device, owner, local-cost, named-constraint, reactive-power, and
+  backend-input reductions are rejected at startup from explicit float32 bounds;
 - each independent state, profile, and backend PR reports compile time,
   steady-state throughput, host/device peak memory, and transfers against Phase
   0; no metric regresses more than 5% without a documented scientific reason.

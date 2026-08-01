@@ -40,10 +40,27 @@ The following are the supported entry points in the current source tree:
   purpose-restricted provider has been assigned to `config.episode_provider`,
   plus the documented `reset`, `step`, and opt-in `step_with_telemetry`
   contracts. `reset` and `step` return `(EnvState, TimeStep)`; the core never
-  auto-resets.
+  auto-resets. `reset_from_state` is the eager host boundary for an explicit
+  physical initial state: leaves follow `physical_state_fields` order and must
+  be exact finite `float32 (D,)` arrays inside the configured device domain.
 - The compact profile-data manifest version documented in the
   [Dataset Authoring Guide](tutorials/06_dataset_authoring.md). Dataset arrays
   are `float32`; provider leaves have shape `(B, P_group, T)`.
+- The documented extension contracts imported as `AgentSpec`, `DeviceSpec`,
+  `ConstraintSpec`, `ConstraintNumericBounds`, and `DeviceNumericBounds` from
+  `sageflex.envs`;
+  `ProfileSchema`, `ProfileSignal`, `ProfileRequirement`, and
+  `ResolvedProfilePlan` from `sageflex.data`; and `NetworkBackend`,
+  `NetworkNumericBounds`, `NetworkStep`, and `SolverStatus` from
+  `sageflex.envs`. They use exact shapes and reject malformed device results,
+  profile steps, and meter injections
+  instead of coercing them. Every custom device returns exact float32
+  construction bounds through `numeric_bounds()` so meter, local-cost, and
+  named violation reductions that could overflow are rejected before tracing.
+  Every network backend also declares a finite float32
+  `injection_component_abs_limit` covering each meter and aggregate P/Q input,
+  plus experiment-specific successful substation P/Q, voltage, current, and
+  line-flow component bounds through `numeric_bounds()`.
 
 The environment contract changed deliberately during the pre-1.0 Phase 2
 migration. The old `(observations, state)` reset result and five-value
@@ -59,6 +76,12 @@ next_state, next_time_step = env.step(
     next_episode_step,
 )
 ```
+
+`reset` remains valid under `jax.jit`. Explicit user-supplied initial arrays go
+through `reset_from_state` outside JIT so shape, dtype, finiteness, and physical
+bounds are rejected deterministically before tracing. Compiled evaluation
+validates those arrays once and then uses the internal reset path with the
+validated values.
 
 `TimeStep` stores per-agent `observations` and `rewards`, one non-repeated
 `global_observation`, typed `costs` and `constraints`, scalar `first`,
@@ -79,8 +102,9 @@ future roadmap phase.
 
 ## Current provisional interfaces
 
-- `EnvLogic`, `DeviceSpec`, device catalogues, layout helpers, and
-  custom reward, observation, constraint, or step hooks.
+- `EnvLogic`, concrete catalogue contents, layout helpers, and custom reward,
+  observation, constraint, or step hooks. Stable specification types do not
+  make a particular task callback or catalogue membership stable.
 - `GrainEpisodeProvider`, `build_episode_provider`, split selection,
   normalization statistics, and provider memory accounting.
 - `TimeStep.costs`, signed raw/normalised constraint margins, non-negative
@@ -89,7 +113,9 @@ future roadmap phase.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
 - Direct environment-only lifecycle management around `make_env`.
 - Telemetry dictionaries, evaluation helpers, and visualization payloads.
-- Network-model adapters and solver diagnostics.
+- Concrete network implementations, backend measurement pytrees, and solver
+  diagnostics. The small `NetworkBackend`/`NetworkStep` boundary itself is
+  stable.
 
 These surfaces are intended for research extension, but their exact signatures
 may change while the architecture roadmap is implemented.
