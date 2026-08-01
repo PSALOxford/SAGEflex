@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from typing import TypeAlias
 
 import grain
@@ -24,8 +25,12 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
         episode_ids: np.ndarray,
     ) -> None:
         self.signal_data = signal_data
-        self.episode_length = int(episode_length)
-
+        if isinstance(episode_length, bool):
+            raise TypeError("episode_length must be an integer, not bool.")
+        try:
+            self.episode_length = operator.index(episode_length)
+        except TypeError as error:
+            raise TypeError("episode_length must be an integer.") from error
         if self.episode_length <= 0:
             raise ValueError("episode_length must be positive.")
         if not self.signal_data:
@@ -36,6 +41,14 @@ class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
             raw_episode_ids.dtype, np.integer
         ):
             raise ValueError("episode_ids must be a one-dimensional integer array.")
+        int32_max = np.iinfo(np.int32).max
+        if raw_episode_ids.size and (
+            int(raw_episode_ids.min()) < 0
+            or int(raw_episode_ids.max()) > int32_max
+        ):
+            raise ValueError(
+                "episode_ids must contain non-negative values representable as int32."
+            )
         self.episode_ids = np.ascontiguousarray(raw_episode_ids, dtype=np.int32)
 
         num_steps: int | None = None

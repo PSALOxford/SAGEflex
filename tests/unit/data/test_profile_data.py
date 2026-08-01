@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from sageflex.data.profile_data import load_profile_data
-from sageflex.data.providers import PROFILE_GROUP_UNITS
+from sageflex.envs.device_catalog import build_profile_requirements
 
 
 GROUP_COLUMNS = {
@@ -78,6 +78,10 @@ def _agents() -> list[dict]:
     ]
 
 
+def _requirements(agent_configs: list[dict] | None = None):
+    return build_profile_requirements(agent_configs or _agents())
+
+
 def _write_profile_csv(
     path: Path,
     *,
@@ -137,7 +141,7 @@ def _write_dataset(tmp_path: Path) -> dict[str, object]:
         "agent": {"tariff_z": 200.0, "tariff_a": 100.0},
         "demand": {"demand_z": 400.0, "demand_a": 300.0},
         "solar": {"solar_z": 150.0, "solar_a": 50.0},
-        "heat_pump": {"hp_z": 400.0, "hp_a": 300.0},
+        "heat_pump": {"hp_z": -20.0, "hp_a": -30.0},
     }
     for group_name, schema in GROUP_COLUMNS.items():
         _write_profile_csv(
@@ -162,7 +166,7 @@ def _load_mixed(tmp_path: Path):
     return load_profile_data(
         agent_configs=_agents(),
         profile_data=_write_dataset(tmp_path),
-        group_units=PROFILE_GROUP_UNITS,
+        profile_requirements=_requirements(),
     )
 
 
@@ -172,6 +176,7 @@ def test_load_profile_data_keeps_compact_groups_and_static_layouts(
     (
         timeline,
         signals,
+        profile_plan,
         agent_layout,
         device_layouts,
         assignments,
@@ -180,6 +185,12 @@ def test_load_profile_data_keeps_compact_groups_and_static_layouts(
 
     assert timeline.dtype == np.int64
     assert timeline.shape == (8,)
+    assert profile_plan.group_names == (
+        "agent",
+        "demand",
+        "solar",
+        "heat_pump",
+    )
     np.testing.assert_array_equal(timeline, np.arange(8, dtype=np.int64))
     expected_shapes = {
         ("agent", "import_price"): (2, 8),
@@ -258,10 +269,10 @@ def test_shared_group_uses_one_compact_source(tmp_path: Path) -> None:
     profile_data = _write_dataset(tmp_path)
     profile_data["shared"]["agent"] = True
 
-    _, signals, agent_layout, _, assignments, _ = load_profile_data(
+    _, signals, _, agent_layout, _, assignments, _ = load_profile_data(
         agent_configs=_agents(),
         profile_data=profile_data,
-        group_units=PROFILE_GROUP_UNITS,
+        profile_requirements=_requirements(),
     )
 
     assert signals["agent"]["import_price"].shape == (1, 8)
@@ -274,6 +285,26 @@ def test_shared_group_uses_one_compact_source(tmp_path: Path) -> None:
         "tariff_a",
         "tariff_a",
     ]
+
+
+def test_lexical_source_ids_preserve_leading_zeros(tmp_path: Path) -> None:
+    profile_data = _write_dataset(tmp_path)
+    _write_profile_csv(
+        tmp_path / "demand.csv",
+        id_column="device_id",
+        schema=GROUP_COLUMNS["demand"],
+        source_values={"001": 300.0, "1": 400.0},
+    )
+
+    _, signals, plan, _, device_layouts, _, _ = load_profile_data(
+        agent_configs=_agents(),
+        profile_data=profile_data,
+        profile_requirements=_requirements(),
+    )
+
+    assert plan.group("demand").source_ids == ("001", "1")
+    assert device_layouts["demand"]["source_ids"] == ("001", "1")
+    assert signals["demand"]["demand"].shape == (2, 8)
 
 
 def test_manifest_can_map_problem_specific_column_names(tmp_path: Path) -> None:
@@ -291,7 +322,7 @@ def test_manifest_can_map_problem_specific_column_names(tmp_path: Path) -> None:
     _, signals, *_ = load_profile_data(
         agent_configs=_agents(),
         profile_data=profile_data,
-        group_units=PROFILE_GROUP_UNITS,
+        profile_requirements=_requirements(),
     )
 
     assert signals["demand"]["demand"].shape == (2, 8)
@@ -304,11 +335,11 @@ def test_manifest_rejects_wrong_runtime_unit(tmp_path: Path) -> None:
     manifest["groups"]["demand"]["signals"]["demand"] = "household_load__W"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    with pytest.raises(ValueError, match="invalid runtime units"):
+    with pytest.raises(ValueError, match="invalid source units"):
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -326,7 +357,7 @@ def test_manifest_rejects_duplicate_json_keys(tmp_path: Path) -> None:
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -343,7 +374,7 @@ def test_manifest_is_required(tmp_path: Path) -> None:
                     "heat_pump": False,
                 },
             },
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -388,7 +419,7 @@ def test_manifest_contract_is_strict(
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -420,7 +451,7 @@ def test_manifest_must_match_runtime_signal_contract(
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -436,7 +467,7 @@ def test_missing_manifest_declared_column_fails(tmp_path: Path) -> None:
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -457,7 +488,7 @@ def test_duplicate_csv_header_fails(tmp_path: Path) -> None:
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -485,7 +516,7 @@ def test_non_shared_group_requires_enough_source_ids(
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -506,7 +537,7 @@ def test_duplicate_source_time_row_fails(
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -521,12 +552,12 @@ def test_non_finite_signal_fails(tmp_path: Path) -> None:
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
 @pytest.mark.parametrize("invalid_value", [-0.01, -1e-50, 1.00000001, 1.01])
-def test_unitless_signal_must_be_normalized(
+def test_schema_bounded_signal_rejects_out_of_range_values(
     tmp_path: Path,
     invalid_value: float,
 ) -> None:
@@ -536,11 +567,11 @@ def test_unitless_signal_must_be_normalized(
     frame.loc[0, "demand__unitless"] = invalid_value
     frame.to_csv(demand_path, index=False)
 
-    with pytest.raises(ValueError, match=r"must be in \[0, 1\]"):
+    with pytest.raises(ValueError, match=r"demand\.demand.*(greater|less)"):
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -564,7 +595,7 @@ def test_passive_device_requires_positive_peak_power(
         load_profile_data(
             agent_configs=agent_configs,
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(agent_configs),
         )
 
 
@@ -575,7 +606,7 @@ def test_manifest_time_step_controls_timeline_validation(tmp_path: Path) -> None
         "agent": {"tariff_a": 100.0, "tariff_z": 200.0},
         "demand": {"demand_a": 300.0, "demand_z": 400.0},
         "solar": {"solar_a": 50.0, "solar_z": 150.0},
-        "heat_pump": {"hp_a": 300.0, "hp_z": 400.0},
+        "heat_pump": {"hp_a": -60.0, "hp_z": -50.0},
     }
     for group_name, schema in GROUP_COLUMNS.items():
         _write_profile_csv(
@@ -590,7 +621,7 @@ def test_manifest_time_step_controls_timeline_validation(tmp_path: Path) -> None
     loaded_timeline, *_ = load_profile_data(
         agent_configs=_agents(),
         profile_data=profile_data,
-        group_units=PROFILE_GROUP_UNITS,
+        profile_requirements=_requirements(),
     )
 
     np.testing.assert_array_equal(
@@ -613,7 +644,7 @@ def test_group_timeline_must_match_agent_timeline(tmp_path: Path) -> None:
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )
 
 
@@ -646,5 +677,5 @@ def test_profile_config_is_strict(
         load_profile_data(
             agent_configs=_agents(),
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=_requirements(),
         )

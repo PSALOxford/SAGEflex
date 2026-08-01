@@ -13,20 +13,29 @@ from typing import Any, TypeAlias, TypedDict
 import numpy as np
 import pandas as pd
 
+from .profile_schema import (
+    ProfileRequirement,
+    ProfileSignal,
+    ResolvedProfilePlan,
+    require_exact_name,
+    resolve_profile_plan,
+    validate_profile_requirements,
+)
+
 
 MANIFEST_FILENAME = "manifest.json"
 MANIFEST_SCHEMA_VERSION = "0.2.0"
 PROFILE_CACHE_DIRECTORY = ".sageflex-cache"
-PROFILE_CACHE_FORMAT_VERSION = "1"
+PROFILE_CACHE_FORMAT_VERSION = "3"
 PROFILE_CACHE_MANIFEST = "cache.json"
 AGENT_DATA_GROUP = "agent"
-NON_CONTROLLABLE_DEVICE_TYPES = ("demand", "solar")
 
 CompactProfileData: TypeAlias = dict[str, dict[str, np.ndarray]]
 DataAssignment: TypeAlias = dict[str, str | int | bool | Path]
 LoadedProfileData: TypeAlias = tuple[
     np.ndarray,
     CompactProfileData,
+    ResolvedProfilePlan,
     "AgentLayout",
     dict[str, "DeviceLayout"],
     list[DataAssignment],
@@ -73,48 +82,25 @@ class ProfileCacheResult(TypedDict):
     data: LoadedProfileData
     path: Path
     hit: bool
-
-
-def require_passive_peak_power_kW(
-    device_config: dict[str, Any],
-    context: str,
-) -> float:
-    """Return one required finite positive passive-device peak in kW."""
-    if "peak_power_kW" not in device_config:
-        raise ValueError(f"{context} must define peak_power_kW.")
-    peak_power = device_config["peak_power_kW"]
-    if (
-        isinstance(peak_power, bool)
-        or not isinstance(peak_power, (int, float))
-        or not np.isfinite(peak_power)
-        or peak_power <= 0.0
-    ):
-        raise ValueError(f"{context}.peak_power_kW must be finite and positive.")
-    with np.errstate(over="ignore", under="ignore"):
-        canonical_peak = np.float32(peak_power)
-    if not np.isfinite(canonical_peak) or canonical_peak <= 0.0:
-        raise ValueError(
-            f"{context}.peak_power_kW must remain finite and positive in float32."
-        )
-    return float(canonical_peak)
+    passive_net_max_abs_by_agent: np.ndarray  # float32 (A,)
+    tariff_max_abs_by_agent: np.ndarray  # float32 (A,)
 
 
 def flatten_config_devices(
     agent_configs: list[dict[str, Any]],
-) -> list[dict[str, str | int | float]]:
+) -> list[dict[str, str | int]]:
     """Return all concrete devices in agent order, then local device order."""
-    flat_devices: list[dict[str, str | int | float]] = []
+    flat_devices: list[dict[str, str | int]] = []
     used_agent_names: set[str] = set()
 
     for agent_index, agent_config in enumerate(agent_configs):
         if not isinstance(agent_config, dict):
             raise TypeError(f"agent_configs[{agent_index}] must be a dict.")
 
-        agent_name = str(agent_config.get("agent_name", "")).strip()
-        if not agent_name:
-            raise ValueError(
-                f"agent_configs[{agent_index}] must define a non-empty agent_name."
-            )
+        agent_name = require_exact_name(
+            agent_config.get("agent_name"),
+            f"agent_configs[{agent_index}].agent_name",
+        )
         if agent_name in used_agent_names:
             raise ValueError(f"Duplicate agent_name {agent_name!r}.")
         used_agent_names.add(agent_name)
@@ -133,22 +119,13 @@ def flatten_config_devices(
                     "must be a dict."
                 )
 
-            device_type = str(device_config.get("type", "")).strip()
-            if not device_type:
-                raise ValueError(
-                    f"agent_configs[{agent_index}].devices[{local_index}] must "
-                    "define a non-empty type."
-                )
-            # The profile layer records every static device in the provider
-            # signature. The environment's explicit catalog owns type support;
-            # only data-backed groups need schema knowledge here.
-
-            device_name = str(device_config.get("device_name", "")).strip()
-            if not device_name:
-                raise ValueError(
-                    f"agent_configs[{agent_index}].devices[{local_index}] must "
-                    "define a non-empty device_name."
-                )
+            context = f"agent_configs[{agent_index}].devices[{local_index}]"
+            device_type = require_exact_name(
+                device_config.get("type"), f"{context}.type"
+            )
+            device_name = require_exact_name(
+                device_config.get("device_name"), f"{context}.device_name"
+            )
             if device_name in used_device_names:
                 raise ValueError(
                     f"agent_configs[{agent_index}] has duplicate device_name "
@@ -156,12 +133,6 @@ def flatten_config_devices(
                 )
             used_device_names.add(device_name)
 
-            profile_scale = 1.0
-            if device_type in NON_CONTROLLABLE_DEVICE_TYPES:
-                profile_scale = require_passive_peak_power_kW(
-                    device_config,
-                    f"agent_configs[{agent_index}].devices[{local_index}]",
-                )
             flat_devices.append(
                 {
                     "global_index": len(flat_devices),
@@ -169,7 +140,6 @@ def flatten_config_devices(
                     "agent_name": agent_name,
                     "device_name": device_name,
                     "device_type": device_type,
-                    "profile_scale": profile_scale,
                 }
             )
 
@@ -391,26 +361,25 @@ def _load_profile_csv(
     time_step: int,
     num_targets: int,
     shared: bool,
+    signals: tuple[ProfileSignal, ...],
 ) -> tuple[
     np.ndarray,
     dict[str, np.ndarray],
-    list[str],
     tuple[str, ...],
-    np.ndarray,
 ]:
     """Load unique source profiles for one agent or device data group.
 
     Returns:
         timeline: int64 array with shape ``(L,)``.
         signals: float32 arrays with shape ``(P, L)``.
-        assigned_ids: one source ID for each of the ``N`` configured targets.
         source_ids: the ``P`` unique source IDs stored in ``signals``.
-        source_indices: int32 array with shape ``(N,)`` mapping targets to ``P``.
     """
     path = group["path"]
     id_column = group["id_column"]
-    schema = group["signals"]
-    required_columns = {time_column, id_column, *schema.values()}
+    signal_columns = group["signals"]
+    signal_names = tuple(signal.name for signal in signals)
+    value_columns = [signal_columns[name] for name in signal_names]
+    required_columns = {time_column, id_column, *value_columns}
     with path.open(encoding="utf-8", newline="") as csv_file:
         header = next(csv.reader(csv_file), None)
     if not header:
@@ -426,6 +395,7 @@ def _load_profile_csv(
     frame = pd.read_csv(
         path,
         usecols=lambda column: column in required_columns,
+        dtype={id_column: "string"},
     )
     missing_columns = sorted(required_columns - set(frame.columns))
     if missing_columns:
@@ -456,6 +426,15 @@ def _load_profile_csv(
         raise ValueError(
             f"{group_name} dataset {path} requires integer {time_column} values."
         )
+    int64_info = np.iinfo(np.int64)
+    if (
+        (numeric_time < int64_info.min).any()
+        or (numeric_time > int64_info.max).any()
+    ):
+        raise ValueError(
+            f"{group_name} dataset {path} has {time_column} values outside "
+            "the int64 range."
+        )
     frame[time_column] = numeric_time.astype(np.int64)
 
     duplicate_rows = frame.duplicated(
@@ -470,7 +449,6 @@ def _load_profile_csv(
             f"{time_column}={int(duplicate[time_column])}."
         )
 
-    value_columns = list(schema.values())
     try:
         numeric_signals = frame[value_columns].apply(
             pd.to_numeric,
@@ -484,42 +462,40 @@ def _load_profile_csv(
         raise ValueError(
             f"{group_name} dataset {path} contains NaN or infinite signal values."
         )
-    unitless_columns = [
-        column for column in value_columns if column.endswith("__unitless")
-    ]
-    if unitless_columns:
-        unitless_values = numeric_signals[unitless_columns].to_numpy(copy=False)
-        if np.any(unitless_values < 0.0) or np.any(unitless_values > 1.0):
-            raise ValueError(
-                f"{group_name} dataset {path} unitless signals must be in [0, 1]."
-            )
-    frame[value_columns] = numeric_signals.astype(np.float32)
-    if not np.isfinite(frame[value_columns].to_numpy(copy=False)).all():
+    numeric_signals_f32 = numeric_signals.astype(np.float32)
+    if not np.isfinite(numeric_signals_f32.to_numpy(copy=False)).all():
         raise ValueError(
             f"{group_name} dataset {path} signals must remain finite in float32."
         )
+    for signal in signals:
+        column = signal_columns[signal.name]
+        # Validate both the parsed source and the canonical stored float32 data.
+        for values in (
+            numeric_signals[column].to_numpy(copy=False),
+            numeric_signals_f32[column].to_numpy(copy=False),
+        ):
+            if signal.minimum is not None and np.any(values < signal.minimum):
+                raise ValueError(
+                    f"{group_name}.{signal.name} in {path} must be greater than "
+                    f"or equal to {signal.minimum}."
+                )
+            if signal.maximum is not None and np.any(values > signal.maximum):
+                raise ValueError(
+                    f"{group_name}.{signal.name} in {path} must be less than or "
+                    f"equal to {signal.maximum}."
+                )
+    frame[value_columns] = numeric_signals_f32
 
     dataset_ids = sorted(frame[id_column].unique().tolist())
     if shared:
-        assigned_ids = [dataset_ids[0]] * num_targets
+        source_ids = (dataset_ids[0],)
     else:
         if len(dataset_ids) < num_targets:
             raise ValueError(
                 f"{group_name} config requires {num_targets} IDs, but dataset "
                 f"{path} contains {len(dataset_ids)}."
             )
-        assigned_ids = dataset_ids[:num_targets]
-
-    source_ids = tuple(dict.fromkeys(assigned_ids))
-    source_id_to_index = {
-        source_id: source_index
-        for source_index, source_id in enumerate(source_ids)
-    }
-    # Configured target to compact source mapping, int32 (N,).
-    source_indices = np.asarray(
-        [source_id_to_index[source_id] for source_id in assigned_ids],
-        dtype=np.int32,
-    )
+        source_ids = tuple(dataset_ids[:num_targets])
     selected_rows = frame[frame[id_column].isin(source_ids)]
     grouped_rows = {
         str(source_id): rows.sort_values(time_column)
@@ -557,27 +533,32 @@ def _load_profile_csv(
             stacked_values[:, :, signal_index],
             dtype=np.float32,
         )
-        for signal_index, signal_name in enumerate(schema)
+        for signal_index, signal_name in enumerate(signal_names)
     }
-    return timeline, signals, assigned_ids, source_ids, source_indices
+    return timeline, signals, source_ids
 
 
 def _prepare_profile_loading(
     *,
     agent_configs: list[dict[str, Any]],
     profile_data: dict[str, Any],
-    group_units: dict[str, dict[str, str]],
+    profile_requirements: tuple[ProfileRequirement, ...],
 ) -> tuple[
-    list[dict[str, str | int | float]],
-    dict[str, list[dict[str, str | int | float]]],
-    tuple[str, ...],
+    list[dict[str, str | int]],
+    tuple[ProfileRequirement, ...],
     Path,
     dict[str, bool],
     DatasetManifest,
 ]:
     """Validate the config and manifest without reading profile CSV rows."""
-    if AGENT_DATA_GROUP not in group_units:
-        raise ValueError(f"group_units must define {AGENT_DATA_GROUP!r}.")
+    validate_profile_requirements(profile_requirements)
+    if (
+        profile_requirements[0].target_kind != AGENT_DATA_GROUP
+        or profile_requirements[0].schema.group != AGENT_DATA_GROUP
+    ):
+        raise ValueError(
+            "The first profile requirement must be the 'agent' target/group."
+        )
 
     flat_devices = flatten_config_devices(agent_configs)
     num_agents = len(agent_configs)
@@ -586,19 +567,9 @@ def _prepare_profile_loading(
             "agent_configs must contain at least one agent and concrete device."
         )
 
-    type_devices = {
-        group_name: [
-            device
-            for device in flat_devices
-            if device["device_type"] == group_name
-        ]
-        for group_name in group_units
-        if group_name != AGENT_DATA_GROUP
-    }
-    used_device_groups = tuple(
-        group_name for group_name, devices in type_devices.items() if devices
+    required_groups = tuple(
+        requirement.schema.group for requirement in profile_requirements
     )
-    required_groups = (AGENT_DATA_GROUP, *used_device_groups)
     dataset_root, shared = _parse_profile_config(profile_data, required_groups)
     manifest = _load_manifest(dataset_root)
 
@@ -608,19 +579,22 @@ def _prepare_profile_loading(
             f"{dataset_root / MANIFEST_FILENAME} is missing required groups: "
             f"{missing_groups}"
         )
-    for group_name in required_groups:
+    for requirement in profile_requirements:
+        group_name = requirement.schema.group
         actual_signals = set(manifest["groups"][group_name]["signals"])
-        expected_signals = set(group_units[group_name])
+        expected_signals = set(requirement.schema.signal_names)
         if actual_signals != expected_signals:
             missing = sorted(expected_signals - actual_signals)
             unknown = sorted(actual_signals - expected_signals)
             raise ValueError(
-                f"Manifest group {group_name!r} has invalid runtime signals; "
+                f"Manifest group {group_name!r} has invalid schema signals; "
                 f"missing={missing}, unknown={unknown}."
             )
         signal_columns = manifest["groups"][group_name]["signals"]
         invalid_units: dict[str, dict[str, str]] = {}
-        for signal_name, expected_unit in group_units[group_name].items():
+        for signal in requirement.schema.signals:
+            signal_name = signal.name
+            expected_unit = signal.unit
             actual_unit = signal_columns[signal_name].split("__", maxsplit=1)[1]
             if actual_unit != expected_unit:
                 invalid_units[signal_name] = {
@@ -629,125 +603,83 @@ def _prepare_profile_loading(
                 }
         if invalid_units:
             raise ValueError(
-                f"Manifest group {group_name!r} has invalid runtime units: "
+                f"Manifest group {group_name!r} has invalid source units: "
                 f"{invalid_units}"
             )
 
     return (
         flat_devices,
-        type_devices,
-        used_device_groups,
+        profile_requirements,
         dataset_root,
         shared,
         manifest,
     )
 
 
-def _source_assignment(
-    *,
-    group_name: str,
-    source_ids: tuple[str, ...],
-    num_targets: int,
-    shared: bool,
-) -> tuple[list[str], np.ndarray]:
-    """Map configured targets to cached compact source rows."""
-    expected_sources = 1 if shared else num_targets
-    if len(source_ids) != expected_sources:
-        raise ValueError(
-            f"Profile cache group {group_name!r} contains {len(source_ids)} "
-            f"sources, expected {expected_sources}."
-        )
-    if shared:
-        assigned_ids = [source_ids[0]] * num_targets
-        source_indices = np.zeros(num_targets, dtype=np.int32)
-    else:
-        assigned_ids = list(source_ids)
-        source_indices = np.arange(num_targets, dtype=np.int32)
-    return assigned_ids, source_indices
-
-
 def _build_profile_layouts(
     *,
-    agent_configs: list[dict[str, Any]],
-    flat_devices: list[dict[str, str | int | float]],
-    type_devices: dict[str, list[dict[str, str | int | float]]],
-    used_device_groups: tuple[str, ...],
+    profile_plan: ResolvedProfilePlan,
     manifest: DatasetManifest,
     shared: dict[str, bool],
-    source_ids_by_group: dict[str, tuple[str, ...]],
 ) -> tuple[
     AgentLayout,
     dict[str, DeviceLayout],
     list[DataAssignment],
 ]:
-    """Build current-config mappings around compact cached source rows."""
-    assigned_agent_ids, agent_source_indices = _source_assignment(
-        group_name=AGENT_DATA_GROUP,
-        source_ids=source_ids_by_group[AGENT_DATA_GROUP],
-        num_targets=len(agent_configs),
-        shared=shared[AGENT_DATA_GROUP],
-    )
+    """Project the resolved plan into the current environment-facing layouts."""
+    agent_plan = profile_plan.group(AGENT_DATA_GROUP)
+    if agent_plan.requirement.target_kind != AGENT_DATA_GROUP:
+        raise ValueError("Profile group 'agent' must target agents.")
     agent_group = manifest["groups"][AGENT_DATA_GROUP]
     agent_layout: AgentLayout = {
-        "source_indices": agent_source_indices,
-        "source_ids": source_ids_by_group[AGENT_DATA_GROUP],
+        "source_indices": agent_plan.source_rows,
+        "source_ids": agent_plan.source_ids,
     }
     assignments: list[DataAssignment] = [
         {
             "target_kind": AGENT_DATA_GROUP,
-            "target_index": agent_index,
-            "agent_name": str(agent_configs[agent_index]["agent_name"]),
-            "source_id": source_id,
+            "target_index": target.target_index,
+            "agent_name": target.agent_name,
+            "source_id": agent_plan.source_ids[
+                int(agent_plan.source_rows[target_position])
+            ],
             "path": agent_group["path"],
             "shared": shared[AGENT_DATA_GROUP],
         }
-        for agent_index, source_id in enumerate(assigned_agent_ids)
+        for target_position, target in enumerate(agent_plan.requirement.targets)
     ]
 
     device_layouts: dict[str, DeviceLayout] = {}
-    for group_name in used_device_groups:
-        devices = type_devices[group_name]
+    for group_plan in profile_plan.groups[1:]:
+        if group_plan.requirement.target_kind != "device":
+            raise ValueError(
+                f"Profile group {group_plan.group!r} after 'agent' must target devices."
+            )
+        group_name = group_plan.group
         group = manifest["groups"][group_name]
-        source_ids = source_ids_by_group[group_name]
-        assigned_ids, source_indices = _source_assignment(
-            group_name=group_name,
-            source_ids=source_ids,
-            num_targets=len(devices),
-            shared=shared[group_name],
-        )
-
-        # Global physical-device positions and agent owners, int32 (N_type,).
-        device_indices = np.asarray(
-            [int(device["global_index"]) for device in devices],
-            dtype=np.int32,
-        )
-        agent_indices = np.asarray(
-            [int(device["agent_index"]) for device in devices],
-            dtype=np.int32,
-        )
-        profile_scales = np.asarray(
-            [float(device["profile_scale"]) for device in devices],
-            dtype=np.float32,
-        )
         device_layouts[group_name] = {
-            "device_indices": device_indices,
-            "agent_indices": agent_indices,
-            "source_indices": source_indices,
-            "profile_scales": profile_scales,
-            "source_ids": source_ids,
+            "device_indices": group_plan.target_indices,
+            "agent_indices": group_plan.owner_indices,
+            "source_indices": group_plan.source_rows,
+            "profile_scales": group_plan.scales,
+            "source_ids": group_plan.source_ids,
         }
         assignments.extend(
             {
                 "target_kind": "device",
-                "target_index": int(device["global_index"]),
-                "agent_name": str(device["agent_name"]),
-                "device_name": str(device["device_name"]),
+                "target_index": target.target_index,
+                "agent_name": target.agent_name,
+                "device_name": target.device_name,
                 "device_type": group_name,
-                "source_id": source_id,
+                "source_id": group_plan.source_ids[
+                    int(group_plan.source_rows[target_position])
+                ],
                 "path": group["path"],
                 "shared": shared[group_name],
             }
-            for device, source_id in zip(devices, assigned_ids, strict=True)
+            for target_position, target in enumerate(
+                group_plan.requirement.targets
+            )
         )
 
     return agent_layout, device_layouts, assignments
@@ -757,45 +689,40 @@ def load_profile_data(
     *,
     agent_configs: list[dict[str, Any]],
     profile_data: dict[str, Any],
-    group_units: dict[str, dict[str, str]],
+    profile_requirements: tuple[ProfileRequirement, ...],
 ) -> LoadedProfileData:
     """Load and validate compact profile groups directly from source CSVs.
 
     The returned tuple contains the shared ``(L,)`` int64 timeline, compact
-    ``(P, L)`` float32 signal arrays, source mappings, readable startup-log
-    assignments, and the total physical-device count.
+    ``(P, L)`` float32 signal arrays, the resolved static plan, readable
+    startup-log assignments, and the total physical-device count.
     """
     (
         flat_devices,
-        type_devices,
-        used_device_groups,
+        requirements,
         _,
         shared,
         manifest,
     ) = _prepare_profile_loading(
         agent_configs=agent_configs,
         profile_data=profile_data,
-        group_units=group_units,
+        profile_requirements=profile_requirements,
     )
 
-    required_groups = (AGENT_DATA_GROUP, *used_device_groups)
     compact_signals: CompactProfileData = {}
     source_ids_by_group: dict[str, tuple[str, ...]] = {}
     shared_timeline: np.ndarray | None = None
-    for group_name in required_groups:
+    for requirement in requirements:
+        group_name = requirement.schema.group
         group = manifest["groups"][group_name]
-        num_targets = (
-            len(agent_configs)
-            if group_name == AGENT_DATA_GROUP
-            else len(type_devices[group_name])
-        )
-        timeline, signals, _, source_ids, _ = _load_profile_csv(
+        timeline, signals, source_ids = _load_profile_csv(
             group_name=group_name,
             group=group,
             time_column=manifest["time_column"],
             time_step=manifest["time_step"],
-            num_targets=num_targets,
+            num_targets=len(requirement.targets),
             shared=shared[group_name],
+            signals=requirement.schema.signals,
         )
         if shared_timeline is None:
             shared_timeline = timeline
@@ -808,18 +735,21 @@ def load_profile_data(
         source_ids_by_group[group_name] = source_ids
 
     assert shared_timeline is not None
+    profile_plan = resolve_profile_plan(
+        requirements,
+        source_ids_by_group=source_ids_by_group,
+        shared_by_group=shared,
+    )
+    _validate_scaled_profile_values(compact_signals, profile_plan)
     agent_layout, device_layouts, assignments = _build_profile_layouts(
-        agent_configs=agent_configs,
-        flat_devices=flat_devices,
-        type_devices=type_devices,
-        used_device_groups=used_device_groups,
+        profile_plan=profile_plan,
         manifest=manifest,
         shared=shared,
-        source_ids_by_group=source_ids_by_group,
     )
     return (
         shared_timeline,
         compact_signals,
+        profile_plan,
         agent_layout,
         device_layouts,
         assignments,
@@ -827,17 +757,50 @@ def load_profile_data(
     )
 
 
+def _validate_scaled_profile_values(
+    signal_data: CompactProfileData,
+    profile_plan: ResolvedProfilePlan,
+) -> None:
+    """Reject a finite source/scale pair whose runtime float32 product overflows."""
+    maxima = {
+        group_name: {
+            signal_name: np.max(np.abs(values), axis=1)
+            for signal_name, values in group_signals.items()
+        }
+        for group_name, group_signals in signal_data.items()
+    }
+    _validate_scaled_profile_maxima(maxima, profile_plan)
+
+
+def _validate_scaled_profile_maxima(
+    maxima: dict[str, dict[str, np.ndarray]],
+    profile_plan: ResolvedProfilePlan,
+) -> None:
+    """Validate target scales from compact float32 ``(P_group,)`` maxima."""
+    for group in profile_plan.groups:
+        if group.requirement.schema.scale_parameter is None:
+            continue
+        signal_name = group.signal_names[0]
+        source_max = maxima[group.group][signal_name]
+        with np.errstate(over="ignore", invalid="ignore"):
+            scaled_max = source_max[group.source_rows] * group.scales
+        if not np.isfinite(scaled_max).all():
+            raise ValueError(
+                f"Profile group {group.group!r} signal {signal_name!r} has "
+                "non-finite float32 values after applying configured scales."
+            )
 def _profile_cache_fingerprint(
     *,
     dataset_root: Path,
     manifest: DatasetManifest,
-    required_groups: tuple[str, ...],
-    num_targets: dict[str, int],
+    profile_requirements: tuple[ProfileRequirement, ...],
     shared: dict[str, bool],
-    group_units: dict[str, dict[str, str]],
 ) -> str:
     """Identify source files and assignment choices that affect compact arrays."""
     manifest_path = dataset_root / MANIFEST_FILENAME
+    required_groups = tuple(
+        requirement.schema.group for requirement in profile_requirements
+    )
     source_files = {}
     for group_name in required_groups:
         csv_path = manifest["groups"][group_name]["path"]
@@ -856,11 +819,32 @@ def _profile_cache_fingerprint(
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
         "source_files": source_files,
         "required_groups": required_groups,
-        "num_targets": num_targets,
+        "profile_schemas": [
+            {
+                "group": requirement.schema.group,
+                "target_kind": requirement.target_kind,
+                "scale_parameter": requirement.schema.scale_parameter,
+                "signals": [
+                    [
+                        signal.name,
+                        signal.unit,
+                        signal.minimum,
+                        signal.maximum,
+                    ]
+                    for signal in requirement.schema.signals
+                ],
+                "targets": [
+                    [
+                        target.target_index,
+                        target.owner_index,
+                        target.scale,
+                    ]
+                    for target in requirement.targets
+                ],
+            }
+            for requirement in profile_requirements
+        ],
         "shared": {group_name: shared[group_name] for group_name in required_groups},
-        "group_units": {
-            group_name: group_units[group_name] for group_name in required_groups
-        },
     }
     encoded_request = json.dumps(
         request,
@@ -874,13 +858,9 @@ def _profile_cache_metadata(
     data: LoadedProfileData,
     fingerprint: str,
 ) -> dict[str, Any]:
-    timeline, signals, agent_layout, device_layouts, _, _ = data
+    timeline, signals, profile_plan, *_ = data
     source_ids_by_group = {
-        AGENT_DATA_GROUP: agent_layout["source_ids"],
-        **{
-            group_name: layout["source_ids"]
-            for group_name, layout in device_layouts.items()
-        },
+        group.group: group.source_ids for group in profile_plan.groups
     }
     groups: dict[str, Any] = {}
     for group_index, (group_name, group_signals) in enumerate(signals.items()):
@@ -896,6 +876,12 @@ def _profile_cache_metadata(
         groups[group_name] = {
             "source_ids": list(source_ids_by_group[group_name]),
             "signals": signal_specs,
+            # One float32 maximum per compact source row enables O(P_group)
+            # scale validation on mmap cache hits without scanning timelines.
+            "max_abs_by_source": {
+                signal_name: np.max(np.abs(values), axis=1).tolist()
+                for signal_name, values in group_signals.items()
+            },
         }
     return {
         "format_version": PROFILE_CACHE_FORMAT_VERSION,
@@ -906,7 +892,53 @@ def _profile_cache_metadata(
             "shape": list(timeline.shape),
         },
         "groups": groups,
+        "passive_net_max_abs_by_agent": (
+            _passive_net_max_abs_by_agent(data).tolist()
+        ),
     }
+
+
+def _passive_net_max_abs_by_agent(
+    data: LoadedProfileData,
+) -> np.ndarray:
+    """Validate and summarize demand-minus-solar once while building a cache."""
+    timeline, signals, profile_plan, _, device_layouts, _, _ = data
+    agent_targets = profile_plan.group(AGENT_DATA_GROUP).requirement.targets
+    maxima = np.zeros((len(agent_targets),), dtype=np.float32)
+    chunk_size = 65_536
+    for start in range(0, int(timeline.shape[0]), chunk_size):
+        end = min(start + chunk_size, int(timeline.shape[0]))
+        aggregate = np.zeros(
+            (len(agent_targets), end - start), dtype=np.float32
+        )
+        for group_name, sign in (("demand", 1.0), ("solar", -1.0)):
+            layout = device_layouts.get(group_name)
+            if layout is None:
+                continue
+            with np.errstate(over="ignore", invalid="ignore"):
+                scaled = signals[group_name][group_name][
+                    layout["source_indices"], start:end
+                ] * layout["profile_scales"][:, None]
+                np.add.at(
+                    aggregate,
+                    layout["agent_indices"],
+                    scaled * sign,
+                )
+        invalid = np.argwhere(~np.isfinite(aggregate))
+        if invalid.size:
+            agent_index, local_time = (int(value) for value in invalid[0])
+            raise ValueError(
+                "Aggregated passive demand/solar profiles must remain finite "
+                "in float32; "
+                f"agent={agent_targets[agent_index].agent_name!r}, "
+                f"time_idx={start + local_time}."
+            )
+        maxima = np.maximum(
+            maxima,
+            np.max(np.abs(aggregate), axis=1),
+        )
+    maxima.setflags(write=False)
+    return maxima
 
 
 def _write_profile_cache(
@@ -1006,14 +1038,11 @@ def _load_profile_cache(
     *,
     cache_path: Path,
     fingerprint: str,
-    agent_configs: list[dict[str, Any]],
-    flat_devices: list[dict[str, str | int | float]],
-    type_devices: dict[str, list[dict[str, str | int | float]]],
-    used_device_groups: tuple[str, ...],
+    flat_devices: list[dict[str, str | int]],
+    profile_requirements: tuple[ProfileRequirement, ...],
     manifest: DatasetManifest,
     shared: dict[str, bool],
-    group_units: dict[str, dict[str, str]],
-) -> LoadedProfileData:
+) -> tuple[LoadedProfileData, np.ndarray, np.ndarray]:
     """Open an immutable compact cache with signal arrays backed by mmap."""
     cache_manifest_path = cache_path / PROFILE_CACHE_MANIFEST
     try:
@@ -1025,7 +1054,13 @@ def _load_profile_cache(
         raise ValueError(f"Invalid JSON in {cache_manifest_path}: {exc}") from exc
     cache = _require_exact_keys(
         cache_value,
-        {"format_version", "fingerprint", "timeline", "groups"},
+        {
+            "format_version",
+            "fingerprint",
+            "timeline",
+            "groups",
+            "passive_net_max_abs_by_agent",
+        },
         str(cache_manifest_path),
     )
     if (
@@ -1034,7 +1069,9 @@ def _load_profile_cache(
     ):
         raise ValueError(f"Profile cache identity mismatch: {cache_manifest_path}")
 
-    required_groups = (AGENT_DATA_GROUP, *used_device_groups)
+    required_groups = tuple(
+        requirement.schema.group for requirement in profile_requirements
+    )
     raw_groups = cache["groups"]
     if not isinstance(raw_groups, dict) or set(raw_groups) != set(required_groups):
         raise ValueError(
@@ -1052,11 +1089,13 @@ def _load_profile_cache(
 
     compact_signals: CompactProfileData = {}
     source_ids_by_group: dict[str, tuple[str, ...]] = {}
+    maxima_by_group: dict[str, dict[str, np.ndarray]] = {}
     try:
-        for group_name in required_groups:
+        for requirement in profile_requirements:
+            group_name = requirement.schema.group
             raw_group = _require_exact_keys(
                 raw_groups[group_name],
-                {"source_ids", "signals"},
+                {"source_ids", "signals", "max_abs_by_source"},
                 f"{cache_manifest_path} groups[{group_name!r}]",
             )
             raw_source_ids = raw_group["source_ids"]
@@ -1075,17 +1114,45 @@ def _load_profile_cache(
                 )
             source_ids = tuple(raw_source_ids)
             raw_signals = raw_group["signals"]
-            expected_signals = group_units[group_name]
+            raw_maxima = raw_group["max_abs_by_source"]
+            expected_signals = requirement.schema.signal_names
             if not isinstance(raw_signals, dict) or set(raw_signals) != set(
                 expected_signals
             ):
                 raise ValueError(
                     f"{cache_manifest_path} group {group_name!r} has invalid signals."
                 )
+            if not isinstance(raw_maxima, dict) or set(raw_maxima) != set(
+                expected_signals
+            ):
+                raise ValueError(
+                    f"{cache_manifest_path} group {group_name!r} has invalid "
+                    "max_abs_by_source metadata."
+                )
 
             compact_signals[group_name] = {}
+            maxima_by_group[group_name] = {}
             source_ids_by_group[group_name] = source_ids
             for signal_name in expected_signals:
+                maxima = np.asarray(raw_maxima[signal_name])
+                if (
+                    maxima.dtype != np.float64
+                    or maxima.shape != (len(source_ids),)
+                    or not np.isfinite(maxima).all()
+                    or np.any(maxima < 0.0)
+                ):
+                    raise ValueError(
+                        f"Profile cache {group_name}/{signal_name} has invalid "
+                        "max_abs_by_source metadata."
+                    )
+                maxima_float32 = maxima.astype(np.float32)
+                if not np.isfinite(maxima_float32).all():
+                    raise ValueError(
+                        f"Profile cache {group_name}/{signal_name} maxima must "
+                        "remain finite in float32."
+                    )
+                maxima_float32.setflags(write=False)
+                maxima_by_group[group_name][signal_name] = maxima_float32
                 values = _load_cache_array(
                     cache_path=cache_path,
                     spec=raw_signals[signal_name],
@@ -1107,63 +1174,85 @@ def _load_profile_cache(
         raise
 
     try:
+        profile_plan = resolve_profile_plan(
+            profile_requirements,
+            source_ids_by_group=source_ids_by_group,
+            shared_by_group=shared,
+        )
+        _validate_scaled_profile_maxima(maxima_by_group, profile_plan)
         agent_layout, device_layouts, assignments = _build_profile_layouts(
-            agent_configs=agent_configs,
-            flat_devices=flat_devices,
-            type_devices=type_devices,
-            used_device_groups=used_device_groups,
+            profile_plan=profile_plan,
             manifest=manifest,
             shared=shared,
-            source_ids_by_group=source_ids_by_group,
         )
     except Exception:
         _close_compact_memmaps(compact_signals)
         raise
-    return (
+    raw_passive_maxima = np.asarray(
+        cache["passive_net_max_abs_by_agent"]
+    )
+    expected_agent_shape = (len(profile_requirements[0].targets),)
+    if (
+        raw_passive_maxima.dtype != np.float64
+        or raw_passive_maxima.shape != expected_agent_shape
+        or not np.isfinite(raw_passive_maxima).all()
+        or np.any(raw_passive_maxima < 0.0)
+    ):
+        _close_compact_memmaps(compact_signals)
+        raise ValueError(
+            f"{cache_manifest_path} has invalid passive net-demand maxima."
+        )
+    passive_maxima = raw_passive_maxima.astype(np.float32)
+    if not np.isfinite(passive_maxima).all():
+        _close_compact_memmaps(compact_signals)
+        raise ValueError(
+            f"{cache_manifest_path} passive maxima must remain finite in float32."
+        )
+    passive_maxima.setflags(write=False)
+    agent_group = profile_plan.group(AGENT_DATA_GROUP)
+    tariff_source_maxima = np.maximum(
+        maxima_by_group[AGENT_DATA_GROUP]["import_price"],
+        maxima_by_group[AGENT_DATA_GROUP]["export_price"],
+    )
+    tariff_maxima = np.asarray(
+        tariff_source_maxima[agent_group.source_rows], dtype=np.float32
+    )
+    tariff_maxima.setflags(write=False)
+    data = (
         timeline,
         compact_signals,
+        profile_plan,
         agent_layout,
         device_layouts,
         assignments,
         len(flat_devices),
     )
+    return data, passive_maxima, tariff_maxima
 
 
 def load_cached_profile_data(
     *,
     agent_configs: list[dict[str, Any]],
     profile_data: dict[str, Any],
-    group_units: dict[str, dict[str, str]],
+    profile_requirements: tuple[ProfileRequirement, ...],
 ) -> ProfileCacheResult:
     """Load a persistent compact NPY cache, building it from CSVs once."""
     (
         flat_devices,
-        type_devices,
-        used_device_groups,
+        requirements,
         dataset_root,
         shared,
         manifest,
     ) = _prepare_profile_loading(
         agent_configs=agent_configs,
         profile_data=profile_data,
-        group_units=group_units,
+        profile_requirements=profile_requirements,
     )
-    required_groups = (AGENT_DATA_GROUP, *used_device_groups)
-    num_targets = {
-        group_name: (
-            len(agent_configs)
-            if group_name == AGENT_DATA_GROUP
-            else len(type_devices[group_name])
-        )
-        for group_name in required_groups
-    }
     fingerprint = _profile_cache_fingerprint(
         dataset_root=dataset_root,
         manifest=manifest,
-        required_groups=required_groups,
-        num_targets=num_targets,
+        profile_requirements=requirements,
         shared=shared,
-        group_units=group_units,
     )
     cache_path = (
         dataset_root
@@ -1176,15 +1265,13 @@ def load_cached_profile_data(
         source_data = load_profile_data(
             agent_configs=agent_configs,
             profile_data=profile_data,
-            group_units=group_units,
+            profile_requirements=requirements,
         )
         current_fingerprint = _profile_cache_fingerprint(
             dataset_root=dataset_root,
             manifest=manifest,
-            required_groups=required_groups,
-            num_targets=num_targets,
+            profile_requirements=requirements,
             shared=shared,
-            group_units=group_units,
         )
         if current_fingerprint != fingerprint:
             raise RuntimeError(
@@ -1197,21 +1284,20 @@ def load_cached_profile_data(
         )
         del source_data
 
-    data = _load_profile_cache(
+    data, passive_maxima, tariff_maxima = _load_profile_cache(
         cache_path=cache_path,
         fingerprint=fingerprint,
-        agent_configs=agent_configs,
         flat_devices=flat_devices,
-        type_devices=type_devices,
-        used_device_groups=used_device_groups,
+        profile_requirements=requirements,
         manifest=manifest,
         shared=shared,
-        group_units=group_units,
     )
     return {
         "data": data,
         "path": cache_path,
         "hit": cache_hit,
+        "passive_net_max_abs_by_agent": passive_maxima,
+        "tariff_max_abs_by_agent": tariff_maxima,
     }
 
 

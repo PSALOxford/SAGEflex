@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from numbers import Real
+import operator
 from types import TracebackType
 from typing import Any, TypeAlias
 
@@ -19,6 +22,7 @@ from .profile_data import (
     format_data_assignments,
     load_cached_profile_data,
 )
+from .profile_schema import ProfileRequirement, ResolvedProfilePlan
 
 
 EpisodeBatch: TypeAlias = dict[str, dict[str, chex.Array]]
@@ -28,15 +32,31 @@ DeviceStructureSignature: TypeAlias = tuple[tuple[str, str, str, float], ...]
 AUTO_MEMORY_LIMIT_BYTES = 512 * 1024 * 1024
 DATA_STORAGE_OPTIONS = ("auto", "memory", "disk")
 SPLIT_NAMES = ("train", "validation", "test")
-PROFILE_GROUP_UNITS = {
-    "agent": {
-        "import_price": "GBP_per_kWh",
-        "export_price": "GBP_per_kWh",
-    },
-    "demand": {"demand": "unitless"},
-    "solar": {"solar": "unitless"},
-    "heat_pump": {"outdoor_temp": "degC"},
-}
+
+
+def _require_split_proportion(value: object, name: str) -> float:
+    """Require an exact finite real split proportion in ``[0, 1)``."""
+    if isinstance(value, bool) or not isinstance(value, Real):
+        raise TypeError(f"{name} must be a real scalar, not {value!r}.")
+    proportion = float(value)
+    if not math.isfinite(proportion):
+        raise ValueError(f"{name} must be finite.")
+    if not 0.0 <= proportion < 1.0:
+        raise ValueError(f"{name} must be in [0, 1).")
+    return proportion
+
+
+def _require_non_negative_integer(value: object, name: str) -> int:
+    """Require a genuine non-negative integer."""
+    if isinstance(value, bool):
+        raise TypeError(f"{name} must be an integer, not bool.")
+    try:
+        integer = operator.index(value)
+    except TypeError as error:
+        raise TypeError(f"{name} must be an integer, not {value!r}.") from error
+    if integer < 0:
+        raise ValueError(f"{name} must be non-negative.")
+    return int(integer)
 
 
 class BaseEpisodeProvider:
@@ -44,6 +64,9 @@ class BaseEpisodeProvider:
 
     agent_signature: AgentStructureSignature
     device_signature: DeviceStructureSignature
+    profile_plan: ResolvedProfilePlan
+    passive_net_max_abs_by_agent: chex.Array  # float32 (A,)
+    tariff_max_abs_by_agent: chex.Array  # float32 (A,)
 
     def __init__(
         self,
@@ -55,9 +78,11 @@ class BaseEpisodeProvider:
             or not allowed_splits
             or len(set(allowed_splits)) != len(allowed_splits)
             or any(split not in SPLIT_NAMES for split in allowed_splits)
+            or "train" not in allowed_splits
         ):
             raise ValueError(
-                f"allowed_splits must be a non-empty unique subset of {SPLIT_NAMES}."
+                "allowed_splits must be a non-empty unique subset of "
+                f"{SPLIT_NAMES} containing 'train'."
             )
         self.allowed_splits = frozenset(allowed_splits)
         self.split = "train"
@@ -96,8 +121,10 @@ class BaseEpisodeProvider:
         rng: np.random.Generator,
     ) -> dict[str, np.ndarray]:
         """Assign complete episode blocks to deterministic random splits."""
-        if test_prop < 0.0 or validation_prop < 0.0:
-            raise ValueError("test_prop and validation_prop must be non-negative.")
+        test_prop = _require_split_proportion(test_prop, "test_prop")
+        validation_prop = _require_split_proportion(
+            validation_prop, "validation_prop"
+        )
         if test_prop + validation_prop >= 1.0:
             raise ValueError("test_prop + validation_prop must be < 1.0.")
 
@@ -133,20 +160,19 @@ class BaseEpisodeProvider:
         self.split = self._validate_split(split)
 
     def _validate_split(self, split: str) -> str:
-        split_name = str(split).strip().lower()
-        if split_name not in SPLIT_NAMES:
+        if type(split) is not str or split not in SPLIT_NAMES:
             raise ValueError(
                 f"Unsupported split {split!r}. Expected train, test, or validation."
             )
-        if split_name not in self.allowed_splits:
+        if split not in self.allowed_splits:
             allowed = ", ".join(
                 name for name in SPLIT_NAMES if name in self.allowed_splits
             )
             raise PermissionError(
-                f"Split {split_name!r} is unavailable for this runtime purpose; "
+                f"Split {split!r} is unavailable for this runtime purpose; "
                 f"allowed splits: {allowed}."
             )
-        return split_name
+        return split
 
     def get_normalization_stats(
         self,
@@ -170,6 +196,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self,
         *,
         agent_configs: list[dict[str, Any]],
+        profile_requirements: tuple[ProfileRequirement, ...],
         profile_data: dict[str, Any],
         episode_length: int,
         episodes_per_batch: int,
@@ -185,19 +212,27 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         if type(episodes_per_batch) is not int or episodes_per_batch <= 0:
             raise ValueError("episodes_per_batch must be a positive integer.")
 
-        requested_storage = str(data_storage).strip().lower()
-        if requested_storage not in DATA_STORAGE_OPTIONS:
+        if type(data_storage) is not str:
+            raise TypeError("data_storage must be a string.")
+        if data_storage not in DATA_STORAGE_OPTIONS:
             raise ValueError(
                 f"data_storage must be one of {DATA_STORAGE_OPTIONS}, "
                 f"got {data_storage!r}."
             )
+        test_prop = _require_split_proportion(test_prop, "test_prop")
+        validation_prop = _require_split_proportion(
+            validation_prop, "validation_prop"
+        )
+        if test_prop + validation_prop >= 1.0:
+            raise ValueError("test_prop + validation_prop must be < 1.0.")
+        seed = _require_non_negative_integer(seed, "seed")
 
         self.episode_length = episode_length
         self.episodes_per_batch = episodes_per_batch
-        self.test_prop = float(test_prop)
-        self.validation_prop = float(validation_prop)
-        self.seed = int(seed)
-        self.requested_data_storage = requested_storage
+        self.test_prop = test_prop
+        self.validation_prop = validation_prop
+        self.seed = seed
+        self.requested_data_storage = data_storage
         self._closed = False
         self._iterator = None
         self.signal_data: CompactProfileData = {}
@@ -206,11 +241,12 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         cached_profiles = load_cached_profile_data(
             agent_configs=agent_configs,
             profile_data=profile_data,
-            group_units=PROFILE_GROUP_UNITS,
+            profile_requirements=profile_requirements,
         )
         (
             self.timeline,
             loaded_signal_data,
+            self.profile_plan,
             self.agent_layout,
             self.device_layouts,
             self.data_assignments,
@@ -221,17 +257,21 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self.signal_data = loaded_signal_data
         flat_devices = flatten_config_devices(agent_configs)
         self.agent_signature = tuple(
-            str(agent_config["agent_name"]).strip()
+            agent_config["agent_name"]
             for agent_config in agent_configs
         )
+        profile_scales = np.ones((len(flat_devices),), dtype=np.float32)
+        for group in self.profile_plan.groups:
+            if group.requirement.target_kind == "device":
+                profile_scales[group.target_indices] = group.scales
         self.device_signature = tuple(
             (
-                str(device["agent_name"]),
-                str(device["device_name"]),
-                str(device["device_type"]),
-                float(device["profile_scale"]),
+                device["agent_name"],
+                device["device_name"],
+                device["device_type"],
+                float(profile_scales[device_index]),
             )
-            for device in flat_devices
+            for device_index, device in enumerate(flat_devices)
         )
         self.num_agents = len(self.agent_signature)
         num_steps = int(self.timeline.shape[0])
@@ -242,6 +282,12 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             )
 
         self.num_episode_blocks = num_steps // self.episode_length
+        self.passive_net_max_abs_by_agent = cached_profiles[
+            "passive_net_max_abs_by_agent"
+        ]
+        self.tariff_max_abs_by_agent = cached_profiles[
+            "tariff_max_abs_by_agent"
+        ]
         self.compact_bytes = sum(
             int(values.nbytes)
             for group_signals in self.signal_data.values()
@@ -256,7 +302,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for values in group_signals.values()
         )
         self.data_storage = self._resolve_data_storage(
-            requested_storage,
+            data_storage,
             self.compact_bytes,
         )
         if self.data_storage == "memory":
@@ -330,9 +376,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
     def begin_epoch(self) -> None:
         self._ensure_open()
         self._close_iterator()
-        split_ids = self._split_epoch_blocks[self.split].copy()
+        split_name = self._validate_split(self.split)
+        split_ids = self._split_epoch_blocks[split_name].copy()
         if split_ids.size == 0:
-            raise ValueError(f"The {self.split} split contains no episodes.")
+            raise ValueError(f"The {split_name} split contains no episodes.")
         if split_ids.size > 1:
             self.rng.shuffle(split_ids)
 
@@ -393,8 +440,11 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         """Return one split-relative episode with leaves shaped ``(P_group, T)``."""
         self._ensure_open()
         split_name = self._validate_split(split)
+        split_index = _require_non_negative_integer(
+            split_index, "split_index"
+        )
         source = self._split_sources[split_name]
-        episode = source[int(split_index)]
+        episode = source[split_index]
         return {
             group_name: {
                 signal_name: np.ascontiguousarray(values, dtype=np.float32)
@@ -409,6 +459,31 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         return tuple(
             int(block_id) for block_id in self._split_epoch_blocks[split_name]
         )
+
+    def _passive_net_demand_block(
+        self,
+        start: int,
+        end: int,
+    ) -> np.ndarray:
+        """Aggregate demand minus solar as float32 ``(A, end - start)``."""
+        agent_net_demand = np.zeros(
+            (self.num_agents, end - start), dtype=np.float32
+        )
+        for group_name, sign in (("demand", 1.0), ("solar", -1.0)):
+            layout = self.device_layouts.get(group_name)
+            if layout is None:
+                continue
+            values = self.signal_data[group_name][group_name][
+                layout["source_indices"], start:end
+            ]
+            with np.errstate(over="ignore", invalid="ignore"):
+                scaled = values * layout["profile_scales"][:, None]
+                np.add.at(
+                    agent_net_demand,
+                    layout["agent_indices"],
+                    scaled * sign,
+                )
+        return agent_net_demand
 
     def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
         """Fit agent tariff/net-demand and device temperature extrema by split."""
@@ -425,15 +500,14 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             export_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
             net_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
             net_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
-            outdoor_min = np.zeros((self.num_devices,), dtype=np.float32)
-            outdoor_max = np.zeros((self.num_devices,), dtype=np.float32)
-
             agent_source_indices = self.agent_layout["source_indices"]
             agent_signals = self.signal_data[AGENT_DATA_GROUP]
-            demand_layout = self.device_layouts.get("demand")
-            solar_layout = self.device_layouts.get("solar")
-
             hp_layout = self.device_layouts.get("heat_pump")
+            num_heat_pumps = (
+                0 if hp_layout is None else len(hp_layout["device_indices"])
+            )
+            outdoor_min = np.zeros((num_heat_pumps,), dtype=np.float32)
+            outdoor_max = np.zeros((num_heat_pumps,), dtype=np.float32)
             hp_source_min: np.ndarray | None = None
             hp_source_max: np.ndarray | None = None
             if hp_layout is not None:
@@ -460,33 +534,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 export_min = np.minimum(export_min, export_price.min(axis=1))
                 export_max = np.maximum(export_max, export_price.max(axis=1))
 
-                # One temporary float32 (A, T) array represents household
-                # non-controllable net demand for the current episode block.
-                agent_net_demand = np.zeros(
-                    (self.num_agents, self.episode_length),
-                    dtype=np.float32,
-                )
-                # Gather float32 (N_type, T) values, then sum by owner in O(DT).
-                if demand_layout is not None:
-                    demand = self.signal_data["demand"]["demand"][
-                        demand_layout["source_indices"], start:end
-                    ]
-                    demand = demand * demand_layout["profile_scales"][:, None]
-                    np.add.at(
-                        agent_net_demand,
-                        demand_layout["agent_indices"],
-                        demand,
-                    )
-                if solar_layout is not None:
-                    solar = self.signal_data["solar"]["solar"][
-                        solar_layout["source_indices"], start:end
-                    ]
-                    solar = solar * solar_layout["profile_scales"][:, None]
-                    np.subtract.at(
-                        agent_net_demand,
-                        solar_layout["agent_indices"],
-                        solar,
-                    )
+                # One float32 (A, T) block preserves owner-wise semantics.
+                agent_net_demand = self._passive_net_demand_block(start, end)
                 net_min = np.minimum(net_min, agent_net_demand.min(axis=1))
                 net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
 
@@ -508,12 +557,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             if hp_layout is not None:
                 assert hp_source_min is not None
                 assert hp_source_max is not None
-                outdoor_min[hp_layout["device_indices"]] = hp_source_min[
-                    hp_layout["source_indices"]
-                ]
-                outdoor_max[hp_layout["device_indices"]] = hp_source_max[
-                    hp_layout["source_indices"]
-                ]
+                outdoor_min = hp_source_min[hp_layout["source_indices"]]
+                outdoor_max = hp_source_max[hp_layout["source_indices"]]
 
             stats_by_split[split] = {
                 "import_price_min": jnp.asarray(import_min, dtype=jnp.float32),
@@ -531,7 +576,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self,
         split: str | None = None,
     ) -> dict[str, chex.Array]:
-        split_name = self._validate_split(split or self.split)
+        split_name = self._validate_split(
+            self.split if split is None else split
+        )
         if split_name != "train":
             raise PermissionError(
                 "Normalization statistics are fitted on the training split only."

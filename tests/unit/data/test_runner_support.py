@@ -8,6 +8,7 @@ import pandas as pd
 
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.runner_support import build_episode_provider
+from sageflex.envs.device_catalog import build_profile_requirements
 
 
 GROUP_SCHEMAS = {
@@ -80,7 +81,7 @@ def test_build_episode_provider_returns_compact_grain_provider(
         heat_pump_path,
         id_column="device_id",
         schema=GROUP_SCHEMAS["heat_pump"],
-        source_values={"hp_a": 300.0},
+        source_values={"hp_a": -30.0},
     )
     agent_configs = [
         {
@@ -125,6 +126,7 @@ def test_build_episode_provider_returns_compact_grain_provider(
 
     provider = build_episode_provider(
         agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
         profile_data={
             "path": tmp_path,
             "shared": {

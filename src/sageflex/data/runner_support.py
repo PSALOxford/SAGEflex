@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
+from .profile_schema import ProfileRequirement
 from .providers import GrainEpisodeProvider
 
 
 def build_episode_provider(
     *,
     agent_configs: list[dict[str, Any]],
+    profile_requirements: tuple[ProfileRequirement, ...],
     profile_data: dict[str, Any],
     episode_length: int,
     episodes_per_batch: int,
@@ -29,6 +31,7 @@ def build_episode_provider(
         raise ValueError("purpose must be exactly 'training' or 'evaluation'.")
     return GrainEpisodeProvider(
         agent_configs=agent_configs,
+        profile_requirements=profile_requirements,
         profile_data=profile_data,
         episode_length=episode_length,
         episodes_per_batch=episodes_per_batch,

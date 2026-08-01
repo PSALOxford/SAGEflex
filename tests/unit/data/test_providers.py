@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -10,6 +11,7 @@ import pytest
 import sageflex.data.profile_data as profile_data_module
 import sageflex.data.providers as providers_module
 from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
+from sageflex.envs.device_catalog import build_profile_requirements
 
 
 GROUP_SCHEMAS = {
@@ -131,7 +133,7 @@ def _make_config(tmp_path: Path, *, num_steps: int = 12) -> ProviderConfig:
         heat_pump_path,
         id_column="device_id",
         schema=GROUP_SCHEMAS["heat_pump"],
-        source_values={"hp_z": 400.0, "hp_a": 300.0},
+        source_values={"hp_z": -20.0, "hp_a": -30.0},
         num_steps=num_steps,
     )
     manifest = {
@@ -181,6 +183,7 @@ def _build_provider(
     agent_configs, profile_data = mixed_config
     return GrainEpisodeProvider(
         agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
         episodes_per_batch=episodes_per_batch,
@@ -407,32 +410,12 @@ def test_normalization_stats_use_agent_and_global_device_shapes(
             "export_price_max": [121.0, 221.0],
             "net_demand_min": [1.04, 1.94],
             "net_demand_max": [1.051, 1.973],
-            "outdoor_temp_min": [
-                0.0,
-                0.0,
-                0.0,
-                340.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                340.0,
-            ],
-            "outdoor_temp_max": [
-                0.0,
-                0.0,
-                0.0,
-                351.0,
-                0.0,
-                0.0,
-                0.0,
-                0.0,
-                351.0,
-            ],
+            "outdoor_temp_min": [10.0, 10.0],
+            "outdoor_temp_max": [21.0, 21.0],
         }
         assert set(stats) == set(expected)
         for name, expected_values in expected.items():
-            expected_shape = (9,) if name.startswith("outdoor_temp") else (2,)
+            expected_shape = (2,)
             assert stats[name].dtype == np.float32
             assert stats[name].shape == expected_shape
             np.testing.assert_allclose(
@@ -489,15 +472,28 @@ def test_profile_cache_hit_does_not_read_csv_rows(
     first = _build_provider(mixed_config, data_storage="memory")
     cache_path = first.profile_cache_path
     first.close()
+    validate_calls = 0
+    validate_maxima = profile_data_module._validate_scaled_profile_maxima
+
+    def count_maxima_validation(*args, **kwargs):
+        nonlocal validate_calls
+        validate_calls += 1
+        return validate_maxima(*args, **kwargs)
 
     def fail_csv_load(**_: object) -> None:
         raise AssertionError("A cache hit must not parse profile CSV rows.")
 
     monkeypatch.setattr(profile_data_module, "_load_profile_csv", fail_csv_load)
+    monkeypatch.setattr(
+        profile_data_module,
+        "_validate_scaled_profile_maxima",
+        count_maxima_validation,
+    )
     second = _build_provider(mixed_config, data_storage="disk")
     try:
         assert second.profile_cache_hit is True
         assert second.profile_cache_path == cache_path
+        assert validate_calls == 1
     finally:
         second.close()
 
@@ -532,6 +528,75 @@ def test_profile_cache_invalidates_when_source_csv_changes(
         second.close()
 
 
+def test_profile_cache_identity_includes_target_scales(
+    mixed_config: ProviderConfig,
+) -> None:
+    original_configs, profile_data = mixed_config
+    safe_configs = copy.deepcopy(original_configs)
+    safe_configs[0]["devices"].append(
+        {
+            "type": "demand",
+            "device_name": "demand_secondary",
+            "peak_power_kW": 1.0,
+        }
+    )
+    profile_data["shared"]["demand"] = True
+    demand_path = Path(profile_data["path"]) / "demand.csv"
+    demand_frame = pd.read_csv(demand_path)
+    demand_frame["demand__unitless"] = 1.0
+    demand_frame.to_csv(demand_path, index=False)
+
+    safe = GrainEpisodeProvider(
+        agent_configs=safe_configs,
+        profile_requirements=build_profile_requirements(safe_configs),
+        profile_data=profile_data,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=0.0,
+        data_storage="memory",
+    )
+    safe_cache_path = safe.profile_cache_path
+    safe.close()
+
+    scaled_configs = copy.deepcopy(safe_configs)
+    for device in scaled_configs[0]["devices"]:
+        if device["type"] == "demand":
+            device["peak_power_kW"] = 2.0
+    scaled = GrainEpisodeProvider(
+        agent_configs=scaled_configs,
+        profile_requirements=build_profile_requirements(scaled_configs),
+        profile_data=profile_data,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=0.0,
+        data_storage="memory",
+    )
+    scaled_cache_path = scaled.profile_cache_path
+    try:
+        assert scaled.profile_cache_hit is False
+        assert scaled_cache_path != safe_cache_path
+    finally:
+        scaled.close()
+
+    unsafe_configs = copy.deepcopy(scaled_configs)
+    for device in unsafe_configs[0]["devices"]:
+        if device["type"] == "demand":
+            device["peak_power_kW"] = 2.0e38
+
+    with pytest.raises(ValueError, match="agent=.*time_idx"):
+        GrainEpisodeProvider(
+            agent_configs=unsafe_configs,
+            profile_requirements=build_profile_requirements(unsafe_configs),
+            profile_data=profile_data,
+            episode_length=4,
+            episodes_per_batch=1,
+            test_prop=0.0,
+            data_storage="memory",
+        )
+
+    assert safe_cache_path.is_dir()
+
+
 def test_corrupt_profile_cache_fails_without_csv_fallback(
     mixed_config: ProviderConfig,
 ) -> None:
@@ -553,6 +618,7 @@ def test_cache_publish_accepts_an_identical_concurrent_winner(
     data = (
         provider.timeline,
         provider.signal_data,
+        provider.profile_plan,
         provider.agent_layout,
         provider.device_layouts,
         provider.data_assignments,
@@ -670,6 +736,7 @@ def test_training_normalization_uses_only_training_episode_ids(
     agent_configs, profile_data = mixed_config
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
         episodes_per_batch=1,
@@ -713,12 +780,103 @@ def test_training_normalization_uses_only_training_episode_ids(
         provider.close()
 
 
+def test_passive_aggregation_checks_overflow_in_heldout_blocks(
+    tmp_path: Path,
+) -> None:
+    episode_length = 4
+    num_blocks = 3
+    seed = 29
+    split_ids = BaseEpisodeProvider.build_split_epoch_blocks(
+        num_episode_blocks=num_blocks,
+        test_prop=1 / 3,
+        validation_prop=0.0,
+        rng=np.random.default_rng(seed),
+    )
+    heldout_block = int(split_ids["test"][0])
+    num_steps = episode_length * num_blocks
+    demand = np.full((num_steps,), 0.1, dtype=np.float32)
+    demand[
+        heldout_block * episode_length : (heldout_block + 1) * episode_length
+    ] = 1.0
+    pd.DataFrame(
+        {
+            "time_idx": np.arange(num_steps, dtype=np.int32),
+            "agent_id": ["tariff"] * num_steps,
+            "import_price__GBP_per_kWh": np.full(
+                (num_steps,), 0.2, dtype=np.float32
+            ),
+            "export_price__GBP_per_kWh": np.full(
+                (num_steps,), 0.1, dtype=np.float32
+            ),
+        }
+    ).to_csv(tmp_path / "agent.csv", index=False)
+    pd.DataFrame(
+        {
+            "time_idx": np.arange(num_steps, dtype=np.int32),
+            "device_id": ["shared_demand"] * num_steps,
+            "demand__unitless": demand,
+        }
+    ).to_csv(tmp_path / "demand.csv", index=False)
+    manifest = {
+        "schema_version": "0.2.0",
+        "dataset_id": "heldout-passive-overflow",
+        "time_axis": {"column": "time_idx", "step": 1},
+        "groups": {
+            "agent": {
+                "file": "agent.csv",
+                "id_column": "agent_id",
+                "signals": GROUP_SCHEMAS["agent"],
+            },
+            "demand": {
+                "file": "demand.csv",
+                "id_column": "device_id",
+                "signals": GROUP_SCHEMAS["demand"],
+            },
+        },
+    }
+    (tmp_path / "manifest.json").write_text(
+        json.dumps(manifest), encoding="utf-8"
+    )
+    agent_configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "demand",
+                    "device_name": "demand_a",
+                    "peak_power_kW": 2.0e38,
+                },
+                {
+                    "type": "demand",
+                    "device_name": "demand_b",
+                    "peak_power_kW": 2.0e38,
+                },
+            ],
+        }
+    ]
+
+    with pytest.raises(ValueError, match="agent=.*time_idx"):
+        GrainEpisodeProvider(
+            agent_configs=agent_configs,
+            profile_requirements=build_profile_requirements(agent_configs),
+            profile_data={
+                "path": tmp_path,
+                "shared": {"agent": True, "demand": True},
+            },
+            episode_length=episode_length,
+            episodes_per_batch=1,
+            test_prop=1 / 3,
+            seed=seed,
+        )
+
+
 def test_training_provider_allows_validation_but_rejects_test(
     mixed_config: ProviderConfig,
 ) -> None:
     agent_configs, profile_data = mixed_config
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
         episodes_per_batch=1,
@@ -758,6 +916,7 @@ def test_nonzero_split_proportions_must_produce_an_episode(
     with pytest.raises(ValueError, match=message):
         GrainEpisodeProvider(
             agent_configs=agent_configs,
+            profile_requirements=build_profile_requirements(agent_configs),
             profile_data=profile_data,
             episode_length=4,
             episodes_per_batch=1,
@@ -784,6 +943,93 @@ def test_invalid_split_proportions_fail(
         )
 
 
+@pytest.mark.parametrize(
+    ("test_prop", "validation_prop", "error_type"),
+    (
+        (True, 0.0, TypeError),
+        ("0.2", 0.0, TypeError),
+        (float("nan"), 0.0, ValueError),
+        (0.0, float("inf"), ValueError),
+    ),
+)
+def test_split_proportions_reject_coercion_and_nonfinite_values(
+    test_prop: object,
+    validation_prop: object,
+    error_type: type[Exception],
+) -> None:
+    with pytest.raises(error_type):
+        BaseEpisodeProvider.build_split_epoch_blocks(
+            num_episode_blocks=4,
+            test_prop=test_prop,
+            validation_prop=validation_prop,
+            rng=np.random.default_rng(0),
+        )
+
+
+@pytest.mark.parametrize("split", (" train", "TRAIN", 1, None))
+def test_split_names_are_exact(split: object) -> None:
+    provider = BaseEpisodeProvider()
+
+    with pytest.raises(ValueError, match="Unsupported split"):
+        provider._validate_split(split)
+
+
+def test_allowed_splits_must_include_training_data() -> None:
+    with pytest.raises(ValueError, match="containing 'train'"):
+        BaseEpisodeProvider(allowed_splits=("test",))
+
+
+def test_begin_epoch_revalidates_runtime_split_permissions(
+    mixed_config: ProviderConfig,
+) -> None:
+    agent_configs, profile_data = mixed_config
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
+        profile_data=profile_data,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=0.0,
+        allowed_splits=("train", "validation"),
+    )
+    try:
+        provider.split = "test"
+        with pytest.raises(PermissionError, match="runtime purpose"):
+            provider.begin_epoch()
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("split", ("", 0))
+def test_normalization_split_does_not_use_truthiness_fallback(
+    mixed_config: ProviderConfig,
+    split: object,
+) -> None:
+    provider = _build_provider(mixed_config)
+    try:
+        with pytest.raises(ValueError, match="Unsupported split"):
+            provider.get_normalization_stats(split)
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize(
+    ("split_index", "error_type"),
+    ((True, TypeError), (1.0, TypeError), ("0", TypeError), (-1, ValueError)),
+)
+def test_episode_index_is_a_genuine_non_negative_integer(
+    mixed_config: ProviderConfig,
+    split_index: object,
+    error_type: type[Exception],
+) -> None:
+    provider = _build_provider(mixed_config)
+    try:
+        with pytest.raises(error_type, match="split_index"):
+            provider.get_episode(split_index, split="train")
+    finally:
+        provider.close()
+
+
 def test_provider_requires_dataset_length_divisible_by_episode_length(
     tmp_path: Path,
 ) -> None:
@@ -795,6 +1041,7 @@ def test_provider_requires_dataset_length_divisible_by_episode_length(
     with pytest.raises(ValueError, match="must be divisible"):
         GrainEpisodeProvider(
             agent_configs=agent_configs,
+            profile_requirements=build_profile_requirements(agent_configs),
             profile_data=profile_data,
             episode_length=2,
             episodes_per_batch=1,
@@ -818,6 +1065,7 @@ def test_provider_requires_positive_integer_sizes(
     with pytest.raises(ValueError, match=message):
         GrainEpisodeProvider(
             agent_configs=[],
+            profile_requirements=(),
             profile_data={},
             episode_length=episode_length,
             episodes_per_batch=episodes_per_batch,
@@ -828,8 +1076,37 @@ def test_provider_rejects_unknown_storage_mode() -> None:
     with pytest.raises(ValueError, match="data_storage"):
         GrainEpisodeProvider(
             agent_configs=[],
+            profile_requirements=(),
             profile_data={},
             episode_length=1,
             episodes_per_batch=1,
             data_storage="cache",
         )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_type"),
+    (
+        ("data_storage", " memory", ValueError),
+        ("data_storage", 1, TypeError),
+        ("seed", True, TypeError),
+        ("seed", 1.0, TypeError),
+        ("seed", -1, ValueError),
+    ),
+)
+def test_provider_rejects_ambiguous_static_values(
+    field: str,
+    value: object,
+    error_type: type[Exception],
+) -> None:
+    kwargs = {
+        "agent_configs": [],
+        "profile_requirements": (),
+        "profile_data": {},
+        "episode_length": 1,
+        "episodes_per_batch": 1,
+    }
+    kwargs[field] = value
+
+    with pytest.raises(error_type):
+        GrainEpisodeProvider(**kwargs)
