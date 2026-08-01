@@ -124,10 +124,15 @@ tutorials/index
 :hidden:
 
 contributing
+releasing
 benchmarks
+science-baselines
 architecture-roadmap
 api-stability
+custom-environment
+custom-algorithm
 custom-network-backend
+newcomer-issue-drafts
 architecture/adr/001-environment-transition-protocol
 architecture/adr/002-device-state-layout
 architecture/adr/003-network-backend-contract

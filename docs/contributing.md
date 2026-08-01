@@ -104,7 +104,7 @@ listed files and focused tests, not unrelated runner or environment layers.
 | Built-in device type | `envs/device_catalog.py`, its physical block in `envs/env_blocks.py`, and only the required `EnvLogic` hook | device equation, layout, JIT, accounting, and tutorial tests |
 | Task state, action, observation, reward, constraint, or step logic | one immutable recipe in `envs/logic.py` or a config-local module | focused task-logic test and customization tutorial |
 | Network backend | one implementation under `envs/networks/` and the explicit mapping in `envs/registry.py` | backend contract, trusted numerical case, config, and tutorial |
-| Algorithm | one module under `algorithms/` and one explicit entry in `algorithms/catalog.py` | learner/policy, checkpoint, resume, evaluation, and algorithm guide |
+| Algorithm | one module under `algorithms/` and one explicit entry in `algorithms/catalog.py` | learner/policy, checkpoint, resume, evaluation, guide, and executable tutorial |
 | Public artifact field | `experiments/artifacts.py`, its versioned JSON schema, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |
 
 Start with {doc}`custom-environment` or {doc}`custom-algorithm`; both show the
@@ -209,6 +209,7 @@ uv build
 Keep the version in `pyproject.toml` and `docs/conf.py` aligned when preparing a
 candidate. Creating a tag, release, or package upload is a separate explicit
 maintainer action, so running verification cannot publish by accident.
+The complete candidate and publication checklist is in {doc}`releasing`.
 
 `CITATION.cff`, `CHANGELOG.md`, contribution templates, and
 {doc}`newcomer-issue-drafts` provide the source material for a release and its

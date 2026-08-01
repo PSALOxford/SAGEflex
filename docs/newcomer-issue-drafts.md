@@ -1,7 +1,7 @@
 # Newcomer issue drafts
 
-These are local drafts for future contributor onboarding. They have not been
-created on GitHub because SAGEflex is internal research software.
+These are ready-to-file drafts for contributor onboarding. Maintainers can
+copy them into the relevant release or community milestone when it opens.
 
 ## Add a hand-computed passive-demand scaling example
 
