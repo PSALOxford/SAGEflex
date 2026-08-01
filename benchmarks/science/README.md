@@ -23,30 +23,58 @@ Run and export locally from the repository root, for example:
 
 ```bash
 env \
+  -u BLIS_NUM_THREADS \
+  -u CUBLAS_WORKSPACE_CONFIG \
   -u CUDA_CACHE_DISABLE \
+  -u CUDA_DEVICE_ORDER \
+  -u CUDA_MODULE_LOADING \
   -u JAX_COMPILATION_CACHE_DIR \
   -u JAX_CHECK_TRACER_LEAKS \
   -u JAX_DEFAULT_MATMUL_PRECISION \
+  -u JAX_DEFAULT_PRNG_IMPL \
   -u JAX_DEBUG_INFS \
   -u JAX_DEBUG_NANS \
   -u JAX_DISABLE_JIT \
   -u JAX_ENABLE_COMPILATION_CACHE \
   -u JAX_ENABLE_X64 \
+  -u JAX_OPTIMIZATION_LEVEL \
   -u JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS \
   -u JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES \
+  -u JAX_PLATFORM_NAME \
   -u JAX_PLATFORMS \
+  -u JAX_RANDOM_SEED_OFFSET \
+  -u JAX_THREEFRY_GPU_KERNEL_LOWERING \
+  -u MKL_NUM_THREADS \
+  -u NVIDIA_TF32_OVERRIDE \
+  -u NUMEXPR_NUM_THREADS \
+  -u OMP_NUM_THREADS \
+  -u OPENBLAS_NUM_THREADS \
   -u PYTHONPATH \
   -u TF_GPU_ALLOCATOR \
+  -u TF_NUM_INTEROP_THREADS \
+  -u TF_NUM_INTRAOP_THREADS \
+  -u VECLIB_MAXIMUM_THREADS \
   -u XLA_FLAGS \
   -u XLA_PYTHON_CLIENT_ALLOCATOR \
   -u XLA_PYTHON_CLIENT_MEM_FRACTION \
   -u XLA_PYTHON_CLIENT_PREALLOCATE \
+  -u DYLD_FALLBACK_FRAMEWORK_PATH \
+  -u DYLD_FALLBACK_LIBRARY_PATH \
+  -u DYLD_FRAMEWORK_PATH \
+  -u DYLD_INSERT_LIBRARIES \
+  -u DYLD_LIBRARY_PATH \
+  -u LD_AUDIT \
+  -u LD_DEBUG \
+  -u LD_LIBRARY_PATH \
+  -u LD_PRELOAD \
+  -u PJRT_NAMES_AND_LIBRARY_PATHS \
   CUDA_VISIBLE_DEVICES=0 \
   uv run --isolated --locked --extra cuda12 sageflex sweep \
   conf/sweeps/baselines/hems_ippo_pilot.py \
   --output sweeps/science/hems-ippo-pilot-v1
 
-uv run --isolated --locked --extra cuda12 python benchmarks/science/export_baseline.py \
+uv run --isolated --locked --extra cuda12 python \
+  benchmarks/science/export_baseline.py \
   --baseline hems-ippo-pilot-v1 \
   --sweep-bundle sweeps/science/hems-ippo-pilot-v1 \
   --uv-extra cuda12 \
@@ -58,6 +86,9 @@ its `RunBundle`, the current commit, and that commit's `uv.lock`. It also checks
 the validation metric journal, complete final config, immutable evaluation
 protocol, and exact held-out episode IDs. It rejects incomplete or non-finite
 evidence, mixed provenance/runtime/data, fewer than three seeds, and any network
-or solver failure. Raw per-training-seed rows retain economic, termination,
-agent/global constraint, and solver KPIs. The recorded command is repository
-relative and no command uploads or synchronizes results.
+or solver failure. Base, selection-child, and final configs must all use
+`tracking_mode="disabled"`; child and final runs must also have empty forbidden
+and uncaptured numerical-environment audits. Raw per-training-seed rows retain
+economic, termination, agent/global constraint, and solver KPIs. The recorded
+command is repository relative. Neither the sweep, exporter, nor replay command
+uploads or synchronizes code, data, or results.
