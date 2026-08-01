@@ -1,0 +1,35 @@
+name: Research feature
+description: Propose one bounded research capability or extension contract.
+title: "[Feature]: "
+labels: [enhancement]
+body:
+  - type: textarea
+    id: research_question
+    attributes:
+      label: Research question
+      description: What experiment or comparison is currently blocked?
+    validations:
+      required: true
+  - type: textarea
+    id: boundary
+    attributes:
+      label: Smallest useful boundary
+      description: Identify the config, device, task logic, backend, or algorithm seam.
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance evidence
+      description: List the numerical test, benchmark, or tutorial that proves it works.
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope check
+      options:
+        - label: This does not require a hidden compatibility fallback.
+          required: true
+        - label: Any external data or service use is explicitly identified.
+          required: true

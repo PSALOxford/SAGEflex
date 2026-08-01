@@ -92,6 +92,24 @@ Use `chunk_updates` for normal reporting. Do not add per-environment-step or
 per-update `device_get` calls to the production path; per-update synchronization
 belongs only behind `debug_per_update=True`.
 
+## Where each extension belongs
+
+The table is a change-scope contract: a normal extension should touch the
+listed files and focused tests, not unrelated runner or environment layers.
+
+| Change | Expected implementation files | Evidence and documentation |
+| --- | --- | --- |
+| Experiment parameters only | one file under `conf/` | training/evaluation command and recorded run identity |
+| Manifest-backed dataset | dataset `manifest.json` and group CSVs; no Python when an existing schema fits | dataset-authoring guide and data schema tests |
+| Built-in device type | `envs/device_catalog.py`, its physical block in `envs/env_blocks.py`, and only the required `EnvLogic` hook | device equation, layout, JIT, accounting, and tutorial tests |
+| Task state, action, observation, reward, constraint, or step logic | one immutable recipe in `envs/logic.py` or a config-local module | focused task-logic test and customization tutorial |
+| Network backend | one implementation under `envs/networks/` and the explicit mapping in `envs/registry.py` | backend contract, trusted numerical case, config, and tutorial |
+| Algorithm | one module under `algorithms/` and one explicit entry in `algorithms/catalog.py` | learner/policy, checkpoint, resume, evaluation, and algorithm guide |
+| Public artifact field | `experiments/artifacts.py`, its versioned JSON schema, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |
+
+Start with {doc}`custom-environment` or {doc}`custom-algorithm`; both show the
+exact contract before framework-level changes are needed.
+
 ## Setup
 
 Install the package with all development dependencies:
@@ -196,6 +214,10 @@ Keep the version in `pyproject.toml` and `docs/conf.py` aligned when preparing a
 local candidate. Public release instructions will be added only when the
 repository is approved for publication.
 
+`CITATION.cff`, `CHANGELOG.md`, contribution templates, and
+{doc}`newcomer-issue-drafts` are local readiness material. Their presence does
+not authorize creating an online issue, tag, release, package, or tracking run.
+
 ## Updating dependencies
 
 To update a single package without touching anything else:
@@ -242,4 +264,5 @@ When moving to a new minor version:
 
 custom-environment
 custom-algorithm
+newcomer-issue-drafts
 ```
