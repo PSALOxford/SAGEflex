@@ -16,12 +16,12 @@ import jax.numpy as jnp
 import numpy as np
 
 from .grain_sources import CompactEpisode, GrainEpisodeDataSource
-from .profile_data import (
+from .profile_cache import load_cached_profile_data
+from .profile_source import (
     AGENT_DATA_GROUP,
     CompactProfileData,
     flatten_config_devices,
     format_data_assignments,
-    load_cached_profile_data,
 )
 from .profile_schema import ProfileRequirement, ResolvedProfilePlan
 from .scenario import (

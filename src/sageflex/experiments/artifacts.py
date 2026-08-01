@@ -1394,7 +1394,6 @@ def _package_tree_digest(package_root: Path) -> str:
         for candidate in package_root.rglob("*")
         if candidate.is_file()
         and "__pycache__" not in candidate.parts
-        and ".sageflex-cache" not in candidate.parts
         and candidate.suffix != ".pyc"
     ):
         relative = path.relative_to(package_root).as_posix().encode("utf-8")

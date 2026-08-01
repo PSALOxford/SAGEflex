@@ -906,11 +906,11 @@ def _build_parent_lock(sweep: SweepSpec) -> dict[str, Any]:
 
 def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
     """Resolve portable content and split IDs without initializing a JAX device."""
-    from sageflex.data.profile_data import (
-        _portable_dataset_identity,
-        _prepare_profile_loading,
+    from sageflex.data.profile_cache import (
         load_cached_profile_data,
+        portable_dataset_identity,
     )
+    from sageflex.data.profile_source import prepare_profile_loading
     from sageflex.data.providers import BaseEpisodeProvider
     from sageflex.envs.device_catalog import build_profile_requirements
     from sageflex.envs.logic import DEFAULT_ENV_LOGIC
@@ -932,7 +932,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         dataset_root,
         _,
         manifest,
-    ) = _prepare_profile_loading(
+    ) = prepare_profile_loading(
         agent_configs=config.agent_configs,
         profile_data=profile_data,
         profile_requirements=requirements,
@@ -946,7 +946,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
     try:
         # Parent identity scans source bytes even on a cache hit. This is a
         # one-time orchestration boundary, not the per-child loading path.
-        identity = _portable_dataset_identity(
+        identity = portable_dataset_identity(
             dataset_root=dataset_root,
             manifest=manifest,
             profile_requirements=requirements,
@@ -954,7 +954,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         if identity != cached["dataset_identity"]:
             raise ValueError(
                 "Profile source content differs from its persistent cache; "
-                "delete the dataset .sageflex-cache directory and retry."
+                f"delete {cached['path']} and retry."
             )
         timeline = cached["data"][0]
         num_steps = int(timeline.shape[0])

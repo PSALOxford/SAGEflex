@@ -10,7 +10,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-import sageflex.data.profile_data as profile_data_module
+import sageflex.data.profile_source as profile_source_module
+from sageflex.data.profile_cache import load_cached_profile_data
 from sageflex.data.profile_schema import (
     ProfileSchema,
     ProfileSignal,
@@ -19,7 +20,7 @@ from sageflex.data.profile_schema import (
     ResolvedProfileGroup,
     resolve_profile_plan,
 )
-from sageflex.data.profile_data import load_cached_profile_data, load_profile_data
+from sageflex.data.profile_source import load_profile_data
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs.device_catalog import (
     AgentSpec,
@@ -479,10 +480,10 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
         del args, kwargs
         raise AssertionError("cache hits must validate from O(P) metadata")
 
-    validate_scaled_values = profile_data_module._validate_scaled_profile_values
+    validate_scaled_values = profile_source_module.validate_scaled_profile_values
     monkeypatch.setattr(
-        profile_data_module,
-        "_validate_scaled_profile_values",
+        profile_source_module,
+        "validate_scaled_profile_values",
         reject_timeline_scan,
     )
     cached_again = load_cached_profile_data(
@@ -500,10 +501,11 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
                 values._mmap.close()
 
     monkeypatch.setattr(
-        profile_data_module,
-        "_validate_scaled_profile_values",
+        profile_source_module,
+        "validate_scaled_profile_values",
         validate_scaled_values,
     )
+    cache_entries_before_unsafe_load = set(cache_path.parent.iterdir())
     with pytest.raises(ValueError, match="non-finite float32 values"):
         load_cached_profile_data(
             agent_configs=agent_configs,
@@ -514,7 +516,7 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
             ),
         )
     assert cache_path.is_dir()
-    assert len(tuple(cache_path.parent.iterdir())) == 1
+    assert set(cache_path.parent.iterdir()) == cache_entries_before_unsafe_load
 
 
 def test_multi_signal_schema_rejects_ambiguous_shared_scale() -> None:

@@ -45,7 +45,6 @@ htmlcov/
 .coverage
 .coverage.*
 .cache
-.sageflex-cache/
 nosetests.xml
 coverage.xml
 *.cover
@@ -234,9 +233,6 @@ multirun/
 
 # Binary data files in artifacts/
 artifacts/
-
-# Large example data files
-example_6_nodes_csv/
 
 # Miscellaneous
 CLAUDE.md

@@ -801,18 +801,6 @@ def test_source_capture_rejects_an_untracked_wheel_inside_a_git_repo(
     assert artifacts._tracked_package_git_root(repository) is None
 
 
-def test_installed_package_digest_ignores_runtime_profile_caches(tmp_path):
-    package = tmp_path / "sageflex"
-    package.mkdir()
-    (package / "module.py").write_text("VALUE = 1\n", encoding="utf-8")
-    before = artifacts._package_tree_digest(package)
-    cache = package / "data" / ".sageflex-cache" / "1" / "fingerprint"
-    cache.mkdir(parents=True)
-    (cache / "profiles.npy").write_bytes(b"runtime cache")
-
-    assert artifacts._package_tree_digest(package) == before
-
-
 def test_source_capture_copies_a_config_local_data_module(tmp_path, monkeypatch):
     module_name = "phase5_local_config_values"
     helper = tmp_path / f"{module_name}.py"

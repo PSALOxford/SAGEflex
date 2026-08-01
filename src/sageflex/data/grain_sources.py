@@ -8,7 +8,7 @@ from typing import TypeAlias
 import grain
 import numpy as np
 
-from .profile_data import CompactProfileData
+from .profile_source import CompactProfileData
 
 
 CompactEpisode: TypeAlias = dict[str, dict[str, np.ndarray]]

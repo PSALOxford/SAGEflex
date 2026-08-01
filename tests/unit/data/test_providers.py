@@ -3,14 +3,17 @@ from __future__ import annotations
 import copy
 from dataclasses import asdict, replace
 import json
+import os
 from pathlib import Path
 import shutil
+import stat
 
 import numpy as np
 import pandas as pd
 import pytest
 
-import sageflex.data.profile_data as profile_data_module
+import sageflex.data.profile_cache as profile_cache_module
+import sageflex.data.profile_source as profile_source_module
 import sageflex.data.providers as providers_module
 from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
 from sageflex.data.scenario import DatasetIdentity, ScenarioSnapshot
@@ -709,6 +712,46 @@ def test_memory_and_disk_storage_have_identical_trees_and_values(
     disk.close()
 
 
+def test_profile_cache_is_created_outside_the_dataset(
+    mixed_config: ProviderConfig,
+    isolated_profile_user_cache: Path,
+) -> None:
+    _, profile_data = mixed_config
+    dataset_root = Path(profile_data["path"]).resolve()
+    provider = _build_provider(mixed_config, data_storage="disk")
+
+    try:
+        cache_path = provider.profile_cache_path.resolve()
+        assert cache_path.parent == (
+            isolated_profile_user_cache
+            / "profiles"
+            / profile_cache_module.PROFILE_CACHE_FORMAT_VERSION
+        ).resolve()
+        assert dataset_root not in cache_path.parents
+        assert not (dataset_root / ".sageflex-cache").exists()
+    finally:
+        provider.close()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX directory modes are required.")
+def test_provider_loads_from_a_read_only_dataset(
+    mixed_config: ProviderConfig,
+) -> None:
+    _, profile_data = mixed_config
+    dataset_root = Path(profile_data["path"])
+    original_mode = stat.S_IMODE(dataset_root.stat().st_mode)
+    provider = None
+    dataset_root.chmod(0o555)
+    try:
+        provider = _build_provider(mixed_config, data_storage="disk")
+        assert provider.profile_cache_path.is_dir()
+        assert dataset_root not in provider.profile_cache_path.resolve().parents
+    finally:
+        if provider is not None:
+            provider.close()
+        dataset_root.chmod(original_mode)
+
+
 def test_profile_cache_hit_does_not_read_csv_rows(
     mixed_config: ProviderConfig,
     monkeypatch: pytest.MonkeyPatch,
@@ -717,7 +760,7 @@ def test_profile_cache_hit_does_not_read_csv_rows(
     cache_path = first.profile_cache_path
     first.close()
     validate_calls = 0
-    validate_maxima = profile_data_module._validate_scaled_profile_maxima
+    validate_maxima = profile_cache_module.validate_scaled_profile_maxima
 
     def count_maxima_validation(*args, **kwargs):
         nonlocal validate_calls
@@ -727,10 +770,10 @@ def test_profile_cache_hit_does_not_read_csv_rows(
     def fail_csv_load(**_: object) -> None:
         raise AssertionError("A cache hit must not parse profile CSV rows.")
 
-    monkeypatch.setattr(profile_data_module, "_load_profile_csv", fail_csv_load)
+    monkeypatch.setattr(profile_source_module, "_load_profile_csv", fail_csv_load)
     monkeypatch.setattr(
-        profile_data_module,
-        "_validate_scaled_profile_maxima",
+        profile_cache_module,
+        "validate_scaled_profile_maxima",
         count_maxima_validation,
     )
     second = _build_provider(mixed_config, data_storage="disk")
@@ -844,8 +887,8 @@ def test_cache_hit_reuses_stored_portable_identity_without_hashing_sources(
         raise AssertionError("A local cache hit must not hash source CSV bytes.")
 
     monkeypatch.setattr(
-        profile_data_module,
-        "_portable_dataset_identity",
+        profile_cache_module,
+        "portable_dataset_identity",
         fail_source_hash,
     )
     second = _build_provider(mixed_config)
@@ -956,7 +999,7 @@ def test_cache_publish_accepts_an_identical_concurrent_winner(
 ) -> None:
     provider = _build_provider(mixed_config, data_storage="memory")
     _, profile_data = mixed_config
-    cache_path = Path(profile_data["path"]) / "concurrent-cache"
+    cache_path = profile_cache_module.profile_cache_root() / "concurrent-cache"
     data = (
         provider.timeline,
         provider._signal_data,
@@ -967,13 +1010,13 @@ def test_cache_publish_accepts_an_identical_concurrent_winner(
         provider.num_devices,
     )
     try:
-        profile_data_module._write_profile_cache(
+        profile_cache_module._write_profile_cache(
             cache_path=cache_path,
             data=data,
             cache_key="concurrent-test",
             dataset_identity=provider.dataset_identity,
         )
-        profile_data_module._write_profile_cache(
+        profile_cache_module._write_profile_cache(
             cache_path=cache_path,
             data=data,
             cache_key="concurrent-test",
