@@ -2,6 +2,7 @@ import numpy as np
 import pytest
 import jax
 import jax.numpy as jnp
+import matplotlib.pyplot as plt
 from flax import struct
 
 from sageflex.data.providers import BaseEpisodeProvider
@@ -14,7 +15,7 @@ from sageflex.envs.networks import (
     TransmissionDistributionBackend,
 )
 from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
-from sageflex.viz.rollout_viz_tools import collect_rollout
+from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
 
 def _battery_cfg():
@@ -491,14 +492,50 @@ def test_rollout_network_outputs_match_the_completed_transition():
         data_idx=0,
     )
 
-    assert rollout["substation_power_hist"][0] == pytest.approx(
+    assert rollout.telemetry["substation_power_kW"][0] == pytest.approx(
         float(expected_state.substation_power)
     )
-    assert rollout["v_min_A_hist"][0] == pytest.approx(float(expected_state.v_min_A))
-    assert rollout["v_max_A_hist"][0] == pytest.approx(float(expected_state.v_max_A))
-    assert rollout["substation_power_hist"][0] != pytest.approx(
+    assert rollout.telemetry["v_min_A_pu"][0] == pytest.approx(
+        float(expected_state.v_min_A)
+    )
+    assert rollout.telemetry["v_max_A_pu"][0] == pytest.approx(
+        float(expected_state.v_max_A)
+    )
+    assert rollout.telemetry["substation_power_kW"][0] != pytest.approx(
         float(state.substation_power)
     )
+
+
+def test_transmission_plot_uses_the_backend_voltage_bounds(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    env = _env(transmission_v_min=0.91, transmission_v_max=1.09)
+
+    def action_fn(_time_step, _state, key):
+        return {"home_0": jnp.zeros((1,), dtype=jnp.float32)}, key
+
+    rollout = collect_rollout(
+        env,
+        action_fn,
+        jax.random.PRNGKey(0),
+        data_idx=0,
+    )
+    monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
+    plot_rollout(env, rollout, save_path=tmp_path / "transmission.png")
+
+    voltage_axis = next(
+        axis
+        for axis in plt.gcf().axes
+        if axis.get_title() == "Transmission PQ Voltage Constraint"
+    )
+    limits = {
+        float(np.asarray(line.get_ydata()).flat[0])
+        for line in voltage_axis.lines
+    }
+    assert any(value == pytest.approx(0.91) for value in limits)
+    assert any(value == pytest.approx(1.09) for value in limits)
+    plt.close(plt.gcf())
 
 
 def test_transmission_connection_bus_must_have_existing_load():

@@ -24,11 +24,7 @@ from sageflex.envs.interface import validate_env
 from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.types import tree_specs
 from sageflex.jaxmarl_util.spaces import MultiDiscrete
-from sageflex.viz.rollout_viz_tools import (
-    collect_debug_rollout,
-    collect_rollout,
-    plot_rollout,
-)
+from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
 
 OBS_DIM_PER_DEVICE = 8
@@ -1082,10 +1078,28 @@ def test_hems_valid_rollout_plot_uses_copper_plate_backend(
     )
     output_path = tmp_path / "hems-rollout.png"
     monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
-    plot_rollout(env, rollout, data_idx=0, save_path=output_path)
+    plot_rollout(env, rollout, save_path=output_path)
 
     assert output_path.is_file()
     assert output_path.stat().st_size > 0
+
+
+def test_hems_rejects_distribution_grid_telemetry() -> None:
+    """The grid flag must not be silently ignored by a copper-plate backend."""
+    env = _single_agent_env()
+
+    def zero_action(_time_step, _state, key):
+        return {"home_0": jnp.zeros((1,), dtype=jnp.float32)}, key
+
+    with pytest.raises(TypeError, match="requires a distribution"):
+        collect_rollout(
+            env,
+            zero_action,
+            jax.random.PRNGKey(0),
+            num_steps=1,
+            jit=False,
+            include_grid_telemetry=True,
+        )
 
 
 def test_action_space_matches_device_count_for_multi_device_agent():
@@ -1448,7 +1462,7 @@ def test_step_increments_time():
     assert int(next_state.t) == 1
 
 
-def test_debug_rollout_collects_public_transition_outputs():
+def test_rollout_collects_public_transition_outputs_without_jit():
     env = _two_agent_battery_env()
 
     def constant_actions(_time_step, _state, key):
@@ -1462,54 +1476,102 @@ def test_debug_rollout_collects_public_transition_outputs():
         }
         return actions, key
 
-    rollout = collect_debug_rollout(
+    rollout = collect_rollout(
         env,
         constant_actions,
         jax.random.PRNGKey(0),
         num_steps=3,
+        jit=False,
     )
 
-    assert rollout["actions"]["home_0"].shape == (3, 1)
-    assert rollout["time_steps"].observations["home_0"].shape == (
+    assert rollout.actions["home_0"].shape == (3, 1)
+    assert rollout.time_steps.observations["home_0"].shape == (
         3,
         OBS_DIM_PER_DEVICE,
     )
-    assert rollout["states"].soc.shape == (3, env.num_devices)
-    assert rollout["time_steps"].rewards["home_0"].shape == (3,)
-    assert rollout["time_steps"].truncated.shape == (3,)
-    assert rollout["time_steps"].costs.original_agent.shape == (
+    assert rollout.states.soc.shape == (3, env.num_devices)
+    assert rollout.time_steps.rewards["home_0"].shape == (3,)
+    assert rollout.time_steps.truncated.shape == (3,)
+    assert rollout.time_steps.costs.original_agent.shape == (
         3,
         env.num_agents,
     )
-    assert rollout["telemetry"]["device_action_power_kW"].shape == (
+    assert rollout.telemetry["device_action_power_kW"].shape == (
         3,
         env.num_devices,
     )
-    assert rollout["telemetry"]["device_action_power_kW"].dtype == np.float32
+    assert rollout.telemetry["device_action_power_kW"].dtype == np.float32
 
 
-def test_debug_rollout_rejects_invalid_step_and_episode_selection():
+def test_rollout_jit_and_eager_paths_are_numerically_equivalent():
+    env = _two_agent_battery_env()
+
+    def constant_actions(_time_step, _state, key):
+        actions = {
+            agent: jnp.asarray([0.25], dtype=jnp.float32)
+            for agent in env.agents
+        }
+        return actions, key
+
+    compiled = collect_rollout(
+        env,
+        constant_actions,
+        jax.random.PRNGKey(7),
+        num_steps=3,
+    )
+    eager = collect_rollout(
+        env,
+        constant_actions,
+        jax.random.PRNGKey(7),
+        num_steps=3,
+        jit=False,
+    )
+
+    assert compiled.num_steps == eager.num_steps
+    def assert_float32_equivalent(compiled_values, eager_values):
+        np.testing.assert_allclose(
+            compiled_values,
+            eager_values,
+            rtol=1.0e-6,
+            atol=1.0e-6,
+        )
+
+    jax.tree.map(assert_float32_equivalent, compiled.actions, eager.actions)
+    jax.tree.map(assert_float32_equivalent, compiled.states, eager.states)
+    jax.tree.map(
+        assert_float32_equivalent,
+        compiled.time_steps,
+        eager.time_steps,
+    )
+    jax.tree.map(
+        assert_float32_equivalent,
+        compiled.telemetry,
+        eager.telemetry,
+    )
+
+
+def test_rollout_rejects_invalid_step_and_episode_selection():
     env = _two_agent_battery_env()
 
     def unused_action_fn(_time_step, _state, key):
         return {}, key
 
     with pytest.raises(TypeError, match="num_steps"):
-        collect_debug_rollout(
+        collect_rollout(
             env,
             unused_action_fn,
             jax.random.PRNGKey(0),
             num_steps=True,
         )
     with pytest.raises(ValueError, match="between 1"):
-        collect_debug_rollout(
+        collect_rollout(
             env,
             unused_action_fn,
             jax.random.PRNGKey(0),
             num_steps=env.episode_length + 1,
         )
     with pytest.raises(IndexError, match="outside"):
-        collect_debug_rollout(
+        collect_rollout(
             env,
             unused_action_fn,
             jax.random.PRNGKey(0),
@@ -1517,7 +1579,7 @@ def test_debug_rollout_rejects_invalid_step_and_episode_selection():
         )
 
 
-def test_debug_rollout_uses_explicit_full_episode_time_indices():
+def test_rollout_uses_explicit_full_episode_time_indices():
     env = _two_agent_battery_env()
     episode_length = int(env.episode_length)
     time_values = jnp.arange(episode_length, dtype=jnp.float32)[None, None, :]
@@ -1532,14 +1594,14 @@ def test_debug_rollout_uses_explicit_full_episode_time_indices():
             for agent in env.agents
         }, key
 
-    rollout = collect_debug_rollout(
+    rollout = collect_rollout(
         env,
         zero_actions,
         jax.random.PRNGKey(0),
         num_steps=episode_length,
     )
 
-    import_price = rollout["states"].profile_values["agent"]["import_price"][:, 0]
+    import_price = rollout.states.profile_values["agent"]["import_price"][:, 0]
     np.testing.assert_array_equal(import_price[:3], [1.0, 2.0, 3.0])
     np.testing.assert_array_equal(
         import_price[-2:],

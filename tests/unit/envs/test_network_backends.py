@@ -25,8 +25,8 @@ from sageflex.envs.networks.api import validate_meter_injections
 from sageflex.envs.networks.transmission_core import TransmissionSolve
 from sageflex.envs.distnet_env import DistNetEnv, EnvParams as DistNetEnvParams
 from sageflex.envs.hems import EnvParams as HEMSEnvParams, HEMS
-from sageflex.viz.rollout_grid_animation import reconstruct_rollout_network_trace
-from sageflex.viz.rollout_viz_tools import collect_rollout, plot_rollout
+from sageflex.viz.grid import build_network_trace
+from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
 from .test_env_base import (
     _battery_cfg,
@@ -920,7 +920,7 @@ def test_custom_copper_backend_uses_task_defined_substation_plot(
     )
     output_path = tmp_path / "custom-copper-rollout.png"
     monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
-    plot_rollout(env, rollout, data_idx=0, save_path=output_path)
+    plot_rollout(env, rollout, save_path=output_path)
 
     assert output_path.is_file()
     assert "Substation Power (kW)" in {
@@ -929,7 +929,9 @@ def test_custom_copper_backend_uses_task_defined_substation_plot(
     plt.close(plt.gcf())
 
 
-def test_grid_trace_replays_the_selected_distribution_backend() -> None:
+def test_grid_trace_uses_original_measurements_without_another_solve(
+    monkeypatch,
+) -> None:
     backend = FixedMeasurementDistributionBackend.create(
         network_name="ieee13",
         num_meters=1,
@@ -955,20 +957,28 @@ def test_grid_trace_replays_the_selected_distribution_backend() -> None:
         episode_provider=_provider_for(configs),
         network_backend=backend,
     )
-    rollout = {
-        "device_net_load_hist": np.zeros(
-            (env.num_devices, 2), dtype=np.float32
-        )
-    }
+    def zero_action(time_step, state, key):
+        del time_step, state
+        return {"home_0": jnp.zeros((1,), dtype=jnp.float32)}, key
 
-    trace = reconstruct_rollout_network_trace(env, rollout)
+    rollout = collect_rollout(
+        env,
+        zero_action,
+        jax.random.PRNGKey(0),
+        data_idx=0,
+        num_steps=2,
+        include_grid_telemetry=True,
+    )
+
+    def forbidden_step(*_args, **_kwargs):
+        raise AssertionError("grid consumer re-ran the network backend")
+
+    monkeypatch.setattr(FixedMeasurementDistributionBackend, "step", forbidden_step)
+
+    trace = build_network_trace(env, rollout)
 
     np.testing.assert_allclose(trace.device_voltages, 0.99)
     np.testing.assert_allclose(trace.line_currents, 7.0)
-    np.testing.assert_array_equal(
-        trace.signed_line_currents,
-        np.zeros_like(trace.signed_line_currents),
-    )
 
 
 def test_failed_solver_terminates_penalises_and_excludes_physics_kpi():

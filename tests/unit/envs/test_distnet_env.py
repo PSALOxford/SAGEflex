@@ -17,12 +17,10 @@ from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.distnet_env import DistNetEnv, EnvParams, _AUTO_CAPACITY_SCALER_RULES
+from sageflex.envs.logic import DEFAULT_ENV_LOGIC, TelemetryField
 from sageflex.envs.types import TimeStep
-from sageflex.viz.rollout_viz_tools import (
-    animate_rollout,
-    collect_rollout,
-    plot_rollout,
-)
+from sageflex.viz.grid import animate_rollout_grid
+from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
 
 # ---------------------------------------------------------------------------
@@ -622,14 +620,14 @@ def test_distnet_valid_rollout_plot_and_animation_use_backend(
         zero_action,
         jax.random.PRNGKey(0),
         data_idx=0,
+        include_grid_telemetry=True,
     )
     output_path = tmp_path / "distnet-rollout.png"
     monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
-    plot_rollout(env, rollout, data_idx=0, save_path=output_path)
-    animation = animate_rollout(
+    plot_rollout(env, rollout, save_path=output_path)
+    animation = animate_rollout_grid(
         env,
         rollout,
-        data_idx=0,
         show=False,
     )
     animation._func(0)
@@ -638,6 +636,72 @@ def test_distnet_valid_rollout_plot_and_animation_use_backend(
 
     assert output_path.is_file()
     assert output_path.stat().st_size > 0
+
+
+def test_grid_telemetry_is_explicit_for_custom_transition_contexts():
+    """Ordinary rollouts support opaque context; grid capture fails clearly."""
+
+    def transition(env, key, state, actions, next_episode_step):
+        standard = env.standard_transition(
+            key, state, actions, next_episode_step
+        )
+        return standard._replace(
+            telemetry_context={"step": standard.next_state.t}
+        )
+
+    def telemetry_schema(_env):
+        return (TelemetryField("custom_step", (), "step"),)
+
+    def telemetry(_env, transition_output):
+        return {
+            "custom_step": jnp.asarray(
+                transition_output.telemetry_context["step"],
+                dtype=jnp.float32,
+            )
+        }
+
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        transition=transition,
+        telemetry_schema=telemetry_schema,
+        telemetry=telemetry,
+    )
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [_battery_cfg(device_name="battery_main")],
+        }
+    ]
+    env = DistNetEnv(
+        agent_configs=configs,
+        hours=2,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=_provider_for(configs, episode_length=2),
+        env_logic=logic,
+    )
+
+    def zero_action(_time_step, _state, key):
+        return {"home_0": jnp.zeros((1,), dtype=jnp.float32)}, key
+
+    rollout = collect_rollout(
+        env,
+        zero_action,
+        jax.random.PRNGKey(0),
+        num_steps=1,
+        jit=False,
+    )
+    np.testing.assert_array_equal(rollout.telemetry["custom_step"], [1.0])
+
+    with pytest.raises(TypeError, match="standard transition context"):
+        collect_rollout(
+            env,
+            zero_action,
+            jax.random.PRNGKey(0),
+            num_steps=1,
+            jit=False,
+            include_grid_telemetry=True,
+        )
 
 
 def test_action_space_scalar_for_single_device_agent():

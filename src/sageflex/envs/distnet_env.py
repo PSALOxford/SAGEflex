@@ -17,7 +17,7 @@ import numpy as np
 
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import require_exact_name
-from .env_base import SAGEflexBase
+from .kernel import SAGEflexBase
 from .logic import (
     DEFAULT_ENV_LOGIC,
     EnvLogic,
@@ -251,7 +251,7 @@ class DistNetEnv(SAGEflexBase):
             env_params,
         )
         super().__init__(
-            agent_configs=self.device_configs,
+            device_configs=self.device_configs,
             hours=hours,
             dt=dt,
             mode=mode,

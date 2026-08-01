@@ -181,6 +181,83 @@ class _StreamingToyEnv(_ToyEnv):
         return super().reset(key, episode_step)
 
 
+class _InapplicableToyEnv(_ToyEnv):
+    """Emit positive constraint values that are explicitly inapplicable."""
+
+    def _time_step(self, *, signal, action, truncated):
+        time_step = super()._time_step(
+            signal=signal,
+            action=action,
+            truncated=truncated,
+        )
+        local = jnp.full((1,), 7.0, dtype=jnp.float32)
+        global_ = jnp.asarray(9.0, dtype=jnp.float32)
+        constraints = time_step.constraints.replace(
+            normalised_agent_violations={"local_limit": local},
+            raw_agent_violations={"local_limit_kW": local},
+            normalised_global_violations={"global_limit": global_},
+            raw_global_violations={"global_limit_kW": global_},
+            normalised_agent_margins={"local_limit": local},
+            raw_agent_margins={"local_limit_kW": local},
+            normalised_global_margins={"global_limit": global_},
+            raw_global_margins={"global_limit_kW": global_},
+            agent_applicability={
+                "local_limit": jnp.zeros((1,), dtype=jnp.bool_)
+            },
+            global_applicability={
+                "global_limit": jnp.asarray(False, dtype=jnp.bool_)
+            },
+        )
+        return time_step.replace(constraints=constraints)
+
+
+class _EarlyTerminationToyEnv(_ToyEnv):
+    """Terminate after one transition inside the fixed-length scan."""
+
+    def step_with_telemetry(self, key, state, actions, next_episode_step):
+        next_state, time_step, telemetry = super().step_with_telemetry(
+            key,
+            state,
+            actions,
+            next_episode_step,
+        )
+        return (
+            next_state,
+            time_step.replace(
+                terminated=next_state.t >= jnp.int32(1),
+                truncated=jnp.asarray(False, dtype=jnp.bool_),
+            ),
+            telemetry,
+        )
+
+
+class _UnconstrainedToyEnv(_ToyEnv):
+    agent_constraint_names = []
+    global_constraint_names = []
+    agent_constraint_specs = ()
+    global_constraint_original_names = {}
+
+    def _time_step(self, *, signal, action, truncated):
+        time_step = super()._time_step(
+            signal=signal,
+            action=action,
+            truncated=truncated,
+        )
+        empty_constraints = ConstraintValues(
+            normalised_agent_violations={},
+            raw_agent_violations={},
+            normalised_global_violations={},
+            raw_global_violations={},
+            normalised_agent_margins={},
+            raw_agent_margins={},
+            normalised_global_margins={},
+            raw_global_margins={},
+            agent_applicability={},
+            global_applicability={},
+        )
+        return time_step.replace(constraints=empty_constraints)
+
+
 def _scenario_batch(*metadata: EpisodeMetadata) -> ScenarioBatch:
     batch_size = len(metadata)
     profiles = jnp.arange(
@@ -228,6 +305,66 @@ def test_recurrent_policy_lifecycle_and_physical_kpis():
     assert solver.failure_count == 2
     assert solver.observation_count == 6
     assert solver.residual_max == pytest.approx(0.22)
+
+
+def test_inapplicable_constraint_values_do_not_enter_kpis():
+    result = evaluate_policy(
+        _InapplicableToyEnv(),
+        _RecurrentToyPolicy(),
+        [_scenario_batch(_metadata(0, 0))],
+        evaluation_seeds=(0,),
+    )
+
+    for constraint in (
+        result.aggregate.agent_constraints["local_limit"],
+        result.aggregate.global_constraints["global_limit"],
+    ):
+        assert constraint.violation_events == 0
+        assert constraint.applicable_events == 0
+        assert constraint.frequency == 0.0
+        assert constraint.mean_episode_magnitude == 0.0
+
+
+def test_early_termination_excludes_fixed_horizon_filler_rows():
+    result = evaluate_policy(
+        _EarlyTerminationToyEnv(),
+        _RecurrentToyPolicy(),
+        [_scenario_batch(_metadata(0, 0))],
+        evaluation_seeds=(0,),
+    )
+
+    episode = result.per_seed[0].episodes[0]
+    assert episode.step_count == 1
+    assert episode.economic_cost == 11.0
+    assert episode.terminated
+    assert not episode.truncated
+    assert episode.agent_constraints["local_limit"].applicable_events == 1
+    assert episode.solvers["network"].observation_count == 1
+
+
+def test_zero_constraint_schema_produces_empty_kpi_mappings():
+    result = evaluate_policy(
+        _UnconstrainedToyEnv(),
+        _RecurrentToyPolicy(),
+        [_scenario_batch(_metadata(0, 0))],
+        evaluation_seeds=(0,),
+    )
+
+    assert result.aggregate.agent_constraints == {}
+    assert result.aggregate.global_constraints == {}
+
+
+def test_constraint_name_mapping_must_be_complete():
+    env = _ToyEnv()
+    env.global_constraint_original_names = {}
+
+    with pytest.raises(ValueError, match="must map every public global constraint"):
+        evaluate_policy(
+            env,
+            _RecurrentToyPolicy(),
+            [_scenario_batch(_metadata(0, 0))],
+            evaluation_seeds=(0,),
+        )
 
 
 def test_multi_seed_results_are_reproducible_and_aggregated():

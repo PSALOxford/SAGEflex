@@ -25,7 +25,7 @@ from sageflex.envs.env_blocks import BlockStepResult, DeviceNumericBounds
 from sageflex.envs.hems import HEMS
 from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 from sageflex.jaxmarl_util.spaces import Box
-from sageflex.viz.rollout_viz_tools import collect_rollout, plot_rollout
+from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
 
 @struct.dataclass
@@ -438,15 +438,17 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
             jax.random.PRNGKey(0),
             data_idx=0,
         )
-        assert rollout["device_net_load_hist"].dtype == np.float32
-        assert rollout["device_net_load_hist"].shape == rollout["power_hist"].shape
+        device_net_load = rollout.telemetry["device_net_load_kW"]
+        device_action_power = rollout.telemetry["device_action_power_kW"]
+        assert device_net_load.dtype == np.float32
+        assert device_net_load.shape == device_action_power.shape
         np.testing.assert_allclose(
-            rollout["device_net_load_hist"],
-            rollout["power_hist"] + np.float32(0.5),
+            device_net_load,
+            device_action_power + np.float32(0.5),
         )
         output_path = tmp_path / "profiled-load-rollout.png"
         monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
-        plot_rollout(env, rollout, data_idx=0, save_path=output_path)
+        plot_rollout(env, rollout, save_path=output_path)
 
         assert output_path.is_file()
         assert any(

@@ -21,15 +21,7 @@ from sageflex.envs.logic import (
 )
 from sageflex.envs.hems import HEMS
 from sageflex.jaxmarl_util.spaces import Box
-from sageflex.utils.evaluate_stateful_episodes import (
-    run_chronological_carry_evaluation,
-    run_independent_evaluation,
-)
-from sageflex.viz.rollout_viz_tools import (
-    collect_rollout,
-    run_and_animate_rollout,
-    run_and_plot_rollout,
-)
+from sageflex.viz.rollouts import collect_rollout
 
 from .test_env_base import (
     _ArrayEpisodeProvider,
@@ -134,13 +126,6 @@ def _action_detecting_reused_reset_key(time_step, state, key):
         expected_if_reused == state.user_state["reset_user_state_key"]
     )
     return {"home": reused.astype(jnp.float32)[None]}, key
-
-
-def _nan_action_after_termination(time_step, state, key):
-    del time_step
-    is_filler = state.user_state["step_count"] >= 2
-    action = jnp.where(is_filler, jnp.float32(jnp.nan), jnp.float32(0.0))
-    return {"home": action[None]}, key
 
 
 def _record_observation_action(policy_inputs):
@@ -306,87 +291,8 @@ class _NoGlobalConstraintHEMS(HEMS):
         )
 
 
-class _InapplicableGlobalConstraintHEMS(HEMS):
-    def _step_network(self, state, device_step, agent_metrics):
-        result = super()._step_network(state, device_step, agent_metrics)
-        return result._replace(
-            normalised_constraints={
-                name: jnp.asarray(5.0, dtype=jnp.float32)
-                for name in result.normalised_constraints
-            },
-            raw_constraints={
-                name: jnp.asarray(5.0, dtype=jnp.float32)
-                for name in result.raw_constraints
-            },
-            constraint_applicability={
-                name: jnp.asarray(False, dtype=jnp.bool_)
-                for name in result.constraint_applicability
-            },
-        )
-
-
-class _MixedGlobalApplicabilityHEMS(HEMS):
-    def _configure_global_constraint_interface(self):
-        self.global_constraint_names = [
-            "applicable_global",
-            "inapplicable_global",
-        ]
-        self.global_constraint_original_names = {
-            "applicable_global": "applicable_global_kW",
-            "inapplicable_global": "inapplicable_global_kW",
-        }
-
-    def _step_network(self, state, device_step, agent_metrics):
-        result = super()._step_network(state, device_step, agent_metrics)
-        violation = jnp.asarray(5.0, dtype=jnp.float32)
-        return result._replace(
-            normalised_constraints={
-                "applicable_global": violation,
-                "inapplicable_global": violation,
-            },
-            raw_constraints={
-                "applicable_global_kW": violation,
-                "inapplicable_global_kW": violation,
-            },
-            normalised_constraint_margins={
-                "applicable_global": violation,
-                "inapplicable_global": violation,
-            },
-            raw_constraint_margins={
-                "applicable_global_kW": violation,
-                "inapplicable_global_kW": violation,
-            },
-            constraint_applicability={
-                "applicable_global": jnp.asarray(True, dtype=jnp.bool_),
-                "inapplicable_global": jnp.asarray(False, dtype=jnp.bool_),
-            },
-        )
-
-
-class _EpisodeDependentApplicabilityHEMS(HEMS):
-    """Expose one physical KPI only for low-price test episodes."""
-
-    def _configure_global_constraint_interface(self):
-        self.global_constraint_names = ["episode_physics"]
-        self.global_constraint_original_names = {
-            "episode_physics": "episode_physics_kW",
-        }
-
-    def _step_network(self, state, device_step, agent_metrics):
-        result = super()._step_network(state, device_step, agent_metrics)
-        violation = jnp.asarray(5.0, dtype=jnp.float32)
-        applicable = state.profile_values["agent"]["import_price"][0] < 1.0
-        return result._replace(
-            normalised_constraints={"episode_physics": violation},
-            raw_constraints={"episode_physics_kW": violation},
-            normalised_constraint_margins={"episode_physics": violation},
-            raw_constraint_margins={"episode_physics_kW": violation},
-            constraint_applicability={"episode_physics": applicable},
-        )
-
-
-class _EvaluationEpisodeProvider(_ArrayEpisodeProvider):
-    """Expose complete episodes and explicit source IDs for evaluation."""
+class _RolloutEpisodeProvider(_ArrayEpisodeProvider):
+    """Expose complete episodes for compiled visualization rollouts."""
 
     def __init__(
         self,
@@ -427,7 +333,7 @@ class _EvaluationEpisodeProvider(_ArrayEpisodeProvider):
 
 
 def _install_profile_plan(
-    provider: _EvaluationEpisodeProvider,
+    provider: _RolloutEpisodeProvider,
     agent_configs: list[dict],
     device_specs=DEFAULT_ENV_LOGIC.device_specs,
 ) -> None:
@@ -448,7 +354,7 @@ def _install_profile_plan(
     )
 
 
-def _battery_evaluation_env(
+def _battery_rollout_env(
     source_episode_ids: tuple[int, ...],
     *,
     env_cls=HEMS,
@@ -469,7 +375,7 @@ def _battery_evaluation_env(
             ],
         }
     ]
-    provider = _EvaluationEpisodeProvider(
+    provider = _RolloutEpisodeProvider(
         num_agents=1,
         num_devices=1,
         episode_length=episode_length,
@@ -488,11 +394,6 @@ def _battery_evaluation_env(
         episode_provider=provider,
         env_logic=env_logic,
     )
-
-
-def _full_charge_action(time_step, state, key):
-    del time_step, state
-    return {"home": jnp.ones((1,), dtype=jnp.float32)}, key
 
 
 def _two_component_action_spaces(env):
@@ -900,278 +801,8 @@ def test_custom_components_vectorise_over_parallel_environments():
     )
 
 
-def test_independent_evaluation_supports_zero_global_constraints():
-    configs = [
-        {
-            "agent_name": "home",
-            "devices": [_battery_cfg(device_name="battery")],
-        }
-    ]
-    provider = _EvaluationEpisodeProvider(
-        num_agents=1,
-        num_devices=1,
-        episode_length=4,
-        device_types=("battery",),
-        split_episode_count=1,
-    )
-    provider.agent_signature = ("home",)
-    provider.device_signature = (("home", "battery", "battery", 1.0),)
-    _install_profile_plan(provider, configs)
-    env = _NoGlobalConstraintHEMS(
-        agent_configs=configs,
-        hours=4,
-        dt=1.0,
-        env_params=_params(),
-        episode_provider=provider,
-    )
-
-    def zero_action(time_step, state, key):
-        del time_step, state
-        return {"home": jnp.zeros((1,), dtype=jnp.float32)}, key
-
-    result = run_independent_evaluation(
-        env,
-        zero_action,
-        jax.random.PRNGKey(7),
-        num_days=1,
-        init_state_arrays=(
-            jnp.zeros((1,), dtype=jnp.float32),
-            jnp.zeros((1,), dtype=jnp.float32),
-            jnp.zeros((1,), dtype=jnp.float32),
-        ),
-    )
-
-    assert result["global_constraint_name"] == ""
-    assert result["summary_metrics"]["global_step_violation_frequency"] == 0.0
-    assert result["daily_terminal_vio"].shape == (1, 1)
-    assert result["terminal_constraint_names"] == ("soc_end",)
-    np.testing.assert_allclose(result["daily_terminal_vio"], [[5.0]])
-    assert result["daily_metrics_df"]["daily_soc_end_vio"].iloc[0] == 5.0
-    assert result["summary_metrics"]["soc_end_violation_frequency"] == 1.0
-
-
-def test_evaluation_masks_inapplicable_global_constraint_values():
-    env = _battery_evaluation_env(
-        (0,),
-        env_cls=_InapplicableGlobalConstraintHEMS,
-    )
-
-    result = run_independent_evaluation(
-        env,
-        _full_charge_action,
-        jax.random.PRNGKey(12),
-        num_days=1,
-    )
-
-    assert result["daily_metrics_df"]["daily_global_vio"].iloc[0] == 0.0
-    assert result["summary_metrics"]["global_step_violation_frequency"] == 0.0
-
-
-def test_evaluation_masks_inapplicable_terminal_agent_values():
-    env = _battery_evaluation_env((0,), end_soc_target=5.0)
-    terminal_index = env.constraint_index["soc_end"]
-    env.agent_constraint_applicability = (
-        env.agent_constraint_applicability.at[:, terminal_index].set(False)
-    )
-    init_state_arrays = tuple(
-        jnp.zeros((env.num_devices,), dtype=jnp.float32)
-        for _ in env.physical_state_fields
-    )
-
-    result = run_independent_evaluation(
-        env,
-        _zero_battery_action,
-        jax.random.PRNGKey(13),
-        num_days=1,
-        init_state_arrays=init_state_arrays,
-    )
-
-    assert result["terminal_constraint_names"] == ("soc_end",)
-    np.testing.assert_array_equal(result["daily_terminal_vio"], [[0.0]])
-    assert result["summary_metrics"]["soc_end_violation_frequency"] == 0.0
-
-
-def test_evaluation_global_frequency_excludes_inapplicable_constraints():
-    env = _battery_evaluation_env(
-        (0,),
-        env_cls=_MixedGlobalApplicabilityHEMS,
-    )
-
-    result = run_independent_evaluation(
-        env,
-        _full_charge_action,
-        jax.random.PRNGKey(18),
-        num_days=1,
-    )
-
-    applicable_event_count = result["daily_global_applicable_event_count"]
-    assert applicable_event_count.dtype == np.int32
-    np.testing.assert_array_equal(
-        applicable_event_count,
-        [[1, 0]],
-    )
-    summary = result["summary_metrics"]
-    assert summary["applicable_global_step_violation_frequency"] == 1.0
-    assert summary["inapplicable_global_step_violation_frequency"] == 0.0
-    assert summary["global_step_violation_frequency"] == 1.0
-
-
-def test_evaluation_magnitude_excludes_inapplicable_episodes() -> None:
-    env = _battery_evaluation_env(
-        (0, 1),
-        env_cls=_EpisodeDependentApplicabilityHEMS,
-    )
-    provider = env.episode_provider
-    get_base_episode = provider.get_episode
-
-    def get_episode(split_index: int, split: str = "test"):
-        episode = get_base_episode(split_index, split)
-        price = jnp.asarray(0.2 + 2.0 * split_index, dtype=jnp.float32)
-        return {
-            **episode,
-            "agent": {
-                **episode["agent"],
-                "import_price": jnp.full_like(
-                    episode["agent"]["import_price"],
-                    price,
-                ),
-            },
-        }
-
-    provider.get_episode = get_episode
-    result = run_independent_evaluation(
-        env,
-        _full_charge_action,
-        jax.random.PRNGKey(21),
-        num_days=2,
-    )
-
-    np.testing.assert_array_equal(
-        result["daily_global_applicable_event_count"],
-        [[1], [0]],
-    )
-    assert result["summary_metrics"]["global_violation_magnitude"] == 5.0
-    assert result["summary_metrics"]["episode_physics_violation_magnitude"] == 5.0
-
-
-def test_evaluation_overall_frequency_excludes_inapplicable_terminal_events():
-    env = _battery_evaluation_env(
-        (0,),
-        env_cls=_MixedGlobalApplicabilityHEMS,
-    )
-    terminal_index = env.constraint_index["soc_end"]
-    env.agent_constraint_applicability = (
-        env.agent_constraint_applicability.at[:, terminal_index].set(False)
-    )
-
-    result = run_independent_evaluation(
-        env,
-        _full_charge_action,
-        jax.random.PRNGKey(19),
-        num_days=1,
-    )
-
-    applicable_event_count = result["daily_terminal_applicable_event_count"]
-    assert applicable_event_count.dtype == np.int32
-    np.testing.assert_array_equal(
-        applicable_event_count,
-        [[0]],
-    )
-    summary = result["summary_metrics"]
-    assert summary["end_state_violation_frequency"] == 0.0
-    assert summary["overall_violation_frequency"] == 1.0
-
-
-def test_evaluation_excludes_early_termination_from_terminal_denominator():
-    env = _battery_evaluation_env(
-        (0,),
-        env_cls=_MixedGlobalApplicabilityHEMS,
-        env_logic=CUSTOM_LOGIC,
-        episode_length=4,
-    )
-
-    result = run_independent_evaluation(
-        env,
-        _full_charge_action,
-        jax.random.PRNGKey(20),
-        num_days=1,
-    )
-
-    np.testing.assert_array_equal(
-        result["daily_terminal_applicable_event_count"],
-        [[0]],
-    )
-    assert result["summary_metrics"]["overall_violation_frequency"] == 1.0
-
-
-def test_evaluation_rejects_missing_global_raw_name_mapping():
-    env = _battery_evaluation_env((0,))
-    env.global_constraint_original_names = {}
-
-    with pytest.raises(ValueError, match="missing mappings for.*substation"):
-        run_independent_evaluation(
-            env,
-            _full_charge_action,
-            jax.random.PRNGKey(14),
-            num_days=1,
-        )
-
-
-def test_evaluation_masks_nan_early_termination_fillers():
-    env = _battery_evaluation_env(
-        (0,),
-        env_logic=CUSTOM_LOGIC,
-        episode_length=4,
-    )
-
-    result = run_independent_evaluation(
-        env,
-        _nan_action_after_termination,
-        jax.random.PRNGKey(15),
-        num_days=1,
-    )
-
-    np.testing.assert_array_equal(
-        result["valid_hist"],
-        [[True, True, False, False]],
-    )
-    np.testing.assert_array_equal(result["raw_actions"][0, 2:], 0.0)
-    np.testing.assert_array_equal(result["actual_power"][0, 2:], 0.0)
-    assert np.isfinite(result["daily_metrics_df"]["daily_cost"].iloc[0])
-
-
-def test_independent_evaluation_zeros_terminal_nan_policy_inputs():
-    env = _battery_evaluation_env(
-        (0,),
-        env_logic=NAN_TERMINAL_LOGIC,
-        episode_length=4,
-    )
-    policy_inputs = []
-
-    result = run_independent_evaluation(
-        env,
-        _record_observation_action(policy_inputs),
-        jax.random.PRNGKey(21),
-        num_days=1,
-    )
-
-    _assert_inactive_policy_inputs_are_zero(policy_inputs)
-    np.testing.assert_array_equal(
-        result["valid_hist"], [[True, True, False, False]]
-    )
-    for name in (
-        "raw_actions",
-        "actual_power",
-        "soc_hist",
-        "substation_power_hist",
-        "p_imp_hist",
-        "p_exp_hist",
-    ):
-        assert np.all(np.isfinite(result[name])), name
-
-
 def test_collect_rollout_zeros_terminal_nan_policy_inputs():
-    env = _battery_evaluation_env(
+    env = _battery_rollout_env(
         (0,),
         env_logic=NAN_TERMINAL_LOGIC,
         episode_length=4,
@@ -1186,16 +817,16 @@ def test_collect_rollout_zeros_terminal_nan_policy_inputs():
     )
 
     _assert_inactive_policy_inputs_are_zero(policy_inputs)
-    assert rollout["valid_steps"] == 2
+    assert rollout.num_steps == 2
     for name in (
-        "power_hist",
-        "logical_power_hist",
-        "soc_hist",
-        "substation_power_hist",
-        "import_price_hist",
-        "export_price_hist",
+        "device_action_power_kW",
+        "agent_action_power_kW",
+        "soc_kWh",
+        "substation_power_kW",
+        "import_price_GBP_per_kWh",
+        "export_price_GBP_per_kWh",
     ):
-        assert np.all(np.isfinite(rollout[name])), name
+        assert np.all(np.isfinite(rollout.telemetry[name])), name
 
 
 def test_compiled_rollout_uses_distinct_reset_and_action_keys():
@@ -1203,7 +834,7 @@ def test_compiled_rollout_uses_distinct_reset_and_action_keys():
         DEFAULT_ENV_LOGIC,
         init_user_state=_remember_reset_user_state_key,
     )
-    env = _battery_evaluation_env(
+    env = _battery_rollout_env(
         (0,),
         env_logic=logic,
         episode_length=4,
@@ -1216,159 +847,27 @@ def test_compiled_rollout_uses_distinct_reset_and_action_keys():
         data_idx=0,
     )
 
-    assert rollout["logical_power_hist"][0, 0] == 0.0
+    assert rollout.telemetry["agent_action_power_kW"][0, 0] == 0.0
 
 
-@pytest.mark.parametrize(
-    "runner",
-    (run_and_plot_rollout, run_and_animate_rollout),
-)
 @pytest.mark.parametrize(
     ("data_idx", "error_type"),
     (("0", TypeError), (True, TypeError), (-1, IndexError), (1, IndexError)),
 )
-def test_rollout_wrappers_preserve_strict_data_index_validation(
-    runner,
+
+
+def test_rollout_preserves_strict_data_index_validation(
     data_idx,
     error_type,
 ):
-    env = _battery_evaluation_env((0,))
+    env = _battery_rollout_env((0,))
 
     with pytest.raises(error_type):
-        runner(
+        collect_rollout(
             env,
             _zero_battery_action,
             jax.random.PRNGKey(17),
             data_idx=data_idx,
-            save_path=None,
-        )
-
-
-def test_independent_evaluation_does_not_count_absent_terminal_events():
-    configs = [
-        {
-            "agent_name": "home",
-            "devices": [
-                {
-                    "type": "gen",
-                    "device_name": "generator",
-                    "p_min": 0.0,
-                    "p_max": 5.0,
-                },
-                {
-                    "type": "demand",
-                    "device_name": "demand",
-                    "peak_power_kW": 1.0,
-                },
-            ],
-        }
-    ]
-    provider = _EvaluationEpisodeProvider(
-        num_agents=1,
-        num_devices=2,
-        episode_length=4,
-        device_types=("gen", "demand"),
-        split_episode_count=1,
-    )
-    provider.agent_signature = ("home",)
-    provider.device_signature = (
-        ("home", "generator", "gen", 1.0),
-        ("home", "demand", "demand", 1.0),
-    )
-    _install_profile_plan(provider, configs)
-    env = HEMS(
-        agent_configs=configs,
-        hours=4,
-        dt=1.0,
-        env_params=_params(substation_cap=0.0, substation_cap_reverse=0.0),
-        episode_provider=provider,
-    )
-
-    def zero_action(time_step, state, key):
-        del time_step, state
-        return {"home": jnp.zeros((1,), dtype=jnp.float32)}, key
-
-    result = run_independent_evaluation(
-        env,
-        zero_action,
-        jax.random.PRNGKey(8),
-        num_days=1,
-    )
-
-    assert result["terminal_constraint_names"] == ()
-    assert result["daily_terminal_vio"].shape == (1, 0)
-    # The aggregate denominator includes both the physical constraint and the
-    # always-applicable solver-failure event. Per-constraint frequencies remain
-    # the unambiguous research metrics.
-    assert result["summary_metrics"]["global_step_violation_frequency"] == 0.5
-    assert result["summary_metrics"]["overall_violation_frequency"] == 0.5
-    assert result["summary_metrics"]["substation_step_violation_frequency"] == 1.0
-    assert result["summary_metrics"]["network_failure_step_violation_frequency"] == 0.0
-
-
-def test_evaluation_reset_policy_and_source_episode_ids_are_explicit():
-    env = _battery_evaluation_env((4, 5))
-    # Physical-state arrays are float32 (D,), in env.physical_state_fields order.
-    init_state_arrays = tuple(
-        jnp.zeros((env.num_devices,), dtype=jnp.float32)
-        for _ in env.physical_state_fields
-    )
-
-    independent = run_independent_evaluation(
-        env,
-        _full_charge_action,
-        jax.random.PRNGKey(9),
-        num_days=2,
-        init_state_arrays=init_state_arrays,
-    )
-    chronological = run_chronological_carry_evaluation(
-        env,
-        _full_charge_action,
-        jax.random.PRNGKey(9),
-        num_days=2,
-        init_state_arrays=init_state_arrays,
-    )
-
-    assert independent["evaluation_mode"] == "independent"
-    assert chronological["evaluation_mode"] == "chronological_carry"
-    np.testing.assert_allclose(
-        independent["end_soc"][:, 0],
-        np.repeat(independent["end_soc"][0, 0], 2),
-    )
-    assert chronological["end_soc"][1, 0] > chronological["end_soc"][0, 0]
-    np.testing.assert_array_equal(independent["source_episode_ids"], [4, 5])
-    np.testing.assert_array_equal(
-        independent["daily_metrics_df"]["source_episode_id"],
-        [4, 5],
-    )
-    np.testing.assert_array_equal(
-        independent["daily_metrics_df"]["data_idx"],
-        [0, 1],
-    )
-
-
-def test_chronological_carry_rejects_nonconsecutive_source_episodes():
-    env = _battery_evaluation_env((4, 6))
-
-    with pytest.raises(ValueError, match="consecutive and strictly increasing"):
-        run_chronological_carry_evaluation(
-            env,
-            _full_charge_action,
-            jax.random.PRNGKey(10),
-            num_days=2,
-        )
-
-
-def test_evaluation_rejects_selection_past_split_end():
-    env = _battery_evaluation_env((4, 5))
-
-    with pytest.raises(ValueError, match="contains 2 episodes"):
-        run_independent_evaluation(
-            env,
-            _full_charge_action,
-            jax.random.PRNGKey(11),
-            num_days=2,
-            start_day=1,
         )
 
 

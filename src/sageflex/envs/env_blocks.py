@@ -1,9 +1,7 @@
 from dataclasses import dataclass
-from importlib.resources import files
 import math
 from numbers import Real
 import operator
-from pathlib import Path
 from typing import Any, Mapping, Self
 
 import chex
@@ -1966,28 +1964,3 @@ class BlockHeatPump:
             outdoor_temp=outdoor_temp,
             done=done,
         )
-
-
-def load_oxford_outdoor_temperature(
-    csv_path: str | None = None,
-    date: str | None = None,
-    time_col: str = "local_time",
-    temp_col: str = "t2m",
-) -> chex.Array:
-    """
-    Load Oxford outdoor temperature profile from Renewables.ninja CSV.
-    If `date` is provided (e.g. '2019-12-15'), returns only that day.
-    """
-    import pandas as pd
-
-    if csv_path is None:
-        csv_path = Path(files("sageflex.data")) / "envs" / "ninja_temp_oxford_2019_raw.csv"
-    assert isinstance(csv_path, Path)
-
-    df = pd.read_csv(csv_path, comment="#")
-    df[time_col] = pd.to_datetime(df[time_col])
-    if date is not None:
-        day = pd.Timestamp(date).date()
-        df = df[df[time_col].dt.date == day]
-
-    return jnp.asarray(df[temp_col].to_numpy(dtype="float32"))

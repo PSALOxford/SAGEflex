@@ -8,19 +8,61 @@ before values enter a compiled reset or step function.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, TypeAlias
+from typing import Any, NamedTuple, TypeAlias
 
 import chex
 from flax import struct
 from flax.core import FrozenDict
 import jax
+import jax.numpy as jnp
 import numpy as np
 
+
+EpisodeStep: TypeAlias = dict[str, dict[str, chex.Array]]
+BlockLeafSignature: TypeAlias = tuple[tuple[int, ...], str]
+BlockBatchSignature: TypeAlias = tuple[Any, tuple[BlockLeafSignature, ...]]
 
 ProfileValues: TypeAlias = FrozenDict[
     str,
     FrozenDict[str, chex.Array],
 ]
+
+
+@struct.dataclass
+class EnvParams:
+    """Base environment parameters for direct ``SAGEflexBase`` construction."""
+
+
+class StepBuffers(NamedTuple):
+    """Per-device workspace accumulated before agent aggregation."""
+
+    net_load_contribs: jnp.ndarray  # float32 (D,)
+    actual_power: jnp.ndarray  # float32 (D,), zero for passive devices
+    local_raw_cost: jnp.ndarray  # float32 (D,)
+    raw_constraints: jnp.ndarray  # float32 (D, K)
+    normalised_constraints: jnp.ndarray  # float32 (D, K)
+    # Missing device/constraint pairs use -inf until owner-wise max reduction.
+    raw_constraint_margins: jnp.ndarray  # float32 (D, K)
+    normalised_constraint_margins: jnp.ndarray  # float32 (D, K)
+
+
+class AgentStepMetrics(NamedTuple):
+    """Agent-level workspace produced by one device aggregation."""
+
+    net_load: jnp.ndarray  # float32 (A,)
+    raw_cost: jnp.ndarray  # float32 (A,)
+    raw_constraints: jnp.ndarray  # float32 (A, K)
+    normalised_constraints: jnp.ndarray  # float32 (A, K)
+    raw_constraint_margins: jnp.ndarray  # float32 (A, K)
+    normalised_constraint_margins: jnp.ndarray  # float32 (A, K)
+    constraint_applicability: jnp.ndarray  # bool (A, K)
+
+
+class DeviceStep(NamedTuple):
+    """Updated physical-state arrays and per-device accounting buffers."""
+
+    state_updates: dict[str, jnp.ndarray]  # each float32 (D,)
+    buffers: StepBuffers
 
 
 @struct.dataclass

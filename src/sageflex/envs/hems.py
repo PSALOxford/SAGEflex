@@ -118,7 +118,10 @@ class HEMS(DistNetEnv):
             env_logic=env_logic,
             network_backend=network_backend,
         )
-        self.differentiability_signature = hems_differentiability_signature(self)
+        self.differentiability_signature = hems_differentiability_signature(
+            self,
+            expected_environment_type=HEMS,
+        )
 
     def _network_definition(
         self,

@@ -4,17 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, replace
 import math
-from typing import Literal, TYPE_CHECKING
+from typing import Any, Literal
 
 import numpy as np
 
 from .logic import DEFAULT_ENV_LOGIC
 from .env_blocks import BlockBattery, BlockGen, BlockHeatPump
 from .networks.copper_plate import CopperPlateBackend
-
-if TYPE_CHECKING:
-    from .hems import HEMS
-
 
 @dataclass(frozen=True, slots=True)
 class DifferentiabilitySignature:
@@ -185,7 +181,7 @@ _CERTIFIED_HEMS_PROFILES = {
 }
 
 
-def _resolved_device_configs(env: HEMS) -> tuple[tuple[tuple[str, object], ...], ...]:
+def _resolved_device_configs(env: Any) -> tuple[tuple[tuple[str, object], ...], ...]:
     """Return the scalar resolved config representation used by the fixture."""
     return tuple(
         tuple(sorted((str(key), value) for key, value in config.items()))
@@ -212,7 +208,7 @@ def _numeric_field_reasons(owner: str, value: object) -> list[str]:
     return reasons
 
 
-def _has_certified_profiles(env: HEMS) -> bool:
+def _has_certified_profiles(env: Any) -> bool:
     """Match every executable split to the single retained profile episode."""
     provider = env.episode_provider
     checked_episode = False
@@ -249,12 +245,14 @@ def _has_certified_profiles(env: HEMS) -> bool:
     return checked_episode
 
 
-def hems_differentiability_signature(env: HEMS) -> DifferentiabilitySignature:
+def hems_differentiability_signature(
+    env: Any,
+    *,
+    expected_environment_type: type[Any],
+) -> DifferentiabilitySignature:
     """Return the certificate only when every tested HEMS condition is exact."""
-    from .hems import HEMS
-
     reasons: list[str] = []
-    if type(env) is not HEMS:
+    if type(env) is not expected_environment_type:
         reasons.append("environment class is not the built-in HEMS-v0")
     certified_backend = type(env.network_backend) is CopperPlateBackend
     if not certified_backend:
