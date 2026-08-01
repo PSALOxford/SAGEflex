@@ -1097,6 +1097,7 @@ def test_benchmark_docs_preserve_the_recorded_replay_command(monkeypatch):
     assert "CPU x86_64" in markdown
     assert "after the first Grain batch has been fetched" in markdown
     assert "not a digital signature or third-party attestation" in markdown
+    assert all(line == line.rstrip() for line in markdown.splitlines())
 
 
 def test_benchmark_docs_render_values_from_evidence(monkeypatch):
