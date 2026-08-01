@@ -21,12 +21,13 @@ from .profile_schema import (
     resolve_profile_plan,
     validate_profile_requirements,
 )
+from .scenario import DatasetIdentity
 
 
 MANIFEST_FILENAME = "manifest.json"
 MANIFEST_SCHEMA_VERSION = "0.2.0"
 PROFILE_CACHE_DIRECTORY = ".sageflex-cache"
-PROFILE_CACHE_FORMAT_VERSION = "3"
+PROFILE_CACHE_FORMAT_VERSION = "4"
 PROFILE_CACHE_MANIFEST = "cache.json"
 AGENT_DATA_GROUP = "agent"
 
@@ -71,6 +72,7 @@ class ManifestGroup(TypedDict):
 class DatasetManifest(TypedDict):
     """Validated fields used by the runtime profile loader."""
 
+    dataset_id: str
     time_column: str
     time_step: int
     groups: dict[str, ManifestGroup]
@@ -82,6 +84,10 @@ class ProfileCacheResult(TypedDict):
     data: LoadedProfileData
     path: Path
     hit: bool
+    cache_key: str
+    dataset_root: Path
+    dataset_identity: DatasetIdentity
+    manifest_step: int
     passive_net_max_abs_by_agent: np.ndarray  # float32 (A,)
     tariff_max_abs_by_agent: np.ndarray  # float32 (A,)
 
@@ -207,7 +213,7 @@ def _load_manifest(dataset_root: Path) -> DatasetManifest:
             f"{manifest_path} schema_version must be "
             f"{MANIFEST_SCHEMA_VERSION!r}, got {schema_version!r}."
         )
-    _require_non_empty_string(
+    dataset_id = _require_non_empty_string(
         manifest["dataset_id"],
         f"{manifest_path} dataset_id",
     )
@@ -310,6 +316,7 @@ def _load_manifest(dataset_root: Path) -> DatasetManifest:
         }
 
     return {
+        "dataset_id": dataset_id,
         "time_column": time_column,
         "time_step": time_step,
         "groups": groups,
@@ -789,7 +796,44 @@ def _validate_scaled_profile_maxima(
                 f"Profile group {group.group!r} signal {signal_name!r} has "
                 "non-finite float32 values after applying configured scales."
             )
-def _profile_cache_fingerprint(
+
+
+def _portable_dataset_identity(
+    *,
+    dataset_root: Path,
+    manifest: DatasetManifest,
+    profile_requirements: tuple[ProfileRequirement, ...],
+) -> DatasetIdentity:
+    """Hash source bytes without including their local paths or timestamps."""
+    digest = hashlib.sha256()
+    digest.update(b"sageflex-profile-dataset-v1\0")
+    required_files = [("manifest", dataset_root / MANIFEST_FILENAME)]
+    required_files.extend(
+        (group_name, manifest["groups"][group_name]["path"])
+        for group_name in sorted(
+            requirement.schema.group
+            for requirement in profile_requirements
+        )
+    )
+    for label, path in required_files:
+        # Length prefixes make the byte stream unambiguous without hashing a
+        # machine-specific path. File timestamps never enter this digest.
+        label_bytes = label.encode("utf-8")
+        digest.update(len(label_bytes).to_bytes(8, "big"))
+        digest.update(label_bytes)
+        digest.update(path.stat().st_size.to_bytes(8, "big"))
+        with path.open("rb") as source_file:
+            while chunk := source_file.read(1024 * 1024):
+                digest.update(chunk)
+
+    return DatasetIdentity(
+        dataset_id=manifest["dataset_id"],
+        content_sha256=digest.hexdigest(),
+        portable=True,
+    )
+
+
+def _profile_cache_key(
     *,
     dataset_root: Path,
     manifest: DatasetManifest,
@@ -856,7 +900,8 @@ def _profile_cache_fingerprint(
 
 def _profile_cache_metadata(
     data: LoadedProfileData,
-    fingerprint: str,
+    cache_key: str,
+    dataset_identity: DatasetIdentity,
 ) -> dict[str, Any]:
     timeline, signals, profile_plan, *_ = data
     source_ids_by_group = {
@@ -885,7 +930,12 @@ def _profile_cache_metadata(
         }
     return {
         "format_version": PROFILE_CACHE_FORMAT_VERSION,
-        "fingerprint": fingerprint,
+        "cache_key": cache_key,
+        "dataset_identity": {
+            "dataset_id": dataset_identity.dataset_id,
+            "content_sha256": dataset_identity.content_sha256,
+            "portable": dataset_identity.portable,
+        },
         "timeline": {
             "file": "timeline.npy",
             "dtype": str(timeline.dtype),
@@ -945,12 +995,13 @@ def _write_profile_cache(
     *,
     cache_path: Path,
     data: LoadedProfileData,
-    fingerprint: str,
+    cache_key: str,
+    dataset_identity: DatasetIdentity,
 ) -> None:
     """Atomically persist one validated compact profile-data result."""
     cache_root = cache_path.parent
     cache_root.mkdir(parents=True, exist_ok=True)
-    metadata = _profile_cache_metadata(data, fingerprint)
+    metadata = _profile_cache_metadata(data, cache_key, dataset_identity)
     timeline, signals, *_ = data
 
     with tempfile.TemporaryDirectory(
@@ -1037,12 +1088,12 @@ def _close_compact_memmaps(signal_data: CompactProfileData) -> None:
 def _load_profile_cache(
     *,
     cache_path: Path,
-    fingerprint: str,
+    cache_key: str,
     flat_devices: list[dict[str, str | int]],
     profile_requirements: tuple[ProfileRequirement, ...],
     manifest: DatasetManifest,
     shared: dict[str, bool],
-) -> tuple[LoadedProfileData, np.ndarray, np.ndarray]:
+) -> tuple[LoadedProfileData, np.ndarray, np.ndarray, DatasetIdentity]:
     """Open an immutable compact cache with signal arrays backed by mmap."""
     cache_manifest_path = cache_path / PROFILE_CACHE_MANIFEST
     try:
@@ -1056,7 +1107,8 @@ def _load_profile_cache(
         cache_value,
         {
             "format_version",
-            "fingerprint",
+            "cache_key",
+            "dataset_identity",
             "timeline",
             "groups",
             "passive_net_max_abs_by_agent",
@@ -1065,9 +1117,43 @@ def _load_profile_cache(
     )
     if (
         cache["format_version"] != PROFILE_CACHE_FORMAT_VERSION
-        or cache["fingerprint"] != fingerprint
+        or cache["cache_key"] != cache_key
     ):
         raise ValueError(f"Profile cache identity mismatch: {cache_manifest_path}")
+
+    raw_identity = _require_exact_keys(
+        cache["dataset_identity"],
+        {"dataset_id", "content_sha256", "portable"},
+        f"{cache_manifest_path} dataset_identity",
+    )
+    dataset_id = _require_non_empty_string(
+        raw_identity["dataset_id"],
+        f"{cache_manifest_path} dataset_identity.dataset_id",
+    )
+    content_sha256 = raw_identity["content_sha256"]
+    if (
+        not isinstance(content_sha256, str)
+        or len(content_sha256) != 64
+        or any(character not in "0123456789abcdef" for character in content_sha256)
+    ):
+        raise ValueError(
+            f"{cache_manifest_path} dataset_identity.content_sha256 must be "
+            "a lowercase SHA-256 digest."
+        )
+    if dataset_id != manifest["dataset_id"]:
+        raise ValueError(
+            f"Profile cache dataset_id does not match {MANIFEST_FILENAME}: "
+            f"{cache_manifest_path}"
+        )
+    if raw_identity["portable"] is not True:
+        raise ValueError(
+            f"{cache_manifest_path} dataset_identity.portable must be true."
+        )
+    dataset_identity = DatasetIdentity(
+        dataset_id=dataset_id,
+        content_sha256=content_sha256,
+        portable=True,
+    )
 
     required_groups = tuple(
         requirement.schema.group for requirement in profile_requirements
@@ -1227,7 +1313,7 @@ def _load_profile_cache(
         assignments,
         len(flat_devices),
     )
-    return data, passive_maxima, tariff_maxima
+    return data, passive_maxima, tariff_maxima, dataset_identity
 
 
 def load_cached_profile_data(
@@ -1236,7 +1322,11 @@ def load_cached_profile_data(
     profile_data: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
 ) -> ProfileCacheResult:
-    """Load a persistent compact NPY cache, building it from CSVs once."""
+    """Load compact NPY data and its portable and local source identities.
+
+    Cache hits trust the cheap local ``cache_key`` and reuse the stored source
+    digest, so disk-mode startup does not scan every large CSV byte.
+    """
     (
         flat_devices,
         requirements,
@@ -1248,7 +1338,7 @@ def load_cached_profile_data(
         profile_data=profile_data,
         profile_requirements=profile_requirements,
     )
-    fingerprint = _profile_cache_fingerprint(
+    cache_key = _profile_cache_key(
         dataset_root=dataset_root,
         manifest=manifest,
         profile_requirements=requirements,
@@ -1258,7 +1348,7 @@ def load_cached_profile_data(
         dataset_root
         / PROFILE_CACHE_DIRECTORY
         / PROFILE_CACHE_FORMAT_VERSION
-        / fingerprint
+        / cache_key
     )
     cache_hit = cache_path.is_dir()
     if not cache_hit:
@@ -1267,26 +1357,32 @@ def load_cached_profile_data(
             profile_data=profile_data,
             profile_requirements=requirements,
         )
-        current_fingerprint = _profile_cache_fingerprint(
+        dataset_identity = _portable_dataset_identity(
+            dataset_root=dataset_root,
+            manifest=manifest,
+            profile_requirements=requirements,
+        )
+        current_cache_key = _profile_cache_key(
             dataset_root=dataset_root,
             manifest=manifest,
             profile_requirements=requirements,
             shared=shared,
         )
-        if current_fingerprint != fingerprint:
+        if current_cache_key != cache_key:
             raise RuntimeError(
                 "Profile dataset changed while its persistent cache was being built."
             )
         _write_profile_cache(
             cache_path=cache_path,
             data=source_data,
-            fingerprint=fingerprint,
+            cache_key=cache_key,
+            dataset_identity=dataset_identity,
         )
         del source_data
 
-    data, passive_maxima, tariff_maxima = _load_profile_cache(
+    data, passive_maxima, tariff_maxima, dataset_identity = _load_profile_cache(
         cache_path=cache_path,
-        fingerprint=fingerprint,
+        cache_key=cache_key,
         flat_devices=flat_devices,
         profile_requirements=requirements,
         manifest=manifest,
@@ -1296,6 +1392,10 @@ def load_cached_profile_data(
         "data": data,
         "path": cache_path,
         "hit": cache_hit,
+        "cache_key": cache_key,
+        "dataset_root": dataset_root,
+        "dataset_identity": dataset_identity,
+        "manifest_step": manifest["time_step"],
         "passive_net_max_abs_by_agent": passive_maxima,
         "tariff_max_abs_by_agent": tariff_maxima,
     }

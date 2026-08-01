@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import copy
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
+import shutil
 
 import numpy as np
 import pandas as pd
@@ -11,6 +13,7 @@ import pytest
 import sageflex.data.profile_data as profile_data_module
 import sageflex.data.providers as providers_module
 from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
+from sageflex.data.scenario import DatasetIdentity, ScenarioSnapshot
 from sageflex.envs.device_catalog import build_profile_requirements
 
 
@@ -205,6 +208,56 @@ def _assert_same_tree_and_values(left: dict, right: dict) -> None:
             )
 
 
+def test_scenario_source_get_step_and_contiguous_window(
+    mixed_config: ProviderConfig,
+) -> None:
+    provider = _build_provider(mixed_config)
+    try:
+        episode = provider.get(split="train", index=0)
+        episode_step = episode.step(1)
+        assert episode.metadata.timeline_end == 3
+        assert episode_step["agent"]["import_price"].shape == (2,)
+        assert episode_step["agent"]["import_price"].dtype == np.float32
+
+        batch = provider.contiguous(split="train", start=0, count=3)
+        assert len(batch.metadata) == 3
+        assert batch.profiles["agent"]["import_price"].shape == (3, 2, 4)
+        assert batch.step(2)["agent"]["import_price"].shape == (3, 2)
+        for previous, current in zip(
+            batch.metadata, batch.metadata[1:], strict=False
+        ):
+            assert (
+                current.timeline_start
+                == previous.timeline_end + previous.manifest_step
+            )
+
+        with pytest.raises(IndexError, match="exceeds"):
+            provider.contiguous(split="train", start=2, count=2)
+        with pytest.raises(IndexError, match="outside"):
+            episode.step(4)
+    finally:
+        provider.close()
+
+
+def _copy_dataset(source: Path, destination: Path) -> ProviderConfig:
+    destination.mkdir()
+    for source_path in source.iterdir():
+        if source_path.is_file():
+            shutil.copyfile(source_path, destination / source_path.name)
+    return (
+        _agents(),
+        {
+            "path": destination,
+            "shared": {
+                "agent": False,
+                "demand": False,
+                "solar": True,
+                "heat_pump": True,
+            },
+        },
+    )
+
+
 @pytest.mark.parametrize("episodes_per_batch", [2, 5])
 def test_compact_batches_are_nested_fixed_size_and_infinite(
     mixed_config: ProviderConfig,
@@ -329,6 +382,197 @@ def test_iterator_repeats_one_shuffled_split_cycle(
         provider.close()
 
 
+def test_scenario_batch_metadata_matches_rows_across_repeats(
+    mixed_config: ProviderConfig,
+) -> None:
+    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    iterator = provider.batches(
+        split="train",
+        batch_size=5,
+        seed=13,
+        shuffle=False,
+        repeat=True,
+    )
+    try:
+        batch = next(iterator)
+        split_ids = provider.get_split_episode_ids("train")
+        expected_ids = split_ids + split_ids[:2]
+
+        assert tuple(
+            metadata.source_block_id for metadata in batch.metadata
+        ) == expected_ids
+        assert len(batch.metadata) == 5
+        demand_starts = np.asarray(batch.profiles["demand"]["demand"])[
+            :, 0, 0
+        ]
+        for row, metadata in enumerate(batch.metadata):
+            assert metadata.timeline_start == metadata.source_block_id * 4
+            assert metadata.timeline_end == metadata.timeline_start + 3
+            assert metadata.manifest_step == 1
+            np.testing.assert_allclose(
+                demand_starts[row],
+                np.float32(0.32 + metadata.timeline_start / 1000.0),
+            )
+
+        snapshot = iterator.snapshot()
+        assert snapshot.cursor == 2
+        assert snapshot.repeat_count == 1
+    finally:
+        iterator.close()
+        provider.close()
+
+
+def test_episode_metadata_uses_real_timeline_values_and_manifest_step(
+    tmp_path: Path,
+) -> None:
+    agent_configs, profile_data = _make_config(tmp_path)
+    for group_name in GROUP_SCHEMAS:
+        path = tmp_path / f"{group_name}.csv"
+        frame = pd.read_csv(path)
+        frame["time_idx"] = 100 + frame["time_idx"] * 15
+        frame.to_csv(path, index=False)
+    manifest_path = tmp_path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["time_axis"]["step"] = 15
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    provider = _build_provider((agent_configs, profile_data))
+    try:
+        for split_index, block_id in enumerate(
+            provider.get_split_episode_ids("train")
+        ):
+            metadata = provider.get_episode_metadata(
+                split_index, split="train"
+            )
+            assert metadata.source_block_id == block_id
+            assert metadata.timeline_start == 100 + block_id * 4 * 15
+            assert metadata.timeline_end == metadata.timeline_start + 3 * 15
+            assert metadata.manifest_step == 15
+    finally:
+        provider.close()
+
+
+def test_snapshot_restore_replays_exact_next_batch_after_warmup(
+    mixed_config: ProviderConfig,
+) -> None:
+    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    iterator = provider.batches(
+        split="train",
+        batch_size=5,
+        seed=31,
+        shuffle=True,
+        repeat=True,
+    )
+    try:
+        _ = next(iterator)
+        snapshot = iterator.snapshot()
+        assert json.loads(json.dumps(asdict(snapshot)))["cursor"] == 2
+        expected = next(iterator)
+        iterator.close()
+
+        restored = provider.restore_batches(snapshot)
+        actual = next(restored)
+        _assert_same_tree_and_values(expected.profiles, actual.profiles)
+        assert actual.metadata == expected.metadata
+        assert restored.snapshot() == _snapshot_after_batch(
+            snapshot,
+            split_size=provider.get_split_episode_count("train"),
+        )
+    finally:
+        provider.close()
+
+
+def _snapshot_after_batch(
+    snapshot: ScenarioSnapshot,
+    *,
+    split_size: int,
+) -> ScenarioSnapshot:
+    """Return the expected schedule state after one full-size repeated batch."""
+    next_cursor = snapshot.cursor + snapshot.batch_size
+    return replace(
+        snapshot,
+        cursor=next_cursor % split_size,
+        repeat_count=snapshot.repeat_count + next_cursor // split_size,
+    )
+
+
+def test_default_iterator_snapshot_replays_the_warmup_batch(
+    mixed_config: ProviderConfig,
+) -> None:
+    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    try:
+        iter(provider)
+        snapshot = provider.snapshot()
+        warmup_batch = next(provider)
+        provider.restore(snapshot)
+        replayed_batch = next(provider)
+        _assert_same_tree_and_values(warmup_batch, replayed_batch)
+    finally:
+        provider.close()
+
+
+def test_finite_scenario_iterator_preserves_partial_batch_and_exhaustion(
+    mixed_config: ProviderConfig,
+) -> None:
+    provider = _build_provider(mixed_config)
+    iterator = provider.batches(
+        split="train",
+        batch_size=2,
+        seed=0,
+        shuffle=False,
+        repeat=False,
+    )
+    try:
+        first = next(iterator)
+        second = next(iterator)
+        assert first.profiles["agent"]["import_price"].shape == (2, 2, 4)
+        assert second.profiles["agent"]["import_price"].shape == (1, 2, 4)
+        assert len(first.metadata) == 2
+        assert len(second.metadata) == 1
+        with pytest.raises(StopIteration):
+            next(iterator)
+
+        exhausted = iterator.snapshot()
+        assert exhausted.cursor == 3
+        assert exhausted.repeat_count == 0
+        iterator.close()
+        restored = provider.restore_batches(exhausted)
+        with pytest.raises(StopIteration):
+            next(restored)
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize(
+    "snapshot_mutation",
+    (
+        {"order": (0, 0, 1)},
+        {"cursor": 3},
+        {"repeat_count": -1},
+        {"shuffle": 1},
+    ),
+)
+def test_restore_rejects_invalid_schedule_state(
+    mixed_config: ProviderConfig,
+    snapshot_mutation: dict[str, object],
+) -> None:
+    provider = _build_provider(mixed_config)
+    iterator = provider.batches(
+        split="train",
+        batch_size=2,
+        seed=7,
+        shuffle=False,
+        repeat=True,
+    )
+    snapshot = replace(iterator.snapshot(), **snapshot_mutation)
+    iterator.close()
+    try:
+        with pytest.raises((TypeError, ValueError)):
+            provider.restore_batches(snapshot)
+    finally:
+        provider.close()
+
+
 def test_provider_batches_before_starting_grain_iteration(
     mixed_config: ProviderConfig,
     monkeypatch: pytest.MonkeyPatch,
@@ -368,7 +612,7 @@ def test_get_episode_returns_split_relative_compact_tree(
 
         episode = provider.get_episode(0, split="train")
 
-        for group_name, group_signals in provider.signal_data.items():
+        for group_name, group_signals in provider._signal_data.items():
             for signal_name, source_values in group_signals.items():
                 values = episode[group_name][signal_name]
                 assert values.dtype == np.float32
@@ -440,15 +684,15 @@ def test_memory_and_disk_storage_have_identical_trees_and_values(
         assert cache_path.is_dir()
         assert all(
             not isinstance(values, np.memmap)
-            for group_signals in memory.signal_data.values()
+            for group_signals in memory._signal_data.values()
             for values in group_signals.values()
         )
         assert all(
             isinstance(values, np.memmap)
-            for group_signals in disk.signal_data.values()
+            for group_signals in disk._signal_data.values()
             for values in group_signals.values()
         )
-        _assert_same_tree_and_values(memory.signal_data, disk.signal_data)
+        _assert_same_tree_and_values(memory._signal_data, disk._signal_data)
         _assert_same_tree_and_values(
             memory.get_episode(0, split="train"),
             disk.get_episode(0, split="train"),
@@ -504,7 +748,7 @@ def test_profile_cache_invalidates_when_source_csv_changes(
     agent_configs, profile_data = mixed_config
     first = _build_provider(mixed_config, data_storage="memory")
     first_cache_path = first.profile_cache_path
-    first_value = float(first.signal_data["demand"]["demand"][0, 0])
+    first_value = float(first._signal_data["demand"]["demand"][0, 0])
     first.close()
 
     demand_path = Path(profile_data["path"]) / "demand.csv"
@@ -523,9 +767,107 @@ def test_profile_cache_invalidates_when_source_csv_changes(
         assert second.profile_cache_hit is False
         assert second.profile_cache_path != first_cache_path
         assert second.profile_cache_path.is_dir()
-        assert float(second.signal_data["demand"]["demand"][0, 0]) != first_value
+        assert float(second._signal_data["demand"]["demand"][0, 0]) != first_value
     finally:
         second.close()
+
+
+def test_dataset_identity_is_portable_while_cache_key_is_local(
+    tmp_path: Path,
+) -> None:
+    source_root = tmp_path / "source"
+    copied_root = tmp_path / "copied"
+    source_root.mkdir()
+    source_config = _make_config(source_root)
+    copied_config = _copy_dataset(source_root, copied_root)
+
+    source = _build_provider(source_config)
+    copied = _build_provider(copied_config)
+    (source_root / "demand.csv").touch()
+    retouched = _build_provider(source_config)
+    try:
+        assert source.dataset_identity == copied.dataset_identity
+        assert source.dataset_identity == retouched.dataset_identity
+        assert source.dataset_identity == DatasetIdentity(
+            dataset_id="provider-test-data",
+            content_sha256=source.dataset_identity.content_sha256,
+            portable=True,
+        )
+        assert len(source.dataset_identity.content_sha256) == 64
+        assert source.cache_key != copied.cache_key
+        assert source.cache_key != retouched.cache_key
+        assert source.profile_cache_path.name == source.cache_key
+        assert copied.profile_cache_path.name == copied.cache_key
+    finally:
+        source.close()
+        copied.close()
+        retouched.close()
+
+
+@pytest.mark.parametrize(
+    "changed_file",
+    ("manifest.json", "agent.csv", "demand.csv", "solar.csv", "heat_pump.csv"),
+)
+def test_dataset_content_hash_covers_manifest_and_every_required_csv(
+    tmp_path: Path,
+    changed_file: str,
+) -> None:
+    source_root = tmp_path / "source"
+    changed_root = tmp_path / "changed"
+    source_root.mkdir()
+    source_config = _make_config(source_root)
+    changed_config = _copy_dataset(source_root, changed_root)
+    changed_path = changed_root / changed_file
+    changed_path.write_bytes(changed_path.read_bytes() + b"\n")
+
+    source = _build_provider(source_config)
+    changed = _build_provider(changed_config)
+    try:
+        assert (
+            source.dataset_identity.content_sha256
+            != changed.dataset_identity.content_sha256
+        )
+    finally:
+        source.close()
+        changed.close()
+
+
+def test_cache_hit_reuses_stored_portable_identity_without_hashing_sources(
+    mixed_config: ProviderConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    first = _build_provider(mixed_config)
+    expected_identity = first.dataset_identity
+    first.close()
+
+    def fail_source_hash(**_: object) -> None:
+        raise AssertionError("A local cache hit must not hash source CSV bytes.")
+
+    monkeypatch.setattr(
+        profile_data_module,
+        "_portable_dataset_identity",
+        fail_source_hash,
+    )
+    second = _build_provider(mixed_config)
+    try:
+        assert second.profile_cache_hit is True
+        assert second.dataset_identity == expected_identity
+    finally:
+        second.close()
+
+
+def test_cache_rejects_invalid_portable_identity_metadata(
+    mixed_config: ProviderConfig,
+) -> None:
+    provider = _build_provider(mixed_config)
+    cache_manifest = provider.profile_cache_path / "cache.json"
+    provider.close()
+    metadata = json.loads(cache_manifest.read_text(encoding="utf-8"))
+    metadata["dataset_identity"]["content_sha256"] = "NOT-A-DIGEST"
+    cache_manifest.write_text(json.dumps(metadata), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="lowercase SHA-256"):
+        _build_provider(mixed_config)
 
 
 def test_profile_cache_identity_includes_target_scales(
@@ -617,7 +959,7 @@ def test_cache_publish_accepts_an_identical_concurrent_winner(
     cache_path = Path(profile_data["path"]) / "concurrent-cache"
     data = (
         provider.timeline,
-        provider.signal_data,
+        provider._signal_data,
         provider.profile_plan,
         provider.agent_layout,
         provider.device_layouts,
@@ -628,12 +970,14 @@ def test_cache_publish_accepts_an_identical_concurrent_winner(
         profile_data_module._write_profile_cache(
             cache_path=cache_path,
             data=data,
-            fingerprint="concurrent-test",
+            cache_key="concurrent-test",
+            dataset_identity=provider.dataset_identity,
         )
         profile_data_module._write_profile_cache(
             cache_path=cache_path,
             data=data,
-            fingerprint="concurrent-test",
+            cache_key="concurrent-test",
+            dataset_identity=provider.dataset_identity,
         )
         assert (cache_path / "cache.json").is_file()
     finally:
@@ -751,7 +1095,7 @@ def test_training_normalization_uses_only_training_episode_ids(
         assert set(train_ids).isdisjoint(test_ids)
 
         source_rows = provider.agent_layout["source_indices"]
-        import_profiles = provider.signal_data["agent"]["import_price"]
+        import_profiles = provider._signal_data["agent"]["import_price"]
         # Selected training data is float32 (A, N_train * T).
         selected_training_values = np.concatenate(
             [
@@ -888,6 +1232,8 @@ def test_training_provider_allows_validation_but_rejects_test(
     )
     try:
         assert provider.get_split_episode_count("validation") == 1
+        assert set(provider.splits) == {"train", "validation"}
+        assert not hasattr(provider, "signal_data")
         validation_episode = provider.get_episode(0, split="validation")
         assert validation_episode["agent"]["import_price"].dtype == np.float32
 
@@ -897,6 +1243,64 @@ def test_training_provider_allows_validation_but_rejects_test(
             provider.get_normalization_stats("validation")
     finally:
         provider.close()
+
+
+def test_explicit_split_ids_preserve_locked_membership(
+    mixed_config: ProviderConfig,
+) -> None:
+    agent_configs, profile_data = mixed_config
+    locked_splits = {
+        "train": [2],
+        "validation": [0],
+        "test": [1],
+    }
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
+        profile_data=profile_data,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=1 / 3,
+        validation_prop=1 / 3,
+        seed=23,
+        data_storage="memory",
+        split_episode_ids=locked_splits,
+    )
+    try:
+        assert provider.splits == {
+            name: tuple(block_ids)
+            for name, block_ids in locked_splits.items()
+        }
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize(
+    "locked_splits",
+    [
+        {"train": [0], "validation": [1], "test": [1]},
+        {"train": [0], "validation": [], "test": [1, 2]},
+        {"train": [0], "validation": [1], "test": [3]},
+    ],
+)
+def test_explicit_split_ids_reject_overlap_count_or_range_errors(
+    mixed_config: ProviderConfig,
+    locked_splits: dict[str, list[int]],
+) -> None:
+    agent_configs, profile_data = mixed_config
+    with pytest.raises(ValueError, match="episodes|exactly once"):
+        GrainEpisodeProvider(
+            agent_configs=agent_configs,
+            profile_requirements=build_profile_requirements(agent_configs),
+            profile_data=profile_data,
+            episode_length=4,
+            episodes_per_batch=1,
+            test_prop=1 / 3,
+            validation_prop=1 / 3,
+            seed=23,
+            data_storage="memory",
+            split_episode_ids=locked_splits,
+        )
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,7 @@ import math
 from numbers import Real
 import operator
 from types import TracebackType
+from collections.abc import Mapping, Sequence
 from typing import Any, TypeAlias
 
 import chex
@@ -23,9 +24,16 @@ from .profile_data import (
     load_cached_profile_data,
 )
 from .profile_schema import ProfileRequirement, ResolvedProfilePlan
+from .scenario import (
+    DatasetIdentity,
+    Episode,
+    EpisodeBatch,
+    EpisodeMetadata,
+    ScenarioBatch,
+    ScenarioSnapshot,
+)
 
 
-EpisodeBatch: TypeAlias = dict[str, dict[str, chex.Array]]
 AgentStructureSignature: TypeAlias = tuple[str, ...]
 DeviceStructureSignature: TypeAlias = tuple[tuple[str, str, str, float], ...]
 
@@ -57,6 +65,170 @@ def _require_non_negative_integer(value: object, name: str) -> int:
     if integer < 0:
         raise ValueError(f"{name} must be non-negative.")
     return int(integer)
+
+
+def _require_positive_integer(value: object, name: str) -> int:
+    integer = _require_non_negative_integer(value, name)
+    if integer == 0:
+        raise ValueError(f"{name} must be positive.")
+    return integer
+
+
+def _require_bool(value: object, name: str) -> bool:
+    if type(value) is not bool:
+        raise TypeError(f"{name} must be bool, not {value!r}.")
+    return value
+
+
+class ScenarioIterator:
+    """Grain-backed iterator with an explicit, resumable episode-ID schedule."""
+
+    def __init__(
+        self,
+        provider: GrainEpisodeProvider,
+        snapshot: ScenarioSnapshot,
+    ) -> None:
+        provider._ensure_open()
+        self._provider = provider
+        self._closed = False
+        self._grain_iterator = None
+        self._restore_fields(snapshot)
+        self._start_grain_reader()
+        provider._scenario_iterators.add(self)
+
+    def _restore_fields(self, snapshot: ScenarioSnapshot) -> None:
+        if type(snapshot) is not ScenarioSnapshot:
+            raise TypeError("snapshot must be a ScenarioSnapshot.")
+        self.split = self._provider._validate_split(snapshot.split)
+        self.batch_size = _require_positive_integer(
+            snapshot.batch_size, "snapshot.batch_size"
+        )
+        self.seed = _require_non_negative_integer(
+            snapshot.seed, "snapshot.seed"
+        )
+        self.shuffle = _require_bool(snapshot.shuffle, "snapshot.shuffle")
+        self.repeat = _require_bool(snapshot.repeat, "snapshot.repeat")
+        self.cursor = _require_non_negative_integer(
+            snapshot.cursor, "snapshot.cursor"
+        )
+        self.repeat_count = _require_non_negative_integer(
+            snapshot.repeat_count, "snapshot.repeat_count"
+        )
+
+        if type(snapshot.order) is not tuple or not snapshot.order:
+            raise ValueError("snapshot.order must be a non-empty tuple.")
+        order = tuple(
+            _require_non_negative_integer(block_id, "snapshot.order item")
+            for block_id in snapshot.order
+        )
+        split_ids = self._provider.get_split_episode_ids(self.split)
+        if len(order) != len(set(order)) or set(order) != set(split_ids):
+            raise ValueError(
+                "snapshot.order must be a permutation of the selected split IDs."
+            )
+        if self.repeat and self.cursor >= len(order):
+            raise ValueError(
+                "A repeating snapshot cursor must index snapshot.order."
+            )
+        elif self.cursor > len(order):
+            raise ValueError(
+                "A finite snapshot cursor cannot exceed snapshot.order length."
+            )
+        if not self.repeat and self.repeat_count != 0:
+            raise ValueError("A finite snapshot must have repeat_count=0.")
+        self.order = order
+
+    def _start_grain_reader(self) -> None:
+        if not self.repeat and self.cursor == len(self.order):
+            return
+
+        if self.repeat:
+            scheduled_ids = (
+                self.order[self.cursor :] + self.order[: self.cursor]
+            )
+        else:
+            scheduled_ids = self.order[self.cursor :]
+
+        source = GrainEpisodeDataSource(
+            signal_data=self._provider._signal_data,
+            episode_length=self._provider.episode_length,
+            episode_ids=np.asarray(scheduled_ids, dtype=np.int32),
+        )
+        dataset = grain.MapDataset.source(source)
+        if self.repeat:
+            dataset = dataset.repeat()
+        dataset = dataset.batch(
+            self.batch_size,
+            drop_remainder=self.repeat,
+        )
+        # Grain receives a pre-batched small ID schedule, then prefetches one
+        # complete float32 (B, P_group, T) profile tree.
+        iter_dataset = dataset.to_iter_dataset(
+            grain.ReadOptions(num_threads=1, prefetch_buffer_size=1)
+        )
+        self._grain_iterator = iter(iter_dataset)
+
+    def __iter__(self) -> ScenarioIterator:
+        return self
+
+    def __next__(self) -> ScenarioBatch:
+        if self._closed:
+            raise RuntimeError("The scenario iterator is closed.")
+        self._provider._ensure_open()
+        if not self.repeat and self.cursor == len(self.order):
+            raise StopIteration
+        assert self._grain_iterator is not None
+
+        row_count = (
+            self.batch_size
+            if self.repeat
+            else min(self.batch_size, len(self.order) - self.cursor)
+        )
+        positions = (
+            self.cursor + np.arange(row_count, dtype=np.int64)
+        ) % len(self.order)
+        block_ids = tuple(self.order[int(position)] for position in positions)
+        raw_batch = next(self._grain_iterator)
+        profiles = self._provider._convert_raw_batch(raw_batch, row_count)
+        metadata = tuple(
+            self._provider._metadata_for_block_id(block_id)
+            for block_id in block_ids
+        )
+
+        next_cursor = self.cursor + row_count
+        if self.repeat:
+            self.repeat_count += next_cursor // len(self.order)
+            self.cursor = next_cursor % len(self.order)
+        else:
+            self.cursor = next_cursor
+        return ScenarioBatch(profiles=profiles, metadata=metadata)
+
+    def snapshot(self) -> ScenarioSnapshot:
+        """Return only the lightweight schedule state, never the Grain reader."""
+        if self._closed:
+            raise RuntimeError("The scenario iterator is closed.")
+        return ScenarioSnapshot(
+            split=self.split,
+            order=self.order,
+            cursor=self.cursor,
+            repeat_count=self.repeat_count,
+            batch_size=self.batch_size,
+            seed=self.seed,
+            shuffle=self.shuffle,
+            repeat=self.repeat,
+        )
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        iterator = self._grain_iterator
+        self._grain_iterator = None
+        if iterator is not None:
+            close = getattr(iterator, "close", None)
+            if close is not None:
+                close()
+        self._provider._scenario_iterators.discard(self)
 
 
 class BaseEpisodeProvider:
@@ -205,6 +377,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         seed: int = 42,
         data_storage: str = "auto",
         allowed_splits: tuple[str, ...] = SPLIT_NAMES,
+        split_episode_ids: Mapping[str, Sequence[int]] | None = None,
     ) -> None:
         super().__init__(allowed_splits=allowed_splits)
         if type(episode_length) is not int or episode_length <= 0:
@@ -234,8 +407,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self.seed = seed
         self.requested_data_storage = data_storage
         self._closed = False
-        self._iterator = None
-        self.signal_data: CompactProfileData = {}
+        self._iterator: ScenarioIterator | None = None
+        self._scenario_iterators: set[ScenarioIterator] = set()
+        self._signal_data: CompactProfileData = {}
         self._split_sources: dict[str, GrainEpisodeDataSource] = {}
 
         cached_profiles = load_cached_profile_data(
@@ -254,7 +428,13 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         ) = cached_profiles["data"]
         self.profile_cache_path = cached_profiles["path"]
         self.profile_cache_hit = cached_profiles["hit"]
-        self.signal_data = loaded_signal_data
+        self.cache_key = cached_profiles["cache_key"]
+        self.dataset_root = cached_profiles["dataset_root"]
+        self.dataset_identity: DatasetIdentity = cached_profiles[
+            "dataset_identity"
+        ]
+        self.dataset_manifest_step = cached_profiles["manifest_step"]
+        self._signal_data = loaded_signal_data
         flat_devices = flatten_config_devices(agent_configs)
         self.agent_signature = tuple(
             agent_config["agent_name"]
@@ -282,6 +462,21 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             )
 
         self.num_episode_blocks = num_steps // self.episode_length
+        self._episode_metadata_by_block_id = tuple(
+            EpisodeMetadata(
+                source_block_id=block_id,
+                timeline_start=int(
+                    self.timeline[block_id * self.episode_length]
+                ),
+                timeline_end=int(
+                    self.timeline[
+                        (block_id + 1) * self.episode_length - 1
+                    ]
+                ),
+                manifest_step=self.dataset_manifest_step,
+            )
+            for block_id in range(self.num_episode_blocks)
+        )
         self.passive_net_max_abs_by_agent = cached_profiles[
             "passive_net_max_abs_by_agent"
         ]
@@ -290,7 +485,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         ]
         self.compact_bytes = sum(
             int(values.nbytes)
-            for group_signals in self.signal_data.values()
+            for group_signals in self._signal_data.values()
             for values in group_signals.values()
         )
         self.episode_batch_bytes = sum(
@@ -298,7 +493,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             * self.episode_length
             * int(values.shape[0])
             * np.dtype(np.float32).itemsize
-            for group_signals in self.signal_data.values()
+            for group_signals in self._signal_data.values()
             for values in group_signals.values()
         )
         self.data_storage = self._resolve_data_storage(
@@ -316,21 +511,26 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                     )
                     for signal_name, values in group_signals.items()
                 }
-                for group_name, group_signals in self.signal_data.items()
+                for group_name, group_signals in self._signal_data.items()
             }
-            self._close_memmaps(self.signal_data)
-            self.signal_data = memory_signal_data
-            for group_signals in self.signal_data.values():
+            self._close_memmaps(self._signal_data)
+            self._signal_data = memory_signal_data
+            for group_signals in self._signal_data.values():
                 for values in group_signals.values():
                     values.setflags(write=False)
 
         self.rng = np.random.default_rng(self.seed)
-        self._split_epoch_blocks = self.build_split_epoch_blocks(
-            num_episode_blocks=self.num_episode_blocks,
-            test_prop=self.test_prop,
-            validation_prop=self.validation_prop,
-            rng=self.rng,
-        )
+        if split_episode_ids is None:
+            self._split_epoch_blocks = self.build_split_epoch_blocks(
+                num_episode_blocks=self.num_episode_blocks,
+                test_prop=self.test_prop,
+                validation_prop=self.validation_prop,
+                rng=self.rng,
+            )
+        else:
+            self._split_epoch_blocks = self._validate_explicit_splits(
+                split_episode_ids
+            )
         if self.test_prop > 0.0 and not self._split_epoch_blocks["test"].size:
             raise ValueError(
                 f"test_prop={self.test_prop} produces no test episodes from "
@@ -346,13 +546,58 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             )
         self._split_sources = {
             split: GrainEpisodeDataSource(
-                signal_data=self.signal_data,
+                signal_data=self._signal_data,
                 episode_length=self.episode_length,
                 episode_ids=block_ids,
             )
             for split, block_ids in self._split_epoch_blocks.items()
         }
         self._normalization_stats = self._build_normalization_stats()
+
+    def _validate_explicit_splits(
+        self,
+        split_episode_ids: Mapping[str, Sequence[int]],
+    ) -> dict[str, np.ndarray]:
+        """Validate one exact split assignment against this dataset/config."""
+        if not isinstance(split_episode_ids, Mapping) or set(
+            split_episode_ids
+        ) != set(SPLIT_NAMES):
+            raise ValueError(
+                f"split_episode_ids must contain exactly {SPLIT_NAMES}."
+            )
+        expected_counts = {
+            "test": int(np.floor(self.num_episode_blocks * self.test_prop)),
+            "validation": int(
+                np.floor(self.num_episode_blocks * self.validation_prop)
+            ),
+        }
+        expected_counts["train"] = self.num_episode_blocks - sum(
+            expected_counts.values()
+        )
+        splits: dict[str, np.ndarray] = {}
+        for split in SPLIT_NAMES:
+            values = tuple(split_episode_ids[split])
+            if any(type(value) is not int for value in values):
+                raise TypeError(
+                    f"split_episode_ids[{split!r}] must contain integers."
+                )
+            if len(values) != expected_counts[split]:
+                raise ValueError(
+                    f"split_episode_ids[{split!r}] has {len(values)} episodes; "
+                    f"expected {expected_counts[split]}."
+                )
+            splits[split] = np.asarray(values, dtype=np.int32)
+
+        all_ids = tuple(
+            block_id
+            for split in SPLIT_NAMES
+            for block_id in splits[split].tolist()
+        )
+        if sorted(all_ids) != list(range(self.num_episode_blocks)):
+            raise ValueError(
+                "split_episode_ids must assign every episode exactly once."
+            )
+        return splits
 
     @staticmethod
     def _resolve_data_storage(requested_storage: str, compact_bytes: int) -> str:
@@ -382,42 +627,97 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             raise ValueError(f"The {split_name} split contains no episodes.")
         if split_ids.size > 1:
             self.rng.shuffle(split_ids)
-
-        source = GrainEpisodeDataSource(
-            signal_data=self.signal_data,
-            episode_length=self.episode_length,
-            episode_ids=split_ids,
+        snapshot = ScenarioSnapshot(
+            split=split_name,
+            order=tuple(int(block_id) for block_id in split_ids),
+            cursor=0,
+            repeat_count=0,
+            batch_size=self.episodes_per_batch,
+            seed=self.seed,
+            shuffle=True,
+            repeat=True,
         )
-        dataset = grain.MapDataset.source(source)
-        # Grain 0.2 global shuffle computes an expensive index permutation for
-        # every repeated record. Shuffle once per iterator instead; training
-        # aggregates vmapped rows, so their order does not affect the batch loss.
-        dataset = dataset.repeat()
-        dataset = dataset.batch(
-            self.episodes_per_batch,
-            drop_remainder=True,
-        )
-        # Each prefetched record is now one complete compact episode batch.
-        read_options = grain.ReadOptions(
-            num_threads=1,
-            prefetch_buffer_size=1,
-        )
-        iter_dataset = dataset.to_iter_dataset(read_options)
-        self._iterator = iter(iter_dataset)
+        self._iterator = ScenarioIterator(self, snapshot)
 
     def __next__(self) -> EpisodeBatch:
         self._ensure_open()
         if self._iterator is None:
             raise RuntimeError("Call iter(provider) before requesting an episode batch.")
 
-        raw_batch = next(self._iterator)
+        return next(self._iterator).profiles
+
+    def batches(
+        self,
+        *,
+        split: str,
+        batch_size: int,
+        seed: int,
+        shuffle: bool,
+        repeat: bool,
+    ) -> ScenarioIterator:
+        """Create one explicit ID schedule and its Grain-backed batch reader."""
+        split_name = self._validate_split(split)
+        batch_size = _require_positive_integer(batch_size, "batch_size")
+        seed = _require_non_negative_integer(seed, "seed")
+        shuffle = _require_bool(shuffle, "shuffle")
+        repeat = _require_bool(repeat, "repeat")
+        order = np.asarray(
+            self.get_split_episode_ids(split_name), dtype=np.int32
+        )
+        if order.size == 0:
+            raise ValueError(f"The {split_name} split contains no episodes.")
+        if shuffle and order.size > 1:
+            np.random.default_rng(seed).shuffle(order)
+        snapshot = ScenarioSnapshot(
+            split=split_name,
+            order=tuple(int(block_id) for block_id in order),
+            cursor=0,
+            repeat_count=0,
+            batch_size=batch_size,
+            seed=seed,
+            shuffle=shuffle,
+            repeat=repeat,
+        )
+        return ScenarioIterator(self, snapshot)
+
+    def snapshot(self) -> ScenarioSnapshot:
+        """Snapshot the default iterator used by ``iter(provider)``."""
+        self._ensure_open()
+        if self._iterator is None:
+            raise RuntimeError("Call iter(provider) before taking a snapshot.")
+        return self._iterator.snapshot()
+
+    def restore_batches(
+        self,
+        snapshot: ScenarioSnapshot,
+    ) -> ScenarioIterator:
+        """Restore an explicit iterator without replacing the default reader."""
+        self._ensure_open()
+        if type(snapshot) is not ScenarioSnapshot:
+            raise TypeError("snapshot must be a ScenarioSnapshot.")
+        return ScenarioIterator(self, snapshot)
+
+    def restore(self, snapshot: ScenarioSnapshot) -> ScenarioIterator:
+        """Replace the default iterator with the exact saved ID schedule state."""
+        self._ensure_open()
+        self._close_iterator()
+        self._iterator = self.restore_batches(snapshot)
+        self.split = self._iterator.split
+        return self._iterator
+
+    def _convert_raw_batch(
+        self,
+        raw_batch: CompactEpisode,
+        batch_size: int,
+    ) -> EpisodeBatch:
+        """Validate and transfer one compact Grain batch to the JAX device."""
         batch: EpisodeBatch = {}
-        for group_name, group_signals in self.signal_data.items():
+        for group_name, group_signals in self._signal_data.items():
             batch[group_name] = {}
             for signal_name, source_values in group_signals.items():
                 values = np.asarray(raw_batch[group_name][signal_name])
                 expected_shape = (
-                    self.episodes_per_batch,
+                    batch_size,
                     int(source_values.shape[0]),
                     self.episode_length,
                 )
@@ -453,12 +753,134 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for group_name, group_signals in episode.items()
         }
 
+    def get(self, *, split: str, index: int) -> Episode:
+        """Return one split-relative episode and its real source metadata."""
+        return Episode(
+            profiles=self.get_episode(index, split),
+            metadata=self.get_episode_metadata(index, split),
+        )
+
+    def contiguous(
+        self,
+        *,
+        split: str,
+        start: int,
+        count: int,
+    ) -> ScenarioBatch:
+        """Return a chronological window or reject a split gap explicitly.
+
+        ``start`` is an offset into the selected split after sorting episodes by
+        their real timeline start. The method never clamps or wraps.
+        """
+        split_name = self._validate_split(split)
+        start_index = _require_non_negative_integer(start, "start")
+        episode_count = _require_positive_integer(count, "count")
+        split_ids = self._split_epoch_blocks[split_name]
+        ordered_ids = sorted(
+            (int(block_id) for block_id in split_ids),
+            key=lambda block_id: self._metadata_for_block_id(
+                block_id
+            ).timeline_start,
+        )
+        end_index = start_index + episode_count
+        if end_index > len(ordered_ids):
+            raise IndexError(
+                f"Chronological window [{start_index}, {end_index}) exceeds "
+                f"the {split_name} split size {len(ordered_ids)}."
+            )
+        selected_ids = ordered_ids[start_index:end_index]
+        metadata = tuple(
+            self._metadata_for_block_id(block_id)
+            for block_id in selected_ids
+        )
+        for previous, current in zip(metadata, metadata[1:], strict=False):
+            if (
+                current.manifest_step != previous.manifest_step
+                or current.timeline_start
+                != previous.timeline_end + previous.manifest_step
+            ):
+                raise ValueError(
+                    "Selected episodes are not contiguous on the manifest "
+                    "timeline."
+                )
+
+        positions = {
+            int(block_id): index for index, block_id in enumerate(split_ids)
+        }
+        episodes = [
+            self.get_episode(positions[block_id], split_name)
+            for block_id in selected_ids
+        ]
+        profiles = {
+            group_name: {
+                signal_name: jnp.asarray(
+                    np.stack(
+                        [
+                            episode[group_name][signal_name]
+                            for episode in episodes
+                        ],
+                        axis=0,
+                    ),
+                    dtype=jnp.float32,
+                )
+                for signal_name in episodes[0][group_name]
+            }
+            for group_name in episodes[0]
+        }
+        return ScenarioBatch(profiles=profiles, metadata=metadata)
+
+    def get_episode_metadata(
+        self,
+        split_index: int,
+        split: str = "test",
+    ) -> EpisodeMetadata:
+        """Return real inclusive timeline bounds for one split-relative row."""
+        self._ensure_open()
+        split_name = self._validate_split(split)
+        split_index = _require_non_negative_integer(
+            split_index, "split_index"
+        )
+        split_ids = self._split_epoch_blocks[split_name]
+        if split_index >= int(split_ids.size):
+            raise IndexError(f"Episode index out of range: {split_index}")
+        return self._metadata_for_block_id(int(split_ids[split_index]))
+
+    def _metadata_for_block_id(self, block_id: int) -> EpisodeMetadata:
+        return self._episode_metadata_by_block_id[block_id]
+
     def get_split_episode_ids(self, split: str = "train") -> tuple[int, ...]:
         """Return immutable global episode-block IDs for one data split."""
         split_name = self._validate_split(split)
         return tuple(
             int(block_id) for block_id in self._split_epoch_blocks[split_name]
         )
+
+    @property
+    def splits(self) -> dict[str, tuple[int, ...]]:
+        """Return memberships for splits allowed by this runtime purpose."""
+        return {
+            split: tuple(int(block_id) for block_id in block_ids)
+            for split, block_ids in self._split_epoch_blocks.items()
+            if split in self.allowed_splits
+        }
+
+    @property
+    def profile_shapes(self) -> dict[str, dict[str, tuple[int, ...]]]:
+        """Expose profile shapes without exposing held-out signal values."""
+        return {
+            group_name: {
+                signal_name: tuple(int(size) for size in values.shape)
+                for signal_name, values in group_signals.items()
+            }
+            for group_name, group_signals in self._signal_data.items()
+        }
+
+    def _dataset_splits(self) -> dict[str, tuple[int, ...]]:
+        """Return complete split identity only to provenance construction."""
+        return {
+            split: tuple(int(block_id) for block_id in block_ids)
+            for split, block_ids in self._split_epoch_blocks.items()
+        }
 
     def _passive_net_demand_block(
         self,
@@ -473,7 +895,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             layout = self.device_layouts.get(group_name)
             if layout is None:
                 continue
-            values = self.signal_data[group_name][group_name][
+            values = self._signal_data[group_name][group_name][
                 layout["source_indices"], start:end
             ]
             with np.errstate(over="ignore", invalid="ignore"):
@@ -501,7 +923,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             net_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
             net_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
             agent_source_indices = self.agent_layout["source_indices"]
-            agent_signals = self.signal_data[AGENT_DATA_GROUP]
+            agent_signals = self._signal_data[AGENT_DATA_GROUP]
             hp_layout = self.device_layouts.get("heat_pump")
             num_heat_pumps = (
                 0 if hp_layout is None else len(hp_layout["device_indices"])
@@ -540,7 +962,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
 
                 if hp_layout is not None:
-                    outdoor_temp = self.signal_data["heat_pump"]["outdoor_temp"][
+                    outdoor_temp = self._signal_data["heat_pump"]["outdoor_temp"][
                         :, start:end
                     ]
                     assert hp_source_min is not None
@@ -596,9 +1018,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         iterator = self._iterator
         self._iterator = None
         if iterator is not None:
-            close = getattr(iterator, "close", None)
-            if close is not None:
-                close()
+            iterator.close()
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -610,9 +1030,11 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             return
         self._closed = True
         self._close_iterator()
+        for iterator in tuple(self._scenario_iterators):
+            iterator.close()
         self._split_sources.clear()
-        self._close_memmaps(self.signal_data)
-        self.signal_data.clear()
+        self._close_memmaps(self._signal_data)
+        self._signal_data.clear()
 
     def __enter__(self) -> GrainEpisodeProvider:
         self._ensure_open()
