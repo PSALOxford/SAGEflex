@@ -177,39 +177,24 @@ The port can be overridden with the `PORT` environment variable:
 PORT=9000 ./ci/preview_docs.sh
 ```
 
-## Preparing a release
+## Internal release readiness
 
-1. Update the version in `pyproject.toml` and `docs/conf.py` to the new version
-   string (e.g. `0.2.0`).
+SAGEflex is currently internal research software. Do not push a release tag,
+create a public release, upload a distribution, or synchronize an experiment
+to an external service unless the project owner gives explicit authorization.
 
-2. Commit the version bump:
+The `Internal release checks` workflow and the equivalent local commands only
+test and build the package. They have no publish job, artifact-upload step, or
+package-index credentials:
 
-   ```shell
-   git commit -m "Bump version to 0.2.0"
-   ```
+```shell
+bash ci/tests.sh
+uv build
+```
 
-3. Tag the commit and push both the commit and the tag:
-
-   ```shell
-   git tag v0.2.0
-   git push origin main --tags
-   ```
-
-   Pushing a `v*` tag triggers the **Publish to TestPyPI** workflow automatically.
-   Check the Actions tab to confirm it completes successfully and that the package
-   installs cleanly from TestPyPI before proceeding.
-
-4. Create a GitHub release from the tag:
-
-   ```shell
-   gh release create v0.2.0 --title "v0.2.0" --generate-notes
-   ```
-
-   `--generate-notes` populates the release body with an auto-generated changelog
-   based on merged pull requests since the previous release. Edit the release on
-   GitHub afterwards if you want to add a summary or highlight breaking changes.
-
-5. When ready to publish to PyPI, manually dispatch the **Publish to PyPI** workflow.
+Keep the version in `pyproject.toml` and `docs/conf.py` aligned when preparing a
+local candidate. Public release instructions will be added only when the
+repository is approved for publication.
 
 ## Updating dependencies
 
