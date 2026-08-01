@@ -6,8 +6,11 @@ from dataclasses import dataclass, fields, replace
 import math
 from typing import Literal, TYPE_CHECKING
 
+import numpy as np
+
 from .logic import DEFAULT_ENV_LOGIC
-from .env_blocks import BlockBattery, BlockGen, BlockHeatPump, BlockNetworkSimple
+from .env_blocks import BlockBattery, BlockGen, BlockHeatPump
+from .networks.copper_plate import CopperPlateBackend
 
 if TYPE_CHECKING:
     from .hems import HEMS
@@ -33,11 +36,11 @@ class DifferentiabilitySignature:
     reason: str | None = None
 
 
-HEMS_V0_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
-    certification_id="HEMS-v0/action-v1",
+HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
+    certification_id="hems-copper-plate/action-v2",
     status="certified",
     environment="HEMS-v0",
-    network="BlockNetworkSimple",
+    network="CopperPlateBackend",
     action_type="continuous",
     environment_logic="DEFAULT_ENV_LOGIC",
     supported_device_types=("demand", "solar", "battery", "heat_pump", "gen"),
@@ -54,46 +57,151 @@ HEMS_V0_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
     ),
     input_domain=(
         "finite actions within each continuous action space",
-        "fixed finite profiles, initial state, and environment parameters",
+        "the exact certified four-step profile fixture",
+        "the built-in reset state and exact certified environment parameters",
     ),
     dtype="float32",
     nonsmooth_operations=("abs", "clip", "maximum", "relu"),
 )
 
 DISTNET_V0_DIFFERENTIABILITY = replace(
-    HEMS_V0_ACTION_DIFFERENTIABILITY,
+    HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
     certification_id="DistNet-v0/pending",
     status="pending",
     environment="DistNet-v0",
-    network="BlockNetwork",
+    network="DistributionBackend",
     reason="The nonlinear distribution power-flow derivative path is pending.",
 )
 
 TRANSDISTNET_V0_DIFFERENTIABILITY = replace(
-    HEMS_V0_ACTION_DIFFERENTIABILITY,
+    HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
     certification_id="TransDistNet-v0/pending",
     status="pending",
     environment="TransDistNet-v0",
-    network="BlockNetwork+BlockTransmissionNetwork",
+    network="TransmissionDistributionBackend",
     reason="The coupled distribution/transmission derivative path is pending.",
 )
 
 
+# This is the resolved ``device_configs`` tuple from the only fleet whose full
+# action Jacobian is retained as evidence. Keeping it readable makes certificate
+# scope changes deliberate and reviewable instead of hiding them in a hash.
+_CERTIFIED_HEMS_DEVICE_CONFIGS = (
+    (("device_name", "demand"), ("peak_power_kW", 3.0), ("type", "demand")),
+    (("device_name", "solar"), ("peak_power_kW", 1.0), ("type", "solar")),
+    (
+        ("action_dim", 1),
+        ("action_nbins", 5),
+        ("action_type", "continuous"),
+        ("capacity", 20.0),
+        ("device_name", "battery"),
+        ("end_soc_target", 5.0),
+        ("max_power", 5.0),
+        ("nonlinear_eff_mode", False),
+        ("sim_real", "real"),
+        ("type", "battery"),
+    ),
+    (
+        ("action_dim", 1),
+        ("action_nbins", 5),
+        ("action_type", "continuous"),
+        ("device_name", "heat_pump"),
+        ("p_rated", 4.0),
+        ("theta_r", 20.0),
+        ("type", "heat_pump"),
+    ),
+    (
+        ("action_dim", 1),
+        ("action_nbins", 5),
+        ("action_type", "continuous"),
+        ("device_name", "generator"),
+        ("p_max", 5.0),
+        ("p_min", 0.0),
+        ("ramp_down", 0.1),
+        ("ramp_up", 0.1),
+        ("type", "gen"),
+    ),
+)
+
+_CERTIFIED_HEMS_PROFILES = {
+    "agent": {
+        "import_price": np.full((1, 4), 0.2, dtype=np.float32),
+        "export_price": np.full((1, 4), 0.1, dtype=np.float32),
+    },
+    "demand": {
+        "demand": np.full((1, 4), 1.0, dtype=np.float32),
+    },
+    "solar": {
+        "solar": np.full((1, 4), 1.0, dtype=np.float32),
+    },
+    "heat_pump": {
+        "outdoor_temp": np.full((1, 4), 15.0, dtype=np.float32),
+    },
+}
+
+
+def _resolved_device_configs(env: HEMS) -> tuple[tuple[tuple[str, object], ...], ...]:
+    """Return the scalar resolved config representation used by the fixture."""
+    return tuple(
+        tuple(sorted((str(key), value) for key, value in config.items()))
+        for config in env.device_configs
+    )
+
+
 def _numeric_field_reasons(owner: str, value: object) -> list[str]:
-    """Validate scalar numeric dataclass fields used by certified equations."""
+    """Validate numeric dataclass fields used by certified equations."""
     reasons: list[str] = []
     for field in fields(value):
         field_value = getattr(value, field.name)
         if isinstance(field_value, (str, bool)):
             continue
         try:
-            scalar = float(field_value)
+            numeric = np.asarray(field_value)
         except (TypeError, ValueError):
-            reasons.append(f"{owner}.{field.name} must be scalar")
+            reasons.append(f"{owner}.{field.name} must be numeric")
             continue
-        if not math.isfinite(scalar):
+        if not np.issubdtype(numeric.dtype, np.number):
+            reasons.append(f"{owner}.{field.name} must be numeric")
+        elif not np.all(np.isfinite(numeric)):
             reasons.append(f"{owner}.{field.name} must be finite")
     return reasons
+
+
+def _has_certified_profiles(env: HEMS) -> bool:
+    """Match every executable split to the single retained profile episode."""
+    provider = env.episode_provider
+    checked_episode = False
+    for split in ("train", "validation", "test"):
+        if split not in provider.allowed_splits:
+            continue
+        try:
+            episode_count = provider.get_split_episode_count(split)
+        except (AttributeError, KeyError, PermissionError, TypeError, ValueError):
+            return False
+        # This certificate deliberately covers one fixed episode, not a value
+        # range inferred from one sample of a larger dataset.
+        if episode_count > 1:
+            return False
+        for episode_index in range(episode_count):
+            try:
+                episode = provider.get_episode(episode_index, split=split)
+            except (IndexError, KeyError, PermissionError, TypeError, ValueError):
+                return False
+            checked_episode = True
+            if set(episode) != set(_CERTIFIED_HEMS_PROFILES):
+                return False
+            for group_name, expected_signals in _CERTIFIED_HEMS_PROFILES.items():
+                actual_signals = episode[group_name]
+                if set(actual_signals) != set(expected_signals):
+                    return False
+                for signal_name, expected in expected_signals.items():
+                    actual = np.asarray(actual_signals[signal_name])
+                    if actual.dtype != np.float32 or not np.array_equal(
+                        actual,
+                        expected,
+                    ):
+                        return False
+    return checked_episode
 
 
 def hems_differentiability_signature(env: HEMS) -> DifferentiabilitySignature:
@@ -103,8 +211,9 @@ def hems_differentiability_signature(env: HEMS) -> DifferentiabilitySignature:
     reasons: list[str] = []
     if type(env) is not HEMS:
         reasons.append("environment class is not the built-in HEMS-v0")
-    if type(env.network) is not BlockNetworkSimple:
-        reasons.append("network is not exactly BlockNetworkSimple")
+    certified_backend = type(env.network_backend) is CopperPlateBackend
+    if not certified_backend:
+        reasons.append("network backend is not exactly CopperPlateBackend")
     if env.action_type != "continuous":
         reasons.append("action_type is not continuous")
     if env.env_logic is not DEFAULT_ENV_LOGIC:
@@ -114,11 +223,37 @@ def hems_differentiability_signature(env: HEMS) -> DifferentiabilitySignature:
     if env.episode_length <= 0:
         reasons.append("episode_length must be > 0")
 
-    reasons.extend(_numeric_field_reasons("network", env.network))
-    if env.network.substation_cap < 0:
-        reasons.append("network.substation_cap must be >= 0")
-    if env.network.substation_cap_reverse < 0:
-        reasons.append("network.substation_cap_reverse must be >= 0")
+    exact_fixture = (
+        env.dt == 1.0
+        and env.episode_length == 4
+        and env.num_agents == 1
+        and tuple(env.agents) == ("home",)
+        and _resolved_device_configs(env) == _CERTIFIED_HEMS_DEVICE_CONFIGS
+        and certified_backend
+        and env.network_backend.num_meters == 1
+        and env.network_backend.substation_cap_kW == 10.0
+        and env.network_backend.substation_reverse_cap_kW == 8.0
+        and type(env.env_params.capacity_scaler) is float
+        and env.env_params.capacity_scaler == 1.0
+        and type(env.env_params.solver_failure_penalty) is float
+        and env.env_params.solver_failure_penalty == 1.0
+        and _has_certified_profiles(env)
+    )
+    if not exact_fixture:
+        reasons.append(
+            "resolved fleet and static parameters do not match the certified fixture"
+        )
+
+    if certified_backend:
+        reasons.extend(
+            _numeric_field_reasons("network_backend", env.network_backend)
+        )
+        if env.network_backend.substation_cap_kW < 0:
+            reasons.append("network_backend.substation_cap_kW must be >= 0")
+        if env.network_backend.substation_reverse_cap_kW < 0:
+            reasons.append(
+                "network_backend.substation_reverse_cap_kW must be >= 0"
+            )
 
     for block_index, block in enumerate(env.all_device_instances):
         block_name = f"device[{block_index}] {type(block).__name__}"
@@ -168,9 +303,9 @@ def hems_differentiability_signature(env: HEMS) -> DifferentiabilitySignature:
                 reasons.append(f"{block_name}.{field_name} must be > 0")
 
     if not reasons:
-        return HEMS_V0_ACTION_DIFFERENTIABILITY
+        return HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY
     return replace(
-        HEMS_V0_ACTION_DIFFERENTIABILITY,
+        HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
         status="pending",
         reason="; ".join(dict.fromkeys(reasons)),
     )

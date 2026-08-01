@@ -10,18 +10,32 @@ Most grouped-agent plumbing is inherited unchanged; HEMS mainly customizes:
 
 from typing import Any
 
+import jax
 import jax.numpy as jnp
 from flax import struct
+import numpy as np
 
 from ..data.providers import BaseEpisodeProvider
 from .distnet_env import DistNetEnv, State
-from .env_base import AgentStepMetrics, DeviceStep
-from .env_blocks import BlockNetworkSimple
+from .numerics import (
+    float32_division_upper_bound as _float32_division_upper_bound,
+    float32_reduction_upper_bound as _float32_reduction_bound,
+)
 from .logic import (
     DEFAULT_ENV_LOGIC,
     EnvLogic,
+    NetworkOutput,
     NetworkStateUpdate,
-    NetworkStep,
+)
+from .networks.api import NetworkBackend, NetworkStep
+from .networks.copper_plate import (
+    CopperPlateBackend,
+    CopperPlateMeasurements,
+)
+from .networks.api import (
+    require_normal_float32,
+    require_non_negative_float,
+    require_positive_float,
 )
 from .differentiability import hems_differentiability_signature
 
@@ -36,7 +50,7 @@ class EnvParams:
     capacity_scaler: float | None = 1.0
     substation_cap: float = 10.0
     substation_cap_reverse: float = 8.0
-    overflow_penalty_coeff: float = 1.0
+    solver_failure_penalty: float = 1.0
 
 
 class HEMS(DistNetEnv):
@@ -57,9 +71,15 @@ class HEMS(DistNetEnv):
         num_devices: int,
     ) -> EnvParams:
         del network_name, num_devices
-        if env_params.capacity_scaler is not None:
-            return env_params
-        return env_params.replace(capacity_scaler=1.0)
+        capacity_scaler = (
+            1.0
+            if env_params.capacity_scaler is None
+            else require_positive_float(
+                env_params.capacity_scaler,
+                "capacity_scaler",
+            )
+        )
+        return env_params.replace(capacity_scaler=capacity_scaler)
 
     def __init__(
         self,
@@ -74,6 +94,7 @@ class HEMS(DistNetEnv):
         action_nbins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
+        network_backend: NetworkBackend | None = None,
     ):
         """
         Build the grouped-agent HEMS variant.
@@ -95,6 +116,7 @@ class HEMS(DistNetEnv):
             action_nbins=action_nbins,
             episode_provider=episode_provider,
             env_logic=env_logic,
+            network_backend=network_backend,
         )
         self.differentiability_signature = hems_differentiability_signature(self)
 
@@ -105,49 +127,108 @@ class HEMS(DistNetEnv):
         hours: int,
         dt: float,
         env_params: EnvParams,
-    ) -> tuple[type[BlockNetworkSimple], dict[str, float]]:
-        """Define the aggregate HEMS network used by the shared initializer."""
-        del network_name, network_seed
+    ) -> tuple[type[CopperPlateBackend], dict[str, float | int]]:
+        """Define the aggregate HEMS copper-plate backend."""
+        del network_name, network_seed, hours, dt
+        substation_cap = require_non_negative_float(
+            env_params.substation_cap,
+            "substation_cap",
+        )
+        substation_reverse_cap = require_non_negative_float(
+            env_params.substation_cap_reverse,
+            "substation_cap_reverse",
+        )
         network_kwargs = {
-            "substation_cap": float(
-                env_params.substation_cap * env_params.capacity_scaler
-            ),
-            "substation_cap_reverse": float(
-                env_params.substation_cap_reverse * env_params.capacity_scaler
-            ),
-            "episode_length": float(int(round(hours / dt))),
-            "overflow_penalty_coeff": float(
-                env_params.overflow_penalty_coeff
+            "num_meters": self.num_agents,
+            "substation_cap_kW": substation_cap * env_params.capacity_scaler,
+            "substation_reverse_cap_kW": (
+                substation_reverse_cap * env_params.capacity_scaler
             ),
         }
-        return BlockNetworkSimple, network_kwargs
-
-    def _network_device_indices(self) -> jnp.ndarray:
-        """Map each HEMS device to its requested or default local meter index."""
-        resolved_indices = [
-            device_idx if net_idx is None else int(net_idx)
-            for device_idx, net_idx in enumerate(self.requested_device_net_indices)
-        ]
-        return jnp.asarray(resolved_indices, dtype=jnp.int32)
+        return CopperPlateBackend, network_kwargs
 
     def _configure_global_constraint_interface(self) -> None:
         """Publish the HEMS-specific aggregate-capacity constraint names."""
-        self.global_constraint_names = ["substation"]
-        self.global_constraint_original_names = {"substation": "substation_kW"}
+        self.global_constraint_names = ["substation", "network_failure"]
+        self.global_constraint_original_names = {
+            "substation": "substation_kW",
+            "network_failure": "network_failure_flag",
+        }
 
-    def _step_network(
-        self,
-        state: State,
-        device_step: DeviceStep,
-        agent_metrics: AgentStepMetrics,
-    ) -> NetworkStep:
-        """Run the aggregate substation model for the common transition."""
-        del state, device_step
-        res_network = self.network.step(agent_metrics.net_load)
-        substation_power, _, _ = res_network.next_phys_state
+    def _validate_network_constraint_normalisations(self) -> None:
+        """Build the finite scalar used by the substation constraint."""
+        backend = self.network_backend
+        required_capacities = (
+            "substation_cap_kW",
+            "substation_reverse_cap_kW",
+        )
+        if any(not hasattr(backend, name) for name in required_capacities):
+            raise TypeError(
+                "HEMS default logic requires a backend with finite "
+                "substation_cap_kW and substation_reverse_cap_kW values."
+            )
+        cap_scale = max(
+            backend.substation_cap_kW,
+            backend.substation_reverse_cap_kW,
+            1.0e-6,
+        )
+        normalisation = require_normal_float32(
+            cap_scale * self.episode_length,
+            "HEMS substation constraint normalisation",
+        )
+        self.substation_constraint_normalisation = jnp.asarray(
+            normalisation,
+            dtype=jnp.float32,
+        )
+        margin_bound = _float32_reduction_bound(
+            np.asarray(
+                [
+                    self.network_numeric_bounds.substation_p_abs_kW,
+                    max(
+                        backend.substation_cap_kW,
+                        backend.substation_reverse_cap_kW,
+                    ),
+                ],
+                dtype=np.float32,
+            ),
+            "Maximum HEMS substation margin",
+        )
+        try:
+            _float32_division_upper_bound(
+                float(margin_bound),
+                float(normalisation),
+                "Maximum normalised HEMS substation margin",
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "Maximum normalised HEMS substation constraint must remain "
+                "finite in float32."
+            ) from exc
+
+    def standard_network_output(self, backend_step: NetworkStep) -> NetworkOutput:
+        """Apply the HEMS capacity constraint to a copper-plate solve."""
+        if not isinstance(backend_step.measurements, CopperPlateMeasurements):
+            raise TypeError(
+                "HEMS default logic requires CopperPlateMeasurements."
+            )
+        backend = self.network_backend
+        substation_power = backend_step.substation_p_kW
+        import_margin = substation_power - backend.substation_cap_kW
+        export_margin = -substation_power - backend.substation_reverse_cap_kW
+        raw_violation = jax.nn.relu(import_margin) + jax.nn.relu(export_margin)
+        raw_margin = jnp.where(
+            raw_violation > 0.0,
+            raw_violation,
+            jnp.maximum(import_margin, export_margin),
+        ).astype(jnp.float32)
+        normalisation = self.substation_constraint_normalisation
+        converged = backend_step.status.converged
+        failure_violation = jnp.logical_not(converged).astype(jnp.float32)
+        failure_margin = jnp.where(converged, -1.0, 1.0).astype(jnp.float32)
         dtype = jnp.float32
         v_const = jnp.asarray(1.0, dtype=dtype)
-        return NetworkStep(
+        return NetworkOutput(
+            backend_step=backend_step,
             state_update=NetworkStateUpdate(
                 substation_power=jnp.asarray(substation_power, dtype=dtype),
                 v_min_A=v_const,
@@ -165,28 +246,33 @@ class HEMS(DistNetEnv):
             ),
             normalised_constraints={
                 "substation": jnp.asarray(
-                    res_network.normalised_substation_power_vio, dtype=dtype
-                )
+                    raw_violation / normalisation, dtype=dtype
+                ),
+                "network_failure": failure_violation,
             },
             raw_constraints={
                 "substation_kW": jnp.asarray(
-                    res_network.raw_substation_power_vio, dtype=dtype
-                )
+                    raw_violation, dtype=dtype
+                ),
+                "network_failure_flag": failure_violation,
             },
             normalised_constraint_margins={
                 "substation": jnp.asarray(
-                    res_network.normalised_substation_power_margin,
+                    raw_margin / normalisation,
                     dtype=dtype,
-                )
+                ),
+                "network_failure": failure_margin,
             },
             raw_constraint_margins={
                 "substation_kW": jnp.asarray(
-                    res_network.raw_substation_power_margin,
+                    raw_margin,
                     dtype=dtype,
-                )
+                ),
+                "network_failure_flag": failure_margin,
             },
             constraint_applicability={
-                "substation": jnp.asarray(True, dtype=jnp.bool_)
+                "substation": converged,
+                "network_failure": jnp.asarray(True, dtype=jnp.bool_),
             },
             telemetry={},
         )

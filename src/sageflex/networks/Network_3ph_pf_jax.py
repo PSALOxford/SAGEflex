@@ -225,14 +225,23 @@ def _zbus_pf_core(
         return (k + 1, v_new, i_pq_new, dv_step, di_step)
 
     init_carry = (0, vs_initial, i_pq_init, dv_init, di_init)
-    _, v_final, _, dv_final, di_final = jax.lax.while_loop(
+    iterations, v_final, _, dv_final, di_final = jax.lax.while_loop(
         cond_fn, body_fn, init_carry
     )
 
     v_total_flat, i_slack, S_slack, i_lines_res, S_lines_res = _finalize_pf_outputs(
         v_final, Ysn, Yss, vs_pattern, line_idx_from, line_idx_to, line_Yseries
     )
-    return v_total_flat, dv_final, di_final, i_slack, S_slack, i_lines_res, S_lines_res
+    return (
+        v_total_flat,
+        dv_final,
+        di_final,
+        i_slack,
+        S_slack,
+        i_lines_res,
+        S_lines_res,
+        jnp.asarray(iterations, dtype=jnp.int32),
+    )
 
 
 def _anderson_pf_core(
@@ -306,7 +315,7 @@ def _zbus_pf_core_scan(
 
     # 2. Key difference: scan loop
     def step_fn(carry, _):
-        v_prev, i_pq_prev = carry
+        v_prev, i_pq_prev, _, _ = carry
         
         # v[k] = Z * I[k-1] + v0
         v_new = jnp.matmul(Z, i_pq_prev) + v0
@@ -318,26 +327,38 @@ def _zbus_pf_core_scan(
         dv_step = jnp.sum(jnp.abs(v_new - v_prev))
         di_step = jnp.sum(jnp.abs(i_pq_new - i_pq_prev))
         
-        return (v_new, i_pq_new), (v_new, dv_step, di_step)
+        return (v_new, i_pq_new, dv_step, di_step), None
 
-    init_carry = (vs_initial, i_pq_init)
-    
-    # Run loop
-    # We discard the trajectory (second output) to save memory if not needed, 
-    # but here we might take the final carry.
-    (v_final, i_pq_final), _ = jax.lax.scan(
-        step_fn, init_carry, None, length=min(N_iter, 20)
+    init_carry = (
+        vs_initial,
+        i_pq_init,
+        jnp.asarray(jnp.inf, dtype=vs_initial.real.dtype),
+        jnp.asarray(jnp.inf, dtype=vs_initial.real.dtype),
     )
     
-    # Metrics from final step (approx)
-    dv_final = 0.0 
-    di_final = 0.0
+    # Run loop
+    iteration_budget = min(N_iter, 20)
+    (v_final, _, dv_final, di_final), _ = jax.lax.scan(
+        step_fn,
+        init_carry,
+        None,
+        length=iteration_budget,
+    )
 
     v_total_flat, i_slack, S_slack, i_lines_res, S_lines_res = _finalize_pf_outputs(
         v_final, Ysn, Yss, vs_pattern, line_idx_from, line_idx_to, line_Yseries
     )
     
-    return v_total_flat, dv_final, di_final, i_slack, S_slack, i_lines_res, S_lines_res
+    return (
+        v_total_flat,
+        dv_final,
+        di_final,
+        i_slack,
+        S_slack,
+        i_lines_res,
+        S_lines_res,
+        jnp.asarray(iteration_budget, dtype=jnp.int32),
+    )
 
 def _zbus_pf_imp_core_dscan(
     # Static Data (Baked in via partial)
@@ -391,7 +412,16 @@ def _zbus_pf_imp_core(
     S_d_detached = jax.lax.stop_gradient(S_PQ_del)
     
     # Use standard core function (with while_loop)
-    v_total_flat_original, dv_final, di_final, _, _, _, _ = _zbus_pf_core(
+    (
+        v_total_flat_original,
+        dv_final,
+        di_final,
+        _,
+        _,
+        _,
+        _,
+        iterations,
+    ) = _zbus_pf_core(
         Z, Yns, Ysn, Yss, vs_pattern, line_idx_from, line_idx_to, line_Yseries, line_Yshunt,
         N_iter, tol_v, tol_i, S_w_detached, S_d_detached
     )
@@ -430,8 +460,16 @@ def _zbus_pf_imp_core(
         line_Yseries
     )
     
-    return (v_total_flat, dv_final, di_final, i_slack, S_slack, 
-            i_lines_res, S_lines_res)
+    return (
+        v_total_flat,
+        dv_final,
+        di_final,
+        i_slack,
+        S_slack,
+        i_lines_res,
+        S_lines_res,
+        iterations,
+    )
 
 
 
@@ -691,7 +729,16 @@ if __name__ == "__main__":
 
     # update environment (env step)
     S_loads, S_PQ_wye, S_PQ_del = network.get_zbus_pf_inps_from_bus_df()
-    v, dv, di, i_slack, S_slack, i_lines_res, S_lines_res = network.zbus_pf_jax(S_loads, S_PQ_wye, S_PQ_del)
+    (
+        v,
+        dv,
+        di,
+        i_slack,
+        S_slack,
+        i_lines_res,
+        S_lines_res,
+        _,
+    ) = network.zbus_pf_jax(S_loads, S_PQ_wye, S_PQ_del)
 
     '''
     The following content is for visualisation and analysis of the results.

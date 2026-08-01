@@ -2,10 +2,17 @@ import numpy as np
 import pytest
 import jax
 import jax.numpy as jnp
+from flax import struct
 
 from sageflex.data.providers import BaseEpisodeProvider
-from sageflex.envs.env_blocks import BlockTransmissionNetwork
+from sageflex.data.profile_schema import resolve_profile_plan
+from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.envs.networks.transmission_core import TransmissionNetworkCore
 from sageflex.envs import make_env
+from sageflex.envs.networks import (
+    SolverStatus,
+    TransmissionDistributionBackend,
+)
 from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
 from sageflex.viz.rollout_viz_tools import collect_rollout
 
@@ -35,6 +42,10 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
         self.num_agents = 1
         self.num_devices = 3
         self.episode_length = 1
+        self.passive_net_max_abs_by_agent = np.asarray(
+            [4.0], dtype=np.float32
+        )
+        self.tariff_max_abs_by_agent = np.asarray([0.5], dtype=np.float32)
         self.agent_signature = ("home_0",)
         self.device_signature = (
             ("home_0", "battery_main", "battery", 1.0),
@@ -59,6 +70,23 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
                 "source_ids": ("solar_0",),
             },
         }
+        profile_requirements = build_profile_requirements(
+            [{"agent_name": "home_0", "devices": _home_devices()}]
+        )
+        self.profile_plan = resolve_profile_plan(
+            profile_requirements,
+            source_ids_by_group={
+                "agent": self.agent_layout["source_ids"],
+                **{
+                    group_name: layout["source_ids"]
+                    for group_name, layout in self.device_layouts.items()
+                },
+            },
+            shared_by_group={
+                requirement.schema.group: False
+                for requirement in profile_requirements
+            },
+        )
         # Batch leaves are float32 (B, P_type, T).
         self._batch = {
             "agent": {
@@ -87,8 +115,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
         del split
         agent_zeros = jnp.zeros((1,), dtype=jnp.float32)
         agent_ones = jnp.ones((1,), dtype=jnp.float32)
-        device_zeros = jnp.zeros((3,), dtype=jnp.float32)
-        device_ones = jnp.ones((3,), dtype=jnp.float32)
+        outdoor = jnp.empty((0,), dtype=jnp.float32)
         return {
             "import_price_min": agent_zeros,
             "import_price_max": agent_ones,
@@ -96,8 +123,8 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
             "export_price_max": agent_ones,
             "net_demand_min": agent_zeros,
             "net_demand_max": agent_ones,
-            "outdoor_temp_min": device_zeros,
-            "outdoor_temp_max": device_ones,
+            "outdoor_temp_min": outdoor,
+            "outdoor_temp_max": outdoor,
         }
 
     def get_episode(self, split_index: int, split: str = "test"):
@@ -122,19 +149,150 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
         }
 
 
-def _env():
+def _env(
+    *,
+    transmission_line_mva_limit: float | None = None,
+    transmission_v_min: float = 0.94,
+    transmission_v_max: float = 1.06,
+    **kwargs,
+):
     return TransDistNetEnv(
         agent_configs=[{"agent_name": "home_0", "devices": _home_devices()}],
         hours=1,
         dt=1.0,
         mode="test",
-        env_params=EnvParams(capacity_scaler=1.0),
+        env_params=EnvParams(
+            capacity_scaler=1.0,
+            transmission_line_mva_limit=transmission_line_mva_limit,
+            transmission_v_min=transmission_v_min,
+            transmission_v_max=transmission_v_max,
+        ),
         episode_provider=_DummyEpisodeProvider(),
+        **kwargs,
+    )
+
+
+def test_transmission_bound_covers_simultaneous_under_and_over_voltage():
+    with pytest.raises(
+        ValueError,
+        match="Transmission constraints must remain finite",
+    ):
+        _env(
+            transmission_v_min=float(np.finfo(np.float32).tiny),
+            transmission_v_max=float(np.float32(1.8e-19)),
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_type"),
+    (
+        ("transmission_connection_bus", True, TypeError),
+        ("transmission_num_iterations", True, TypeError),
+        ("transmission_num_iterations", 2.5, TypeError),
+        ("transmission_num_iterations", "4", TypeError),
+        ("transmission_tolerance", True, TypeError),
+    ),
+)
+def test_public_environment_does_not_coerce_transmission_solver_values(
+    field: str,
+    value: object,
+    error_type: type[Exception],
+) -> None:
+    with pytest.raises(error_type):
+        _env(**{field: value})
+
+
+@struct.dataclass
+class _ForcedStatusTransDistBackend(TransmissionDistributionBackend):
+    """Test backend that changes status only after running the real solvers."""
+
+    distribution_converged: bool = struct.field(pytree_node=False, default=True)
+    transmission_converged: bool = struct.field(pytree_node=False, default=True)
+    nonfinite_transmission: bool = struct.field(pytree_node=False, default=False)
+
+    def step(self, state, p_kW, q_kVAr):
+        result = super().step(state, p_kW, q_kVAr)
+        distribution_status = SolverStatus(
+            converged=jnp.asarray(self.distribution_converged, dtype=jnp.bool_),
+            residual=jnp.asarray(
+                0.0 if self.distribution_converged else 2.0,
+                dtype=jnp.float32,
+            ),
+            iterations=result.measurements.distribution_status.iterations,
+        )
+        transmission_residual = (
+            jnp.inf
+            if self.nonfinite_transmission
+            else (0.0 if self.transmission_converged else 3.0)
+        )
+        transmission_status = SolverStatus(
+            converged=jnp.asarray(self.transmission_converged, dtype=jnp.bool_),
+            residual=jnp.asarray(transmission_residual, dtype=jnp.float32),
+            iterations=result.measurements.transmission_status.iterations,
+        )
+        transmission = result.measurements.transmission
+        if self.nonfinite_transmission:
+            transmission = transmission.replace(
+                bus_voltage_pu=jnp.full_like(
+                    transmission.bus_voltage_pu, jnp.nan
+                ),
+                bus_angle_rad=jnp.full_like(
+                    transmission.bus_angle_rad, jnp.nan
+                ),
+                line_flow_MVA=jnp.full_like(
+                    transmission.line_flow_MVA, jnp.nan
+                ),
+            )
+        overall_converged = jnp.logical_and(
+            distribution_status.converged,
+            transmission_status.converged,
+        )
+        overall_status = SolverStatus(
+            converged=overall_converged,
+            residual=jnp.maximum(
+                distribution_status.residual,
+                transmission_status.residual,
+            ),
+            iterations=(
+                distribution_status.iterations
+                + transmission_status.iterations
+            ),
+        )
+        return result.replace(
+            status=overall_status,
+            measurements=result.measurements.replace(
+                distribution_status=distribution_status,
+                transmission_status=transmission_status,
+                transmission=transmission,
+            ),
+        )
+
+
+def _force_solver_status(
+    env: TransDistNetEnv,
+    *,
+    distribution_converged: bool,
+    transmission_converged: bool,
+    nonfinite_transmission: bool = False,
+) -> None:
+    backend = env.network_backend
+    assert isinstance(backend, TransmissionDistributionBackend)
+    env.network_backend = _ForcedStatusTransDistBackend(
+        distribution=backend.distribution,
+        transmission=backend.transmission,
+        transmission_iterations=backend.transmission_iterations,
+        transmission_tolerance=backend.transmission_tolerance,
+        distribution_converged=distribution_converged,
+        transmission_converged=transmission_converged,
+        nonfinite_transmission=nonfinite_transmission,
     )
 
 
 def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     env = _env()
+    backend = env.network_backend
+    assert isinstance(backend, TransmissionDistributionBackend)
+    assert backend.distribution.network.episode_length == env.episode_length == 1
     episode_step = env.episode_provider.episode_step()
     state, reset_time_step = env.reset(jax.random.PRNGKey(0), episode_step)
     actions = {"home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32)}
@@ -147,8 +305,8 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
 
     assert set(reset_time_step.observations) == {"home_0"}
     assert set(time_step.observations) == {"home_0"}
-    assert state.demand.shape == (3,)
-    assert state.demand.dtype == jnp.float32
+    assert state.profile_values["demand"]["demand"].shape == (1,)
+    assert state.profile_values["demand"]["demand"].dtype == jnp.float32
     state_fields = set(state.__dataclass_fields__)
     assert "episode_batch_idx" not in state_fields
     assert not any(field_name.endswith("_ts") for field_name in state_fields)
@@ -165,11 +323,13 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
         "distribution_voltage",
         "transmission_voltage",
         "transmission_lineflow",
+        "network_failure",
     }
     assert env.global_constraint_original_names == {
         "distribution_voltage": "distribution_voltage_pu",
         "transmission_voltage": "transmission_voltage_pu",
         "transmission_lineflow": "transmission_lineflow_mva",
+        "network_failure": "network_failure_flag",
     }
     original_global = time_step.constraints.raw_global_violations
     assert "distribution_voltage_pu" in original_global
@@ -185,6 +345,128 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
         np.asarray(time_step.costs.original_agent),
         np.asarray([2.0], dtype=np.float32),
     )
+    constraints = time_step.constraints
+    distribution_den = (
+        (backend.distribution.network.v_max - backend.distribution.network.v_min)
+        / 2.0
+        * env.episode_length
+    )
+    transmission_den = (
+        (backend.transmission.v_max - backend.transmission.v_min)
+        / 2.0
+        * env.episode_length
+    )
+    np.testing.assert_allclose(
+        constraints.normalised_global_margins["distribution_voltage"],
+        constraints.raw_global_margins["distribution_voltage_pu"]
+        / distribution_den,
+    )
+    np.testing.assert_allclose(
+        constraints.normalised_global_margins["transmission_voltage"],
+        constraints.raw_global_margins["transmission_voltage_pu"]
+        / transmission_den,
+    )
+
+
+@pytest.mark.parametrize(
+    (
+        "distribution_converged",
+        "transmission_converged",
+        "expected_distribution_applicable",
+        "expected_transmission_applicable",
+        "expected_residual",
+    ),
+    (
+        (False, True, False, True, 2.0),
+        (True, False, True, False, 3.0),
+    ),
+    ids=("distribution-only-failure", "transmission-only-failure"),
+)
+def test_partial_solver_failure_uses_overall_status_and_local_kpi_masks(
+    distribution_converged: bool,
+    transmission_converged: bool,
+    expected_distribution_applicable: bool,
+    expected_transmission_applicable: bool,
+    expected_residual: float,
+):
+    env = _env(transmission_line_mva_limit=1_000.0)
+    _force_solver_status(
+        env,
+        distribution_converged=distribution_converged,
+        transmission_converged=transmission_converged,
+    )
+    episode_step = env.episode_provider.episode_step()
+    state, _ = env.reset(jax.random.PRNGKey(0), episode_step)
+    _, time_step, telemetry = env.step_with_telemetry(
+        jax.random.PRNGKey(1),
+        state,
+        {"home_0": jnp.zeros((1,), dtype=jnp.float32)},
+        episode_step,
+    )
+
+    constraints = time_step.constraints
+    assert bool(time_step.terminated)
+    assert float(constraints.normalised_global_violations["network_failure"]) == 1.0
+    assert float(constraints.normalised_global_margins["network_failure"]) == 1.0
+    assert bool(constraints.global_applicability["network_failure"])
+    assert (
+        bool(constraints.global_applicability["distribution_voltage"])
+        is expected_distribution_applicable
+    )
+    assert (
+        bool(constraints.global_applicability["transmission_voltage"])
+        is expected_transmission_applicable
+    )
+    assert (
+        bool(constraints.global_applicability["transmission_lineflow"])
+        is expected_transmission_applicable
+    )
+    assert float(time_step.costs.normalised_global_extra) == 1.0
+    assert bool(jnp.isfinite(time_step.rewards["home_0"]))
+    assert not bool(telemetry["network_solver_converged"])
+    assert float(telemetry["network_solver_residual"]) == expected_residual
+    assert (
+        bool(telemetry["distribution_solver_converged"])
+        is distribution_converged
+    )
+    assert (
+        bool(telemetry["transmission_solver_converged"])
+        is transmission_converged
+    )
+
+
+def test_nonfinite_transmission_result_keeps_declared_failure_penalty_finite():
+    env = _env(transmission_line_mva_limit=1_000.0)
+    _force_solver_status(
+        env,
+        distribution_converged=True,
+        transmission_converged=False,
+        nonfinite_transmission=True,
+    )
+    episode_step = env.episode_provider.episode_step()
+    state, _ = env.reset(jax.random.PRNGKey(0), episode_step)
+    _, time_step, telemetry = env.step_with_telemetry(
+        jax.random.PRNGKey(1),
+        state,
+        {"home_0": jnp.zeros((1,), dtype=jnp.float32)},
+        episode_step,
+    )
+
+    constraints = time_step.constraints
+    assert bool(time_step.terminated)
+    assert float(time_step.costs.normalised_global_extra) == 1.0
+    assert bool(jnp.isfinite(time_step.rewards["home_0"]))
+    assert float(constraints.normalised_global_violations["network_failure"]) == 1.0
+    assert not bool(constraints.global_applicability["transmission_voltage"])
+    assert not bool(constraints.global_applicability["transmission_lineflow"])
+    assert not bool(
+        jnp.isfinite(
+            constraints.raw_global_violations["transmission_voltage_pu"]
+        )
+    )
+    assert not bool(telemetry["network_solver_converged"])
+    assert bool(jnp.isinf(telemetry["network_solver_residual"]))
+    assert not bool(telemetry["transmission_solver_converged"])
 
 
 def test_rollout_network_outputs_match_the_completed_transition():
@@ -221,7 +503,7 @@ def test_rollout_network_outputs_match_the_completed_transition():
 
 def test_transmission_connection_bus_must_have_existing_load():
     with pytest.raises(ValueError, match="no fixed load"):
-        BlockTransmissionNetwork.create(
+        TransmissionNetworkCore.create(
             case_name="case14",
             connection_bus=7,
             distribution_base_p_mw=1.0,
@@ -230,7 +512,7 @@ def test_transmission_connection_bus_must_have_existing_load():
 
 def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     distribution_base_p_mw = 0.6588236165889044
-    block = BlockTransmissionNetwork.create(
+    block = TransmissionNetworkCore.create(
         case_name="case14",
         connection_bus=10,
         distribution_base_p_mw=distribution_base_p_mw,
@@ -247,62 +529,16 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     assert block.distribution_power_scale == pytest.approx(9.0 / distribution_base_p_mw)
 
     result = block.step(distribution_base_p_mw * 1000.0)
-    voltage, _, branch_mva = result.next_phys_state
-    constrained_voltage = voltage[block.voltage_constraint_idx]
-    legacy_voltage_vio = (
-        jnp.max(jax.nn.relu(block.v_min - constrained_voltage))
-        + jnp.max(jax.nn.relu(constrained_voltage - block.v_max))
-    ).astype(jnp.float32)
-    voltage_denominator = jnp.asarray(
-        (block.v_max - block.v_min) / 2 * block.episode_length,
-        dtype=jnp.float32,
-    )
-    legacy_line_vio = jax.nn.relu(
-        jnp.max(branch_mva) - block.line_mva_limit
-    ).astype(jnp.float32)
-    line_denominator = jnp.asarray(
-        block.line_mva_limit * block.episode_length,
-        dtype=jnp.float32,
-    )
 
-    np.testing.assert_allclose(
-        result.raw_voltage_vio,
-        legacy_voltage_vio,
-        rtol=1e-5,
-        atol=2e-8,
-    )
-    np.testing.assert_allclose(
-        result.normalised_voltage_vio,
-        legacy_voltage_vio / voltage_denominator,
-        rtol=1e-5,
-        atol=2e-8,
-    )
-    np.testing.assert_allclose(
-        jax.nn.relu(result.raw_voltage_margin),
-        legacy_voltage_vio,
-        rtol=1e-5,
-        atol=2e-8,
-    )
-    np.testing.assert_allclose(
-        jax.nn.relu(result.normalised_voltage_margin),
-        legacy_voltage_vio / voltage_denominator,
-        rtol=1e-5,
-        atol=2e-8,
-    )
-    np.testing.assert_allclose(result.raw_substation_power_vio, legacy_line_vio)
-    np.testing.assert_allclose(
-        result.normalised_substation_power_vio,
-        legacy_line_vio / line_denominator,
-    )
-    np.testing.assert_allclose(
-        jax.nn.relu(result.raw_substation_power_margin),
-        legacy_line_vio,
-    )
-    np.testing.assert_allclose(
-        jax.nn.relu(result.normalised_substation_power_margin),
-        legacy_line_vio / line_denominator,
-    )
-    assert float(result.normalised_voltage_vio) < 0.01
+    assert result.bus_voltage_pu.dtype == jnp.float32
+    assert result.bus_voltage_pu.shape == block.p_inj_base.shape
+    assert result.bus_angle_rad.dtype == jnp.float32
+    assert result.bus_angle_rad.shape == block.p_inj_base.shape
+    assert result.line_flow_MVA.dtype == jnp.float32
+    assert result.line_flow_MVA.shape == block.branch_from.shape
+    assert result.residual.dtype == jnp.float32
+    assert result.iterations.dtype == jnp.int32
+    assert bool(jnp.all(jnp.isfinite(result.bus_voltage_pu)))
 
 
 def test_make_env_can_select_trans_distnet_without_renaming_feeder():

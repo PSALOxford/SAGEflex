@@ -183,7 +183,16 @@ def main():
 
         t0 = time.perf_counter()
         # dv/di are final convergence metrics (scalars)
-        v_res_jax, dv_final, di_final, i_slack, S_slack, i_lines_res, S_lines_res = net_jax.zbus_pf_jax(S_loads, S_wye, S_del)
+        (
+            v_res_jax,
+            dv_final,
+            di_final,
+            i_slack,
+            S_slack,
+            i_lines_res,
+            S_lines_res,
+            _,
+        ) = net_jax.zbus_pf_jax(S_loads, S_wye, S_del)
         S_lines_res.block_until_ready() # Important for timing
         t_jax = (time.perf_counter() - t0) * 1000
         # judge whether converged

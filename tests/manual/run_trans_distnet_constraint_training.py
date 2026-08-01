@@ -19,6 +19,7 @@ import pandas as pd
 
 from sageflex.algorithms.primal_dual_marl import MARLTrainer, TrainingConfig
 from sageflex.data.runner_support import build_episode_provider
+from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -173,6 +174,10 @@ def run_training(args) -> pd.DataFrame:
         config = make_config(args, constraint_lrs)
         provider = build_episode_provider(
             agent_configs=config.agent_configs,
+            profile_requirements=build_profile_requirements(
+                config.agent_configs,
+                DEVICE_SPECS,
+            ),
             profile_data=config.profile_data,
             episode_length=config.episode_length,
             episodes_per_batch=config.episodes_per_batch,
