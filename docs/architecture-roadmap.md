@@ -1639,6 +1639,17 @@ Acceptance:
 
 **Goal:** algorithms are hackable modules behind one small experiment boundary.
 
+**Status:** complete and independently reviewed on 2026-08-01. IPPO,
+primal-dual MARL, and the certified direct-gradient HEMS example now implement
+one static `AlgorithmEntry`/`Learner`/`Policy` boundary; config loading,
+training, and evaluation contain no algorithm-name branches. Two-update A/B
+comparisons against the Phase 3 implementation were exactly equal for every
+parameter, optimiser, RNG, multiplier, and metric leaf. Final verification
+reported 968 unit tests, all six GPU-executed notebooks, and the Sphinx build
+green. The clean-worktree 500-update GPU record measured 10.06 seconds JIT,
+27.35 seconds steady state, 877,513.71 environment steps/second, and 94,372,352
+bytes peak JAX allocation, passing the Phase 0 five-percent gate.
+
 Deliverables:
 
 1. Define `AlgorithmEntry`, `Learner`, `LearnerState`, `Policy`, and

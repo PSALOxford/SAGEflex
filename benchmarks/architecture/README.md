@@ -90,6 +90,19 @@ so the incremental comparison also passes. The one-update CPU run is a
 correctness smoke; its two-decimal trainer timing is not treated as a
 representative latency gate.
 
+`baselines/2026-08-01-phase4-runtime.json` records the clean-worktree
+500-update GPU HEMS run after the unified learner/policy migration. It measured
+10.06 seconds JIT, 27.35 seconds steady state, 877,513.71 environment
+steps/second, and 94,372,352 bytes peak device allocation. Host compact data
+and the accelerator episode batch remain 15,360 and 960,000 bytes. The record
+passes the Phase 0 five-percent gate.
+
+`algorithms/2026-08-01-phase4-parity.json` compares two IPPO and primal-dual
+updates against the Phase 3 implementation from identical Grain batches,
+parameters, optimiser state, RNG, and dual multipliers. Every parameter,
+optimiser, RNG, multiplier, and metric leaf is exactly equal; the recorded
+maximum absolute and relative errors are both zero.
+
 `components/2026-08-01-phase3-gpu.json` records the acceptance-sized state,
 profile, and copper-plate component workload from the same clean source commit.
 Its backend scan uses the artifact-derived `(B=500, T=96, A=3)` shape and
