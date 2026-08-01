@@ -1,18 +1,25 @@
-"""Plot training curves from an algorithm-agnostic training history."""
+"""Plot training curves from algorithm-agnostic metric histories."""
 
-import os
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
 
 
-def plot_training_curves(history: dict, save_path: str) -> None:
-    os.makedirs(os.path.dirname(save_path), exist_ok=True)
+def plot_training_curves(
+    history: dict[str, np.ndarray],
+    save_path: str | Path,
+) -> None:
+    """Save cost, constraint, dual, and PPO metric histories."""
+    output_path = Path(save_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
 
     vio_keys = sorted(k for k in history if k.startswith("vio_"))
     lam_keys = sorted(k for k in history if k.startswith("lam_"))
 
     fig, axes = plt.subplots(3, 1, figsize=(10, 12), sharex=True)
-    cmap = plt.cm.tab10(np.linspace(0, 1, max(len(vio_keys), 1)))
+    color_count = max(len(vio_keys), len(lam_keys), 1)
+    cmap = plt.cm.tab10(np.linspace(0, 1, color_count))
 
     ax1 = axes[0]
     ax1.plot(history["cost"], label="Economic Cost", color="blue")
@@ -21,7 +28,13 @@ def plot_training_curves(history: dict, save_path: str) -> None:
     ax1b = ax1.twinx()
     if vio_keys:
         for key, color in zip(vio_keys, cmap):
-            ax1b.plot(history[key], label=key.removeprefix("vio_"), linestyle="--", alpha=0.7, color=color)
+            ax1b.plot(
+                history[key],
+                label=key.removeprefix("vio_"),
+                linestyle="--",
+                alpha=0.7,
+                color=color,
+            )
         ax1b.set_ylabel("Violation Magnitude")
         ax1b.legend(loc="upper right")
         ax1.set_title("Primal Metrics")
@@ -56,6 +69,6 @@ def plot_training_curves(history: dict, save_path: str) -> None:
     ax3.set_xlabel("Primal Step")
 
     plt.tight_layout()
-    plt.savefig(save_path)
+    plt.savefig(output_path)
     plt.close()
-    print(f"Training curves saved to {save_path}")
+    print(f"Training curves saved to {output_path}")
