@@ -16,7 +16,7 @@ from sageflex.experiments.sweeps import Grid, SweepSpec
 
 
 sweep = SweepSpec(
-    base_config_path="../ippo_hems_smoke_2node.py",
+    base_config_path="../ippo_hems_validation_tutorial.py",
     parameters={
         "algorithm.learning_rate": Grid((3e-4, 6e-4)),
     },
@@ -60,18 +60,20 @@ every parameter and set the number of sampled candidates explicitly. Grid and
 random distributions are not mixed in one spec. The recorded sampler seed and
 complete RNG state make candidate generation reproducible.
 
-Save the example as `conf/sweeps/my_ippo_sweep.py`, then run its two candidates:
+The tracked reduced executable version is
+`conf/sweeps/ippo_hems_validation_tutorial.py`; {doc}`tutorials/08_validation_sweep`
+walks through every resulting artifact. Run its two candidates with:
 
 ```bash
-sageflex sweep conf/sweeps/my_ippo_sweep.py
+sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py
 ```
 
 The final line prints the sweep directory. Supply an explicit path when the
 directory needs a stable name:
 
 ```bash
-sageflex sweep conf/sweeps/my_ippo_sweep.py \
-  --output sweeps/ippo-smoke
+sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py \
+  --output sweeps/ippo-validation-tutorial
 ```
 
 Reuse the exact same spec and output path to resume. Every candidate/seed owns
@@ -83,8 +85,8 @@ parent journal. A controller file lock prevents two processes from mutating one
 sweep concurrently:
 
 ```bash
-sageflex sweep conf/sweeps/my_ippo_sweep.py \
-  --output sweeps/ippo-smoke
+sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py \
+  --output sweeps/ippo-validation-tutorial
 ```
 
 ## Validation discipline
@@ -129,8 +131,8 @@ are never reported as the final test result. To stop after locking validation
 selection, without final fitting or test access, use:
 
 ```bash
-sageflex sweep conf/sweeps/my_ippo_sweep.py \
-  --output sweeps/ippo-smoke-selection-only \
+sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py \
+  --output sweeps/ippo-validation-selection-only \
   --no-final-evaluation
 ```
 
@@ -199,10 +201,18 @@ Tracking is configured on an ordinary experiment config:
 ```python
 config = dict(
     # ...scientific experiment fields...
-    tracking_mode="disabled",  # or "offline" or "online"
-    tracking_entity=None,       # exact user/org for offline or online
+    tracking_mode="disabled",
+    tracking_entity=None,
     tracking_project="sageflex",
 )
+```
+
+For local W&B-format capture without credentials, change both fields
+explicitly:
+
+```python
+tracking_mode = "offline"
+tracking_entity = "local-research"
 ```
 
 The modes have exact meanings:
@@ -245,7 +255,12 @@ returned. All later mirror calls queue behind pending work so their W&B step
 order cannot change. Missing dependencies, online credentials, or a failure to
 initialize the requested sink fail explicitly; the mode never silently changes.
 
-## Ordered W&B sync with a stable remote identity
+## Deferred authenticated W&B sync
+
+The commands in this section send experiment summaries to an external service.
+They are intentionally **not executed or tested while SAGEflex remains internal
+research software**. Use them only after the project owner explicitly approves
+external disclosure for the repository and the selected experiment.
 
 After an offline run completes, authenticate and synchronize it:
 
