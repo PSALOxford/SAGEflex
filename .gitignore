@@ -228,6 +228,10 @@ docs/tutorials/outputs/
 benchmarks/epymarl/results/*
 !benchmarks/epymarl/results/*.png
 
+# Canonical science records are small, schema-validated source artifacts.
+!benchmarks/science/results/
+!benchmarks/science/results/*.json
+
 # Hydra
 multirun/
 
