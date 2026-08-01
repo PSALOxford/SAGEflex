@@ -9,6 +9,9 @@ import pytest
 
 REPOSITORY_ROOT = Path(__file__).parents[3]
 BENCHMARK_DIR = REPOSITORY_ROOT / "benchmarks" / "architecture"
+ACCEPTED_COMPONENT = (
+    BENCHMARK_DIR / "components" / "2026-08-01-phase3-gpu.json"
+)
 
 
 @pytest.fixture(scope="module")
@@ -47,6 +50,26 @@ def test_phase_three_record_matches_its_schema(component_record):
         schema,
         format_checker=validator_class.FORMAT_CHECKER,
     ).validate(component_record)
+
+
+def test_accepted_component_has_clean_full_workload_provenance():
+    schema = json.loads(
+        (BENCHMARK_DIR / "phase3_components.schema.json").read_text()
+    )
+    record = json.loads(ACCEPTED_COMPONENT.read_text())
+    jsonschema.Draft202012Validator(schema).validate(record)
+
+    assert record["quick"] is False
+    assert record["source"]["dirty_worktree"] is False
+    assert "uv" in record["command"]
+    assert all("/.venv/" not in argument for argument in record["command"])
+    assert record["backend"]["dimensions"] == {
+        "batch_size": 500,
+        "episode_length": 96,
+        "num_meters": 3,
+    }
+    assert record["backend"]["matches_phase0_update_shape"] is True
+    assert record["backend"]["scan"]["input"]["payload_bytes"] == 1_152_000
 
 
 def test_state_record_keeps_the_spike_exact_and_removes_padded_profiles(

@@ -80,6 +80,21 @@ and 500-update GPU run after the explicit environment-protocol migration. The
 GPU record also reports its relative JIT, steady-state, throughput, and peak
 allocation changes from the Phase 0 record.
 
+`baselines/2026-08-01-phase3-runtime.json` records the clean-worktree CPU smoke
+and 500-update GPU HEMS run after the exact profile, typed device, and typed
+network migrations. The GPU run measured 9.91 seconds JIT, 28.69 seconds
+steady state, 836,528.41 environment steps/second, and 121,893,632 bytes peak
+device allocation. It passes the Phase 0 five-percent acceptance gate. Relative
+to Phase 2 these changed by -4.07%, -8.66%, +9.48%, and +1.46%, respectively,
+so the incremental comparison also passes. The one-update CPU run is a
+correctness smoke; its two-decimal trainer timing is not treated as a
+representative latency gate.
+
+`components/2026-08-01-phase3-gpu.json` records the acceptance-sized state,
+profile, and copper-plate component workload from the same clean source commit.
+Its backend scan uses the artifact-derived `(B=500, T=96, A=3)` shape and
+reports `matches_phase0_update_shape=true`.
+
 `contracts/phase0_shape_signatures.json` freezes the two-agent HEMS and IEEE13
 distribution-network shapes before the environment-protocol migration.
 `contracts/phase2_shape_signatures.json` records the accepted `EnvState +

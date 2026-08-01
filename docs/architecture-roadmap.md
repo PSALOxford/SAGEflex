@@ -1582,6 +1582,20 @@ Acceptance:
 
 **Goal:** adding physical models does not require another environment class.
 
+**Status:** complete and independently reviewed on 2026-08-01. Profiles now
+compile from device-owned schemas into exact immutable plans, device execution
+uses catalogued exact-size batches, and HEMS/distribution/coupled grids share a
+typed backend result contract. The state-layout spike retained the frozen exact
+tree, HEMS was recertified as `hems-copper-plate/action-v2`, and strict float32
+input, reduction, normalization, and successful-output domains fail at build
+time. Final verification reported 914 unit tests, all six GPU-executed tutorial
+notebooks, the Sphinx build, and the independent numeric/contract/code reviews
+green. Clean-worktree evidence is stored in the 2026-08-01 Phase 3 runtime and
+component artifacts: the reference GPU run measured 9.91 seconds JIT, 28.69
+seconds steady state, 836,528.41 environment steps/second, and 121,893,632
+bytes peak allocation. It passes the Phase 0 five-percent acceptance gate and
+the separate Phase 2 incremental comparison.
+
 Deliverables:
 
 1. Stabilize the catalog entry contract around existing exact-size batches.
@@ -1614,6 +1628,9 @@ Acceptance:
 - exact-size typed batching and no-padding memory properties remain intact;
 - unsafe device, owner, local-cost, named-constraint, reactive-power, and
   backend-input reductions are rejected at startup from explicit float32 bounds;
+- every backend declares finite successful-output bounds for substation power
+  and physical measurements, and environment shells independently turn an
+  out-of-domain output into the documented solver-failure path;
 - each independent state, profile, and backend PR reports compile time,
   steady-state throughput, host/device peak memory, and transfers against Phase
   0; no metric regresses more than 5% without a documented scientific reason.

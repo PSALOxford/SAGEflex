@@ -51,6 +51,57 @@ def test_phase_one_public_import_meets_the_reference_budget():
     assert metrics["peak_rss_kib"] < 80 * 1024
 
 
+def test_phase_three_gpu_runtime_meets_the_five_percent_gate():
+    phase_zero = json.loads(
+        (BASELINE_DIR / "2026-07-31-current.json").read_text()
+    )["records"][1]["metrics"]
+    phase_two = json.loads(
+        (BASELINE_DIR / "2026-07-31-phase2-runtime.json").read_text()
+    )["records"][1]["metrics"]
+    phase_three_records = json.loads(
+        (BASELINE_DIR / "2026-08-01-phase3-runtime.json").read_text()
+    )["records"]
+    phase_three = next(
+        record["metrics"]
+        for record in phase_three_records
+        if record["machine"]["accelerator"]["backend"] == "gpu"
+    )
+
+    assert phase_three["logical_agents"] == 3
+    assert phase_three["episodes_per_batch"] == 500
+    assert phase_three["episode_steps_per_update"] == 96
+    assert phase_three["jit_seconds"] <= phase_zero["jit_seconds"] * 1.05
+    assert (
+        phase_three["steady_state_seconds"]
+        <= phase_zero["steady_state_seconds"] * 1.05
+    )
+    assert (
+        phase_three["environment_steps_per_second"]
+        >= phase_zero["environment_steps_per_second"] * 0.95
+    )
+    assert phase_three["peak_rss_kib"] <= phase_zero["peak_rss_kib"] * 1.05
+    assert (
+        phase_three["gpu_memory"]["peak_bytes_in_use"]
+        <= phase_zero["gpu_memory"]["peak_bytes_in_use"] * 1.05
+    )
+    assert phase_three["host_compact_bytes"] == 15_360
+    assert phase_three["accelerator_batch_bytes"] == 960_000
+    assert phase_three["jit_seconds"] <= phase_two["jit_seconds"] * 1.05
+    assert (
+        phase_three["steady_state_seconds"]
+        <= phase_two["steady_state_seconds"] * 1.05
+    )
+    assert (
+        phase_three["environment_steps_per_second"]
+        >= phase_two["environment_steps_per_second"] * 0.95
+    )
+    assert phase_three["peak_rss_kib"] <= phase_two["peak_rss_kib"] * 1.05
+    assert (
+        phase_three["gpu_memory"]["peak_bytes_in_use"]
+        <= phase_two["gpu_memory"]["peak_bytes_in_use"] * 1.05
+    )
+
+
 def test_phase_zero_shape_signatures_cover_hems_and_network_cases():
     signatures = json.loads(
         (BENCHMARK_DIR / "contracts" / "phase0_shape_signatures.json").read_text()
