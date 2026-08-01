@@ -1046,7 +1046,8 @@ runs/2026-07-31_153012_ippo_hems/
   policies/
     final.msgpack            inference-only policy export
   metrics.jsonl              append-only training/evaluation records
-  evaluation.json            aggregate and per-seed metrics
+  evaluations/<protocol>.json immutable aggregate and per-seed reports
+  evaluation.json            latest-report convenience copy
   figures/
 ```
 
@@ -1174,9 +1175,14 @@ does not introduce per-step or per-update device synchronization.
 An offline run remains complete locally and may later use a command such as
 `sageflex sync runs/<run> --wandb` or `sageflex sync sweeps/<sweep> --wandb`.
 Repeated sync is idempotent through stored remote IDs. Offline mode requires
-the optional dependency but no account; online logging and later sync also
-require credentials. If the selected mode's requirements are unavailable, the
-command fails with a direct actionable error and never silently changes mode.
+the optional dependency and an explicit intended entity but no credentials;
+online logging and later sync also require credentials. If the selected mode's
+requirements are unavailable, the command fails with a direct actionable error
+and never silently changes mode.
+Here idempotence means a stable remote run identity and no replay after a local
+acknowledgement. A crash after remote acceptance but before that local
+acknowledgement has at-least-once replay semantics; exactly-once delivery would
+require a distributed transaction that W&B does not expose.
 W&B Sweeps may eventually submit `SweepSpec` candidates, but SAGEflex owns the
 sweep semantics, validation discipline, and local artifacts so the same
 experiment works without a W&B account. Failed online logging or sync preserves
@@ -1690,6 +1696,18 @@ Acceptance:
 
 **Goal:** a run directory identifies every artifact needed to understand and
 rerun an experiment from the corresponding source checkout/package and dataset.
+
+**Status:** implementation complete and independently reviewed on 2026-08-01.
+The common chunked runner, recurrent-policy evaluator, versioned run bundle,
+atomic resume checkpoints, strict source/data/config identities, deterministic
+local sweeps, and optional W&B mirror now share one lifecycle. Final local
+verification reported 1,193 unit tests, 200 experiment tests, a clean Sphinx
+build, a lock-consistent locally built wheel, and installed-package import/CLI
+smokes. The one-process-per-GPU smoke was also exercised, but this execution
+sandbox hid CUDA from child processes; the runner correctly rejected both CPU
+fallbacks instead of recording false GPU success. A real two-GPU timing record
+therefore remains a hardware-side evidence item rather than an implementation
+fallback.
 
 Deliverables:
 
