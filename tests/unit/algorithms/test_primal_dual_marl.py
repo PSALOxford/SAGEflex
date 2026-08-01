@@ -19,6 +19,7 @@ from sageflex.algorithms.primal_dual_marl import (
     sample_categorical,
 )
 from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
 from sageflex.experiments.evaluation import (
     _build_primal_policy,
@@ -61,9 +62,11 @@ def _inapplicable_constraints(value: jax.Array) -> ConstraintValues:
 def _early_stop_time_step(step_count, *, first=False, terminated=False) -> TimeStep:
     count = jnp.asarray(step_count, dtype=jnp.float32)
     terminated = jnp.asarray(terminated, dtype=jnp.bool_)
+    local_observation = jnp.where(terminated, jnp.nan, count)
+    global_observation = jnp.where(terminated, jnp.nan, count + 10.0)
     return TimeStep(
-        observations={"agent": count[None]},
-        global_observation=(count + 10.0)[None],
+        observations={"agent": local_observation[None]},
+        global_observation=global_observation[None],
         rewards={"agent": count},
         first=jnp.asarray(first, dtype=jnp.bool_),
         terminated=terminated,
@@ -189,8 +192,10 @@ def minimal_dual_trainer():
 
 
 def _provider(episode_length: int = 96) -> GrainEpisodeProvider:
+    agent_configs = _agent_configs()
     return GrainEpisodeProvider(
-        agent_configs=_agent_configs(),
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
         profile_data=_profile_data(),
         episode_length=episode_length,
         episodes_per_batch=1,
@@ -233,7 +238,9 @@ def test_fixed_constraint_mode_keeps_penalties_constant():
     )
     trainer = MARLTrainer(config)
 
-    expected = np.array([1.5, 2.5, 3.5, 4.5, 0.0, 5.5], dtype=np.float32)
+    expected = np.array(
+        [1.5, 2.5, 3.5, 4.5, 0.0, 5.5, 0.0], dtype=np.float32
+    )
     np.testing.assert_allclose(np.asarray(trainer.dual_state["lambdas"]), expected)
 
     updated = trainer._dual_update_step(
@@ -275,11 +282,14 @@ def test_dual_constraint_mode_updates_lambdas():
 
     updated = trainer._dual_update_step(
         trainer.dual_state,
-        jnp.array([3.0, 10.0, 10.0, 10.0, 10.0, 0.5], dtype=jnp.float32),
+        jnp.array(
+            [3.0, 10.0, 10.0, 10.0, 10.0, 0.5, 1.0],
+            dtype=jnp.float32,
+        ),
     )
     np.testing.assert_allclose(
         np.asarray(updated["lambdas"]),
-        np.array([6.0, 0.0, 0.0, 0.0, 0.0, 2.0], dtype=np.float32),
+        np.array([6.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0], dtype=np.float32),
     )
 
 
@@ -338,6 +348,8 @@ def test_primal_dual_rollout_masks_early_termination_fillers():
     trainer.config = SimpleNamespace(
         action_type="continuous",
         episodes_per_batch=2,
+        gamma=0.99,
+        gae_lambda=0.95,
     )
     trainer.action_type = "continuous"
     trainer.env = _EarlyStopEnv()
@@ -368,13 +380,13 @@ def test_primal_dual_rollout_masks_early_termination_fillers():
     (
         local_obs,
         global_obs,
-        _,
-        _,
+        actions,
+        log_probs,
         rewards,
-        _,
+        values,
         discounts,
         valid,
-        _,
+        final_values,
         step_metrics,
     ) = rollout
 
@@ -418,10 +430,41 @@ def test_primal_dual_rollout_masks_early_termination_fillers():
         mean_violations,
     )
     np.testing.assert_array_equal(updated_dual["lambdas"], [1.0, 1.0])
-    np.testing.assert_array_equal(local_obs[0, :, 0, 0], [0.0, 1.0, 1.0, 1.0])
-    np.testing.assert_array_equal(local_obs[1, :, 0, 0], [0.0, 1.0, 2.0, 3.0])
-    np.testing.assert_array_equal(global_obs[0, :, 0], [10.0, 11.0, 11.0, 11.0])
-    np.testing.assert_array_equal(global_obs[1, :, 0], [10.0, 11.0, 12.0, 13.0])
+    np.testing.assert_array_equal(local_obs[0, :, 0, 0], [0.0, 0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(local_obs[1, :, 0, 0], [0.0, 1.0, 2.0, 0.0])
+    np.testing.assert_array_equal(global_obs[0, :, 0], [10.0, 0.0, 0.0, 0.0])
+    np.testing.assert_array_equal(global_obs[1, :, 0], [10.0, 11.0, 12.0, 0.0])
+    np.testing.assert_array_equal(final_values, np.zeros((2, 1), dtype=np.float32))
+    invalid = ~valid
+    np.testing.assert_array_equal(
+        jnp.where(invalid[..., None, None], actions, 0.0),
+        jnp.zeros_like(actions),
+    )
+    np.testing.assert_array_equal(
+        jnp.where(invalid[..., None], log_probs, 0.0),
+        jnp.zeros_like(log_probs),
+    )
+    np.testing.assert_array_equal(
+        jnp.where(invalid[..., None], values, 0.0),
+        jnp.zeros_like(values),
+    )
+    advantages, targets = trainer._batch_gae(
+        rewards,
+        values,
+        discounts,
+        valid,
+        final_values,
+    )
+    assert bool(jnp.all(jnp.isfinite(advantages)))
+    assert bool(jnp.all(jnp.isfinite(targets)))
+    np.testing.assert_array_equal(
+        jnp.where(invalid[..., None], advantages, 0.0),
+        jnp.zeros_like(advantages),
+    )
+    np.testing.assert_array_equal(
+        jnp.where(invalid[..., None], targets, 0.0),
+        jnp.zeros_like(targets),
+    )
 
 
 # ==============================================================================
@@ -717,7 +760,7 @@ def test_compute_gae_zero_discount_ignores_final_value(minimal_dual_trainer):
     values = jnp.array([[1.0]], dtype=f32)
     discounts = jnp.array([0.0], dtype=f32)
     valid = jnp.array([True])
-    final_values = jnp.array([999.0], dtype=f32)
+    final_values = jnp.array([jnp.nan], dtype=f32)
 
     adv, tgt = trainer._compute_gae(
         rewards,
@@ -757,8 +800,8 @@ def test_compute_gae_unit_discount_bootstraps_final_value(minimal_dual_trainer):
 
 def test_compute_gae_ignores_early_termination_fillers(minimal_dual_trainer):
     trainer = minimal_dual_trainer
-    rewards = jnp.array([[2.0], [100.0], [100.0]], dtype=jnp.float32)
-    values = jnp.array([[1.0], [50.0], [50.0]], dtype=jnp.float32)
+    rewards = jnp.array([[2.0], [jnp.nan], [jnp.nan]], dtype=jnp.float32)
+    values = jnp.array([[1.0], [jnp.nan], [jnp.nan]], dtype=jnp.float32)
     discounts = jnp.zeros((3,), dtype=jnp.float32)
     valid = jnp.array([True, False, False])
 
@@ -767,7 +810,7 @@ def test_compute_gae_ignores_early_termination_fillers(minimal_dual_trainer):
         values,
         discounts,
         valid,
-        jnp.array([999.0], dtype=jnp.float32),
+        jnp.array([jnp.nan], dtype=jnp.float32),
     )
 
     np.testing.assert_allclose(

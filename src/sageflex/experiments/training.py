@@ -15,6 +15,8 @@ from sageflex.algorithms.primal_dual_marl import (
     get_active_constraint_weights,
 )
 from sageflex.data.runner_support import build_episode_provider
+from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 from sageflex.utils.artifacts import (
     build_artifact_stem,
     build_run_tag,
@@ -41,8 +43,14 @@ def run_training(config: Any, *, config_path: str | None = None) -> None:
         summary.insert(2, f"Policy: {config.policy_variant}")
     print(" | ".join(summary))
 
+    env_logic = config.env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
     provider = build_episode_provider(
         agent_configs=config.agent_configs,
+        profile_requirements=build_profile_requirements(
+            config.agent_configs,
+            env_logic.device_specs,
+            env_logic.agent_spec,
+        ),
         profile_data=config.profile_data,
         episode_length=config.episode_length,
         episodes_per_batch=config.episodes_per_batch,

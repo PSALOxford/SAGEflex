@@ -66,8 +66,6 @@ config = dict(
                     theta_r=20.0,
                     end_temp_target=20.0,
                     deadband=1.0,
-                    temp_t_penalty_coeff=1.0,
-                    temp_end_penalty_coeff=2.0,
                 ),
                 dict(type="demand", device_name="demand_main", peak_power_kW=4.0),
                 dict(type="solar", device_name="solar_main", peak_power_kW=3.0),

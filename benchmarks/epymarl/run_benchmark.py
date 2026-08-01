@@ -289,6 +289,7 @@ def _run_sageflex(n_agents: int, n_updates: int,
 
     from sageflex.algorithms.ippo import IPPOTrainer, TrainingConfig
     from sageflex.data.runner_support import build_episode_provider
+    from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
 
     fields     = TrainingConfig.__dataclass_fields__
     cfg_kwargs = {k: v for k, v in raw_cfg.items() if k in fields}
@@ -297,6 +298,10 @@ def _run_sageflex(n_agents: int, n_updates: int,
     cfg.constraint_coeffs = raw_cfg.get("constraint_coeffs", _CONSTRAINT_COEFFS)
     cfg.episode_provider = build_episode_provider(
         agent_configs=cfg.agent_configs,
+        profile_requirements=build_profile_requirements(
+            cfg.agent_configs,
+            DEVICE_SPECS,
+        ),
         profile_data=cfg.profile_data,
         episode_length=cfg.episode_length,
         episodes_per_batch=cfg.episodes_per_batch,

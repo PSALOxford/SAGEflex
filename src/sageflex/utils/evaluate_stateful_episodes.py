@@ -14,6 +14,10 @@ import pandas as pd
 
 from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
 from sageflex.envs.distnet_env import DistNetEnv
+from sageflex.envs.networks.distribution import DistributionBackend
+from sageflex.envs.networks.transmission_distribution import (
+    TransmissionDistributionBackend,
+)
 from sageflex.envs.types import TimeStep
 
 
@@ -33,11 +37,32 @@ ActionFn = Callable[
 ]
 
 
+def _distribution_voltage_limits(env: DistNetEnv) -> tuple[float, float]:
+    """Return feeder limits, or NaNs for an environment without a feeder."""
+    backend = env.network_backend
+    if isinstance(backend, TransmissionDistributionBackend):
+        backend = backend.distribution
+    if not isinstance(backend, DistributionBackend):
+        return np.nan, np.nan
+    return float(backend.network.v_min), float(backend.network.v_max)
+
+
 def _event_frequency(violation_events: int, applicable_events: int) -> float:
     """Return an event frequency, or zero when the event is never applicable."""
     if applicable_events == 0:
         return 0.0
     return float(violation_events / applicable_events)
+
+
+def _applicable_episode_magnitude(
+    episode_values: np.ndarray,
+    applicable_event_counts: np.ndarray,
+) -> float:
+    """Average cumulative magnitude only over episodes where a KPI applies."""
+    applicable_episodes = applicable_event_counts > 0
+    if not np.any(applicable_episodes):
+        return 0.0
+    return float(np.mean(episode_values[applicable_episodes]))
 
 
 def run_independent_evaluation(
@@ -162,8 +187,8 @@ def _run_evaluation(
         day_init_state = env._default_init_state_arrays(perturb=False)
     else:
         day_init_state = init_state_arrays
-    day_init_state = tuple(
-        jnp.asarray(values, dtype=jnp.float32) for values in day_init_state
+    day_init_state = env._validate_initial_state_arrays(
+        tuple(jax.device_get(day_init_state))
     )
     agent_names = tuple(env.agents)
     num_agents = int(env.num_agents)
@@ -207,7 +232,7 @@ def _run_evaluation(
             day_key, day_init_state = carry
             day_key, reset_key = jax.random.split(day_key)
             initial_step = slice_episode_step(episode_data, 0)
-            state, time_step = env.reset(
+            state, time_step = env._reset_impl(
                 reset_key,
                 episode_step=initial_step,
                 init_state_arrays=day_init_state,
@@ -215,9 +240,32 @@ def _run_evaluation(
 
             def _step(step_carry, next_time_index):
                 curr_state, curr_time_step, active, step_key = step_carry
-                actions_dict, step_key = action_fn(
-                    curr_time_step,
+                # Keep terminal state/TimeStep for diagnostics, but never feed
+                # their potentially non-finite arrays to an inactive policy.
+                policy_time_step = curr_time_step.replace(
+                    observations=jax.tree.map(
+                        lambda values: jnp.where(
+                            active, values, jnp.zeros_like(values)
+                        ),
+                        curr_time_step.observations,
+                    ),
+                    global_observation=jnp.where(
+                        active,
+                        curr_time_step.global_observation,
+                        jnp.zeros_like(curr_time_step.global_observation),
+                    ),
+                )
+                policy_state = jax.tree.map(
+                    lambda values: (
+                        jnp.where(active, values, jnp.zeros_like(values))
+                        if hasattr(values, "dtype")
+                        else values
+                    ),
                     curr_state,
+                )
+                actions_dict, step_key = action_fn(
+                    policy_time_step,
+                    policy_state,
                     step_key,
                 )
                 raw_action_batch = _stack_agent_dict(
@@ -367,10 +415,20 @@ def _run_evaluation(
                     "gen_p_prev": jnp.asarray(
                         next_state.gen_p_prev, dtype=jnp.float32
                     ),
-                    "demand": jnp.asarray(curr_state.demand, dtype=jnp.float32),
-                    "solar": jnp.asarray(curr_state.solar, dtype=jnp.float32),
-                    "p_imp": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
-                    "p_exp": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
+                    "demand": jnp.asarray(
+                        telemetry["demand_kW"], dtype=jnp.float32
+                    ),
+                    "solar": jnp.asarray(
+                        telemetry["solar_kW"], dtype=jnp.float32
+                    ),
+                    "p_imp": jnp.asarray(
+                        telemetry["import_price_GBP_per_kWh"],
+                        dtype=jnp.float32,
+                    ),
+                    "p_exp": jnp.asarray(
+                        telemetry["export_price_GBP_per_kWh"],
+                        dtype=jnp.float32,
+                    ),
                     "substation_power": jnp.asarray(
                         next_state.substation_power, dtype=jnp.float32
                     ),
@@ -497,6 +555,17 @@ def _run_evaluation(
     solar_hist_arr = np.asarray(eval_out["solar_hist"], dtype=np.float32)
     p_imp_hist_arr = np.asarray(eval_out["p_imp_hist"], dtype=np.float32)
     p_exp_hist_arr = np.asarray(eval_out["p_exp_hist"], dtype=np.float32)
+    profile_indices: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for group_name in ("demand", "solar"):
+        if group_name in env.episode_provider.profile_plan.group_names:
+            group = env.episode_provider.profile_plan.group(group_name)
+            profile_indices[group_name] = (
+                np.asarray(group.target_indices, dtype=np.int32),
+                np.asarray(group.owner_indices, dtype=np.int32),
+            )
+        else:
+            empty = np.empty((0,), dtype=np.int32)
+            profile_indices[group_name] = (empty, empty)
     substation_power_hist_arr = np.asarray(
         eval_out["substation_power_hist"], dtype=np.float32
     )
@@ -581,10 +650,20 @@ def _run_evaluation(
         daily_terminal_applicable_event_count.sum()
     )
 
-    # Magnitudes remain mean cumulative violation per selected day.
-    # Applicability changes event-frequency denominators, not this definition.
-    global_mag = float(daily_metrics_df["daily_global_vio"].mean())
-    end_total_mag = float(daily_metrics_df["daily_end_total_vio"].mean())
+    # Magnitudes are cumulative per episode, averaged only across episodes in
+    # which at least one corresponding physical event was valid/applicable.
+    global_mag = _applicable_episode_magnitude(
+        daily_metrics_df["daily_global_vio"].to_numpy(dtype=np.float32),
+        daily_metrics_df[
+            "daily_global_applicable_event_count"
+        ].to_numpy(dtype=np.int32),
+    )
+    end_total_mag = _applicable_episode_magnitude(
+        daily_metrics_df["daily_end_total_vio"].to_numpy(dtype=np.float32),
+        daily_metrics_df[
+            "daily_terminal_applicable_event_count"
+        ].to_numpy(dtype=np.int32),
+    )
     overall_applicable_events = (
         total_global_applicable_events + total_terminal_applicable_events
     )
@@ -619,8 +698,11 @@ def _run_evaluation(
             int(daily_global_step_violation_count[:, i].sum()),
             int(daily_global_applicable_event_count[:, i].sum()),
         )
-        summary_metrics[f"{name}_violation_magnitude"] = float(
-            daily_global_vio[:, i].mean()
+        summary_metrics[f"{name}_violation_magnitude"] = (
+            _applicable_episode_magnitude(
+                daily_global_vio[:, i],
+                daily_global_applicable_event_count[:, i],
+            )
         )
     for i, name in enumerate(terminal_constraint_names):
         values = daily_terminal_vio[:, i]
@@ -628,7 +710,12 @@ def _run_evaluation(
             int(np.sum(values > violation_eps)),
             int(daily_terminal_applicable_event_count[:, i].sum()),
         )
-        summary_metrics[f"{name}_violation_magnitude"] = float(values.mean())
+        summary_metrics[f"{name}_violation_magnitude"] = (
+            _applicable_episode_magnitude(
+                values,
+                daily_terminal_applicable_event_count[:, i],
+            )
+        )
 
     output_files = {}
     if save_prefix:
@@ -663,6 +750,7 @@ def _run_evaluation(
                 )
                 break
 
+        network_v_min, network_v_max = _distribution_voltage_limits(env)
         np.savez_compressed(
             actions_path,
             raw_actions=raw_actions_arr,
@@ -694,6 +782,10 @@ def _run_evaluation(
             gen_p_hist=gen_p_hist_arr,
             demand_hist=demand_hist_arr,
             solar_hist=solar_hist_arr,
+            demand_device_indices=profile_indices["demand"][0],
+            demand_owner_indices=profile_indices["demand"][1],
+            solar_device_indices=profile_indices["solar"][0],
+            solar_owner_indices=profile_indices["solar"][1],
             p_imp_hist=p_imp_hist_arr,
             p_exp_hist=p_exp_hist_arr,
             substation_power_hist=substation_power_hist_arr,
@@ -710,12 +802,8 @@ def _run_evaluation(
             hp_deadband_list=np.asarray(env.hp_deadband_list, dtype=np.float32),
             gen_p_min_list=gen_p_min_list,
             gen_p_max_list=gen_p_max_list,
-            network_v_min=np.asarray(
-                getattr(env.network, "v_min", np.nan), dtype=np.float32
-            ),
-            network_v_max=np.asarray(
-                getattr(env.network, "v_max", np.nan), dtype=np.float32
-            ),
+            network_v_min=np.asarray(network_v_min, dtype=np.float32),
+            network_v_max=np.asarray(network_v_max, dtype=np.float32),
             global_constraint_name=np.asarray(
                 primary_global_constraint_name, dtype="<U32"
             ),
@@ -750,6 +838,10 @@ def _run_evaluation(
         "gen_p_hist": gen_p_hist_arr,
         "demand_hist": demand_hist_arr,
         "solar_hist": solar_hist_arr,
+        "demand_device_indices": profile_indices["demand"][0],
+        "demand_owner_indices": profile_indices["demand"][1],
+        "solar_device_indices": profile_indices["solar"][0],
+        "solar_owner_indices": profile_indices["solar"][1],
         "p_imp_hist": p_imp_hist_arr,
         "p_exp_hist": p_exp_hist_arr,
         "substation_power_hist": substation_power_hist_arr,

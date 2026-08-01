@@ -63,3 +63,56 @@ def test_public_import_has_no_discovery_or_heavy_dependencies(tmp_path):
         "stdout": "",
     }
     assert result.stderr == ""
+
+
+def test_public_environment_imports_do_not_load_power_flow_or_enable_x64():
+    script = textwrap.dedent(
+        """
+        import json
+        import sys
+        import jax
+
+        before = bool(jax.config.read("jax_enable_x64"))
+        from sageflex.envs import (
+            ConstraintNumericBounds,
+            DeviceNumericBounds,
+            DistNetEnv,
+            HEMS,
+            NetworkNumericBounds,
+            TransDistNetEnv,
+        )
+        from sageflex.envs.env_blocks import BlockBattery
+
+        solver_prefixes = (
+            "sageflex.networks.Network_3ph_pf_jax",
+            "sageflex.networks.transmission_nr_sparse",
+            "sageflex.envs.networks.distribution_core",
+            "sageflex.envs.networks.transmission_core",
+        )
+        print(json.dumps({
+            "before": before,
+            "after": bool(jax.config.read("jax_enable_x64")),
+            "bounds_module": DeviceNumericBounds.__module__,
+            "constraint_bounds_module": ConstraintNumericBounds.__module__,
+            "network_bounds_module": NetworkNumericBounds.__module__,
+            "solver_modules": sorted(
+                name for name in sys.modules if name.startswith(solver_prefixes)
+            ),
+        }))
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert json.loads(result.stdout) == {
+        "before": False,
+        "after": False,
+        "bounds_module": "sageflex.envs.env_blocks",
+        "constraint_bounds_module": "sageflex.envs.env_blocks",
+        "network_bounds_module": "sageflex.envs.networks.api",
+        "solver_modules": [],
+    }

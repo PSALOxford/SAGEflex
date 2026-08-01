@@ -15,6 +15,14 @@ from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
 
+from sageflex.envs.networks.distribution import (
+    DistributionBackend,
+    DistributionMeasurements,
+)
+from sageflex.envs.networks.transmission_distribution import (
+    TransmissionDistributionBackend,
+)
+
 
 @dataclass(frozen=True)
 class GridLayout:
@@ -41,17 +49,27 @@ class RolloutNetworkTrace:
     max_line_current: np.ndarray
 
 
-def _require_powerflow_grid_env(env) -> None:
-    if not hasattr(env, "network") or not hasattr(env.network, "pf_model"):
+def _distribution_backend(env) -> DistributionBackend:
+    """Return the typed feeder backend selected when the environment was built."""
+    backend = env.network_backend
+    if isinstance(backend, TransmissionDistributionBackend):
+        backend = backend.distribution
+    if not isinstance(backend, DistributionBackend):
         raise ValueError(
-            "Grid rollout animation requires an environment with "
-            "`env.network.pf_model`, such as DistNetEnv."
+            "Grid rollout animation requires a DistributionBackend or "
+            "TransmissionDistributionBackend."
         )
     if not hasattr(env, "device_net_indices"):
         raise ValueError(
             "Grid rollout animation requires `env.device_net_indices` to map devices "
             "onto network buses."
         )
+    return backend
+
+
+def _distribution_network(env):
+    """Return feeder topology metadata for the animation layout."""
+    return _distribution_backend(env).network
 
 
 def _build_tree_layout(adjacency: dict[str, set[str]], root_nodes: list[str]) -> dict[str, tuple[float, float]]:
@@ -109,11 +127,11 @@ def build_grid_layout(env) -> GridLayout:
     """
     Build a stable layout once.
     """
-    _require_powerflow_grid_env(env)
+    network = _distribution_network(env)
 
-    bus_df = env.network.pf_model.bus_df
-    line_df = env.network.pf_model.line_df
-    transformer_df = getattr(env.network.pf_model, "transformer_df", None)
+    bus_df = network.pf_model.bus_df
+    line_df = network.pf_model.line_df
+    transformer_df = getattr(network.pf_model, "transformer_df", None)
     bus_names = tuple(str(name) for name in bus_df["name"].tolist())
     bus_name_to_idx = {name: idx for idx, name in enumerate(bus_names)}
 
@@ -121,7 +139,7 @@ def build_grid_layout(env) -> GridLayout:
     line_bus_pairs: list[tuple[int, int]] = []
     line_current_limits: list[float] = []
     transformer_bus_pairs: list[tuple[int, int]] = []
-    pf_model = env.network.pf_model
+    pf_model = network.pf_model
     raw_line_limits = np.asarray(
         getattr(
             pf_model,
@@ -223,30 +241,24 @@ def build_grid_layout(env) -> GridLayout:
 
 
 def _compute_device_net_loads(env, rollout: dict[str, np.ndarray]) -> np.ndarray:
-    demand = np.asarray(rollout["demand_hist"], dtype=np.float32)
-    solar = np.asarray(rollout["solar_hist"], dtype=np.float32)
-    power = np.asarray(rollout["power_hist"], dtype=np.float32)
-
-    if demand.shape != solar.shape or demand.shape != power.shape:
+    """Read the exact contribution saved during the original environment step."""
+    device_net_loads = np.asarray(
+        rollout["device_net_load_hist"],
+        dtype=np.float32,
+    )
+    if device_net_loads.ndim != 2 or device_net_loads.shape[0] != env.num_devices:
         raise ValueError(
-            "rollout demand/solar/power histories must share shape "
-            f"(got {demand.shape}, {solar.shape}, {power.shape})."
+            "rollout device net-load history must have shape (D, T); got "
+            f"{device_net_loads.shape}."
         )
-
-    device_net_loads = demand - solar
-    for device_idx, device_type in enumerate(env.device_types_list):
-        if device_type == "gen":
-            device_net_loads[device_idx] = device_net_loads[device_idx] - power[device_idx]
-        else:
-            device_net_loads[device_idx] = device_net_loads[device_idx] + power[device_idx]
-    return device_net_loads.astype(np.float32)
+    return device_net_loads
 
 
-def _collapse_bus_voltages(env, v_mag: np.ndarray) -> np.ndarray:
-    bus_count = len(env.network.pf_model.bus_df)
+def _collapse_bus_voltages(network, v_mag: np.ndarray) -> np.ndarray:
+    bus_count = len(network.pf_model.bus_df)
     bus_voltages = np.full((bus_count,), np.nan, dtype=np.float32)
     bus_voltages[0] = 1.0
-    non_zero_idx = set(np.asarray(env.network.non_zero_idx, dtype=np.int32).tolist())
+    non_zero_idx = set(np.asarray(network.non_zero_idx, dtype=np.int32).tolist())
 
     for bus_idx in range(1, bus_count):
         phase_slice = slice((bus_idx - 1) * 3, bus_idx * 3)
@@ -278,9 +290,9 @@ def _reshape_line_quantity(line_values: np.ndarray, line_count: int) -> np.ndarr
     return values.reshape(line_count, -1)
 
 
-def _phase_voltage_span(env, v_mag: np.ndarray) -> tuple[float, float]:
+def _phase_voltage_span(network, v_mag: np.ndarray) -> tuple[float, float]:
     phase_voltages = np.asarray(v_mag, dtype=np.float32).reshape(-1)
-    non_zero_idx = np.asarray(env.network.non_zero_idx, dtype=np.int32).reshape(-1)
+    non_zero_idx = np.asarray(network.non_zero_idx, dtype=np.int32).reshape(-1)
     if non_zero_idx.size:
         valid_phase_voltages = phase_voltages[non_zero_idx]
     else:
@@ -293,40 +305,12 @@ def _phase_voltage_span(env, v_mag: np.ndarray) -> tuple[float, float]:
     )
 
 
-def _collapse_line_currents(env, i_mag: np.ndarray) -> np.ndarray:
-    line_count = len(env.network.pf_model.line_df)
+def _collapse_line_currents(network, i_mag: np.ndarray) -> np.ndarray:
+    line_count = len(network.pf_model.line_df)
     if line_count == 0:
         return np.zeros((0,), dtype=np.float32)
     line_currents = _reshape_line_quantity(np.asarray(i_mag, dtype=np.float32), line_count)
     return np.max(line_currents, axis=1).astype(np.float32)
-
-
-def _collapse_signed_line_currents(
-    env,
-    v_flat: np.ndarray,
-    i_lines: np.ndarray,
-) -> np.ndarray:
-    line_count = len(env.network.pf_model.line_df)
-    if line_count == 0:
-        return np.zeros((0,), dtype=np.float32)
-
-    line_idx_from = np.asarray(env.network.pf_model.line_idx_from, dtype=np.int32).reshape(-1)
-    v_bus_all = np.asarray(v_flat).reshape(-1, 3)
-    v_from_by_line = v_bus_all[line_idx_from]
-    i_by_line = _reshape_line_quantity(i_lines, line_count)
-    i_mag = np.abs(i_by_line)
-    dominant_phase = np.argmax(i_mag, axis=1)
-    line_idx = np.arange(line_count)
-    collapsed_mag = i_mag[line_idx, dominant_phase]
-
-    # Use the sending-end complex power V_from * conj(I_line) on the dominant
-    # phase to decide whether power flows from busA -> busB or the reverse.
-    s_from_by_line = v_from_by_line * np.conj(i_by_line)
-    direction_metric = np.real(s_from_by_line[line_idx, dominant_phase])
-    direction_sign = np.sign(direction_metric)
-    direction_sign = np.where(np.abs(direction_metric) > 1e-6, direction_sign, 0.0)
-    direction_sign = np.where(collapsed_mag > 1e-6, direction_sign, 0.0)
-    return (collapsed_mag * direction_sign).astype(np.float32)
 
 
 def reconstruct_rollout_network_trace(
@@ -337,7 +321,9 @@ def reconstruct_rollout_network_trace(
     """
     Re-run the network block from rollout histories to recover full-grid traces.
     """
-    _require_powerflow_grid_env(env)
+    del data_idx
+    backend = _distribution_backend(env)
+    network = backend.network
 
     device_net_loads = _compute_device_net_loads(env, rollout)
     bus_voltage_hist: list[np.ndarray] = []
@@ -347,41 +333,58 @@ def reconstruct_rollout_network_trace(
     line_current_hist: list[np.ndarray] = []
     signed_line_current_hist: list[np.ndarray] = []
     max_line_current_hist: list[float] = []
-    network = env.network
-    pf_model = network.pf_model
-    pf_method = getattr(env, "pf_method", None)
-    device_q_over_p = jnp.asarray(env.device_q_over_p, dtype=jnp.float32)
+    backend_state = backend.initial_state()
+    device_to_agent = np.asarray(env.device_to_agent, dtype=np.int32)
+    device_q_over_p = np.asarray(env.device_q_over_p, dtype=np.float32)
 
     for timestep in range(device_net_loads.shape[1]):
         device_loads_kw = device_net_loads[:, timestep]
-        device_loads_kw_jax = jnp.asarray(device_loads_kw, dtype=jnp.float32)
-        device_loads_va = (
-            device_loads_kw_jax
-            + 1j * device_q_over_p * device_loads_kw_jax
-        ) * 1000.0
+        meter_p_kW = np.zeros((env.num_agents,), dtype=np.float32)
+        meter_q_kVAr = np.zeros((env.num_agents,), dtype=np.float32)
+        np.add.at(meter_p_kW, device_to_agent, device_loads_kw)
+        np.add.at(
+            meter_q_kVAr,
+            device_to_agent,
+            device_q_over_p * device_loads_kw,
+        )
+        step = jax.device_get(
+            backend.step(
+                backend_state,
+                jnp.asarray(meter_p_kW, dtype=jnp.float32),  # float32 (A,)
+                jnp.asarray(meter_q_kVAr, dtype=jnp.float32),  # float32 (A,)
+            )
+        )
+        backend_state = step.state
+        measurements = step.measurements
+        if not isinstance(measurements, DistributionMeasurements):
+            raise TypeError(
+                "DistributionBackend.step must return DistributionMeasurements."
+            )
 
-        S_L = network.base_sl.at[network.agent_net_indices].add(device_loads_va).astype(jnp.complex128)
-        S_W = network.base_sw.at[network.agent_net_indices].add(device_loads_va * network.agent_is_wye).astype(jnp.complex128)
-        S_D = network.base_sd.at[network.agent_net_indices].add(device_loads_va * network.agent_is_del).astype(jnp.complex128)
+        v_mag_np = np.asarray(
+            measurements.bus_voltage_pu, dtype=np.float32
+        )
+        i_mag_np = np.asarray(
+            measurements.line_current_A, dtype=np.float32
+        ).reshape(-1)
+        meter_voltage_np = np.asarray(
+            measurements.meter_voltage_pu, dtype=np.float32
+        )
+        device_voltage_np = meter_voltage_np[device_to_agent]
 
-        if pf_method == "no_grad":
-            pf_out = pf_model.zbus_pf_jax(S_L, S_W, S_D)
-        else:
-            pf_out = pf_model.zbus_pf_jax_imp(S_L, S_W, S_D, method=pf_method)
-
-        v_flat, _, _, _, _, i_lines, _ = jax.device_get(pf_out)
-        v_mag_np = np.asarray(np.abs(np.asarray(v_flat)[3:]) / network.v_slack, dtype=np.float32)
-        i_lines_np = np.asarray(i_lines)
-        i_mag_np = np.abs(i_lines_np).astype(np.float32).reshape(-1)
-        v_local_np = v_mag_np[np.asarray(network.agent_net_indices, dtype=np.int32)].reshape(-1)
-
-        bus_voltage_hist.append(_collapse_bus_voltages(env, v_mag_np))
-        phase_voltage_min, phase_voltage_max = _phase_voltage_span(env, v_mag_np)
+        bus_voltage_hist.append(_collapse_bus_voltages(network, v_mag_np))
+        phase_voltage_min, phase_voltage_max = _phase_voltage_span(
+            network, v_mag_np
+        )
         phase_voltage_min_hist.append(phase_voltage_min)
         phase_voltage_max_hist.append(phase_voltage_max)
-        device_voltage_hist.append(v_local_np)
+        device_voltage_hist.append(device_voltage_np)
         line_current_hist.append(i_mag_np)
-        signed_line_current_hist.append(_collapse_signed_line_currents(env, np.asarray(v_flat), i_lines_np))
+        # The typed backend deliberately exposes magnitudes only. Directional
+        # arrows stay hidden instead of reconstructing a second, different solve.
+        signed_line_current_hist.append(
+            np.zeros((len(network.pf_model.line_df),), dtype=np.float32)
+        )
         max_line_current_hist.append(float(np.max(i_mag_np)) if i_mag_np.size else 0.0)
 
     return RolloutNetworkTrace(
@@ -536,7 +539,7 @@ def animate_rollout_grid(
     The codes compute a layout once, draw static artists once, then only update
     the data-bearing artists at each frame.
     """
-    _require_powerflow_grid_env(env)
+    network = _distribution_network(env)
     layout = build_grid_layout(env)
     trace = reconstruct_rollout_network_trace(env, rollout, data_idx=data_idx)
     bus_positions, device_positions, display_line_segments, display_transformer_segments = _prepare_display_positions(
@@ -545,7 +548,7 @@ def animate_rollout_grid(
     timesteps = np.arange(trace.bus_voltages.shape[0], dtype=np.int32)
     line_current_limits = np.maximum(layout.line_current_limits.astype(np.float32), 1e-6)
     line_current_by_line = np.asarray(
-        [_collapse_line_currents(env, curr) for curr in trace.line_currents],
+        [_collapse_line_currents(network, curr) for curr in trace.line_currents],
         dtype=np.float32,
     )
     line_loading_ratios = line_current_by_line / line_current_limits[None, :]
@@ -560,13 +563,13 @@ def animate_rollout_grid(
     voltage_min = float(
         min(
             np.nanmin(trace.bus_voltages),
-            getattr(env.network, "v_min", 0.95),
+            network.v_min,
         )
     )
     voltage_max = float(
         max(
             np.nanmax(trace.bus_voltages),
-            getattr(env.network, "v_max", 1.05),
+            network.v_max,
         )
     )
     power_abs_max = float(
@@ -583,7 +586,7 @@ def animate_rollout_grid(
     ax_grid = fig.add_subplot(gs[0, :])
     ax_voltage = fig.add_subplot(gs[1, 0])
     ax_power = fig.add_subplot(gs[1, 1])
-    bus_df = env.network.pf_model.bus_df
+    bus_df = network.pf_model.bus_df
     slack_bus_mask = np.asarray(
         [str(load_type).upper() == "S" for load_type in bus_df["load_type"].tolist()],
         dtype=bool,
@@ -766,8 +769,8 @@ def animate_rollout_grid(
         alpha=0.5,
         label="Bus voltage span",
     )
-    ax_voltage.axhline(getattr(env.network, "v_min", 0.95), color="#dc2626", linestyle="--", linewidth=1.0)
-    ax_voltage.axhline(getattr(env.network, "v_max", 1.05), color="#dc2626", linestyle="--", linewidth=1.0)
+    ax_voltage.axhline(network.v_min, color="#dc2626", linestyle="--", linewidth=1.0)
+    ax_voltage.axhline(network.v_max, color="#dc2626", linestyle="--", linewidth=1.0)
     voltage_marker = ax_voltage.axvline(0, color="#0f172a", linewidth=1.2)
     ax_voltage.set_title("Voltage Envelope")
     ax_voltage.set_xlabel("Time step")

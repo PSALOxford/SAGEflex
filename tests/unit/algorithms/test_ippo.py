@@ -25,6 +25,7 @@ from sageflex.algorithms.util import (
 )
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs import make_env
+from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
 from sageflex.types import Transition
 from sageflex.utils.artifacts import load_model, save_model
@@ -82,8 +83,10 @@ def _profile_data():
 
 
 def _provider(episode_length: int = 96) -> GrainEpisodeProvider:
+    agent_configs = _agent_configs()
     return GrainEpisodeProvider(
-        agent_configs=_agent_configs(),
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
         profile_data=_profile_data(),
         episode_length=episode_length,
         episodes_per_batch=1,
@@ -126,9 +129,10 @@ class _EarlyStopEnv:
         terminated = next_count >= state.stop_after
         next_state = state.replace(step_count=next_count)
         count_float = next_count.astype(jnp.float32)
+        observation = jnp.where(terminated, jnp.nan, count_float)
         return next_state, TimeStep(
-            observations={"agent": count_float[None]},
-            global_observation=count_float[None],
+            observations={"agent": observation[None]},
+            global_observation=observation[None],
             rewards={"agent": count_float},
             first=jnp.asarray(False, dtype=jnp.bool_),
             terminated=terminated,
@@ -180,6 +184,8 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
         action_type="continuous",
         episodes_per_batch=2,
         num_envstep_per_update=4,
+        gamma=0.99,
+        gae_lambda=0.95,
     )
     trainer.env = _EarlyStopEnv()
     trainer.network = _ScalarPolicy()
@@ -207,7 +213,7 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
         }
     }
 
-    final_state, trajectory, _ = trainer._collect_trajectories(
+    final_state, trajectory, final_values = trainer._collect_trajectories(
         params=jnp.zeros((1,), dtype=jnp.float32),
         rollout_state=rollout_state,
         episode_batch=episode_batch,
@@ -251,8 +257,42 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
         np.zeros((4, 2, 2), dtype=np.float32),
     )
     np.testing.assert_array_equal(final_state.env_state.step_count, [1, 3])
-    np.testing.assert_array_equal(final_state.obs_stack[0, :, 0], [1.0, 3.0])
+    np.testing.assert_array_equal(final_state.obs_stack[0, :, 0], [0.0, 2.0])
     np.testing.assert_array_equal(final_state.active, [False, False])
+    np.testing.assert_array_equal(final_values, np.zeros((1, 2), dtype=np.float32))
+    np.testing.assert_array_equal(
+        trajectory.obs[:, 0, :, 0],
+        np.asarray(
+            [[0.0, 0.0], [0.0, 1.0], [0.0, 2.0], [0.0, 0.0]],
+            dtype=np.float32,
+        ),
+    )
+    np.testing.assert_array_equal(
+        trajectory.value[:, 0, :],
+        trajectory.obs[:, 0, :, 0],
+    )
+    invalid = ~trajectory.valid
+    np.testing.assert_array_equal(
+        jnp.where(invalid[..., None], trajectory.action, 0.0),
+        jnp.zeros_like(trajectory.action),
+    )
+    np.testing.assert_array_equal(
+        jnp.where(invalid, trajectory.log_prob, 0.0),
+        jnp.zeros_like(trajectory.log_prob),
+    )
+    advantages, targets = trainer._compute_advantages(
+        trajectory, final_values
+    )
+    assert bool(jnp.all(jnp.isfinite(advantages)))
+    assert bool(jnp.all(jnp.isfinite(targets)))
+    np.testing.assert_array_equal(
+        jnp.where(invalid, advantages, 0.0),
+        jnp.zeros_like(advantages),
+    )
+    np.testing.assert_array_equal(
+        jnp.where(invalid, targets, 0.0),
+        jnp.zeros_like(targets),
+    )
 
 
 def test_ippo_masked_loss_is_unchanged_by_early_termination_filler() -> None:
@@ -527,7 +567,7 @@ def test_ippo_trainer_runs_multiple_updates(capsys):
     )
     np.testing.assert_allclose(
         np.asarray(trainer.global_constraint_coeffs),
-        np.array([5.5], dtype=np.float32),
+        np.array([5.5, 0.0], dtype=np.float32),
     )
     params, history = trainer.train()
     training_output = capsys.readouterr().out

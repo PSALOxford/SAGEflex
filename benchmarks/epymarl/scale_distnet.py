@@ -395,6 +395,7 @@ def _run_sageflex_distnet_inprocess(
 ) -> dict:
     from sageflex.algorithms.ippo import IPPOTrainer, TrainingConfig
     from sageflex.data.runner_support import build_episode_provider
+    from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
 
     raw = _sageflex_raw_config(n_agents, n_updates, n_envs, n_steps)
     fields = TrainingConfig.__dataclass_fields__
@@ -403,6 +404,10 @@ def _run_sageflex_distnet_inprocess(
     cfg.constraint_coeffs = raw["constraint_coeffs"]
     cfg.episode_provider = build_episode_provider(
         agent_configs=cfg.agent_configs,
+        profile_requirements=build_profile_requirements(
+            cfg.agent_configs,
+            DEVICE_SPECS,
+        ),
         profile_data=cfg.profile_data,
         episode_length=cfg.episode_length,
         episodes_per_batch=cfg.episodes_per_batch,

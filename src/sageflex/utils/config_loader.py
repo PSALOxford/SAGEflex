@@ -63,8 +63,11 @@ def _populate_dataclass(config_cls: type[ConfigT], raw_config: dict[str, Any]) -
     if not isinstance(config.profile_data, dict) or not config.profile_data:
         raise ValueError("config.profile_data must be a non-empty dict.")
 
-    config.data_storage = str(config.data_storage).strip().lower()
-    if config.data_storage not in {"auto", "memory", "disk"}:
+    if type(config.data_storage) is not str or config.data_storage not in {
+        "auto",
+        "memory",
+        "disk",
+    }:
         raise ValueError(
             "config.data_storage must be 'auto', 'memory', or 'disk'."
         )

@@ -67,8 +67,6 @@ config = dict(
                     theta_r=20.0,
                     end_temp_target=20.0,
                     deadband=1.0,
-                    temp_t_penalty_coeff=1.0,
-                    temp_end_penalty_coeff=2.0,
                 ),
                 dict(
                     type="gen",
@@ -77,7 +75,7 @@ config = dict(
                     p_min=0.9,
                     ramp_up=0.5,
                     ramp_down=0.5,
-                    net_index=14,
+                    net_index=0,
                 ),
                 dict(
                     type="demand",
@@ -115,9 +113,7 @@ config = dict(
                     theta_r=20.0,
                     end_temp_target=20.0,
                     deadband=1.0,
-                    temp_t_penalty_coeff=1.0,
-                    temp_end_penalty_coeff=2.0,
-                    net_index=5,
+                    net_index=18,
                 ),
                 dict(
                     type="heat_pump",
@@ -130,8 +126,6 @@ config = dict(
                     theta_r=19.5,
                     end_temp_target=19.5,
                     deadband=1.0,
-                    temp_t_penalty_coeff=1.0,
-                    temp_end_penalty_coeff=2.0,
                 ),
                 dict(
                     type="demand",
@@ -165,7 +159,7 @@ config = dict(
                     p_min=0.96,
                     ramp_up=0.5,
                     ramp_down=0.5,
-                    net_index=31,
+                    net_index=23,
                 ),
                 dict(
                     type="gen",

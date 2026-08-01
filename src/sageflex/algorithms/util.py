@@ -60,13 +60,25 @@ def gae(
             transition.value,
             transition.reward,
         )
-        delta = reward + gamma * discount * next_value - value
+        # Select non-bootstrapping branches before arithmetic: multiplying a
+        # terminal zero discount by a non-finite candidate value is still NaN.
+        safe_discount = jnp.where(valid, discount, jnp.zeros_like(discount))
+        continuing = jnp.logical_and(valid, safe_discount != 0.0)
+        bootstrap_value = jnp.where(
+            continuing, next_value, jnp.zeros_like(next_value)
+        )
+        continuation_gae = jnp.where(
+            continuing, gae, jnp.zeros_like(gae)
+        )
+        safe_value = jnp.where(valid, value, jnp.zeros_like(value))
+        safe_reward = jnp.where(valid, reward, jnp.zeros_like(reward))
+        delta = safe_reward + gamma * safe_discount * bootstrap_value - safe_value
         gae = jnp.where(
             valid,
-            delta + gamma * lam * discount * gae,
+            delta + gamma * lam * safe_discount * continuation_gae,
             jnp.zeros_like(delta),
         )
-        return (gae, value), gae
+        return (gae, safe_value), gae
 
     _, advantages = jax.lax.scan(
         _get_advantages,
@@ -75,9 +87,14 @@ def gae(
         reverse=True,
         unroll=8,
     )
+    safe_values = jnp.where(
+        traj_batch.valid,
+        traj_batch.value,
+        jnp.zeros_like(traj_batch.value),
+    )
     targets = jnp.where(
         traj_batch.valid,
-        advantages + traj_batch.value,
+        advantages + safe_values,
         jnp.zeros_like(advantages),
     )
     return advantages, targets
@@ -152,6 +169,22 @@ def select_env_rows(active: jax.Array, new_tree, old_tree):
         ),
         new_tree,
         old_tree,
+    )
+
+
+def zero_inactive_rows(
+    values: jax.Array,
+    active: jax.Array,
+    *,
+    env_axis: int = 0,
+) -> jax.Array:
+    """Zero rows whose environment is inactive along one explicit axis."""
+    mask_shape = [1] * values.ndim
+    mask_shape[env_axis] = active.shape[0]
+    return jnp.where(
+        active.reshape(mask_shape),
+        values,
+        jnp.zeros_like(values),
     )
 
 

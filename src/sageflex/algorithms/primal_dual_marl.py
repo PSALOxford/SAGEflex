@@ -10,7 +10,7 @@ import numpy as np
 import optax
 from flax.linen.initializers import constant, orthogonal
 
-from sageflex.envs import make_env
+from sageflex.envs.registry import make_env
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.util import (
     episode_next_time_indices,
@@ -21,6 +21,7 @@ from sageflex.algorithms.util import (
     select_env_rows,
     slice_episode_step,
     stack_agent_obs,
+    zero_inactive_rows,
 )
 
 TRAINER_NAME = "primal_dual_marl"
@@ -487,6 +488,8 @@ class MARLTrainer:
 
         def step_fn(carry, next_time_index):
             c_states, c_local_obs, c_global_obs, c_active, c_rngs = carry
+            policy_local_obs = zero_inactive_rows(c_local_obs, c_active)
+            policy_global_obs = zero_inactive_rows(c_global_obs, c_active)
             split_keys = jax.vmap(lambda key: jax.random.split(key, 3))(c_rngs)
             next_rngs = split_keys[:, 0]
             sample_rngs = split_keys[:, 1]
@@ -496,24 +499,28 @@ class MARLTrainer:
             )(sample_rngs)
 
             if is_discrete:
-                logits, values = batched_model(params, c_local_obs, c_global_obs)
+                logits, values = batched_model(
+                    params, policy_local_obs, policy_global_obs
+                )
                 actions, log_probs = jax.vmap(jax.vmap(sample_categorical))(
                     logits,
                     agent_keys,
                 )
-                env_actions = actions[..., None]
             else:
                 action_means, values, log_stds = batched_model(
                     params,
-                    c_local_obs,
-                    c_global_obs,
+                    policy_local_obs,
+                    policy_global_obs,
                 )
                 actions, log_probs = jax.vmap(jax.vmap(sample_gaussian))(
                     action_means,
                     log_stds,
                     agent_keys,
                 )
-                env_actions = actions
+            values = zero_inactive_rows(values, c_active)
+            actions = zero_inactive_rows(actions, c_active)
+            log_probs = zero_inactive_rows(log_probs, c_active)
+            env_actions = actions[..., None] if is_discrete else actions
 
             # Each leaf is (B, action_dim): float32 continuous commands or
             # int32 discrete-bin indices.
@@ -626,24 +633,23 @@ class MARLTrainer:
                 ],
                 axis=1,
             )
+            ended = candidate_steps.terminated | candidate_steps.truncated
+            continuing = c_active & ~ended
             next_states = select_env_rows(c_active, candidate_states, c_states)
             next_local_obs = select_env_rows(
-                c_active,
+                continuing,
                 candidate_local_obs,
                 c_local_obs,
             )
             next_global_obs = select_env_rows(
-                c_active,
+                continuing,
                 candidate_steps.global_observation,
                 c_global_obs,
             )
-            next_active = c_active & ~(
-                candidate_steps.terminated | candidate_steps.truncated
-            )
 
             transition = (
-                c_local_obs,
-                c_global_obs,
+                policy_local_obs,
+                policy_global_obs,
                 actions,
                 log_probs,
                 shaped_rewards,
@@ -659,7 +665,7 @@ class MARLTrainer:
                 next_states,
                 next_local_obs,
                 next_global_obs,
-                next_active,
+                continuing,
                 next_rngs,
             )
             return next_carry, (transition, step_metrics)
@@ -674,14 +680,21 @@ class MARLTrainer:
             carry,
             next_time_indices,
         )
-        _, final_local_obs, final_global_obs, _, _ = final_carry
+        _, final_local_obs, final_global_obs, final_active, _ = final_carry
+
+        final_local_policy_obs = zero_inactive_rows(
+            final_local_obs, final_active
+        )
+        final_global_policy_obs = zero_inactive_rows(
+            final_global_obs, final_active
+        )
 
         final_model_output = batched_model(
             params,
-            final_local_obs,
-            final_global_obs,
+            final_local_policy_obs,
+            final_global_policy_obs,
         )
-        final_values = final_model_output[1]
+        final_values = zero_inactive_rows(final_model_output[1], final_active)
 
         # Convert scan-major arrays from (T, B, ...) to (B, T, ...).
         transitions = jax.tree.map(lambda value: jnp.swapaxes(value, 0, 1), transitions)
@@ -719,10 +732,31 @@ class MARLTrainer:
             def _get_advantages(gae_and_next_value, t_data):
                 gae, next_value = gae_and_next_value
                 reward, value, discount, is_valid = t_data
-                delta = reward + config.gamma * discount * next_value - value
-                gae = delta + config.gamma * config.gae_lambda * discount * gae
-                gae = jnp.where(is_valid, gae, 0.0)
-                return (gae, value), gae
+                # Select terminal/filler branches before multiplying so a
+                # zero discount cannot carry a non-finite value into GAE.
+                safe_discount = jnp.where(is_valid, discount, 0.0)
+                continuing = jnp.logical_and(
+                    is_valid, safe_discount != 0.0
+                )
+                bootstrap_value = jnp.where(continuing, next_value, 0.0)
+                continuation_gae = jnp.where(continuing, gae, 0.0)
+                safe_value = jnp.where(is_valid, value, 0.0)
+                safe_reward = jnp.where(is_valid, reward, 0.0)
+                delta = (
+                    safe_reward
+                    + config.gamma * safe_discount * bootstrap_value
+                    - safe_value
+                )
+                gae = jnp.where(
+                    is_valid,
+                    delta
+                    + config.gamma
+                    * config.gae_lambda
+                    * safe_discount
+                    * continuation_gae,
+                    0.0,
+                )
+                return (gae, safe_value), gae
 
             _, advantages = jax.lax.scan(
                 _get_advantages,
@@ -731,7 +765,8 @@ class MARLTrainer:
                 reverse=True,
                 unroll=8,
             )
-            targets = jnp.where(valid, advantages + agent_values, 0.0)
+            safe_values = jnp.where(valid, agent_values, 0.0)
+            targets = jnp.where(valid, advantages + safe_values, 0.0)
             return advantages, targets
 
         return jax.vmap(_per_agent_gae, in_axes=(1, 1, 0), out_axes=(1, 1))(

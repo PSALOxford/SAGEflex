@@ -301,8 +301,8 @@ def test_gae_ignores_fixed_length_filler_after_early_termination() -> None:
     padded_trajectory = _transition(
         discount=jnp.asarray([1.0, 0.0, 0.0, 0.0], dtype=jnp.float32),
         valid=jnp.asarray([True, True, False, False], dtype=jnp.bool_),
-        value=jnp.asarray([0.5, 0.75, 99.0, -99.0], dtype=jnp.float32),
-        reward=jnp.asarray([1.0, 2.0, 500.0, -500.0], dtype=jnp.float32),
+        value=jnp.asarray([0.5, 0.75, jnp.nan, jnp.nan], dtype=jnp.float32),
+        reward=jnp.asarray([1.0, 2.0, jnp.nan, jnp.nan], dtype=jnp.float32),
     )
     gamma = jnp.asarray(0.9, dtype=jnp.float32)
     lam = jnp.asarray(0.8, dtype=jnp.float32)
@@ -315,7 +315,7 @@ def test_gae_ignores_fixed_length_filler_after_early_termination() -> None:
     )
     padded_advantages, padded_targets = gae(
         padded_trajectory,
-        last_val=jnp.asarray(-200.0, dtype=jnp.float32),
+        last_val=jnp.asarray(jnp.nan, dtype=jnp.float32),
         gamma=gamma,
         lam=lam,
     )

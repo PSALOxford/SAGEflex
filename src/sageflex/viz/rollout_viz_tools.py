@@ -7,18 +7,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
-
-
-def _to_jax_init_state_arrays(
-    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None,
-):
-    if init_state_arrays is None:
-        return None
-    return (
-        jnp.asarray(init_state_arrays[0], dtype=jnp.float32),
-        jnp.asarray(init_state_arrays[1], dtype=jnp.float32),
-        jnp.asarray(init_state_arrays[2], dtype=jnp.float32),
-    )
+from sageflex.envs.networks.distribution import DistributionBackend
+from sageflex.envs.networks.transmission_distribution import (
+    TransmissionDistributionBackend,
+)
 
 
 def _stack_debug_leaves(*values):
@@ -111,7 +103,7 @@ def collect_rollout(
     action_fn,
     key,
     data_idx=0,
-    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
+    init_state_arrays: tuple[jnp.ndarray, ...] | None = None,
 ):
     """
     Collect one deterministic rollout for plotting.
@@ -142,12 +134,15 @@ def collect_rollout(
         lambda values: jnp.asarray(values, dtype=jnp.float32),
         env.episode_provider.get_episode(data_idx, split=provider_split),
     )
-    init_state_arrays = _to_jax_init_state_arrays(init_state_arrays)
+    if init_state_arrays is not None:
+        init_state_arrays = env._validate_initial_state_arrays(
+            init_state_arrays
+        )
 
     def _collect_rollout(rollout_key, episode):
         rollout_key, reset_key = jax.random.split(rollout_key)
         initial_step = slice_episode_step(episode, 0)
-        state, time_step = env.reset(
+        state, time_step = env._reset_impl(
             reset_key,
             episode_step=initial_step,
             init_state_arrays=init_state_arrays,
@@ -155,9 +150,32 @@ def collect_rollout(
 
         def _step(step_carry, next_time_index):
             curr_state, curr_time_step, active, step_key = step_carry
-            actions_dict, step_key = action_fn(
-                curr_time_step,
+            # Keep terminal state/TimeStep for diagnostics, but never feed
+            # their potentially non-finite arrays to an inactive policy.
+            policy_time_step = curr_time_step.replace(
+                observations=jax.tree.map(
+                    lambda values: jnp.where(
+                        active, values, jnp.zeros_like(values)
+                    ),
+                    curr_time_step.observations,
+                ),
+                global_observation=jnp.where(
+                    active,
+                    curr_time_step.global_observation,
+                    jnp.zeros_like(curr_time_step.global_observation),
+                ),
+            )
+            policy_state = jax.tree.map(
+                lambda values: (
+                    jnp.where(active, values, jnp.zeros_like(values))
+                    if hasattr(values, "dtype")
+                    else values
+                ),
                 curr_state,
+            )
+            actions_dict, step_key = action_fn(
+                policy_time_step,
+                policy_state,
                 step_key,
             )
 
@@ -192,6 +210,11 @@ def collect_rollout(
                 telemetry["agent_action_power_kW"],
                 jnp.zeros_like(telemetry["agent_action_power_kW"]),
             )
+            device_net_load_hist = jnp.where(
+                active,
+                telemetry["device_net_load_kW"],
+                jnp.zeros_like(telemetry["device_net_load_kW"]),
+            )
 
             step_out = {
                 "valid": active,
@@ -202,11 +225,24 @@ def collect_rollout(
                 ),
                 "gen_p_hist": jnp.asarray(next_state.gen_p_prev, dtype=jnp.float32),
                 "power_hist": power_hist.reshape((num_devices,)),
+                "device_net_load_hist": device_net_load_hist.reshape(
+                    (num_devices,)
+                ),
                 "logical_power_hist": logical_power_hist.reshape((num_agents,)),
-                "solar_hist": jnp.asarray(curr_state.solar, dtype=jnp.float32),
-                "demand_hist": jnp.asarray(curr_state.demand, dtype=jnp.float32),
-                "import_price_hist": jnp.asarray(curr_state.p_imp, dtype=jnp.float32),
-                "export_price_hist": jnp.asarray(curr_state.p_exp, dtype=jnp.float32),
+                "solar_hist": jnp.asarray(
+                    telemetry["solar_kW"], dtype=jnp.float32
+                ),
+                "demand_hist": jnp.asarray(
+                    telemetry["demand_kW"], dtype=jnp.float32
+                ),
+                "import_price_hist": jnp.asarray(
+                    telemetry["import_price_GBP_per_kWh"],
+                    dtype=jnp.float32,
+                ),
+                "export_price_hist": jnp.asarray(
+                    telemetry["export_price_GBP_per_kWh"],
+                    dtype=jnp.float32,
+                ),
                 "substation_power_hist": jnp.asarray(
                     next_state.substation_power,
                     dtype=jnp.float32,
@@ -295,6 +331,10 @@ def collect_rollout(
         "power_hist": np.asarray(
             rollout["power_hist"][:valid_steps], dtype=np.float32
         ).T,
+        # float32 (D, T): authoritative signed contribution used by the backend.
+        "device_net_load_hist": np.asarray(
+            rollout["device_net_load_hist"][:valid_steps], dtype=np.float32
+        ).T,
         "logical_power_hist": np.asarray(
             rollout["logical_power_hist"][:valid_steps], dtype=np.float32
         ).T,
@@ -374,6 +414,30 @@ def print_grouped_device_power_ranges(env, power_hist):
         )
 
 
+def _profile_history_by_owner(env, group_name, profile_history):
+    """Aggregate exact ``(N_target, T)`` profile rows for host-side plotting."""
+    history = np.asarray(profile_history, dtype=np.float32)
+    if history.ndim != 2:
+        raise ValueError(
+            f"{group_name} profile history must have rank two, got {history.shape}."
+        )
+    if group_name not in env.episode_provider.profile_plan.group_names:
+        if history.shape[0] != 0:
+            raise ValueError(
+                f"Absent profile group {group_name!r} has {history.shape[0]} rows."
+            )
+        return np.zeros((env.num_agents, history.shape[1]), dtype=np.float32)
+    group = env.episode_provider.profile_plan.group(group_name)
+    if history.shape[0] != len(group.requirement.targets):
+        raise ValueError(
+            f"{group_name} profile history has {history.shape[0]} rows; expected "
+            f"{len(group.requirement.targets)}."
+        )
+    by_owner = np.zeros((env.num_agents, history.shape[1]), dtype=np.float32)
+    np.add.at(by_owner, group.owner_indices, history)
+    return by_owner
+
+
 def plot_grouped_rollout(
     env,
     soc_hist,
@@ -403,18 +467,35 @@ def plot_grouped_rollout(
     timesteps = np.arange(power_hist.shape[-1])
     T = len(timesteps)
     n_devices = int(env.num_devices)
-    is_hems = hasattr(env.network, "substation_cap")
+    demand_by_owner = _profile_history_by_owner(env, "demand", demand_hist)
+    solar_by_owner = _profile_history_by_owner(env, "solar", solar_hist)
+    backend = env.network_backend
+    has_substation_panel = "substation" in env.global_constraint_names
+    if has_substation_panel and (
+        not hasattr(backend, "substation_cap_kW")
+        or not hasattr(backend, "substation_reverse_cap_kW")
+    ):
+        raise TypeError(
+            "The 'substation' task contract requires backend import/export "
+            "capacity attributes."
+        )
+    if isinstance(backend, TransmissionDistributionBackend):
+        distribution_backend = backend.distribution
+    elif isinstance(backend, DistributionBackend):
+        distribution_backend = backend
+    else:
+        distribution_backend = None
     has_transmission_panel = (
         transmission_voltage_min_hist is not None
         and transmission_voltage_max_hist is not None
         and transmission_lineflow_actual_mva_hist is not None
     )
-    network_v_min = float(
-        getattr(env.network, "v_min", getattr(env.env_params, "v_min", 0.95))
-    )
-    network_v_max = float(
-        getattr(env.network, "v_max", getattr(env.env_params, "v_max", 1.05))
-    )
+    if distribution_backend is None:
+        network_v_min = np.nan
+        network_v_max = np.nan
+    else:
+        network_v_min = float(distribution_backend.network.v_min)
+        network_v_max = float(distribution_backend.network.v_max)
 
     matplotlib.rcParams.update({"font.size": 13})
 
@@ -454,8 +535,8 @@ def plot_grouped_rollout(
         ax.grid(True)
 
         ax = axes[1, device_idx]
-        ax.plot(timesteps, solar_hist[device_idx, :T], label="Solar")
-        ax.plot(timesteps, demand_hist[device_idx, :T], label="Demand")
+        ax.plot(timesteps, solar_by_owner[owner_idx, :T], label="Solar")
+        ax.plot(timesteps, demand_by_owner[owner_idx, :T], label="Demand")
         if device_idx == 0:
             ax.set_ylabel("Power (kW)")
             ax.legend()
@@ -520,11 +601,20 @@ def plot_grouped_rollout(
                 label="Actual Power",
                 zorder=3,
             )
+        elif env.device_specs_by_type[device_type].controllable:
+            ax.step(
+                timesteps,
+                power_hist[device_idx, :T],
+                where="post",
+                label="Actual Power",
+                zorder=3,
+            )
+            ax.legend()
         else:
             ax.text(
                 0.5,
                 0.5,
-                "No control action",
+                "Non-controllable device",
                 transform=ax.transAxes,
                 ha="center",
                 va="center",
@@ -550,12 +640,12 @@ def plot_grouped_rollout(
             fontweight="bold",
         )
 
-    if is_hems:
+    if has_substation_panel:
         ax_sub = fig.add_subplot(gs[4, :])
         ax_sub.step(timesteps, substation_power_hist[:T], where="post",
                     color="steelblue", label="Substation Power")
-        sub_cap = float(env.network.substation_cap)
-        sub_cap_rev = float(env.network.substation_cap_reverse)
+        sub_cap = float(backend.substation_cap_kW)
+        sub_cap_rev = float(backend.substation_reverse_cap_kW)
         ax_sub.axhline(sub_cap, color="r", linestyle="--", label=f"Max Import ({sub_cap:.1f} kW)")
         ax_sub.axhline(-sub_cap_rev, color="g", linestyle="--", label=f"Max Export ({sub_cap_rev:.1f} kW)")
         ax_sub.axhline(0, color="gray", linestyle=":", linewidth=0.8)
@@ -603,9 +693,12 @@ def plot_grouped_rollout(
         trans_v_max_limit = float(
             getattr(env.env_params, "transmission_v_max", 1.06)
         )
-        line_mva_limit = float(
-            getattr(getattr(env, "transmission_network", None), "line_mva_limit", 0.0)
-        )
+        if not isinstance(backend, TransmissionDistributionBackend):
+            raise TypeError(
+                "Transmission histories require a "
+                "TransmissionDistributionBackend."
+            )
+        line_mva_limit = float(backend.transmission.line_mva_limit)
         if line_mva_limit > 0:
             transmission_lineflow_vio = np.maximum(
                 transmission_lineflow_actual_mva_hist[:T] - line_mva_limit,
@@ -724,7 +817,7 @@ def run_and_plot_rollout(
     key,
     data_idx,
     save_path,
-    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
+    init_state_arrays: tuple[jnp.ndarray, ...] | None = None,
 ):
     print("\nRunning visualization rollout...")
     rollout = collect_rollout(
@@ -774,7 +867,7 @@ def run_and_animate_rollout(
     key,
     data_idx,
     save_path,
-    init_state_arrays: tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray] | None = None,
+    init_state_arrays: tuple[jnp.ndarray, ...] | None = None,
     fps: int = 4,
     dpi: int = 140,
     show: bool = True,
@@ -845,6 +938,7 @@ def plot_rollout_from_cached_day(
             "actual_power",
             "solar_hist",
             "demand_hist",
+            "demand_owner_indices",
             "substation_power_hist",
             "v_min_A_hist",
             "v_max_A_hist",
@@ -854,6 +948,7 @@ def plot_rollout_from_cached_day(
             "v_max_C_hist",
             "p_imp_hist",
             "p_exp_hist",
+            "solar_owner_indices",
             "agent_types",
             "capacity_list",
             "max_power_list",
@@ -926,8 +1021,26 @@ def plot_rollout_from_cached_day(
         soc_hist = np.asarray(cache["soc_hist"][day], dtype=np.float32).T[selected_indices, :]
         indoor_temp_hist = np.asarray(cache["indoor_temp_hist"][day], dtype=np.float32).T[selected_indices, :]
         power_hist = np.asarray(cache["actual_power"][day], dtype=np.float32).T[selected_indices, :]
-        solar_hist = np.asarray(cache["solar_hist"][day], dtype=np.float32).T[selected_indices, :]
-        demand_hist = np.asarray(cache["demand_hist"][day], dtype=np.float32).T[selected_indices, :]
+        solar_profiles = np.asarray(
+            cache["solar_hist"][day], dtype=np.float32
+        ).T
+        demand_profiles = np.asarray(
+            cache["demand_hist"][day], dtype=np.float32
+        ).T
+        solar_by_owner = np.zeros((len(agent_types_raw), T), dtype=np.float32)
+        demand_by_owner = np.zeros((len(agent_types_raw), T), dtype=np.float32)
+        np.add.at(
+            solar_by_owner,
+            np.asarray(cache["solar_owner_indices"], dtype=np.int32),
+            solar_profiles,
+        )
+        np.add.at(
+            demand_by_owner,
+            np.asarray(cache["demand_owner_indices"], dtype=np.int32),
+            demand_profiles,
+        )
+        solar_hist = solar_by_owner[selected_indices, :]
+        demand_hist = demand_by_owner[selected_indices, :]
         p_imp_hist = np.asarray(cache["p_imp_hist"][day], dtype=np.float32).T[selected_indices, :]
         p_exp_hist = np.asarray(cache["p_exp_hist"][day], dtype=np.float32).T[selected_indices, :]
 

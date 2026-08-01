@@ -10,7 +10,7 @@ import optax
 from flax import struct
 from flax.linen.initializers import constant, orthogonal
 
-from sageflex.envs import make_env
+from sageflex.envs.registry import make_env
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.types import Transition
 
@@ -25,6 +25,7 @@ from .util import (
     select_env_rows,
     slice_episode_step,
     stack_agent_obs,
+    zero_inactive_rows,
 )
 
 TRAINER_NAME = "ippo"
@@ -482,14 +483,22 @@ class IPPOTrainer:
         def step_fn(carry, next_time_index):
             curr_rollout_state = carry
             next_rng, sample_rng, step_rng = jax.random.split(curr_rollout_state.rng, 3)
+            active = curr_rollout_state.active  # bool (B,)
+            policy_obs = zero_inactive_rows(
+                curr_rollout_state.obs_stack,
+                active,
+                env_axis=1,
+            )
 
             policy_out = apply_policy(
                 self.network,
                 params,
-                curr_rollout_state.obs_stack,
+                policy_obs,
             )
-            values = policy_out[1]
+            values = zero_inactive_rows(policy_out[1], active, env_axis=1)
             actions, log_probs = self._sample_actions(policy_out, sample_rng)
+            actions = zero_inactive_rows(actions, active, env_axis=1)
+            log_probs = zero_inactive_rows(log_probs, active, env_axis=1)
             env_actions = actions_to_env_dict(self.agent_names, actions)
 
             step_keys = jax.random.split(step_rng, int(self.config.episodes_per_batch))
@@ -506,7 +515,6 @@ class IPPOTrainer:
 
             # ``env.step`` remains vectorised for a static scan. Rows that ended
             # earlier retain their terminal state and emit zero-valued filler.
-            active = curr_rollout_state.active  # bool (B,)
             next_env_state = select_env_rows(
                 active,
                 candidate_state,
@@ -515,8 +523,10 @@ class IPPOTrainer:
             candidate_obs = stack_agent_obs(
                 time_step.observations, self.agent_names
             )
+            ended = time_step.terminated | time_step.truncated
+            continuing = active & ~ended
             next_obs_stack = jnp.where(
-                active[None, :, None],
+                continuing[None, :, None],
                 candidate_obs,
                 curr_rollout_state.obs_stack,
             )
@@ -613,17 +623,16 @@ class IPPOTrainer:
                 value=values,
                 reward=reward_stack,
                 log_prob=log_probs,
-                obs=curr_rollout_state.obs_stack,
+                obs=policy_obs,
                 info={
                     "cost": step_cost,
                     "all_vio": all_vio,
                 },
             )
-            ended = time_step.terminated | time_step.truncated
             next_rollout_state = curr_rollout_state.replace(
                 env_state=next_env_state,
                 obs_stack=next_obs_stack,
-                active=active & ~ended,
+                active=continuing,
                 rng=next_rng,
             )
             return next_rollout_state, transition
@@ -638,7 +647,19 @@ class IPPOTrainer:
             next_time_indices,
         )
 
-        final_values = apply_policy(self.network, params, final_rollout_state.obs_stack)[1]
+        final_policy_obs = zero_inactive_rows(
+            final_rollout_state.obs_stack,
+            final_rollout_state.active,
+            env_axis=1,
+        )
+        final_values = apply_policy(
+            self.network, params, final_policy_obs
+        )[1]
+        final_values = zero_inactive_rows(
+            final_values,
+            final_rollout_state.active,
+            env_axis=1,
+        )
         return final_rollout_state, traj_batch, final_values
 
     def _compute_advantages(self, traj_batch: Transition, final_values: jax.Array):
