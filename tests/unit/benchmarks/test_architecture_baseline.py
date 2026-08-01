@@ -521,6 +521,7 @@ def test_runtime_provenance_records_name_only_environment_audits():
         {
             "JAX_DEFAULT_PRNG_IMPL": "threefry2x32",
             "LD_LIBRARY_PATH": "/private/runtime",
+            "TF_CPP_MIN_LOG_LEVEL": "1",
             "XLA_FUTURE_CONTROL": "1",
         }
     )

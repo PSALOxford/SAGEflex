@@ -123,6 +123,9 @@ REFERENCE_REPLAY_CLEAR_ENV_VARS = (
     *NUMERICAL_RUNTIME_ENV_VARS,
     *REFERENCE_FORBIDDEN_RUNTIME_ENV_VARS,
 )
+# JAX may set this after process start; it changes log verbosity only, not
+# compilation, device selection, allocation, or numerical results.
+NON_NUMERICAL_RUNTIME_ENV_VARS = frozenset({"TF_CPP_MIN_LOG_LEVEL"})
 REFERENCE_RUNTIME_ENV_PREFIXES = (
     "BLIS_",
     "CUBLAS_",
@@ -180,6 +183,7 @@ def numerical_runtime_environment(
             for name in environment
             if name not in supported
             and name not in forbidden
+            and name not in NON_NUMERICAL_RUNTIME_ENV_VARS
             and name.startswith(REFERENCE_RUNTIME_ENV_PREFIXES)
         ),
     }
