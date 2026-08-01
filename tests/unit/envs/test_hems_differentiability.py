@@ -7,7 +7,10 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.envs.differentiability import (
+    DISTNET_V0_DIFFERENTIABILITY,
+    HEMS_CERTIFIED_INITIAL_STATE,
     HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
+    TRANSDISTNET_V0_DIFFERENTIABILITY,
 )
 from sageflex.envs.hems import HEMS
 from sageflex.envs.logic import DEFAULT_ENV_LOGIC
@@ -73,6 +76,19 @@ def _full_fleet_env():
         hours=4,
         split_episode_count=1,
     )
+
+
+def test_pending_environments_advertise_no_derivative_capabilities():
+    for signature in (
+        DISTNET_V0_DIFFERENTIABILITY,
+        TRANSDISTNET_V0_DIFFERENTIABILITY,
+    ):
+        assert signature.status == "pending"
+        assert signature.derivative_inputs == ()
+        assert signature.derivative_outputs == ()
+        assert signature.derivative_directions == ()
+        assert signature.derivative_parameters == ()
+        assert signature.reset_domain == ()
 
 
 def test_agent_margin_is_worst_case_without_changing_violation_sum():
@@ -223,7 +239,14 @@ def test_action_jacobian_matches_jit_and_finite_difference():
         env.differentiability_signature
         == HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY
     )
-    initial_state = _reset(env)
+    initial_state, _ = env.reset_from_state(
+        jax.random.PRNGKey(0),
+        _episode_step(env.episode_provider, 0),
+        tuple(
+            jnp.asarray(values, dtype=jnp.float32)
+            for values in HEMS_CERTIFIED_INITIAL_STATE
+        ),
+    )
     # Columns follow the configured controllable order: battery, HP, generator.
     actions = jnp.tile(
         jnp.asarray([[0.1, -0.6, 0.0]], dtype=jnp.float32),

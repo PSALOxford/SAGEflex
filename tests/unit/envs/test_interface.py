@@ -7,6 +7,7 @@ from flax.core import freeze
 import numpy as np
 import pytest
 
+from sageflex.envs.differentiability import DISTNET_V0_DIFFERENTIABILITY
 from sageflex.envs.interface import (
     EnvInterfaceError,
     SAGEflexEnv,
@@ -88,6 +89,8 @@ class _Env:
     global_constraint_names = []
     agent_constraint_denoms = {"soc": 1.0}
     env_logic = DEFAULT_ENV_LOGIC
+    action_type = "continuous"
+    differentiability_signature = DISTNET_V0_DIFFERENTIABILITY
 
     def reset(self, key, episode_step):
         del key, episode_step
@@ -129,6 +132,8 @@ def test_runtime_protocol_rejects_missing_step_method():
         global_constraint_names = _Env.global_constraint_names
         agent_constraint_denoms = _Env.agent_constraint_denoms
         env_logic = DEFAULT_ENV_LOGIC
+        action_type = _Env.action_type
+        differentiability_signature = _Env.differentiability_signature
 
         reset = _Env.reset
         step_with_telemetry = _Env.step_with_telemetry
@@ -177,6 +182,8 @@ def test_runtime_protocol_rejects_stub_without_specs():
         global_constraint_names = _Env.global_constraint_names
         agent_constraint_denoms = _Env.agent_constraint_denoms
         env_logic = DEFAULT_ENV_LOGIC
+        action_type = _Env.action_type
+        differentiability_signature = _Env.differentiability_signature
 
         reset = _Env.reset
         step = _Env.step

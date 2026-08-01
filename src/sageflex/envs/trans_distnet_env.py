@@ -30,6 +30,7 @@ from .numerics import (
     float32_division_upper_bound as _float32_division_upper_bound,
     float32_reduction_upper_bound as _float32_reduction_bound,
 )
+from .differentiability import TRANSDISTNET_V0_DIFFERENTIABILITY
 
 
 @struct.dataclass
@@ -132,6 +133,7 @@ class TransDistNetEnv(DistNetEnv):
             self.transmission_connection_bus = backend.transmission.connection_bus
             self.transmission_num_iterations = backend.transmission_iterations
             self.transmission_tolerance = backend.transmission_tolerance
+        self.differentiability_signature = TRANSDISTNET_V0_DIFFERENTIABILITY
 
     def _network_definition(
         self,

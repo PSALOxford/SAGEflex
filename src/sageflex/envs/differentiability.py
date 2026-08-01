@@ -30,9 +30,12 @@ class DifferentiabilitySignature:
     device_modes: tuple[str, ...]
     derivative_inputs: tuple[str, ...]
     derivative_outputs: tuple[str, ...]
+    derivative_directions: tuple[str, ...]
     input_domain: tuple[str, ...]
+    reset_domain: tuple[str, ...]
     dtype: str
     nonsmooth_operations: tuple[str, ...]
+    derivative_parameters: tuple[str, ...] = ()
     reason: str | None = None
 
 
@@ -51,34 +54,76 @@ HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
     ),
     derivative_inputs=("continuous_actions",),
     derivative_outputs=(
-        "rewards",
-        "raw_signed_constraint_margins",
-        "normalised_signed_constraint_margins",
+        "TimeStep.rewards['home']",
+        "TimeStep.constraints.raw_agent_margins['soc_step_kWh']",
+        "TimeStep.constraints.raw_agent_margins['soc_end_kWh']",
+        "TimeStep.constraints.raw_agent_margins['temp_step_degC']",
+        "TimeStep.constraints.raw_agent_margins['temp_end_degC']",
+        "TimeStep.constraints.raw_agent_margins['gen_ramp_kW']",
+        "TimeStep.constraints.raw_global_margins['substation_kW']",
+    ),
+    derivative_directions=(
+        "continuous_actions->rewards",
+        "continuous_actions->raw_signed_constraint_margins",
     ),
     input_domain=(
         "finite actions within each continuous action space",
         "the exact certified four-step profile fixture",
-        "the built-in reset state and exact certified environment parameters",
+        "the exact certified environment parameters",
+    ),
+    reset_domain=(
+        "reset_from_state with field order (soc, indoor_temp, gen_p_prev)",
+        "soc=float32[5] values [0, 0, 5, 0, 0]",
+        "indoor_temp=float32[5] values [0, 0, 0, 20, 0]",
+        "gen_p_prev=float32[5] values [0, 0, 0, 0, 0]",
     ),
     dtype="float32",
     nonsmooth_operations=("abs", "clip", "maximum", "relu"),
 )
 
-DISTNET_V0_DIFFERENTIABILITY = replace(
-    HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
+# Physical-state field order is ``soc``, ``indoor_temp``, ``gen_p_prev``.
+# Plain tuples keep certificate metadata independent of the JAX runtime.
+HEMS_CERTIFIED_INITIAL_STATE = (
+    (0.0, 0.0, 5.0, 0.0, 0.0),
+    (0.0, 0.0, 0.0, 20.0, 0.0),
+    (0.0, 0.0, 0.0, 0.0, 0.0),
+)
+
+DISTNET_V0_DIFFERENTIABILITY = DifferentiabilitySignature(
     certification_id="DistNet-v0/pending",
     status="pending",
     environment="DistNet-v0",
     network="DistributionBackend",
+    action_type="none certified",
+    environment_logic="none certified",
+    supported_device_types=(),
+    device_modes=(),
+    derivative_inputs=(),
+    derivative_outputs=(),
+    derivative_directions=(),
+    input_domain=(),
+    reset_domain=(),
+    dtype="none certified",
+    nonsmooth_operations=(),
     reason="The nonlinear distribution power-flow derivative path is pending.",
 )
 
-TRANSDISTNET_V0_DIFFERENTIABILITY = replace(
-    HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
+TRANSDISTNET_V0_DIFFERENTIABILITY = DifferentiabilitySignature(
     certification_id="TransDistNet-v0/pending",
     status="pending",
     environment="TransDistNet-v0",
     network="TransmissionDistributionBackend",
+    action_type="none certified",
+    environment_logic="none certified",
+    supported_device_types=(),
+    device_modes=(),
+    derivative_inputs=(),
+    derivative_outputs=(),
+    derivative_directions=(),
+    input_domain=(),
+    reset_domain=(),
+    dtype="none certified",
+    nonsmooth_operations=(),
     reason="The coupled distribution/transmission derivative path is pending.",
 )
 

@@ -8,6 +8,7 @@ import chex
 import jax
 import numpy as np
 
+from .differentiability import DifferentiabilitySignature
 from .logic import EnvLogic
 from .types import ArraySpec, ConstraintValues, EnvState, StepCosts, TimeStep
 
@@ -27,6 +28,8 @@ class SAGEflexEnv(Protocol):
     global_constraint_names: list[str]
     agent_constraint_denoms: dict[str, float]
     env_logic: EnvLogic
+    action_type: str
+    differentiability_signature: DifferentiabilitySignature
 
     def reset(
         self,
@@ -317,6 +320,17 @@ def validate_env(env: Any) -> None:
         raise EnvInterfaceError("agents must be a non-empty list of unique names.")
     if type(env.num_agents) is not int or env.num_agents != len(agents):
         raise EnvInterfaceError("num_agents must equal len(agents).")
+    if env.action_type not in {"continuous", "discrete"}:
+        raise EnvInterfaceError(
+            "action_type must be exactly 'continuous' or 'discrete'."
+        )
+    if not isinstance(
+        env.differentiability_signature,
+        DifferentiabilitySignature,
+    ):
+        raise EnvInterfaceError(
+            "differentiability_signature must be a DifferentiabilitySignature."
+        )
     if not isinstance(env.action_spaces, dict) or set(env.action_spaces) != set(
         agents
     ):

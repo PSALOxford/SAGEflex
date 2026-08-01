@@ -37,6 +37,7 @@ from .numerics import (
     float32_division_upper_bound as _float32_division_upper_bound,
     float32_reduction_upper_bound as _float32_reduction_bound,
 )
+from .differentiability import DISTNET_V0_DIFFERENTIABILITY
 from .types import EnvState
 
 
@@ -265,6 +266,7 @@ class DistNetEnv(SAGEflexBase):
 
         self._publish_grouped_interface(self._network_device_indices())
         self._validate_network_constraint_normalisations()
+        self.differentiability_signature = DISTNET_V0_DIFFERENTIABILITY
 
     def _validate_network_constraint_normalisations(self) -> None:
         """Build the finite scalar used by the feeder voltage constraint."""
