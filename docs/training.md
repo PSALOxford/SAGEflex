@@ -1,15 +1,26 @@
 # Training
 
-`sageflex train` accepts one Python experiment config. The config is the single
-source of truth for the algorithm, environment, physical devices, time-series
-paths, and episode length.
+`sageflex train` accepts one Python experiment config. The config is immutable
+experiment intent: algorithm, environment, physical devices, time-series data,
+seeds, split policy, and runner cadence all resolve before training starts.
 
 ```bash
 sageflex train conf/ippo_hems_smoke_2node.py
 ```
 
-There is no runtime path override or automatic data generation. Run commands
-from the repository root when using repository-relative paths.
+There is no training-time path override or automatic data generation. Relative
+`profile_data.path` values are resolved from the Python config file's directory,
+so changing the shell's working directory does not change experiment intent.
+
+The final console line identifies the authoritative run bundle:
+
+```text
+Training completed: 1/1 updates in 1.23s
+Run bundle: /work/SAGEflex/runs/20260801T120000.000000Z_ippo_hems
+```
+
+Keep that directory. Evaluation, resume, provenance inspection, and optional
+tracking sync all start from it; users do not guess a checkpoint filename.
 
 The same entry is available from Python:
 
@@ -17,12 +28,89 @@ The same entry is available from Python:
 import sageflex
 
 config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
-sageflex.train(config)
+result = sageflex.train(config)
+print(result.run_dir)
 ```
 
-The return value of `sageflex.train` is provisional. Checkpoints, histories,
-and figures are currently persisted under `outputs/`; portable run bundles are
-a later roadmap phase.
+`result.run_dir` is a `pathlib.Path`. The compact return value also reports the
+completed update count, final metric summary, and whether the run was
+interrupted. The run directory, rather than that in-memory value, is the source
+of truth.
+
+## Run bundles and exact resume
+
+A run is created atomically under `run_root` (default `runs`) and has a
+versioned, self-describing layout:
+
+```text
+runs/<timestamp>_<run_name>/
+  config.py                 copied reconstructable Python config
+  resolved_config.json      immutable resolved experiment intent
+  metadata.json             schema versions, identities, shapes, seeds, timings
+  dataset.json              portable dataset identity and split episode IDs
+  source.json               Git-checkout/package and callable provenance
+  source.patch              tracked dirty patch, when present
+  local_source/             selectively copied config-local Python modules
+  metrics.jsonl             common train/validation/test metric records
+  selection.json            policy-selection rule and selected policy path
+  tracking.json             mirror state and ordered pending W&B calls
+  checkpoints/              atomic resumable learner snapshots
+  policies/                 inference-only selected/final policies
+  figures/                  optional generated figures
+  evaluations/              immutable reports keyed by evaluation protocol ID
+  evaluation.json           convenient copy of the latest evaluation report
+```
+
+The resolved config, environment and shape contracts, train-fitted
+normalization, portable dataset content identity, algorithm, and source
+provenance form the compatibility identity. A source record identifies either
+one Git commit plus the exact dirty tracked patch, or one installed package
+version plus package-tree digest. Opening a run validates its JSON schemas,
+fingerprints, copied config hash, and applicable source payload before model
+application.
+
+Config-local imported modules are copied selectively into `local_source/`,
+including tracked sibling helpers whose import root would otherwise be lost
+when `config.py` moves into the run directory. The bundle records and validates
+the exact file set and hashes; it does not archive the repository or dataset.
+Closures, lambdas, generated callables, and other logic without a stable source
+identity are recorded with an exact non-reconstructable reason. Ordinary local
+research runs may retain that marker, while benchmark/reference workflows must
+require reconstructable source and portable data.
+
+Resume an interrupted run with the same config source and run directory:
+
+```bash
+sageflex train conf/ippo_hems_smoke_2node.py --resume runs/<run>
+```
+
+Python uses the same path:
+
+```python
+config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
+result = sageflex.train(config, resume_from="runs/<run>")
+```
+
+A resume checkpoint contains the complete learner/optimizer/dual state, all
+algorithm RNG state, update and sample counters, schedules, training-only
+normalization, and the deterministic scenario order/cursor. Publication uses a
+temporary file followed by an atomic rename. A new run directory is not exposed
+until its update-0 metric and resumable checkpoint both exist, so a hard crash
+cannot leave a published-but-unresumable shell. On resume, metrics newer than
+the restored checkpoint are removed; a truncated final JSONL fragment is ignored.
+An incompatible algorithm, environment/layout shape, config, source, dataset,
+or normalization identity fails before learner bytes are applied.
+
+`chunk_updates` controls how many learner updates run before normal host-side
+logging. Chunk metrics are reduced on the device and transferred once at the
+boundary. Checkpoint and validation cadences are measured in whole chunks.
+Set `debug_per_update=True` only for interactive diagnosis: it deliberately
+adds one host synchronization per update.
+
+Each metric row's `wall_time_seconds` is the duration of the operation that
+produced that row: initial compilation/warmup, one training chunk, or one
+evaluation. Cumulative learner, validation-including-compilation, orchestration,
+and end-to-end times live under `metadata.json` with explicit names.
 
 ## Minimal configuration
 
@@ -39,7 +127,8 @@ config = dict(
     episode_length=96,
     data_storage="auto",
     profile_data={
-        "path": "data/my_experiment",
+        # Relative paths are resolved from this Python config's directory.
+        "path": "../data/my_experiment",
         "shared": {
             "agent": False,
             "demand": False,
@@ -49,12 +138,15 @@ config = dict(
     },
     episodes_per_batch=8,
     test_prop=0.25,
-    validation_prop=0.0,
+    validation_prop=0.125,
     learning_rate=3e-4,
     num_envstep_per_update=96,
     num_primal_steps=10,
     ppo_epochs=4,
     num_minibatches=1,
+    chunk_updates=10,
+    checkpoint_every_chunks=1,
+    validation_every_chunks=1,
     agent_configs=[
         dict(
             agent_name="home_0",
@@ -177,15 +269,16 @@ before billing:
 
 ```text
 agent_net_load = sum(owned device contributions)
-energy_cost = max(agent_net_load, 0) * import_price
-            - max(-agent_net_load, 0) * export_price
+energy_cost = (max(agent_net_load, 0) * import_price
+             - max(-agent_net_load, 0) * export_price) * dt_hours
 ```
 
 The agent tariff is therefore applied once to the net meter flow. Local
 degradation, comfort, and generator costs are added separately. A home with a
 battery and heat pump needs only one demand device and one solar device unless
 the research model deliberately represents several independent passive loads
-or generators.
+or generators. Multiplying price in GBP/kWh by power in kW and the step duration
+in hours yields GBP per step.
 
 Passive devices do not add action dimensions or policy-observation rows. A
 controllable device observes its owning agent's aggregated passive net demand
@@ -270,25 +363,40 @@ do not hash every byte of the source CSVs or cached arrays. Delete the generated
 cache before a run if data was replaced by a tool that deliberately preserves
 file identity metadata, or if storage corruption is suspected.
 
-`test_prop` and `validation_prop` split complete episode blocks. Normalization
-statistics are fitted from the training split only. Any nonzero held-out
-proportion must select at least one complete episode.
+`test_prop` and `validation_prop` split complete episode blocks.
+`split_seed` controls only this assignment. Normalization statistics are fitted
+from the training split only and the run records the exact training episode
+IDs. Any nonzero held-out proportion must select at least one complete episode.
+Resume and evaluation rebuild the provider from all three recorded split-ID
+lists in `dataset.json`; they do not redraw membership from the proportions.
+
+When `validation_prop > 0`, the runner evaluates deterministically every
+`validation_every_chunks` chunks using `evaluation_seed`. `selection_metric`
+(default `economic_cost_mean`) and `selection_direction` (`minimize` or
+`maximize`) choose an inference-only validation policy. `selection.json`
+records the exact metric, score, update, and policy path. The test split is
+not opened during training or model selection.
+
+When no validation split is configured, selection is explicitly the final
+training policy; the runner never substitutes test data as validation.
 
 ## Evaluation
 
-Use the same config as training:
+Pass the run bundle, not a config and guessed policy path:
 
 ```bash
-sageflex evaluate conf/ippo_hems_smoke_2node.py \
-  --model outputs/rl/checkpoints/<stem>.msgpack
+sageflex evaluate runs/<run>
 ```
 
-Training and evaluation build different purpose-restricted providers.
-Training can access train/validation splits; evaluation can access train/test,
-and normalization statistics always come from train.
+See {doc}`evaluation` for multi-seed reports, independent versus chronological
+state semantics, stochastic evaluation, and compatibility requirements.
 
-The legacy `src/train.py` and `src/test.py` files remain thin compatibility
-wrappers for one release. New scripts and documentation should use `sageflex`.
+Training and evaluation build different purpose-restricted runtimes. Training
+can access train/validation splits; evaluation can access train/test, and
+normalization statistics always come from train.
+
+The legacy `src/train.py` and `src/test.py` files are not part of the supported
+run-bundle workflow. New scripts and documentation should use `sageflex`.
 
 ## Strict startup failures
 
@@ -305,6 +413,7 @@ contract.
 
 ## Legacy data tooling
 
-The manifest validator and manifest-based artifact pipeline remain standalone
-legacy tooling. `sageflex train` and `sageflex evaluate` do not select or
-translate those datasets.
+The old v0.1 `artifacts.manifest.json` validator and training-store converter
+remain standalone legacy tooling. They are distinct from the current compact
+v0.2 `manifest.json` dataset contract described above; `sageflex train` and
+`sageflex evaluate` do not select or translate v0.1 artifacts.

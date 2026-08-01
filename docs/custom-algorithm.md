@@ -33,7 +33,6 @@ import jax.numpy as jnp
 from sageflex.algorithms.api import (
     AlgorithmCapabilities,
     AlgorithmEntry,
-    ArtifactLabels,
     ControllerContext,
     EnvMetadata,
     EpisodeBatch,
@@ -58,7 +57,7 @@ MY_CAPABILITIES = AlgorithmCapabilities(
 )
 
 
-@dataclass
+@dataclass(frozen=True)
 class TrainingConfig(BaseTrainingConfig):
     algorithm: str = ALGORITHM_NAME
     network_name: str = "hems"
@@ -138,9 +137,11 @@ class MyLearner:
 ```
 
 Real algorithms normally use `jax.lax.scan` and `jax.vmap` inside
-`learn_chunk`. The Python experiment loop calls this compiled boundary once per
-update so later phases can checkpoint, evaluate, and report between chunks.
-Do not perform host logging, NumPy conversion, or CSV access inside it.
+`learn_chunk`. The common runner calls this compiled boundary once per learner
+update, groups `config.chunk_updates` calls into one transaction, reduces the
+small metric vectors on device, and synchronizes only at explicit
+checkpoint/validation/logging boundaries. Do not perform host logging, NumPy
+conversion, checkpoint I/O, or CSV access inside the learner.
 
 ## 2. Implement the inference-only `Policy`
 
@@ -153,10 +154,10 @@ class MyPolicyConfig:
     pass
 
 
-@dataclass(frozen=True, slots=True)
+@struct.dataclass
 class MyPolicy:
     parameters: jax.Array  # float32 (A, D_action)
-    metadata: EnvMetadata
+    metadata: EnvMetadata = struct.field(pytree_node=False)
     info_names: ClassVar[tuple[str, ...]] = ()
 
     def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
@@ -239,9 +240,10 @@ Add policy construction and export to the implementation:
         )
 ```
 
-The current Phase 4 artifact is deliberately inference-only. The common,
-versioned resume-checkpoint format is introduced with the Phase 5 runner; do
-not treat a policy payload as optimizer state.
+This artifact is deliberately inference-only. Do not treat its parameter
+payload as optimizer state. Exact resume uses a separate versioned checkpoint
+containing the complete `MyLearnerState`, runner counters, normalization, and
+scenario iterator cursor.
 
 ## 3. Define one `AlgorithmEntry`
 
@@ -256,12 +258,13 @@ def _build_learner(config: TrainingConfig, env: Any) -> Learner:
     return Learner(
         num_updates=config.num_updates,
         episode_steps_per_update=config.episode_length,
-        print_every=config.print_every,
         metric_names=implementation.metric_names,
         init=implementation.init,
         learn_chunk=implementation.learn_chunk,
         make_policy=implementation.make_policy,
         export_policy=implementation.export_policy,
+        serialize_state=serialization.to_bytes,
+        restore_state=serialization.from_bytes,
     )
 
 
@@ -286,15 +289,13 @@ def _load_policy(
     return MyPolicy(parameters, metadata)
 
 
-def _policy_config(config: TrainingConfig) -> MyPolicyConfig:
-    del config
-    return MyPolicyConfig()
-
-
-def _artifact_labels(config: TrainingConfig) -> ArtifactLabels:
-    return ArtifactLabels(
-        constraint_weights=dict(config.constraint_coeffs),
-    )
+def _decode_policy_config(type_name, fields) -> MyPolicyConfig:
+    expected = f"{MyPolicyConfig.__module__}:{MyPolicyConfig.__qualname__}"
+    if type_name != expected:
+        raise ValueError(
+            f"my_algorithm policy config must be {expected!r}."
+        )
+    return MyPolicyConfig(**fields)
 
 
 MY_ALGORITHM_ENTRY = AlgorithmEntry(
@@ -303,8 +304,7 @@ MY_ALGORITHM_ENTRY = AlgorithmEntry(
     capabilities=MY_CAPABILITIES,
     build=_build_learner,
     load_policy=_load_policy,
-    policy_config=_policy_config,
-    artifact_labels=_artifact_labels,
+    decode_policy_config=_decode_policy_config,
 )
 ```
 
@@ -360,10 +360,15 @@ config = dict(
     episode_length=96,
     episodes_per_batch=8,
     test_prop=0.25,
+    validation_prop=0.125,
     data_storage="auto",
-    algorithm_dir="rl",
+    chunk_updates=10,
+    checkpoint_every_chunks=1,
+    validation_every_chunks=1,
+    selection_metric="economic_cost_mean",
+    selection_direction="minimize",
     profile_data={
-        "path": "src/sageflex/data/envs/example_device_data",
+        "path": "../src/sageflex/data/envs/example_device_data",
         "shared": {
             "agent": True,
             "demand": True,
@@ -401,14 +406,20 @@ Run the same commands as a bundled algorithm:
 
 ```bash
 sageflex train conf/my_algorithm_hems.py
-sageflex evaluate conf/my_algorithm_hems.py \
-  --model outputs/rl/checkpoints/<artifact-stem>.msgpack
+sageflex evaluate runs/<run>
 ```
 
 The shared runner creates the compact provider, passes one explicit
-`EpisodeBatch` to each learner update, saves the policy payload, and later loads
-that payload through `MY_ALGORITHM_ENTRY.load_policy`. It never reconstructs
-`MyLearner` during saved-policy evaluation.
+`EpisodeBatch` to each learner update, atomically checkpoints the complete
+learner state, selects only from validation metrics, and later loads the
+inference payload through `MY_ALGORITHM_ENTRY.load_policy`. Evaluation never
+reconstructs `MyLearner` or its optimizer.
+
+The run bundle records the exact algorithm name, environment and array shapes,
+source/callable provenance, dataset and training-only normalization identity,
+and checkpoint/policy format versions. Keep the implementation in a Git-tracked
+module, or define the relevant callable directly in the copied config, so a
+compatible checkout can reconstruct it exactly.
 
 ## 6. Test the real boundaries
 
@@ -420,8 +431,9 @@ Place tests under `tests/unit/algorithms/`. A useful minimum is:
    JIT;
 3. one small `learn_chunk` returns the declared `float32 (M,)` metrics and
    increments the complete learner state;
-4. `export_policy -> load_policy -> act` preserves deterministic actions;
-5. mathematical helpers match hand-computed values on a tiny input.
+4. `serialize_state -> restore_state` preserves every optimizer/RNG/update leaf;
+5. `export_policy -> load_policy -> act` preserves deterministic actions;
+6. mathematical helpers match hand-computed values on a tiny input.
 
 An artifact round-trip test should exercise the public boundary:
 

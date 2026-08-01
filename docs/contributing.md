@@ -5,14 +5,22 @@
 ```
 conf/                          Python config files
 src/
-  train.py                     Temporary training compatibility wrapper
-  test.py                      Temporary evaluation compatibility wrapper
+  train.py                     Deprecated legacy entry point; do not extend
+  test.py                      Deprecated legacy entry point; do not extend
   sageflex/
     cli.py                     Installable `sageflex` command parser
     api.py                     Dependency-light public Python functions
     experiments/
-      training.py              Shared training implementation
-      evaluation.py            Shared evaluation implementation
+      runtime.py               Context-managed config/data/env/learner construction
+      training.py              Chunked training and exact resume lifecycle
+      evaluation.py            Run-directory evaluation entry point
+      evaluator.py             Policy-native independent/chronological evaluator
+      artifacts.py             Versioned run/checkpoint/policy/metric schemas
+      provenance.py            Config, source, runtime, dataset, and shape records
+      sweeps.py                Deterministic local sweep controller
+      sweep_runner.py          Sweep-to-ordinary-run adapter
+      tracking.py              Optional local-first W&B mirrors and sync
+      schemas/                 Versioned JSON schemas
     algorithms/
       api.py                   AlgorithmEntry, Learner, and Policy contracts
       catalog.py               Exact built-in algorithm mapping
@@ -24,7 +32,8 @@ src/
     data/
       profile_schema.py        Stable ProfileSchema and ResolvedProfilePlan contracts
       profile_data.py          Strict v0.2 CSV/manifest validation and persistent cache
-      providers.py             Grain episode provider and split semantics
+      providers.py             Grain provider plus purpose-restricted split access
+      scenario.py              Exact scenario metadata, snapshots, and iterators
       grain_sources.py         Compact exact-size Grain source
       envs/                    Example manifest-backed datasets
       validation/              Legacy preprocessing prototype; not the runtime path
@@ -44,17 +53,41 @@ src/
       interface.py             Environment interface validation
     utils/
       config_loader.py         Python config file loader
-      artifacts.py             Checkpoint save/load helpers
-      evaluate_stateful_episodes.py Independent held-out evaluation by default;
-                                  explicit chronological carry only when requested
     viz/
       rollout_viz_tools.py     Rollout plotting
       training_curves.py       Training curve plotting
-outputs/                       Generated training and evaluation outputs
+runs/                          Authoritative versioned run bundles (generated)
+sweeps/                        Local sweep parent artifacts and child runs (generated)
 tests/                         pytest test suite
+  unit/experiments/            Runner, resume, artifact, evaluator, sweep, tracking tests
 pyproject.toml                 Project and dependency specification
 environment.yml                Conda environment specification
 ```
+
+## Experiment lifecycle invariants
+
+Keep algorithm equations and experiment orchestration separate:
+
+- a learner owns JAX state, one compiled update, policy export, and exact state
+  serialization/restoration;
+- the runner owns chunk cadence, checkpoints, validation, metrics, provenance,
+  tracking, interruption, and resume;
+- evaluation loads an inference-only policy from a validated run directory and
+  never rebuilds trainer internals;
+- test data is unavailable to training/model selection;
+- local run/sweep artifacts are authoritative even when W&B mirroring is
+  enabled.
+
+When changing the runner or an algorithm, add a focused test for checkpoint
+compatibility and, where relevant, an interrupt/resume comparison against an
+uninterrupted run on the same backend. Metrics are complete JSONL records;
+writers must preserve all complete lines after interruption. New artifact
+fields require a schema/version decision and hash/tamper tests rather than an
+unvalidated optional dictionary.
+
+Use `chunk_updates` for normal reporting. Do not add per-environment-step or
+per-update `device_get` calls to the production path; per-update synchronization
+belongs only behind `debug_per_update=True`.
 
 ## Setup
 
@@ -67,7 +100,7 @@ uv sync --group dev --group docs
 Install the pre-commit hooks (runs automatically on every `git commit`):
 
 ```shell
-uv run pre-commit install
+uvx pre-commit install
 ```
 
 The hooks check for trailing whitespace, missing end-of-file newlines, valid YAML, and accidentally committed large files.
@@ -75,12 +108,14 @@ The hooks check for trailing whitespace, missing end-of-file newlines, valid YAM
 To run the hooks manually across the whole repository without committing:
 
 ```shell
-uv run pre-commit run --all-files
+uvx pre-commit run --all-files
 ```
 
 ## CI scripts
 
-All scripts live in `ci/` and can be run from any working directory.
+All scripts live in `ci/`. The commands below assume the repository root;
+`run_notebooks.sh` and `build_docs.sh` also locate that root when invoked by an
+absolute path, while `tests.sh` intentionally uses the caller's project.
 
 ### Tests
 
@@ -103,7 +138,7 @@ These scripts are not part of the default CI test suite.
 
 Executes every tutorial notebook under `docs/tutorials/` using
 [nbmake](https://github.com/treebeardtech/nbmake) and fails if any cell raises
-an error. Timeout is 10 minutes per notebook. Requires the `nbmake` package
+an error. Timeout is 30 minutes per notebook. Requires the `nbmake` package
 (installed automatically via `uv run --with nbmake`).
 
 ### Build docs

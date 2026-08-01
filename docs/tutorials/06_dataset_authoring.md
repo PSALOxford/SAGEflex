@@ -205,7 +205,8 @@ config = dict(
     episode_length=96,
     data_storage="auto",
     profile_data={
-        "path": "data/my_profiles",
+        # This example config lives in conf/.
+        "path": "../data/my_profiles",
         "shared": {
             "agent": False,
             "demand": False,
@@ -220,6 +221,10 @@ config = dict(
 `profile_data` contains exactly one dataset-directory `path` and one `shared`
 dictionary. Its keys must be `agent` plus the configured data-backed device
 types exactly. Every value is a Boolean. Do not add battery or generator keys.
+Relative dataset paths are resolved from the Python config file's directory,
+not from the process working directory. A programmatically constructed config
+therefore needs either an absolute path or a `source_path` identifying its
+config file.
 
 The manifest may contain additional valid groups not used by one experiment.
 This lets the same dataset bundle support several device configurations.
@@ -352,6 +357,13 @@ hits do not hash entire large files, so delete the generated `.sageflex-cache`
 directory if source metadata was deliberately preserved or cache corruption is
 suspected. The next load rebuilds the required entry.
 
+The local cache key and the portable dataset identity are separate. Every run
+stores the dataset release ID, SHA-256 identity of the manifest plus required
+source CSV bytes, exact train/validation/test source episode IDs, and the local
+cache key in `dataset.json`. Evaluation accepts a cache rebuilt at another
+location when its portable content identity matches; a convenient same-path
+cache hit is never used as scientific identity.
+
 Complete episode blocks are split according to `test_prop` and
 `validation_prop`. Training-split data alone determines normalization
 statistics.
@@ -362,12 +374,25 @@ statistics.
 sageflex train conf/my_experiment.py
 ```
 
-Evaluation reuses the same config and source mapping:
+Evaluation starts from the authoritative run bundle:
 
 ```bash
-sageflex evaluate conf/my_experiment.py \
-  --model outputs/rl/checkpoints/<stem>.msgpack
+sageflex evaluate runs/<run>
 ```
+
+The run bundle includes a copy of the config and the exact dataset/split
+identity. Evaluation rebuilds a purpose-restricted provider and rejects changed
+content before policy application. If the data moved to another machine-local
+path, relocate it explicitly without changing its scientific identity:
+
+```bash
+sageflex evaluate runs/<run> --data-path /datasets/my_profiles
+```
+
+The Python equivalent is
+`sageflex.evaluate("runs/<run>", data_path="/datasets/my_profiles")`. Both forms
+still require the manifest and portable content fingerprint recorded in
+`dataset.json`. See {doc}`../evaluation`.
 
 Common intentional failures include an invalid manifest version or key,
 missing group, a `shared` key that does not match configured groups, a missing

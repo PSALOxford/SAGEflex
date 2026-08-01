@@ -2,6 +2,7 @@
 
 import runpy
 from pathlib import Path
+from types import SimpleNamespace
 
 import sageflex
 
@@ -19,9 +20,18 @@ def test_python_quickstart_uses_the_public_training_api(monkeypatch):
         return config
 
     monkeypatch.setattr(sageflex, "load_config", load_config)
-    monkeypatch.setattr(sageflex, "train", calls.append)
+    def train(value):
+        calls.append(value)
+        return SimpleNamespace(run_dir="runs/example")
+
+    monkeypatch.setattr(sageflex, "train", train)
+    monkeypatch.setattr(sageflex, "evaluate", calls.append)
 
     runpy.run_path(str(QUICKSTART), run_name="__main__")
 
-    assert calls == ["conf/ippo_hems_smoke_2node.py", config]
+    assert calls == [
+        "conf/ippo_hems_smoke_2node.py",
+        config,
+        "runs/example",
+    ]
     assert len(QUICKSTART.read_text().splitlines()) <= 10

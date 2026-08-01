@@ -1,7 +1,9 @@
 # Tutorials
 
-The tutorials below walk through SAGEflex from the ground up, starting with
-environment building blocks and progressing to full multi-agent training runs.
+The tutorials below walk through SAGEflex from environment building blocks to
+full multi-agent experiments. Tutorial 4 is the first run-directory workflow:
+it trains a small policy, demonstrates exact resume, evaluates from the run
+bundle, and plots the common metrics file.
 
 If you are preparing your own dataset, start with [Dataset Authoring Guide](06_dataset_authoring.md).
 

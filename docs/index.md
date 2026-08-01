@@ -71,15 +71,23 @@ After {doc}`installation`, train the bundled CPU smoke experiment:
 sageflex train conf/ippo_hems_smoke_2node.py
 ```
 
-The Python entry is three lines:
+The Python entry returns the same run directory and evaluates it directly:
 
 ```{literalinclude} quickstart.py
 :language: python
 ```
 
 Training validates the configured dataset before JAX compilation and writes
-the checkpoint, metric history, and figures under `outputs/`. See
-{doc}`training` for evaluation.
+an authoritative versioned bundle under `runs/`. The final console line is the
+run directory; pass that directory to evaluation:
+
+```bash
+sageflex evaluate runs/<run>
+```
+
+The run bundle records the resolved experiment, source and dataset identities,
+exact resume state, selected inference policy, and append-safe metrics. See
+{doc}`training`, {doc}`evaluation`, and {doc}`sweeps-and-tracking`.
 
 To create training data, start with the
 [Dataset Authoring Guide](tutorials/06_dataset_authoring.md), then review the
@@ -92,6 +100,8 @@ To create training data, start with the
 
 installation
 training
+evaluation
+sweeps-and-tracking
 data-validation
 ```
 

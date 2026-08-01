@@ -26,23 +26,40 @@ Internal
 
 The following are the supported entry points in the current source tree:
 
-- The `sageflex train CONFIG` and `sageflex evaluate CONFIG --model PATH`
-  commands. The old `src/train.py` and `src/test.py` paths are temporary thin
-  wrappers for one release, not separate public workflows.
-- Top-level `sageflex.train(config)` and `sageflex.evaluate(config, ...)` for
-  already-loaded configs. Their side effects match the corresponding commands;
-  their return values are provisional.
+- The `sageflex train CONFIG [--resume RUN_DIR]` and
+  `sageflex evaluate RUN_DIR [--data-path DATASET]` commands. Training publishes
+  one versioned run bundle; evaluation resolves its selected inference policy
+  from `selection.json`. `--data-path` changes only the machine-local dataset
+  locator and still verifies the recorded portable content identity. The old
+  `src/train.py` and `src/test.py` paths are not part of the supported
+  run-bundle workflow.
+- Top-level `sageflex.train(config, ...)` and
+  `sageflex.evaluate(run_dir, ...)`. Their side effects match the corresponding
+  commands; their rich result dataclasses remain provisional.
+- `sageflex sweep SPEC [--output SWEEP_DIR]` and top-level
+  `sageflex.sweep(...)` for validation-selected local sweeps, plus
+  `sageflex sync RUN_OR_SWEEP_DIR --wandb` for pending offline segments or
+  failed online mirror calls.
 - Python experiment configuration loaded by top-level `sageflex.load_config`,
   including `agent_configs`,
   `profile_data`, split proportions, and `data_storage`.
 - Strict environment construction through top-level
-  `sageflex.make_env(config, mode="train" | "test")` after a
-  purpose-restricted provider has been assigned to `config.episode_provider`,
-  plus the documented `reset`, `step`, and opt-in `step_with_telemetry`
-  contracts. `reset` and `step` return `(EnvState, TimeStep)`; the core never
-  auto-resets. `reset_from_state` is the eager host boundary for an explicit
-  physical initial state: leaves follow `physical_state_fields` order and must
-  be exact finite `float32 (D,)` arrays inside the configured device domain.
+  `sageflex.make_env(config, mode="train" | "test",
+  episode_provider=provider)` and context-managed
+  `sageflex.build_experiment(config, purpose="training" | "evaluation")`, plus
+  the documented `reset`, `step`, and opt-in `step_with_telemetry` contracts.
+  The builder resolves a purpose-restricted provider, environment, metadata,
+  and (for training) learner without mutating config, and closes its provider
+  on context exit. Relative profile paths resolve from a file-backed config;
+  `data_path=` is an explicit non-identity locator override. `reset` and `step`
+  return `(EnvState, TimeStep)`; the core never auto-resets. `reset_from_state`
+  is the eager host boundary for an explicit physical initial state: leaves
+  follow `physical_state_fields` order and must be exact finite `float32 (D,)`
+  arrays inside the configured device domain.
+- Run bundle, resume-checkpoint, inference-policy, and metric schema version
+  `1.0.0`. Bundle opening and model loading validate identity fingerprints and
+  payload hashes. A policy export is intentionally not a resumable learner
+  checkpoint.
 - The compact profile-data manifest version documented in the
   [Dataset Authoring Guide](tutorials/06_dataset_authoring.md). Dataset arrays
   are `float32`; provider leaves have shape `(B, P_group, T)`.
@@ -96,9 +113,9 @@ continuous actions are flat `float32` arrays in `[-1, 1]`; standard discrete
 actions are flat `int32` categorical indices in `[0, action_nbins)`. Device
 configs cannot silently override the environment-wide action distribution.
 
-These interfaces remain pre-1.0. `make_env` intentionally does not create or
-own a provider; the ergonomic context-managed experiment lifecycle remains a
-future roadmap phase.
+These interfaces remain pre-1.0. Direct `make_env` intentionally does not
+create or own a provider; prefer the context-managed experiment builder unless
+an environment-only test needs explicit lifecycle control.
 
 ## Current provisional interfaces
 
@@ -112,6 +129,9 @@ future roadmap phase.
 - `AlgorithmEntry`, `Learner`, `Policy`, algorithm capability declarations,
   and algorithm configuration dataclasses.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
+- `SweepSpec`, its distribution classes, parent sweep record details, and W&B
+  tracking sink implementations. The CLI semantics and local-authority rule
+  are public; low-level orchestration callbacks are provisional.
 - Direct environment-only lifecycle management around `make_env`.
 - Telemetry dictionaries, evaluation helpers, and visualization payloads.
 - Concrete network implementations, backend measurement pytrees, and solver

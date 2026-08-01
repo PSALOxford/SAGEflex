@@ -35,6 +35,13 @@ To include development dependencies (pytest, etc.):
 uv sync --group dev
 ```
 
+W&B mirroring is optional and is not imported by normal local runs. Install it
+only for `tracking_mode="offline"` or `"online"` and later sync:
+
+```shell
+uv sync --extra tracking
+```
+
 ## Testing
 
 Run the test suite with:
@@ -56,4 +63,6 @@ Run the CPU smoke experiment:
 uv run sageflex train conf/ippo_hems_smoke_2node.py
 ```
 
-See the {doc}`training` page for configuration, evaluation, and data details.
+The command prints a run directory. Evaluate it with
+`uv run sageflex evaluate runs/<run>`. See {doc}`training`, {doc}`evaluation`,
+and {doc}`sweeps-and-tracking` for the full lifecycle.

@@ -56,11 +56,12 @@ from the repository root:
 sageflex train conf/ippo_hems_smoke_2node.py
 ```
 
-Evaluate a saved checkpoint with the same experiment config:
+Training prints one authoritative run directory, for example
+`runs/20260801T120000.000000Z_ippo_hems`. Evaluate the policy selected by that
+run using only the directory:
 
 ```bash
-sageflex evaluate conf/ippo_hems_smoke_2node.py \
-  --model outputs/rl/checkpoints/<stem>.msgpack
+sageflex evaluate runs/20260801T120000.000000Z_ippo_hems
 ```
 
 The equivalent Python quickstart is deliberately small:
@@ -69,7 +70,17 @@ The equivalent Python quickstart is deliberately small:
 import sageflex
 
 config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
-sageflex.train(config)
+result = sageflex.train(config)
+sageflex.evaluate(result.run_dir)
+```
+
+The run bundle contains the resolved config, portable dataset identity, source
+and callable provenance, exact resumable checkpoints, inference-only policies,
+and append-safe train/validation/test metrics. Resume an interrupted run with
+the original config and the same directory:
+
+```bash
+sageflex train conf/ippo_hems_smoke_2node.py --resume runs/<run>
 ```
 
 Direct environment loops use SAGEflex's functional `EnvState + TimeStep`
@@ -98,10 +109,13 @@ All runtime data choices live in the Python experiment config. A config defines:
 - `data_storage`: `auto`, `memory`, or `disk` for persistent compact `.npy`
   arrays built once from the manifest-backed CSV dataset
 
-The normal runners intentionally have no `--data-path`, validation-mode, data
-generation, or provider-selection fallback. CSVs are checked strictly when the
-provider is built, and Grain is the single episode iterator for every storage
-mode.
+Training intentionally has no data-generation, validation-mode, or
+provider-selection fallback. A relative `profile_data.path` is resolved from
+the Python config's directory, never from the shell's working directory.
+Evaluation accepts `--data-path` only as a machine-local relocation of the
+recorded dataset: its portable content identity must still match. CSVs are
+checked strictly when the provider is built, and Grain is the single episode
+iterator for every storage mode.
 
 Episode batches remain compact by profile group. Their signal leaves have
 shape `(B, P_group, T)`, where `P_group` is the number of selected source
@@ -137,9 +151,11 @@ guide](docs/custom-environment.md#compose-behavior-with-envlogic)
 and the executable [environment-composition
 tutorial](docs/tutorials/06_training_tutorial_3.ipynb).
 
-See the [training guide](docs/training.md) and
-[dataset authoring guide](docs/tutorials/06_dataset_authoring.md). The bundled
-files in `src/sageflex/data/envs/example_device_data/` are a complete example.
+See the [training guide](docs/training.md), [evaluation
+guide](docs/evaluation.md), [sweeps and tracking
+guide](docs/sweeps-and-tracking.md), and [dataset authoring
+guide](docs/tutorials/06_dataset_authoring.md). The bundled files in
+`src/sageflex/data/envs/example_device_data/` are a complete example.
 
 The older v0.1 artifact validator remains separate legacy tooling. The runtime
 reads only the compact v0.2 profile manifest and does not fall back to the

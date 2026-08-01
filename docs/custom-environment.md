@@ -34,7 +34,8 @@ config = dict(
         "env_logic": MY_LOGIC,
     },
     profile_data={
-        "path": "data/myenv",
+        # This config lives in conf/, so ../data is repository-local data.
+        "path": "../data/myenv",
         "shared": {
             "agent": False,
             "demand": False,
@@ -70,28 +71,41 @@ config = dict(
 )
 ```
 
-Top-level `sageflex.make_env(config, mode="train" | "test")` selects
-`config.env_name` from the explicit built-in mapping. `network_name` then
-selects the topology used by that shell. Unknown environment names fail with
-the available names; they never fall back to `DistNetEnv`.
+Top-level `sageflex.make_env(config, mode="train" | "test",
+episode_provider=provider)` selects `config.env_name` from the explicit
+built-in mapping. `network_name` then selects the topology used by that shell.
+Unknown environment names fail with the available names; they never fall back
+to `DistNetEnv`.
 
 Most research extensions should keep one of these shells and replace its
 `EnvLogic`. Adding a genuinely new built-in network shell requires
 an explicit entry in `sageflex.envs.registry.BUILTIN_ENVS`; importing a module
 has no registration side effect.
 
-## Provider injection
+## Runtime construction and provider ownership
 
-The `sageflex train` and `sageflex evaluate` entrypoints build one Grain
-provider from:
+The `sageflex train` runner and run-directory evaluator both use
+`sageflex.build_experiment`. The builder resolves one Grain provider from:
 
 - `config.agent_configs`;
 - `config.profile_data`;
 - episode length, storage, split, batch-size, and seed settings.
 
-They assign it to `config.episode_provider` before constructing the
-environment. The built-in shells receive that provider automatically. A new
-network-shell constructor must accept and forward it:
+It passes that provider directly to the selected environment without mutating
+the immutable config. The returned context owns the provider, environment,
+resolved metadata, and (for `purpose="training"`) learner:
+
+```python
+import sageflex
+
+config = sageflex.load_config("conf/my_experiment.py")
+with sageflex.build_experiment(config, purpose="evaluation") as runtime:
+    env = runtime.env
+    scenarios = runtime.scenarios
+```
+
+Context exit closes provider resources. A new network-shell constructor must
+accept and forward the explicit provider:
 
 ```python
 class MyEnv(DistNetEnv):
@@ -106,9 +120,10 @@ class MyEnv(DistNetEnv):
 Do not construct a second provider inside the environment.
 
 `make_env` is deliberately strict: it does not create, select, or close a
-provider. Direct environment-only use must inject a purpose-restricted provider
-first and remains a provisional lifecycle API. The planned context-managed
-experiment builder belongs to a later roadmap phase.
+provider. Direct environment-only use calls
+`sageflex.make_env(config, mode=..., episode_provider=provider)` and owns that
+provider's lifecycle. Prefer the context-managed builder unless a focused
+environment test needs direct control.
 
 ## Environment protocol
 
@@ -370,6 +385,13 @@ There is intentionally no plugin registry, behavior DSL, optional callback, or
 runtime fallback in this path. Each logic bundle is an explicit immutable Python
 value.
 
+The run bundle records every runtime callable used by the selected logic,
+device catalog, and network backend. Keep custom logic in a Git-tracked source
+module, or define it directly in the copied config file. Untracked modules,
+closures, lambdas, and source outside the recorded checkout/package are rejected
+before training because another run could not reconstruct them. There is no
+source fallback.
+
 ## Learner and telemetry boundary
 
 The bundled IPPO and primal-dual learners deliberately expose a narrower
@@ -404,29 +426,33 @@ inside an experiment or notebook:
 ```python
 import jax
 import jax.numpy as jnp
+import sageflex
 
 from sageflex.viz.rollout_viz_tools import collect_debug_rollout
 
 
-def constant_actions(_time_step, _state, key):
-    actions = {
-        agent: jnp.full(
-            env.action_space(agent).shape,
-            0.25,
-            dtype=jnp.float32,
-        )
-        for agent in env.agents
-    }
-    return actions, key
+config = sageflex.load_config("conf/my_experiment.py")
+with sageflex.build_experiment(config, purpose="evaluation") as runtime:
+    env = runtime.env
 
+    def constant_actions(_time_step, _state, key):
+        actions = {
+            agent: jnp.full(
+                env.action_space(agent).shape,
+                0.25,
+                dtype=jnp.float32,
+            )
+            for agent in env.agents
+        }
+        return actions, key
 
-rollout = collect_debug_rollout(
-    env,
-    constant_actions,
-    jax.random.PRNGKey(0),
-    data_idx=0,
-    num_steps=4,
-)
+    rollout = collect_debug_rollout(
+        env,
+        constant_actions,
+        jax.random.PRNGKey(0),
+        data_idx=0,
+        num_steps=4,
+    )
 
 # A leading T_scenario dimension is added to every rollout history.
 rollout["actions"]
@@ -710,12 +736,14 @@ without coupling task choices to device equations. Legacy device-level penalty
 keys are rejected as unknown config fields.
 
 Similarly, a static block needs no dataset change. A new profile-backed type
-adds one immutable `ProfileSchema` to its `DeviceSpec`. That alone makes the
-manifest group available to the strict compact provider; the resolved plan
-contains its static source rows and scales. Its block then reads the named
-values passed explicitly to `step_batch`, `step`, or `observe`. No new
-`EnvState` field or central current-step switch is required. The loader will
-not guess a column, alias, unit, conversion, or missing signal.
+adds one immutable `ProfileSchema` to its `DeviceSpec`, which makes that group a
+provider requirement. The dataset must also declare the matching manifest
+group and columns, `profile_data.shared` must contain the same group key, and
+the source IDs must satisfy its configured target count. The resolved plan can
+then contain its static source rows and scales. Its block reads the named values
+passed explicitly to `step_batch`, `step`, or `observe`. No new `EnvState` field
+or central current-step switch is required. The loader will not guess a column,
+alias, unit, conversion, or missing signal.
 
 Bounds are optional per signal, not inferred from the unit. For example, a
 normalized availability profile can state its semantics directly. The schema
