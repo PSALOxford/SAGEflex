@@ -132,15 +132,16 @@ def shape_document(
     metadata: EnvMetadata,
     env: Any,
     provider: GrainEpisodeProvider,
+    learner_batch_size: int,
 ) -> dict[str, Any]:
-    """Record exact static policy, layout, and profile batch shapes."""
+    """Record exact static policy, layout, and learner-input shapes."""
     mapping = env.mapping
     profile_shapes = {
         group_name: {
             signal_name: {
                 "dtype": "float32",
                 "shape": [
-                    provider.episodes_per_batch,
+                    learner_batch_size,
                     source_shape[0],
                     provider.episode_length,
                 ],

@@ -337,7 +337,12 @@ def _verify_run_compatibility(
             runtime.env,
             runtime.resolved.algorithm.capabilities,
         ),
-        shape_document(runtime.metadata, runtime.env, runtime.scenarios),
+        shape_document(
+            runtime.metadata,
+            runtime.env,
+            runtime.scenarios,
+            runtime.resolved.config.episodes_per_batch,
+        ),
         normalization_provenance(runtime.scenarios),
         resolved_config_document(runtime.resolved.config),
         dataset_provenance(runtime.scenarios),

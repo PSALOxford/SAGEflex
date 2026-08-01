@@ -844,7 +844,12 @@ def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
             runtime.env,
             runtime.resolved.algorithm.capabilities,
         ),
-        shapes=shape_document(runtime.metadata, runtime.env, runtime.scenarios),
+        shapes=shape_document(
+            runtime.metadata,
+            runtime.env,
+            runtime.scenarios,
+            runtime.resolved.config.episodes_per_batch,
+        ),
         config=resolved_config_document(runtime.resolved.config),
         dataset=dataset_provenance(runtime.scenarios),
         normalization=normalization_provenance(runtime.scenarios),
