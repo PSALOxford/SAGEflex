@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -14,8 +15,8 @@ import pytest
 
 from sageflex.experiments.artifacts import (
     DatasetProvenance,
-    NUMERICAL_RUNTIME_ENV_VARS,
     NormalizationProvenance,
+    REFERENCE_REPLAY_CLEAR_ENV_VARS,
     RunBundle,
     SeedRecord,
     SourceProvenance,
@@ -226,6 +227,8 @@ def _runtime() -> dict[str, Any]:
             "platform_version": "fixture-cuda",
         },
         "compile_environment": {"CUDA_VISIBLE_DEVICES": "0"},
+        "forbidden_environment_variables": [],
+        "uncaptured_numerical_environment_variables": [],
         "lockfile": {
             "path": "uv.lock",
             "sha256": "d" * 64,
@@ -723,7 +726,7 @@ def test_exporter_preserves_raw_seed_rows_and_population_statistics(
     }
     assert document["runtime"]["packages"]["jax"] == "0.9.2"
     expected_command = ["env"]
-    for name in NUMERICAL_RUNTIME_ENV_VARS:
+    for name in REFERENCE_REPLAY_CLEAR_ENV_VARS:
         if name != "CUDA_VISIBLE_DEVICES":
             expected_command.extend(("-u", name))
     expected_command.extend(
@@ -743,6 +746,8 @@ def test_exporter_preserves_raw_seed_rows_and_population_statistics(
         ]
     )
     assert document["command"] == expected_command
+    assert "LD_LIBRARY_PATH" in document["command"]
+    assert "PJRT_NAMES_AND_LIBRARY_PATHS" in document["command"]
     assert all(
         row["solvers"]["network"]["failure_count"] == 0
         for row in document["rows"]
@@ -755,6 +760,16 @@ def test_exporter_preserves_raw_seed_rows_and_population_statistics(
         assert RunBundle.open(run).identity.fingerprint in {
             row["run_identity"] for row in document["rows"]
         }
+    serialized = json.dumps(document)
+    for private_key in (
+        "hostname",
+        "local_path",
+        "local_cache_key",
+        "run_directory",
+        "evaluation_report",
+    ):
+        assert f'"{private_key}":' not in serialized
+    assert "/local/fixture-data" not in serialized
 
 
 def _mutate_json(path: Path, mutation: Callable[[dict[str, Any]], None]) -> None:
@@ -953,6 +968,71 @@ def test_exporter_rejects_lockfile_deviations(tmp_path):
         _export(bundle)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("forbidden_environment_variables", ["LD_LIBRARY_PATH"]),
+        ("uncaptured_numerical_environment_variables", ["JAX_FUTURE_FLAG"]),
+        ("forbidden_environment_variables", None),
+    ),
+)
+def test_exporter_rejects_uncontrolled_runtime_environment(
+    tmp_path,
+    field: str,
+    value: object,
+):
+    bundle = _make_sweep_bundle(tmp_path)
+    metadata = (
+        bundle
+        / "final_runs"
+        / "final-candidate-0000-pilot-seed-3"
+        / "metadata.json"
+    )
+    _mutate_json(
+        metadata,
+        lambda document: document["runtime"].update({field: value}),
+    )
+
+    with pytest.raises(ValueError, match=field):
+        _export(bundle)
+
+
+def test_exporter_rejects_online_base_tracking(tmp_path, monkeypatch):
+    bundle = _make_sweep_bundle(tmp_path)
+
+    def load_online_config(path: str):
+        config = load_config(path)
+        return replace(config, tracking_mode="online", tracking_entity="fixture")
+
+    monkeypatch.setattr(
+        "sageflex.utils.config_loader.load_config",
+        load_online_config,
+    )
+
+    with pytest.raises(ValueError, match="base config tracking mode"):
+        _export(bundle)
+
+
+def test_exporter_rejects_online_selection_child_tracking(tmp_path):
+    bundle = _make_sweep_bundle(tmp_path)
+    resolved_config = (
+        bundle
+        / "runs"
+        / "candidate-0000-pilot-seed-3"
+        / "resolved_config.json"
+    )
+    _mutate_json(
+        resolved_config,
+        lambda document: document["config"].update(
+            tracking_mode="online",
+            tracking_entity="fixture",
+        ),
+    )
+
+    with pytest.raises(ValueError, match="selection child tracking mode"):
+        _export(bundle)
+
+
 def test_exporter_rejects_dirty_source(tmp_path):
     bundle = _make_sweep_bundle(tmp_path)
     _mutate_json(
@@ -999,7 +1079,7 @@ def test_exporter_requires_exact_core_package_set(tmp_path):
 
 def test_exporter_retains_unavailable_driver_reason(tmp_path):
     bundle = _make_sweep_bundle(tmp_path)
-    for metadata in bundle.glob("final_runs/*/metadata.json"):
+    for metadata in bundle.glob("**/metadata.json"):
         _mutate_json(
             metadata,
             lambda document: document["runtime"].update(

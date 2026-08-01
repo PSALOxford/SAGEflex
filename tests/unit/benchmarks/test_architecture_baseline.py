@@ -749,15 +749,10 @@ def test_phase_seven_replay_unsets_every_absent_numerical_variable():
     environment = record["runtime"]["compile_environment"]
     module = runpy.run_path(str(BENCHMARK_SCRIPT))
 
-    for name in module["REPRODUCIBILITY_ENV_VARS"]:
+    for name in module["REFERENCE_REPLAY_CLEAR_ENV_VARS"]:
         if name in environment:
             assert f"{name}={environment[name]}" in command
             continue
-        assert any(
-            command[index : index + 2] == ["-u", name]
-            for index in range(len(command) - 1)
-        )
-    for name in module["REFERENCE_FORBIDDEN_RUNTIME_ENV_VARS"]:
         assert any(
             command[index : index + 2] == ["-u", name]
             for index in range(len(command) - 1)

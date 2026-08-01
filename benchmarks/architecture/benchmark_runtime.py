@@ -22,7 +22,7 @@ from typing import Any, TextIO
 
 from sageflex.experiments.artifacts import (
     NUMERICAL_RUNTIME_ENV_VARS,
-    REFERENCE_FORBIDDEN_RUNTIME_ENV_VARS,
+    REFERENCE_REPLAY_CLEAR_ENV_VARS,
     canonical_json,
     fingerprint_json,
     numerical_runtime_environment,
@@ -38,10 +38,6 @@ BASELINE_DIRECTORY = Path("benchmarks/architecture/baselines")
 RUN_BUNDLE_PATTERN = re.compile(r"^Run bundle:\s*(.+)$", re.MULTILINE)
 LABEL_FORBIDDEN_CHARACTERS = frozenset("`*_[]<>|#!{}\\~")
 REPRODUCIBILITY_ENV_VARS = NUMERICAL_RUNTIME_ENV_VARS
-REFERENCE_REPLAY_CLEAR_VARS = (
-    *REPRODUCIBILITY_ENV_VARS,
-    *REFERENCE_FORBIDDEN_RUNTIME_ENV_VARS,
-)
 ACCELERATOR_REPLAY = {
     "cpu": {"backend": "cpu", "extra": None},
     "cuda12": {"backend": "gpu", "extra": "cuda12"},
@@ -206,12 +202,6 @@ def _captured_reference_environment(
 def _validate_reference_environment(
     accelerator: str, environment: dict[str, str]
 ) -> None:
-    forbidden = sorted(set(environment) & set(REFERENCE_FORBIDDEN_RUNTIME_ENV_VARS))
-    if forbidden:
-        raise ValueError(
-            "Reference benchmarks reject external PJRT/dynamic-library "
-            f"overrides: {forbidden}"
-        )
     if "JAX_COMPILATION_CACHE_DIR" in environment:
         raise ValueError(
             "Reference benchmarks reject JAX_COMPILATION_CACHE_DIR; use a fresh "
@@ -585,7 +575,7 @@ def _environment_arguments(environment: dict[str, str]) -> list[str]:
         )
     clear_arguments = [
         argument
-        for name in REFERENCE_REPLAY_CLEAR_VARS
+        for name in REFERENCE_REPLAY_CLEAR_ENV_VARS
         for argument in ("-u", name)
     ]
     present_arguments = [

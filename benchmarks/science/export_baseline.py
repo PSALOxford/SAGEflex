@@ -18,7 +18,7 @@ import jsonschema
 
 from sageflex.experiments.artifacts import (
     CORE_NUMERICAL_PACKAGES,
-    NUMERICAL_RUNTIME_ENV_VARS,
+    REFERENCE_REPLAY_CLEAR_ENV_VARS,
     RunBundle,
     _identity_config_document,
     fingerprint_json,
@@ -149,6 +149,12 @@ def _require_finite(value: Any, location: str) -> None:
 def _require_equal(actual: Any, expected: Any, label: str) -> None:
     if actual != expected:
         raise ValueError(f"{label} mismatch: expected {expected!r}, got {actual!r}.")
+
+
+def _require_tracking_disabled(config: dict[str, Any], label: str) -> None:
+    """Reject any science run that could have contacted an external tracker."""
+    _require_equal(config.get("tracking_mode"), "disabled", f"{label} tracking mode")
+    _require_equal(config.get("tracking_entity"), None, f"{label} tracking entity")
 
 
 def _require_sha256(value: Any, label: str) -> str:
@@ -306,6 +312,7 @@ def _validate_sweep_intent(
     if not isinstance(base_config, dict):
         raise ValueError("Sweep parent lock has no resolved base config.")
     loaded_base = resolved_config_document(load_config(str(config_path)))
+    _require_tracking_disabled(loaded_base, "base config")
     expected_base = _seedless_scientific_config(loaded_base, training_seed=3)
     del expected_base["learning_rate"]
     _require_equal(base_config, expected_base, "full base scientific config")
@@ -347,7 +354,7 @@ def _validate_selection(
     sweep_id: str,
     dataset_fingerprint: str,
     learning_rate: float,
-) -> tuple[str, dict[str, Any]]:
+) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     from sageflex.experiments.sweep_runner import SAGEflexSweepChildValidator
 
     selection = _read_object(bundle / "selection.json")
@@ -407,6 +414,7 @@ def _validate_selection(
         validation_objective="validation/economic_cost_mean",
         direction="minimize",
     )
+    child_runtimes: list[dict[str, Any]] = []
     for record in children:
         for name, expected in {
             "sweep_id": sweep_id,
@@ -426,6 +434,13 @@ def _validate_selection(
                 "Child run resolves outside the sweep runs directory."
             ) from error
         child_validator(record)
+        resolved = _read_object(run_directory / "resolved_config.json").get("config")
+        if not isinstance(resolved, dict):
+            raise ValueError("Selection child has no resolved config object.")
+        _require_tracking_disabled(resolved, "selection child")
+        child_runtimes.append(
+            _runtime_identity(_read_object(run_directory / "metadata.json"))
+        )
 
     validation_mean = mean(float(record["validation_value"]) for record in children)
     compilation_signatures = sorted(
@@ -456,7 +471,7 @@ def _validate_selection(
             "base_config_fingerprint": base_config_fingerprint,
         }.items():
             _require_equal(artifact.get(name), expected, f"{label} {name}")
-    return candidate_id, selection
+    return candidate_id, selection, child_runtimes
 
 
 def _network_kpis(
@@ -761,6 +776,15 @@ def _runtime_identity(metadata: dict[str, Any]) -> dict[str, Any]:
     _require_equal(lockfile.get("path"), "uv.lock", "runtime lockfile path")
     if lockfile.get("installed_deviations") != {}:
         raise ValueError("Science baselines reject installed lockfile deviations.")
+    for name in (
+        "forbidden_environment_variables",
+        "uncaptured_numerical_environment_variables",
+    ):
+        audit = runtime.get(name)
+        if not isinstance(audit, list):
+            raise ValueError(f"Run metadata has no {name} audit list.")
+        if audit:
+            raise ValueError(f"Science baselines reject non-empty {name}.")
     identity = {
         name: runtime.get(name)
         for name in (
@@ -916,10 +940,9 @@ def _validate_run(
         "evaluation_seed": 314159,
         "validation_prop": 0.25,
         "test_prop": 0.25,
-        "tracking_mode": "disabled",
-        "tracking_entity": None,
     }.items():
         _require_equal(config.get(name), expected, f"final config {name}")
+    _require_tracking_disabled(config, "final config")
     candidate_fingerprint, base_fingerprint = _config_fingerprints(
         config,
         training_seed=seed,
@@ -1094,7 +1117,7 @@ def export_baseline(
     ):
         raise ValueError("Train, validation, and test episode IDs must be disjoint.")
 
-    candidate_id, selection = _validate_selection(
+    candidate_id, selection, child_runtimes = _validate_selection(
         bundle,
         sweep_id,
         dataset_fingerprint,
@@ -1150,6 +1173,12 @@ def export_baseline(
     for index in range(1, len(runtimes)):
         _require_equal(runtimes[index], runtimes[0], "mixed runtime/lock/hardware")
         _require_equal(datasets[index], datasets[0], "mixed dataset/split evidence")
+    for child_runtime in child_runtimes:
+        _require_equal(
+            child_runtime,
+            runtimes[0],
+            "selection/final runtime/lock/hardware",
+        )
     _require_equal(
         runtimes[0]["lockfile"]["sha256"],
         committed_lock_sha256,
@@ -1174,7 +1203,7 @@ def export_baseline(
 
     compile_environment = runtimes[0]["compile_environment"]
     command = ["env"]
-    for name in NUMERICAL_RUNTIME_ENV_VARS:
+    for name in REFERENCE_REPLAY_CLEAR_ENV_VARS:
         if name not in compile_environment:
             command.extend(("-u", name))
     command.extend(
