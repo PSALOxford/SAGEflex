@@ -34,10 +34,7 @@ autoapi_options = [
 ]
 autoapi_own_page_level = "module"
 autoapi_ignore = [
-    "*/src/test.py",  # top-level script, not public API
-    "*/src/train.py",  # top-level script, not public API
     "*/sageflex/networks/*",  # legacy numerical kernels, not envs/networks API
-    "*/envs/powerflow/*",  # wraps networks with deep relative imports autoapi can't resolve
 ]
 
 # myst-nb: notebooks already have output, skip re-execution

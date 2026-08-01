@@ -34,7 +34,7 @@ allocator statistics can be read before that process exits:
 CUDA_VISIBLE_DEVICES=0 uv run python \
   benchmarks/architecture/benchmark_runtime.py runtime \
   --output /tmp/sageflex-hems.json \
-  src/train.py --config conf/ippo_hems.py
+  conf/ippo_hems.py
 ```
 
 The runtime command forwards training output to stderr and writes only JSON to
@@ -57,7 +57,7 @@ For a CPU smoke run, set `JAX_PLATFORMS=cpu` and use the one-update smoke config
 JAX_PLATFORMS=cpu uv run python \
   benchmarks/architecture/benchmark_runtime.py runtime \
   --output /tmp/sageflex-cpu-smoke.json \
-  src/train.py --config conf/ippo_hems_smoke_2node.py
+  conf/ippo_hems_smoke_2node.py
 ```
 
 Run from a clean checkout when producing a release baseline. A dirty record is

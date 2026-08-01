@@ -31,8 +31,7 @@ The following are the supported entry points in the current source tree:
   one versioned run bundle; evaluation resolves its selected inference policy
   from `selection.json`. `--data-path` changes only the machine-local dataset
   locator and still verifies the recorded portable content identity. The old
-  `src/train.py` and `src/test.py` paths are not part of the supported
-  run-bundle workflow.
+  script wrappers have been removed; there is one command path.
 - Top-level `sageflex.train(config, ...)` and
   `sageflex.evaluate(run_dir, ...)`. Their side effects match the corresponding
   commands; their rich result dataclasses remain provisional.

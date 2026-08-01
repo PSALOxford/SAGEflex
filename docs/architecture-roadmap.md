@@ -1520,8 +1520,9 @@ Acceptance:
 
 **Status:** complete and independently reviewed on 2026-07-31. The package now
 has dependency-light top-level functions, one strict static environment
-factory, installable `sageflex train`/`sageflex evaluate` commands, temporary
-thin script wrappers, and an executable four-line Python quickstart. The
+factory, installable `sageflex train`/`sageflex evaluate` commands, and an
+executable four-line Python quickstart. The temporary script wrappers used for
+the Phase 1 transition were retired in Phase 6. The
 clean-clone public import measured 0.0304 seconds and 14,108 KiB RSS on the
 reference machine; the forbidden-dependency test remains the hard gate.
 
@@ -1767,6 +1768,26 @@ Acceptance:
 ### Phase 6 — Retire legacy paths and split mixed responsibilities
 
 **Goal:** the source tree has one obvious current architecture.
+
+**Status:** complete and independently reviewed on 2026-08-01. Profile data is
+now split into cycle-free manifest, source, cache, and provider layers; the
+environment separates host construction in `builder.py` from compiled
+transitions in `kernel.py`; and every standard visualization consumes one
+shared rollout trace. Persistent profile artifacts live in the OS user cache,
+so datasets and installed packages remain read-only. The retired v0.1 data
+pipeline, duplicate datasets, script wrappers, runtime utilities, copied
+visualization loops, stale tests, and stale documentation were deleted without
+compatibility fallbacks.
+
+The EPyMARL comparison now uses the same canonical profiles, fleet, constraint
+coefficients, learner protocol, update cadence, and process-wall timing as
+SAGEflex. Complete and timeout result contracts bind these identities and
+reject incomplete, non-finite, solver-failed, stale, unsafe-pickle, or damaged
+cache files. Final verification reported 1,081 passing unit tests, 452 focused
+Phase 6 regressions, successful two-GPU HEMS and DistNet smoke runs, and a
+successful Sphinx build with four documented non-blocking warnings. Independent
+review and the final simplification audit found no remaining blocker, high, or
+medium issue.
 
 Deliverables:
 

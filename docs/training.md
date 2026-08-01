@@ -345,23 +345,27 @@ The compact host byte count is:
 
 bytes; the built-in expansion uses the same terms shown above.
 
-On the first load, strict CSV validation creates an immutable cache entry under
-`<dataset>/.sageflex-cache`. Later runs reuse that entry while the manifest,
-required CSV file metadata, selected groups, target counts, `shared` settings,
-and source units are unchanged. A source change creates a new entry. Generated
-cache directories are ignored by Git.
+On the first load, strict CSV validation creates an immutable entry in the
+operating system's versioned SAGEflex user-cache directory. On Linux this is
+normally `~/.cache/sageflex/profiles/4`; macOS and Windows locations follow
+`platformdirs`. The dataset and installed package remain read-only. Later runs
+reuse the entry while the manifest, required CSV file metadata, selected groups,
+target counts, `shared` settings, and source units are unchanged. A source
+change creates a new entry.
 
 Disk mode lowers steady-state host RAM; it is not accelerator streaming and
 does not reduce the transferred batch.
 
 Old fingerprint entries are not selected after their sources change. The
-entire `.sageflex-cache` directory is generated data and may be deleted at any
-time; the next run rebuilds the required entry from the CSVs.
+provider exposes the selected entry as `profile_cache_path`; that generated
+entry may be deleted after closing the provider, and the next run rebuilds it
+from the CSVs.
 
 For fast large-data startup, cache hits trust filesystem identity metadata and
-do not hash every byte of the source CSVs or cached arrays. Delete the generated
-cache before a run if data was replaced by a tool that deliberately preserves
-file identity metadata, or if storage corruption is suspected.
+do not hash every byte of the source CSVs or cached arrays. Delete the selected
+`profile_cache_path` before a run if data was replaced by a tool that
+deliberately preserves file identity metadata, or if storage corruption is
+suspected.
 
 `test_prop` and `validation_prop` split complete episode blocks.
 `split_seed` controls only this assignment. Normalization statistics are fitted
@@ -395,8 +399,8 @@ Training and evaluation build different purpose-restricted runtimes. Training
 can access train/validation splits; evaluation can access train/test, and
 normalization statistics always come from train.
 
-The legacy `src/train.py` and `src/test.py` files are not part of the supported
-run-bundle workflow. New scripts and documentation should use `sageflex`.
+The installed `sageflex` command is the only training and evaluation entry
+path; there are no parallel script wrappers.
 
 ## Strict startup failures
 
@@ -411,9 +415,9 @@ synthetic signal, alternate-path, or legacy-format fallback. See the
 [Dataset Authoring Guide](tutorials/06_dataset_authoring.md) for the exact CSV
 contract.
 
-## Legacy data tooling
+## Legacy datasets
 
-The old v0.1 `artifacts.manifest.json` validator and training-store converter
-remain standalone legacy tooling. They are distinct from the current compact
-v0.2 `manifest.json` dataset contract described above; `sageflex train` and
-`sageflex evaluate` do not select or translate v0.1 artifacts.
+The v0.1 `artifacts.manifest.json` validator and training-store converter were
+removed. Convert legacy datasets before upgrading; `sageflex train` and
+`sageflex evaluate` accept only the compact v0.2 `manifest.json` contract and
+do not translate old artifacts automatically.

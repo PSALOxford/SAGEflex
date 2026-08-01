@@ -157,9 +157,9 @@ guide](docs/sweeps-and-tracking.md), and [dataset authoring
 guide](docs/tutorials/06_dataset_authoring.md). The bundled files in
 `src/sageflex/data/envs/example_device_data/` are a complete example.
 
-The older v0.1 artifact validator remains separate legacy tooling. The runtime
-reads only the compact v0.2 profile manifest and does not fall back to the
-legacy preprocessing pipeline.
+The v0.1 artifact validator and preprocessing pipeline were removed. Current
+runs accept only the compact v0.2 profile manifest and do not translate legacy
+artifacts automatically.
 
 ## Development
 

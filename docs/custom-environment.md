@@ -420,15 +420,15 @@ exactly.
 
 ### Inspect custom logic with a short rollout
 
-Use the built-in eager diagnostic runner instead of rewriting reset/step loops
-inside an experiment or notebook:
+Use the standard rollout collector in eager mode instead of rewriting
+reset/step loops inside an experiment or notebook:
 
 ```python
 import jax
 import jax.numpy as jnp
 import sageflex
 
-from sageflex.viz.rollout_viz_tools import collect_debug_rollout
+from sageflex.viz.rollouts import collect_rollout
 
 
 config = sageflex.load_config("conf/my_experiment.py")
@@ -446,34 +446,35 @@ with sageflex.build_experiment(config, purpose="evaluation") as runtime:
         }
         return actions, key
 
-    rollout = collect_debug_rollout(
+    rollout = collect_rollout(
         env,
         constant_actions,
         jax.random.PRNGKey(0),
         data_idx=0,
         num_steps=4,
+        jit=False,
     )
 
 # A leading T_scenario dimension is added to every rollout history.
-rollout["actions"]
-rollout["states"].user_state
-rollout["time_steps"].observations
-rollout["time_steps"].rewards
-rollout["time_steps"].costs
-rollout["time_steps"].constraints
-rollout["time_steps"].terminated
-rollout["time_steps"].truncated
-rollout["time_steps"].discount
-rollout["telemetry"]
+rollout.actions
+rollout.states.user_state
+rollout.time_steps.observations
+rollout.time_steps.rewards
+rollout.time_steps.costs
+rollout.time_steps.constraints
+rollout.time_steps.terminated
+rollout.time_steps.truncated
+rollout.time_steps.discount
+rollout.telemetry
 ```
 
-This path deliberately runs eagerly so short custom-state and accounting
-experiments stay easy to inspect. Use the compiled `collect_rollout` helper for
-a standard full-episode visualization. Invalid step counts and episode indices
-raise immediately instead of being clamped or wrapped. The helper stops when a
-task terminates or the horizon truncates; it never auto-resets. At the normal
-episode boundary, the final transition explicitly reuses the last available
-exogenous sample, matching the learner's fixed-horizon protocol.
+`jit=False` deliberately runs this short custom-state and accounting experiment
+eagerly. Omit it for a compiled full-episode visualization. Invalid step counts
+and episode indices raise immediately instead of being clamped or wrapped. The
+collector stops when a task terminates or the horizon truncates; it never
+auto-resets. At the normal episode boundary, the final transition explicitly
+reuses the last available exogenous sample, matching the learner's fixed-horizon
+protocol.
 
 ## Dimensions and batch contract
 
@@ -835,5 +836,4 @@ uv run pytest tests/unit/envs -q
 sageflex train conf/ippo_myenv.py
 ```
 
-See the [Dataset Authoring Guide](tutorials/06_dataset_authoring.md) and
-[Runtime Data Validation](data-validation.md).
+See the strict [Dataset Authoring Guide](tutorials/06_dataset_authoring.md).

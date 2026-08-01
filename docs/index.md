@@ -89,9 +89,8 @@ The run bundle records the resolved experiment, source and dataset identities,
 exact resume state, selected inference policy, and append-safe metrics. See
 {doc}`training`, {doc}`evaluation`, and {doc}`sweeps-and-tracking`.
 
-To create training data, start with the
-[Dataset Authoring Guide](tutorials/06_dataset_authoring.md), then review the
-[Runtime Data Validation](data-validation.md) contract.
+To create training data, follow the strict
+[Dataset Authoring Guide](tutorials/06_dataset_authoring.md).
 
 ```{toctree}
 :maxdepth: 1
@@ -102,7 +101,6 @@ installation
 training
 evaluation
 sweeps-and-tracking
-data-validation
 ```
 
 ```{toctree}

@@ -230,8 +230,9 @@ The manifest may contain additional valid groups not used by one experiment.
 This lets the same dataset bundle support several device configurations.
 
 `data_storage` is `"auto"`, `"memory"`, or `"disk"`. Grain is used in every
-mode. The first load builds persistent compact `.npy` files under
-`<dataset>/.sageflex-cache`; later unchanged runs reuse them.
+mode. The first load builds persistent compact `.npy` files in the operating
+system's SAGEflex user cache; later unchanged runs reuse them. Dataset files and
+installed package files are never used as cache directories.
 
 ## 5. Understand assignment
 
@@ -353,9 +354,9 @@ builds a fingerprinted cache entry; unchanged runs skip CSV-row parsing. A
 manifest change, required CSV filesystem-identity change, different target
 count, different `shared` setting, or runtime schema change builds a new entry.
 Every yielded compact batch is still transferred to the accelerator. Cache
-hits do not hash entire large files, so delete the generated `.sageflex-cache`
-directory if source metadata was deliberately preserved or cache corruption is
-suspected. The next load rebuilds the required entry.
+hits do not hash entire large files, so close the provider and delete its
+`profile_cache_path` if source metadata was deliberately preserved or cache
+corruption is suspected. The next load rebuilds the required entry.
 
 The local cache key and the portable dataset identity are separate. Every run
 stores the dataset release ID, SHA-256 identity of the manifest plus required
@@ -406,8 +407,8 @@ alternate-path lookup, or legacy-data fallback.
 The bundled runnable example is documented in
 `src/sageflex/data/envs/example_device_data/README.md`.
 
-## Legacy tooling
+## Legacy datasets
 
-The old v0.1 validator and training-store reader describe a separate legacy
-artifact format. The normal Grain workflow reads only the compact v0.2
-manifest above and never invokes the legacy preprocessing machinery.
+The v0.1 validator and training-store reader were removed. Convert legacy
+datasets before upgrading; the Grain workflow accepts only the compact v0.2
+manifest above and does not translate old artifacts automatically.

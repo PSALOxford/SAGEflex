@@ -5,8 +5,6 @@
 ```
 conf/                          Python config files
 src/
-  train.py                     Deprecated legacy entry point; do not extend
-  test.py                      Deprecated legacy entry point; do not extend
   sageflex/
     cli.py                     Installable `sageflex` command parser
     api.py                     Dependency-light public Python functions
@@ -31,17 +29,21 @@ src/
       util.py                  Shared JAX utilities (GAE, Gaussian helpers, etc.)
     data/
       profile_schema.py        Stable ProfileSchema and ResolvedProfilePlan contracts
-      profile_data.py          Strict v0.2 CSV/manifest validation and persistent cache
+      profile_manifest.py      Strict v0.2 manifest parsing and path validation
+      profile_source.py        CSV validation and compact float32 source arrays
+      profile_cache.py         OS user-cache persistence and portable data identity
       providers.py             Grain provider plus purpose-restricted split access
       scenario.py              Exact scenario metadata, snapshots, and iterators
       grain_sources.py         Compact exact-size Grain source
-      envs/                    Example manifest-backed datasets
-      validation/              Legacy preprocessing prototype; not the runtime path
-      CHECKLIST.md             Data validation checklist for new datasets
+      envs/example_device_data Canonical manifest-backed example dataset
     envs/
       distnet_env.py           Distribution network environment (IEEE-13, etc.)
       hems.py                  HEMS grouped-household environment
-      env_base.py              Shared layout and typed-device batch execution
+      env_base.py              Stable environment facade
+      builder.py               Host-side config, layout, batches, and numeric bounds
+      kernel.py                Fixed-shape JAX reset, step, accounting, and telemetry
+      types.py                 Environment buffers and transition types
+      logic.py                 Static composable task-logic recipes
       device_catalog.py        Explicit device protocol and constraint metadata
       env_blocks.py            Passive and controllable physical blocks
       networks/
@@ -54,8 +56,9 @@ src/
     utils/
       config_loader.py         Python config file loader
     viz/
-      rollout_viz_tools.py     Rollout plotting
-      training_curves.py       Training curve plotting
+      rollouts.py              Standard rollout telemetry and plots
+      grid.py                  Network-grid telemetry visualisation
+      training.py              Training metric visualisation
 runs/                          Authoritative versioned run bundles (generated)
 sweeps/                        Local sweep parent artifacts and child runs (generated)
 tests/                         pytest test suite
