@@ -25,6 +25,7 @@ from . import state_layout_spike as state_spike
 from .benchmark_runtime import (
     _jax_device_metrics,
     _peak_rss_kib,
+    _reproducibility_environment,
     _source_metadata,
 )
 from sageflex import load_config, make_env
@@ -537,7 +538,11 @@ def run(*, quick: bool, iterations: int) -> dict[str, Any]:
             "accelerator": accelerator["name"],
         },
         "command": [
-            sys.executable,
+            "env",
+            *_reproducibility_environment(),
+            "uv",
+            "run",
+            "python",
             "-m",
             "benchmarks.architecture.phase3_components",
             *sys.argv[1:],
