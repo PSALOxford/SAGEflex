@@ -25,6 +25,7 @@ TRAIN_PATTERN = re.compile(r"Training time \(excl\. JIT\):\s*([0-9.]+)s")
 BATCH_PATTERN = re.compile(r"Episodes Per Batch:\s*([0-9]+)")
 STEPS_PATTERN = re.compile(r"Env Steps Per Update:\s*([0-9]+)")
 UPDATES_PATTERN = re.compile(r"Num Primal Steps:\s*([0-9]+)")
+AGENTS_PATTERN = re.compile(r"Agents:\s*([0-9]+)")
 REPRODUCIBILITY_ENV_VARS = (
     "CUDA_VISIBLE_DEVICES",
     "JAX_PLATFORMS",
@@ -244,6 +245,7 @@ def _measure_runtime(args: argparse.Namespace) -> dict[str, Any]:
     batch_match = _required_match(BATCH_PATTERN, "IPPO batch size", output)
     steps_match = _required_match(STEPS_PATTERN, "IPPO steps per update", output)
     updates_match = _required_match(UPDATES_PATTERN, "IPPO update count", output)
+    agents_match = _required_match(AGENTS_PATTERN, "logical agent count", output)
     if len(data_bytes) != 2:
         raise RuntimeError(
             "Training did not build an episode provider with byte metrics."
@@ -253,6 +255,7 @@ def _measure_runtime(args: argparse.Namespace) -> dict[str, Any]:
     episodes_per_batch = int(batch_match.group(1))
     steps_per_update = int(steps_match.group(1))
     updates = int(updates_match.group(1))
+    logical_agents = int(agents_match.group(1))
     environment_steps_per_update = episodes_per_batch * steps_per_update
     total_environment_steps = updates * environment_steps_per_update
     accelerator, gpu_memory = _jax_device_metrics(args.device_index)
@@ -261,6 +264,9 @@ def _measure_runtime(args: argparse.Namespace) -> dict[str, Any]:
         "steady_state_seconds": steady_state_seconds,
         "wall_seconds": wall_seconds,
         "updates": updates,
+        "logical_agents": logical_agents,
+        "episodes_per_batch": episodes_per_batch,
+        "episode_steps_per_update": steps_per_update,
         "environment_steps_per_update": environment_steps_per_update,
         "environment_steps": total_environment_steps,
         "environment_steps_per_second": total_environment_steps / steady_state_seconds,
