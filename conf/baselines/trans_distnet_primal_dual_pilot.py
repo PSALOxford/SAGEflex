@@ -1,0 +1,74 @@
+"""Case14 + IEEE13 primal-dual MARL practical-pilot science baseline.
+
+This uses the default coupled-network task, not the manually stressed demo
+case. The budget calibrates the protocol and does not claim convergence.
+"""
+
+from sageflex.envs.distnet_env import build_plot_demo_agent_configs
+
+
+SCIENCE_INTENT = {
+    "baseline_id": "trans-distnet-primal-dual-pilot-v1",
+    "budget_tier": "practical_pilot",
+    "claim": "protocol calibration; convergence is not claimed",
+    "differentiability": "pending",
+}
+
+
+config = dict(
+    algorithm="primal_dual_marl",
+    policy_variant="mappo_het",
+    constraint_mode="dual",
+    env_name="trans_distnet",
+    network_name="ieee13",
+    action_type="continuous",
+    seed=3,
+    split_seed=20260801,
+    evaluation_seed=314159,
+    episode_length=96,
+    profile_data={
+        "path": "../../src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
+            "heat_pump": True,
+        },
+    },
+    data_storage="auto",
+    learning_rate=1e-3,
+    episodes_per_batch=16,
+    num_dual_iterations=6,
+    primal_steps_per_dual=10,
+    ppo_epochs=4,
+    num_minibatches=4,
+    chunk_updates=10,
+    checkpoint_every_chunks=1,
+    validation_every_chunks=2,
+    validation_prop=0.25,
+    test_prop=0.25,
+    selection_metric="economic_cost_mean",
+    selection_direction="minimize",
+    tracking_mode="disabled",
+    tracking_entity=None,
+    constraint_lrs={
+        "soc_step": 150.0,
+        "soc_end": 150.0,
+        "temp_step": 150.0,
+        "temp_end": 150.0,
+        "gen_ramp": 150.0,
+        "distribution_voltage": 150.0,
+        "transmission_voltage": 150.0,
+        "transmission_lineflow": 150.0,
+        "network_failure": 0.0,
+    },
+    gamma=0.9999,
+    gae_lambda=0.95,
+    clip_eps=0.2,
+    ent_coef=0.003,
+    vf_coef=0.25,
+    max_grad_norm=0.5,
+    init_log_std=0.0,
+    env_kwargs={},
+    agent_configs=build_plot_demo_agent_configs(),
+)
