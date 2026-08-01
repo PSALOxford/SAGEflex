@@ -9,11 +9,19 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from sageflex.envs.device_catalog import ConstraintSpec, DeviceSpec
-from sageflex.envs.distnet_env import DistNetEnv, EnvParams as DistNetParams
+from sageflex.envs import ConstraintNumericBounds, DeviceNumericBounds
+from sageflex.envs.device_catalog import DEVICE_SPECS, ConstraintSpec, DeviceSpec
 from sageflex.envs.env_blocks import BlockStepResult
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.hems import HEMS
+from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+from sageflex.envs.networks import (
+    CopperPlateMeasurements,
+    NetworkNumericBounds,
+    NetworkStep,
+    SolverStatus,
+    StatelessNetworkState,
+)
+from sageflex.envs.networks.api import validate_meter_injections
 from sageflex.jaxmarl_util.spaces import Box
 
 from .test_env_base import _episode_step, _params, _provider_for
@@ -62,9 +70,15 @@ def _hems(
     hours: int = 24,
     dt: float = 1.0,
     capacity_scaler: float = 1.0,
+    split_episode_count: int = 3,
     env_logic=DEFAULT_ENV_LOGIC,
 ) -> HEMS:
     episode_length = int(round(hours / dt))
+    profile_device_specs = (
+        env_logic.device_specs
+        if isinstance(env_logic.device_specs, tuple)
+        else DEVICE_SPECS
+    )
     return HEMS(
         agent_configs=agent_configs,
         hours=hours,
@@ -73,6 +87,8 @@ def _hems(
         episode_provider=_provider_for(
             agent_configs,
             episode_length=episode_length,
+            split_episode_count=split_episode_count,
+            device_specs=profile_device_specs,
         ),
         env_logic=env_logic,
     )
@@ -123,16 +139,16 @@ def test_batch_plan_uses_catalog_protocol_not_config_order():
     env = _hems(configs)
 
     expected = (
-        ("demand", [1], []),
-        ("solar", [3], []),
-        ("battery", [2], [1]),
-        ("heat_pump", [4], [2]),
-        ("gen", [0], [0]),
+        ("demand", [1], [], [0]),
+        ("solar", [3], [], [0]),
+        ("battery", [2], [1], []),
+        ("heat_pump", [4], [2], [0]),
+        ("gen", [0], [0], []),
     )
     assert tuple(plan.spec.type_name for plan in env.device_batch_plans) == tuple(
         item[0] for item in expected
     )
-    for plan, (_, device_indices, control_positions) in zip(
+    for plan, (_, device_indices, control_positions, profile_target_rows) in zip(
         env.device_batch_plans,
         expected,
     ):
@@ -140,10 +156,16 @@ def test_batch_plan_uses_catalog_protocol_not_config_order():
         assert plan.device_indices.ndim == 1
         assert plan.control_positions.dtype == jnp.int32
         assert plan.control_positions.ndim == 1
+        assert plan.profile_target_rows.dtype == jnp.int32
+        assert plan.profile_target_rows.ndim == 1
         np.testing.assert_array_equal(plan.device_indices, device_indices)
         np.testing.assert_array_equal(
             plan.control_positions,
             control_positions,
+        )
+        np.testing.assert_array_equal(
+            plan.profile_target_rows,
+            profile_target_rows,
         )
 
 
@@ -222,6 +244,113 @@ def test_horizon_and_scaled_battery_defaults_reach_the_block_and_initial_state()
     assert float(state_arrays[soc_position][0]) == pytest.approx(10.0)
 
 
+@pytest.mark.parametrize(
+    ("device", "error_type", "message"),
+    (
+        ({**_battery("battery"), "capacity": 0.0}, ValueError, "capacity"),
+        ({**_battery("battery"), "max_power": 0.0}, ValueError, "max_power"),
+        ({**_battery("battery"), "end_soc_target": -1.0}, ValueError, "end_soc_target"),
+        ({**_battery("battery"), "end_soc_target": 21.0}, ValueError, "end_soc_target"),
+        ({**_battery("battery"), "charge_eff": 0.0}, ValueError, "charge_eff"),
+        ({**_battery("battery"), "charge_eff": 1.1}, ValueError, "charge_eff"),
+        (
+            {**_battery("battery"), "nonlinear_eff_mode": "False"},
+            TypeError,
+            "nonlinear_eff_mode",
+        ),
+        ({**_battery("battery"), "k_chg": 0.0}, ValueError, "k_chg"),
+        ({**_battery("battery"), "action_dim": 1.5}, ValueError, "action_dim"),
+        ({**_battery("battery"), "action_dim": "1"}, ValueError, "action_dim"),
+        ({**_battery("battery"), "action_dim": True}, ValueError, "action_dim"),
+        ({**_generator("generator"), "p_max": 0.0}, ValueError, "p_max"),
+        (
+            {**_generator("generator"), "p_min": 5.0, "p_max": 5.0},
+            ValueError,
+            "p_min < p_max",
+        ),
+        (
+            {**_generator("generator"), "ramp_up": 0.0, "ramp_down": 0.0},
+            ValueError,
+            "cannot both be zero",
+        ),
+        (
+            {**_generator("generator"), "ramp_up": "0.5"},
+            TypeError,
+            "ramp_up",
+        ),
+        ({**_heat_pump("hp"), "c_th": 0.0}, ValueError, "c_th"),
+        ({**_heat_pump("hp"), "r_th": 0.0}, ValueError, "r_th"),
+        ({**_heat_pump("hp"), "p_rated": 0.0}, ValueError, "p_rated"),
+        ({**_heat_pump("hp"), "cop": 0.0}, ValueError, "cop"),
+        ({**_heat_pump("hp"), "deadband": 0.0}, ValueError, "deadband"),
+    ),
+)
+def test_builtin_device_configs_reject_invalid_physics(
+    device: dict[str, Any],
+    error_type: type[Exception],
+    message: str,
+) -> None:
+    configs = [{"agent_name": "home", "devices": [device]}]
+
+    with pytest.raises(error_type, match=message):
+        _hems(configs)
+
+
+def test_heat_pump_terminal_target_may_be_outside_step_comfort_band() -> None:
+    env = _hems(
+        [
+            {
+                "agent_name": "home",
+                "devices": [
+                    {
+                        **_heat_pump("hp"),
+                        "theta_r": 20.0,
+                        "deadband": 1.0,
+                        "end_temp_target": 22.0,
+                    }
+                ],
+            }
+        ]
+    )
+
+    assert env.all_device_instances[0].end_temp_target == 22.0
+
+
+def test_zero_battery_end_target_has_finite_terminal_metrics() -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                _battery(
+                    "battery",
+                    capacity=10.0,
+                    end_soc_target=0.0,
+                )
+            ],
+        }
+    ]
+    env = _hems(configs, hours=2)
+    state = _reset(env, soc=0.0)
+    state, _ = _jitted_step(
+        env,
+        state,
+        jnp.zeros((1,), dtype=jnp.float32),
+    )
+    _, time_step = _jitted_step(
+        env,
+        state,
+        jnp.zeros((1,), dtype=jnp.float32),
+    )
+
+    assert bool(
+        jnp.all(
+            jnp.isfinite(
+                time_step.constraints.normalised_agent_margins["soc_end"]
+            )
+        )
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class BlockFixedLoad:
     """Test-only passive block proving the coordinator's extension surface."""
@@ -244,13 +373,21 @@ class BlockFixedLoad:
     def metadata_values(self) -> tuple[float, float, float, float]:
         return self.power_kW, 0.0, 0.0, 1.0
 
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(abs(self.power_kW)),
+            local_cost_abs=np.float32(0.0),
+            constraints=(),
+        )
+
     @staticmethod
     def step_batch(
         blocks: tuple["BlockFixedLoad", ...],
         global_state: Any,
         device_indices: jax.Array,
+        profile_values: Mapping[str, jax.Array],
     ) -> jax.Array:
-        del global_state
+        del global_state, profile_values
         # Device indices define the exact passive batch shape; each block owns
         # one immutable scalar load and returns positive net demand in kW.
         assert len(blocks) == device_indices.shape[0]
@@ -269,6 +406,20 @@ _FIXED_LOAD_SPEC = DeviceSpec(
     type_code=5,
     q_over_p=0.2,
 )
+
+
+class BlockIntegerFixedLoad(BlockFixedLoad):
+    """Invalid passive block used to prove result coercion is forbidden."""
+
+    @staticmethod
+    def step_batch(
+        blocks: tuple["BlockIntegerFixedLoad", ...],
+        global_state: Any,
+        device_indices: jax.Array,
+        profile_values: Mapping[str, jax.Array],
+    ) -> jax.Array:
+        del blocks, global_state, profile_values
+        return jnp.ones(device_indices.shape, dtype=jnp.int32)
 
 
 def test_new_passive_spec_batches_and_steps_without_coordinator_changes():
@@ -323,6 +474,171 @@ def test_new_passive_spec_batches_and_steps_without_coordinator_changes():
     )
 
 
+def test_custom_passive_net_load_bound_is_aggregated_without_core_changes() -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                _battery("battery"),
+                {
+                    "type": "fixed_load",
+                    "device_name": "large_fixed_load",
+                    "power_kW": 100.0,
+                },
+            ],
+        }
+    ]
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, _FIXED_LOAD_SPEC),
+    )
+    provider = _provider_for(configs, device_specs=logic.device_specs)
+    provider.passive_net_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+    provider.tariff_max_abs_by_agent = np.asarray(
+        [1.0e37], dtype=np.float32
+    )
+
+    with pytest.raises(ValueError, match="local plus energy cost"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+            env_logic=logic,
+        )
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    (
+        ({"state_field": "soc"}, "cannot define state_field"),
+        (
+            {
+                "constraints": (
+                    ConstraintSpec(
+                        name="passive_limit",
+                        raw_name="passive_limit_kW",
+                        raw_margin_result_field="raw_ramp_margin",
+                        normalised_margin_result_field=(
+                            "normalised_ramp_margin"
+                        ),
+                    ),
+                )
+            },
+            "cannot define constraints",
+        ),
+    ),
+)
+def test_device_spec_rejects_passive_state_and_constraint_contracts(
+    change: dict[str, Any],
+    message: str,
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        replace(_FIXED_LOAD_SPEC, **change)
+
+
+@pytest.mark.parametrize(
+    ("change", "error_type"),
+    (
+        ({"controllable": 1}, TypeError),
+        ({"type_code": True}, TypeError),
+        ({"type_code": 1.5}, TypeError),
+        ({"type_code": -1}, ValueError),
+        ({"type_code": 2**40}, ValueError),
+        ({"q_over_p": True}, TypeError),
+        ({"q_over_p": float("nan")}, ValueError),
+        ({"q_over_p": 1.0e39}, ValueError),
+        ({"constraints": []}, TypeError),
+    ),
+)
+def test_device_spec_rejects_ambiguous_extension_metadata(
+    change: dict[str, Any],
+    error_type: type[Exception],
+) -> None:
+    with pytest.raises(error_type):
+        replace(_FIXED_LOAD_SPEC, **change)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_type"),
+    (
+        ("name", " ", ValueError),
+        ("raw_name", " padded ", ValueError),
+        ("raw_margin_result_field", "", ValueError),
+        ("terminal", 1, TypeError),
+    ),
+)
+def test_constraint_spec_rejects_ambiguous_extension_metadata(
+    field: str,
+    value: object,
+    error_type: type[Exception],
+) -> None:
+    values = {
+        "name": "limit",
+        "raw_name": "limit_kW",
+        "raw_margin_result_field": "raw_ramp_margin",
+        "normalised_margin_result_field": "normalised_ramp_margin",
+        "terminal": False,
+    }
+    values[field] = value
+    with pytest.raises(error_type):
+        ConstraintSpec(**values)
+
+
+@pytest.mark.parametrize("duplicate_field", ("name", "raw_name"))
+def test_device_spec_rejects_duplicate_local_constraint_names(
+    duplicate_field: str,
+) -> None:
+    first = ConstraintSpec(
+        name="first",
+        raw_name="first_kW",
+        raw_margin_result_field="raw_ramp_margin",
+        normalised_margin_result_field="normalised_ramp_margin",
+    )
+    second_values = {
+        "name": "second",
+        "raw_name": "second_kW",
+        "raw_margin_result_field": "raw_soc_margin",
+        "normalised_margin_result_field": "normalised_soc_margin",
+    }
+    second_values[duplicate_field] = getattr(first, duplicate_field)
+    second = ConstraintSpec(**second_values)
+
+    with pytest.raises(ValueError, match="must be unique"):
+        replace(_FIXED_LOAD_SPEC, controllable=True, state_field="soc", constraints=(first, second))
+
+
+def test_passive_batch_result_requires_exact_float32_vector() -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                _battery("battery"),
+                {
+                    "type": "fixed_load",
+                    "device_name": "fixed",
+                    "power_kW": 2.0,
+                },
+            ],
+        }
+    ]
+    invalid_spec = replace(
+        _FIXED_LOAD_SPEC,
+        block_cls=BlockIntegerFixedLoad,
+    )
+    env = _hems(
+        configs,
+        env_logic=replace(
+            DEFAULT_ENV_LOGIC,
+            device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
+        ),
+    )
+    state = _reset(env, soc=5.0)
+
+    with pytest.raises(ValueError, match="must be float32 with shape"):
+        _jitted_step(env, state, jnp.zeros((1,), dtype=jnp.float32))
+
+
 def test_catalog_rejects_different_constraints_with_the_same_raw_name():
     battery_spec = next(
         spec
@@ -335,26 +651,11 @@ def test_catalog_rejects_different_constraints_with_the_same_raw_name():
         raw_margin_result_field="raw_soc_margin",
         normalised_margin_result_field="normalised_soc_margin",
     )
-    conflicting_battery_spec = replace(
-        battery_spec,
-        constraints=(*battery_spec.constraints, conflicting_constraint),
-    )
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=tuple(
-            conflicting_battery_spec if spec.type_name == "battery" else spec
-            for spec in DEFAULT_ENV_LOGIC.device_specs
-        ),
-    )
-    configs = [
-        {
-            "agent_name": "home",
-            "devices": [_battery("battery")],
-        }
-    ]
-
-    with pytest.raises(ValueError, match="share raw_name 'soc_step_kWh'"):
-        _hems(configs, env_logic=logic)
+    with pytest.raises(ValueError, match="raw constraint names must be unique"):
+        replace(
+            battery_spec,
+            constraints=(*battery_spec.constraints, conflicting_constraint),
+        )
 
 
 @pytest.mark.parametrize(
@@ -503,37 +804,48 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     device_step = env._step_devices(state, actions)
     metrics = env._aggregate_agent_step(state, device_step.buffers)
     action_batch = env._agent_actions_to_device_actions(actions)
-    legacy_fields = {
-        "soc_step": ("raw_soc_vio", "normalised_soc_vio"),
-        "soc_end": ("raw_end_soc_vio", "normalised_end_soc_vio"),
-        "temp_step": ("raw_temp_vio", "normalised_temp_vio"),
-        "temp_end": ("raw_end_temp_vio", "normalised_end_temp_vio"),
-        "gen_ramp": ("raw_ramp_vio", "normalised_ramp_vio"),
-    }
-    # Reconstruct the pre-Phase-0 (D, K) buffers from the retained block
-    # violation fields, independently of the new signed-margin path.
+    # Reconstruct violation buffers directly from the authoritative signed
+    # margins, independently of the coordinator's aggregation path.
     legacy_raw = jnp.zeros(
         (env.num_devices, env.num_agent_constraints), dtype=jnp.float32
     )
     legacy_normalised = jnp.zeros_like(legacy_raw)
     for plan in env.controllable_device_batch_plans:
-        result = jax.vmap(plan.spec.block_cls.step, in_axes=(0, None, None, 0))(
+        result = jax.vmap(
+            plan.spec.block_cls.step,
+            in_axes=(0, None, None, 0, 0),
+        )(
             plan.batched_blocks,
             state,
             action_batch,
             plan.device_indices,
+            env._batch_profile_values(state, plan),
         )
         for constraint in plan.spec.constraints:
-            raw_field, normalised_field = legacy_fields[constraint.name]
             column = env.constraint_index[constraint.name]
             legacy_raw = legacy_raw.at[plan.device_indices, column].set(
-                jnp.ravel(jnp.asarray(getattr(result, raw_field), dtype=jnp.float32))
+                jax.nn.relu(
+                    jnp.ravel(
+                        jnp.asarray(
+                            getattr(result, constraint.raw_margin_result_field),
+                            dtype=jnp.float32,
+                        )
+                    )
+                )
             )
             legacy_normalised = legacy_normalised.at[
                 plan.device_indices, column
             ].set(
-                jnp.ravel(
-                    jnp.asarray(getattr(result, normalised_field), dtype=jnp.float32)
+                jax.nn.relu(
+                    jnp.ravel(
+                        jnp.asarray(
+                            getattr(
+                                result,
+                                constraint.normalised_margin_result_field,
+                            ),
+                            dtype=jnp.float32,
+                        )
+                    )
                 )
             )
 
@@ -675,7 +987,7 @@ def test_multi_agent_actions_and_observation_rows_follow_configured_control_orde
     np.testing.assert_allclose(
         rows_a[:, 1],
         np.asarray(
-            [1.0 / (5.0 + 1e-5), 4.0 / (20.0 + 1e-5), 1.0 / (1.0 + 1e-5)],
+            [1.0 / 5.0, 4.0 / 20.0, 1.0],
             dtype=np.float32,
         ),
         rtol=1e-6,
@@ -683,7 +995,7 @@ def test_multi_agent_actions_and_observation_rows_follow_configured_control_orde
     np.testing.assert_allclose(
         rows_b[:, 1],
         np.asarray(
-            [10.0 / (20.0 + 1e-5), -1.0 / (1.0 + 1e-5), 4.0 / (5.0 + 1e-5)],
+            [10.0 / 20.0, -1.0, 4.0 / 5.0],
             dtype=np.float32,
         ),
         rtol=1e-6,
@@ -714,6 +1026,16 @@ class BlockVectorControl:
     def metadata_values(self) -> tuple[float, float, float, float]:
         return 1.0, 1.0, 0.0, 1.0
 
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        maximum_power = float(
+            np.sum(np.abs(np.asarray(self.coefficients)), dtype=np.float64)
+        )
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(maximum_power),
+            local_cost_abs=np.float32(0.0),
+            constraints=(),
+        )
+
     def get_action_space(self) -> Box:
         return Box(-1, 1, (1,))
 
@@ -737,8 +1059,9 @@ class BlockVectorControl:
         global_state: Any,
         device_idx: int,
         remaining_steps: Any,
+        profile_values: Mapping[str, jax.Array],
     ) -> tuple[jax.Array, jax.Array]:
-        del self, remaining_steps
+        del self, remaining_steps, profile_values
         return (
             jnp.asarray(global_state.soc[device_idx], dtype=jnp.float32),
             jnp.asarray(0.0, dtype=jnp.float32),
@@ -749,7 +1072,9 @@ class BlockVectorControl:
         global_state: Any,
         global_action: jax.Array,
         device_idx: int,
+        profile_values: Mapping[str, jax.Array],
     ) -> BlockStepResult:
+        del profile_values
         power = (
             jnp.ravel(global_action[device_idx])[0]
             * jnp.sum(self.coefficients, dtype=jnp.float32)
@@ -758,10 +1083,166 @@ class BlockVectorControl:
         zero = jnp.asarray(0.0, dtype=jnp.float32)
         return BlockStepResult(
             next_phys_state=next_soc.astype(jnp.float32),
-            reward=zero,
             net_load_contrib=power.astype(jnp.float32),
             actual_power=power.astype(jnp.float32),
             raw_cost=zero,
+        )
+
+
+@struct.dataclass
+class BlockIntegerControl(BlockVectorControl):
+    """Invalid controllable block with one integer contract result."""
+
+    def step(
+        self,
+        global_state: Any,
+        global_action: jax.Array,
+        device_idx: int,
+        profile_values: Mapping[str, jax.Array],
+    ) -> BlockStepResult:
+        result = super().step(
+            global_state,
+            global_action,
+            device_idx,
+            profile_values,
+        )
+        return result.replace(actual_power=jnp.asarray(1, dtype=jnp.int32))
+
+
+@struct.dataclass
+class BlockIntegerObserveControl(BlockVectorControl):
+    """Invalid custom block whose observation silently used to be cast."""
+
+    def observe(
+        self,
+        global_state: Any,
+        device_idx: int,
+        remaining_steps: Any,
+        profile_values: Mapping[str, jax.Array],
+    ) -> tuple[jax.Array, jax.Array]:
+        resource, urgency = super().observe(
+            global_state,
+            device_idx,
+            remaining_steps,
+            profile_values,
+        )
+        return jnp.asarray(resource, dtype=jnp.int32), urgency
+
+
+@struct.dataclass
+class BlockBadMetadataControl(BlockVectorControl):
+    """Invalid custom block with a non-finite metadata contract."""
+
+    def metadata_values(self) -> tuple[float, float, float, float]:
+        return 1.0, float("nan"), 0.0, 1.0
+
+
+@struct.dataclass
+class BlockIntegerBoundsControl(BlockVectorControl):
+    """Invalid custom block whose initial bounds use the wrong dtype."""
+
+    def initial_state_bounds(
+        self,
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        values = jnp.asarray(0, dtype=jnp.int32)
+        return values, values, values, values
+
+
+@struct.dataclass
+class BlockCostlyVectorControl(BlockVectorControl):
+    """Custom device with a nonzero construction-time cost bound."""
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.float32(1.0), np.float32(2.0e38), ()
+        )
+
+
+@struct.dataclass
+class BlockFloat64NumericBounds(BlockVectorControl):
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.float64(1.0), np.float32(0.0), ()
+        )
+
+
+@struct.dataclass
+class BlockVectorNumericBounds(BlockVectorControl):
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.asarray([1.0], dtype=np.float32), np.float32(0.0), ()
+        )
+
+
+@struct.dataclass
+class BlockNegativeNumericBounds(BlockVectorControl):
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.float32(-1.0), np.float32(0.0), ()
+        )
+
+
+@struct.dataclass
+class BlockInfiniteNumericBounds(BlockVectorControl):
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.float32(np.inf), np.float32(0.0), ()
+        )
+
+
+@struct.dataclass
+class BlockWrongNumericBoundsType(BlockVectorControl):
+    def numeric_bounds(self):
+        return np.float32(1.0), np.float32(0.0)
+
+
+@struct.dataclass
+class BlockMissingConstraintBounds(BlockVectorControl):
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.float32(1.0), np.float32(0.0), ()
+        )
+
+
+@struct.dataclass
+class BlockMisnamedConstraintBounds(BlockVectorControl):
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.float32(1.0),
+            np.float32(0.0),
+            (
+                ConstraintNumericBounds(
+                    "wrong_name", np.float32(1.0), np.float32(1.0)
+                ),
+            ),
+        )
+
+
+@struct.dataclass
+class BlockFloat64ConstraintBounds(BlockVectorControl):
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.float32(1.0),
+            np.float32(0.0),
+            (
+                ConstraintNumericBounds(
+                    "vector_limit", np.float64(1.0), np.float32(1.0)
+                ),
+            ),
+        )
+
+
+@struct.dataclass
+class BlockNegativeConstraintBounds(BlockVectorControl):
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            np.float32(1.0),
+            np.float32(0.0),
+            (
+                ConstraintNumericBounds(
+                    "vector_limit", np.float32(1.0), np.float32(-1.0)
+                ),
+            ),
         )
 
 
@@ -774,6 +1255,143 @@ _VECTOR_CONTROL_SPEC = DeviceSpec(
     type_code=6,
     q_over_p=0.2,
 )
+
+
+def test_custom_device_numeric_bounds_are_aggregated_without_core_changes() -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "vector_control",
+                    "device_name": "costly_a",
+                    "coefficients": [1.0],
+                },
+                {
+                    "type": "vector_control",
+                    "device_name": "costly_b",
+                    "coefficients": [1.0],
+                },
+            ],
+        }
+    ]
+    costly_spec = replace(
+        _VECTOR_CONTROL_SPEC,
+        block_cls=BlockCostlyVectorControl,
+    )
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, costly_spec),
+    )
+
+    with pytest.raises(ValueError, match="aggregated device-local cost"):
+        _hems(configs, env_logic=logic)
+
+
+@pytest.mark.parametrize(
+    ("block_cls", "error_type", "message"),
+    (
+        (BlockFloat64NumericBounds, TypeError, "float32 scalar"),
+        (BlockVectorNumericBounds, TypeError, "float32 scalar"),
+        (BlockNegativeNumericBounds, ValueError, "non-negative"),
+        (BlockInfiniteNumericBounds, ValueError, "non-negative"),
+        (BlockWrongNumericBoundsType, TypeError, "return DeviceNumericBounds"),
+    ),
+)
+def test_custom_device_numeric_bounds_are_exactly_validated(
+    block_cls: type[BlockVectorControl],
+    error_type: type[Exception],
+    message: str,
+) -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "vector_control",
+                    "device_name": "invalid_bounds",
+                    "coefficients": [1.0],
+                }
+            ],
+        }
+    ]
+    invalid_spec = replace(_VECTOR_CONTROL_SPEC, block_cls=block_cls)
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
+    )
+
+    with pytest.raises(error_type, match=message):
+        _hems(configs, env_logic=logic)
+
+
+@pytest.mark.parametrize(
+    ("block_cls", "error_type", "message"),
+    (
+        (BlockMissingConstraintBounds, ValueError, "DeviceSpec order"),
+        (BlockMisnamedConstraintBounds, ValueError, "DeviceSpec order"),
+        (BlockFloat64ConstraintBounds, TypeError, "float32 scalar"),
+        (BlockNegativeConstraintBounds, ValueError, "non-negative"),
+    ),
+)
+def test_custom_constraint_numeric_bounds_are_exactly_validated(
+    block_cls: type[BlockVectorControl],
+    error_type: type[Exception],
+    message: str,
+) -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "vector_control",
+                    "device_name": "invalid_constraint_bounds",
+                    "coefficients": [1.0],
+                }
+            ],
+        }
+    ]
+    constraint = ConstraintSpec(
+        name="vector_limit",
+        raw_name="vector_limit_units",
+        raw_margin_result_field="raw_soc_margin",
+        normalised_margin_result_field="normalised_soc_margin",
+    )
+    invalid_spec = replace(
+        _VECTOR_CONTROL_SPEC,
+        block_cls=block_cls,
+        constraints=(constraint,),
+    )
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
+    )
+
+    with pytest.raises(error_type, match=message):
+        _hems(configs, env_logic=logic)
+
+
+def test_heat_pumps_with_different_rc_parameters_share_one_batch_plan() -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {**_heat_pump("heat_pump_a"), "c_th": 2.0, "r_th": 2.0},
+                {**_heat_pump("heat_pump_b"), "c_th": 4.0, "r_th": 3.0},
+            ],
+        }
+    ]
+
+    env = _hems(configs)
+
+    plans = env.device_plans_by_type["heat_pump"]
+    assert len(plans) == 1
+    np.testing.assert_array_equal(plans[0].device_indices, [0, 1])
+    assert plans[0].batched_blocks.max_actual_power.shape == (2,)
+    assert plans[0].batched_blocks.max_actual_power.dtype == jnp.float32
+    assert not np.isclose(
+        *np.asarray(plans[0].batched_blocks.max_actual_power)
+    )
 
 
 def test_dynamic_leaf_shapes_split_controllable_plans_and_step():
@@ -827,6 +1445,100 @@ def test_dynamic_leaf_shapes_split_controllable_plans_and_step():
     )
 
 
+def test_controllable_batch_result_requires_exact_float32_vector() -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "vector_control",
+                    "device_name": "invalid",
+                    "coefficients": [1.0],
+                }
+            ],
+        }
+    ]
+    invalid_spec = replace(
+        _VECTOR_CONTROL_SPEC,
+        block_cls=BlockIntegerControl,
+    )
+    env = _hems(
+        configs,
+        env_logic=replace(
+            DEFAULT_ENV_LOGIC,
+            device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
+        ),
+    )
+    state = _reset(env, soc=0.0)
+
+    with pytest.raises(ValueError, match="actual_power must be float32"):
+        _jitted_step(env, state, jnp.zeros((1,), dtype=jnp.float32))
+
+
+def test_controllable_observation_requires_exact_float32_vector() -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "vector_control",
+                    "device_name": "invalid",
+                    "coefficients": [1.0],
+                }
+            ],
+        }
+    ]
+    invalid_spec = replace(
+        _VECTOR_CONTROL_SPEC,
+        block_cls=BlockIntegerObserveControl,
+    )
+    env = _hems(
+        configs,
+        env_logic=replace(
+            DEFAULT_ENV_LOGIC,
+            device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="observe resource must be float32"):
+        _reset(env, soc=0.0)
+
+
+@pytest.mark.parametrize(
+    ("block_cls", "message"),
+    (
+        (BlockBadMetadataControl, "metadata_values.*finite"),
+        (BlockIntegerBoundsControl, "initial_state_bounds initial.*float32"),
+    ),
+)
+def test_custom_block_static_metadata_is_validated_at_build_time(
+    block_cls: type,
+    message: str,
+) -> None:
+    configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "vector_control",
+                    "device_name": "invalid",
+                    "coefficients": [1.0],
+                }
+            ],
+        }
+    ]
+    invalid_spec = replace(_VECTOR_CONTROL_SPEC, block_cls=block_cls)
+
+    with pytest.raises(ValueError, match=message):
+        _hems(
+            configs,
+            env_logic=replace(
+                DEFAULT_ENV_LOGIC,
+                device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
+            ),
+        )
+
+
 @dataclass(frozen=True, slots=True)
 class BlockPlainControl:
     """Intentionally unregistered controllable class for validation testing."""
@@ -848,6 +1560,13 @@ class BlockPlainControl:
 
     def metadata_values(self) -> tuple[float, float, float, float]:
         return 1.0, 1.0, 0.0, 1.0
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(abs(self.gain)),
+            local_cost_abs=np.float32(0.0),
+            constraints=(),
+        )
 
     def get_action_space(self) -> Box:
         return Box(-1, 1, (1,))
@@ -893,40 +1612,69 @@ def test_plain_controllable_dataclass_requires_registered_jax_pytree():
 
 
 @struct.dataclass
-class BlockImaginaryProbeNetwork:
-    """Network double that exposes received reactive power in the state."""
+class ReactiveProbeMeasurements(CopperPlateMeasurements):
+    """Exact reactive-power vector observed at the backend boundary."""
 
-    agent_net_indices: jax.Array
-    non_zero_idx: jax.Array
-    num_devices: int = struct.field(pytree_node=False)
+    q_kVAr: jax.Array  # float32 (A,)
 
-    @classmethod
-    def create(cls, *, num_devices: int) -> "BlockImaginaryProbeNetwork":
-        return cls(
-            agent_net_indices=jnp.arange(num_devices, dtype=jnp.int32),
-            non_zero_idx=jnp.arange(3, dtype=jnp.int32),
-            num_devices=num_devices,
+
+@struct.dataclass
+class ReactiveProbeBackend:
+    """Minimal typed backend that exposes the received reactive power."""
+
+    meter_to_bus: jax.Array  # int32 (A,)
+    substation_cap_kW: float = struct.field(pytree_node=False, default=100.0)
+    substation_reverse_cap_kW: float = struct.field(
+        pytree_node=False, default=100.0
+    )
+    episode_length: int = struct.field(pytree_node=False, default=24)
+
+    @property
+    def injection_component_abs_limit(self) -> np.float32:
+        return np.float32(np.finfo(np.float32).max)
+
+    @staticmethod
+    def initial_state() -> StatelessNetworkState:
+        return StatelessNetworkState()
+
+    @staticmethod
+    def numeric_bounds(
+        aggregate_p_abs_kW: np.float32,
+        aggregate_q_abs_kVAr: np.float32,
+    ) -> NetworkNumericBounds:
+        bound = np.float32(
+            max(aggregate_p_abs_kW, aggregate_q_abs_kVAr)
+        )
+        return NetworkNumericBounds(
+            substation_p_abs_kW=bound,
+            substation_q_abs_kVAr=bound,
+            voltage_abs_pu=np.float32(1.0),
+            line_current_abs_A=np.float32(0.0),
+            line_flow_abs_MVA=np.float32(0.0),
         )
 
     def step(
         self,
-        device_loads_va: jax.Array,
-        pf_method: str | None = None,
-    ) -> BlockStepResult:
-        del pf_method
-        reactive_power_kvar = (
-            jnp.imag(device_loads_va).sum(dtype=jnp.float32) / 1000.0
+        state: StatelessNetworkState,
+        p_kW: jax.Array,
+        q_kVAr: jax.Array,
+    ) -> NetworkStep:
+        p_kW, q_kVAr = validate_meter_injections(
+            p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
-        voltage = jnp.ones((3,), dtype=jnp.float32)
-        local_voltage = jnp.ones((self.num_devices,), dtype=jnp.float32)
-        zero = jnp.asarray(0.0, dtype=jnp.float32)
-        return BlockStepResult(
-            next_phys_state=(voltage, voltage, local_voltage),
-            reward=zero,
-            net_load_contrib=reactive_power_kvar.astype(jnp.float32),
-            actual_power=zero,
-            raw_voltage_vio=zero,
-            normalised_voltage_vio=zero,
+        reactive_power_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
+        return NetworkStep(
+            state=state,
+            # The probe deliberately routes Q into this visible scalar so the
+            # full environment step proves which typed vector reached it.
+            substation_p_kW=reactive_power_kVAr,
+            substation_q_kVAr=reactive_power_kVAr,
+            status=SolverStatus(
+                converged=jnp.asarray(True, dtype=jnp.bool_),
+                residual=jnp.asarray(0.0, dtype=jnp.float32),
+                iterations=jnp.asarray(0, dtype=jnp.int32),
+            ),
+            measurements=ReactiveProbeMeasurements(q_kVAr=q_kVAr),
         )
 
 
@@ -936,38 +1684,27 @@ _HIGH_Q_SPECS = tuple(
 )
 
 
-class ReactiveProbeDistNet(DistNetEnv):
-    """Distribution environment with deterministic network-input inspection."""
-
-    def _network_definition(
-        self,
-        network_name: str,
-        network_seed: int,
-        hours: int,
-        dt: float,
-        env_params: DistNetParams,
-    ) -> tuple[type[BlockImaginaryProbeNetwork], dict[str, int]]:
-        del network_name, network_seed, hours, dt, env_params
-        return BlockImaginaryProbeNetwork, {"num_devices": len(self.device_configs)}
-
-
-def test_custom_q_over_p_reaches_distribution_network_complex_input():
+def test_custom_q_over_p_reaches_typed_network_boundary():
     configs = [
         {
             "agent_name": "home",
             "devices": [_battery("battery")],
         }
     ]
-    env = ReactiveProbeDistNet(
+    backend = ReactiveProbeBackend(
+        meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
+    )
+    env = HEMS(
         agent_configs=configs,
         hours=24,
         dt=1.0,
-        env_params=DistNetParams(capacity_scaler=1.0),
+        env_params=_params(capacity_scaler=1.0),
         episode_provider=_provider_for(configs),
         env_logic=replace(
             DEFAULT_ENV_LOGIC,
             device_specs=_HIGH_Q_SPECS,
         ),
+        network_backend=backend,
     )
     np.testing.assert_allclose(
         env.device_q_over_p,
@@ -980,5 +1717,5 @@ def test_custom_q_over_p_reaches_distribution_network_complex_input():
         state,
         jnp.ones((1,), dtype=jnp.float32),
     )
-    # The battery consumes 5 kW, so Q/P=0.75 sends 3.75 kvar to the probe.
+    # The battery consumes 5 kW, so Q/P=0.75 sends float32 (A,) = [3.75].
     assert float(next_state.substation_power) == pytest.approx(3.75)

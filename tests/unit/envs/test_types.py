@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from flax import struct
+from flax.core import freeze
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -37,11 +38,17 @@ def _state(num_agents: int = 2, num_devices: int = 3) -> EnvState:
         soc=device_values,
         indoor_temp=device_values + 20.0,
         gen_p_prev=device_values,
-        outdoor_temp=device_values + 10.0,
-        demand=device_values,
-        solar=device_values,
-        p_imp=agent_values + 0.2,
-        p_exp=agent_values + 0.1,
+        profile_values=freeze(
+            {
+                "agent": {
+                    "import_price": agent_values + 0.2,
+                    "export_price": agent_values + 0.1,
+                },
+                "demand": {"demand": device_values},
+                "solar": {"solar": device_values},
+                "heat_pump": {"outdoor_temp": device_values + 10.0},
+            }
+        ),
         user_state={"temperature_bias": _float_scalar()},
     )
 
@@ -108,17 +115,25 @@ def test_env_state_is_a_fixed_dtype_pytree() -> None:
 
     assert jax.tree.structure(state) == jax.tree.structure(_state())
     _assert_spec(specs.t, (), np.int32)
-    for field_name in (
-        "soc",
-        "indoor_temp",
-        "gen_p_prev",
-        "outdoor_temp",
-        "demand",
-        "solar",
-    ):
+    for field_name in ("soc", "indoor_temp", "gen_p_prev"):
         _assert_spec(getattr(specs, field_name), (3,), np.float32)
-    for field_name in ("p_imp", "p_exp"):
-        _assert_spec(getattr(specs, field_name), (2,), np.float32)
+    _assert_spec(specs.profile_values["demand"]["demand"], (3,), np.float32)
+    _assert_spec(specs.profile_values["solar"]["solar"], (3,), np.float32)
+    _assert_spec(
+        specs.profile_values["heat_pump"]["outdoor_temp"],
+        (3,),
+        np.float32,
+    )
+    _assert_spec(
+        specs.profile_values["agent"]["import_price"],
+        (2,),
+        np.float32,
+    )
+    _assert_spec(
+        specs.profile_values["agent"]["export_price"],
+        (2,),
+        np.float32,
+    )
     _assert_spec(specs.user_state["temperature_bias"], (), np.float32)
 
 

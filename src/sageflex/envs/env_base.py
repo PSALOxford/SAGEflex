@@ -4,32 +4,62 @@ from __future__ import annotations
 
 from functools import partial
 import math
+from numbers import Real
 from typing import Any, NamedTuple, TypeAlias
 
 import chex
 from flax import struct
+from flax.core import FrozenDict, freeze
 import jax
 import jax.numpy as jnp
+import numpy as np
 
-from ..data.profile_data import AGENT_DATA_GROUP, flatten_config_devices
+from ..data.profile_data import flatten_config_devices
+from ..data.profile_schema import (
+    ProfileSchema,
+    ResolvedProfilePlan,
+    require_exact_name,
+)
 from ..data.providers import BaseEpisodeProvider
 from ..jaxmarl_util.spaces import Box, Discrete, MultiDiscrete, Space
-from .device_catalog import ConstraintSpec, DeviceSpec
+from .device_catalog import (
+    AgentSpec,
+    ConstraintSpec,
+    DeviceSpec,
+    build_profile_requirements,
+)
+from .env_blocks import (
+    ConstraintNumericBounds,
+    DeviceNumericBounds,
+)
 from .logic import (
     AccountingOutput,
     CoreTransition,
     DEFAULT_ENV_LOGIC,
     EnvLogic,
+    NetworkOutput,
     NetworkStateUpdate,
-    NetworkStep,
     TelemetryField,
     TransitionContext,
 )
 from .layout import AgentDeviceLayout, AgentDeviceMapping, DeviceBatchPlan
+from .networks.api import (
+    NetworkBackend,
+    NetworkNumericBounds,
+    NetworkStep,
+    SolverStatus,
+)
+from .networks.api import require_non_negative_integer, require_positive_integer
+from .numerics import (
+    float32_ceiling as _float32_ceiling,
+    float32_division_upper_bound as _float32_division_upper_bound,
+    float32_reduction_upper_bound as _float32_reduction_bound,
+)
 from .types import (
     ArraySpec,
     ConstraintValues,
     EnvState,
+    ProfileValues,
     StepCosts,
     TimeStep,
     array_spec,
@@ -43,19 +73,170 @@ BlockBatchSignature: TypeAlias = tuple[Any, tuple[BlockLeafSignature, ...]]
 STANDARD_PHYSICAL_STATE_FIELDS = ("soc", "indoor_temp", "gen_p_prev")
 
 
+def _normalisation_denominator(
+    minimum: chex.Array,
+    maximum: chex.Array,
+    name: str,
+) -> np.ndarray:
+    """Build the exact finite float32 denominator used by observations."""
+    minimum_f32 = np.asarray(minimum, dtype=np.float32)
+    maximum_f32 = np.asarray(maximum, dtype=np.float32)
+    with np.errstate(over="ignore", invalid="ignore"):
+        value_range = np.subtract(
+            maximum_f32,
+            minimum_f32,
+            dtype=np.float32,
+        )
+        denominator = np.add(
+            value_range,
+            np.float32(1.0e-5),
+            dtype=np.float32,
+        )
+    if np.any(~np.isfinite(denominator)) or np.any(
+        denominator < np.finfo(np.float32).tiny
+    ):
+        raise ValueError(
+            f"Normalization denominator for {name} must remain a normal "
+            "positive float32 value."
+        )
+    return denominator
+
+
+def _validate_normalised_interval(
+    input_abs_bound: np.ndarray,
+    minimum: chex.Array,
+    denominator: chex.Array,
+    name: str,
+) -> None:
+    """Require both endpoints of a bounded signal to normalize finitely."""
+    bound = np.asarray(input_abs_bound)
+    minimum_f32 = np.asarray(minimum)
+    denominator_f32 = np.asarray(denominator)
+    if (
+        bound.dtype != np.float32
+        or minimum_f32.dtype != np.float32
+        or denominator_f32.dtype != np.float32
+        or bound.shape != minimum_f32.shape
+        or bound.shape != denominator_f32.shape
+        or np.any(~np.isfinite(bound))
+        or np.any(bound < 0.0)
+    ):
+        raise TypeError(f"{name} normalization bounds must be exact float32 vectors.")
+    with np.errstate(over="ignore", invalid="ignore"):
+        lower_numerator = np.subtract(
+            -bound,
+            minimum_f32,
+            dtype=np.float32,
+        )
+        upper_numerator = np.subtract(
+            bound,
+            minimum_f32,
+            dtype=np.float32,
+        )
+    if np.any(~np.isfinite(lower_numerator)) or np.any(
+        ~np.isfinite(upper_numerator)
+    ):
+        raise ValueError(
+            f"Reachable {name} observation normalization must remain finite "
+            "in float32."
+        )
+    for index, (bound_value, minimum_value, denominator_value) in enumerate(
+        zip(bound, minimum_f32, denominator_f32, strict=True)
+    ):
+        numerator_bound = _float32_reduction_bound(
+            np.asarray(
+                [abs(bound_value), abs(minimum_value)],
+                dtype=np.float32,
+            ),
+            f"Maximum {name} normalization numerator at row {index}",
+        )
+        try:
+            _float32_division_upper_bound(
+                float(numerator_bound),
+                float(denominator_value),
+                f"Reachable {name} observation normalization",
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"Reachable {name} observation normalization must remain "
+                "finite in float32."
+            ) from exc
+
+
+def _owner_reduction_bounds(
+    values: np.ndarray,
+    owners: np.ndarray,
+    num_agents: int,
+    name: str,
+) -> np.ndarray:
+    """Return float32 ``(A,)`` arbitrary-order sum bounds by owner row."""
+    return np.asarray(
+        [
+            _float32_reduction_bound(
+                values[owners == agent_index],
+                f"{name} for agent {agent_index}",
+            )
+            for agent_index in range(num_agents)
+        ],
+        dtype=np.float32,
+    )
+
+
 @struct.dataclass
 class EnvParams:
     """Base environment parameters."""
 
 
-class ExogenousStep(NamedTuple):
-    """Current exogenous values in device order ``(D,)`` and agent order ``(A,)``."""
+def gather_profile_values(
+    episode_step: EpisodeStep,
+    profile_plan: ResolvedProfilePlan,
+) -> ProfileValues:
+    """Gather compact source rows into exact-size immutable profile leaves.
 
-    demand: jnp.ndarray
-    solar: jnp.ndarray
-    p_imp: jnp.ndarray
-    p_exp: jnp.ndarray
-    outdoor_temp: jnp.ndarray
+    Input leaves are ``float32 (P_group,)``. Output leaves are
+    ``float32 (N_target,)`` in the target order fixed by ``profile_plan``.
+    No signal is expanded to the global physical-device axis ``(D,)``.
+    """
+    expected_groups = {group.group for group in profile_plan.groups}
+    if set(episode_step) != expected_groups:
+        raise ValueError(
+            "EpisodeStep profile groups must match the resolved plan exactly; "
+            f"expected {tuple(sorted(expected_groups))}, received "
+            f"{tuple(sorted(episode_step))}."
+        )
+    groups: dict[str, FrozenDict[str, chex.Array]] = {}
+    for group in profile_plan.groups:
+        group_values = episode_step[group.group]
+        expected_signals = set(group.signal_names)
+        if set(group_values) != expected_signals:
+            raise ValueError(
+                f"EpisodeStep group {group.group!r} signals must match the "
+                f"resolved schema exactly; expected "
+                f"{tuple(sorted(expected_signals))}, received "
+                f"{tuple(sorted(group_values))}."
+            )
+        source_rows = jnp.asarray(group.source_rows, dtype=jnp.int32)
+        scales = jnp.asarray(group.scales, dtype=jnp.float32)
+        expected_source_shape = (len(group.source_ids),)
+        signal_values: dict[str, chex.Array] = {}
+        for signal_name in group.signal_names:
+            raw_values = group_values[signal_name]
+            dtype = getattr(raw_values, "dtype", None)
+            shape = getattr(raw_values, "shape", None)
+            if (
+                dtype != jnp.float32
+                or shape != expected_source_shape
+            ):
+                raise ValueError(
+                    f"{group.group}.{signal_name} must be float32 with shape "
+                    f"{expected_source_shape}; received {dtype} {shape}."
+                )
+            source_values = jnp.asarray(raw_values)
+            signal_values[signal_name] = (
+                source_values[source_rows] * scales
+            ).astype(jnp.float32)
+        groups[group.group] = freeze(signal_values)
+    return freeze(groups)
 
 
 class StepBuffers(NamedTuple):
@@ -93,6 +274,55 @@ class DeviceStep(NamedTuple):
 class SAGEflexBase:
     """Common static layout, typed batching, profiles, reset, and observations."""
 
+    @staticmethod
+    def _validate_mode(mode: object) -> str:
+        """Require the exact split semantics used by direct and factory builds."""
+        if type(mode) is not str or mode not in {"train", "test"}:
+            raise ValueError("mode must be exactly 'train' or 'test'.")
+        return mode
+
+    @staticmethod
+    def _validate_horizon(
+        hours: object,
+        dt: object,
+    ) -> tuple[float, float, int]:
+        """Require a positive horizon containing an exact integer step count."""
+        validated: list[float] = []
+        for value, name in ((hours, "hours"), (dt, "dt")):
+            if isinstance(value, bool) or not isinstance(value, Real):
+                raise TypeError(f"{name} must be a finite positive real scalar.")
+            scalar = float(value)
+            runtime = np.float32(scalar)
+            if (
+                not math.isfinite(scalar)
+                or scalar <= 0.0
+                or not np.isfinite(runtime)
+                or runtime <= 0.0
+            ):
+                raise ValueError(
+                    f"{name} must remain finite and positive in float32."
+                )
+            validated.append(scalar)
+
+        ratio = validated[0] / validated[1]
+        episode_length = round(ratio)
+        # Decimal timesteps accumulate only a few ULPs here. Keep the
+        # tolerance far below half a step even near the int32 horizon limit.
+        tolerance = min(
+            1.0e-6,
+            max(1.0e-12, 8.0 * math.ulp(ratio)),
+        )
+        if not math.isclose(
+            ratio,
+            episode_length,
+            rel_tol=0.0,
+            abs_tol=tolerance,
+        ):
+            raise ValueError("hours / dt must be a positive integer.")
+        if not 0 < episode_length <= np.iinfo(np.int32).max:
+            raise ValueError("hours / dt must fit in a positive int32 horizon.")
+        return validated[0], validated[1], int(episode_length)
+
     def __init__(
         self,
         *,
@@ -106,34 +336,55 @@ class SAGEflexBase:
         action_type: str = "continuous",
         episode_provider: BaseEpisodeProvider,
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
+        network_backend: NetworkBackend | None = None,
     ):
         self.env_logic = env_logic
         self.env_params = env_params
-        self.dt = float(dt)
-        self.mode = str(mode)
-        self.hours = float(hours)
-        self.episode_length = int(round(hours / dt))
-        self.network_seed = int(network_seed)
-        self.network_name = str(network_name)
-        self.action_type = str(action_type)
+        hours, dt, episode_length = self._validate_horizon(hours, dt)
+        network_seed = require_non_negative_integer(
+            network_seed, "network_seed"
+        )
+        network_name = require_exact_name(network_name, "network_name")
+        action_type = require_exact_name(action_type, "action_type")
+        self.dt = dt
+        self.mode = self._validate_mode(mode)
+        self.hours = hours
+        self.episode_length = episode_length
+        # float32 scalar. Precompute once so every observation avoids CUDA's
+        # approximate division and shares the same horizon normalization.
+        self.inverse_episode_length = jnp.asarray(
+            np.float32(1.0) / np.float32(episode_length),
+            dtype=jnp.float32,
+        )
+        self.network_seed = network_seed
+        self.network_name = network_name
+        self.action_type = action_type
         self.episode_provider = episode_provider
+        self._provided_network_backend = network_backend
         self._protocol_specs: tuple[
             dict[str, ArraySpec],
             Any,
             Any,
         ] | None = None
 
-        if self.episode_length <= 0:
-            raise ValueError("hours / dt must define a positive episode length.")
         self._configure_device_catalog()
+        self._validate_constraint_interface()
 
         self.num_devices = len(agent_configs)
-        if int(episode_provider.num_devices) != self.num_devices:
+        provider_num_devices = require_positive_integer(
+            episode_provider.num_devices,
+            "EpisodeProvider.num_devices",
+        )
+        if provider_num_devices != self.num_devices:
             raise ValueError(
                 f"EpisodeProvider has {episode_provider.num_devices} devices, "
                 f"but the environment config has {self.num_devices}."
             )
-        if int(episode_provider.episode_length) != self.episode_length:
+        provider_episode_length = require_positive_integer(
+            episode_provider.episode_length,
+            "EpisodeProvider.episode_length",
+        )
+        if provider_episode_length != self.episode_length:
             raise ValueError(
                 f"EpisodeProvider episode_length={episode_provider.episode_length} "
                 f"does not match the environment horizon {self.episode_length}."
@@ -183,6 +434,14 @@ class SAGEflexBase:
             if spec.controllable and spec.state_field is None:
                 raise ValueError(
                     f"Controllable device {spec.type_name!r} must define state_field."
+                )
+            if not spec.controllable and spec.state_field is not None:
+                raise ValueError(
+                    f"Passive device {spec.type_name!r} cannot define state_field."
+                )
+            if not spec.controllable and spec.constraints:
+                raise ValueError(
+                    f"Passive device {spec.type_name!r} cannot define constraints."
                 )
             if (
                 spec.controllable
@@ -262,7 +521,9 @@ class SAGEflexBase:
         if len(set(global_raw_names)) != len(global_raw_names):
             raise ValueError("Global raw constraint names must be unique.")
 
-        agent_names = set(self.agent_constraint_names)
+        agent_names = {
+            constraint.name for constraint in self.agent_constraint_specs
+        }
         overlapping_names = agent_names & set(global_names)
         if overlapping_names:
             raise ValueError(
@@ -316,11 +577,22 @@ class SAGEflexBase:
         for agent_idx, agent_config in enumerate(agent_configs):
             if not isinstance(agent_config, dict):
                 raise TypeError(f"agent_configs[{agent_idx}] must be a dict.")
-            agent_name = str(agent_config.get("agent_name", "")).strip()
-            if not agent_name:
+            missing_agent_keys = {"agent_name", "devices"} - set(agent_config)
+            if missing_agent_keys:
                 raise ValueError(
-                    f"agent_configs[{agent_idx}] must define a non-empty agent_name."
+                    f"agent_configs[{agent_idx}] is missing required keys: "
+                    f"{sorted(missing_agent_keys)}."
                 )
+            unknown_agent_keys = set(agent_config) - {"agent_name", "devices"}
+            if unknown_agent_keys:
+                raise ValueError(
+                    f"agent_configs[{agent_idx}] has unknown keys: "
+                    f"{sorted(unknown_agent_keys)}."
+                )
+            agent_name = require_exact_name(
+                agent_config.get("agent_name"),
+                f"agent_configs[{agent_idx}].agent_name",
+            )
             if agent_name in used_agent_names:
                 raise ValueError(f"Duplicate agent_name detected: {agent_name!r}.")
             used_agent_names.add(agent_name)
@@ -342,7 +614,12 @@ class SAGEflexBase:
                         f"agent_configs[{agent_idx}].devices[{local_idx}] must be a dict."
                     )
                 device_config = dict(raw_device_config)
-                device_type = str(device_config.get("type", "")).strip()
+                context = (
+                    f"agent_configs[{agent_idx}].devices[{local_idx}]"
+                )
+                device_type = require_exact_name(
+                    device_config.get("type"), f"{context}.type"
+                )
                 spec = specs_by_type.get(device_type)
                 if spec is None:
                     raise ValueError(
@@ -351,12 +628,10 @@ class SAGEflexBase:
                         f"{tuple(specs_by_type)}."
                     )
 
-                device_name = str(device_config.get("device_name", "")).strip()
-                if not device_name:
-                    raise ValueError(
-                        f"agent_configs[{agent_idx}].devices[{local_idx}] must "
-                        "define a non-empty device_name."
-                    )
+                device_name = require_exact_name(
+                    device_config.get("device_name"),
+                    f"{context}.device_name",
+                )
                 if device_name in owned_names:
                     raise ValueError(
                         f"agent_configs[{agent_idx}] has duplicate device_name "
@@ -396,13 +671,13 @@ class SAGEflexBase:
                         )
                     device_config["action_type"] = action_type
                     device_config["action_nbins"] = action_nbins
-                    action_dim = int(device_config.get("action_dim", 1))
-                    if action_dim != 1:
+                    action_dim = device_config.get("action_dim", 1)
+                    if type(action_dim) is not int or action_dim != 1:
                         raise ValueError(
                             f"agent_configs[{agent_idx}].devices[{local_idx}] "
-                            f"requested action_dim={action_dim}; SAGEflex currently "
+                            f"requested action_dim={action_dim!r}; SAGEflex currently "
                             "requires one scalar action per controllable device."
-                    )
+                        )
                     device_config["action_dim"] = 1
                     controllable_device_indices.append(device_idx)
                     has_controllable_device = True
@@ -426,7 +701,15 @@ class SAGEflexBase:
                 device_to_agent.append(agent_idx)
                 requested = device_config.get("net_index")
                 requested_net_indices.append(
-                    None if requested is None else int(requested)
+                    None
+                    if requested is None
+                    else require_non_negative_integer(
+                        requested,
+                        (
+                            f"agent_configs[{agent_idx}].devices[{local_idx}]"
+                            ".net_index"
+                        ),
+                    )
                 )
 
             if not has_controllable_device:
@@ -458,19 +741,45 @@ class SAGEflexBase:
     def _validate_provider_structure(
         episode_provider: BaseEpisodeProvider,
         agent_configs: list[dict[str, Any]],
+        device_specs: tuple[DeviceSpec, ...],
+        agent_spec: AgentSpec,
     ) -> None:
         """Require provider targets and passive scales to match the config."""
         agent_signature = tuple(
-            str(agent_config["agent_name"]) for agent_config in agent_configs
+            agent_config["agent_name"] for agent_config in agent_configs
         )
+        profile_requirements = build_profile_requirements(
+            agent_configs,
+            device_specs,
+            agent_spec,
+        )
+        provider_requirements = tuple(
+            group.requirement for group in episode_provider.profile_plan.groups
+        )
+        if provider_requirements != profile_requirements:
+            raise ValueError(
+                "EpisodeProvider profile requirements do not match the "
+                "environment agent/device specifications."
+            )
+        scale_by_device = {
+            target.target_index: target.scale
+            for requirement in profile_requirements
+            if requirement.target_kind == "device"
+            for target in requirement.targets
+        }
+        flat_devices = flatten_config_devices(agent_configs)
         device_signature = tuple(
             (
-                str(device["agent_name"]),
-                str(device["device_name"]),
-                str(device["device_type"]),
-                float(device["profile_scale"]),
+                device["agent_name"],
+                device["device_name"],
+                device["device_type"],
+                float(
+                    scale_by_device[device_index]
+                    if device_index in scale_by_device
+                    else 1.0
+                ),
             )
-            for device in flatten_config_devices(agent_configs)
+            for device_index, device in enumerate(flat_devices)
         )
         if episode_provider.agent_signature != agent_signature:
             raise ValueError(
@@ -577,18 +886,13 @@ class SAGEflexBase:
             for device_idx in range(self.num_devices)
         ]
         self.device_local_names = [
-            str(config["device_name"]) for config in self.device_configs
+            config["device_name"] for config in self.device_configs
         ]
         self.device_display_names = [
             f"{self.device_owner_names[device_idx]} | "
             f"{self.device_local_names[device_idx]}"
             for device_idx in range(self.num_devices)
         ]
-        self.mean_power_scale = jnp.maximum(
-            self.max_power_list[self.controllable_indices].mean(),
-            jnp.asarray(1e-6, dtype=jnp.float32),
-        )
-
         self.agent_constraint_names = [
             constraint.name for constraint in self.agent_constraint_specs
         ]
@@ -632,6 +936,29 @@ class SAGEflexBase:
     # Catalog-driven block construction and exact-size batch plans
     # ------------------------------------------------------------------
 
+    def _profile_target_rows(
+        self,
+        spec: DeviceSpec,
+        device_indices: list[int],
+    ) -> jnp.ndarray:
+        """Map one typed batch to its exact rows in ``State.profile_values``."""
+        schema = spec.profile_schema
+        if schema is None:
+            return jnp.empty((0,), dtype=jnp.int32)
+        profile_group = self.episode_provider.profile_plan.group(schema.group)
+        row_by_device_index = {
+            int(device_index): target_row
+            for target_row, device_index in enumerate(profile_group.target_indices)
+        }
+        try:
+            rows = [row_by_device_index[index] for index in device_indices]
+        except KeyError as exc:
+            raise ValueError(
+                f"Profile group {schema.group!r} does not target configured "
+                f"device index {int(exc.args[0])}."
+            ) from exc
+        return jnp.asarray(rows, dtype=jnp.int32)
+
     def init_devices(
         self,
         device_configs: list[dict[str, Any]],
@@ -646,9 +973,13 @@ class SAGEflexBase:
         device_types: list[str] = []
         controllable_indices: list[int] = []
         metadata: list[tuple[float, float, float, float]] = []
+        device_local_cost_bounds: list[float] = []
+        net_load_power_bounds: list[float] = []
+        raw_constraint_bounds: list[np.ndarray] = []
+        normalised_constraint_bounds: list[np.ndarray] = []
 
         for device_idx, config in enumerate(device_configs):
-            device_type = str(config["type"])
+            device_type = config["type"]
             spec = self.device_specs_by_type[device_type]
             block = spec.block_cls.from_config(
                 config,
@@ -662,9 +993,110 @@ class SAGEflexBase:
             device_types.append(device_type)
             if spec.controllable:
                 controllable_indices.append(device_idx)
-            metadata.append(
-                tuple(float(value) for value in block.metadata_values())
+            block_metadata = block.metadata_values()
+            if not isinstance(block_metadata, tuple) or len(block_metadata) != 4:
+                raise ValueError(
+                    f"{device_type}.metadata_values() must return exactly four "
+                    "numeric scalars."
+                )
+            metadata_values: list[float] = []
+            for value in block_metadata:
+                array = jnp.asarray(value)
+                if array.shape != () or array.dtype == jnp.bool_:
+                    raise ValueError(
+                        f"{device_type}.metadata_values() must return exactly "
+                        "four numeric scalars."
+                    )
+                scalar = float(jnp.asarray(array, dtype=jnp.float32))
+                if not math.isfinite(scalar):
+                    raise ValueError(
+                        f"{device_type}.metadata_values() must remain finite "
+                        "in float32."
+                    )
+                metadata_values.append(scalar)
+            metadata.append(tuple(metadata_values))
+            numeric_bounds = block.numeric_bounds()
+            if not isinstance(numeric_bounds, DeviceNumericBounds):
+                raise TypeError(
+                    f"{device_type}.numeric_bounds() must return "
+                    "DeviceNumericBounds."
+                )
+            validated_bounds: list[float] = []
+            for field_name in (
+                "net_load_abs_kW",
+                "local_cost_abs",
+            ):
+                value = np.asarray(getattr(numeric_bounds, field_name))
+                if (
+                    value.shape != ()
+                    or value.dtype != np.float32
+                ):
+                    raise TypeError(
+                        f"{device_type}.numeric_bounds().{field_name} must "
+                        "be a float32 scalar."
+                    )
+                scalar = float(value)
+                if (
+                    not math.isfinite(scalar)
+                    or scalar < 0.0
+                    or scalar > np.finfo(np.float32).max
+                ):
+                    raise ValueError(
+                        f"{device_type}.numeric_bounds().{field_name} must "
+                        "be non-negative and finite in float32."
+                    )
+                validated_bounds.append(scalar)
+            net_load_power_bounds.append(validated_bounds[0])
+            device_local_cost_bounds.append(validated_bounds[1])
+
+            expected_constraint_names = tuple(
+                constraint.name for constraint in spec.constraints
             )
+            if not isinstance(numeric_bounds.constraints, tuple) or any(
+                not isinstance(bound, ConstraintNumericBounds)
+                for bound in numeric_bounds.constraints
+            ):
+                raise TypeError(
+                    f"{device_type}.numeric_bounds().constraints must be a "
+                    "tuple of ConstraintNumericBounds values."
+                )
+            received_constraint_names = tuple(
+                bound.name for bound in numeric_bounds.constraints
+            )
+            if received_constraint_names != expected_constraint_names:
+                raise ValueError(
+                    f"{device_type}.numeric_bounds().constraints must match "
+                    f"DeviceSpec order {expected_constraint_names}; received "
+                    f"{received_constraint_names}."
+                )
+            raw_row = np.zeros(
+                (self.num_agent_constraints,), dtype=np.float32
+            )
+            normalised_row = np.zeros(
+                (self.num_agent_constraints,), dtype=np.float32
+            )
+            for bound in numeric_bounds.constraints:
+                for field_name, row in (
+                    ("raw_violation_max", raw_row),
+                    ("normalised_violation_max", normalised_row),
+                ):
+                    value = np.asarray(getattr(bound, field_name))
+                    if value.shape != () or value.dtype != np.float32:
+                        raise TypeError(
+                            f"{device_type}.numeric_bounds().constraints"
+                            f"[{bound.name!r}].{field_name} must be a float32 "
+                            "scalar."
+                        )
+                    scalar = float(value)
+                    if not math.isfinite(scalar) or scalar < 0.0:
+                        raise ValueError(
+                            f"{device_type}.numeric_bounds().constraints"
+                            f"[{bound.name!r}].{field_name} must be finite and "
+                            "non-negative."
+                        )
+                    row[self.constraint_index[bound.name]] = value
+            raw_constraint_bounds.append(raw_row)
+            normalised_constraint_bounds.append(normalised_row)
 
         discovered_controllable_indices = tuple(controllable_indices)
         if discovered_controllable_indices != self.controllable_indices_list:
@@ -675,6 +1107,25 @@ class SAGEflexBase:
             )
         self.all_device_instances = tuple(device_instances)
         self.device_types_list = device_types
+        self.device_local_cost_bounds = np.asarray(
+            device_local_cost_bounds, dtype=np.float32
+        )
+        self.net_load_power_bounds = np.asarray(
+            net_load_power_bounds, dtype=np.float32
+        )
+        self.device_raw_constraint_bounds = np.stack(
+            raw_constraint_bounds, axis=0
+        ).astype(np.float32, copy=False)
+        self.device_normalised_constraint_bounds = np.stack(
+            normalised_constraint_bounds, axis=0
+        ).astype(np.float32, copy=False)
+        self.device_q_over_p_bounds = np.asarray(
+            [
+                self.device_specs_by_type[device_type].q_over_p
+                for device_type in device_types
+            ],
+            dtype=np.float32,
+        )
         self.num_controllable_devices = self.mapping.num_controllable_devices
 
         metadata_array = jnp.asarray(metadata, dtype=jnp.float32)
@@ -682,6 +1133,26 @@ class SAGEflexBase:
         self.capacity_list = metadata_array[:, 1]
         self.hp_setpoint_list = metadata_array[:, 2]
         self.hp_deadband_list = metadata_array[:, 3]
+        controllable_max_power = np.asarray(
+            [
+                metadata[device_index][0]
+                for device_index in self.controllable_indices_list
+            ],
+            dtype=np.float64,
+        )
+        mean_power_scale = max(float(np.mean(controllable_max_power)), 1.0e-6)
+        if (
+            not math.isfinite(mean_power_scale)
+            or mean_power_scale < np.finfo(np.float32).tiny
+            or mean_power_scale > np.finfo(np.float32).max
+        ):
+            raise ValueError(
+                "Mean controllable-device power must remain a normal finite "
+                "float32 value."
+            )
+        self.mean_power_scale = jnp.asarray(
+            mean_power_scale, dtype=jnp.float32
+        )
         self.device_indices_by_type = {
             spec.type_name: jnp.asarray(
                 [device_idx for device_idx, _ in instances_by_type[spec.type_name]],
@@ -700,10 +1171,10 @@ class SAGEflexBase:
             if not typed_instances:
                 continue
             if not spec.controllable:
-                indices = jnp.asarray(
-                    [device_idx for device_idx, _ in typed_instances],
-                    dtype=jnp.int32,
-                )
+                typed_device_indices = [
+                    device_idx for device_idx, _ in typed_instances
+                ]
+                indices = jnp.asarray(typed_device_indices, dtype=jnp.int32)
                 plans.append(
                     DeviceBatchPlan(
                         spec=spec,
@@ -712,6 +1183,10 @@ class SAGEflexBase:
                         ),
                         device_indices=indices,
                         control_positions=jnp.empty((0,), dtype=jnp.int32),
+                        profile_target_rows=self._profile_target_rows(
+                            spec,
+                            typed_device_indices,
+                        ),
                     )
                 )
                 continue
@@ -731,9 +1206,8 @@ class SAGEflexBase:
                     variant_groups.append((signature, [item]))
 
             for _, group in variant_groups:
-                indices = jnp.asarray(
-                    [device_idx for device_idx, _ in group], dtype=jnp.int32
-                )
+                typed_device_indices = [device_idx for device_idx, _ in group]
+                indices = jnp.asarray(typed_device_indices, dtype=jnp.int32)
                 positions = jnp.asarray(
                     self.mapping.device_to_controllable_position[indices],
                     dtype=jnp.int32,
@@ -749,6 +1223,10 @@ class SAGEflexBase:
                         batched_blocks=batched_blocks,
                         device_indices=indices,
                         control_positions=positions,
+                        profile_target_rows=self._profile_target_rows(
+                            spec,
+                            typed_device_indices,
+                        ),
                     )
                 )
 
@@ -787,6 +1265,11 @@ class SAGEflexBase:
                 f"Controllable block {spec.type_name!r} must be a registered "
                 "JAX PyTree, for example a flax.struct.dataclass."
             )
+        if not leaves:
+            raise TypeError(
+                f"Controllable block {spec.type_name!r} must contain at least "
+                "one dynamic array leaf for batched execution."
+            )
 
         leaf_signature: list[BlockLeafSignature] = []
         for leaf_index, leaf in enumerate(leaves):
@@ -808,7 +1291,7 @@ class SAGEflexBase:
         }
         lower = {field: values for field, values in initial.items()}
         upper = {field: values for field, values in initial.items()}
-        perturb_scale = {field: values for field, values in initial.items()}
+        perturbation_span = {field: values for field, values in initial.items()}
 
         for plan in self.controllable_device_batch_plans:
             field = plan.spec.state_field
@@ -819,32 +1302,218 @@ class SAGEflexBase:
             values = jax.vmap(
                 plan.spec.block_cls.initial_state_bounds, in_axes=(0,)
             )(plan.batched_blocks)
+            batch_size = int(plan.device_indices.shape[0])
+            if not isinstance(values, tuple) or len(values) != 4:
+                raise ValueError(
+                    f"{plan.spec.type_name}.initial_state_bounds() must return "
+                    "four float32 scalars per device."
+                )
+            names = ("initial", "lower", "upper", "perturb_scale")
+            for name, value in zip(names, values):
+                self._require_float32_batch(
+                    value,
+                    f"{plan.spec.type_name}.initial_state_bounds {name}",
+                    batch_size,
+                )
+                if not bool(jnp.all(jnp.isfinite(value))):
+                    raise ValueError(
+                        f"{plan.spec.type_name}.initial_state_bounds {name} "
+                        "must be finite."
+                    )
+            if not bool(jnp.all(values[1] <= values[0])) or not bool(
+                jnp.all(values[0] <= values[2])
+            ):
+                raise ValueError(
+                    f"{plan.spec.type_name}.initial_state_bounds must satisfy "
+                    "lower <= initial <= upper."
+                )
+            if not bool(jnp.all(values[3] >= 0.0)):
+                raise ValueError(
+                    f"{plan.spec.type_name}.initial_state_bounds perturb_scale "
+                    "must be non-negative."
+                )
+            initial_host = np.asarray(values[0], dtype=np.float32)
+            lower_host = np.asarray(values[1], dtype=np.float32)
+            upper_host = np.asarray(values[2], dtype=np.float32)
+            scale_host = np.asarray(values[3], dtype=np.float32)
+            with np.errstate(over="ignore", invalid="ignore"):
+                state_span = np.subtract(
+                    upper_host,
+                    lower_host,
+                    dtype=np.float32,
+                )
+                scaled_span = np.multiply(
+                    state_span,
+                    scale_host,
+                    dtype=np.float32,
+                )
+                minimum_candidate = np.subtract(
+                    initial_host,
+                    np.float32(0.5) * scaled_span,
+                    dtype=np.float32,
+                )
+                maximum_candidate = np.add(
+                    initial_host,
+                    np.float32(0.8) * scaled_span,
+                    dtype=np.float32,
+                )
+            if not all(
+                np.all(np.isfinite(candidate))
+                for candidate in (
+                    state_span,
+                    scaled_span,
+                    minimum_candidate,
+                    maximum_candidate,
+                )
+            ):
+                raise ValueError(
+                    f"{plan.spec.type_name}.initial_state_bounds perturbation "
+                    "arithmetic must remain finite in float32."
+                )
             initial[field] = initial[field].at[plan.device_indices].set(values[0])
             lower[field] = lower[field].at[plan.device_indices].set(values[1])
             upper[field] = upper[field].at[plan.device_indices].set(values[2])
-            perturb_scale[field] = perturb_scale[field].at[
+            perturbation_span[field] = perturbation_span[field].at[
                 plan.device_indices
-            ].set(values[3])
+            ].set(jnp.asarray(scaled_span, dtype=jnp.float32))
 
         self.initial_state_values = initial
         self.state_lower_bounds = lower
         self.state_upper_bounds = upper
-        self.state_perturb_scales = perturb_scale
+        # Each value is float32 (D,) and already includes ``(upper-lower)``.
+        self.state_perturbation_spans = perturbation_span
 
     def init_network(self) -> None:
-        network_cls = getattr(self, "network_cls", None)
-        if network_cls is None:
-            raise ValueError("network_cls must be set before init_network().")
-        self.network = network_cls.create(**getattr(self, "network_kwargs", {}))
+        if self._provided_network_backend is not None:
+            self.network_backend = self._provided_network_backend
+        else:
+            backend_cls = getattr(self, "network_backend_cls", None)
+            if backend_cls is None:
+                raise ValueError(
+                    "network_backend_cls must be set before init_network()."
+                )
+            self.network_backend = backend_cls.create(
+                **getattr(self, "network_backend_kwargs", {})
+            )
+        self._validate_network_numeric_bounds()
+
+    def _validate_network_numeric_bounds(self) -> None:
+        """Reject configurations outside the backend's finite input domain."""
+        if not hasattr(self.network_backend, "injection_component_abs_limit"):
+            raise TypeError(
+                "NetworkBackend must define injection_component_abs_limit as "
+                "a positive float32 scalar."
+            )
+        limit = np.asarray(self.network_backend.injection_component_abs_limit)
+        if (
+            limit.shape != ()
+            or limit.dtype != np.float32
+            or not np.isfinite(limit)
+            or limit <= 0.0
+        ):
+            raise TypeError(
+                "NetworkBackend.injection_component_abs_limit must be a "
+                "positive finite float32 scalar."
+            )
+        invalid = np.flatnonzero(
+            (self.agent_net_load_abs_bounds > limit)
+            | (self.agent_q_abs_bounds > limit)
+        )
+        if invalid.size:
+            names = tuple(self.agents[int(index)] for index in invalid)
+            raise ValueError(
+                "Maximum meter P/Q injection exceeds the network backend's "
+                f"finite input limit for agents={names}."
+            )
+        if (
+            self.network_net_load_abs_bound > limit
+            or self.network_q_abs_bound > limit
+        ):
+            raise ValueError(
+                "Maximum aggregate P/Q injection exceeds the network "
+                "backend's finite input limit."
+            )
+        if not hasattr(self.network_backend, "numeric_bounds"):
+            raise TypeError(
+                "NetworkBackend must implement numeric_bounds() for successful "
+                "substation P/Q outputs."
+            )
+        bounds = self.network_backend.numeric_bounds(
+            np.float32(self.network_net_load_abs_bound),
+            np.float32(self.network_q_abs_bound),
+        )
+        if not isinstance(bounds, NetworkNumericBounds):
+            raise TypeError(
+                "NetworkBackend.numeric_bounds() must return "
+                "NetworkNumericBounds."
+            )
+        for name, value in (
+            ("substation_p_abs_kW", bounds.substation_p_abs_kW),
+            ("substation_q_abs_kVAr", bounds.substation_q_abs_kVAr),
+            ("voltage_abs_pu", bounds.voltage_abs_pu),
+            ("line_current_abs_A", bounds.line_current_abs_A),
+            ("line_flow_abs_MVA", bounds.line_flow_abs_MVA),
+        ):
+            array = np.asarray(value)
+            if (
+                array.shape != ()
+                or array.dtype != np.float32
+                or not np.isfinite(array)
+                or array < 0.0
+            ):
+                raise TypeError(
+                    f"NetworkNumericBounds.{name} must be an exact finite "
+                    "non-negative np.float32 scalar."
+                )
+        self.network_numeric_bounds = bounds
+
+    def _network_device_indices(self) -> chex.Array:
+        """Expand the backend's int32 ``(A,)`` meter map to device order."""
+        meter_to_bus = self.network_backend.meter_to_bus
+        dtype, shape = self._array_metadata(
+            meter_to_bus, "NetworkBackend.meter_to_bus"
+        )
+        if (
+            dtype != jnp.int32
+            or shape != (self.num_agents,)
+        ):
+            raise ValueError(
+                "NetworkBackend.meter_to_bus must be int32 with shape "
+                f"{(self.num_agents,)}, got {dtype} {shape}."
+            )
+        return meter_to_bus[self.device_to_agent]
 
     def _step_network(
         self,
         state: EnvState,
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-    ) -> NetworkStep:
-        """Run one environment-specific network model."""
-        raise NotImplementedError
+    ) -> NetworkOutput:
+        """Run one typed backend and its build-time-selected task interpreter."""
+        meter_q_kVAr = self.mapping.sum_device_values_to_agents(
+            self.device_q_over_p * device_step.buffers.net_load_contribs
+        ).astype(jnp.float32)
+        backend_step = self.network_backend.step(
+            state.network_state,
+            agent_metrics.net_load.astype(jnp.float32),
+            meter_q_kVAr,
+        )
+        self._validate_backend_step(state.network_state, backend_step)
+        output_domain_valid = jnp.logical_and(
+            jnp.abs(backend_step.substation_p_kW)
+            <= self.network_numeric_bounds.substation_p_abs_kW,
+            jnp.abs(backend_step.substation_q_kVAr)
+            <= self.network_numeric_bounds.substation_q_abs_kVAr,
+        )
+        backend_step = backend_step.replace(
+            status=backend_step.status.replace(
+                converged=jnp.logical_and(
+                    backend_step.status.converged,
+                    output_domain_valid,
+                )
+            )
+        )
+        return self.env_logic.network(self, backend_step)
 
     # ------------------------------------------------------------------
     # Shared typed execution and grouped accounting
@@ -940,10 +1609,8 @@ class SAGEflexBase:
     ) -> jnp.ndarray:
         """Map grouped scalar actions to float32 ``(D, 1)`` with one scatter."""
         grouped_actions = [
-            jnp.asarray(actions[agent], dtype=jnp.float32).reshape(
-                (self.agent_action_dims[agent_idx],)
-            )
-            for agent_idx, agent in enumerate(self.agents)
+            actions[agent].astype(jnp.float32)
+            for agent in self.agents
         ]
         controllable_actions = jnp.concatenate(grouped_actions, axis=0)[:, None]
         return self.mapping.controllable_actions_to_device_buffer(
@@ -960,6 +1627,15 @@ class SAGEflexBase:
                 "Actions must have exactly the configured agent keys; "
                 f"received {tuple(actions)}."
             )
+        for agent, spec in self.action_spec().items():
+            action = actions[agent]
+            dtype = getattr(action, "dtype", None)
+            shape = getattr(action, "shape", None)
+            if dtype != spec.dtype or shape != spec.shape:
+                raise ValueError(
+                    f"Action for {agent!r} must have dtype {spec.dtype} and "
+                    f"shape {spec.shape}; received {dtype} {shape}."
+                )
         device_actions = self.env_logic.map_actions(self, actions)
         expected_shape = (self.num_devices, 1)
         if device_actions.shape != expected_shape or device_actions.dtype != jnp.float32:
@@ -970,6 +1646,41 @@ class SAGEflexBase:
             )
         return device_actions
 
+    @staticmethod
+    def _batch_profile_values(
+        state: EnvState,
+        plan: DeviceBatchPlan,
+    ) -> FrozenDict[str, chex.Array]:
+        """Return this batch's named ``float32 (N_batch,)`` profile leaves."""
+        schema = plan.spec.profile_schema
+        if schema is None:
+            return freeze({})
+        group_values = state.profile_values[schema.group]
+        rows = plan.profile_target_rows
+        return freeze(
+            {
+                signal.name: group_values[signal.name][rows]
+                for signal in schema.signals
+            }
+        )
+
+    @staticmethod
+    def _require_float32_batch(
+        values: chex.Array,
+        value_name: str,
+        batch_size: int,
+    ) -> chex.Array:
+        """Require one exact scalar-per-device result without coercion."""
+        expected_shape = (batch_size,)
+        dtype = getattr(values, "dtype", None)
+        shape = getattr(values, "shape", None)
+        if dtype != jnp.float32 or shape != expected_shape:
+            raise ValueError(
+                f"{value_name} must be float32 with shape {expected_shape}; "
+                f"received {dtype} {shape}."
+            )
+        return values
+
     def _run_non_controllable_blocks(self, state: EnvState) -> StepBuffers:
         """Run every passive plan and initialize float32 ``(D, ...)`` buffers."""
         net_load = jnp.zeros((self.num_devices,), dtype=jnp.float32)
@@ -979,10 +1690,15 @@ class SAGEflexBase:
             )
             passive_values = jnp.concatenate(
                 [
-                    plan.spec.block_cls.step_batch(
-                        plan.batched_blocks,
-                        state,
-                        plan.device_indices,
+                    self._require_float32_batch(
+                        plan.spec.block_cls.step_batch(
+                            plan.batched_blocks,
+                            state,
+                            plan.device_indices,
+                            self._batch_profile_values(state, plan),
+                        ),
+                        f"{plan.spec.type_name}.step_batch result",
+                        int(plan.device_indices.shape[0]),
                     )
                     for plan in self.passive_device_batch_plans
                 ]
@@ -1029,20 +1745,24 @@ class SAGEflexBase:
                 raw_margin_columns.append(missing)
                 normalised_margin_columns.append(missing)
             else:
-                raw_margin = jnp.ravel(
-                    jnp.asarray(
-                        getattr(result, binding.raw_margin_result_field),
-                        dtype=jnp.float32,
-                    )
+                raw_margin = self._require_float32_batch(
+                    getattr(result, binding.raw_margin_result_field),
+                    (
+                        f"{spec.type_name}."
+                        f"{binding.raw_margin_result_field}"
+                    ),
+                    batch_size,
                 )
-                normalised_margin = jnp.ravel(
-                    jnp.asarray(
-                        getattr(
-                            result,
-                            binding.normalised_margin_result_field,
-                        ),
-                        dtype=jnp.float32,
-                    )
+                normalised_margin = self._require_float32_batch(
+                    getattr(
+                        result,
+                        binding.normalised_margin_result_field,
+                    ),
+                    (
+                        f"{spec.type_name}."
+                        f"{binding.normalised_margin_result_field}"
+                    ),
+                    batch_size,
                 )
                 # Violation is defined once, before owner aggregation, so slack
                 # from another device can never cancel an active violation.
@@ -1081,13 +1801,16 @@ class SAGEflexBase:
         normalised_constraint_margins: list[jnp.ndarray] = []
 
         for plan in self.controllable_device_batch_plans:
+            batch_size = int(plan.device_indices.shape[0])
             result = jax.vmap(
-                plan.spec.block_cls.step, in_axes=(0, None, None, 0)
+                plan.spec.block_cls.step,
+                in_axes=(0, None, None, 0, 0),
             )(
                 plan.batched_blocks,
                 state,
                 raw_action_batch,
                 plan.device_indices,
+                self._batch_profile_values(state, plan),
             )
             state_field = plan.spec.state_field
             if state_field is None:
@@ -1098,7 +1821,13 @@ class SAGEflexBase:
             # keeping all physics reads on the original synchronous state.
             state_updates[state_field] = state_updates[state_field].at[
                 plan.device_indices
-            ].set(jnp.ravel(jnp.asarray(result.next_phys_state, dtype=jnp.float32)))
+            ].set(
+                self._require_float32_batch(
+                    result.next_phys_state,
+                    f"{plan.spec.type_name}.next_phys_state",
+                    batch_size,
+                )
+            )
             (
                 raw_rows,
                 normalised_rows,
@@ -1107,19 +1836,29 @@ class SAGEflexBase:
             ) = self._constraint_rows(
                 plan.spec,
                 result,
-                int(plan.device_indices.shape[0]),
+                batch_size,
             )
             result_indices.append(plan.device_indices)
             net_loads.append(
-                jnp.ravel(
-                    jnp.asarray(result.net_load_contrib, dtype=jnp.float32)
+                self._require_float32_batch(
+                    result.net_load_contrib,
+                    f"{plan.spec.type_name}.net_load_contrib",
+                    batch_size,
                 )
             )
             raw_costs.append(
-                jnp.ravel(jnp.asarray(result.raw_cost, dtype=jnp.float32))
+                self._require_float32_batch(
+                    result.raw_cost,
+                    f"{plan.spec.type_name}.raw_cost",
+                    batch_size,
+                )
             )
             actual_power.append(
-                jnp.ravel(jnp.asarray(result.actual_power, dtype=jnp.float32))
+                self._require_float32_batch(
+                    result.actual_power,
+                    f"{plan.spec.type_name}.actual_power",
+                    batch_size,
+                )
             )
             raw_constraints.append(raw_rows)
             normalised_constraints.append(normalised_rows)
@@ -1188,9 +1927,20 @@ class SAGEflexBase:
         constraint_start = 2
         normalised_start = constraint_start + self.num_agent_constraints
         agent_net_load = agent_metrics[:, 0]
+        agent_schema = self.env_logic.agent_spec.profile_schema
+        import_price = self.profile_signal_values(
+            state,
+            agent_schema,
+            "import_price",
+        )
+        export_price = self.profile_signal_values(
+            state,
+            agent_schema,
+            "export_price",
+        )
         energy_cost = (
-            jax.nn.relu(agent_net_load) * state.p_imp
-            - jax.nn.relu(-agent_net_load) * state.p_exp
+            jax.nn.relu(agent_net_load) * import_price
+            - jax.nn.relu(-agent_net_load) * export_price
         ) * self.dt
         # A constraint owned by several devices uses the worst signed margin.
         # Inapplicable pairs remain -inf internally, then become finite zero in
@@ -1287,18 +2037,33 @@ class SAGEflexBase:
     # ------------------------------------------------------------------
 
     @staticmethod
+    def _array_metadata(
+        value: Any,
+        name: str,
+    ) -> tuple[Any, tuple[int, ...]]:
+        """Inspect an existing array without converting host values."""
+        dtype = getattr(value, "dtype", None)
+        shape = getattr(value, "shape", None)
+        if dtype is None or shape is None:
+            raise TypeError(
+                f"{name} must be an array with explicit dtype and shape."
+            )
+        try:
+            exact_shape = tuple(shape)
+        except TypeError as error:
+            raise TypeError(f"{name}.shape must be a tuple-like value.") from error
+        return dtype, exact_shape
+
+    @staticmethod
     def _tree_signature(tree: Any, name: str) -> tuple[Any, tuple[tuple, ...]]:
         """Return the exact PyTree, shape, and dtype signature used by JAX scans."""
         leaves, tree_def = jax.tree_util.tree_flatten(tree)
         signature: list[tuple[tuple[int, ...], str]] = []
         for leaf_idx, leaf in enumerate(leaves):
-            try:
-                value = jnp.asarray(leaf)
-            except (TypeError, ValueError) as exc:
-                raise TypeError(
-                    f"{name} leaf {leaf_idx} must be a JAX-compatible array."
-                ) from exc
-            signature.append((tuple(value.shape), str(value.dtype)))
+            dtype, shape = SAGEflexBase._array_metadata(
+                leaf, f"{name} leaf {leaf_idx}"
+            )
+            signature.append((shape, str(dtype)))
         return tree_def, tuple(signature)
 
     def _validate_user_state_update(
@@ -1324,11 +2089,11 @@ class SAGEflexBase:
         name: str,
         shape: tuple[int, ...],
     ) -> None:
-        array = jnp.asarray(value)
-        if array.dtype != jnp.float32 or array.shape != shape:
+        dtype, received_shape = SAGEflexBase._array_metadata(value, name)
+        if dtype != jnp.float32 or received_shape != shape:
             raise ValueError(
                 f"{name} must have dtype float32 and shape {shape}; received "
-                f"{array.dtype} {array.shape}."
+                f"{dtype} {received_shape}."
             )
 
     @staticmethod
@@ -1337,11 +2102,11 @@ class SAGEflexBase:
         name: str,
         shape: tuple[int, ...],
     ) -> None:
-        array = jnp.asarray(value)
-        if array.dtype != jnp.bool_ or array.shape != shape:
+        dtype, received_shape = SAGEflexBase._array_metadata(value, name)
+        if dtype != jnp.bool_ or received_shape != shape:
             raise ValueError(
                 f"{name} must have dtype bool and shape {shape}; received "
-                f"{array.dtype} {array.shape}."
+                f"{dtype} {received_shape}."
             )
 
     @staticmethod
@@ -1350,11 +2115,11 @@ class SAGEflexBase:
         name: str,
         shape: tuple[int, ...],
     ) -> None:
-        array = jnp.asarray(value)
-        if array.dtype != jnp.int32 or array.shape != shape:
+        dtype, received_shape = SAGEflexBase._array_metadata(value, name)
+        if dtype != jnp.int32 or received_shape != shape:
             raise ValueError(
                 f"{name} must have dtype int32 and shape {shape}; received "
-                f"{array.dtype} {array.shape}."
+                f"{dtype} {received_shape}."
             )
 
     def _validate_accounting(self, accounting: AccountingOutput) -> None:
@@ -1419,11 +2184,47 @@ class SAGEflexBase:
             self._require_float32_shape(value, name, ())
         for name, value in accounting.raw_global_constraints.items():
             self._require_float32_shape(value, name, ())
+        self._require_bool_shape(
+            accounting.network_converged, "network_converged", ()
+        )
 
-    def _validate_network_step(self, network_step: NetworkStep) -> None:
+    def _validate_backend_step(
+        self,
+        previous_backend_state: Any,
+        backend_step: NetworkStep,
+    ) -> None:
+        """Validate the common numerical result before task interpretation."""
+        if not isinstance(backend_step, NetworkStep):
+            raise TypeError("NetworkBackend.step() must return NetworkStep.")
+        if not isinstance(backend_step.status, SolverStatus):
+            raise TypeError("NetworkStep.status must be SolverStatus.")
+        if self._tree_signature(
+            previous_backend_state, "previous network state"
+        ) != self._tree_signature(backend_step.state, "next network state"):
+            raise ValueError(
+                "NetworkBackend.step() changed its state PyTree, shape, or dtype."
+            )
+        self._require_float32_shape(
+            backend_step.substation_p_kW, "substation_p_kW", ()
+        )
+        self._require_float32_shape(
+            backend_step.substation_q_kVAr, "substation_q_kVAr", ()
+        )
+        self._require_bool_shape(
+            backend_step.status.converged, "solver converged", ()
+        )
+        self._require_float32_shape(
+            backend_step.status.residual, "solver residual", ()
+        )
+        self._require_int32_shape(
+            backend_step.status.iterations, "solver iterations", ()
+        )
+        self._tree_signature(backend_step.measurements, "network measurements")
+
+    def _validate_network_step(self, network_step: NetworkOutput) -> None:
         """Validate the network shell's fixed state and constraint boundary."""
-        if not isinstance(network_step, NetworkStep):
-            raise TypeError("_step_network() must return NetworkStep.")
+        if not isinstance(network_step, NetworkOutput):
+            raise TypeError("EnvLogic.network must return NetworkOutput.")
         for field_name in NetworkStateUpdate._fields:
             self._require_float32_shape(
                 getattr(network_step.state_update, field_name),
@@ -1489,11 +2290,13 @@ class SAGEflexBase:
                 f"received {tuple(observations)}."
             )
         for agent, observation in observations.items():
-            value = jnp.asarray(observation)
-            if value.dtype != jnp.float32 or value.ndim != 1:
+            dtype, shape = self._array_metadata(
+                observation, f"observation[{agent!r}]"
+            )
+            if dtype != jnp.float32 or len(shape) != 1:
                 raise ValueError(
                     f"Observation for {agent!r} must be a rank-one float32 "
-                    f"array; received {value.dtype} {value.shape}."
+                    f"array; received {dtype} {shape}."
                 )
 
     def _validate_transition(
@@ -1613,25 +2416,28 @@ class SAGEflexBase:
         """Concatenate local observations once in configured agent order."""
         return jnp.concatenate(
             tuple(observations[agent] for agent in self.agents), axis=0
-        ).astype(jnp.float32)
+        )
 
     def _validate_time_step(self, time_step: TimeStep) -> None:
         """Validate the complete public reset/step output contract."""
         if not isinstance(time_step, TimeStep):
             raise TypeError("reset/step output must be TimeStep.")
         self._validate_observations(time_step.observations)
-        global_observation = jnp.asarray(time_step.global_observation)
+        global_observation = time_step.global_observation
+        dtype, shape = self._array_metadata(
+            global_observation, "global_observation"
+        )
         expected_size = sum(
             time_step.observations[agent].shape[0] for agent in self.agents
         )
         if (
-            global_observation.dtype != jnp.float32
-            or global_observation.shape != (expected_size,)
+            dtype != jnp.float32
+            or shape != (expected_size,)
         ):
             raise ValueError(
                 "global_observation must be one concatenated float32 vector "
                 f"with shape ({expected_size},); received "
-                f"{global_observation.dtype} {global_observation.shape}."
+                f"{dtype} {shape}."
             )
         if set(time_step.rewards) != set(self.agents):
             raise ValueError("TimeStep rewards must match configured agents.")
@@ -1649,7 +2455,7 @@ class SAGEflexBase:
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkStep,
+        network_step: NetworkOutput,
         next_state: EnvState,
     ) -> AccountingOutput:
         """Preserve the built-in objective while making reward authoritative."""
@@ -1660,16 +2466,25 @@ class SAGEflexBase:
         normalised_agent_costs = (
             agent_metrics.raw_cost / self.mean_power_scale * 200
         ).astype(jnp.float32)
+        network_failure = jnp.logical_not(
+            network_step.backend_step.status.converged
+        ).astype(jnp.float32)
+        failure_penalty = (
+            network_failure * self.env_params.solver_failure_penalty
+        ).astype(jnp.float32)
         return AccountingOutput(
-            rewards=(-normalised_agent_costs / 1000.0).astype(jnp.float32),
+            rewards=(
+                -normalised_agent_costs / 1000.0 - failure_penalty
+            ).astype(jnp.float32),
             normalised_agent_costs=normalised_agent_costs,
             raw_agent_costs=agent_metrics.raw_cost.astype(jnp.float32),
             normalised_agent_constraints=normalised_agent_constraints,
             raw_agent_constraints=raw_agent_constraints,
-            normalised_global_cost_extra=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_global_cost_extra=jnp.asarray(0.0, dtype=jnp.float32),
+            normalised_global_cost_extra=failure_penalty,
+            raw_global_cost_extra=failure_penalty,
             normalised_global_constraints=network_step.normalised_constraints,
             raw_global_constraints=network_step.raw_constraints,
+            network_converged=network_step.backend_step.status.converged,
         )
 
     def standard_termination(
@@ -1679,15 +2494,15 @@ class SAGEflexBase:
         accounting: AccountingOutput,
     ) -> chex.Array:
         """Return task termination; the core owns horizon truncation."""
-        del previous_state, next_state, accounting
-        return jnp.asarray(False, dtype=jnp.bool_)
+        del previous_state, next_state
+        return jnp.logical_not(accounting.network_converged)
 
     def _build_next_state(
         self,
         state: EnvState,
         device_step: DeviceStep,
-        network_step: NetworkStep,
-        next_exogenous: ExogenousStep,
+        network_step: NetworkOutput,
+        next_profile_values: ProfileValues,
     ) -> EnvState:
         """Build the common next state before updating the custom user subtree."""
         update = network_step.state_update
@@ -1697,7 +2512,7 @@ class SAGEflexBase:
             soc=state_updates["soc"],
             indoor_temp=state_updates["indoor_temp"],
             gen_p=state_updates["gen_p_prev"],
-            outdoor_temp=next_exogenous.outdoor_temp,
+            profile_values=next_profile_values,
             sub_power=update.substation_power,
             v_min_A=update.v_min_A,
             v_max_A=update.v_max_A,
@@ -1706,18 +2521,15 @@ class SAGEflexBase:
             v_min_C=update.v_min_C,
             v_max_C=update.v_max_C,
             line_load=update.max_line_loading,
-            demand=next_exogenous.demand,
-            solar=next_exogenous.solar,
-            p_imp=next_exogenous.p_imp,
-            p_exp=next_exogenous.p_exp,
             user_state=state.user_state,
+            network_state=network_step.backend_step.state,
         )
 
     def _build_constraint_values(
         self,
         accounting: AccountingOutput,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkStep,
+        network_step: NetworkOutput,
     ) -> ConstraintValues:
         """Build the typed learner constraint payload for one transition."""
         (
@@ -1837,9 +2649,15 @@ class SAGEflexBase:
         agent_metrics = self._aggregate_agent_step(state, device_step.buffers)
         network_step = self._step_network(state, device_step, agent_metrics)
         self._validate_network_step(network_step)
-        next_exogenous = self._global_exogenous_from_episode_step(next_episode_step)
+        next_profile_values = gather_profile_values(
+            next_episode_step,
+            self.episode_provider.profile_plan,
+        )
         provisional_next_state = self._build_next_state(
-            state, device_step, network_step, next_exogenous
+            state,
+            device_step,
+            network_step,
+            next_profile_values,
         )
         next_user_state = self.env_logic.update_user_state(
             self,
@@ -1860,15 +2678,12 @@ class SAGEflexBase:
             next_state,
         )
         self._validate_accounting(accounting)
-        terminated = jnp.asarray(
-            self.env_logic.termination(
-                self, state, next_state, accounting
-            )
+        terminated = self.env_logic.termination(
+            self, state, next_state, accounting
         )
-        if terminated.dtype != jnp.bool_ or terminated.shape != ():
-            raise ValueError(
-                "EnvLogic.termination must return a scalar bool."
-            )
+        self._require_bool_shape(
+            terminated, "EnvLogic.termination result", ()
+        )
 
         observations = self.get_obs(next_state, network_step.voltage_observation)
         rewards = {
@@ -1898,7 +2713,7 @@ class SAGEflexBase:
                 device_step=device_step,
                 agent_metrics=agent_metrics,
                 network_step=network_step,
-                next_exogenous=next_exogenous,
+                next_profile_values=next_profile_values,
             ),
         )
 
@@ -1947,13 +2762,29 @@ class SAGEflexBase:
             TelemetryField("soc_kWh", ("device",), "kWh"),
             TelemetryField("indoor_temp_degC", ("device",), "degC"),
             TelemetryField("generator_power_kW", ("device",), "kW"),
-            TelemetryField("demand_kW", ("device",), "kW"),
-            TelemetryField("solar_kW", ("device",), "kW"),
+            TelemetryField(
+                "demand_kW",
+                (self.device_type_counts.get("demand", 0),),
+                "kW",
+            ),
+            TelemetryField(
+                "solar_kW",
+                (self.device_type_counts.get("solar", 0),),
+                "kW",
+            ),
             TelemetryField("import_price_GBP_per_kWh", ("agent",), "GBP/kWh"),
             TelemetryField("export_price_GBP_per_kWh", ("agent",), "GBP/kWh"),
             TelemetryField("reward", ("agent",), "normalised"),
             TelemetryField("agent_cost_GBP", ("agent",), "GBP"),
             TelemetryField("substation_power_kW", (), "kW"),
+            TelemetryField("substation_reactive_power_kVAr", (), "kVAr"),
+            TelemetryField("network_solver_converged", (), "bool", "bool"),
+            TelemetryField(
+                "network_solver_residual", (), "solver residual"
+            ),
+            TelemetryField(
+                "network_solver_iterations", (), "count", "int32"
+            ),
             TelemetryField("v_min_A_pu", (), "pu"),
             TelemetryField("v_max_A_pu", (), "pu"),
             TelemetryField("v_min_B_pu", (), "pu"),
@@ -1980,6 +2811,7 @@ class SAGEflexBase:
             )
         next_state = transition.next_state
         buffers = context.device_step.buffers
+        agent_schema = self.env_logic.agent_spec.profile_schema
         telemetry = {
             "device_action_power_kW": buffers.actual_power,
             "agent_action_power_kW": self.mapping.sum_device_values_to_agents(
@@ -1990,15 +2822,43 @@ class SAGEflexBase:
             "soc_kWh": next_state.soc,
             "indoor_temp_degC": next_state.indoor_temp,
             "generator_power_kW": next_state.gen_p_prev,
-            "demand_kW": context.previous_state.demand,
-            "solar_kW": context.previous_state.solar,
-            "import_price_GBP_per_kWh": context.previous_state.p_imp,
-            "export_price_GBP_per_kWh": context.previous_state.p_exp,
+            "demand_kW": self._built_in_device_profile_values(
+                context.previous_state,
+                "demand",
+                "demand",
+            ),
+            "solar_kW": self._built_in_device_profile_values(
+                context.previous_state,
+                "solar",
+                "solar",
+            ),
+            "import_price_GBP_per_kWh": self.profile_signal_values(
+                context.previous_state,
+                agent_schema,
+                "import_price",
+            ),
+            "export_price_GBP_per_kWh": self.profile_signal_values(
+                context.previous_state,
+                agent_schema,
+                "export_price",
+            ),
             "reward": jnp.stack(
                 [transition.rewards[agent] for agent in self.agents]
             ),
             "agent_cost_GBP": transition.costs.original_agent,
             "substation_power_kW": next_state.substation_power,
+            "substation_reactive_power_kVAr": (
+                context.network_step.backend_step.substation_q_kVAr
+            ),
+            "network_solver_converged": (
+                context.network_step.backend_step.status.converged
+            ),
+            "network_solver_residual": (
+                context.network_step.backend_step.status.residual
+            ),
+            "network_solver_iterations": (
+                context.network_step.backend_step.status.iterations
+            ),
             "v_min_A_pu": next_state.v_min_A,
             "v_max_A_pu": next_state.v_max_A,
             "v_min_B_pu": next_state.v_min_B,
@@ -2039,11 +2899,14 @@ class SAGEflexBase:
                 axis_sizes[axis] if isinstance(axis, str) else axis
                 for axis in field.shape
             )
-            value = jnp.asarray(telemetry[field.name])
-            if value.dtype != jnp.dtype(field.dtype) or value.shape != expected_shape:
+            value = telemetry[field.name]
+            dtype, shape = self._array_metadata(
+                value, f"Telemetry {field.name!r}"
+            )
+            if dtype != jnp.dtype(field.dtype) or shape != expected_shape:
                 raise ValueError(
                     f"Telemetry {field.name!r} must have dtype {field.dtype} and "
-                    f"shape {expected_shape}; received {value.dtype} {value.shape}."
+                    f"shape {expected_shape}; received {dtype} {shape}."
                 )
 
     # ------------------------------------------------------------------
@@ -2076,11 +2939,367 @@ class SAGEflexBase:
             statistics["net_demand_max"], "net_demand_max", self.num_agents
         )
         self.outdoor_temp_min = self._require_vector(
-            statistics["outdoor_temp_min"], "outdoor_temp_min", self.num_devices
+            statistics["outdoor_temp_min"],
+            "outdoor_temp_min",
+            self.device_type_counts.get("heat_pump", 0),
         )
         self.outdoor_temp_max = self._require_vector(
-            statistics["outdoor_temp_max"], "outdoor_temp_max", self.num_devices
+            statistics["outdoor_temp_max"],
+            "outdoor_temp_max",
+            self.device_type_counts.get("heat_pump", 0),
         )
+        denominators: dict[str, np.ndarray] = {}
+        for minimum, maximum, name in (
+            (self.import_price_min, self.import_price_max, "import_price"),
+            (self.export_price_min, self.export_price_max, "export_price"),
+            (self.net_demand_min, self.net_demand_max, "net_demand"),
+            (self.outdoor_temp_min, self.outdoor_temp_max, "outdoor_temp"),
+        ):
+            if bool(jnp.any(minimum > maximum)):
+                raise ValueError(
+                    f"Normalization minima must not exceed maxima for {name}."
+                )
+            denominators[name] = _normalisation_denominator(
+                minimum,
+                maximum,
+                name,
+            )
+        self.import_price_normalisation = jnp.asarray(
+            denominators["import_price"], dtype=jnp.float32
+        )
+        self.export_price_normalisation = jnp.asarray(
+            denominators["export_price"], dtype=jnp.float32
+        )
+        self.net_demand_normalisation = jnp.asarray(
+            denominators["net_demand"], dtype=jnp.float32
+        )
+        self.outdoor_temp_normalisation = jnp.asarray(
+            denominators["outdoor_temp"], dtype=jnp.float32
+        )
+
+        passive_maximum = self._require_vector(
+            self.episode_provider.passive_net_max_abs_by_agent,
+            "passive_net_max_abs_by_agent",
+            self.num_agents,
+        )
+        tariff_maximum = self._require_vector(
+            self.episode_provider.tariff_max_abs_by_agent,
+            "tariff_max_abs_by_agent",
+            self.num_agents,
+        )
+        passive_maximum_np = np.asarray(passive_maximum, dtype=np.float32)
+        tariff_maximum_np = np.asarray(tariff_maximum, dtype=np.float32)
+        for values, name in (
+            (passive_maximum_np, "passive_net_max_abs_by_agent"),
+            (tariff_maximum_np, "tariff_max_abs_by_agent"),
+        ):
+            if np.any(values < 0.0):
+                raise ValueError(f"{name} must be non-negative.")
+
+        owners = np.asarray(self.device_to_agent, dtype=np.int32)
+        # Runtime uses one device-to-owner scatter. Bound every passive and
+        # controllable row separately so cancellation cannot hide overflow.
+        device_net_load_maximum = _owner_reduction_bounds(
+            self.net_load_power_bounds,
+            owners,
+            self.num_agents,
+            "Maximum reachable agent net load",
+        )
+        controllable_mask = np.asarray(
+            [
+                self.device_specs_by_type[device_type].controllable
+                for device_type in self.device_types_list
+            ],
+            dtype=np.bool_,
+        )
+        controllable_net_load_maximum = _owner_reduction_bounds(
+            self.net_load_power_bounds[controllable_mask],
+            owners[controllable_mask],
+            self.num_agents,
+            "Maximum controllable agent net load",
+        )
+        provider_net_load_maximum = np.asarray(
+            [
+                _float32_reduction_bound(
+                    np.asarray(
+                        [
+                            passive_maximum_np[agent_index],
+                            controllable_net_load_maximum[agent_index],
+                        ],
+                        dtype=np.float32,
+                    ),
+                    f"Maximum provider-backed net load for agent {agent_index}",
+                )
+                for agent_index in range(self.num_agents)
+            ],
+            dtype=np.float32,
+        )
+        reachable_net_load = np.maximum(
+            device_net_load_maximum,
+            provider_net_load_maximum,
+        ).astype(np.float32)
+        _validate_normalised_interval(
+            passive_maximum_np,
+            self.net_demand_min,
+            self.net_demand_normalisation,
+            "net_demand",
+        )
+        for minimum, denominator, name in (
+            (
+                self.import_price_min,
+                self.import_price_normalisation,
+                "import_price",
+            ),
+            (
+                self.export_price_min,
+                self.export_price_normalisation,
+                "export_price",
+            ),
+        ):
+            _validate_normalised_interval(
+                tariff_maximum_np,
+                minimum,
+                denominator,
+                name,
+            )
+        num_heat_pumps = self.device_type_counts.get("heat_pump", 0)
+        if num_heat_pumps:
+            schema = self.device_specs_by_type["heat_pump"].profile_schema
+            if schema is None:
+                raise ValueError(
+                    "Standard heat-pump observation requires a profile schema."
+                )
+            outdoor_signal = next(
+                (
+                    signal
+                    for signal in schema.signals
+                    if signal.name == "outdoor_temp"
+                ),
+                None,
+            )
+            if (
+                outdoor_signal is None
+                or outdoor_signal.minimum is None
+                or outdoor_signal.maximum is None
+            ):
+                raise ValueError(
+                    "Standard heat-pump observation requires finite outdoor_temp "
+                    "schema bounds."
+                )
+            outdoor_bound = np.full(
+                (num_heat_pumps,),
+                max(
+                    abs(float(outdoor_signal.minimum)),
+                    abs(float(outdoor_signal.maximum)),
+                ),
+                dtype=np.float32,
+            )
+            _validate_normalised_interval(
+                outdoor_bound,
+                self.outdoor_temp_min,
+                self.outdoor_temp_normalisation,
+                "outdoor_temp",
+            )
+        local_cost_maximum = _owner_reduction_bounds(
+            self.device_local_cost_bounds,
+            owners,
+            self.num_agents,
+            "Maximum aggregated device-local cost",
+        )
+
+        raw_constraint_maximum = np.zeros(
+            (self.num_agents, self.num_agent_constraints), dtype=np.float32
+        )
+        normalised_constraint_maximum = np.zeros_like(
+            raw_constraint_maximum
+        )
+        for constraint_index, constraint in enumerate(
+            self.agent_constraint_specs
+        ):
+            raw_constraint_maximum[:, constraint_index] = (
+                _owner_reduction_bounds(
+                    self.device_raw_constraint_bounds[:, constraint_index],
+                    owners,
+                    self.num_agents,
+                    f"Maximum raw {constraint.name!r} violation",
+                )
+            )
+            normalised_constraint_maximum[:, constraint_index] = (
+                _owner_reduction_bounds(
+                    self.device_normalised_constraint_bounds[
+                        :, constraint_index
+                    ],
+                    owners,
+                    self.num_agents,
+                    f"Maximum normalised {constraint.name!r} violation",
+                )
+            )
+        self.raw_agent_constraint_violation_bounds = raw_constraint_maximum
+        self.normalised_agent_constraint_violation_bounds = (
+            normalised_constraint_maximum
+        )
+
+        try:
+            device_q_maximum = np.asarray(
+                [
+                    _float32_ceiling(
+                        abs(float(q_over_p)) * float(net_load),
+                        f"Maximum reactive-power contribution for device {index}",
+                    )
+                    for index, (q_over_p, net_load) in enumerate(
+                        zip(
+                            self.device_q_over_p_bounds,
+                            self.net_load_power_bounds,
+                            strict=True,
+                        )
+                    )
+                ],
+                dtype=np.float32,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "Maximum per-device reactive-power contribution must remain "
+                "finite in float32."
+            ) from exc
+        agent_q_maximum = _owner_reduction_bounds(
+            device_q_maximum,
+            owners,
+            self.num_agents,
+            "Maximum reachable agent reactive power",
+        )
+        network_wide_net_load = _float32_reduction_bound(
+            reachable_net_load,
+            "Maximum network-wide net load",
+        )
+        network_wide_q = _float32_reduction_bound(
+            agent_q_maximum,
+            "Maximum network-wide reactive power",
+        )
+        self.agent_net_load_abs_bounds = reachable_net_load
+        self.agent_q_abs_bounds = agent_q_maximum
+        self.network_net_load_abs_bound = network_wide_net_load
+        self.network_q_abs_bound = network_wide_q
+
+        # Mirror `_aggregate_agent_step` exactly: float32 net load is first
+        # multiplied by tariff, then by dt, before local cost is added.
+        reachable_net_load_f32 = np.asarray(
+            reachable_net_load, dtype=np.float32
+        )
+        tariff_maximum_f32 = tariff_maximum_np
+        local_cost_maximum_f32 = np.asarray(
+            local_cost_maximum, dtype=np.float32
+        )
+        runtime_dt = np.float32(self.dt)
+        try:
+            priced_power_bound = np.asarray(
+                [
+                    _float32_ceiling(
+                        float(power) * float(tariff),
+                        f"Maximum priced power for agent {agent_index}",
+                    )
+                    for agent_index, (power, tariff) in enumerate(
+                        zip(
+                            reachable_net_load_f32,
+                            tariff_maximum_f32,
+                            strict=True,
+                        )
+                    )
+                ],
+                dtype=np.float32,
+            )
+            energy_cost_bound = np.asarray(
+                [
+                    _float32_ceiling(
+                        float(priced_power) * float(runtime_dt),
+                        f"Maximum energy cost for agent {agent_index}",
+                    )
+                    for agent_index, priced_power in enumerate(
+                        priced_power_bound
+                    )
+                ],
+                dtype=np.float32,
+            )
+            cost_bound = np.asarray(
+                [
+                    _float32_reduction_bound(
+                        np.asarray([local, energy], dtype=np.float32),
+                        f"Maximum total cost for agent {agent_index}",
+                    )
+                    for agent_index, (local, energy) in enumerate(
+                        zip(
+                            local_cost_maximum_f32,
+                            energy_cost_bound,
+                            strict=True,
+                        )
+                    )
+                ],
+                dtype=np.float32,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "Maximum device-local plus energy cost must remain finite "
+                "in float32."
+            ) from exc
+        mean_power_scale = np.float32(np.asarray(self.mean_power_scale))
+        try:
+            scaled_cost_bound = np.asarray(
+                [
+                    _float32_division_upper_bound(
+                        float(cost),
+                        float(mean_power_scale),
+                        f"Maximum scaled cost for agent {agent_index}",
+                    )
+                    for agent_index, cost in enumerate(cost_bound)
+                ],
+                dtype=np.float32,
+            )
+            normalised_cost_bound = np.asarray(
+                [
+                    _float32_ceiling(
+                        float(cost) * 200.0,
+                        f"Maximum normalised cost for agent {agent_index}",
+                    )
+                    for agent_index, cost in enumerate(scaled_cost_bound)
+                ],
+                dtype=np.float32,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "Maximum normalised agent cost must remain finite in float32."
+            ) from exc
+        try:
+            base_reward_magnitude = np.asarray(
+                [
+                    _float32_division_upper_bound(
+                        float(cost),
+                        1000.0,
+                        f"Maximum reward magnitude for agent {agent_index}",
+                    )
+                    for agent_index, cost in enumerate(normalised_cost_bound)
+                ],
+                dtype=np.float32,
+            )
+            failure_reward_bound = np.asarray(
+                [
+                    _float32_reduction_bound(
+                        np.asarray(
+                            [
+                                reward,
+                                self.env_params.solver_failure_penalty,
+                            ],
+                            dtype=np.float32,
+                        ),
+                        f"Maximum failure reward for agent {agent_index}",
+                    )
+                    for agent_index, reward in enumerate(base_reward_magnitude)
+                ],
+                dtype=np.float32,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                "Maximum failure-adjusted reward magnitude must remain finite "
+                "in float32."
+            ) from exc
 
     @staticmethod
     def _require_vector(
@@ -2088,84 +3307,76 @@ class SAGEflexBase:
         value_name: str,
         size: int,
     ) -> jnp.ndarray:
-        vector = jnp.asarray(values, dtype=jnp.float32)
         expected_shape = (size,)
-        if vector.shape != expected_shape:
+        dtype = getattr(values, "dtype", None)
+        shape = getattr(values, "shape", None)
+        if dtype != jnp.float32 or shape != expected_shape:
             raise ValueError(
-                f"Normalization value {value_name!r} has shape {vector.shape}; "
-                f"expected {expected_shape}."
+                f"Normalization value {value_name!r} must be float32 with "
+                f"shape {expected_shape}; received {dtype} {shape}."
             )
-        return vector
+        if not bool(jnp.all(jnp.isfinite(values))):
+            raise ValueError(
+                f"Normalization value {value_name!r} must be finite."
+            )
+        return jnp.asarray(values)
 
-    def _device_signal_from_episode_step(
+    @staticmethod
+    def profile_signal_values(
+        state: EnvState,
+        schema: ProfileSchema,
+        signal_name: str,
+    ) -> jnp.ndarray:
+        """Read one schema-declared exact-size ``float32 (N_target,)`` leaf."""
+        if signal_name not in schema.signal_names:
+            raise KeyError(
+                f"Profile schema {schema.group!r} does not declare "
+                f"signal {signal_name!r}."
+            )
+        return jnp.asarray(
+            state.profile_values[schema.group][signal_name],
+            dtype=jnp.float32,
+        )
+
+    def _built_in_device_profile_values(
         self,
-        episode_step: EpisodeStep,
+        state: EnvState,
         device_type: str,
         signal_name: str,
     ) -> jnp.ndarray:
-        """Expand one compact group into sparse float32 device order ``(D,)``."""
-        layout = self.episode_provider.device_layouts.get(device_type)
-        if layout is None:
-            return jnp.zeros((self.num_devices,), dtype=jnp.float32)
-        device_indices = jnp.asarray(layout["device_indices"], dtype=jnp.int32)
-        source_indices = jnp.asarray(layout["source_indices"], dtype=jnp.int32)
-        source_values = jnp.asarray(
-            episode_step[device_type][signal_name], dtype=jnp.float32
-        )
-        expected_shape = (len(layout["source_ids"]),)
-        if source_values.shape != expected_shape:
+        """Read an optional built-in group, returning its exact empty shape."""
+        if self.device_type_counts.get(device_type, 0) == 0:
+            return jnp.empty((0,), dtype=jnp.float32)
+        schema = self.device_specs_by_type[device_type].profile_schema
+        if schema is None:
             raise ValueError(
-                f"{device_type}.{signal_name} has shape {source_values.shape}; "
-                f"expected {expected_shape}."
+                f"Built-in device {device_type!r} has no profile schema."
             )
-        profile_scales = jnp.asarray(
-            layout["profile_scales"], dtype=jnp.float32
-        )
-        device_values = source_values[source_indices] * profile_scales
-        return jnp.zeros((self.num_devices,), dtype=jnp.float32).at[
-            device_indices
-        ].set(device_values)
+        return self.profile_signal_values(state, schema, signal_name)
 
-    def _global_exogenous_from_episode_step(
-        self,
-        episode_step: EpisodeStep,
-    ) -> ExogenousStep:
-        """Expand current compact signals to device and agent order."""
-        agent_layout = self.episode_provider.agent_layout
-        source_indices = jnp.asarray(
-            agent_layout["source_indices"], dtype=jnp.int32
-        )
-        num_sources = len(agent_layout["source_ids"])
-        agent_step = episode_step[AGENT_DATA_GROUP]
-        import_sources = jnp.asarray(
-            agent_step["import_price"], dtype=jnp.float32
-        )
-        export_sources = jnp.asarray(
-            agent_step["export_price"], dtype=jnp.float32
-        )
-        expected_shape = (num_sources,)
-        if (
-            import_sources.shape != expected_shape
-            or export_sources.shape != expected_shape
+    def _standard_agent_net_demand(self, state: EnvState) -> jnp.ndarray:
+        """Aggregate exact-size demand and solar profile rows to ``float32 (A,)``."""
+        agent_net_demand = jnp.zeros((self.num_agents,), dtype=jnp.float32)
+        for device_type, signal_name, sign in (
+            ("demand", "demand", 1.0),
+            ("solar", "solar", -1.0),
         ):
-            raise ValueError(
-                "agent tariff source arrays must both have shape "
-                f"{expected_shape}; received {import_sources.shape} and "
-                f"{export_sources.shape}."
+            if self.device_type_counts.get(device_type, 0) == 0:
+                continue
+            schema = self.device_specs_by_type[device_type].profile_schema
+            if schema is None:
+                raise ValueError(
+                    f"Built-in device {device_type!r} has no profile schema."
+                )
+            values = self.profile_signal_values(state, schema, signal_name)
+            owners = jnp.asarray(
+                self.episode_provider.profile_plan.group(
+                    schema.group
+                ).owner_indices,
+                dtype=jnp.int32,
             )
-        return ExogenousStep(
-            demand=self._device_signal_from_episode_step(
-                episode_step, "demand", "demand"
-            ),
-            solar=self._device_signal_from_episode_step(
-                episode_step, "solar", "solar"
-            ),
-            p_imp=import_sources[source_indices],
-            p_exp=export_sources[source_indices],
-            outdoor_temp=self._device_signal_from_episode_step(
-                episode_step, "heat_pump", "outdoor_temp"
-            ),
-        )
+            agent_net_demand = agent_net_demand.at[owners].add(sign * values)
+        return agent_net_demand.astype(jnp.float32)
 
     def _default_init_state_arrays(
         self,
@@ -2189,8 +3400,7 @@ class SAGEflexBase:
                 )
                 initial = initial + (
                     random_offset
-                    * (self.state_upper_bounds[field] - self.state_lower_bounds[field])
-                    * self.state_perturb_scales[field]
+                    * self.state_perturbation_spans[field]
                 )
                 initial = jnp.clip(
                     initial,
@@ -2215,14 +3425,27 @@ class SAGEflexBase:
                 f"init_state_arrays must contain {len(self.physical_state_fields)} "
                 f"arrays in field order {self.physical_state_fields}."
             )
-        physical_state = dict(zip(self.physical_state_fields, init_state_arrays))
-        exogenous = self._global_exogenous_from_episode_step(episode_step)
+        physical_state = {
+            field: self._require_float32_batch(
+                values,
+                f"init_state_arrays[{field!r}]",
+                self.num_devices,
+            )
+            for field, values in zip(
+                self.physical_state_fields,
+                init_state_arrays,
+            )
+        }
+        profile_values = gather_profile_values(
+            episode_step,
+            self.episode_provider.profile_plan,
+        )
         state = self._build_state(
             t=0,
             soc=physical_state["soc"],
             indoor_temp=physical_state["indoor_temp"],
             gen_p=physical_state["gen_p_prev"],
-            outdoor_temp=exogenous.outdoor_temp,
+            profile_values=profile_values,
             sub_power=0.0,
             v_min_A=1.0,
             v_max_A=1.0,
@@ -2231,11 +3454,8 @@ class SAGEflexBase:
             v_min_C=1.0,
             v_max_C=1.0,
             line_load=0.0,
-            demand=exogenous.demand,
-            solar=exogenous.solar,
-            p_imp=exogenous.p_imp,
-            p_exp=exogenous.p_exp,
             user_state=(),
+            network_state=self.network_backend.initial_state(),
         )
         user_state = self.env_logic.init_user_state(
             self, user_state_key, state
@@ -2267,45 +3487,82 @@ class SAGEflexBase:
         self._validate_time_step(time_step)
         return state, time_step
 
+    def _validate_initial_state_arrays(
+        self,
+        init_state_arrays: tuple[chex.Array, ...],
+    ) -> tuple[jnp.ndarray, ...]:
+        """Validate an explicit host initial state against the device domain."""
+        if not isinstance(init_state_arrays, tuple):
+            raise TypeError("init_state_arrays must be a tuple.")
+        if len(init_state_arrays) != len(self.physical_state_fields):
+            raise ValueError(
+                f"init_state_arrays must contain {len(self.physical_state_fields)} "
+                f"arrays in field order {self.physical_state_fields}."
+            )
+
+        validated: list[jnp.ndarray] = []
+        for field, values in zip(
+            self.physical_state_fields,
+            init_state_arrays,
+            strict=True,
+        ):
+            host_values = np.asarray(values)
+            expected_shape = (self.num_devices,)
+            if host_values.shape != expected_shape:
+                raise ValueError(
+                    f"init_state_arrays[{field!r}] must have shape "
+                    f"{expected_shape}, got {host_values.shape}."
+                )
+            if host_values.dtype != np.float32:
+                raise ValueError(
+                    f"init_state_arrays[{field!r}] must be float32, got "
+                    f"{host_values.dtype}."
+                )
+            if not np.all(np.isfinite(host_values)):
+                raise ValueError(
+                    f"init_state_arrays[{field!r}] must be finite."
+                )
+            lower = np.asarray(self.state_lower_bounds[field], dtype=np.float32)
+            upper = np.asarray(self.state_upper_bounds[field], dtype=np.float32)
+            if not np.all((host_values >= lower) & (host_values <= upper)):
+                raise ValueError(
+                    f"init_state_arrays[{field!r}] must lie within the "
+                    "configured device bounds."
+                )
+            validated.append(jnp.asarray(host_values, dtype=jnp.float32))
+        return tuple(validated)
+
     @partial(jax.jit, static_argnums=(0,))
     def reset(
         self,
         key: chex.PRNGKey,
         episode_step: EpisodeStep,
-        init_state_arrays: tuple[chex.Array, ...] | None = None,
     ) -> tuple[EnvState, TimeStep]:
-        """Build state ``x_0`` and its zero-valued first ``TimeStep``."""
-        return self._reset_impl(key, episode_step, init_state_arrays)
+        """Build a JIT-compatible sampled ``x_0`` and zero-valued first step."""
+        return self._reset_impl(key, episode_step)
+
+    def reset_from_state(
+        self,
+        key: chex.PRNGKey,
+        episode_step: EpisodeStep,
+        init_state_arrays: tuple[chex.Array, ...],
+    ) -> tuple[EnvState, TimeStep]:
+        """Validate an explicit host ``x_0`` before environment arithmetic."""
+        validated = self._validate_initial_state_arrays(init_state_arrays)
+        return self._reset_impl(key, episode_step, validated)
 
     def _protocol_episode_step(self) -> EpisodeStep:
         """Build a finite shape-only reset input without reading episode data."""
-        num_agent_sources = len(
-            self.episode_provider.agent_layout["source_ids"]
-        )
-        episode_step: EpisodeStep = {
-            AGENT_DATA_GROUP: {
-                "import_price": jnp.zeros(
-                    (num_agent_sources,), dtype=jnp.float32
-                ),
-                "export_price": jnp.zeros(
-                    (num_agent_sources,), dtype=jnp.float32
-                ),
+        return {
+            group.group: {
+                signal_name: jnp.zeros(
+                    (len(group.source_ids),),
+                    dtype=jnp.float32,
+                )
+                for signal_name in group.signal_names
             }
+            for group in self.episode_provider.profile_plan.groups
         }
-        profile_signals = {
-            "demand": "demand",
-            "solar": "solar",
-            "heat_pump": "outdoor_temp",
-        }
-        for device_type, signal_name in profile_signals.items():
-            layout = self.episode_provider.device_layouts.get(device_type)
-            if layout is not None:
-                episode_step[device_type] = {
-                    signal_name: jnp.zeros(
-                        (len(layout["source_ids"]),), dtype=jnp.float32
-                    )
-                }
-        return episode_step
 
     def _get_protocol_specs(
         self,
@@ -2365,7 +3622,7 @@ class SAGEflexBase:
                 jnp.asarray(1.0, dtype=jnp.float32),
                 jnp.asarray(self.episode_length - t_safe, dtype=jnp.float32),
             )
-            / self.episode_length
+            * self.inverse_episode_length
         )
 
         observation_positions: list[jnp.ndarray] = []
@@ -2373,22 +3630,28 @@ class SAGEflexBase:
         for plan in self.controllable_device_batch_plans:
             resource, urgency = jax.vmap(
                 plan.spec.block_cls.observe,
-                in_axes=(0, None, 0, None),
+                in_axes=(0, None, 0, None, 0),
             )(
                 plan.batched_blocks,
                 state,
                 plan.device_indices,
                 remaining_steps,
+                self._batch_profile_values(state, plan),
+            )
+            batch_size = int(plan.device_indices.shape[0])
+            resource = self._require_float32_batch(
+                resource,
+                f"{plan.spec.type_name}.observe resource",
+                batch_size,
+            )
+            urgency = self._require_float32_batch(
+                urgency,
+                f"{plan.spec.type_name}.observe urgency",
+                batch_size,
             )
             observation_positions.append(plan.control_positions)
             typed_observations.append(
-                jnp.stack(
-                    [
-                        jnp.ravel(jnp.asarray(resource, dtype=jnp.float32)),
-                        jnp.ravel(jnp.asarray(urgency, dtype=jnp.float32)),
-                    ],
-                    axis=1,
-                )
+                jnp.stack([resource, urgency], axis=1)
             )
         resource_and_urgency = jnp.zeros(
             (self.num_controllable_devices, 2), dtype=jnp.float32
@@ -2396,32 +3659,49 @@ class SAGEflexBase:
             jnp.concatenate(typed_observations, axis=0)
         )
 
-        agent_net_demand = self.mapping.sum_device_values_to_agents(
-            state.demand - state.solar
-        )
+        agent_net_demand = self._standard_agent_net_demand(state)
         agent_net_demand_norm = (
             agent_net_demand - self.net_demand_min
-        ) / (self.net_demand_max - self.net_demand_min + 1e-5)
-        agent_import_norm = (state.p_imp - self.import_price_min) / (
-            self.import_price_max - self.import_price_min + 1e-5
+        ) / self.net_demand_normalisation
+        agent_schema = self.env_logic.agent_spec.profile_schema
+        import_price = self.profile_signal_values(
+            state,
+            agent_schema,
+            "import_price",
         )
-        agent_export_norm = (state.p_exp - self.export_price_min) / (
-            self.export_price_max - self.export_price_min + 1e-5
+        export_price = self.profile_signal_values(
+            state,
+            agent_schema,
+            "export_price",
         )
+        agent_import_norm = (
+            import_price - self.import_price_min
+        ) / self.import_price_normalisation
+        agent_export_norm = (
+            export_price - self.export_price_min
+        ) / self.export_price_normalisation
         control_indices = self.controllable_indices
         control_owners = self.mapping.controllable_to_agent
-        outdoor_temp_norm = (
-            state.outdoor_temp[control_indices]
-            - self.outdoor_temp_min[control_indices]
-        ) / (
-            self.outdoor_temp_max[control_indices]
-            - self.outdoor_temp_min[control_indices]
-            + 1e-5
+        outdoor_temp_norm = jnp.zeros(
+            (self.num_controllable_devices,),
+            dtype=jnp.float32,
         )
+        for plan in self.device_plans_by_type.get("heat_pump", ()):
+            outdoor_temp = self._batch_profile_values(
+                state,
+                plan,
+            )["outdoor_temp"]
+            target_rows = plan.profile_target_rows
+            normalised = (
+                outdoor_temp - self.outdoor_temp_min[target_rows]
+            ) / self.outdoor_temp_normalisation[target_rows]
+            outdoor_temp_norm = outdoor_temp_norm.at[
+                plan.control_positions
+            ].set(normalised)
         t_norm = jnp.full(
             (self.num_controllable_devices,),
             jnp.asarray(t_safe, dtype=jnp.float32)
-            / jnp.asarray(self.episode_length, dtype=jnp.float32),
+            * self.inverse_episode_length,
             dtype=jnp.float32,
         )
         voltage_half_band = jnp.maximum(

@@ -3,12 +3,16 @@
 import importlib
 from dataclasses import replace
 
+from flax import struct
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 import sageflex.envs as envs
+from sageflex.data.profile_schema import resolve_profile_plan
+from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.envs.env_blocks import BlockBattery
 from sageflex.envs.logic import (
     DEFAULT_ENV_LOGIC,
     AccountingOutput,
@@ -34,6 +38,14 @@ from .test_env_base import (
     _params,
     _provider_for,
 )
+
+
+@struct.dataclass
+class _UnconstrainedBattery(BlockBattery):
+    """Test device whose declared execution and numeric contracts agree."""
+
+    def numeric_bounds(self):
+        return replace(super().numeric_bounds(), constraints=())
 
 
 def test_env_logic_has_no_legacy_public_alias_or_module():
@@ -131,6 +143,48 @@ def _nan_action_after_termination(time_step, state, key):
     return {"home": action[None]}, key
 
 
+def _record_observation_action(policy_inputs):
+    """Return a policy that records every local/global observation it sees."""
+
+    def action_fn(time_step, state, key):
+        local_observation = time_step.observations["home"]
+        global_observation = time_step.global_observation
+        state_arrays = tuple(
+            value
+            for value in jax.tree.leaves(state)
+            if hasattr(value, "dtype")
+        )
+
+        def record(local_values, global_values, state_values):
+            policy_inputs.append(
+                (
+                    np.asarray(local_values, dtype=np.float32),
+                    np.asarray(global_values, dtype=np.float32),
+                    tuple(np.asarray(value) for value in state_values),
+                )
+            )
+
+        jax.debug.callback(
+            record,
+            local_observation,
+            global_observation,
+            state_arrays,
+            ordered=True,
+        )
+        finite = jnp.logical_and(
+            jnp.all(jnp.isfinite(local_observation)),
+            jnp.all(jnp.isfinite(global_observation)),
+        )
+        for state_values in state_arrays:
+            finite = jnp.logical_and(
+                finite, jnp.all(jnp.isfinite(state_values))
+            )
+        action = jnp.where(finite, 0.0, jnp.nan).astype(jnp.float32)
+        return {"home": action[None]}, key
+
+    return action_fn
+
+
 def _zero_battery_action(time_step, state, key):
     del time_step, state
     return {"home": jnp.zeros((1,), dtype=jnp.float32)}, key
@@ -161,6 +215,62 @@ CUSTOM_LOGIC = replace(
     telemetry_schema=_telemetry_schema_with_action_sum,
     telemetry=_telemetry_with_action_sum,
 )
+
+
+def _nan_terminal_observation(env, state, voltage_observation):
+    observations = _observation_with_action_sum(
+        env, state, voltage_observation
+    )
+    terminal = state.user_state["step_count"] >= 2
+    return {
+        name: jnp.where(terminal, jnp.nan, values)
+        for name, values in observations.items()
+    }
+
+
+def _init_nan_terminal_user_state(env, key, state):
+    user_state = _init_user_state(env, key, state)
+    return {
+        **user_state,
+        "terminal_probe": jnp.asarray(0.0, dtype=jnp.float32),
+    }
+
+
+def _update_nan_terminal_user_state(
+    env, key, previous_state, actions, provisional_next_state
+):
+    user_state = _update_user_state(
+        env, key, previous_state, actions, provisional_next_state
+    )
+    return {
+        **user_state,
+        "terminal_probe": jnp.where(
+            user_state["step_count"] >= 2,
+            jnp.nan,
+            jnp.asarray(0.0, dtype=jnp.float32),
+        ),
+    }
+
+
+NAN_TERMINAL_LOGIC = replace(
+    CUSTOM_LOGIC,
+    init_user_state=_init_nan_terminal_user_state,
+    update_user_state=_update_nan_terminal_user_state,
+    observation=_nan_terminal_observation,
+)
+
+
+def _assert_inactive_policy_inputs_are_zero(policy_inputs) -> None:
+    assert len(policy_inputs) == 4
+    for local_observation, global_observation, state_arrays in policy_inputs[:2]:
+        assert np.all(np.isfinite(local_observation))
+        assert np.all(np.isfinite(global_observation))
+        assert all(np.all(np.isfinite(values)) for values in state_arrays)
+    for local_observation, global_observation, state_arrays in policy_inputs[2:]:
+        np.testing.assert_array_equal(local_observation, 0.0)
+        np.testing.assert_array_equal(global_observation, 0.0)
+        for values in state_arrays:
+            np.testing.assert_array_equal(values, np.zeros_like(values))
 
 
 def _custom_env(env_logic=CUSTOM_LOGIC) -> HEMS:
@@ -253,6 +363,28 @@ class _MixedGlobalApplicabilityHEMS(HEMS):
         )
 
 
+class _EpisodeDependentApplicabilityHEMS(HEMS):
+    """Expose one physical KPI only for low-price test episodes."""
+
+    def _configure_global_constraint_interface(self):
+        self.global_constraint_names = ["episode_physics"]
+        self.global_constraint_original_names = {
+            "episode_physics": "episode_physics_kW",
+        }
+
+    def _step_network(self, state, device_step, agent_metrics):
+        result = super()._step_network(state, device_step, agent_metrics)
+        violation = jnp.asarray(5.0, dtype=jnp.float32)
+        applicable = state.profile_values["agent"]["import_price"][0] < 1.0
+        return result._replace(
+            normalised_constraints={"episode_physics": violation},
+            raw_constraints={"episode_physics_kW": violation},
+            normalised_constraint_margins={"episode_physics": violation},
+            raw_constraint_margins={"episode_physics_kW": violation},
+            constraint_applicability={"episode_physics": applicable},
+        )
+
+
 class _EvaluationEpisodeProvider(_ArrayEpisodeProvider):
     """Expose complete episodes and explicit source IDs for evaluation."""
 
@@ -294,6 +426,28 @@ class _EvaluationEpisodeProvider(_ArrayEpisodeProvider):
         return self._source_episode_ids
 
 
+def _install_profile_plan(
+    provider: _EvaluationEpisodeProvider,
+    agent_configs: list[dict],
+    device_specs=DEFAULT_ENV_LOGIC.device_specs,
+) -> None:
+    requirements = build_profile_requirements(agent_configs, device_specs)
+    source_ids = {"agent": provider.agent_layout["source_ids"]}
+    source_ids.update(
+        {
+            group_name: layout["source_ids"]
+            for group_name, layout in provider.device_layouts.items()
+        }
+    )
+    provider.profile_plan = resolve_profile_plan(
+        requirements,
+        source_ids_by_group=source_ids,
+        shared_by_group={
+            requirement.schema.group: False for requirement in requirements
+        },
+    )
+
+
 def _battery_evaluation_env(
     source_episode_ids: tuple[int, ...],
     *,
@@ -325,6 +479,7 @@ def _battery_evaluation_env(
     )
     provider.agent_signature = ("home",)
     provider.device_signature = (("home", "battery", "battery", 1.0),)
+    _install_profile_plan(provider, configs, env_logic.device_specs)
     return env_cls(
         agent_configs=configs,
         hours=episode_length,
@@ -404,6 +559,105 @@ def test_components_compose_under_reset_step_and_telemetry_jit():
     np.testing.assert_allclose(telemetry["user_action_sum"], [0.8])
     assert telemetry["user_action_sum"].shape == (1,)
     assert telemetry["user_action_sum"].dtype == jnp.float32
+
+
+def test_custom_observation_rejects_host_float64_without_downcast() -> None:
+    def observation(env, state, voltage_observation):
+        del state, voltage_observation
+        return {
+            agent: np.zeros((8 * env.agent_action_dims[index],), dtype=np.float64)
+            for index, agent in enumerate(env.agents)
+        }
+
+    env = _custom_env(replace(DEFAULT_ENV_LOGIC, observation=observation))
+
+    with pytest.raises(ValueError, match="rank-one float32"):
+        env.reset(
+            jax.random.PRNGKey(0),
+            _episode_step(env.episode_provider, 0),
+        )
+
+
+def test_custom_user_state_rejects_python_scalar_leaves() -> None:
+    def init_user_state(env, key, state):
+        del env, key, state
+        return {"counter": 0}
+
+    env = _custom_env(
+        replace(DEFAULT_ENV_LOGIC, init_user_state=init_user_state)
+    )
+
+    with pytest.raises(TypeError, match="explicit dtype and shape"):
+        env.reset(
+            jax.random.PRNGKey(0),
+            _episode_step(env.episode_provider, 0),
+        )
+
+
+def test_custom_accounting_rejects_host_float64_rewards() -> None:
+    def accounting(
+        env,
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        next_state,
+    ):
+        standard = env.standard_accounting(
+            previous_state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_step,
+            next_state,
+        )
+        return standard._replace(
+            rewards=np.zeros((env.num_agents,), dtype=np.float64)
+        )
+
+    env = _custom_env(replace(DEFAULT_ENV_LOGIC, accounting=accounting))
+    state, _ = env.reset(
+        jax.random.PRNGKey(0),
+        _episode_step(env.episode_provider, 0),
+    )
+
+    with pytest.raises(ValueError, match="rewards must have dtype float32"):
+        env.step(
+            jax.random.PRNGKey(1),
+            state,
+            {"home": jnp.zeros((1,), dtype=jnp.float32)},
+            _episode_step(env.episode_provider, 1),
+        )
+
+
+def test_custom_telemetry_rejects_python_scalar_leaves() -> None:
+    def telemetry_schema(env):
+        del env
+        return (TelemetryField("python_scalar", (), "count"),)
+
+    def telemetry(env, transition):
+        del env, transition
+        return {"python_scalar": 0.0}
+
+    logic = replace(
+        DEFAULT_ENV_LOGIC,
+        telemetry_schema=telemetry_schema,
+        telemetry=telemetry,
+    )
+    env = _custom_env(logic)
+    state, _ = env.reset(
+        jax.random.PRNGKey(0),
+        _episode_step(env.episode_provider, 0),
+    )
+
+    with pytest.raises(TypeError, match="explicit dtype and shape"):
+        env.step_with_telemetry(
+            jax.random.PRNGKey(1),
+            state,
+            {"home": jnp.zeros((1,), dtype=jnp.float32)},
+            _episode_step(env.episode_provider, 1),
+        )
 
 
 def test_task_termination_does_not_reset_or_become_horizon_truncation():
@@ -494,7 +748,13 @@ def test_empty_constraint_trees_work_under_jit_and_scan():
     )
     logic = replace(
         DEFAULT_ENV_LOGIC,
-        device_specs=(replace(battery_spec, constraints=()),),
+        device_specs=(
+            replace(
+                battery_spec,
+                block_cls=_UnconstrainedBattery,
+                constraints=(),
+            ),
+        ),
     )
     configs = [
         {
@@ -656,6 +916,7 @@ def test_independent_evaluation_supports_zero_global_constraints():
     )
     provider.agent_signature = ("home",)
     provider.device_signature = (("home", "battery", "battery", 1.0),)
+    _install_profile_plan(provider, configs)
     env = _NoGlobalConstraintHEMS(
         agent_configs=configs,
         hours=4,
@@ -755,6 +1016,44 @@ def test_evaluation_global_frequency_excludes_inapplicable_constraints():
     assert summary["global_step_violation_frequency"] == 1.0
 
 
+def test_evaluation_magnitude_excludes_inapplicable_episodes() -> None:
+    env = _battery_evaluation_env(
+        (0, 1),
+        env_cls=_EpisodeDependentApplicabilityHEMS,
+    )
+    provider = env.episode_provider
+    get_base_episode = provider.get_episode
+
+    def get_episode(split_index: int, split: str = "test"):
+        episode = get_base_episode(split_index, split)
+        price = jnp.asarray(0.2 + 2.0 * split_index, dtype=jnp.float32)
+        return {
+            **episode,
+            "agent": {
+                **episode["agent"],
+                "import_price": jnp.full_like(
+                    episode["agent"]["import_price"],
+                    price,
+                ),
+            },
+        }
+
+    provider.get_episode = get_episode
+    result = run_independent_evaluation(
+        env,
+        _full_charge_action,
+        jax.random.PRNGKey(21),
+        num_days=2,
+    )
+
+    np.testing.assert_array_equal(
+        result["daily_global_applicable_event_count"],
+        [[1], [0]],
+    )
+    assert result["summary_metrics"]["global_violation_magnitude"] == 5.0
+    assert result["summary_metrics"]["episode_physics_violation_magnitude"] == 5.0
+
+
 def test_evaluation_overall_frequency_excludes_inapplicable_terminal_events():
     env = _battery_evaluation_env(
         (0,),
@@ -841,6 +1140,64 @@ def test_evaluation_masks_nan_early_termination_fillers():
     assert np.isfinite(result["daily_metrics_df"]["daily_cost"].iloc[0])
 
 
+def test_independent_evaluation_zeros_terminal_nan_policy_inputs():
+    env = _battery_evaluation_env(
+        (0,),
+        env_logic=NAN_TERMINAL_LOGIC,
+        episode_length=4,
+    )
+    policy_inputs = []
+
+    result = run_independent_evaluation(
+        env,
+        _record_observation_action(policy_inputs),
+        jax.random.PRNGKey(21),
+        num_days=1,
+    )
+
+    _assert_inactive_policy_inputs_are_zero(policy_inputs)
+    np.testing.assert_array_equal(
+        result["valid_hist"], [[True, True, False, False]]
+    )
+    for name in (
+        "raw_actions",
+        "actual_power",
+        "soc_hist",
+        "substation_power_hist",
+        "p_imp_hist",
+        "p_exp_hist",
+    ):
+        assert np.all(np.isfinite(result[name])), name
+
+
+def test_collect_rollout_zeros_terminal_nan_policy_inputs():
+    env = _battery_evaluation_env(
+        (0,),
+        env_logic=NAN_TERMINAL_LOGIC,
+        episode_length=4,
+    )
+    policy_inputs = []
+
+    rollout = collect_rollout(
+        env,
+        _record_observation_action(policy_inputs),
+        jax.random.PRNGKey(22),
+        data_idx=0,
+    )
+
+    _assert_inactive_policy_inputs_are_zero(policy_inputs)
+    assert rollout["valid_steps"] == 2
+    for name in (
+        "power_hist",
+        "logical_power_hist",
+        "soc_hist",
+        "substation_power_hist",
+        "import_price_hist",
+        "export_price_hist",
+    ):
+        assert np.all(np.isfinite(rollout[name])), name
+
+
 def test_compiled_rollout_uses_distinct_reset_and_action_keys():
     logic = replace(
         DEFAULT_ENV_LOGIC,
@@ -918,6 +1275,7 @@ def test_independent_evaluation_does_not_count_absent_terminal_events():
         ("home", "generator", "gen", 1.0),
         ("home", "demand", "demand", 1.0),
     )
+    _install_profile_plan(provider, configs)
     env = HEMS(
         agent_configs=configs,
         hours=4,
@@ -939,8 +1297,13 @@ def test_independent_evaluation_does_not_count_absent_terminal_events():
 
     assert result["terminal_constraint_names"] == ()
     assert result["daily_terminal_vio"].shape == (1, 0)
-    assert result["summary_metrics"]["global_step_violation_frequency"] == 1.0
-    assert result["summary_metrics"]["overall_violation_frequency"] == 1.0
+    # The aggregate denominator includes both the physical constraint and the
+    # always-applicable solver-failure event. Per-constraint frequencies remain
+    # the unambiguous research metrics.
+    assert result["summary_metrics"]["global_step_violation_frequency"] == 0.5
+    assert result["summary_metrics"]["overall_violation_frequency"] == 0.5
+    assert result["summary_metrics"]["substation_step_violation_frequency"] == 1.0
+    assert result["summary_metrics"]["network_failure_step_violation_frequency"] == 0.0
 
 
 def test_evaluation_reset_policy_and_source_episode_ids_are_explicit():

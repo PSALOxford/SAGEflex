@@ -8,7 +8,8 @@ from typing import Any, Callable, NamedTuple
 import chex
 import jax.numpy as jnp
 
-from .device_catalog import DEVICE_SPECS, DeviceSpec
+from .device_catalog import AGENT_SPEC, DEVICE_SPECS, AgentSpec, DeviceSpec
+from .networks.api import NetworkStep as BackendNetworkStep
 from .types import ConstraintValues, StepCosts
 
 
@@ -25,9 +26,10 @@ class NetworkStateUpdate(NamedTuple):
     max_line_loading: jnp.ndarray
 
 
-class NetworkStep(NamedTuple):
-    """Network output shared by state, accounting, observation, and telemetry."""
+class NetworkOutput(NamedTuple):
+    """Task interpretation of one typed backend step."""
 
+    backend_step: BackendNetworkStep
     state_update: NetworkStateUpdate
     voltage_observation: jnp.ndarray  # float32 (D,)
     normalised_constraints: dict[str, jnp.ndarray]  # scalar float32 values
@@ -52,6 +54,7 @@ class AccountingOutput(NamedTuple):
     raw_global_cost_extra: jnp.ndarray  # scalar float32
     normalised_global_constraints: dict[str, jnp.ndarray]  # scalar float32
     raw_global_constraints: dict[str, jnp.ndarray]  # scalar float32
+    network_converged: jnp.ndarray  # bool scalar
 
 
 class TransitionContext(NamedTuple):
@@ -62,8 +65,8 @@ class TransitionContext(NamedTuple):
     actions: dict[str, chex.Array]
     device_step: Any
     agent_metrics: Any
-    network_step: NetworkStep
-    next_exogenous: Any
+    network_step: NetworkOutput
+    next_profile_values: Any
 
 
 class CoreTransition(NamedTuple):
@@ -130,13 +133,20 @@ def _standard_observation(
     return env.standard_observation(state, voltage_observation)
 
 
+def _standard_network(
+    env: Any,
+    backend_step: BackendNetworkStep,
+) -> NetworkOutput:
+    return env.standard_network_output(backend_step)
+
+
 def _standard_accounting(
     env: Any,
     previous_state: Any,
     actions: dict[str, chex.Array],
     device_step: Any,
     agent_metrics: Any,
-    network_step: NetworkStep,
+    network_step: NetworkOutput,
     next_state: Any,
 ) -> AccountingOutput:
     return env.standard_accounting(
@@ -187,12 +197,14 @@ class EnvLogic:
     expanded while tracing. They do not introduce per-step Python dispatch.
     """
 
+    agent_spec: AgentSpec
     device_specs: tuple[DeviceSpec, ...]
     init_user_state: Callable[..., Any]
     update_user_state: Callable[..., Any]
     action_spaces: Callable[..., dict[str, Any]]
     map_actions: Callable[..., jnp.ndarray]
     observation: Callable[..., dict[str, chex.Array]]
+    network: Callable[..., NetworkOutput]
     accounting: Callable[..., AccountingOutput]
     termination: Callable[..., chex.Array]
     transition: Callable[..., CoreTransition]
@@ -201,12 +213,14 @@ class EnvLogic:
 
 
 DEFAULT_ENV_LOGIC = EnvLogic(
+    agent_spec=AGENT_SPEC,
     device_specs=DEVICE_SPECS,
     init_user_state=_standard_init_user_state,
     update_user_state=_standard_update_user_state,
     action_spaces=_standard_action_spaces,
     map_actions=_standard_map_actions,
     observation=_standard_observation,
+    network=_standard_network,
     accounting=_standard_accounting,
     termination=_standard_termination,
     transition=_standard_transition,

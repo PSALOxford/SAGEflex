@@ -1,65 +1,62 @@
-"""Environment exports and factory helpers."""
+"""Public environment exports loaded without importing numerical solvers."""
 
-from sageflex.envs.distnet_env import DistNetEnv
-from sageflex.envs.differentiability import (
-    DifferentiabilitySignature,
-    DISTNET_V0_DIFFERENTIABILITY,
-    HEMS_V0_ACTION_DIFFERENTIABILITY,
-    TRANSDISTNET_V0_DIFFERENTIABILITY,
-)
-from sageflex.envs.logic import (
-    AccountingOutput,
-    CoreTransition,
-    DEFAULT_ENV_LOGIC,
-    EnvLogic,
-    NetworkStateUpdate,
-    NetworkStep,
-    TelemetryField,
-    TransitionContext,
-)
-from sageflex.envs.hems import HEMS
-from sageflex.envs.interface import EnvInterfaceError, SAGEflexEnv, validate_env
-from sageflex.envs.layout import AgentDeviceMapping
-from sageflex.envs.trans_distnet_env import TransDistNetEnv
-from sageflex.envs.registry import BUILTIN_ENVS, make_env
-from sageflex.envs.types import (
-    ArraySpec,
-    ConstraintValues,
-    EnvState,
-    StepCosts,
-    TimeStep,
-    array_spec,
-    tree_specs,
-)
+from __future__ import annotations
+
+from importlib import import_module
+from typing import Any
 
 
-__all__ = (
-    "AccountingOutput",
-    "AgentDeviceMapping",
-    "CoreTransition",
-    "ConstraintValues",
-    "DEFAULT_ENV_LOGIC",
-    "DISTNET_V0_DIFFERENTIABILITY",
-    "DifferentiabilitySignature",
-    "DistNetEnv",
-    "BUILTIN_ENVS",
-    "EnvLogic",
-    "EnvInterfaceError",
-    "HEMS",
-    "HEMS_V0_ACTION_DIFFERENTIABILITY",
-    "NetworkStateUpdate",
-    "NetworkStep",
-    "SAGEflexEnv",
-    "EnvState",
-    "StepCosts",
-    "TimeStep",
-    "ArraySpec",
-    "TelemetryField",
-    "TransDistNetEnv",
-    "TRANSDISTNET_V0_DIFFERENTIABILITY",
-    "TransitionContext",
-    "make_env",
-    "array_spec",
-    "tree_specs",
-    "validate_env",
-)
+_EXPORT_MODULES = {
+    "AccountingOutput": ".logic",
+    "AgentSpec": ".device_catalog",
+    "AgentDeviceMapping": ".layout",
+    "ArraySpec": ".types",
+    "BUILTIN_ENVS": ".registry",
+    "ConstraintSpec": ".device_catalog",
+    "ConstraintNumericBounds": ".env_blocks",
+    "ConstraintValues": ".types",
+    "CoreTransition": ".logic",
+    "DEFAULT_ENV_LOGIC": ".logic",
+    "DISTNET_V0_DIFFERENTIABILITY": ".differentiability",
+    "DeviceSpec": ".device_catalog",
+    "DeviceNumericBounds": ".env_blocks",
+    "DifferentiabilitySignature": ".differentiability",
+    "DistNetEnv": ".distnet_env",
+    "EnvInterfaceError": ".interface",
+    "EnvLogic": ".logic",
+    "EnvState": ".types",
+    "HEMS": ".hems",
+    "HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY": ".differentiability",
+    "NetworkBackend": ".networks",
+    "NetworkNumericBounds": ".networks",
+    "NetworkOutput": ".logic",
+    "NetworkStateUpdate": ".logic",
+    "NetworkStep": ".networks",
+    "ProfileValues": ".types",
+    "SAGEflexEnv": ".interface",
+    "SolverStatus": ".networks",
+    "StepCosts": ".types",
+    "TRANSDISTNET_V0_DIFFERENTIABILITY": ".differentiability",
+    "TelemetryField": ".logic",
+    "TimeStep": ".types",
+    "TransDistNetEnv": ".trans_distnet_env",
+    "TransitionContext": ".logic",
+    "array_spec": ".types",
+    "build_profile_requirements": ".device_catalog",
+    "gather_profile_values": ".env_base",
+    "make_env": ".registry",
+    "tree_specs": ".types",
+    "validate_env": ".interface",
+}
+
+__all__ = tuple(_EXPORT_MODULES)
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve one public symbol and cache it after the first access."""
+    module_name = _EXPORT_MODULES.get(name)
+    if module_name is None:
+        raise AttributeError(name)
+    value = getattr(import_module(module_name, __name__), name)
+    globals()[name] = value
+    return value

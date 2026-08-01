@@ -97,8 +97,8 @@ def test_agent_dict_stack_and_array_split_are_exact_float32_inverses(
     mapping: AgentDeviceMapping,
 ):
     values = {
-        "beta": np.asarray([[5, 6], [7, 8]], dtype=np.int32),
-        "alpha": np.asarray([[1, 2], [3, 4]], dtype=np.int32),
+        "beta": np.asarray([[5, 6], [7, 8]], dtype=np.float32),
+        "alpha": np.asarray([[1, 2], [3, 4]], dtype=np.float32),
     }
     stacked = mapping.stack_agent_dict(values)
 
@@ -127,6 +127,17 @@ def test_agent_dict_and_array_boundaries_reject_invalid_shapes_and_keys(
         )
     with pytest.raises(ValueError, match="dtype float32"):
         mapping.agent_array_to_dict(jnp.ones((2, 1), dtype=jnp.int32))
+    with pytest.raises(ValueError, match="explicit float32 array"):
+        mapping.stack_agent_dict(
+            {
+                "alpha": np.zeros((1,), dtype=np.float64),
+                "beta": np.zeros((1,), dtype=np.float64),
+            }
+        )
+    with pytest.raises(ValueError, match="dtype float32"):
+        mapping.agent_array_to_dict(
+            np.ones((2, 1), dtype=np.float64)
+        )
     with pytest.raises(ValueError, match="leading shape"):
         mapping.agent_array_to_dict(jnp.ones((3, 1), dtype=jnp.float32))
 
@@ -196,6 +207,7 @@ def test_device_scatter_sum_supports_trailing_axes_and_selected_rows(
         jnp.asarray([[0]], dtype=jnp.int32),
         jnp.asarray([0, 0], dtype=jnp.int32),
         jnp.asarray([5], dtype=jnp.int32),
+        np.asarray([0], dtype=np.int64),
     ],
 )
 def test_selected_device_indices_are_strictly_validated(
@@ -233,6 +245,10 @@ def test_action_buffer_and_scalar_agent_broadcast_are_exact(
     with pytest.raises(ValueError, match=r"shape \(3, 1\)"):
         mapping.controllable_actions_to_device_buffer(
             jnp.ones((3,), dtype=jnp.float32)
+        )
+    with pytest.raises(ValueError, match="dtype float32"):
+        mapping.controllable_actions_to_device_buffer(
+            np.ones((3, 1), dtype=np.float64)
         )
     with pytest.raises(ValueError, match=r"shape \(1,\)"):
         mapping.broadcast_agent_commands(

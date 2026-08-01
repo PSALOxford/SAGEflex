@@ -3,6 +3,7 @@
 from dataclasses import replace
 from types import SimpleNamespace
 
+from flax.core import freeze
 import numpy as np
 import pytest
 
@@ -33,11 +34,14 @@ def _state_spec():
         soc=device,
         indoor_temp=device,
         gen_p_prev=device,
-        outdoor_temp=device,
-        demand=device,
-        solar=device,
-        p_imp=agent,
-        p_exp=agent,
+        profile_values=freeze(
+            {
+                "agent": {
+                    "import_price": agent,
+                    "export_price": agent,
+                }
+            }
+        ),
         user_state=(),
     )
 
@@ -85,7 +89,10 @@ class _Env:
     agent_constraint_denoms = {"soc": 1.0}
     env_logic = DEFAULT_ENV_LOGIC
 
-    def reset(self, key, episode_step, init_state_arrays=None):
+    def reset(self, key, episode_step):
+        del key, episode_step
+
+    def reset_from_state(self, key, episode_step, init_state_arrays):
         del key, episode_step, init_state_arrays
 
     def step(self, key, state, actions, next_episode_step):

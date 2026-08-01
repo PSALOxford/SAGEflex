@@ -1,0 +1,459 @@
+"""End-to-end proof that one schema-backed device stays locally extensible."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+from pathlib import Path
+from typing import Any, Mapping, Self
+
+from flax import struct
+import jax
+import jax.numpy as jnp
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+
+from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
+from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.envs.device_catalog import (
+    AgentSpec,
+    DeviceSpec,
+    build_profile_requirements,
+)
+from sageflex.envs.env_blocks import BlockStepResult, DeviceNumericBounds
+from sageflex.envs.hems import HEMS
+from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+from sageflex.jaxmarl_util.spaces import Box
+from sageflex.viz.rollout_viz_tools import collect_rollout, plot_rollout
+
+
+@struct.dataclass
+class BlockProfiledLoad:
+    """Controllable load whose available power comes from its own profile."""
+
+    rated_power_kW: jax.Array  # float32 scalar
+
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scaler: float,
+        default_action_type: str,
+    ) -> Self:
+        del dt, episode_length, default_action_type
+        return cls(
+            rated_power_kW=jnp.asarray(
+                float(config["rated_power_kW"]) * capacity_scaler,
+                dtype=jnp.float32,
+            )
+        )
+
+    def metadata_values(self) -> tuple[jax.Array, jax.Array, float, float]:
+        return self.rated_power_kW, self.rated_power_kW, 0.0, 1.0
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(self.rated_power_kW),
+            local_cost_abs=np.float32(0.0),
+            constraints=(),
+        )
+
+    @staticmethod
+    def get_action_space() -> Box:
+        return Box(-1.0, 1.0, (1,), dtype=jnp.float32)
+
+    def initial_state_bounds(
+        self,
+    ) -> tuple[jax.Array, jax.Array, jax.Array, jax.Array]:
+        zero = jnp.asarray(0.0, dtype=jnp.float32)
+        return zero, zero, self.rated_power_kW, zero
+
+    def observe(
+        self,
+        global_state: Any,
+        device_idx: int,
+        remaining_steps: Any,
+        profile_values: Mapping[str, jax.Array],
+    ) -> tuple[jax.Array, jax.Array]:
+        del remaining_steps
+        previous_power = global_state.gen_p_prev[device_idx]
+        resource = previous_power / (self.rated_power_kW + 1e-5)
+        urgency = 1.0 - profile_values["availability"]
+        return resource.astype(jnp.float32), urgency.astype(jnp.float32)
+
+    def step(
+        self,
+        global_state: Any,
+        global_action: jax.Array,
+        device_idx: int,
+        profile_values: Mapping[str, jax.Array],
+    ) -> BlockStepResult:
+        del global_state
+        duty = (jnp.clip(global_action[device_idx], -1.0, 1.0) + 1.0) / 2.0
+        actual_power = (
+            jnp.ravel(duty)[0]
+            * self.rated_power_kW
+            * profile_values["availability"]
+        ).astype(jnp.float32)
+        zero = jnp.asarray(0.0, dtype=jnp.float32)
+        return BlockStepResult(
+            next_phys_state=actual_power,
+            net_load_contrib=actual_power,
+            actual_power=actual_power,
+            raw_cost=zero,
+        )
+
+
+@struct.dataclass
+class BlockProfiledLoadWithAuxiliaryDemand(BlockProfiledLoad):
+    """Test device whose network contribution differs from actuator power."""
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(self.rated_power_kW + 0.5),
+            local_cost_abs=np.float32(0.0),
+            constraints=(),
+        )
+
+    def step(
+        self,
+        global_state: Any,
+        global_action: jax.Array,
+        device_idx: int,
+        profile_values: Mapping[str, jax.Array],
+    ) -> BlockStepResult:
+        result = super().step(
+            global_state,
+            global_action,
+            device_idx,
+            profile_values,
+        )
+        auxiliary_demand = jnp.asarray(0.5, dtype=jnp.float32)
+        return result.replace(
+            net_load_contrib=result.net_load_contrib + auxiliary_demand
+        )
+
+
+PROFILED_LOAD_SPEC = DeviceSpec(
+    type_name="profiled_load",
+    block_cls=BlockProfiledLoad,
+    controllable=True,
+    state_field="gen_p_prev",
+    constraints=(),
+    type_code=99,
+    q_over_p=0.0,
+    profile_schema=ProfileSchema(
+        group="profiled_load",
+        signals=(
+            ProfileSignal(
+                "availability",
+                "unitless",
+                minimum=0.0,
+                maximum=1.0,
+            ),
+        ),
+    ),
+)
+
+PROFILED_LOAD_WITH_AUX_SPEC = replace(
+    PROFILED_LOAD_SPEC,
+    block_cls=BlockProfiledLoadWithAuxiliaryDemand,
+)
+
+
+AGENT_SPEC_WITH_CARBON = AgentSpec(
+    profile_schema=ProfileSchema(
+        group="agent",
+        signals=(
+            ProfileSignal("import_price", "GBP_per_kWh"),
+            ProfileSignal("export_price", "GBP_per_kWh"),
+            ProfileSignal("carbon_intensity", "kgCO2_per_kWh"),
+        ),
+    )
+)
+
+
+def _write_dataset(
+    root: Path,
+    *,
+    include_carbon: bool = False,
+) -> dict[str, object]:
+    time_idx = np.arange(4, dtype=np.int64)
+    agent_columns = {
+        "time_idx": time_idx,
+        "agent_id": "tariff_source",
+        "import_price__GBP_per_kWh": np.full(4, 0.2),
+        "export_price__GBP_per_kWh": np.full(4, 0.1),
+    }
+    agent_signals = {
+        "import_price": "import_price__GBP_per_kWh",
+        "export_price": "export_price__GBP_per_kWh",
+    }
+    if include_carbon:
+        agent_columns["carbon_intensity__kgCO2_per_kWh"] = np.asarray(
+            [0.30, 0.35, 0.40, 0.45],
+            dtype=np.float32,
+        )
+        agent_signals["carbon_intensity"] = (
+            "carbon_intensity__kgCO2_per_kWh"
+        )
+    pd.DataFrame(
+        agent_columns
+    ).to_csv(root / "agent.csv", index=False)
+    pd.DataFrame(
+        {
+            "time_idx": time_idx,
+            "device_id": "load_source",
+            "availability__unitless": [0.25, 0.5, 0.25, 0.5],
+        }
+    ).to_csv(root / "profiled_load.csv", index=False)
+    manifest = {
+        "schema_version": "0.2.0",
+        "dataset_id": "profiled-load-physics",
+        "time_axis": {"column": "time_idx", "step": 1},
+        "groups": {
+            "agent": {
+                "file": "agent.csv",
+                "id_column": "agent_id",
+                "signals": agent_signals,
+            },
+            "profiled_load": {
+                "file": "profiled_load.csv",
+                "id_column": "device_id",
+                "signals": {
+                    "availability": "availability__unitless",
+                },
+            },
+        },
+    }
+    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return {
+        "path": root,
+        "shared": {"agent": True, "profiled_load": True},
+    }
+
+
+def _observation_with_carbon(env, state, voltage_observation):
+    """Append the selected agent carbon signal to each standard observation."""
+    standard = env.standard_observation(state, voltage_observation)
+    carbon = env.profile_signal_values(
+        state,
+        env.env_logic.agent_spec.profile_schema,
+        "carbon_intensity",
+    )  # float32 (A,)
+    return {
+        agent: jnp.concatenate(
+            (standard[agent], carbon[agent_index : agent_index + 1])
+        ).astype(jnp.float32)
+        for agent_index, agent in enumerate(env.agents)
+    }
+
+
+def test_profile_backed_device_changes_physics_without_core_edits(
+    tmp_path: Path,
+) -> None:
+    agent_configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "profiled_load",
+                    "device_name": "flexible_load",
+                    "rated_power_kW": 4.0,
+                }
+            ],
+        }
+    ]
+    device_specs = (*DEFAULT_ENV_LOGIC.device_specs, PROFILED_LOAD_SPEC)
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(
+            agent_configs,
+            device_specs,
+        ),
+        profile_data=_write_dataset(tmp_path),
+        episode_length=2,
+        episodes_per_batch=1,
+        test_prop=0.0,
+        data_storage="memory",
+    )
+    try:
+        env = HEMS(
+            agent_configs=agent_configs,
+            hours=2,
+            dt=1.0,
+            episode_provider=provider,
+            env_logic=replace(DEFAULT_ENV_LOGIC, device_specs=device_specs),
+        )
+        episode = next(iter(provider))
+        current_step = jax.tree.map(lambda values: values[0, :, 0], episode)
+        next_step = jax.tree.map(lambda values: values[0, :, 1], episode)
+        state, _ = env.reset(jax.random.PRNGKey(0), current_step)
+
+        assert tuple(state.profile_values) == ("agent", "profiled_load")
+        availability = state.profile_values["profiled_load"]["availability"]
+        assert availability.dtype == jnp.float32
+        assert availability.shape == (1,)
+        assert not hasattr(state, "demand")
+        plan = env.device_plans_by_type["profiled_load"][0]
+        np.testing.assert_array_equal(plan.profile_target_rows, [0])
+
+        next_state, _, telemetry = env.step_with_telemetry(
+            jax.random.PRNGKey(1),
+            state,
+            {"home": jnp.asarray([1.0], dtype=jnp.float32)},
+            next_step,
+        )
+
+        # The current 0.25 availability caps a 4 kW request at exactly 1 kW.
+        assert float(telemetry["device_action_power_kW"][0]) == 1.0
+        assert float(next_state.gen_p_prev[0]) == 1.0
+        assert float(
+            next_state.profile_values["profiled_load"]["availability"][0]
+        ) == 0.5
+    finally:
+        provider.close()
+
+
+def test_env_logic_agent_schema_reaches_provider_state_and_observation(
+    tmp_path: Path,
+) -> None:
+    """An additive agent signal needs only one schema and observation hook."""
+    agent_configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "profiled_load",
+                    "device_name": "flexible_load",
+                    "rated_power_kW": 4.0,
+                }
+            ],
+        }
+    ]
+    device_specs = (*DEFAULT_ENV_LOGIC.device_specs, PROFILED_LOAD_SPEC)
+    env_logic = replace(
+        DEFAULT_ENV_LOGIC,
+        agent_spec=AGENT_SPEC_WITH_CARBON,
+        device_specs=device_specs,
+        observation=_observation_with_carbon,
+    )
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(
+            agent_configs,
+            env_logic.device_specs,
+            env_logic.agent_spec,
+        ),
+        profile_data=_write_dataset(tmp_path, include_carbon=True),
+        episode_length=2,
+        episodes_per_batch=1,
+        test_prop=0.0,
+        data_storage="memory",
+    )
+    try:
+        env = HEMS(
+            agent_configs=agent_configs,
+            hours=2,
+            dt=1.0,
+            episode_provider=provider,
+            env_logic=env_logic,
+        )
+        episode = provider.get_episode(0, split="train")
+        episode_step = jax.tree.map(lambda values: values[:, 0], episode)
+        state, time_step = env.reset(jax.random.PRNGKey(0), episode_step)
+
+        assert provider.profile_plan.group("agent").signal_names == (
+            "import_price",
+            "export_price",
+            "carbon_intensity",
+        )
+        carbon = state.profile_values["agent"]["carbon_intensity"]
+        assert carbon.dtype == jnp.float32
+        assert carbon.shape == (1,)
+        expected_carbon = episode_step["agent"]["carbon_intensity"][0]
+        np.testing.assert_allclose(carbon, [expected_carbon])
+        np.testing.assert_allclose(
+            time_step.observations["home"][-1],
+            expected_carbon,
+        )
+    finally:
+        provider.close()
+
+
+def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    agent_configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "profiled_load",
+                    "device_name": "flexible_load",
+                    "rated_power_kW": 4.0,
+                }
+            ],
+        }
+    ]
+    device_specs = (
+        *DEFAULT_ENV_LOGIC.device_specs,
+        PROFILED_LOAD_WITH_AUX_SPEC,
+    )
+    env_logic = replace(DEFAULT_ENV_LOGIC, device_specs=device_specs)
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(
+            agent_configs,
+            env_logic.device_specs,
+            env_logic.agent_spec,
+        ),
+        profile_data=_write_dataset(tmp_path),
+        episode_length=2,
+        episodes_per_batch=1,
+        test_prop=0.5,
+        data_storage="memory",
+    )
+    try:
+        env = HEMS(
+            agent_configs=agent_configs,
+            hours=2,
+            dt=1.0,
+            episode_provider=provider,
+            env_logic=env_logic,
+        )
+
+        def full_action(time_step, state, key):
+            del time_step, state
+            return {"home": jnp.ones((1,), dtype=jnp.float32)}, key
+
+        rollout = collect_rollout(
+            env,
+            full_action,
+            jax.random.PRNGKey(0),
+            data_idx=0,
+        )
+        assert rollout["device_net_load_hist"].dtype == np.float32
+        assert rollout["device_net_load_hist"].shape == rollout["power_hist"].shape
+        np.testing.assert_allclose(
+            rollout["device_net_load_hist"],
+            rollout["power_hist"] + np.float32(0.5),
+        )
+        output_path = tmp_path / "profiled-load-rollout.png"
+        monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
+        plot_rollout(env, rollout, data_idx=0, save_path=output_path)
+
+        assert output_path.is_file()
+        assert any(
+            line.get_label() == "Actual Power"
+            for axis in plt.gcf().axes
+            for line in axis.lines
+        )
+        plt.close(plt.gcf())
+    finally:
+        provider.close()

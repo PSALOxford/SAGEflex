@@ -5,17 +5,30 @@ Covers grouped agent/device initialisation, reset/step interface, observation
 shapes, info structure, and simple device physics checks.
 """
 
+from dataclasses import replace
+
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 
 from sageflex.data.providers import BaseEpisodeProvider
+from sageflex.data.profile_schema import resolve_profile_plan
+from sageflex.envs.device_catalog import (
+    DEVICE_SPECS,
+    DeviceSpec,
+    build_profile_requirements,
+)
 from sageflex.envs.hems import HEMS, EnvParams
 from sageflex.envs.interface import validate_env
+from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.types import tree_specs
 from sageflex.jaxmarl_util.spaces import MultiDiscrete
-from sageflex.viz.rollout_viz_tools import collect_debug_rollout
+from sageflex.viz.rollout_viz_tools import (
+    collect_debug_rollout,
+    collect_rollout,
+    plot_rollout,
+)
 
 
 OBS_DIM_PER_DEVICE = 8
@@ -39,10 +52,17 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         self.episode_length = episode_length
         self.episodes_per_batch = 1
         self.split_episode_count = split_episode_count
+        self.passive_net_max_abs_by_agent = np.full(
+            (num_agents,), num_devices, dtype=np.float32
+        )
+        self.tariff_max_abs_by_agent = np.ones(
+            (num_agents,), dtype=np.float32
+        )
 
         configured_types = device_types or ("battery",) * num_devices
         if len(configured_types) != num_devices:
             raise ValueError("device_types must contain one entry per device.")
+        self.num_heat_pumps = configured_types.count("heat_pump")
 
         self.agent_layout = {
             "source_indices": np.arange(num_agents, dtype=np.int32),
@@ -117,8 +137,8 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         del split
         agent_zeros = jnp.zeros((self.num_agents,), dtype=jnp.float32)
         agent_ones = jnp.ones((self.num_agents,), dtype=jnp.float32)
-        device_zeros = jnp.zeros((self.num_devices,), dtype=jnp.float32)
-        device_ones = jnp.ones((self.num_devices,), dtype=jnp.float32)
+        outdoor_zeros = jnp.zeros((self.num_heat_pumps,), dtype=jnp.float32)
+        outdoor_ones = jnp.ones((self.num_heat_pumps,), dtype=jnp.float32)
         return {
             "import_price_min": agent_zeros,
             "import_price_max": agent_ones,
@@ -126,8 +146,8 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
             "export_price_max": agent_ones,
             "net_demand_min": agent_zeros,
             "net_demand_max": agent_ones,
-            "outdoor_temp_min": device_zeros,
-            "outdoor_temp_max": device_ones,
+            "outdoor_temp_min": outdoor_zeros,
+            "outdoor_temp_max": outdoor_ones,
         }
 
 
@@ -151,6 +171,7 @@ def _provider_for(
     agent_configs: list[dict],
     episode_length: int = 24,
     split_episode_count: int = 3,
+    device_specs: tuple[DeviceSpec, ...] = DEVICE_SPECS,
 ) -> BaseEpisodeProvider:
     flat_devices = [
         (str(agent["agent_name"]), device)
@@ -185,18 +206,31 @@ def _provider_for(
             ],
             dtype=np.float32,
         )
+    requirements = build_profile_requirements(agent_configs, device_specs)
+    source_ids = {"agent": provider.agent_layout["source_ids"]}
+    source_ids.update(
+        {
+            group_name: layout["source_ids"]
+            for group_name, layout in provider.device_layouts.items()
+        }
+    )
+    provider.profile_plan = resolve_profile_plan(
+        requirements,
+        source_ids_by_group=source_ids,
+        shared_by_group={
+            requirement.schema.group: False for requirement in requirements
+        },
+    )
     return provider
 
 
 def _params(
     capacity_scaler: float = 1.0,
-    overflow_penalty_coeff: float = 1.0,
     substation_cap: float = 10.0,
     substation_cap_reverse: float = 8.0,
 ) -> EnvParams:
     return EnvParams(
         capacity_scaler=capacity_scaler,
-        overflow_penalty_coeff=overflow_penalty_coeff,
         substation_cap=substation_cap,
         substation_cap_reverse=substation_cap_reverse,
     )
@@ -325,6 +359,582 @@ def test_missing_agent_configs_raises():
         )
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "error_type"),
+    (
+        ("capacity_scaler", True, TypeError),
+        ("capacity_scaler", 1.0e300, ValueError),
+        ("substation_cap", True, TypeError),
+        ("substation_cap_reverse", True, TypeError),
+        ("solver_failure_penalty", True, TypeError),
+        ("solver_failure_penalty", "1.0", TypeError),
+        ("solver_failure_penalty", float("nan"), ValueError),
+        ("solver_failure_penalty", -1.0, ValueError),
+    ),
+)
+def test_public_hems_environment_rejects_ambiguous_static_values(
+    field: str,
+    value: object,
+    error_type: type[Exception],
+) -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [_battery_cfg(device_name="battery")],
+        }
+    ]
+    params = _params().replace(**{field: value})
+
+    with pytest.raises(error_type):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=params,
+            episode_provider=_provider_for(configs),
+        )
+
+
+@pytest.mark.parametrize(
+    ("hours", "dt", "error_type"),
+    (
+        (True, 1.0, TypeError),
+        (24.4, 0.3, ValueError),
+        (1_000_000_000.4, 1.0, ValueError),
+    ),
+)
+def test_horizon_requires_an_exact_integral_step_count(
+    hours: object,
+    dt: object,
+    error_type: type[Exception],
+) -> None:
+    with pytest.raises(error_type, match="hours|integer"):
+        HEMS._validate_horizon(hours, dt)
+
+
+def test_decimal_timestep_with_integral_horizon_is_valid() -> None:
+    _, _, episode_length = HEMS._validate_horizon(24.0, 0.1)
+
+    assert episode_length == 240
+
+
+def test_normalization_range_must_remain_finite_in_float32() -> None:
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg()]}
+    ]
+    provider = _provider_for(configs)
+    original_stats = provider.get_normalization_stats()
+
+    def overflowing_stats(split=None):
+        del split
+        return {
+            **original_stats,
+            "import_price_min": np.asarray([-3.0e38], dtype=np.float32),
+            "import_price_max": np.asarray([3.0e38], dtype=np.float32),
+        }
+
+    provider.get_normalization_stats = overflowing_stats
+    with pytest.raises(ValueError, match="Normalization denominator"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_normalization_statistics_reject_float64_arrays() -> None:
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg()]}
+    ]
+    provider = _provider_for(configs)
+    original_stats = provider.get_normalization_stats()
+
+    def float64_stats(split=None):
+        del split
+        return {
+            **original_stats,
+            "import_price_min": np.asarray([0.0], dtype=np.float64),
+        }
+
+    provider.get_normalization_stats = float64_stats
+    with pytest.raises(ValueError, match="must be float32"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_energy_cost_bound_covers_provider_wide_tariff_and_load() -> None:
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg()]}
+    ]
+    provider = _provider_for(configs)
+    provider.passive_net_max_abs_by_agent = np.asarray(
+        [4.0], dtype=np.float32
+    )
+    provider.tariff_max_abs_by_agent = np.asarray(
+        [2.0e38], dtype=np.float32
+    )
+
+    with pytest.raises(ValueError, match="local plus energy cost"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_energy_cost_bound_uses_real_heat_pump_recovery_power() -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {
+                    "type": "heat_pump",
+                    "device_name": "heat_pump",
+                    "p_rated": 1.0,
+                    "p_rated_ref": 1.0,
+                    "c_th": 100.0,
+                    "r_th": 2.0,
+                    "cop": 1.0,
+                    "deg_cost_coeff": 0.0,
+                }
+            ],
+        }
+    ]
+    provider = _provider_for(configs)
+    provider.passive_net_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+    provider.tariff_max_abs_by_agent = np.asarray(
+        [1.0e37], dtype=np.float32
+    )
+
+    with pytest.raises(ValueError, match="local plus energy cost"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_owner_aggregation_rejects_sum_of_finite_net_load_bounds() -> None:
+    generator = {
+        "type": "gen",
+        "p_max": 2.0e38,
+        "ramp_up": 0.01,
+        "ramp_down": 0.01,
+        "cost_coeff_linear": 1.0,
+        "cost_coeff_quad": 0.0,
+    }
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {**generator, "device_name": "generator_a"},
+                {**generator, "device_name": "generator_b"},
+            ],
+        }
+    ]
+    provider = _provider_for(configs)
+    provider.passive_net_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+    provider.tariff_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="reachable agent net load"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_owner_aggregation_rejects_sum_of_finite_generator_costs() -> None:
+    generator = {
+        "type": "gen",
+        "p_max": 1.0e20,
+        "ramp_up": 0.01,
+        "ramp_down": 0.01,
+        "cost_coeff_linear": 2.0e18,
+        "cost_coeff_quad": 0.0,
+        "sim_real": "virtual",
+    }
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {**generator, "device_name": "generator_a"},
+                {**generator, "device_name": "generator_b"},
+            ],
+        }
+    ]
+    provider = _provider_for(configs)
+    provider.passive_net_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+    provider.tariff_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="aggregated device-local cost"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_owner_reduction_rejects_float32_rounding_overflow() -> None:
+    maximum_power = float(
+        np.float32(np.finfo(np.float32).max / 10.0)
+    )
+    devices = [
+        {
+            "type": "gen",
+            "device_name": f"generator_{index}",
+            "p_max": maximum_power,
+            "ramp_up": 0.01,
+            "ramp_down": 0.01,
+            "cost_coeff_linear": 0.0,
+            "cost_coeff_quad": 0.0,
+            "sim_real": "virtual",
+        }
+        for index in range(10)
+    ]
+    configs = [{"agent_name": "home_0", "devices": devices}]
+    provider = _provider_for(configs)
+    provider.passive_net_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+    provider.tariff_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="reachable agent net load.*reduction"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_network_reduction_rejects_float32_rounding_overflow() -> None:
+    maximum_power = float(
+        np.float32(np.finfo(np.float32).max / 10.0)
+    )
+    configs = [
+        {
+            "agent_name": f"home_{index}",
+            "devices": [
+                {
+                    "type": "gen",
+                    "device_name": "generator",
+                    "p_max": maximum_power,
+                    "ramp_up": 0.01,
+                    "ramp_down": 0.01,
+                    "cost_coeff_linear": 0.0,
+                    "cost_coeff_quad": 0.0,
+                    "sim_real": "virtual",
+                }
+            ],
+        }
+        for index in range(10)
+    ]
+    provider = _provider_for(configs)
+    provider.passive_net_max_abs_by_agent = np.zeros((10,), dtype=np.float32)
+    provider.tariff_max_abs_by_agent = np.zeros((10,), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="network-wide net load.*reduction"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_owner_reduction_rejects_constraint_violation_overflow() -> None:
+    devices = [
+        {
+            "type": "battery",
+            "device_name": f"battery_{index}",
+            "capacity": 1.0,
+            "max_power": 1.0,
+            "end_soc_target": 0.5,
+            "charge_eff": 1.0,
+            "discharge_eff": 1.0e-37,
+            "deg_cost_coeff": 0.0,
+            "sim_real": "virtual",
+        }
+        for index in range(40)
+    ]
+    configs = [{"agent_name": "home_0", "devices": devices}]
+    provider = _provider_for(configs, episode_length=1)
+    provider.passive_net_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+    provider.tariff_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+
+    with pytest.raises(ValueError, match="raw 'soc_step' violation.*reduction"):
+        HEMS(
+            agent_configs=configs,
+            hours=1,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_reactive_power_product_must_remain_finite() -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {
+                    **_battery_cfg(max_power=2.0),
+                    "capacity": 4.0,
+                    "end_soc_target": 2.0,
+                    "deg_cost_coeff": 0.0,
+                }
+            ],
+        }
+    ]
+    high_q_specs = tuple(
+        replace(spec, q_over_p=float(np.float32(3.0e38)))
+        if spec.type_name == "battery"
+        else spec
+        for spec in DEVICE_SPECS
+    )
+    with pytest.raises(ValueError, match="reactive-power contribution"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=_provider_for(configs),
+            env_logic=replace(
+                DEFAULT_ENV_LOGIC,
+                device_specs=high_q_specs,
+            ),
+        )
+
+
+def test_initial_state_perturbation_rejects_float32_span_overflow() -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {
+                    "type": "heat_pump",
+                    "device_name": "heat_pump",
+                    "theta_r": 0.0,
+                    "end_temp_target": 0.0,
+                    "deadband": 1.8e38,
+                    "sim_real": "virtual",
+                    "deg_cost_coeff": 0.0,
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises(
+        ValueError,
+        match="initial_state_bounds perturbation arithmetic.*float32",
+    ):
+        HEMS(
+            agent_configs=configs,
+            hours=1,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=_provider_for(configs, episode_length=1),
+        )
+
+
+def test_observation_normalisation_rejects_reachable_float32_overflow() -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                _demand_cfg(peak_power_kW=float(np.float32(1.0e38))),
+                _battery_cfg(max_power=1.0),
+            ],
+        }
+    ]
+    provider = _provider_for(configs)
+    provider.passive_net_max_abs_by_agent = np.asarray(
+        [1.0e38], dtype=np.float32
+    )
+    provider.tariff_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
+    original_stats = provider.get_normalization_stats()
+
+    def zero_net_demand_stats(split=None):
+        del split
+        return {
+            **original_stats,
+            "net_demand_min": np.zeros((1,), dtype=np.float32),
+            "net_demand_max": np.zeros((1,), dtype=np.float32),
+        }
+
+    provider.get_normalization_stats = zero_net_demand_stats
+
+    with pytest.raises(
+        ValueError,
+        match="net_demand observation normalization.*finite",
+    ):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    ("passive_net_max_abs_by_agent", "tariff_max_abs_by_agent"),
+)
+def test_provider_absolute_bounds_must_be_non_negative(field_name: str) -> None:
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg()]}
+    ]
+    provider = _provider_for(configs)
+    setattr(provider, field_name, np.asarray([-1.0], dtype=np.float32))
+
+    with pytest.raises(ValueError, match=f"{field_name} must be non-negative"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_substation_normalisation_must_remain_finite() -> None:
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg()]}
+    ]
+    params = _params().replace(
+        substation_cap=2.0e38,
+        substation_cap_reverse=0.0,
+    )
+
+    with pytest.raises(ValueError, match="substation constraint normalisation"):
+        HEMS(
+            agent_configs=configs,
+            hours=2,
+            dt=1.0,
+            env_params=params,
+            episode_provider=_provider_for(configs, episode_length=2),
+        )
+
+
+def test_energy_bound_rejects_float32_intermediate_product_overflow() -> None:
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg()]}
+    ]
+    provider = _provider_for(configs, episode_length=96)
+    provider.passive_net_max_abs_by_agent = np.asarray(
+        [2.0e38], dtype=np.float32
+    )
+    provider.tariff_max_abs_by_agent = np.asarray(
+        [2.0], dtype=np.float32
+    )
+
+    with pytest.raises(ValueError, match="local plus energy cost"):
+        HEMS(
+            agent_configs=configs,
+            dt=0.25,
+            env_params=_params(),
+            episode_provider=provider,
+        )
+
+
+def test_failure_adjusted_reward_bound_rejects_float32_add_overflow() -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {
+                    "type": "gen",
+                    "device_name": "generator",
+                    "p_max": 1.0,
+                    "cost_coeff_linear": 1.0e32,
+                    "cost_coeff_quad": 0.0,
+                    "sim_real": "virtual",
+                }
+            ],
+        }
+    ]
+    params = _params().replace(
+        solver_failure_penalty=float(np.finfo(np.float32).max)
+    )
+
+    with pytest.raises(ValueError, match="failure-adjusted reward"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=params,
+            episode_provider=_provider_for(configs),
+        )
+
+
+def test_normalised_cost_bound_rejects_small_power_scale_overflow() -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {
+                    "type": "gen",
+                    "device_name": "generator",
+                    "p_max": 1.0e-6,
+                    "cost_coeff_linear": 3.0e38,
+                    "cost_coeff_quad": 0.0,
+                    "sim_real": "virtual",
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises(ValueError, match="normalised agent cost"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=_provider_for(configs),
+        )
+
+
+def test_large_but_valid_normalised_cost_remains_finite_at_runtime() -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {
+                    "type": "gen",
+                    "device_name": "generator",
+                    "p_max": 1.0e-6,
+                    "cost_coeff_linear": 1.0e30,
+                    "cost_coeff_quad": 0.0,
+                    "sim_real": "virtual",
+                }
+            ],
+        }
+    ]
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=_provider_for(configs),
+    )
+    state, _ = env.reset(
+        jax.random.PRNGKey(0),
+        _episode_step(env.episode_provider, 0),
+    )
+    _, time_step = env.step(
+        jax.random.PRNGKey(1),
+        state,
+        {"home_0": jnp.asarray([1.0], dtype=jnp.float32)},
+        _episode_step(env.episode_provider, 1),
+    )
+
+    assert bool(jnp.isfinite(time_step.costs.original_agent[0]))
+    assert bool(jnp.isfinite(time_step.costs.normalised_agent[0]))
+    assert bool(jnp.isfinite(time_step.rewards["home_0"]))
+
+
 def test_agent_and_device_counts_single_agent():
     env = _single_agent_env()
     assert env.num_agents == 1
@@ -337,6 +947,145 @@ def test_two_agent_env_counts():
     assert env.num_agents == 2
     assert env.num_devices == 2
     assert set(env.agents) == {"home_0", "home_1"}
+
+
+@pytest.mark.parametrize("invalid_kind", ("extra_group", "extra_signal"))
+def test_reset_rejects_episode_step_schema_extras(invalid_kind: str) -> None:
+    env = _single_agent_env()
+    episode_step = _episode_step(env.episode_provider, 0)
+    if invalid_kind == "extra_group":
+        episode_step["unused"] = {
+            "value": jnp.zeros((1,), dtype=jnp.float32)
+        }
+        message = "profile groups must match"
+    else:
+        episode_step["agent"]["unused"] = jnp.zeros(
+            (1,),
+            dtype=jnp.float32,
+        )
+        message = "signals must match"
+
+    with pytest.raises(ValueError, match=message):
+        env.reset(jax.random.PRNGKey(0), episode_step)
+
+
+@pytest.mark.parametrize(
+    ("invalid_values", "message"),
+    (
+        (
+            tuple(jnp.zeros((2,), dtype=jnp.float32) for _ in range(3)),
+            "shape.*\\(1,\\)",
+        ),
+        (
+            tuple(jnp.zeros((1,), dtype=jnp.int32) for _ in range(3)),
+            "must be float32",
+        ),
+    ),
+)
+def test_reset_requires_exact_initial_state_arrays(
+    invalid_values: tuple[jax.Array, ...],
+    message: str,
+) -> None:
+    env = _single_agent_env()
+
+    with pytest.raises(ValueError, match=message):
+        env.reset_from_state(
+            jax.random.PRNGKey(0),
+            _episode_step(env.episode_provider, 0),
+            invalid_values,
+        )
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid_value", "message"),
+    (
+        ("soc", np.float32(1.0e20), "configured device bounds"),
+        ("indoor_temp", np.float32(1.0e20), "configured device bounds"),
+        ("gen_p_prev", np.float32(1.0e20), "configured device bounds"),
+        ("soc", np.float32(np.nan), "must be finite"),
+        ("indoor_temp", np.float32(np.inf), "must be finite"),
+        ("gen_p_prev", np.float32(-np.inf), "must be finite"),
+    ),
+)
+def test_reset_from_state_rejects_values_outside_numeric_contract(
+    field: str,
+    invalid_value: np.float32,
+    message: str,
+) -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                _battery_cfg(device_name="battery"),
+                _hp_cfg(),
+                {
+                    "type": "gen",
+                    "device_name": "generator",
+                    "p_min": 0.0,
+                    "p_max": 5.0,
+                },
+            ],
+        }
+    ]
+    env = HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=_provider_for(configs),
+    )
+    initial_state = [
+        np.asarray(env.initial_state_values[name], dtype=np.float32).copy()
+        for name in env.physical_state_fields
+    ]
+    field_index = env.physical_state_fields.index(field)
+    initial_state[field_index][0] = invalid_value
+
+    with pytest.raises(ValueError, match=message):
+        env.reset_from_state(
+            jax.random.PRNGKey(0),
+            _episode_step(env.episode_provider, 0),
+            tuple(initial_state),
+        )
+
+
+def test_hems_valid_rollout_plot_uses_copper_plate_backend(
+    tmp_path,
+    monkeypatch,
+):
+    """A real HEMS rollout must plot without the removed ``env.network``."""
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [_battery_cfg(device_name="battery_main")],
+        }
+    ]
+    env = HEMS(
+        agent_configs=configs,
+        hours=2,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=_provider_for(configs, episode_length=2),
+    )
+
+    def zero_action(time_step, state, key):
+        del time_step, state
+        actions = {
+            "home_0": jnp.zeros((1,), dtype=jnp.float32),
+        }
+        return actions, key
+
+    rollout = collect_rollout(
+        env,
+        zero_action,
+        jax.random.PRNGKey(0),
+        data_idx=0,
+    )
+    output_path = tmp_path / "hems-rollout.png"
+    monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
+    plot_rollout(env, rollout, data_idx=0, save_path=output_path)
+
+    assert output_path.is_file()
+    assert output_path.stat().st_size > 0
 
 
 def test_action_space_matches_device_count_for_multi_device_agent():
@@ -388,6 +1137,68 @@ def test_discrete_action_space_exposes_int32_categorical_indices():
 
 
 @pytest.mark.parametrize(
+    ("action_type", "invalid_action", "message"),
+    (
+        (
+            "continuous",
+            jnp.zeros((1, 1), dtype=jnp.float32),
+            "shape \\(1,\\)",
+        ),
+        (
+            "continuous",
+            jnp.zeros((1,), dtype=jnp.int32),
+            "dtype float32",
+        ),
+        (
+            "discrete",
+            jnp.zeros((1,), dtype=jnp.float32),
+            "dtype int32",
+        ),
+    ),
+)
+def test_step_requires_exact_public_action_arrays(
+    action_type: str,
+    invalid_action: jax.Array,
+    message: str,
+) -> None:
+    env = _single_agent_env(action_type=action_type)
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
+
+    with pytest.raises(ValueError, match=message):
+        _step(
+            env,
+            jax.random.PRNGKey(1),
+            state,
+            {"home_0": invalid_action},
+        )
+
+
+@pytest.mark.parametrize("invalid_net_index", (True, 3.9, -1))
+def test_device_net_index_requires_a_non_negative_integer(
+    invalid_net_index: object,
+) -> None:
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {
+                    **_battery_cfg(),
+                    "net_index": invalid_net_index,
+                }
+            ],
+        }
+    ]
+
+    with pytest.raises((TypeError, ValueError), match="net_index"):
+        HEMS(
+            agent_configs=configs,
+            dt=1.0,
+            env_params=_params(),
+            episode_provider=_provider_for(configs),
+        )
+
+
+@pytest.mark.parametrize(
     ("kwargs", "message"),
     [
         ({"action_type": "Discrete"}, "action_type"),
@@ -397,6 +1208,12 @@ def test_discrete_action_space_exposes_int32_categorical_indices():
 def test_environment_rejects_invalid_action_domain(kwargs, message):
     with pytest.raises(ValueError, match=message):
         _single_agent_env(**kwargs)
+
+
+@pytest.mark.parametrize("invalid_mode", ("trian", None, 1, True))
+def test_direct_environment_rejects_invalid_mode(invalid_mode: object) -> None:
+    with pytest.raises(ValueError, match="mode"):
+        _single_agent_env(mode=invalid_mode)
 
 
 @pytest.mark.parametrize(
@@ -440,9 +1257,9 @@ def test_passive_blocks_do_not_expand_policy_spaces():
 
     assert env.action_space("prosumer").shape == (1,)
     assert time_step.observations["prosumer"].shape == (OBS_DIM_PER_DEVICE,)
-    assert state.demand.shape == (3,)
-    assert state.solar.shape == (3,)
-    assert state.p_imp.shape == (1,)
+    assert state.profile_values["demand"]["demand"].shape == (1,)
+    assert state.profile_values["solar"]["solar"].shape == (1,)
+    assert state.profile_values["agent"]["import_price"].shape == (1,)
     np.testing.assert_array_equal(
         np.asarray(device_actions[:, 0]),
         np.asarray([0.75, 0.0, 0.0], dtype=np.float32),
@@ -465,8 +1282,16 @@ def test_hems_step_includes_passive_net_load():
     )
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     state = state.replace(
-        demand=jnp.asarray([0.0, 2.0, 0.0], dtype=jnp.float32),
-        solar=jnp.asarray([0.0, 0.0, 1.0], dtype=jnp.float32),
+        profile_values=state.profile_values.copy(
+            {
+                "demand": state.profile_values["demand"].copy(
+                    {"demand": jnp.asarray([2.0], dtype=jnp.float32)}
+                ),
+                "solar": state.profile_values["solar"].copy(
+                    {"solar": jnp.asarray([1.0], dtype=jnp.float32)}
+                ),
+            }
+        )
     )
     actions = {"prosumer": jnp.asarray([0.0], dtype=jnp.float32)}
 
@@ -515,8 +1340,12 @@ def test_step_accounts_for_x_t_and_returns_the_next_profile_row():
     )
 
     np.testing.assert_allclose(time_step.costs.original_agent, [1.0])
-    assert float(next_state.demand[1]) == pytest.approx(9.0)
-    assert float(next_state.p_imp[0]) == pytest.approx(0.9)
+    assert float(next_state.profile_values["demand"]["demand"][0]) == pytest.approx(
+        9.0
+    )
+    assert float(
+        next_state.profile_values["agent"]["import_price"][0]
+    ) == pytest.approx(0.9)
 
 
 def test_reset_obs_keys_match_agents():
@@ -710,7 +1539,7 @@ def test_debug_rollout_uses_explicit_full_episode_time_indices():
         num_steps=episode_length,
     )
 
-    import_price = rollout["states"].p_imp[:, 0]
+    import_price = rollout["states"].profile_values["agent"]["import_price"][:, 0]
     np.testing.assert_array_equal(import_price[:3], [1.0, 2.0, 3.0])
     np.testing.assert_array_equal(
         import_price[-2:],
@@ -751,7 +1580,7 @@ def test_step_infos_use_substation_constraint_namespace():
     raw = time_step.constraints.raw_global_violations
     assert "substation" in normalised
     assert np.isfinite(float(normalised["substation"]))
-    assert len(raw) == 1
+    assert set(raw) == {"substation_kW", "network_failure_flag"}
     assert np.isfinite(float(next(iter(raw.values()))))
 
 
@@ -854,5 +1683,5 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
     }
     _, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
     assert float(
-        next(iter(time_step.constraints.raw_global_violations.values()))
+        time_step.constraints.raw_global_violations["substation_kW"]
     ) > 0.0

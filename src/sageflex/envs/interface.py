@@ -32,7 +32,13 @@ class SAGEflexEnv(Protocol):
         self,
         key: chex.PRNGKey,
         episode_step: Any,
-        init_state_arrays: tuple[chex.Array, ...] | None = None,
+    ) -> tuple[EnvState, TimeStep]: ...
+
+    def reset_from_state(
+        self,
+        key: chex.PRNGKey,
+        episode_step: Any,
+        init_state_arrays: tuple[chex.Array, ...],
     ) -> tuple[EnvState, TimeStep]: ...
 
     def step(
@@ -66,6 +72,7 @@ _ENV_LOGIC_CALLBACKS = (
     "action_spaces",
     "map_actions",
     "observation",
+    "network",
     "accounting",
     "termination",
     "transition",

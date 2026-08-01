@@ -177,10 +177,17 @@ class AgentDeviceMapping:
                 "Agent keys must match agent_names exactly; received "
                 f"{tuple(values)}."
             )
-        arrays = tuple(
-            jnp.asarray(values[name], dtype=jnp.float32)
-            for name in self.agent_names
-        )
+        arrays = []
+        for name in self.agent_names:
+            value = values[name]
+            dtype = getattr(value, "dtype", None)
+            shape = getattr(value, "shape", None)
+            if dtype != jnp.float32 or shape is None:
+                raise ValueError(
+                    f"Agent value {name!r} must be an explicit float32 array; "
+                    f"received {dtype} {shape}."
+                )
+            arrays.append(jnp.asarray(value))
         expected_shape = arrays[0].shape
         if any(array.shape != expected_shape for array in arrays[1:]):
             raise ValueError("All agent values must have the same shape.")
@@ -233,13 +240,15 @@ class AgentDeviceMapping:
         values: chex.Array,
     ) -> jnp.ndarray:
         """Scatter float32 ``(C, 1)`` actions into a zero-filled ``(D, 1)``."""
-        array = jnp.asarray(values)
         expected_shape = (self.num_controllable_devices, 1)
-        if array.dtype != jnp.float32 or array.shape != expected_shape:
+        dtype = getattr(values, "dtype", None)
+        shape = getattr(values, "shape", None)
+        if dtype != jnp.float32 or shape != expected_shape:
             raise ValueError(
                 "controllable actions must have dtype float32 and shape "
-                f"{expected_shape}; received {array.dtype} {array.shape}."
+                f"{expected_shape}; received {dtype} {shape}."
             )
+        array = jnp.asarray(values)
         return jnp.zeros(
             (self.num_devices, 1), dtype=jnp.float32
         ).at[self.controllable_device_indices].set(array)
@@ -267,17 +276,19 @@ class AgentDeviceMapping:
         name: str,
         leading_size: int,
     ) -> jnp.ndarray:
-        array = jnp.asarray(values)
+        dtype = getattr(values, "dtype", None)
+        shape = getattr(values, "shape", None)
         if (
-            array.dtype != jnp.float32
-            or array.ndim == 0
-            or array.shape[0] != leading_size
+            dtype != jnp.float32
+            or shape is None
+            or len(shape) == 0
+            or shape[0] != leading_size
         ):
             raise ValueError(
                 f"{name} must have dtype float32 and leading shape "
-                f"({leading_size}, ...); received {array.dtype} {array.shape}."
+                f"({leading_size}, ...); received {dtype} {shape}."
             )
-        return array
+        return jnp.asarray(values)
 
     def _selected_owners(
         self,
@@ -286,8 +297,9 @@ class AgentDeviceMapping:
         if device_indices is None:
             return self.device_to_agent, self.num_devices
 
-        indices = jnp.asarray(device_indices)
-        if indices.dtype != jnp.int32 or indices.ndim != 1:
+        dtype = getattr(device_indices, "dtype", None)
+        shape = getattr(device_indices, "shape", None)
+        if dtype != jnp.int32 or shape is None or len(shape) != 1:
             raise ValueError("device_indices must be a rank-one int32 array.")
         try:
             concrete_indices = np.asarray(device_indices)
@@ -303,6 +315,7 @@ class AgentDeviceMapping:
             raise ValueError(
                 "device_indices must contain unique valid device rows."
             )
+        indices = jnp.asarray(device_indices)
         return self.device_to_agent[indices], int(indices.shape[0])
 
 
@@ -326,3 +339,5 @@ class DeviceBatchPlan:
     batched_blocks: Any | None
     device_indices: jnp.ndarray  # int32 (N_batch,)
     control_positions: jnp.ndarray  # int32 (N_batch,) or empty for passive
+    # int32 (N_batch,) profile target rows, or (0,) when the spec has no schema.
+    profile_target_rows: jnp.ndarray

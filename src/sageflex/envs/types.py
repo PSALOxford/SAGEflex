@@ -8,22 +8,32 @@ before values enter a compiled reset or step function.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeAlias
 
 import chex
 from flax import struct
+from flax.core import FrozenDict
 import jax
 import numpy as np
+
+
+ProfileValues: TypeAlias = FrozenDict[
+    str,
+    FrozenDict[str, chex.Array],
+]
 
 
 @struct.dataclass
 class EnvState:
     """Minimal dynamic state shared by SAGEflex grid environments.
 
-    ``A`` is the number of agents and ``D`` is the number of physical devices.
-    Network backends inherit this class only when they need additional dynamic
-    leaves. Static horizon, penalty, and solver parameters belong to the bound
-    environment or backend, not to every vmapped state instance.
+    ``D`` is the number of physical devices. ``profile_values`` is an immutable
+    schema-named tree; every signal leaf is ``float32 (N_target,)``, where
+    ``N_target`` is exactly the number of configured consumers for that profile
+    group. Environment specialisations add typed network summaries and the
+    backend's dynamic-state PyTree when required. Static horizon, mappings,
+    penalty, and solver parameters belong to the bound environment or backend,
+    not to every vmapped state.
     """
 
     # int32 scalar: completed actions; current profile row is min(t, T - 1).
@@ -31,11 +41,7 @@ class EnvState:
     soc: chex.Array  # float32 (D,): battery state of charge
     indoor_temp: chex.Array  # float32 (D,): indoor temperature
     gen_p_prev: chex.Array  # float32 (D,): previous generator power
-    outdoor_temp: chex.Array  # float32 (D,): current outdoor temperature
-    demand: chex.Array  # float32 (D,): current passive demand
-    solar: chex.Array  # float32 (D,): current passive solar production
-    p_imp: chex.Array  # float32 (A,): current import tariff
-    p_exp: chex.Array  # float32 (A,): current export tariff
+    profile_values: ProfileValues
     user_state: Any  # fixed-structure experiment-specific PyTree
 
 
