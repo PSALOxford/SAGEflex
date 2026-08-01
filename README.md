@@ -47,32 +47,33 @@ pip install -e .
 JAX on Windows is experimental. GPU and TPU acceleration are supported only on
 Linux.
 
-## Train and evaluate
+## Train, evaluate, and see learning
 
-SAGEflex has one public command-line surface. Run the included smoke experiment
-from the repository root:
-
-```bash
-sageflex train conf/ippo_hems_smoke_2node.py
-```
-
-Training prints one authoritative run directory, for example
-`runs/20260801T120000.000000Z_ippo_hems`. Evaluate the policy selected by that
-run using only the directory:
+Run the complete CPU quickstart from the repository root:
 
 ```bash
-sageflex evaluate runs/20260801T120000.000000Z_ippo_hems
+uv run --locked --no-dev python docs/quickstart.py
 ```
 
-The equivalent Python quickstart is deliberately small:
+It trains a real IPPO policy, selects a checkpoint on validation episodes,
+evaluates the selected policy on the untouched test split, and saves a
+`learning.png` comparison of cost and constraint outcomes in the authoritative
+run directory. The example exposes the observed cost--constraint trade-off; it
+does not present lower cost alone as a safe policy. The equivalent Python
+workflow remains deliberately small:
 
 ```python
 import sageflex
+from sageflex.viz import plot_run_costs
 
-config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
+config = sageflex.load_config("conf/ippo_hems_quickstart.py")
 result = sageflex.train(config)
 sageflex.evaluate(result.run_dir)
+plot_run_costs(result.run_dir)
 ```
+
+Use `sageflex train conf/ippo_hems_smoke_2node.py` for the one-update
+cross-platform smoke check rather than the learning demonstration.
 
 The run bundle contains the resolved config, portable dataset identity, source
 and callable provenance, exact resumable checkpoints, inference-only policies,

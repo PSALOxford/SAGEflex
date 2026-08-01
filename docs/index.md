@@ -65,24 +65,31 @@ SAGEflex is under active development. APIs, environments, and experiment configu
 
 ## Quickstart
 
-After {doc}`installation`, train the bundled CPU smoke experiment:
+After {doc}`installation`, run the bundled CPU quickstart:
 
 ```bash
-sageflex train conf/ippo_hems_smoke_2node.py
+uv run --locked --no-dev python docs/quickstart.py
 ```
 
-The Python entry returns the same run directory and evaluates it directly:
+The script trains a real IPPO policy, selects checkpoints on held-out
+validation episodes, evaluates the selected policy on the untouched test split,
+and saves `learning.png` beside the run artifacts. The Python workflow is:
 
 ```{literalinclude} quickstart.py
 :language: python
 ```
 
-Training validates the configured dataset before JAX compilation and writes
-an authoritative versioned bundle under `runs/`. The final console line is the
-run directory; pass that directory to evaluation:
+The figure shows training cost, every validation candidate, the checkpoint
+selected without looking at test data, and that policy's validation/test
+constraint frequencies. Cost and constraint outcomes stay side by side so the
+example presents the trade-off rather than treating lower cost as sufficient.
+Training validates the configured dataset before JAX compilation and writes an
+authoritative versioned bundle under `runs/`.
+
+For the minimal cross-platform CI smoke rather than the learning demonstration:
 
 ```bash
-sageflex evaluate runs/<run>
+sageflex train conf/ippo_hems_smoke_2node.py
 ```
 
 The run bundle records the resolved experiment, source and dataset identities,
