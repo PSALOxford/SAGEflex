@@ -46,7 +46,7 @@ assert not loaded, loaded
     )
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
-    assert "{train,evaluate}" in result.stdout
+    assert "{train,evaluate,sweep,sync}" in result.stdout
 
 
 def test_project_installs_the_sageflex_command():
@@ -75,17 +75,16 @@ def test_train_command_loads_config_and_calls_shared_runner(monkeypatch):
 
     cli.main(["train", "conf/example.py"])
 
-    assert calls == [(config, {"config_path": "conf/example.py"})]
+    assert calls == [
+        (
+            config,
+            {"config_path": "conf/example.py", "resume_from": None},
+        )
+    ]
 
 
 def test_evaluate_command_forwards_public_options(monkeypatch):
-    config = object()
     calls = []
-    monkeypatch.setitem(
-        sys.modules,
-        "sageflex.utils.config_loader",
-        _module("sageflex.utils.config_loader", load_config=lambda path: config),
-    )
     monkeypatch.setitem(
         sys.modules,
         "sageflex.experiments.evaluation",
@@ -98,29 +97,65 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
     cli.main(
         [
             "evaluate",
-            "conf/example.py",
-            "--model",
-            "model.msgpack",
-            "--data-idx",
+            "runs/example",
+            "--seeds",
             "3",
-            "--force-random-policy",
+            "7",
+            "--mode",
+            "chronological_carry",
+            "--max-episodes",
+            "2",
+            "--stochastic",
         ]
     )
 
     assert calls == [
         (
-            config,
+            "runs/example",
             {
-                "config_path": "conf/example.py",
-                "model_path": "model.msgpack",
-                "data_idx": 3,
-                "force_random_policy": True,
+                "evaluation_seeds": [3, 7],
+                "mode": "chronological_carry",
+                "deterministic": False,
+                "max_episodes": 2,
+                "data_path": None,
             },
         )
     ]
 
 
-def test_public_python_train_and_evaluate_are_lazy(monkeypatch):
+def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch):
+    calls = []
+    monkeypatch.setitem(
+        sys.modules,
+        "sageflex.experiments.sweep_runner",
+        _module(
+            "sageflex.experiments.sweep_runner",
+            run_sweep_file=lambda value, **kwargs: calls.append((value, kwargs)),
+        ),
+    )
+
+    cli.main(
+        [
+            "sweep",
+            "conf/sweep.py",
+            "--output",
+            "sweeps/example",
+            "--no-final-evaluation",
+        ]
+    )
+
+    assert calls == [
+        (
+            "conf/sweep.py",
+            {
+                "output_directory": "sweeps/example",
+                "final_evaluation": False,
+            },
+        )
+    ]
+
+
+def test_public_python_train_evaluate_and_sweep_are_lazy(monkeypatch):
     config = object()
     calls = []
     monkeypatch.setitem(
@@ -128,7 +163,19 @@ def test_public_python_train_and_evaluate_are_lazy(monkeypatch):
         "sageflex.experiments.training",
         _module(
             "sageflex.experiments.training",
-            run_training=lambda value: calls.append(("train", value, {})),
+            run_training=lambda value, **kwargs: calls.append(
+                ("train", value, kwargs)
+            ),
+        ),
+    )
+    monkeypatch.setitem(
+        sys.modules,
+        "sageflex.experiments.sweep_runner",
+        _module(
+            "sageflex.experiments.sweep_runner",
+            run_sweep_file=lambda value, **kwargs: calls.append(
+                ("sweep", value, kwargs)
+            ),
         ),
     )
     monkeypatch.setitem(
@@ -143,26 +190,50 @@ def test_public_python_train_and_evaluate_are_lazy(monkeypatch):
     )
 
     sageflex.train(config)
-    sageflex.evaluate(config, model_path="model.msgpack", data_idx=2)
+    sageflex.evaluate(
+        "runs/example",
+        evaluation_seeds=(4,),
+        max_episodes=2,
+    )
+    sageflex.sweep("conf/sweep.py", output_directory="sweeps/example")
 
     assert calls == [
-        ("train", config, {}),
+        (
+            "train",
+            config,
+            {"config_path": None, "resume_from": None},
+        ),
         (
             "evaluate",
-            config,
+            "runs/example",
             {
-                "model_path": "model.msgpack",
-                "data_idx": 2,
-                "force_random_policy": False,
+                "evaluation_seeds": (4,),
+                "mode": "independent",
+                "deterministic": True,
+                "max_episodes": 2,
+                "data_path": None,
+            },
+        ),
+        (
+            "sweep",
+            "conf/sweep.py",
+            {
+                "output_directory": "sweeps/example",
+                "final_evaluation": True,
             },
         ),
     ]
 
 
-@pytest.mark.parametrize("command", ["train", "evaluate"])
 @pytest.mark.parametrize(
-    "obsolete_flag",
-    ["--data-path", "--validation", "--episode-provider"],
+    ("command", "obsolete_flag"),
+    [
+        ("train", "--data-path"),
+        ("train", "--validation"),
+        ("train", "--episode-provider"),
+        ("evaluate", "--validation"),
+        ("evaluate", "--episode-provider"),
+    ],
 )
 def test_public_commands_reject_obsolete_flags(command: str, obsolete_flag: str):
     with pytest.raises(SystemExit) as exc_info:

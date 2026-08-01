@@ -19,27 +19,79 @@ def build_parser() -> argparse.ArgumentParser:
         help="Train one experiment from a Python config.",
     )
     train_parser.add_argument("config", help="Path to the Python config file.")
+    train_parser.add_argument(
+        "--resume",
+        default=None,
+        help="Existing run directory containing a resumable checkpoint.",
+    )
 
     evaluate_parser = commands.add_parser(
         "evaluate",
-        help="Evaluate one model on held-out episodes.",
+        help="Evaluate the selected policy from one run directory.",
     )
-    evaluate_parser.add_argument("config", help="Path to the training config.")
+    evaluate_parser.add_argument("run_dir", help="Versioned training run directory.")
     evaluate_parser.add_argument(
-        "--model",
-        default=None,
-        help="Checkpoint path; defaults to the path derived from the config.",
-    )
-    evaluate_parser.add_argument(
-        "--data-idx",
+        "--seeds",
         type=int,
-        default=0,
-        help="Held-out episode index used for the rollout plot.",
+        nargs="+",
+        default=None,
+        help="Evaluation seeds; defaults to the seed recorded by the config.",
     )
     evaluate_parser.add_argument(
-        "--force-random-policy",
+        "--mode",
+        choices=("independent", "chronological_carry"),
+        default="independent",
+        help="Episode reset/carry protocol.",
+    )
+    evaluate_parser.add_argument(
+        "--max-episodes",
+        type=int,
+        default=None,
+        help="Optional positive test-episode limit.",
+    )
+    evaluate_parser.add_argument(
+        "--data-path",
+        default=None,
+        help=(
+            "Dataset directory when the run's recorded machine-local path is "
+            "unavailable; content identity is still verified."
+        ),
+    )
+    evaluate_parser.add_argument(
+        "--stochastic",
         action="store_true",
-        help="Evaluate randomly initialized policy parameters.",
+        help="Sample policy actions instead of using deterministic actions.",
+    )
+
+    sweep_parser = commands.add_parser(
+        "sweep",
+        help="Run or resume a validation-selected local sweep.",
+    )
+    sweep_parser.add_argument(
+        "spec",
+        help="Python file defining one SweepSpec named 'sweep'.",
+    )
+    sweep_parser.add_argument(
+        "--output",
+        default=None,
+        help="Sweep directory; reuse the same path to resume.",
+    )
+    sweep_parser.add_argument(
+        "--no-final-evaluation",
+        action="store_true",
+        help="Lock validation selection without opening selected test splits.",
+    )
+
+    sync_parser = commands.add_parser(
+        "sync",
+        help="Synchronize a completed offline tracking mirror.",
+    )
+    sync_parser.add_argument("path", help="Run or sweep directory.")
+    sync_parser.add_argument(
+        "--wandb",
+        action="store_true",
+        required=True,
+        help="Synchronize the recorded offline W&B run.",
     )
     return parser
 
@@ -47,23 +99,43 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> None:
     """Parse one command and import its numerical implementation lazily."""
     args = build_parser().parse_args(argv)
-    from sageflex.utils.config_loader import load_config
-
-    config = load_config(args.config)
     if args.command == "train":
+        from sageflex.utils.config_loader import load_config
         from sageflex.experiments.training import run_training
 
-        run_training(config, config_path=args.config)
+        config = load_config(args.config)
+        run_training(
+            config,
+            config_path=args.config,
+            resume_from=args.resume,
+        )
+        return
+
+    if args.command == "sync":
+        from sageflex.experiments.tracking import sync_wandb
+
+        sync_wandb(args.path)
+        return
+
+    if args.command == "sweep":
+        from sageflex.experiments.sweep_runner import run_sweep_file
+
+        run_sweep_file(
+            args.spec,
+            output_directory=args.output,
+            final_evaluation=not args.no_final_evaluation,
+        )
         return
 
     from sageflex.experiments.evaluation import run_evaluation
 
     run_evaluation(
-        config,
-        config_path=args.config,
-        model_path=args.model,
-        data_idx=args.data_idx,
-        force_random_policy=args.force_random_policy,
+        args.run_dir,
+        evaluation_seeds=args.seeds,
+        mode=args.mode,
+        deterministic=not args.stochastic,
+        max_episodes=args.max_episodes,
+        data_path=args.data_path,
     )
 
 

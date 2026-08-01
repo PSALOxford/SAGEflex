@@ -13,33 +13,78 @@ def load_config(config_path: str | PathLike[str]) -> Any:
     return _load_config(config_path)
 
 
-def make_env(config: Any, *, mode: str) -> Any:
+def make_env(config: Any, *, mode: str, episode_provider: Any) -> Any:
     """Build one configured environment for training or evaluation."""
     from sageflex.envs.registry import make_env as _make_env
 
-    return _make_env(config, mode=mode)
+    return _make_env(
+        config,
+        mode=mode,
+        episode_provider=episode_provider,
+    )
 
 
-def train(config: Any) -> None:
+def build_experiment(
+    config: Any,
+    *,
+    purpose: str,
+    data_path: str | PathLike[str] | None = None,
+) -> Any:
+    """Build one context-managed runtime without mutating ``config``."""
+    from sageflex.experiments.runtime import build_experiment as _build
+
+    return _build(config, purpose=purpose, data_path=data_path)
+
+
+def train(
+    config: Any,
+    *,
+    config_path: str | None = None,
+    resume_from: str | None = None,
+) -> Any:
     """Train one already-loaded experiment configuration."""
     from sageflex.experiments.training import run_training
 
-    run_training(config)
+    return run_training(
+        config,
+        config_path=config_path,
+        resume_from=resume_from,
+    )
 
 
 def evaluate(
-    config: Any,
+    run_dir: str | PathLike[str],
     *,
-    model_path: str | None = None,
-    data_idx: int = 0,
-    force_random_policy: bool = False,
-) -> None:
-    """Evaluate one already-loaded experiment configuration."""
+    evaluation_seeds: tuple[int, ...] | None = None,
+    mode: str = "independent",
+    deterministic: bool = True,
+    max_episodes: int | None = None,
+    data_path: str | PathLike[str] | None = None,
+) -> Any:
+    """Evaluate the validation-selected policy in one run directory."""
     from sageflex.experiments.evaluation import run_evaluation
 
-    run_evaluation(
-        config,
-        model_path=model_path,
-        data_idx=data_idx,
-        force_random_policy=force_random_policy,
+    return run_evaluation(
+        run_dir,
+        evaluation_seeds=evaluation_seeds,
+        mode=mode,
+        deterministic=deterministic,
+        max_episodes=max_episodes,
+        data_path=data_path,
+    )
+
+
+def sweep(
+    spec_path: str | PathLike[str],
+    *,
+    output_directory: str | PathLike[str] | None = None,
+    final_evaluation: bool = True,
+) -> Any:
+    """Run or resume a local validation-selected sweep."""
+    from sageflex.experiments.sweep_runner import run_sweep_file
+
+    return run_sweep_file(
+        spec_path,
+        output_directory=output_directory,
+        final_evaluation=final_evaluation,
     )
