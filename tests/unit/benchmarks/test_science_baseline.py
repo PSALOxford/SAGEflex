@@ -954,6 +954,26 @@ def test_exporter_rejects_any_network_failure(tmp_path):
         _export(bundle)
 
 
+def test_exporter_rejects_any_component_solver_failure(tmp_path):
+    bundle = _make_sweep_bundle(tmp_path)
+    evaluation = (
+        bundle
+        / "final_runs"
+        / "final-candidate-0000-pilot-seed-3"
+        / "evaluation.json"
+    )
+
+    def add_failed_component_solver(document):
+        solver = dict(document["aggregate"]["solvers"]["network"])
+        solver.update(failure_count=1, failure_frequency=0.01)
+        document["aggregate"]["solvers"]["distribution"] = solver
+
+    _mutate_json(evaluation, add_failed_component_solver)
+
+    with pytest.raises(ValueError, match="distribution solver failure"):
+        _export(bundle)
+
+
 def test_exporter_rejects_lockfile_deviations(tmp_path):
     bundle = _make_sweep_bundle(tmp_path)
     metadata = bundle / "final_runs" / "final-candidate-0000-pilot-seed-3" / "metadata.json"

@@ -479,17 +479,29 @@ def _network_kpis(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     try:
         network_failure = aggregate["global_constraints"]["network_failure"]
-        solver = aggregate["solvers"]["network"]
+        solvers = aggregate["solvers"]
+        solver = solvers["network"]
     except (KeyError, TypeError) as error:
         raise ValueError(f"{label} has no network-failure/solver KPIs.") from error
-    if not isinstance(network_failure, dict) or not isinstance(solver, dict):
+    if (
+        not isinstance(network_failure, dict)
+        or not isinstance(solvers, dict)
+        or not all(isinstance(value, dict) for value in solvers.values())
+    ):
         raise ValueError(f"{label} has invalid network-failure/solver KPIs.")
     for name in ("violation_events", "frequency", magnitude_name):
         if network_failure.get(name) != 0:
             raise ValueError(f"{label} contains a network failure ({name}).")
-    for name in ("failure_count", "failure_frequency", "nonfinite_residual_count"):
-        if solver.get(name) != 0:
-            raise ValueError(f"{label} contains a network solver failure ({name}).")
+    for solver_name, solver_values in solvers.items():
+        for name in (
+            "failure_count",
+            "failure_frequency",
+            "nonfinite_residual_count",
+        ):
+            if solver_values.get(name) != 0:
+                raise ValueError(
+                    f"{label} contains a {solver_name} solver failure ({name})."
+                )
     return dict(network_failure), dict(solver)
 
 
