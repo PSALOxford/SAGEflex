@@ -255,12 +255,11 @@ returned. All later mirror calls queue behind pending work so their W&B step
 order cannot change. Missing dependencies, online credentials, or a failure to
 initialize the requested sink fail explicitly; the mode never silently changes.
 
-## Deferred authenticated W&B sync
+## Optional authenticated W&B sync
 
 The commands in this section send experiment summaries to an external service.
-They are intentionally **not executed or tested while SAGEflex remains internal
-research software**. Use them only after the project owner explicitly approves
-external disclosure for the repository and the selected experiment.
+They are not part of normal credential-free CI. Run them explicitly from an
+authenticated account when the selected experiment is intended to be mirrored.
 
 After an offline run completes, authenticate and synchronize it:
 

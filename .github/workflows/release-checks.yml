@@ -1,4 +1,4 @@
-name: Internal release checks
+name: Release checks
 
 on:
   workflow_dispatch:

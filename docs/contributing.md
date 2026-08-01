@@ -195,15 +195,11 @@ The port can be overridden with the `PORT` environment variable:
 PORT=9000 ./ci/preview_docs.sh
 ```
 
-## Internal release readiness
+## Release readiness
 
-SAGEflex is currently internal research software. Do not push a release tag,
-create a public release, upload a distribution, or synchronize an experiment
-to an external service unless the project owner gives explicit authorization.
-
-The `Internal release checks` workflow and the equivalent local commands only
-test and build the package. They have no publish job, artifact-upload step, or
-package-index credentials:
+The `Release checks` workflow and the equivalent local commands validate a
+candidate without publishing it. They have no package-index credentials,
+release creation step, or artifact upload:
 
 ```shell
 bash ci/tests.sh
@@ -211,12 +207,12 @@ uv build
 ```
 
 Keep the version in `pyproject.toml` and `docs/conf.py` aligned when preparing a
-local candidate. Public release instructions will be added only when the
-repository is approved for publication.
+candidate. Creating a tag, release, or package upload is a separate explicit
+maintainer action, so running verification cannot publish by accident.
 
 `CITATION.cff`, `CHANGELOG.md`, contribution templates, and
-{doc}`newcomer-issue-drafts` are local readiness material. Their presence does
-not authorize creating an online issue, tag, release, package, or tracking run.
+{doc}`newcomer-issue-drafts` provide the source material for a release and its
+follow-up contributor work.
 
 ## Updating dependencies
 

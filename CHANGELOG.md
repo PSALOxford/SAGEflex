@@ -1,8 +1,7 @@
 # Changelog
 
-All notable changes to SAGEflex will be documented here. The project has not
-published a versioned release; entries remain under `Unreleased` until the
-project owner explicitly authorizes publication.
+All notable changes to SAGEflex will be documented here. Entries remain under
+`Unreleased` until a maintainer cuts a versioned release.
 
 ## Unreleased
 
@@ -25,5 +24,5 @@ project owner explicitly authorizes publication.
 
 ### Security
 
-- Removed package-publishing workflows and artifact uploads while SAGEflex is
-  internal research software.
+- Kept release creation, package upload, and external experiment synchronization
+  as explicit maintainer or operator actions rather than side effects of CI.
