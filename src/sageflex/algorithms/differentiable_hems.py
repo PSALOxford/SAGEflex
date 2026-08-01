@@ -107,7 +107,7 @@ class DifferentiableHEMSPolicyConfig:
 class DifferentiableHEMSLearnerState:
     """Direct action parameters and deterministic learner progress."""
 
-    action_logits: jax.Array  # float32 (A, D)
+    action_logits: jax.Array  # float32 (A, C)
     rng: jax.Array  # uint32 (2,)
     update_count: jax.Array  # int32 scalar
 
@@ -116,7 +116,7 @@ class DifferentiableHEMSLearnerState:
 class DifferentiableHEMSPolicy:
     """Stateless constant-action policy exported by the example learner."""
 
-    action_logits: jax.Array  # float32 (A, D)
+    action_logits: jax.Array  # float32 (A, C)
     agent_names: tuple[str, ...] = struct.field(pytree_node=False)
     info_names: ClassVar[tuple[str, ...]] = ()
 
@@ -289,12 +289,19 @@ class DifferentiableHEMSLearner:
             update_count=jnp.asarray(0, dtype=jnp.int32),
         )
 
-    def _objective(
+    def rollout_totals(
         self,
         action_logits: jax.Array,
         episode_batch: EpisodeBatch,
         key: jax.Array,
-    ) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
+    ) -> tuple[jax.Array, jax.Array]:
+        """Sum one rollout's rewards and raw margins without breaking gradients.
+
+        ``action_logits`` is float32 ``(A, C)``. Its tanh-mapped action is held
+        constant over all ``T`` profile steps. The result is one float32 reward
+        scalar and float32 margin sums ``(M,)`` in agent-then-global raw-name
+        order.
+        """
         reset_key, rollout_key = jax.random.split(key)
         initial_step = jax.tree.map(
             lambda values: values[0],
@@ -305,7 +312,7 @@ class DifferentiableHEMSLearner:
             initial_step,
             self.initial_state_arrays,
         )
-        actions = jnp.tanh(action_logits).astype(jnp.float32)  # float32 (A, D)
+        actions = jnp.tanh(action_logits).astype(jnp.float32)  # float32 (A, C)
         actions_by_agent = actions_to_env_dict(
             self.metadata.agent_names,
             actions,
@@ -356,6 +363,19 @@ class DifferentiableHEMSLearner:
         )
         reward_sum = jnp.sum(step_rewards, dtype=jnp.float32)
         margin_sums = jnp.sum(step_margins, axis=0, dtype=jnp.float32)
+        return reward_sum, margin_sums
+
+    def _objective(
+        self,
+        action_logits: jax.Array,
+        episode_batch: EpisodeBatch,
+        key: jax.Array,
+    ) -> tuple[jax.Array, tuple[jax.Array, jax.Array]]:
+        reward_sum, margin_sums = self.rollout_totals(
+            action_logits,
+            episode_batch,
+            key,
+        )
         loss = (
             -self.reward_coefficient * reward_sum
             + jnp.dot(self.margin_coefficients, margin_sums)

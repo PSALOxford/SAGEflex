@@ -38,6 +38,24 @@ def test_direct_gradient_learner_uses_finite_raw_margin_gradients() -> None:
     learner_state = learner.init(jax.random.PRNGKey(0))
     episode_batch = next(iter(env.episode_provider))
 
+    def certified_outputs(logits):
+        reward_sum, margin_sums = learner.rollout_totals(
+            logits,
+            episode_batch,
+            jax.random.PRNGKey(1),
+        )
+        return jnp.concatenate((reward_sum[None], margin_sums))
+
+    probe_logits = jnp.asarray([[0.1, -0.6, 0.0]], dtype=jnp.float32)
+    outputs = certified_outputs(probe_logits)
+    output_jacobian = jax.jacrev(certified_outputs)(probe_logits)
+    assert outputs.shape == (7,)
+    assert outputs.dtype == jnp.float32
+    assert output_jacobian.shape == (7, 1, 3)
+    assert output_jacobian.dtype == jnp.float32
+    assert bool(jnp.all(jnp.isfinite(output_jacobian)))
+    assert bool(jnp.all(jnp.linalg.norm(output_jacobian, axis=(1, 2)) > 0.0))
+
     gradients = jax.grad(
         lambda logits: learner._objective(
             logits,
