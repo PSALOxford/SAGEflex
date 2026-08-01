@@ -129,15 +129,7 @@ def run_evaluation(
                 deterministic=deterministic,
             )
     except BaseException as error:
-        bundle.update_details(
-            {
-                "last_evaluation": {
-                    "status": "failed",
-                    "failure_stage": failure_stage,
-                    "error_type": type(error).__name__,
-                }
-            }
-        )
+        _record_evaluation_failure(bundle, failure_stage, error)
         raise
 
     try:
@@ -172,15 +164,7 @@ def run_evaluation(
                 )
             report = existing_report
     except BaseException as error:
-        bundle.update_details(
-            {
-                "last_evaluation": {
-                    "status": "failed",
-                    "failure_stage": failure_stage,
-                    "error_type": type(error).__name__,
-                }
-            }
-        )
+        _record_evaluation_failure(bundle, failure_stage, error)
         raise
     try:
         tracking_state = json.loads(
@@ -196,15 +180,7 @@ def run_evaluation(
             resolved_config=resolved_config_document(config),
         )
     except BaseException as error:
-        bundle.update_details(
-            {
-                "last_evaluation": {
-                    "status": "failed",
-                    "failure_stage": "tracking_setup",
-                    "error_type": type(error).__name__,
-                }
-            }
-        )
+        _record_evaluation_failure(bundle, "tracking_setup", error)
         raise
 
     failure_stage = "metric_publication"
@@ -281,15 +257,11 @@ def run_evaluation(
             }
         )
     except BaseException as error:
-        bundle.update_details(
-            {
-                "last_evaluation": {
-                    "status": "failed",
-                    "failure_stage": failure_stage,
-                    "error_type": type(error).__name__,
-                    "evaluation_id": evaluation_id,
-                }
-            }
+        _record_evaluation_failure(
+            bundle,
+            failure_stage,
+            error,
+            evaluation_id=evaluation_id,
         )
         raise
     finally:
@@ -301,6 +273,24 @@ def run_evaluation(
     )
     print(f"Report: {bundle.path / report_relative_path}")
     return result
+
+
+def _record_evaluation_failure(
+    bundle: RunBundle,
+    failure_stage: str,
+    error: BaseException,
+    *,
+    evaluation_id: str | None = None,
+) -> None:
+    """Record one consistent failure summary without hiding the exception."""
+    failure = {
+        "status": "failed",
+        "failure_stage": failure_stage,
+        "error_type": type(error).__name__,
+    }
+    if evaluation_id is not None:
+        failure["evaluation_id"] = evaluation_id
+    bundle.update_details({"last_evaluation": failure})
 
 
 def _evaluation_protocol(
