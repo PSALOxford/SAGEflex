@@ -640,7 +640,7 @@ def test_non_reconstructable_callable_is_recorded_without_blocking_training(
         scenarios=object(),
         resolved=SimpleNamespace(
             algorithm=SimpleNamespace(capabilities=object()),
-            config=object(),
+            config=SimpleNamespace(episodes_per_batch=8),
             config_path=None,
         ),
     )
