@@ -4,8 +4,17 @@ These measurements guard architectural work against hidden import, compilation,
 throughput, or memory regressions. They are reproducibility records, not a
 hardware leaderboard.
 
-Each JSON bundle conforms to `baseline.schema.json` and records the source
-commit, dirty-worktree state, machine, exact command, and separate metrics for:
+Each JSON bundle conforms to `baseline.schema.json`. Historical v0.1 records
+remain valid under their frozen contract. New v0.2 runtime records additionally
+require the exact core and accelerator package versions, lockfile identity and
+deviations, JAX platform and sole visible device, compilation and allocator
+environment, source commit, tracked config, portable dataset identity, validated
+run identity, machine, canonical replay command, and a canonical SHA over a
+privacy-sanitized copy of the RunBundle core evidence plus benchmark-only timing
+and memory evidence. The host name is omitted and the dataset's local path is
+stored relative to the repository; identity-bearing scientific content is
+unchanged. This makes a record self-consistent and reconstructable; it is not a
+signed or externally attested result. Separate metrics cover:
 
 - cold import time and peak resident set size (RSS);
 - JIT compilation and steady-state training time;
@@ -23,7 +32,9 @@ without expanding shared profiles to every configured device.
 Measure a cold import in a fresh child process:
 
 ```bash
-uv run python benchmarks/architecture/benchmark_runtime.py import \
+uv run --isolated --locked python \
+  benchmarks/architecture/benchmark_runtime.py import \
+  --label "SAGEflex cold import" \
   --output /tmp/sageflex-import.json
 ```
 
@@ -31,38 +42,91 @@ Measure the current HEMS training script in the benchmark process so JAX
 allocator statistics can be read before that process exits:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 uv run python \
+CUDA_VISIBLE_DEVICES=0 CUDA_CACHE_DISABLE=1 \
+JAX_ENABLE_COMPILATION_CACHE=false \
+uv run --isolated --locked --extra cuda12 python \
   benchmarks/architecture/benchmark_runtime.py runtime \
-  --output /tmp/sageflex-hems.json \
+  --accelerator cuda12 \
+  --profile-cache-state cold \
+  --label "GPU HEMS, 500 updates" \
+  --output benchmarks/architecture/baselines/phase7-gpu-hems.json \
   conf/ippo_hems.py
 ```
 
 The runtime command forwards training output to stderr and writes only JSON to
-stdout (and to `--output`, when supplied). It reads the actual batch size,
-environment steps per update, and update count printed by the IPPO trainer, so
-throughput cannot be inflated by separate hand-entered workload counts. It
-captures exact
-`compact_bytes` and `episode_batch_bytes` directly from the episode provider;
+stdout and `--output`. It reads the actual batch size, environment steps per
+update, completed update count, and sample count from the validated run bundle,
+so throughput cannot be inflated by separate hand-entered workload counts. It
+captures exact `compact_bytes` and `episode_batch_bytes` directly from the episode provider;
 it does not reverse rounded MiB text from the log.
 
+The compile timer starts after the first Grain batch is fetched and includes
+its transfer plus the first compiled update. Steady time includes later Grain
+batch retrieval, transfer, and learner execution, but excludes validation and
+artifact publication. Wall time includes data/environment construction,
+compilation, training, validation, and local artifact writes; outer `uv`
+environment setup is outside the benchmark process.
+
 Peak RSS uses the POSIX `resource` API and is normalized to KiB on Linux and
-macOS. GPU memory comes from `jax.devices()[index].memory_stats()` after the
-training run. If the backend does not expose `peak_bytes_in_use`,
+macOS. GPU memory comes from the sole visible JAX device's `memory_stats()`
+after the training run. If the backend does not expose `peak_bytes_in_use`,
 `peak_bytes_reserved`, and `bytes_limit`, the JSON marks the metric
 `unavailable` with a reason instead of inventing a value.
 
 For a CPU smoke run, set `JAX_PLATFORMS=cpu` and use the one-update smoke config:
 
 ```bash
-JAX_PLATFORMS=cpu uv run python \
+JAX_ENABLE_COMPILATION_CACHE=false JAX_PLATFORMS=cpu \
+uv run --isolated --locked python \
   benchmarks/architecture/benchmark_runtime.py runtime \
-  --output /tmp/sageflex-cpu-smoke.json \
+  --accelerator cpu \
+  --profile-cache-state cold \
+  --label "CPU HEMS smoke" \
+  --output benchmarks/architecture/baselines/phase7-cpu-hems.json \
   conf/ippo_hems_smoke_2node.py
 ```
 
-Run from a clean checkout when producing a release baseline. A dirty record is
-valid for development archaeology, but it cannot identify all measured source
-from the commit hash alone.
+The runtime recorder fails before training unless the checkout is clean, the
+config is tracked by that commit, the output is under the baseline directory,
+`tracking_mode` is `disabled`, every required manifest/CSV source is a regular
+file tracked by the same commit, the dataset digest matches those committed
+bytes, source callables are reconstructable, and the sole JAX device has
+`id=0` and `process_index=0`. It also rejects `PYTHONPATH`, persistent caches,
+external PJRT or `LD_`/`DYLD_` dynamic-loader overrides, and unknown controls
+under the guarded JAX, XLA, CUDA, PJRT, BLAS/threading, NVIDIA, cuDNN, NCCL,
+ROCm/HIP, and TensorFlow runtime prefixes. CUDA replay includes its required
+project extra explicitly. Canonical commands clear every known captured and
+forbidden runtime variable before replaying the recorded values; the preflight
+rejects any additional guarded variable.
+
+`--profile-cache-state cold` redirects the OS user cache to a fresh temporary
+directory before importing SAGEflex. The benchmark requires
+`profile_cache_hit=false`, includes CSV validation and cache publication in wall
+time, removes only its temporary directory, and never reads or deletes the
+user's persistent profile cache.
+
+Each measured record must start in a clean worktree. To collect multiple records
+for one table, use separate clean worktrees at the same commit and copy their
+JSON files to the same repository-relative baseline paths before rendering.
+
+After recording clean v0.2 CPU and GPU runs, generate the benchmark table and its
+verbatim replay commands directly from the JSON argument vectors:
+
+```bash
+uv run --isolated --locked python \
+  benchmarks/architecture/render_benchmark_docs.py \
+  benchmarks/architecture/baselines/<cpu-record>.json \
+  benchmarks/architecture/baselines/<gpu-record>.json \
+  --output docs/benchmarks.md
+```
+
+The renderer rejects v0.1 input, dirty evidence, mixed commits or lockfiles,
+lockfile deviations, non-canonical commands, evidence/config paths outside the
+repository, and hashes that disagree with the tracked lock, config, manifest,
+or required CSV files. It re-derives displayed workload and metrics from the
+hash-bound RunBundle evidence instead of trusting the top-level readable
+copies. Historical records are not rewritten with versions that they did not
+capture.
 
 ## Checked-in baseline
 

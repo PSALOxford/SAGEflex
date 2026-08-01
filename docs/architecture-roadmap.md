@@ -31,17 +31,28 @@ or learning code behind deep abstraction layers.
 
 ```{mermaid}
 flowchart LR
-    C[ExperimentConfig] --> B[Python build layer]
-    M[Dataset manifest] --> B
-    B --> S[ScenarioSource]
-    B --> E[JAX environment kernel]
-    S -->|float32 episode steps| E
-    E --> D[Typed device batches]
-    D --> N[NetworkBackend]
-    N --> L[EnvLogic]
-    E <--> A[Compiled learner chunk]
-    A <--> R[Python runner]
-    R --> O[Versioned run bundle]
+    C[Python experiment config] --> B[build_experiment]
+    M[Profile manifest and CSV sources] --> V[Manifest / source / cache]
+    V --> G[GrainEpisodeProvider]
+    R[Training / evaluation / sweep runner] --> B
+    B --> X[ExperimentRuntime]
+    G --> X
+    X --> A[Training Learner]
+    R --> P[Load evaluation Policy]
+    X -->|EnvMetadata| P
+    X --> K[EnvState + TimeStep kernel]
+    B --> L[Static EnvLogic]
+    L --> K
+    G -->|float32 B x P_group x T batches| A
+    A <--> K
+    G -->|evaluation episode batch| K
+    P <--> K
+    K --> D[Exact-size typed device batches]
+    D --> N[Build-time NetworkBackend]
+    N --> K
+    A --> R
+    P --> R
+    R --> O[Versioned local run bundle]
 ```
 
 The execution order is intentionally asymmetric: configuration, discovery,

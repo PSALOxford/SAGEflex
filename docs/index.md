@@ -124,6 +124,7 @@ tutorials/index
 :hidden:
 
 contributing
+benchmarks
 architecture-roadmap
 api-stability
 custom-network-backend
