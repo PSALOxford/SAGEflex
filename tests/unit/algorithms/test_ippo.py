@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,14 +10,14 @@ import optax
 import pytest
 
 from sageflex.algorithms.ippo import (
+    IPPO_ENTRY,
+    IPPOLearner,
     IPPORolloutState,
     IPPOPolicy,
-    IPPOTrainer,
     TrainingConfig,
-    apply_policy,
-    build_policy_network,
-    init_policy_params,
+    _apply_policy,
 )
+from sageflex.algorithms.api import build_env_metadata
 from sageflex.algorithms.util import (
     episode_next_time_indices,
     slice_episode_step,
@@ -28,7 +29,7 @@ from sageflex.envs import make_env
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
 from sageflex.types import Transition
-from sageflex.utils.artifacts import load_model, save_model
+from sageflex.utils.artifacts import save_model
 
 
 EXAMPLE_DEVICE_DATA = Path("src/sageflex/data/envs/example_device_data")
@@ -179,7 +180,7 @@ def test_episode_next_time_indices_respect_rollout_and_episode_lengths() -> None
 
 
 def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
-    trainer = object.__new__(IPPOTrainer)
+    trainer = object.__new__(IPPOLearner)
     trainer.config = SimpleNamespace(
         action_type="continuous",
         episodes_per_batch=2,
@@ -296,7 +297,7 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
 
 
 def test_ippo_masked_loss_is_unchanged_by_early_termination_filler() -> None:
-    trainer = object.__new__(IPPOTrainer)
+    trainer = object.__new__(IPPOLearner)
     trainer.network = _ScalarPolicy()
     trainer.is_discrete = False
     trainer.config = SimpleNamespace(
@@ -343,7 +344,7 @@ def test_ippo_masked_loss_is_unchanged_by_early_termination_filler() -> None:
 
 
 def test_empty_minibatch_preserves_adam_momentum_and_parameters() -> None:
-    trainer = object.__new__(IPPOTrainer)
+    trainer = object.__new__(IPPOLearner)
     trainer.network = _ParametricScalarPolicy()
     trainer.is_discrete = False
     trainer.num_agents = 1
@@ -432,7 +433,7 @@ def test_ippo_continuous_policy_and_sampling_stay_float32_with_x64_enabled() -> 
 
 
 def test_ippo_discrete_sampling_stays_int32_with_x64_enabled() -> None:
-    trainer = object.__new__(IPPOTrainer)
+    trainer = object.__new__(IPPOLearner)
     trainer.is_discrete = True
     logits = jnp.zeros((2, 3, 1, 5), dtype=jnp.float32)
     values = jnp.zeros((2, 3), dtype=jnp.float32)
@@ -464,15 +465,11 @@ def test_ippo_policy_builds_for_grouped_hems_env():
         episode_provider=_provider(),
     )
     env = make_env(config, mode="test")
-    model = build_policy_network(config, env)
+    learner = IPPOLearner(config, env)
+    learner_state = learner.init(jax.random.PRNGKey(0))
+    model = learner.network
+    params = learner_state.params
     episode_batch = next(iter(config.episode_provider))
-    params = init_policy_params(
-        model,
-        config,
-        env,
-        jax.random.PRNGKey(0),
-        episode_batch,
-    )
 
     initial_steps = slice_episode_step(episode_batch, 0)
     first_episode_step = jax.tree.map(lambda values: values[0], initial_steps)
@@ -484,11 +481,198 @@ def test_ippo_policy_builds_for_grouped_hems_env():
     assert env.action_spaces["home_0"].shape == (2,)
     assert obs["home_0"].shape == (16,)
     obs_stack = stack_agent_obs(obs, tuple(env.agents))
-    action_means, values, log_stds = apply_policy(model, params, obs_stack)
+    action_means, values, log_stds = _apply_policy(model, params, obs_stack)
 
     assert action_means.shape[0] == env.num_agents
     assert values.shape[0] == env.num_agents
     assert log_stds.shape[0] == env.num_agents
+
+
+@pytest.mark.parametrize("action_type", ("continuous", "discrete"))
+@pytest.mark.parametrize("deterministic", (True, False))
+def test_ippo_inference_policy_accepts_batched_time_steps(
+    action_type: str,
+    deterministic: bool,
+) -> None:
+    base_agent = _agent_configs()[0]
+    agent_configs = [
+        {
+            **base_agent,
+            "agent_name": f"home_{agent_index}",
+            "devices": [dict(device) for device in base_agent["devices"]],
+        }
+        for agent_index in range(2)
+    ]
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
+        profile_data=_profile_data(),
+        episode_length=96,
+        episodes_per_batch=1,
+    )
+    config = TrainingConfig(
+        env_name="hems",
+        network_name="hems",
+        action_type=action_type,
+        episodes_per_batch=1,
+        episode_length=96,
+        num_envstep_per_update=2,
+        num_primal_steps=1,
+        ppo_epochs=1,
+        test_prop=1 / 5,
+        agent_configs=agent_configs,
+        profile_data=_profile_data(),
+        episode_provider=provider,
+    )
+    try:
+        env = make_env(config, mode="test")
+        learner = IPPOLearner(config, env)
+        policy = learner.make_policy(learner.init(jax.random.PRNGKey(5)))
+        episode_batch = next(iter(config.episode_provider))
+        initial_step = jax.tree.map(
+            lambda values: values[0],
+            slice_episode_step(episode_batch, 0),
+        )
+        _, time_step = env.reset(
+            jax.random.PRNGKey(6),
+            episode_step=initial_step,
+        )
+        batched_time_step = jax.tree.map(
+            lambda value: jnp.stack((value, value)),
+            time_step,
+        )
+
+        actions, _, info = jax.jit(
+            lambda step, key: policy.act(
+                (),
+                step,
+                key,
+                deterministic=deterministic,
+            )
+        )(batched_time_step, jax.random.PRNGKey(7))
+
+        assert all(actions[name].shape == (2, 2) for name in env.agents)
+        assert info.values.shape == (2, 2, 2)
+        assert info.values.dtype == jnp.float32
+    finally:
+        config.episode_provider.close()
+
+
+def test_ippo_rejects_unknown_activation_in_config_and_artifact() -> None:
+    config = TrainingConfig(
+        env_name="hems",
+        network_name="hems",
+        episodes_per_batch=1,
+        episode_length=96,
+        num_envstep_per_update=2,
+        num_primal_steps=1,
+        ppo_epochs=1,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        profile_data=_profile_data(),
+        episode_provider=_provider(),
+    )
+    try:
+        env = make_env(config, mode="test")
+        config.activation = "gelu"
+        with pytest.raises(ValueError, match="exactly 'tanh' or 'relu'"):
+            IPPOLearner(config, env)
+
+        config.activation = "tanh"
+        learner = IPPOLearner(config, env)
+        learner_state = learner.init(jax.random.PRNGKey(7))
+        artifact = learner.export_policy(
+            learner_state,
+            build_env_metadata(env),
+        )
+        invalid_artifact = replace(
+            artifact,
+            policy_config=replace(artifact.policy_config, activation="gelu"),
+        )
+        with pytest.raises(ValueError, match="exactly 'tanh' or 'relu'"):
+            IPPO_ENTRY.load_policy(invalid_artifact, build_env_metadata(env))
+    finally:
+        config.episode_provider.close()
+
+
+@pytest.mark.parametrize(
+    "field, value, expected_error",
+    (
+        ("hidden_dim", True, "hidden_dim"),
+        ("hidden_dim", 0, "hidden_dim"),
+        ("init_log_std", np.nan, "init_log_std"),
+        ("init_log_std", 1.0 + 2.0j, "init_log_std"),
+    ),
+)
+def test_ippo_rejects_invalid_policy_hyperparameters(
+    field: str,
+    value,
+    expected_error: str,
+) -> None:
+    config = TrainingConfig(
+        env_name="hems",
+        network_name="hems",
+        episodes_per_batch=1,
+        episode_length=96,
+        num_envstep_per_update=2,
+        num_primal_steps=1,
+        ppo_epochs=1,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        profile_data=_profile_data(),
+        episode_provider=_provider(),
+    )
+    setattr(config, field, value)
+    try:
+        with pytest.raises((TypeError, ValueError), match=expected_error):
+            IPPOLearner(config, make_env(config, mode="test"))
+    finally:
+        config.episode_provider.close()
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    (
+        ("hidden_dim", True),
+        ("hidden_dim", 0),
+        ("init_log_std", np.nan),
+        ("init_log_std", 1.0 + 2.0j),
+    ),
+)
+def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
+    field: str,
+    value,
+) -> None:
+    config = TrainingConfig(
+        env_name="hems",
+        network_name="hems",
+        episodes_per_batch=1,
+        episode_length=96,
+        num_envstep_per_update=2,
+        num_primal_steps=1,
+        ppo_epochs=1,
+        test_prop=1 / 5,
+        agent_configs=_agent_configs(),
+        profile_data=_profile_data(),
+        episode_provider=_provider(),
+    )
+    try:
+        env = make_env(config, mode="test")
+        learner = IPPOLearner(config, env)
+        learner_state = learner.init(jax.random.PRNGKey(8))
+        metadata = build_env_metadata(env)
+        artifact = learner.export_policy(learner_state, metadata)
+        invalid_artifact = replace(
+            artifact,
+            policy_config=replace(
+                artifact.policy_config,
+                **{field: value},
+            ),
+        )
+        with pytest.raises((TypeError, ValueError), match=field):
+            IPPO_ENTRY.load_policy(invalid_artifact, metadata)
+    finally:
+        config.episode_provider.close()
 
 
 def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
@@ -507,15 +691,11 @@ def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
         episode_provider=_provider(),
     )
     env = make_env(config, mode="test")
-    model = build_policy_network(config, env)
+    learner = IPPOLearner(config, env)
+    learner_state = learner.init(jax.random.PRNGKey(10))
+    model = learner.network
+    params = learner_state.params
     episode_batch = next(iter(config.episode_provider))
-    params = init_policy_params(
-        model,
-        config,
-        env,
-        jax.random.PRNGKey(10),
-        episode_batch,
-    )
     initial_step = jax.tree.map(
         lambda values: values[0],
         slice_episode_step(episode_batch, 0),
@@ -527,17 +707,35 @@ def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
     observations = time_step.observations
     # Public observations stack to float32 (A, O) before policy application.
     observation_batch = stack_agent_obs(observations, tuple(env.agents))
-    expected_outputs = apply_policy(model, params, observation_batch)
+    expected_outputs = _apply_policy(model, params, observation_batch)
 
     checkpoint_path, _ = save_model(params, "phase0_ippo", str(tmp_path))
-    restored_params = load_model(checkpoint_path, params)
-    restored_outputs = apply_policy(model, restored_params, observation_batch)
+    payload = Path(checkpoint_path).read_bytes()
+    artifact = learner.export_policy(learner_state, build_env_metadata(env))
+    artifact = artifact.__class__(
+        algorithm=artifact.algorithm,
+        payload=payload,
+        policy_config=artifact.policy_config,
+    )
+    restored_policy = IPPO_ENTRY.load_policy(artifact, build_env_metadata(env))
+    _, _, info = restored_policy.act(
+        (),
+        time_step,
+        jax.random.PRNGKey(12),
+        deterministic=True,
+    )
+    restored_outputs = _apply_policy(
+        restored_policy.network,
+        restored_policy.parameters,
+        observation_batch,
+    )
 
     for expected, restored in zip(expected_outputs, restored_outputs, strict=True):
         np.testing.assert_array_equal(restored, expected)
+    assert info.values.shape == (env.num_agents, 2)
 
 
-def test_ippo_trainer_runs_multiple_updates(capsys):
+def test_ippo_learner_runs_multiple_updates():
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
@@ -560,7 +758,10 @@ def test_ippo_trainer_runs_multiple_updates(capsys):
         profile_data=_profile_data(),
         episode_provider=_provider(),
     )
-    trainer = IPPOTrainer(config)
+    provider = config.episode_provider
+    provider.set_split("train")
+    env = make_env(config, mode="train")
+    trainer = IPPOLearner(config, env)
     np.testing.assert_allclose(
         np.asarray(trainer.agent_constraint_coeffs),
         np.array([1.5, 2.5, 3.5, 4.5, 0.0], dtype=np.float32),
@@ -569,27 +770,22 @@ def test_ippo_trainer_runs_multiple_updates(capsys):
         np.asarray(trainer.global_constraint_coeffs),
         np.array([5.5, 0.0], dtype=np.float32),
     )
-    params, history = trainer.train()
-    training_output = capsys.readouterr().out
+    state = trainer.init(jax.random.PRNGKey(config.seed))
+    iterator = iter(provider)
+    metrics = []
+    for _ in range(config.num_primal_steps):
+        state, update_metrics = trainer.learn_chunk(state, next(iterator))
+        metrics.append(update_metrics.values)
 
-    assert "Policy after 0/3 updates | Cost:" in training_output
-    assert "Policy after 1/3 updates" not in training_output
-    assert "Policy after 2/3 updates | Cost:" in training_output
-    assert len(history["cost"]) == 3
-    assert len(history["actor_loss"]) == 3
-    assert len(history["critic_loss"]) == 3
-    assert len(history["entropy"]) == 3
-    assert "vio_soc_step" in history
-    assert "vio_soc_end" in history
-    assert "vio_temp_step" in history
-    assert "vio_temp_end" in history
-    assert "vio_substation" in history
-    assert len(history["vio_soc_step"]) == 3
-    assert len(jax.tree_util.tree_leaves(params)) > 0
+    history = jnp.stack(metrics)
+    assert history.shape == (3, len(trainer.metric_names))
+    assert bool(jnp.all(jnp.isfinite(history)))
+    assert int(state.update_count) == 3
+    assert len(jax.tree_util.tree_leaves(state.params)) > 0
 
 
 @pytest.mark.parametrize("print_every", [0, -1])
-def test_ippo_trainer_rejects_nonpositive_print_interval(print_every):
+def test_ippo_entry_rejects_nonpositive_print_interval(print_every):
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
@@ -605,10 +801,9 @@ def test_ippo_trainer_rejects_nonpositive_print_interval(print_every):
         profile_data=_profile_data(),
         episode_provider=_provider(),
     )
-    trainer = IPPOTrainer(config)
-
     with pytest.raises(ValueError, match="print_every must be a positive integer"):
-        trainer.train(warmup=False)
+        env = make_env(config, mode="train")
+        IPPO_ENTRY.build(config, env)
 
 
 def test_ippo_compact_batch_is_dynamic_across_jit_calls():
@@ -626,27 +821,32 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls():
         profile_data=_profile_data(),
         episode_provider=_provider(),
     )
-    trainer = IPPOTrainer(config)
-    batch_a = trainer._next_episode_batch()
+    provider = config.episode_provider
+    provider.set_split("train")
+    env = make_env(config, mode="train")
+    trainer = IPPOLearner(config, env)
+    state = trainer.init(jax.random.PRNGKey(config.seed))
+    batch_a = next(iter(provider))
     batch_b = jax.tree.map(lambda values: values, batch_a)
     batch_b["demand"]["demand"] = (
         batch_b["demand"]["demand"] + jnp.float32(2.0)
     )
 
     rollout_key = jax.random.PRNGKey(123)
-    state_a = trainer._init_rollout_state_jit(rollout_key, batch_a)
-    state_b = trainer._init_rollout_state_jit(rollout_key, batch_b)
+    state_a = jax.jit(trainer._init_rollout_state)(rollout_key, batch_a)
+    state_b = jax.jit(trainer._init_rollout_state)(rollout_key, batch_b)
     assert not any(
         name.endswith("_ts") for name in state_a.env_state.__dataclass_fields__
     )
 
-    _, traj_a, _ = trainer._collect_trajectories_jit(
-        trainer.params,
+    collect = jax.jit(trainer._collect_trajectories)
+    _, traj_a, _ = collect(
+        state.params,
         state_a,
         batch_a,
     )
-    _, traj_b, _ = trainer._collect_trajectories_jit(
-        trainer.params,
+    _, traj_b, _ = collect(
+        state.params,
         state_b,
         batch_b,
     )

@@ -1,4 +1,4 @@
-"""Plot training curves from history dict returned by MARLTrainer.train()."""
+"""Plot training curves from an algorithm-agnostic training history."""
 
 import os
 import matplotlib.pyplot as plt

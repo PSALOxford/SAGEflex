@@ -65,6 +65,30 @@ def save_model(params, artifact_stem: str, output_dir: str, metadata: dict | Non
     return model_path, metadata_path
 
 
+def save_policy_payload(
+    payload: bytes,
+    artifact_stem: str,
+    output_dir: str,
+) -> str:
+    """Write the current raw inference payload without re-serialising it."""
+    if not isinstance(payload, bytes) or not payload:
+        raise ValueError("payload must be non-empty bytes.")
+    model_dir = _ensure_dir(os.path.join(output_dir, "checkpoints"))
+    model_path = os.path.join(model_dir, f"{artifact_stem}.msgpack")
+    with open(model_path, "wb") as file:
+        file.write(payload)
+    return model_path
+
+
+def load_policy_payload(model_path: str) -> bytes:
+    """Read the current raw inference payload for an algorithm entry."""
+    with open(model_path, "rb") as file:
+        payload = file.read()
+    if not payload:
+        raise ValueError(f"Policy checkpoint is empty: {model_path}")
+    return payload
+
+
 def load_model(model_path: str, params_template):
     with open(model_path, "rb") as f:
         return serialization.from_bytes(params_template, f.read())

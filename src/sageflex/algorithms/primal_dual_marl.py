@@ -1,18 +1,33 @@
-"""Primal-Dual MARL trainer with configurable IPPO / MAPPO critic variants."""
+"""Primal-dual PPO learner and inference policy."""
 
-import time
 from dataclasses import dataclass, field
+from typing import Any, ClassVar
 
 import flax.linen as nn
 import jax
 import jax.numpy as jnp
 import numpy as np
 import optax
+from flax import serialization, struct
 from flax.linen.initializers import constant, orthogonal
 
-from sageflex.envs.registry import make_env
+from sageflex.algorithms.api import (
+    AlgorithmCapabilities,
+    AlgorithmEntry,
+    ArtifactLabels,
+    ControllerContext,
+    EnvMetadata,
+    EpisodeBatch,
+    Learner,
+    PolicyArtifact,
+    PolicyInfo,
+    TrainMetrics,
+    build_env_metadata,
+    validate_capabilities,
+)
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.util import (
+    actions_to_env_dict,
     episode_next_time_indices,
     gaussian_entropy,
     gaussian_log_prob,
@@ -23,9 +38,31 @@ from sageflex.algorithms.util import (
     stack_agent_obs,
     zero_inactive_rows,
 )
+from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 
-TRAINER_NAME = "primal_dual_marl"
+ALGORITHM_NAME = "primal_dual_marl"
 POLICY_VARIANTS = ("ippo", "mappo_homo", "mappo_het")
+
+PRIMAL_DUAL_CAPABILITIES = AlgorithmCapabilities(
+    action_types=("continuous", "discrete"),
+    observation_rank=1,
+    action_rank=1,
+    homogeneous_observations=True,
+    homogeneous_actions=True,
+    uses_global_observation=True,
+    max_discrete_action_components=1,
+)
+
+
+@struct.dataclass
+class PrimalDualLearnerState:
+    """Complete primal, dual, optimizer, and RNG state for one learner."""
+
+    params: Any  # Flax PyTree; independent actor parameters start with A
+    opt_state: Any  # Optax PyTree matching params
+    lambdas: jax.Array  # float32 (C,): one multiplier per constraint type
+    rng: jax.Array  # uint32 (2,)
+    update_count: jax.Array  # int32 scalar
 
 
 @dataclass
@@ -35,7 +72,7 @@ class TrainingConfig(BaseTrainingConfig):
     Inherits all fields from :class:`~sageflex.algorithms.config.BaseTrainingConfig`.
     """
 
-    algorithm: str = TRAINER_NAME
+    algorithm: str = ALGORITHM_NAME
     """Trainer identifier. Always ``"primal_dual_marl"``."""
 
     policy_variant: str = "mappo_het"
@@ -73,20 +110,70 @@ class TrainingConfig(BaseTrainingConfig):
     multiplier frozen. Only used when ``constraint_mode="dual"``."""
 
 
+@dataclass(frozen=True, slots=True)
+class PrimalDualPolicyConfig:
+    """Minimal static architecture needed to decode an inference artifact."""
+
+    policy_variant: str
+    init_log_std: float
+    agent_type_signatures: tuple[str, ...]
+
+
 def get_active_constraint_weights(config: TrainingConfig) -> dict:
-    if str(config.constraint_mode).strip().lower() == "fixed":
+    if config.constraint_mode == "fixed":
         return dict(config.constraint_coeffs)
-    return dict(config.constraint_lrs)
+    if config.constraint_mode == "dual":
+        return dict(config.constraint_lrs)
+    raise ValueError(
+        f"Unsupported constraint_mode={config.constraint_mode!r}. "
+        "Expected 'dual' or 'fixed'."
+    )
 
 
-def normalize_policy_variant(policy_variant: str) -> str:
-    normalized = str(policy_variant).strip().lower()
-    if normalized not in POLICY_VARIANTS:
+def _validate_policy_variant(policy_variant: str) -> str:
+    if not isinstance(policy_variant, str):
+        raise TypeError("policy_variant must be a string.")
+    if policy_variant not in POLICY_VARIANTS:
         raise ValueError(
             f"Unsupported policy_variant={policy_variant!r}. "
             f"Expected one of {POLICY_VARIANTS}."
         )
-    return normalized
+    return policy_variant
+
+
+def _validate_policy_config(
+    config: PrimalDualPolicyConfig,
+    num_agents: int,
+) -> PrimalDualPolicyConfig:
+    """Validate every static field used to rebuild an inference policy."""
+    policy_variant = _validate_policy_variant(config.policy_variant)
+    log_std = np.asarray(config.init_log_std)
+    if (
+        log_std.shape
+        or not np.issubdtype(log_std.dtype, np.number)
+        or np.issubdtype(log_std.dtype, np.complexfloating)
+    ):
+        raise TypeError("init_log_std must be a real numeric scalar.")
+    with np.errstate(over="ignore", invalid="ignore"):
+        runtime_log_std = np.float32(log_std)
+    if not np.isfinite(runtime_log_std):
+        raise ValueError("init_log_std must remain finite in float32.")
+
+    signatures = config.agent_type_signatures
+    if (
+        type(signatures) is not tuple
+        or len(signatures) != num_agents
+        or any(type(value) is not str or not value for value in signatures)
+    ):
+        raise ValueError(
+            "agent_type_signatures must be an exact tuple containing one "
+            "non-empty string per agent."
+        )
+    return PrimalDualPolicyConfig(
+        policy_variant=policy_variant,
+        init_log_std=float(runtime_log_std),
+        agent_type_signatures=signatures,
+    )
 
 
 # ==============================================================================
@@ -102,24 +189,41 @@ def make_critic_obs(
 ):
     """Build the critic input without repeating global state in the environment.
 
-    ``local_observations`` is float32 ``(A, O)`` and
-    ``global_observation`` is float32 ``(S,)``. Only the heterogeneous MAPPO
-    critic needs one temporary ``(A, S)`` broadcast at its network boundary.
+    ``local_observations`` is float32 ``(A, *batch_shape, O)`` and
+    ``global_observation`` is float32 ``(*batch_shape, S)``. Only the
+    heterogeneous MAPPO critic expands global state and the type signature to
+    agent-major arrays at its network boundary.
     """
     if policy_variant == "ippo":
         return local_observations
     if policy_variant == "mappo_homo":
         return global_observation
     if policy_variant == "mappo_het":
+        if device_type_one_hot is None:
+            raise ValueError("mappo_het requires device_type_one_hot.")
         num_agents = local_observations.shape[0]
+        batch_shape = local_observations.shape[1:-1]
+        if global_observation.shape[:-1] != batch_shape:
+            raise ValueError(
+                "Local and global observations must have the same batch shape."
+            )
         global_by_agent = jnp.broadcast_to(
-            global_observation[None, :],
-            (num_agents, global_observation.shape[0]),
+            global_observation[None, ...],
+            (num_agents, *global_observation.shape),
         )
-        parts = [global_by_agent, local_observations]
-        if device_type_one_hot is not None:
-            parts.append(device_type_one_hot)
-        return jnp.concatenate(parts, axis=-1)
+        type_shape = (
+            (num_agents,)
+            + (1,) * len(batch_shape)
+            + (device_type_one_hot.shape[-1],)
+        )
+        type_by_agent = jnp.broadcast_to(
+            device_type_one_hot.reshape(type_shape),
+            (num_agents, *batch_shape, device_type_one_hot.shape[-1]),
+        )
+        return jnp.concatenate(
+            (global_by_agent, local_observations, type_by_agent),
+            axis=-1,
+        )
     raise ValueError(
         f"Unsupported policy_variant={policy_variant!r}. "
         f"Expected one of {POLICY_VARIANTS}."
@@ -141,10 +245,23 @@ def build_type_signature_one_hot(type_labels):
     )
 
 
-def sample_categorical(logits, key):
-    """Sample one categorical action and return its scalar log-probability."""
+def sample_categorical(
+    logits: jax.Array,
+    key: jax.Array,
+) -> tuple[jax.Array, jax.Array]:
+    """Sample categorical logits ``(*batch_shape, N)`` and their log-probs."""
     action = jax.random.categorical(key, logits).astype(jnp.int32)
-    return action, jax.nn.log_softmax(logits)[action]
+    log_prob = jnp.take_along_axis(
+        jax.nn.log_softmax(logits, axis=-1),
+        action[..., None],
+        axis=-1,
+    ).squeeze(-1)
+    return action, log_prob
+
+
+def _flatten_batch_time(array: jax.Array, rollout_size: int) -> jax.Array:
+    """Flatten float/bool ``(B, T, ...)`` rollout leaves to ``(B*T, ...)``."""
+    return array.reshape((rollout_size,) + array.shape[2:])
 
 
 # ==============================================================================
@@ -215,7 +332,7 @@ class MARLPolicy(nn.Module):
 
     @nn.compact
     def __call__(self, actor_obs_stack, critic_obs):
-        VmappedActor = nn.vmap(
+        vmapped_actor = nn.vmap(
             Actor,
             variable_axes={"params": 0},
             split_rngs={"params": True},
@@ -227,13 +344,16 @@ class MARLPolicy(nn.Module):
             action_type=self.action_type,
             init_log_std=self.init_log_std,
         )
-        actor_out = VmappedActor(actor_obs_stack)
+        actor_out = vmapped_actor(actor_obs_stack)
 
         if self.policy_variant == "mappo_homo":
             value_global = Critic()(critic_obs)
-            values = jnp.full((self.num_agents,), value_global)
+            values = jnp.broadcast_to(
+                value_global,
+                (self.num_agents, *value_global.shape),
+            )
         elif self.policy_variant == "mappo_het":
-            SharedCritic = nn.vmap(
+            shared_critic = nn.vmap(
                 Critic,
                 variable_axes={"params": None},
                 split_rngs={"params": False},
@@ -241,9 +361,9 @@ class MARLPolicy(nn.Module):
                 out_axes=0,
                 axis_size=self.num_agents,
             )()
-            values = SharedCritic(critic_obs)
+            values = shared_critic(critic_obs)
         else:  # ippo
-            VmappedCritic = nn.vmap(
+            vmapped_critic = nn.vmap(
                 Critic,
                 variable_axes={"params": 0},
                 split_rngs={"params": True},
@@ -251,7 +371,7 @@ class MARLPolicy(nn.Module):
                 out_axes=0,
                 axis_size=self.num_agents,
             )()
-            values = VmappedCritic(critic_obs)
+            values = vmapped_critic(critic_obs)
 
         if self.action_type == "continuous":
             action_means, log_stds = actor_out
@@ -259,102 +379,184 @@ class MARLPolicy(nn.Module):
         return actor_out, values
 
 
-# ==============================================================================
-# Trainer
-# ==============================================================================
+def _agent_type_signatures(config: TrainingConfig) -> tuple[str, ...]:
+    """Derive the static heterogeneous-critic labels from the environment config."""
+    env_logic = config.env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
+    specs_by_type = {spec.type_name: spec for spec in env_logic.device_specs}
+    return tuple(
+        "+".join(
+            device["type"]
+            for device in agent["devices"]
+            if specs_by_type[device["type"]].controllable
+        )
+        for agent in config.agent_configs
+    )
 
 
-class MARLTrainer:
-    def __init__(self, config: TrainingConfig):
-        self.config = config
-        self.algorithm = str(config.algorithm).strip().lower()
-        if self.algorithm != TRAINER_NAME:
+def _policy_config(config: TrainingConfig) -> PrimalDualPolicyConfig:
+    return _validate_policy_config(
+        PrimalDualPolicyConfig(
+            policy_variant=config.policy_variant,
+            init_log_std=config.init_log_std,
+            agent_type_signatures=_agent_type_signatures(config),
+        ),
+        len(config.agent_configs),
+    )
+
+
+def _build_policy_network(
+    config: PrimalDualPolicyConfig,
+    metadata: EnvMetadata,
+) -> MARLPolicy:
+    """Construct the actor-critic from validated artifact data and specs."""
+    if metadata.action_type == "discrete":
+        category_counts = {
+            count
+            for agent_counts in metadata.action_cardinalities
+            for count in agent_counts
+        }
+        if len(category_counts) != 1:
             raise ValueError(
-                f"MARLTrainer expects algorithm={TRAINER_NAME!r}, "
+                "Primal-dual PPO requires one category count across all "
+                f"discrete actions, got {metadata.action_cardinalities}."
+            )
+        action_dim = category_counts.pop()
+    else:
+        action_dim = metadata.action_specs[0].shape[0]
+    return MARLPolicy(
+        num_agents=len(metadata.agent_names),
+        action_dim=action_dim,
+        action_type=metadata.action_type,
+        init_log_std=config.init_log_std,
+        policy_variant=_validate_policy_variant(config.policy_variant),
+    )
+
+
+def _initial_parameters(
+    model: MARLPolicy,
+    metadata: EnvMetadata,
+    policy_variant: str,
+    device_type_one_hot: jax.Array,
+    key: jax.Array,
+) -> Any:
+    """Initialise model parameters without resetting the environment."""
+    local_observations = jnp.zeros(
+        (len(metadata.agent_names), metadata.observation_specs[0].shape[0]),
+        dtype=jnp.float32,
+    )
+    global_observation = jnp.zeros(
+        metadata.global_observation_spec.shape,
+        dtype=jnp.float32,
+    )
+    critic_observations = make_critic_obs(
+        local_observations,
+        global_observation,
+        policy_variant,
+        device_type_one_hot,
+    )
+    return model.init(key, local_observations, critic_observations)
+
+
+# ==============================================================================
+# Learner
+# ==============================================================================
+
+
+class PrimalDualLearner:
+    """One explicit primal-dual PPO transition over caller-owned data."""
+
+    def __init__(self, config: TrainingConfig, env: Any):
+        self.config = config
+        self.env = env
+        self.metadata = build_env_metadata(env)
+        validate_capabilities(
+            ALGORITHM_NAME,
+            PRIMAL_DUAL_CAPABILITIES,
+            self.metadata,
+        )
+
+        if config.algorithm != ALGORITHM_NAME:
+            raise ValueError(
+                f"PrimalDualLearner expects algorithm={ALGORITHM_NAME!r}, "
                 f"got {config.algorithm!r}."
             )
-        self.policy_variant = normalize_policy_variant(config.policy_variant)
-        self.constraint_mode = str(config.constraint_mode).strip().lower()
-        self.action_type = config.action_type
-        self.action_nbins = config.action_nbins
-        self.num_agents = int(config.num_agents)
+        self.policy_variant = _validate_policy_variant(config.policy_variant)
+        self.constraint_mode = config.constraint_mode
         if self.constraint_mode not in {"dual", "fixed"}:
             raise ValueError(
                 f"Unsupported constraint_mode={config.constraint_mode!r}. "
                 "Expected 'dual' or 'fixed'."
             )
-
-        if int(config.episodes_per_batch) <= 0:
+        if config.action_type != self.metadata.action_type:
             raise ValueError(
-                "config.episodes_per_batch must be set to a positive integer."
+                "config.action_type must match the built environment: "
+                f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
-        self._configure_episode_provider_for_training()
-
-        self.env = make_env(config, mode="train")
-        self.num_agents = int(self.env.num_agents)
-        self.agent_names = tuple(self.env.agents)
-        self.episode_length = self.env.episode_length
-        self.agent_action_dims = tuple(
-            int(self.env.action_spaces[a].shape[0]) for a in self.agent_names
-        )
-
-        init_batch = self._next_episode_batch()
-        initial_steps = slice_episode_step(init_batch, 0)
-        first_episode_step = jax.tree.map(lambda values: values[0], initial_steps)
-        _, dummy_time_step = self.env.reset(
-            jax.random.PRNGKey(config.seed),
-            episode_step=first_episode_step,
-        )
-        for name in self.agent_names:
-            observation = jnp.asarray(dummy_time_step.observations[name])
-            if observation.dtype != jnp.float32 or observation.ndim != 1:
-                raise ValueError(
-                    "PrimalDualMARLTrainer requires rank-one float32 "
-                    f"observations; agent {name!r} exposes "
-                    f"{observation.dtype} {observation.shape}."
-                )
-            if len(self.env.action_spaces[name].shape) != 1:
-                raise ValueError(
-                    "PrimalDualMARLTrainer requires one flat action vector per "
-                    f"agent; {name!r} exposes "
-                    f"{self.env.action_spaces[name].shape}."
-                )
-        self.agent_obs_dims = tuple(
-            int(jnp.asarray(dummy_time_step.observations[n]).shape[0])
-            for n in self.agent_names
-        )
-        dummy_global_obs = jnp.asarray(dummy_time_step.global_observation)
-        if dummy_global_obs.dtype != jnp.float32 or dummy_global_obs.ndim != 1:
+        if type(config.episodes_per_batch) is not int or config.episodes_per_batch <= 0:
+            raise ValueError("episodes_per_batch must be a positive integer.")
+        if type(config.episode_length) is not int or config.episode_length <= 0:
+            raise ValueError("episode_length must be a positive integer.")
+        if config.episode_length != env.episode_length:
             raise ValueError(
-                "PrimalDualMARLTrainer requires one rank-one float32 global "
-                f"observation; the environment exposes {dummy_global_obs.dtype} "
-                f"{dummy_global_obs.shape}."
+                "config.episode_length must match the built environment: "
+                f"{config.episode_length} != {env.episode_length}."
             )
-        self.global_obs_dim = int(dummy_global_obs.shape[0])
-
-        if len(set(self.agent_action_dims)) != 1 or len(set(self.agent_obs_dims)) != 1:
-            raise ValueError("All agents must share the same obs and action dims.")
+        if type(config.ppo_epochs) is not int or config.ppo_epochs <= 0:
+            raise ValueError("ppo_epochs must be a positive integer.")
+        rollout_size = config.episodes_per_batch * config.episode_length
         if (
-            str(config.action_type).strip().lower() == "discrete"
-            and self.agent_action_dims[0] != 1
+            type(config.num_minibatches) is not int
+            or config.num_minibatches <= 0
+            or rollout_size % config.num_minibatches != 0
         ):
             raise ValueError(
-                "PrimalDualMARLTrainer currently supports discrete policies only "
-                "when each agent has one action component."
+                "num_minibatches must be a positive divisor of "
+                "episodes_per_batch * episode_length."
             )
+        if (
+            type(config.num_dual_iterations) is not int
+            or config.num_dual_iterations <= 0
+        ):
+            raise ValueError("num_dual_iterations must be a positive integer.")
+        if (
+            type(config.primal_steps_per_dual) is not int
+            or config.primal_steps_per_dual <= 0
+        ):
+            raise ValueError("primal_steps_per_dual must be a positive integer.")
 
-        self.agent_type_signatures = tuple(self.env.agent_types_list)
+        self.action_type = self.metadata.action_type
+        self.num_agents = len(self.metadata.agent_names)
+        if type(config.num_agents) is not int or config.num_agents != self.num_agents:
+            raise ValueError(
+                "config.num_agents must match the built environment: "
+                f"{config.num_agents!r} != {self.num_agents}."
+            )
+        self.agent_names = self.metadata.agent_names
+        self.episode_length = config.episode_length
+        self.global_obs_dim = self.metadata.global_observation_spec.shape[0]
+
+        self.agent_type_signatures = tuple(env.agent_types_list)
+        if len(self.agent_type_signatures) != self.num_agents:
+            raise ValueError("env.agent_types_list must contain one label per agent.")
+        self.policy_config = _validate_policy_config(
+            PrimalDualPolicyConfig(
+                policy_variant=self.policy_variant,
+                init_log_std=config.init_log_std,
+                agent_type_signatures=self.agent_type_signatures,
+            ),
+            self.num_agents,
+        )
         self.device_type_one_hot, _ = build_type_signature_one_hot(
-            self.agent_type_signatures
+            self.policy_config.agent_type_signatures
         )
 
         # Unified constraint list: agent-level first, then global.
         # One dual variable per entry — no distinction in the lambda structure.
         self.agent_constraint_names: tuple[str, ...] = tuple(
-            self.env.agent_constraint_names
+            self.metadata.agent_constraint_names
         )
         self.global_constraint_names: tuple[str, ...] = tuple(
-            self.env.global_constraint_names
+            self.metadata.global_constraint_names
         )
         self.n_agent_constraints = len(self.agent_constraint_names)
         self.n_global_constraints = len(self.global_constraint_names)
@@ -366,7 +568,7 @@ class MARLTrainer:
 
         # Normalizer per constraint: device count for agent constraints, 1 for global.
         self.constraint_denoms = jnp.array(
-            [self.env.agent_constraint_denoms[n] for n in self.agent_constraint_names]
+            [env.agent_constraint_denoms[n] for n in self.agent_constraint_names]
             + [1.0] * self.n_global_constraints,
             dtype=jnp.float32,
         )
@@ -383,64 +585,45 @@ class MARLTrainer:
             [lrs.get(n, 0.0) for n in self.all_constraint_names], dtype=jnp.float32
         )
 
-        if config.action_type == "discrete":
-            action_dim = config.action_nbins
-        else:
-            action_dim = self.agent_action_dims[0]
-
-        self.model = MARLPolicy(
-            num_agents=self.num_agents,
-            action_dim=action_dim,
-            action_type=config.action_type,
-            init_log_std=config.init_log_std,
-            policy_variant=self.policy_variant,
-        )
-
-        self.rng = jax.random.PRNGKey(config.seed)
-        dummy_obs_stack = stack_agent_obs(
-            dummy_time_step.observations,
-            self.agent_names,
-        )
-        dummy_critic_obs = make_critic_obs(
-            dummy_obs_stack,
-            dummy_global_obs,
-            self.policy_variant,
-            self.device_type_one_hot,
-        )
-        self.rng, init_rng = jax.random.split(self.rng)
-        self.params = self.model.init(init_rng, dummy_obs_stack, dummy_critic_obs)
+        self.model = _build_policy_network(self.policy_config, self.metadata)
 
         self.tx = optax.chain(
             optax.clip_by_global_norm(config.max_grad_norm),
             optax.adam(config.learning_rate, eps=1e-5),
         )
-        self.opt_state = self.tx.init(self.params)
+        self.metric_names = (
+            "cost",
+            "actor_loss",
+            "critic_loss",
+            "entropy",
+            "ratio",
+            *(f"vio_{name}" for name in self.all_constraint_names),
+            *(f"lam_{name}" for name in self.all_constraint_names),
+        )
+        self._compiled_learn_chunk = jax.jit(self._learn_chunk)
 
-        # One coefficient per constraint type (learned duals or fixed penalties).
-        if self.constraint_mode == "fixed":
-            init_lambdas = self.constraint_coeffs
-        else:
-            init_lambdas = jnp.zeros(self.n_constraints, dtype=jnp.float32)
-        self.dual_state = {"lambdas": init_lambdas}
-
-        self._collect_batch_jit = jax.jit(self._collect_batch)
-        self._batch_gae_jit = jax.jit(self._batch_gae)
-        self._ppo_update_epochs_jit = jax.jit(self._ppo_update_epochs)
-        self._dual_update_step_jit = jax.jit(self._dual_update_step)
-
-    def _configure_episode_provider_for_training(self) -> None:
-        provider = self.config.episode_provider
-        if provider is None:
-            raise ValueError("config.episode_provider must be set before training.")
-        if provider.episodes_per_batch != int(self.config.episodes_per_batch):
-            raise ValueError(
-                "EpisodeProvider episodes_per_batch does not match the training config."
-            )
-        provider.set_split("train")
-        self._episode_iterator = iter(provider)
-
-    def _next_episode_batch(self):
-        return next(self._episode_iterator)
+    def init(self, key: jax.Array) -> PrimalDualLearnerState:
+        """Create all train state without reading profile data."""
+        next_key, parameter_key = jax.random.split(key)
+        params = _initial_parameters(
+            self.model,
+            self.metadata,
+            self.policy_variant,
+            self.device_type_one_hot,
+            parameter_key,
+        )
+        lambdas = (
+            self.constraint_coeffs
+            if self.constraint_mode == "fixed"
+            else jnp.zeros((self.n_constraints,), dtype=jnp.float32)
+        )
+        return PrimalDualLearnerState(
+            params=params,
+            opt_state=self.tx.init(params),
+            lambdas=lambdas,
+            rng=next_key,
+            update_count=jnp.asarray(0, dtype=jnp.int32),
+        )
 
     def _apply_model(self, params, local_observations, global_observation):
         critic_observation = make_critic_obs(
@@ -455,7 +638,7 @@ class MARLTrainer:
             critic_observation,
         )
 
-    def _collect_batch(self, params, rng_key, dual_state, episode_batch):
+    def _collect_batch(self, params, rng_key, lambdas, episode_batch):
         """Collect one fixed-shape batch and mask rows after task termination.
 
         Runtime arrays use ``B`` environments, ``A`` agents, ``O`` local
@@ -480,7 +663,6 @@ class MARLTrainer:
         active = jnp.ones((batch_size,), dtype=jnp.bool_)
 
         # float32 (C_a,), (C_g,), and (C_a + C_g,).
-        lambdas = dual_state["lambdas"]
         local_lambdas = lambdas[: self.n_agent_constraints]
         global_lambdas = lambdas[self.n_agent_constraints :]
 
@@ -994,13 +1176,11 @@ class MARLTrainer:
             ratio,
         )
 
-    def _dual_update_step(self, dual_state, mean_vios):
-        """Projected subgradient ascent: lambda = max(0, lambda + lr * mean_violation)."""
+    def _dual_update_step(self, lambdas, mean_vios):
+        """Apply projected ascent: lambda = max(0, lambda + lr * violation)."""
         if self.constraint_mode == "fixed":
-            return dual_state
-        return {
-            "lambdas": jnp.maximum(0.0, dual_state["lambdas"] + self.lrs * mean_vios)
-        }
+            return lambdas
+        return jnp.maximum(0.0, lambdas + self.lrs * mean_vios)
 
     def _batch_gae(self, rewards, values, discounts, valid, final_values):
         return jax.vmap(self._compute_gae)(
@@ -1011,258 +1191,305 @@ class MARLTrainer:
             final_values,
         )
 
-    def train(self):
-        config = self.config
+    def learn_chunk(
+        self,
+        learner_state: PrimalDualLearnerState,
+        episode_batch: EpisodeBatch,
+    ) -> tuple[PrimalDualLearnerState, TrainMetrics]:
+        """Run one rollout, PPO update, and scheduled dual update in one JIT."""
+        return self._compiled_learn_chunk(learner_state, episode_batch)
 
-        print("Warming up JIT compilation...")
-        warmup_start = time.time()
-        self.rng, warmup_rng1, warmup_rng2 = jax.random.split(self.rng, 3)
-        warmup_batch = self._next_episode_batch()
-        warmup_rollout = self._collect_batch_jit(
-            self.params, warmup_rng1, self.dual_state, warmup_batch
-        )
+    def _learn_chunk(
+        self,
+        learner_state: PrimalDualLearnerState,
+        episode_batch: EpisodeBatch,
+    ) -> tuple[PrimalDualLearnerState, TrainMetrics]:
+        rng_after_rollout, rollout_rng = jax.random.split(learner_state.rng)
+        next_rng, update_rng = jax.random.split(rng_after_rollout)
         (
-            local_obs_w,
-            global_obs_w,
-            act_w,
-            lp_w,
-            rew_w,
-            val_w,
-            discount_w,
-            valid_w,
-            fv_w,
-            metrics_w,
-        ) = warmup_rollout
-        adv_w, tgt_w = self._batch_gae_jit(
-            rew_w,
-            val_w,
-            discount_w,
-            valid_w,
-            fv_w,
+            local_observations,
+            global_observations,
+            actions,
+            log_probs,
+            rewards,
+            values,
+            discounts,
+            valid,
+            final_values,
+            step_metrics,
+        ) = self._collect_batch(
+            learner_state.params,
+            rollout_rng,
+            learner_state.lambdas,
+            episode_batch,
         )
-        BT_w = config.episodes_per_batch * self.episode_length
-        warmup_update_result = self._ppo_update_epochs_jit(
-            self.params,
-            self.opt_state,
-            warmup_rng2,
-            local_obs_w.reshape((BT_w,) + local_obs_w.shape[2:]),
-            global_obs_w.reshape((BT_w,) + global_obs_w.shape[2:]),
-            act_w.reshape((BT_w,) + act_w.shape[2:]),
-            lp_w.reshape((BT_w,) + lp_w.shape[2:]),
-            adv_w.reshape((BT_w,) + adv_w.shape[2:]),
-            tgt_w.reshape((BT_w,) + tgt_w.shape[2:]),
-            val_w.reshape((BT_w,) + val_w.shape[2:]),
-            valid_w.reshape((BT_w,)),
+
+        # float32 (B, T) and float32 (B, T, C).
+        cost_trajectory = step_metrics["total_cost_GBP"]
+        violation_trajectory = step_metrics["all_vio"]
+        valid_float = valid.astype(jnp.float32)
+        mean_cost = jnp.mean(jnp.sum(cost_trajectory * valid_float, axis=1))
+        mean_violations = jnp.mean(
+            jnp.sum(
+                violation_trajectory * valid_float[..., None],
+                axis=1,
+            ),
+            axis=0,
+        ) / self.constraint_denoms  # float32 (C,)
+
+        advantages, targets = self._batch_gae(
+            rewards,
+            values,
+            discounts,
+            valid,
+            final_values,
         )
-        warmup_result = self._dual_update_step_jit(
-            self.dual_state,
-            jnp.zeros(self.n_constraints),
+        rollout_size = self.config.episodes_per_batch * self.episode_length
+
+        (
+            params,
+            opt_state,
+            _,
+            actor_loss,
+            critic_loss,
+            entropy,
+            ratio,
+        ) = self._ppo_update_epochs(
+            learner_state.params,
+            learner_state.opt_state,
+            update_rng,
+            _flatten_batch_time(local_observations, rollout_size),
+            _flatten_batch_time(global_observations, rollout_size),
+            _flatten_batch_time(actions, rollout_size),
+            _flatten_batch_time(log_probs, rollout_size),
+            _flatten_batch_time(advantages, rollout_size),
+            _flatten_batch_time(targets, rollout_size),
+            _flatten_batch_time(values, rollout_size),
+            valid.reshape((rollout_size,)),
         )
-        jax.block_until_ready((warmup_update_result, warmup_result))
-        del (
-            warmup_batch,
-            warmup_rollout,
-            local_obs_w,
-            global_obs_w,
-            act_w,
-            lp_w,
-            rew_w,
-            val_w,
-            discount_w,
-            valid_w,
-            fv_w,
-            metrics_w,
-            adv_w,
-            tgt_w,
-            warmup_update_result,
-            warmup_result,
+
+        update_count = learner_state.update_count + jnp.asarray(1, dtype=jnp.int32)
+        completes_dual_cycle = (
+            update_count % self.config.primal_steps_per_dual == 0
         )
-        print(f"JIT compilation: {time.time() - warmup_start:.2f}s")
-
-        # Build history dict dynamically from all constraint names.
-        history: dict[str, list] = {
-            "cost": [],
-            "actor_loss": [],
-            "critic_loss": [],
-            "entropy": [],
-        }
-        for name in self.all_constraint_names:
-            history[f"vio_{name}"] = []
-            history[f"lam_{name}"] = []
-
-        print(f"Starting {self.algorithm.upper()} Training:")
-        print(f"  Policy Variant: {self.policy_variant}")
-        print(f"  Action Type: {self.action_type}")
-        print(f"  Constraint Mode: {self.constraint_mode}")
-        print(f"  Constraints: {list(self.all_constraint_names)}")
-        lr_str = ", ".join(
-            f"{name}={float(self.lrs[i]):g}"
-            for i, name in enumerate(self.all_constraint_names)
+        next_lambdas = jax.lax.cond(
+            completes_dual_cycle,
+            lambda current: self._dual_update_step(current, mean_violations),
+            lambda current: current,
+            learner_state.lambdas,
         )
-        print(f"  Constraint LRs: {lr_str}")
-        outer_loop_label = (
-            "Dual Updates" if self.constraint_mode == "dual" else "Training Cycles"
+        next_state = learner_state.replace(
+            params=params,
+            opt_state=opt_state,
+            lambdas=next_lambdas,
+            rng=next_rng,
+            update_count=update_count,
         )
-        print(f"  Outer Loop ({outer_loop_label}): {config.num_dual_iterations}")
-        print(f"  Inner Loop (Rollouts per Dual): {config.primal_steps_per_dual}")
-        print(f"  PPO Epochs per Rollout: {config.ppo_epochs}")
-        print(f"  Episodes Per Batch: {config.episodes_per_batch}")
+        base_metrics = jnp.stack(
+            (mean_cost, actor_loss, critic_loss, entropy, ratio),
+            dtype=jnp.float32,
+        )
+        metrics = jnp.concatenate(
+            (base_metrics, mean_violations, learner_state.lambdas)
+        )
+        return next_state, TrainMetrics(values=metrics)
 
-        training_start = time.time()
-        try:
-            for outer_i in range(config.num_dual_iterations):
-                for inner_j in range(config.primal_steps_per_dual):
-                    self.rng, collect_rng = jax.random.split(self.rng)
-                    rollout_batch = self._next_episode_batch()
-                    (
-                        local_obs_traj,
-                        global_obs_traj,
-                        actions_traj,
-                        log_probs_traj,
-                        rewards_traj,
-                        values_traj,
-                        discounts_traj,
-                        valid_traj,
-                        final_values,
-                        step_metrics,
-                    ) = self._collect_batch_jit(
-                        self.params, collect_rng, self.dual_state, rollout_batch
-                    )
+    def make_policy(
+        self,
+        learner_state: PrimalDualLearnerState,
+    ) -> "PrimalDualInferencePolicy":
+        return PrimalDualInferencePolicy(
+            parameters=learner_state.params,
+            network=self.model,
+            metadata=self.metadata,
+            policy_variant=self.policy_variant,
+            device_type_one_hot=self.device_type_one_hot,
+        )
 
-                    # float32 (B, T) and float32 (B, T, C_a + C_g).
-                    cost_traj = step_metrics["total_cost_GBP"]
-                    all_vio_traj = step_metrics["all_vio"]
+    def export_policy(
+        self,
+        learner_state: PrimalDualLearnerState,
+        metadata: EnvMetadata,
+    ) -> PolicyArtifact:
+        if metadata != self.metadata:
+            raise ValueError(
+                "Policy export metadata must match the learner environment."
+            )
+        return PolicyArtifact(
+            algorithm=ALGORITHM_NAME,
+            payload=serialization.to_bytes(learner_state.params),
+            policy_config=self.policy_config,
+        )
 
-                    # Preserve cumulative-episode KPI semantics while excluding
-                    # fixed-shape filler rows after task termination.
-                    valid_float = valid_traj.astype(jnp.float32)
-                    mean_cost = jnp.mean(jnp.sum(cost_traj * valid_float, axis=1))
-                    mean_vios = (
-                        jnp.mean(
-                            jnp.sum(
-                                all_vio_traj * valid_float[..., None],
-                                axis=1,
-                            ),
-                            axis=0,
-                        )
-                        / self.constraint_denoms
-                    )  # float32 (C_a + C_g,)
 
-                    advantages, targets = self._batch_gae_jit(
-                        rewards_traj,
-                        values_traj,
-                        discounts_traj,
-                        valid_traj,
-                        final_values,
-                    )
+@dataclass(frozen=True, slots=True)
+class PrimalDualInferencePolicy:
+    """Feed-forward constrained MARL controller without optimizer state."""
 
-                    BT = config.episodes_per_batch * self.episode_length
-                    local_obs_flat = local_obs_traj.reshape(
-                        (BT,) + local_obs_traj.shape[2:]
-                    )
-                    global_obs_flat = global_obs_traj.reshape(
-                        (BT,) + global_obs_traj.shape[2:]
-                    )
-                    actions_flat = actions_traj.reshape((BT,) + actions_traj.shape[2:])
-                    log_probs_flat = log_probs_traj.reshape(
-                        (BT,) + log_probs_traj.shape[2:]
-                    )
-                    advantages_flat = advantages.reshape((BT,) + advantages.shape[2:])
-                    targets_flat = targets.reshape((BT,) + targets.shape[2:])
-                    old_values_flat = values_traj.reshape((BT,) + values_traj.shape[2:])
-                    valid_flat = valid_traj.reshape((BT,))
+    parameters: Any
+    network: MARLPolicy
+    metadata: EnvMetadata
+    policy_variant: str
+    device_type_one_hot: jax.Array  # float32 (A, K)
+    info_names: ClassVar[tuple[str, ...]] = ("value", "log_prob")
 
-                    self.rng, ppo_rng = jax.random.split(self.rng)
-                    (
-                        self.params,
-                        self.opt_state,
-                        total_loss,
-                        actor_loss,
-                        critic_loss,
-                        entropy,
-                        ratio,
-                    ) = self._ppo_update_epochs_jit(
-                        self.params,
-                        self.opt_state,
-                        ppo_rng,
-                        local_obs_flat,
-                        global_obs_flat,
-                        actions_flat,
-                        log_probs_flat,
-                        advantages_flat,
-                        targets_flat,
-                        old_values_flat,
-                        valid_flat,
-                    )
+    def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
+        del batch_shape
+        return ()
 
-                    history["cost"].append(mean_cost)
-                    history["actor_loss"].append(actor_loss)
-                    history["critic_loss"].append(critic_loss)
-                    history["entropy"].append(entropy)
-                    for i, name in enumerate(self.all_constraint_names):
-                        history[f"vio_{name}"].append(mean_vios[i])
-                        history[f"lam_{name}"].append(self.dual_state["lambdas"][i])
+    def prepare_episode(
+        self,
+        policy_state: tuple[()],
+        context: ControllerContext,
+    ) -> tuple[()]:
+        del context
+        return policy_state
 
-                    if (
-                        (inner_j + 1) % config.print_every == 0
-                        or inner_j == config.primal_steps_per_dual - 1
-                    ):
-                        vio_str = " | ".join(
-                            f"{n}={float(mean_vios[i]):.4f}"
-                            for i, n in enumerate(self.all_constraint_names)
-                        )
-                        print(
-                            f"  Primal [{outer_i + 1}/{config.num_dual_iterations}] "
-                            f"Step {inner_j + 1}/{config.primal_steps_per_dual} | "
-                            f"Cost: {mean_cost:.4f} | {vio_str} | "
-                            f"Loss: {total_loss:.4f} | Actor: {actor_loss:.4f} | "
-                            f"Critic: {critic_loss:.4f} | Entropy: {entropy:.4f}"
-                        )
-                    del (
-                        rollout_batch,
-                        local_obs_traj,
-                        global_obs_traj,
-                        actions_traj,
-                        log_probs_traj,
-                        rewards_traj,
-                        values_traj,
-                        discounts_traj,
-                        valid_traj,
-                        final_values,
-                        step_metrics,
-                        cost_traj,
-                        all_vio_traj,
-                        valid_float,
-                        advantages,
-                        targets,
-                        local_obs_flat,
-                        global_obs_flat,
-                        actions_flat,
-                        log_probs_flat,
-                        advantages_flat,
-                        targets_flat,
-                        old_values_flat,
-                        valid_flat,
-                    )
+    def reset(
+        self,
+        policy_state: tuple[()],
+        episode_start: jax.Array,
+    ) -> tuple[()]:
+        del episode_start
+        return policy_state
 
-                self.dual_state = self._dual_update_step_jit(self.dual_state, mean_vios)
-                lam_str = " | ".join(
-                    f"lambda_{n}={float(self.dual_state['lambdas'][i]):.3f}"
-                    for i, n in enumerate(self.all_constraint_names)
+    def act(
+        self,
+        policy_state: tuple[()],
+        time_step: Any,
+        key: jax.Array,
+        *,
+        deterministic: bool,
+    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyInfo]:
+        local_observations = stack_agent_obs(
+            time_step.observations,
+            self.metadata.agent_names,
+        )
+        critic_observations = make_critic_obs(
+            local_observations,
+            time_step.global_observation,
+            self.policy_variant,
+            self.device_type_one_hot,
+        )
+        policy_output = self.network.apply(
+            self.parameters,
+            local_observations,
+            critic_observations,
+        )
+
+        if self.metadata.action_type == "continuous":
+            action_means, values, log_stds = policy_output
+            if deterministic:
+                actions = jnp.clip(action_means, -1.0, 1.0)
+                log_probs = jax.vmap(gaussian_log_prob)(
+                    actions,
+                    action_means,
+                    log_stds,
                 )
-                update_label = (
-                    "Fixed Penalties"
-                    if self.constraint_mode == "fixed"
-                    else "Dual Update"
+            else:
+                agent_keys = jax.random.split(key, len(self.metadata.agent_names))
+                actions, log_probs = jax.vmap(sample_gaussian)(
+                    action_means,
+                    log_stds,
+                    agent_keys,
                 )
-                print(
-                    f"{update_label} {outer_i + 1}/{config.num_dual_iterations} | "
-                    f"Cost: {mean_cost:.4f} | {lam_str}"
+        else:
+            logits, values = policy_output
+            if deterministic:
+                actions = jnp.argmax(logits, axis=-1).astype(jnp.int32)
+                log_probs = jnp.take_along_axis(
+                    jax.nn.log_softmax(logits),
+                    actions[..., None],
+                    axis=-1,
+                ).squeeze(-1)
+            else:
+                agent_keys = jax.random.split(key, len(self.metadata.agent_names))
+                actions, log_probs = jax.vmap(sample_categorical)(
+                    logits,
+                    agent_keys,
                 )
+            actions = actions[..., None]
 
-        except KeyboardInterrupt:
-            print("\nTraining interrupted. Returning current params.")
+        info = PolicyInfo(
+            values=jnp.stack((values, log_probs), axis=-1).astype(jnp.float32)
+        )
+        return (
+            actions_to_env_dict(self.metadata.agent_names, actions),
+            policy_state,
+            info,
+        )
 
-        jax.tree_util.tree_leaves(self.params)[0].block_until_ready()
-        print(f"Training time (excl. JIT): {time.time() - training_start:.2f}s")
-        return self.params, history
+
+def _build_learner(config: TrainingConfig, env: Any) -> Learner:
+    implementation = PrimalDualLearner(config, env)
+    return Learner(
+        num_updates=config.num_dual_iterations * config.primal_steps_per_dual,
+        episode_steps_per_update=config.episode_length,
+        print_every=config.print_every,
+        metric_names=implementation.metric_names,
+        init=implementation.init,
+        learn_chunk=implementation.learn_chunk,
+        make_policy=implementation.make_policy,
+        export_policy=implementation.export_policy,
+    )
+
+
+def _load_policy(
+    artifact: PolicyArtifact,
+    metadata: EnvMetadata,
+) -> PrimalDualInferencePolicy:
+    validate_capabilities(
+        ALGORITHM_NAME,
+        PRIMAL_DUAL_CAPABILITIES,
+        metadata,
+    )
+    if artifact.algorithm != ALGORITHM_NAME:
+        raise ValueError(
+            f"Primal-dual PPO cannot load algorithm={artifact.algorithm!r}."
+        )
+    if not isinstance(artifact.policy_config, PrimalDualPolicyConfig):
+        raise TypeError(
+            "Primal-dual artifact policy_config must be PrimalDualPolicyConfig."
+        )
+
+    policy_config = _validate_policy_config(
+        artifact.policy_config,
+        len(metadata.agent_names),
+    )
+    device_type_one_hot, _ = build_type_signature_one_hot(
+        policy_config.agent_type_signatures
+    )
+    network = _build_policy_network(policy_config, metadata)
+    template = _initial_parameters(
+        network,
+        metadata,
+        policy_config.policy_variant,
+        device_type_one_hot,
+        jax.random.PRNGKey(0),
+    )
+    parameters = serialization.from_bytes(template, artifact.payload)
+    return PrimalDualInferencePolicy(
+        parameters=parameters,
+        network=network,
+        metadata=metadata,
+        policy_variant=policy_config.policy_variant,
+        device_type_one_hot=device_type_one_hot,
+    )
+
+
+def _artifact_labels(config: TrainingConfig) -> ArtifactLabels:
+    return ArtifactLabels(
+        constraint_weights=get_active_constraint_weights(config),
+        policy_variant=_validate_policy_variant(config.policy_variant),
+    )
+
+
+PRIMAL_DUAL_ENTRY = AlgorithmEntry(
+    name=ALGORITHM_NAME,
+    config_type=TrainingConfig,
+    capabilities=PRIMAL_DUAL_CAPABILITIES,
+    build=_build_learner,
+    load_policy=_load_policy,
+    policy_config=_policy_config,
+    artifact_labels=_artifact_labels,
+)

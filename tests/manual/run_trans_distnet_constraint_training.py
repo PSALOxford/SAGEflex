@@ -14,10 +14,14 @@ import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 
-from sageflex.algorithms.primal_dual_marl import MARLTrainer, TrainingConfig
+from sageflex import make_env
+from sageflex.algorithms.primal_dual_marl import PRIMAL_DUAL_ENTRY, TrainingConfig
+from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.runner_support import build_episode_provider
 from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
 
@@ -160,6 +164,51 @@ def disable_network_constraint_lrs(constraint_lrs: dict[str, float]) -> dict[str
     return updated
 
 
+def train_with_entry(
+    config: TrainingConfig,
+    provider: BaseEpisodeProvider,
+) -> dict[str, np.ndarray]:
+    """Run the algorithm boundary while keeping all update metrics on device."""
+    provider.set_split("train")
+    env = make_env(config, mode="train")
+    learner = PRIMAL_DUAL_ENTRY.build(config, env)
+    learner_state = learner.init(jax.random.PRNGKey(config.seed))
+    episode_iterator = iter(provider)
+
+    # Compile without advancing the scientific learner state.
+    _, warmup_metrics = learner.learn_chunk(
+        learner_state,
+        next(episode_iterator),
+    )
+    jax.block_until_ready(warmup_metrics)
+
+    metric_rows = []
+    for update_index in range(learner.num_updates):
+        learner_state, metrics = learner.learn_chunk(
+            learner_state,
+            next(episode_iterator),
+        )
+        metric_rows.append(metrics.values)  # float32 (M,)
+        if (
+            update_index == 0
+            or (update_index + 1) % learner.print_every == 0
+            or update_index + 1 == learner.num_updates
+        ):
+            values = " | ".join(
+                f"{name}={float(metrics.values[index]):.4f}"
+                for index, name in enumerate(learner.metric_names)
+            )
+            print(f"  step={update_index} | {values}")
+
+    # float32 (U, M): one reduced row per completed learner update.
+    metric_matrix = jnp.stack(metric_rows, axis=0)
+    host_metrics = np.asarray(jax.device_get(metric_matrix), dtype=np.float32)
+    return {
+        name: host_metrics[:, metric_index]
+        for metric_index, name in enumerate(learner.metric_names)
+    }
+
+
 def run_training(args) -> pd.DataFrame:
     runs = {
         "network_constraints_off": disable_network_constraint_lrs(
@@ -189,9 +238,8 @@ def run_training(args) -> pd.DataFrame:
         )
         config.episode_provider = provider
         try:
-            trainer = MARLTrainer(config)
             start = time.time()
-            _, history = trainer.train()
+            history = train_with_entry(config, provider)
             elapsed = time.time() - start
         finally:
             provider.close()

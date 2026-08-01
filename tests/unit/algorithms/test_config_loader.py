@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 
 from sageflex.utils.config_loader import (
-    _normalize_algorithm_name,
     _load_raw_config,
     _populate_dataclass,
     load_config,
@@ -48,15 +47,6 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
 
 def _write_config_dict(tmp_path: Path, config: dict) -> Path:
     return _write_config(tmp_path, f"config = {config!r}")
-
-
-# ==============================================================================
-# _normalize_algorithm_name
-# ==============================================================================
-
-def test_normalize_algorithm_name_strips_whitespace_and_lowercases():
-    assert _normalize_algorithm_name("  IPPO  ") == "ippo"
-    assert _normalize_algorithm_name("Primal_Dual_MARL") == "primal_dual_marl"
 
 
 # ==============================================================================
@@ -108,8 +98,8 @@ def test_populate_dataclass_rejects_noncanonical_environment_name(env_name):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_populate_dataclass_sets_fields_and_normalizes_algorithm():
-    raw = _valid_raw_config("  PRIMAL_DUAL_MARL  ")
+def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
+    raw = _valid_raw_config("primal_dual_marl")
     raw["seed"] = 99
     raw["episode_length"] = 96
     raw["episodes_per_batch"] = 7
@@ -154,12 +144,12 @@ def test_populate_dataclass_rejects_non_dict_profile_data():
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_populate_dataclass_normalizes_policy_variant():
+def test_populate_dataclass_does_not_rewrite_policy_variant():
     raw = _valid_raw_config("primal_dual_marl")
     raw["policy_variant"] = "  MAPPO_HET  "
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
 
-    assert config.policy_variant == "mappo_het"
+    assert config.policy_variant == "  MAPPO_HET  "
 
 
 def test_populate_dataclass_counts_agents_from_agent_configs():
@@ -208,14 +198,14 @@ def test_load_config_dispatches_to_ippo(tmp_path):
     assert isinstance(load_config(str(cfg)), IPPOTrainingConfig)
 
 
-def test_load_config_mappo_variant_raises_helpful_error(tmp_path):
+def test_load_config_rejects_policy_variant_as_algorithm(tmp_path):
     cfg = _write_config(tmp_path, """
         config = {
             "algorithm": "mappo_het",
             "agent_configs": [{"agent_name": "a", "devices": []}],
         }
     """)
-    with pytest.raises(ValueError, match="policy_variant"):
+    with pytest.raises(ValueError, match="Available algorithms"):
         load_config(str(cfg))
 
 
@@ -226,5 +216,13 @@ def test_load_config_unknown_algorithm_raises(tmp_path):
             "agent_configs": [{"agent_name": "a", "devices": []}],
         }
     """)
-    with pytest.raises(ValueError, match="Unsupported algorithm"):
+    with pytest.raises(ValueError, match="Unknown algorithm"):
+        load_config(str(cfg))
+
+
+@pytest.mark.parametrize("algorithm", ["IPPO", " ippo", "ippo "])
+def test_load_config_requires_exact_algorithm_name(tmp_path, algorithm):
+    cfg = _write_config_dict(tmp_path, _valid_raw_config(algorithm))
+
+    with pytest.raises(ValueError, match="Unknown algorithm"):
         load_config(str(cfg))
