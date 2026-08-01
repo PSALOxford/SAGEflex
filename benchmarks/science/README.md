@@ -1,8 +1,9 @@
 # Science baseline protocol
 
 These definitions are **practical pilots** for the complete scientific
-workflow. They do not claim convergence and this directory contains no
-canonical result files.
+workflow. They do not claim convergence. Canonical exported records live in
+`results/`, and `render_baseline_docs.py` produces the reader-facing table from
+those validated JSON files.
 
 Each sweep fixes one candidate, trains seeds `3`, `7`, and `11`, selects
 policies with validation cost, creates fresh final fits, and only then opens
@@ -92,3 +93,14 @@ and uncaptured numerical-environment audits. Raw per-training-seed rows retain
 economic, termination, agent/global constraint, and solver KPIs. The recorded
 command is repository relative. Neither the sweep, exporter, nor replay command
 uploads or synchronizes code, data, or results.
+
+After exporting all three records at one source commit, render the documentation
+page with:
+
+```bash
+uv run python benchmarks/science/render_baseline_docs.py
+```
+
+The renderer revalidates each schema, seed order, aggregate cost, clean source,
+lock identity, and shared dataset identity before writing
+`docs/science-baselines.md`.
