@@ -84,6 +84,26 @@ def run_training(
 ) -> TrainResult:
     """Train one experiment into a versioned run directory, without globals."""
     config_path = _verified_config_path(config, config_path)
+    return _run_training_with_verified_config(
+        config,
+        config_path=config_path,
+        resume_from=resume_from,
+        sweep_id=sweep_id,
+        output_directory=output_directory,
+        split_episode_ids=split_episode_ids,
+    )
+
+
+def _run_training_with_verified_config(
+    config: Any,
+    *,
+    config_path: Path,
+    resume_from: str | Path | None = None,
+    sweep_id: str | None = None,
+    output_directory: str | Path | None = None,
+    split_episode_ids: Mapping[str, Sequence[int]] | None = None,
+) -> TrainResult:
+    """Train a config whose source has already been verified by the caller."""
     if resume_from is not None and output_directory is not None:
         if Path(resume_from).resolve() != Path(output_directory).resolve():
             raise ValueError(

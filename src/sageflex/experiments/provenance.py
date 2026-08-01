@@ -17,7 +17,12 @@ import numpy as np
 from sageflex.algorithms.api import AlgorithmCapabilities, EnvMetadata
 from sageflex.data.providers import GrainEpisodeProvider
 
-from .artifacts import DatasetProvenance, NormalizationProvenance
+from .artifacts import (
+    ACCELERATOR_PACKAGES,
+    CORE_NUMERICAL_PACKAGES,
+    DatasetProvenance,
+    NormalizationProvenance,
+)
 
 
 def json_value(value: Any, *, path: str = "value") -> Any:
@@ -234,29 +239,27 @@ def lockfile_record(repository: str | Path) -> dict[str, Any]:
             "locked_numerical_versions": {},
             "installed_deviations": {},
         }
-    numerical_packages = (
-        "flax",
-        "grain",
-        "jax",
-        "jaxlib",
-        "numpy",
-        "optax",
-        "sageflex",
+    numerical_packages = CORE_NUMERICAL_PACKAGES + tuple(
+        name
+        for backend_packages in ACCELERATOR_PACKAGES.values()
+        for name in backend_packages
     )
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    numerical_names = set(numerical_packages)
+    locked_version_sets: dict[str, set[str]] = {}
+    for package in lock["package"]:
+        name = package["name"]
+        if name in numerical_names:
+            locked_version_sets.setdefault(name, set()).add(package["version"])
     locked_versions = {
-        name: sorted(
-            {
-                package["version"]
-                for package in lock["package"]
-                if package["name"] == name
-            }
-        )
-        for name in numerical_packages
+        name: sorted(versions) for name, versions in locked_version_sets.items()
     }
-    installed = {
-        name: importlib.metadata.version(name) for name in numerical_packages
-    }
+    installed: dict[str, str] = {}
+    for name in numerical_packages:
+        try:
+            installed[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
     return {
         "path": "uv.lock",
         "sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
@@ -266,8 +269,9 @@ def lockfile_record(repository: str | Path) -> dict[str, Any]:
                 "installed": installed[name],
                 "locked": locked_versions[name],
             }
-            for name in numerical_packages
-            if installed[name] not in locked_versions[name]
+            for name in installed
+            if name in locked_versions
+            and installed[name] not in locked_versions[name]
         },
     }
 

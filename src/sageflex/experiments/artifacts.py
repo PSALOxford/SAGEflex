@@ -59,6 +59,127 @@ _OPERATIONAL_CONFIG_FIELDS = {
     "tracking_project",
 }
 
+# Only numerical-runtime variables that can change compilation, device
+# selection, or allocator measurements are retained. Arbitrary environment
+# variables may contain secrets and are deliberately excluded.
+NUMERICAL_RUNTIME_ENV_VARS = (
+    "BLIS_NUM_THREADS",
+    "CUBLAS_WORKSPACE_CONFIG",
+    "CUDA_VISIBLE_DEVICES",
+    "CUDA_CACHE_DISABLE",
+    "CUDA_DEVICE_ORDER",
+    "CUDA_MODULE_LOADING",
+    "JAX_COMPILATION_CACHE_DIR",
+    "JAX_CHECK_TRACER_LEAKS",
+    "JAX_DEFAULT_MATMUL_PRECISION",
+    "JAX_DEFAULT_PRNG_IMPL",
+    "JAX_DEBUG_INFS",
+    "JAX_DEBUG_NANS",
+    "JAX_DISABLE_JIT",
+    "JAX_ENABLE_COMPILATION_CACHE",
+    "JAX_ENABLE_X64",
+    "JAX_OPTIMIZATION_LEVEL",
+    "JAX_PERSISTENT_CACHE_MIN_COMPILE_TIME_SECS",
+    "JAX_PERSISTENT_CACHE_MIN_ENTRY_SIZE_BYTES",
+    "JAX_PLATFORM_NAME",
+    "JAX_PLATFORMS",
+    "JAX_RANDOM_SEED_OFFSET",
+    "JAX_THREEFRY_GPU_KERNEL_LOWERING",
+    "MKL_NUM_THREADS",
+    "NVIDIA_TF32_OVERRIDE",
+    "NUMEXPR_NUM_THREADS",
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "PYTHONPATH",
+    "TF_GPU_ALLOCATOR",
+    "TF_NUM_INTEROP_THREADS",
+    "TF_NUM_INTRAOP_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "XLA_FLAGS",
+    "XLA_PYTHON_CLIENT_ALLOCATOR",
+    "XLA_PYTHON_CLIENT_MEM_FRACTION",
+    "XLA_PYTHON_CLIENT_PREALLOCATE",
+)
+# Reference measurements must not depend on an unrecorded external PJRT plugin
+# or host dynamic-library search path.  Keep this contract beside the captured
+# numerical variables so every benchmark surface can enforce the same boundary.
+REFERENCE_FORBIDDEN_RUNTIME_ENV_VARS = (
+    "DYLD_FALLBACK_FRAMEWORK_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "DYLD_FRAMEWORK_PATH",
+    "DYLD_INSERT_LIBRARIES",
+    "DYLD_LIBRARY_PATH",
+    "LD_AUDIT",
+    "LD_DEBUG",
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PJRT_NAMES_AND_LIBRARY_PATHS",
+)
+REFERENCE_FORBIDDEN_RUNTIME_ENV_PREFIXES = (
+    "DYLD_",
+    "LD_",
+)
+REFERENCE_RUNTIME_ENV_PREFIXES = (
+    "BLIS_",
+    "CUBLAS_",
+    "CUDA_",
+    "CUDNN_",
+    "HIP_",
+    "JAX_",
+    "MKL_",
+    "NCCL_",
+    "NUMEXPR_",
+    "NVIDIA_",
+    "OMP_",
+    "OPENBLAS_",
+    "PJRT_",
+    "ROCM_",
+    "TF_",
+    "VECLIB_",
+    "XLA_",
+)
+CORE_NUMERICAL_PACKAGES = (
+    "flax",
+    "grain",
+    "jax",
+    "jaxlib",
+    "numpy",
+    "optax",
+    "sageflex",
+)
+ACCELERATOR_PACKAGES = {
+    "gpu": ("jax-cuda12-pjrt", "jax-cuda12-plugin"),
+    "tpu": ("libtpu",),
+}
+
+
+def numerical_runtime_environment(
+    environment: Mapping[str, str],
+) -> dict[str, Any]:
+    """Capture allowed values and name-only evidence for excluded controls."""
+    supported = set(NUMERICAL_RUNTIME_ENV_VARS)
+    forbidden = {
+        name
+        for name in environment
+        if name in REFERENCE_FORBIDDEN_RUNTIME_ENV_VARS
+        or name.startswith(REFERENCE_FORBIDDEN_RUNTIME_ENV_PREFIXES)
+    }
+    return {
+        "compile_environment": {
+            name: environment[name]
+            for name in NUMERICAL_RUNTIME_ENV_VARS
+            if name in environment
+        },
+        "forbidden_environment_variables": sorted(forbidden),
+        "uncaptured_numerical_environment_variables": sorted(
+            name
+            for name in environment
+            if name not in supported
+            and name not in forbidden
+            and name.startswith(REFERENCE_RUNTIME_ENV_PREFIXES)
+        ),
+    }
+
 
 def canonical_json(value: Any) -> bytes:
     """Return the sole canonical JSON representation used for fingerprints."""
@@ -365,6 +486,48 @@ def build_run_identity(
     )
 
 
+def validate_run_bundle_core_documents(
+    documents: Mapping[str, Mapping[str, Any]],
+) -> RunIdentity:
+    """Validate the four immutable core documents and reconstruct their identity."""
+    expected_names = {
+        "metadata.json",
+        "resolved_config.json",
+        "dataset.json",
+        "source.json",
+    }
+    if set(documents) != expected_names:
+        raise ValueError(
+            "Run-bundle core document set is incomplete; "
+            f"missing={sorted(expected_names - set(documents))}, "
+            f"unknown={sorted(set(documents) - expected_names)}."
+        )
+    for file_name, document in documents.items():
+        _validate_document(file_name, document)
+
+    metadata = documents["metadata.json"]
+    dataset = documents["dataset.json"]["dataset"]
+    source = documents["source.json"]["source"]
+    resolved_config = documents["resolved_config.json"]["config"]
+    _validate_normalization_split(dataset, metadata["normalization"])
+    stored_identity = RunIdentity.from_document(metadata["identity"])
+    computed_identity = RunIdentity(
+        algorithm=metadata["algorithm"],
+        environment_fingerprint=fingerprint_json(metadata["environment"]),
+        shape_fingerprint=fingerprint_json(metadata["shapes"]),
+        source_fingerprint=fingerprint_json(source),
+        dataset_fingerprint=fingerprint_json(
+            _portable_dataset_document(dataset)
+        ),
+        normalization_fingerprint=fingerprint_json(metadata["normalization"]),
+        config_fingerprint=fingerprint_json(
+            _identity_config_document(resolved_config)
+        ),
+    )
+    _assert_compatible(stored_identity, computed_identity)
+    return stored_identity
+
+
 @dataclass(frozen=True, slots=True)
 class RunBundle:
     """A validated version-1 run directory."""
@@ -486,36 +649,13 @@ class RunBundle:
                 "source.json",
             )
         }
-        for file_name, document in documents.items():
-            _validate_document(file_name, document)
-
-        metadata = documents["metadata.json"]
+        stored_identity = validate_run_bundle_core_documents(documents)
         _validate_stored_source_patch(
             bundle_path, documents["source.json"]["source"]
         )
         _validate_stored_captured_files(
             bundle_path, documents["source.json"]["source"]
         )
-        _validate_normalization_split(
-            documents["dataset.json"]["dataset"], metadata["normalization"]
-        )
-        stored_identity = RunIdentity.from_document(metadata["identity"])
-        computed_identity = RunIdentity(
-            algorithm=metadata["algorithm"],
-            environment_fingerprint=fingerprint_json(metadata["environment"]),
-            shape_fingerprint=fingerprint_json(metadata["shapes"]),
-            source_fingerprint=fingerprint_json(documents["source.json"]["source"]),
-            dataset_fingerprint=fingerprint_json(
-                _portable_dataset_document(documents["dataset.json"]["dataset"])
-            ),
-            normalization_fingerprint=fingerprint_json(metadata["normalization"]),
-            config_fingerprint=fingerprint_json(
-                _identity_config_document(
-                    documents["resolved_config.json"]["config"]
-                )
-            ),
-        )
-        _assert_compatible(stored_identity, computed_identity)
         return cls(path=bundle_path, identity=stored_identity)
 
     def update_details(self, details: Mapping[str, Any]) -> None:
@@ -1413,6 +1553,43 @@ def _package_tree_digest(package_root: Path) -> str:
     return digest.hexdigest()
 
 
+def _accelerator_driver(backend: str) -> dict[str, str | None]:
+    """Return a transparent driver record without making it mandatory."""
+    if backend != "gpu":
+        return {
+            "version": None,
+            "source": None,
+            "reason": f"The {backend} backend does not use an NVIDIA GPU driver.",
+        }
+
+    try:
+        result = subprocess.run(
+            [
+                "nvidia-smi",
+                "--query-gpu=driver_version",
+                "--format=csv,noheader",
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired) as error:
+        return {
+            "version": None,
+            "source": None,
+            "reason": f"nvidia-smi was unavailable: {type(error).__name__}.",
+        }
+    versions = {line.strip() for line in result.stdout.splitlines() if line.strip()}
+    if result.returncode != 0 or len(versions) != 1:
+        return {
+            "version": None,
+            "source": None,
+            "reason": "nvidia-smi did not report one system driver version.",
+        }
+    return {"version": versions.pop(), "source": "nvidia-smi", "reason": None}
+
+
 def capture_runtime_provenance() -> dict[str, Any]:
     """Capture numerical runtime state without recording arbitrary environment data."""
     import jax
@@ -1421,15 +1598,24 @@ def capture_runtime_provenance() -> dict[str, Any]:
     if not devices:
         raise RuntimeError("JAX reported no runtime devices.")
     client = devices[0].client
-    package_names = ("sageflex", "jax", "jaxlib", "numpy", "flax", "optax", "grain")
+    backend = jax.default_backend()
+    accelerator_packages: dict[str, str] = {}
+    for name in ACCELERATOR_PACKAGES.get(backend, ()):
+        try:
+            accelerator_packages[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+    runtime_environment = numerical_runtime_environment(os.environ)
     return {
         "python": sys.version.split()[0],
         "platform": platform.platform(),
         "packages": {
-            name: importlib.metadata.version(name) for name in package_names
+            name: importlib.metadata.version(name)
+            for name in CORE_NUMERICAL_PACKAGES
         },
+        "accelerator_packages": accelerator_packages,
         "jax": {
-            "backend": jax.default_backend(),
+            "backend": backend,
             "enable_x64": bool(jax.config.jax_enable_x64),
             "default_matmul_precision": str(
                 jax.config.jax_default_matmul_precision
@@ -1446,18 +1632,8 @@ def capture_runtime_provenance() -> dict[str, Any]:
                 for device in devices
             ],
         },
-        "compile_environment": {
-            name: os.environ[name]
-            for name in (
-                "CUDA_VISIBLE_DEVICES",
-                "JAX_COMPILATION_CACHE_DIR",
-                "JAX_DEFAULT_MATMUL_PRECISION",
-                "JAX_ENABLE_X64",
-                "JAX_PLATFORMS",
-                "XLA_FLAGS",
-            )
-            if name in os.environ
-        },
+        "accelerator_driver": _accelerator_driver(backend),
+        **runtime_environment,
     }
 
 
