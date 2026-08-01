@@ -18,7 +18,7 @@ Provisional
   material changes are called out in release notes and tutorials.
 
 Internal
-: Implementation details with no compatibility promise. Private names, trainer
+: Implementation details with no compatibility promise. Private names, learner
   buffers, compiled helper functions, cache layout internals, and solver state
   may change at any time.
 
@@ -109,7 +109,8 @@ future roadmap phase.
   normalization statistics, and provider memory accounting.
 - `TimeStep.costs`, signed raw/normalised constraint margins, non-negative
   violations, and their applicability masks under `TimeStep.constraints`.
-- Trainer classes and algorithm configuration dataclasses.
+- `AlgorithmEntry`, `Learner`, `Policy`, algorithm capability declarations,
+  and algorithm configuration dataclasses.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
 - Direct environment-only lifecycle management around `make_env`.
 - Telemetry dictionaries, evaluation helpers, and visualization payloads.
@@ -127,7 +128,7 @@ read from train only. Checkpoint selection accepts validation records only.
 ## Internal interfaces
 
 - Rollout and optimization buffers, scan carry structures, and vmapped helper
-  functions inside trainers.
+  functions inside learners.
 - Environment state fields and intermediate device/network contribution arrays.
 - Profile preprocessing, memory-map, fingerprint, and persistent-cache
   implementation details.

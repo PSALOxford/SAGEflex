@@ -347,7 +347,7 @@ These operations are expanded into ordinary JAX gather/scatter primitives when
 the environment is traced; they add no per-step Python dispatch.
 
 Accounting returns an `AccountingOutput`. Its `rewards` leaf is the objective
-used by the trainers; the environment exposes its fixed cost and constraint
+used by the learners; the environment exposes its fixed cost and constraint
 schema as `TimeStep.costs` and `TimeStep.constraints`. Calling
 `env.standard_accounting(...)` and replacing the intended leaf is the smallest
 safe customization when the existing constraint interface is unchanged.
@@ -370,9 +370,9 @@ There is intentionally no plugin registry, behavior DSL, optional callback, or
 runtime fallback in this path. Each logic bundle is an explicit immutable Python
 value.
 
-## Trainer and telemetry boundary
+## Learner and telemetry boundary
 
-The bundled IPPO and primal-dual trainers deliberately expose a narrower
+The bundled IPPO and primal-dual learners deliberately expose a narrower
 compiled-policy boundary than `EnvLogic`:
 
 - every agent observation is rank-one `float32` and has the same length;
@@ -386,7 +386,7 @@ compiled-policy boundary than `EnvLogic`:
   agent; use IPPO or continuous actions for a larger flat action vector.
 
 Custom environment loops may use a broader policy interface, but the bundled
-trainers reject incompatible shapes rather than silently padding or adapting
+learners reject incompatible shapes rather than silently padding or adapting
 them.
 
 Training calls `step`, which returns only `(next_state, time_step)`. Evaluation
@@ -447,7 +447,7 @@ a standard full-episode visualization. Invalid step counts and episode indices
 raise immediately instead of being clamped or wrapped. The helper stops when a
 task terminates or the horizon truncates; it never auto-resets. At the normal
 episode boundary, the final transition explicitly reuses the last available
-exogenous sample, matching the trainer's fixed-horizon protocol.
+exogenous sample, matching the learner's fixed-horizon protocol.
 
 ## Dimensions and batch contract
 
@@ -788,7 +788,7 @@ A focused custom-environment suite should cover:
 12. custom user-state PyTree stability under `jit`, `vmap`, and a complete
     `lax.scan`;
 13. custom observation, reward, termination, and action mappings at their exact
-    trainer-facing shapes;
+    learner-facing shapes;
 14. task termination, horizon truncation, discount, and the no-auto-reset
     boundary;
 15. `step_with_telemetry` matching its schema without adding telemetry to the

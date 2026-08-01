@@ -2,7 +2,7 @@
 
 A network backend receives the active and reactive power already aggregated at
 each logical agent's meter. It does not inspect devices, profiles, policies, or
-trainer state. This keeps a custom electrical model independent of the MARL
+learner state. This keeps a custom electrical model independent of the MARL
 algorithm.
 
 ## The numerical boundary
@@ -133,7 +133,7 @@ env = HEMS(..., network_backend=backend)
 HEMS accepts this backend because `LossyMeasurements` refines the copper-plate
 measurement type and the backend declares the capacity parameters used by the
 HEMS task. A model with different measurements or constraints should provide a
-matching `EnvLogic.network` interpreter; trainers and device blocks still do
+matching `EnvLogic.network` interpreter; learners and device blocks still do
 not change.
 
 `injection_component_abs_limit` is a finite positive `np.float32` construction

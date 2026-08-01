@@ -31,17 +31,24 @@ extension contracts.
 
 SAGEflex is currently focused on a small, well-defined set of algorithms to ensure clarity and reproducibility.
 
-1. **Independent Proximal Policy Optimisation (IPPO)**: the standalone
-   unconstrained trainer vectorises independent actor/critic updates in JAX.
+1. **Independent Proximal Policy Optimisation (IPPO)**: the self-contained
+   unconstrained learner vectorises independent actor/critic updates in JAX.
 
-2. **Primal-Dual MARL** (`primal_dual_marl`): the constrained trainer selects
+2. **Primal-Dual MARL** (`primal_dual_marl`): the constrained learner selects
    `ippo`, `mappo_homo`, or `mappo_het` through `policy_variant` and adds
    Lagrangian constraint handling. MAPPO is currently a policy variant here,
-   not a separate algorithm entry. The trainer supports:
+   not a separate algorithm entry. The learner supports:
    - Per-agent constraints (e.g. device operating limits) with per-type dual variables.
    - Global constraints (e.g. network-level voltage or power limits) with a single dual variable per constraint.
    - A `dual` mode where multipliers are learned online, and a `fixed` mode where penalty coefficients are held constant throughout training.
    - Configurable learning rates per constraint, allowing selective enforcement of individual constraints.
+
+3. **Differentiable HEMS** (`differentiable_hems`): a deliberately small
+   direct-gradient example differentiates through the certified HEMS transition
+   and consumes signed raw constraint margins without a PPO rollout.
+
+All three expose the same small `AlgorithmEntry`/`Learner`/`Policy` experiment
+boundary. Their mathematical updates do not share an artificial base class.
 
 ## Project Goals
 

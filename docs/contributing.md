@@ -14,8 +14,11 @@ src/
       training.py              Shared training implementation
       evaluation.py            Shared evaluation implementation
     algorithms/
-      ippo.py                  Independent PPO trainer
-      primal_dual_marl.py      Primal-Dual MARL trainer
+      api.py                   AlgorithmEntry, Learner, and Policy contracts
+      catalog.py               Exact built-in algorithm mapping
+      ippo.py                  Independent PPO learner and inference policy
+      primal_dual_marl.py      Primal-Dual learner and inference policy
+      differentiable_hems.py   Direct-gradient HEMS example
       config.py                BaseTrainingConfig and shared fields
       util.py                  Shared JAX utilities (GAE, Gaussian helpers, etc.)
     data/

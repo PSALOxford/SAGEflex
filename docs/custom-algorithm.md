@@ -1,202 +1,351 @@
 # Custom Algorithms
 
-This guide walks through the steps needed to add a new training algorithm to
-SAGEflex: defining the trainer class, wiring it into the config system, and
-running training and evaluation.
+SAGEflex keeps an algorithm in one readable module. The experiment shell knows
+only its `AlgorithmEntry`; it does not inspect the learner state, rebuild the
+policy network, or branch on an algorithm name.
 
-## 1. Define the trainer
+The boundary has five parts:
 
-Each algorithm lives in its own module under `src/sageflex/algorithms/`.
-Three exports are required: a `TRAINER_NAME` string constant, a `TrainingConfig`
-dataclass, and a trainer class.
+- `TrainingConfig` contains user-facing hyperparameters;
+- `LearnerState` is the complete JAX state advanced by training;
+- `Learner` exposes one compiled update and policy export functions;
+- `Policy` owns inference parameters and action selection;
+- `AlgorithmEntry` connects those objects to the explicit algorithm catalog.
+
+IPPO and primal-dual MARL share this boundary, but not an inheritance
+hierarchy. Their update equations remain ordinary top-to-bottom research code
+in their own modules.
+
+## 1. Start with the numerical update
+
+Create one module under `src/sageflex/algorithms/`. Give the algorithm one exact
+name and a configuration dataclass. Names are neither lowercased nor aliased.
 
 ```python
 # src/sageflex/algorithms/my_algorithm.py
 from dataclasses import dataclass
+from typing import Any, ClassVar
 
+from flax import serialization, struct
+import jax
 import jax.numpy as jnp
 
-from sageflex import make_env
+from sageflex.algorithms.api import (
+    AlgorithmCapabilities,
+    AlgorithmEntry,
+    ArtifactLabels,
+    ControllerContext,
+    EnvMetadata,
+    EpisodeBatch,
+    Learner,
+    PolicyArtifact,
+    PolicyInfo,
+    TrainMetrics,
+    build_env_metadata,
+    validate_capabilities,
+)
 from sageflex.algorithms.config import BaseTrainingConfig
 
-TRAINER_NAME = "my_algorithm"
+
+ALGORITHM_NAME = "my_algorithm"
+
+MY_CAPABILITIES = AlgorithmCapabilities(
+    action_types=("continuous",),
+    observation_rank=1,
+    action_rank=1,
+    homogeneous_observations=True,
+    homogeneous_actions=True,
+)
 
 
 @dataclass
 class TrainingConfig(BaseTrainingConfig):
-    algorithm: str = TRAINER_NAME
-
-    # Algorithm-specific hyperparameters with defaults:
-    network_name: str = "hems"  # default environment to use with this algorithm
-    num_envstep_per_update: int = 96
-    num_primal_steps: int = 10
-    hidden_dim: int = 64
+    algorithm: str = ALGORITHM_NAME
+    network_name: str = "hems"
+    num_updates: int = 100
 
 
-class MyAlgorithmTrainer:
-    def __init__(self, config: TrainingConfig):
-        if config.algorithm != TRAINER_NAME:
-            raise ValueError(
-                f"MyAlgorithmTrainer expects algorithm={TRAINER_NAME!r}, "
-                f"got {config.algorithm!r}."
-            )
-        if config.episode_provider is None:
-            raise ValueError("config.episode_provider must be set before training.")
+@struct.dataclass
+class MyLearnerState:
+    parameters: jax.Array  # float32 (A, D_action)
+    update_count: jax.Array  # int32 scalar
+```
+
+`EpisodeBatch` is the compact profile tree supplied to each learner update.
+Every signal leaf is `float32 (B, P_group, T)`: batch, retained source profiles,
+and episode time. Keep file I/O and profile lookup out of the compiled update.
+
+The implementation class may own algorithm-specific helpers, but the public
+training boundary stays small. The update below is intentionally a plumbing
+example: replace `_loss` with the actual objective and keep the
+resulting state and metrics on device.
+
+```python
+class MyLearner:
+    metric_names = ("loss",)
+
+    def __init__(self, config: TrainingConfig, metadata: EnvMetadata):
         self.config = config
-        config.episode_provider.set_split("train")
-        self.episode_iterator = iter(config.episode_provider)
-        self.env = make_env(config, mode="train")
-        # Initialise networks, optimisers, etc.
+        self.metadata = metadata
+        self.learn_chunk = jax.jit(self._learn_chunk)
 
-    def train(self) -> tuple[object, dict]:
-        """Run training and return (params, history).
+    def init(self, key: jax.Array) -> MyLearnerState:
+        del key
+        action_dim = self.metadata.action_specs[0].shape[0]
+        parameters = jnp.zeros(
+            (len(self.metadata.agent_names), action_dim),
+            dtype=jnp.float32,
+        )
+        return MyLearnerState(
+            parameters=parameters,
+            update_count=jnp.asarray(0, dtype=jnp.int32),
+        )
 
-        Returns
-        -------
-        params
-            Flax parameter tree — passed directly to ``save_model``.
-        history
-            Dict mapping metric name → 1-D array of length
-            ``num_primal_steps``.
-            Standard keys: ``"cost"``, ``"actor_loss"``, ``"critic_loss"``,
-            ``"entropy"``.  Add one entry per constraint name as
-            ``f"vio_{constraint_name}"``.
-        """
-        history = {"cost": [], "actor_loss": []}
-        params = None  # replace with actual training loop
+    def _loss(
+        self,
+        parameters: jax.Array,
+        episode_batch: EpisodeBatch,
+    ) -> jax.Array:
+        # Replace this demonstrator with the research objective. It uses a real
+        # compact batch leaf so the host-to-learner data flow is explicit.
+        mean_import_price = jnp.mean(
+            episode_batch["agent"]["import_price"],
+            dtype=jnp.float32,
+        )
+        target = -mean_import_price
+        return jnp.mean(
+            jnp.square(jnp.tanh(parameters) - target),
+            dtype=jnp.float32,
+        )
 
-        # Each leaf is float32 with shape (B, P_group, T).
-        episode_batch = next(self.episode_iterator)
-        # ... training loop using episode_batch ...
-
-        return params, {k: jnp.asarray(v) for k, v in history.items()}
+    def _learn_chunk(
+        self,
+        state: MyLearnerState,
+        episode_batch: EpisodeBatch,
+    ) -> tuple[MyLearnerState, TrainMetrics]:
+        loss, gradients = jax.value_and_grad(self._loss)(
+            state.parameters,
+            episode_batch,
+        )
+        parameters = state.parameters - self.config.learning_rate * gradients
+        next_state = state.replace(
+            parameters=parameters,
+            update_count=state.update_count + jnp.asarray(1, dtype=jnp.int32),
+        )
+        return next_state, TrainMetrics(
+            values=jnp.asarray((loss,), dtype=jnp.float32),  # float32 (M,)
+        )
 ```
 
-`BaseTrainingConfig` provides all shared fields (learning rate, PPO
-hyperparameters, `agent_configs`, compact profile data, data split, etc.) — see
-`src/sageflex/algorithms/config.py` for the full list.
+Real algorithms normally use `jax.lax.scan` and `jax.vmap` inside
+`learn_chunk`. The Python experiment loop calls this compiled boundary once per
+update so later phases can checkpoint, evaluate, and report between chunks.
+Do not perform host logging, NumPy conversion, or CSV access inside it.
 
-The runner constructs one `GrainEpisodeProvider`, assigns it to
-`config.episode_provider`, and only then constructs the trainer. A custom
-trainer must consume that provider through `make_env`; it must not open CSV
-files or build a second provider.
+## 2. Implement the inference-only `Policy`
 
-Grain batches are nested as `batch[group][signal]`. Every leaf is `float32`
-with shape `(B, P_group, T)`. Groups come from the selected agent and device
-`ProfileSchema` values; profile-free device types add no group.
-Static target-to-source mappings stay outside the batch. Pass explicit current
-and next timestep slices to the environment; do not put full histories in
-environment state.
-
----
-
-## 2. Register in the config loader
-
-`src/sageflex/utils/config_loader.py` dispatches `load_config` by algorithm
-name.  Add an import and a new branch:
+Evaluation receives a `Policy`, never a trainer or optimizer state. A
+feed-forward continuous policy can use an empty state tuple:
 
 ```python
-# config_loader.py — imports section
-from sageflex.algorithms.my_algorithm import (
-    TRAINER_NAME as MY_ALGORITHM_TRAINER_NAME,
-    TrainingConfig as MyAlgorithmTrainingConfig,
-)
+@dataclass(frozen=True, slots=True)
+class MyPolicyConfig:
+    pass
 
-# config_loader.py — load_config function
-def load_config(config_path: str):
-    raw_config = _load_raw_config(config_path)
-    algorithm = _normalize_algorithm_name(raw_config.get("algorithm", ""))
-    if algorithm == PRIMAL_DUAL_TRAINER_NAME:
-        return _populate_dataclass(PrimalDualTrainingConfig, raw_config)
-    if algorithm == IPPO_TRAINER_NAME:
-        return _populate_dataclass(IPPOTrainingConfig, raw_config)
-    if algorithm == MY_ALGORITHM_TRAINER_NAME:                         # new
-        return _populate_dataclass(MyAlgorithmTrainingConfig, raw_config)  # new
-    raise ValueError(...)
+
+@dataclass(frozen=True, slots=True)
+class MyPolicy:
+    parameters: jax.Array  # float32 (A, D_action)
+    metadata: EnvMetadata
+    info_names: ClassVar[tuple[str, ...]] = ()
+
+    def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
+        del batch_shape
+        return ()
+
+    def prepare_episode(
+        self,
+        policy_state: tuple[()],
+        context: ControllerContext,
+    ) -> tuple[()]:
+        del context
+        return policy_state
+
+    def reset(
+        self,
+        policy_state: tuple[()],
+        episode_start: jax.Array,
+    ) -> tuple[()]:
+        del episode_start
+        return policy_state
+
+    def act(
+        self,
+        policy_state: tuple[()],
+        time_step,
+        key: jax.Array,
+        *,
+        deterministic: bool,
+    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyInfo]:
+        del key, deterministic
+        first_obs = time_step.observations[self.metadata.agent_names[0]]
+        batch_shape = first_obs.shape[:-1]
+        num_agents, action_dim = self.parameters.shape
+        parameter_shape = (
+            num_agents,
+            *(1 for _ in batch_shape),
+            action_dim,
+        )
+        means = jnp.broadcast_to(
+            jnp.tanh(self.parameters).reshape(parameter_shape),
+            (num_agents, *batch_shape, action_dim),
+        )  # float32 (A, *batch_shape, D_action)
+        actions = {
+            name: means[agent_index]
+            for agent_index, name in enumerate(self.metadata.agent_names)
+        }
+        info = PolicyInfo(
+            values=jnp.empty(
+                (num_agents, *batch_shape, 0),
+                dtype=jnp.float32,
+            ),
+        )
+        return actions, policy_state, info
 ```
 
----
+The evaluator owns RNG progression. `Policy.act` consumes the supplied key and
+must not hide another random stream. A recurrent algorithm returns its real
+carry from `initial_state` and applies the vectorized `episode_start` mask in
+`reset`.
 
-## 3. Register with the shared training implementation
-
-Both `sageflex train` and the temporary `src/train.py` wrapper call
-`sageflex.experiments.training.run_training`. Add the trainer import and branch
-there; do not add logic to either CLI surface:
+Add policy construction and export to the implementation:
 
 ```python
-# sageflex/experiments/training.py — imports section
-from sageflex.algorithms.my_algorithm import (
-    MyAlgorithmTrainer,
-    TRAINER_NAME as MY_ALGORITHM_TRAINER_NAME,
-)
+    # Methods on MyLearner:
+    def make_policy(self, state: MyLearnerState) -> MyPolicy:
+        return MyPolicy(state.parameters, self.metadata)
 
-# run_training() trainer selection
-if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
-    trainer = PrimalDualTrainer(config)
-    constraint_weights = get_active_constraint_weights(config)
-    policy_variant = config.policy_variant
-elif config.algorithm == IPPO_TRAINER_NAME:
-    trainer = IPPOTrainer(config)
-    constraint_weights = dict(getattr(config, "constraint_coeffs", {}))
-    policy_variant = None
-elif config.algorithm == MY_ALGORITHM_TRAINER_NAME:                    # new
-    trainer = MyAlgorithmTrainer(config)                               # new
-    constraint_weights = dict(getattr(config, "constraint_coeffs", {}))  # new
-    policy_variant = None                                              # new
-else:
-    raise ValueError(...)
+    def export_policy(
+        self,
+        state: MyLearnerState,
+        metadata: EnvMetadata,
+    ) -> PolicyArtifact:
+        if metadata != self.metadata:
+            raise ValueError("Policy metadata does not match the learner.")
+        return PolicyArtifact(
+            algorithm=ALGORITHM_NAME,
+            payload=serialization.to_bytes(state.parameters),
+            policy_config=MyPolicyConfig(),
+        )
 ```
 
-## 4. Register with the shared evaluation implementation
+The current Phase 4 artifact is deliberately inference-only. The common,
+versioned resume-checkpoint format is introduced with the Phase 5 runner; do
+not treat a policy payload as optimizer state.
 
-Both `sageflex evaluate` and the temporary `src/test.py` wrapper call
-`sageflex.experiments.evaluation.run_evaluation`. Its algorithm-specific
-sections build the checkpoint-compatible model and apply that model inside
-`action_fn`:
+## 3. Define one `AlgorithmEntry`
+
+The entry performs capability checks before JIT compilation, builds the small
+`Learner` value, and decodes only its own policy payload:
 
 ```python
-# sageflex/experiments/evaluation.py — imports section
-from sageflex.algorithms.my_algorithm import (
-    TRAINER_NAME as MY_ALGORITHM_TRAINER_NAME,
-    MyAlgorithmTrainer,
-    # import your policy network class and any helpers
-)
-
-# run_evaluation() model instantiation
-if config.algorithm == PRIMAL_DUAL_TRAINER_NAME:
-    ...
-elif config.algorithm == IPPO_TRAINER_NAME:
-    ...
-elif config.algorithm == MY_ALGORITHM_TRAINER_NAME:                    # new
-    model = MyPolicyNetwork(...)
-    run_tag = build_run_tag(
-        config.network_name,
-        num_agents,
-        dict(getattr(config, "constraint_coeffs", {})),
+def _build_learner(config: TrainingConfig, env: Any) -> Learner:
+    metadata = build_env_metadata(env)
+    validate_capabilities(ALGORITHM_NAME, MY_CAPABILITIES, metadata)
+    implementation = MyLearner(config, metadata)
+    return Learner(
+        num_updates=config.num_updates,
+        episode_steps_per_update=config.episode_length,
+        print_every=config.print_every,
+        metric_names=implementation.metric_names,
+        init=implementation.init,
+        learn_chunk=implementation.learn_chunk,
+        make_policy=implementation.make_policy,
+        export_policy=implementation.export_policy,
     )
-    params_template = model.init(jax.random.PRNGKey(0), dummy_obs)
 
-# checkpoint parameter-template initialisation
-if config.algorithm == MY_ALGORITHM_TRAINER_NAME:
-    params_template = ...  # initialise with correct shapes
 
-# inside action_fn
-elif config.algorithm == MY_ALGORITHM_TRAINER_NAME:
-    action_means = model.apply(params, obs_stack)
-    actions = jnp.clip(action_means, -1.0, 1.0)
+def _load_policy(
+    artifact: PolicyArtifact,
+    metadata: EnvMetadata,
+) -> MyPolicy:
+    validate_capabilities(ALGORITHM_NAME, MY_CAPABILITIES, metadata)
+    if artifact.algorithm != ALGORITHM_NAME:
+        raise ValueError(
+            f"my_algorithm cannot load algorithm={artifact.algorithm!r}."
+        )
+    if not isinstance(artifact.policy_config, MyPolicyConfig):
+        raise TypeError("my_algorithm requires MyPolicyConfig.")
+
+    action_dim = metadata.action_specs[0].shape[0]
+    template = jnp.zeros(
+        (len(metadata.agent_names), action_dim),
+        dtype=jnp.float32,
+    )
+    parameters = serialization.from_bytes(template, artifact.payload)
+    return MyPolicy(parameters, metadata)
+
+
+def _policy_config(config: TrainingConfig) -> MyPolicyConfig:
+    del config
+    return MyPolicyConfig()
+
+
+def _artifact_labels(config: TrainingConfig) -> ArtifactLabels:
+    return ArtifactLabels(
+        constraint_weights=dict(config.constraint_coeffs),
+    )
+
+
+MY_ALGORITHM_ENTRY = AlgorithmEntry(
+    name=ALGORITHM_NAME,
+    config_type=TrainingConfig,
+    capabilities=MY_CAPABILITIES,
+    build=_build_learner,
+    load_policy=_load_policy,
+    policy_config=_policy_config,
+    artifact_labels=_artifact_labels,
+)
 ```
 
-This dispatcher is provisional. Before the roadmap's `AlgorithmEntry` phase,
-adding an algorithm still requires coordinated changes to config loading,
-training, and evaluation. The shared experiment modules at least keep those
-changes out of the public CLI and its compatibility wrappers; they are not yet
-a plugin registry.
+If an algorithm differentiates through environment rewards, raw constraint
+margins, actions, inputs, or selected parameters, declare those exact paths in
+`AlgorithmCapabilities.differentiability`. The builder rejects an environment
+whose `DifferentiabilitySignature` does not certify them before tracing. See
+`differentiable_hems.py` for the smallest complete example; it uses the public
+environment transition and signed raw margins directly rather than passing
+through PPO.
 
+## 4. Add one explicit catalog entry
 
-## 5. Write a config file
+Built-in CLI algorithms use the static mapping in
+`src/sageflex/algorithms/catalog.py`. Add one import and one item:
 
-Create a plain Python file under `conf/` that exposes a `config` dict.
-The `algorithm` key must match `TRAINER_NAME` exactly.
+```python
+from .my_algorithm import MY_ALGORITHM_ENTRY
+
+ALGORITHMS = MappingProxyType(
+    {
+        IPPO_ENTRY.name: IPPO_ENTRY,
+        PRIMAL_DUAL_ENTRY.name: PRIMAL_DUAL_ENTRY,
+        DIFFERENTIABLE_HEMS_ENTRY.name: DIFFERENTIABLE_HEMS_ENTRY,
+        MY_ALGORITHM_ENTRY.name: MY_ALGORITHM_ENTRY,
+    }
+)
+```
+
+That is the only algorithm-specific edit outside the new module. The config
+loader reads `entry.config_type`; training calls `entry.build`; evaluation
+calls `entry.load_policy`. Do not add branches to any of those experiment
+modules, and do not add a decorator registry or fallback alias.
+
+For a one-off local script, importing `MY_ALGORITHM_ENTRY` and calling
+`entry.build(config, env)` directly is enough; catalog membership is required
+only for the standard config loader and CLI.
+
+## 5. Write a config and run it
+
+Create a normal Python config. The exact `algorithm` value selects the entry:
 
 ```python
 # conf/my_algorithm_hems.py
@@ -206,9 +355,13 @@ config = dict(
     network_name="hems",
     action_type="continuous",
     seed=42,
-    learning_rate=3e-4,
+    learning_rate=1e-3,
+    num_updates=100,
     episode_length=96,
+    episodes_per_batch=8,
+    test_prop=0.25,
     data_storage="auto",
+    algorithm_dir="rl",
     profile_data={
         "path": "src/sageflex/data/envs/example_device_data",
         "shared": {
@@ -217,229 +370,81 @@ config = dict(
             "solar": True,
         },
     },
-    episodes_per_batch=8,
-    num_envstep_per_update=96,
-    num_primal_steps=10,
-    hidden_dim=64,
-    test_prop=0.25,
-    algorithm_dir="rl",
-    constraint_coeffs={
-        "soc_step": 50.0,
-        "soc_end":  50.0,
-        "substation": 50.0,
-    },
-    gamma=0.9999,
-    gae_lambda=0.95,
-    clip_eps=0.2,
-    ent_coef=0.002,
-    vf_coef=0.25,
-    max_grad_norm=0.5,
     agent_configs=[
         dict(
             agent_name="home_0",
             devices=[
-                dict(type="battery", device_name="battery_main",
-                     capacity=8.0, max_power=3.5, end_soc_target=4.0),
-                dict(type="demand", device_name="demand_main",
-                     peak_power_kW=4.0),
-                dict(type="solar", device_name="solar_main",
-                     peak_power_kW=3.0),
+                dict(
+                    type="battery",
+                    device_name="battery_main",
+                    capacity=8.0,
+                    max_power=3.5,
+                    end_soc_target=4.0,
+                ),
+                dict(
+                    type="demand",
+                    device_name="demand_main",
+                    peak_power_kW=4.0,
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar_main",
+                    peak_power_kW=3.0,
+                ),
             ],
         ),
     ],
 )
 ```
 
-The config loader rejects unknown keys. Helper variables may live in the Python
-module outside the `config` dictionary.
-
-Once all three provisional dispatch points support the algorithm, the public
-commands are the same as for built-ins:
+Run the same commands as a bundled algorithm:
 
 ```bash
 sageflex train conf/my_algorithm_hems.py
 sageflex evaluate conf/my_algorithm_hems.py \
-  --model outputs/rl/checkpoints/<stem>.msgpack
+  --model outputs/rl/checkpoints/<artifact-stem>.msgpack
 ```
 
-The number of available episodes comes from the aligned CSV timeline divided
-by `episode_length`; there is no separate dataset-size field. `profile_data`
-selects one manifest-backed dataset and declares sharing for the agent schema
-plus every configured profile-backed device schema. A device type without a
-`ProfileSchema` adds no dataset group. See
-[Training](training.md) for the complete compact Grain contract.
+The shared runner creates the compact provider, passes one explicit
+`EpisodeBatch` to each learner update, saves the policy payload, and later loads
+that payload through `MY_ALGORITHM_ENTRY.load_policy`. It never reconstructs
+`MyLearner` during saved-policy evaluation.
 
+## 6. Test the real boundaries
 
-## 6. Tests
+Place tests under `tests/unit/algorithms/`. A useful minimum is:
 
-Place tests under `tests/unit/algorithms/`.  A minimal suite covers three
-areas.
+1. exact catalog lookup returns `MY_ALGORITHM_ENTRY` and the config loader
+   creates `TrainingConfig`;
+2. capability validation reports incompatible observation/action shapes before
+   JIT;
+3. one small `learn_chunk` returns the declared `float32 (M,)` metrics and
+   increments the complete learner state;
+4. `export_policy -> load_policy -> act` preserves deterministic actions;
+5. mathematical helpers match hand-computed values on a tiny input.
 
-### Config loading
+An artifact round-trip test should exercise the public boundary:
 
 ```python
-# tests/unit/algorithms/test_my_algorithm.py
-from sageflex import load_config
-from sageflex.algorithms.my_algorithm import TRAINER_NAME, TrainingConfig
+entry = MY_ALGORITHM_ENTRY
+learner = entry.build(config, env)
+metadata = build_env_metadata(env)
+state = learner.init(jax.random.PRNGKey(0))
+state, metrics = learner.learn_chunk(state, episode_batch)
 
-def test_load_config(tmp_path):
-    cfg_file = tmp_path / "conf.py"
-    cfg_file.write_text(
-        """
-config = dict(
-    algorithm="my_algorithm",
-    env_name="hems",
-    network_name="hems",
-    episode_length=96,
-    episodes_per_batch=1,
-    profile_data={
-        "path": "src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
-        },
-    },
-    agent_configs=[
-        {
-            "agent_name": "home_0",
-            "devices": [
-                {
-                    "type": "battery",
-                    "device_name": "battery_main",
-                    "capacity": 8.0,
-                    "max_power": 3.5,
-                    "end_soc_target": 4.0,
-                },
-                {
-                    "type": "demand",
-                    "device_name": "demand_main",
-                    "peak_power_kW": 4.0,
-                },
-                {
-                    "type": "solar",
-                    "device_name": "solar_main",
-                    "peak_power_kW": 3.0,
-                },
-            ],
-        },
-    ],
+artifact = learner.export_policy(state, metadata)
+policy = entry.load_policy(artifact, metadata)
+policy_state = policy.initial_state(())
+actions, _, info = policy.act(
+    policy_state,
+    time_step,
+    jax.random.PRNGKey(1),
+    deterministic=True,
 )
-"""
-    )
-    config = load_config(str(cfg_file))
-    assert isinstance(config, TrainingConfig)
-    assert config.algorithm == TRAINER_NAME
 ```
 
-### Trainer construction
-
-Build the provider with `purpose="training"`. It exposes train and validation
-episodes but rejects test access; held-out evaluation must build a separate
-`purpose="evaluation"` provider.
-
-```python
-from sageflex.algorithms.my_algorithm import MyAlgorithmTrainer, TrainingConfig
-from sageflex.data.runner_support import build_episode_provider
-from sageflex.envs.device_catalog import build_profile_requirements
-
-AGENT_CONFIGS = [
-    dict(agent_name="home_0", devices=[
-        dict(type="battery", device_name="b", capacity=8.0, max_power=3.5,
-             end_soc_target=4.0),
-        dict(type="demand", device_name="demand", peak_power_kW=4.0),
-        dict(type="solar", device_name="solar", peak_power_kW=3.0),
-    ])
-]
-
-PROFILE_DATA = {
-    "path": "src/sageflex/data/envs/example_device_data",
-    "shared": {
-        "agent": True,
-        "demand": True,
-        "solar": True,
-    },
-}
-
-
-def make_test_config(num_primal_steps):
-    config = TrainingConfig(
-        agent_configs=AGENT_CONFIGS,
-        profile_data=PROFILE_DATA,
-        episode_length=96,
-        episodes_per_batch=1,
-        num_envstep_per_update=96,
-        num_primal_steps=num_primal_steps,
-        test_prop=0.25,
-    )
-    config.episode_provider = build_episode_provider(
-        agent_configs=config.agent_configs,
-        profile_requirements=build_profile_requirements(config.agent_configs),
-        profile_data=config.profile_data,
-        episode_length=config.episode_length,
-        episodes_per_batch=config.episodes_per_batch,
-        test_prop=config.test_prop,
-        validation_prop=config.validation_prop,
-        seed=config.seed,
-        purpose="training",
-        data_storage=config.data_storage,
-    )
-    return config
-
-
-def test_trainer_builds():
-    config = make_test_config(num_primal_steps=1)
-    trainer = MyAlgorithmTrainer(config)
-    assert trainer.env is not None
-    config.episode_provider.close()
-```
-
-### Train returns expected shapes
-
-```python
-def test_train_returns_params_and_history():
-    config = make_test_config(num_primal_steps=2)
-    trainer = MyAlgorithmTrainer(config)
-    params, history = trainer.train()
-    assert params is not None
-    assert "cost" in history
-    assert len(history["cost"]) == 2
-    config.episode_provider.close()
-```
-
-### Numeric tests for custom utilities
-
-If your algorithm introduces its own mathematical utilities — a custom advantage
-estimator, reward shaping function, or learning rate schedule — test them
-against hand-computed expected values on a short, concrete input.  This catches
-sign errors and off-by-one bugs that integration tests miss.
-
-The pattern: pick the smallest input where you can derive the expected output by
-hand, write the derivation as a comment, then assert with `np.testing.assert_allclose`.
-
-```python
-import math
-import numpy as np
-import jax.numpy as jnp
-import pytest
-
-def test_my_advantage_fn_hand_computed():
-    # For r=[1,1], V=[0.5,0.5], TimeStep.discount=[1,0], gamma=0.9:
-    #   t=1: discount=0, so delta = 1 − 0.5 = 0.5
-    #   t=0: discount=1, so delta = 1 + 0.9·0.5 − 0.5 = 0.95
-    advantages = my_advantage_fn(
-        rewards=jnp.array([1.0, 1.0]),
-        values=jnp.array([0.5, 0.5]),
-        discounts=jnp.array([1.0, 0.0]),
-        gamma=0.9,
-    )
-    np.testing.assert_allclose(np.asarray(advantages), [0.95, 0.5], atol=1e-5)
-```
-
-Use `TimeStep.discount` for both task termination and horizon truncation. If a
-compiled rollout keeps fixed-shape filler rows after early termination, carry a
-separate boolean `valid` mask and exclude those rows from advantages and losses.
-
-The built-in utilities (`gae`, `gaussian_log_prob`, `batchify`, etc.) are
-already covered by `tests/unit/algorithms/test_util.py` — no need to re-test
-them unless your algorithm changes their behaviour.
+Keep expected numerical values in tests, not only shape assertions. For a new
+advantage estimator or constraint scalarization, choose the smallest case that
+can be calculated by hand and document the sign convention beside it. Use
+`TimeStep.discount` and a separate validity mask for fixed-shape filler after
+early termination.

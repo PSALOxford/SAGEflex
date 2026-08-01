@@ -134,7 +134,7 @@ arrays, and dtype or shape mismatches fail explicitly rather than falling back.
 
 ## Quick validation
 
-The normal runner validates its inputs before constructing the trainer:
+The normal runner validates its inputs before constructing the selected learner:
 
 ```bash
 sageflex train conf/ippo_hems_smoke_2node.py
