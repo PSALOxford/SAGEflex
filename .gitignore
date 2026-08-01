@@ -97,14 +97,8 @@ ipython_config.py
 #   install all needed dependencies.
 #Pipfile.lock
 
-# UV
-#   Similar to Pipfile.lock, it is generally recommended to include uv.lock in version control.
-#   This is especially recommended for binary packages to ensure reproducibility, and is more
-#   commonly ignored for libraries.
-# Leave ignored as some dependencies, specifically uvloop, are not available on both windows
-# and linux/macOS
-# (flax v0.10.7 -> orbax-checkpoint v0.11.33 -> uvloop v0.22.1)
-uv.lock
+# UV's universal lock is committed so run metadata can identify an available,
+# cross-platform dependency solution exactly.
 
 # poetry
 #   Similar to Pipfile.lock, it is generally recommended to include poetry.lock in version control.
@@ -215,6 +209,8 @@ __marimo__/
 
 # wandb results
 wandb/
+runs/
+sweeps/
 results/
 outputs/
 models/
