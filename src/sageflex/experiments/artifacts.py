@@ -721,12 +721,14 @@ class InferencePolicyArtifact:
 
     policy: PolicyArtifact
     environment_metadata_fingerprint: str
+    artifact_sha256: str
 
     def __post_init__(self) -> None:
         _require_sha256(
             self.environment_metadata_fingerprint,
             "environment_metadata_fingerprint",
         )
+        _require_sha256(self.artifact_sha256, "artifact_sha256")
 
 
 def save_policy_artifact(
@@ -765,7 +767,9 @@ def load_policy_artifact(
     """Validate algorithm and environment before decoding algorithm config."""
     from ..algorithms.api import PolicyArtifact
 
-    header, payload = _read_frame(Path(path), _POLICY_MAGIC)
+    header, payload, artifact_sha256 = _read_frame_with_sha256(
+        Path(path), _POLICY_MAGIC
+    )
     _validate_schema("policy-header-v1.schema.json", header)
     if header.get("format_version") != POLICY_FORMAT_VERSION:
         raise ValueError(f"Unsupported policy format {header.get('format_version')!r}.")
@@ -789,7 +793,11 @@ def load_policy_artifact(
     artifact = PolicyArtifact(
         algorithm=header["algorithm"], payload=payload, policy_config=policy_config
     )
-    return InferencePolicyArtifact(artifact, stored_env_fingerprint)
+    return InferencePolicyArtifact(
+        artifact,
+        stored_env_fingerprint,
+        artifact_sha256,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1509,7 +1517,24 @@ def _encode_frame(magic: bytes, header: Mapping[str, Any], payload: bytes) -> by
 
 
 def _read_frame(path: Path, magic: bytes) -> tuple[dict[str, Any], bytes]:
+    return _decode_frame(path.read_bytes(), magic, path)
+
+
+def _read_frame_with_sha256(
+    path: Path,
+    magic: bytes,
+) -> tuple[dict[str, Any], bytes, str]:
+    """Read an artifact once and bind its decoded payload to the same bytes."""
     data = path.read_bytes()
+    header, payload = _decode_frame(data, magic, path)
+    return header, payload, hashlib.sha256(data).hexdigest()
+
+
+def _decode_frame(
+    data: bytes,
+    magic: bytes,
+    path: Path,
+) -> tuple[dict[str, Any], bytes]:
     prefix_size = len(magic) + 8
     if len(data) < prefix_size or data[: len(magic)] != magic:
         raise ValueError(f"Invalid artifact framing: {path}")

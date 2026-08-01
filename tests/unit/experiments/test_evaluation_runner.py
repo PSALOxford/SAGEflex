@@ -1,6 +1,7 @@
 """Focused tests for evaluation artifact publication lifecycle."""
 
 from contextlib import contextmanager
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -100,6 +101,7 @@ def _prepare_evaluation_shell(
 ) -> tuple[Path, _RecordingBundle, _RecordingSink, list[SimpleNamespace]]:
     run_dir = tmp_path / "run"
     run_dir.mkdir()
+    (run_dir / "policy").write_bytes(b"fixture-policy-v1")
     (run_dir / "config.py").write_text("config = {}\n", encoding="utf-8")
     (run_dir / "dataset.json").write_text(
         json.dumps(
@@ -152,11 +154,15 @@ def _prepare_evaluation_shell(
     monkeypatch.setattr(evaluation, "load_config", lambda path: config)
     monkeypatch.setattr(evaluation, "build_experiment", experiment)
     monkeypatch.setattr(evaluation, "_verify_run_compatibility", lambda *args: None)
-    monkeypatch.setattr(
-        evaluation,
-        "load_policy_artifact",
-        lambda *args, **kwargs: SimpleNamespace(policy=object()),
-    )
+    def load_policy_artifact(path, **kwargs):
+        del kwargs
+        artifact_bytes = Path(path).read_bytes()
+        return SimpleNamespace(
+            policy=object(),
+            artifact_sha256=hashlib.sha256(artifact_bytes).hexdigest(),
+        )
+
+    monkeypatch.setattr(evaluation, "load_policy_artifact", load_policy_artifact)
     monkeypatch.setattr(
         evaluation, "environment_metadata_document", lambda metadata: {}
     )
@@ -182,6 +188,8 @@ def _prepare_evaluation_shell(
         lambda value, path: {
             "mode": value.mode,
             "deterministic": value.deterministic,
+            "economic_cost_mean": value.aggregate.economic_cost_mean,
+            "wall_time_seconds": value.wall_time_seconds,
         },
     )
     return run_dir, bundle, sink, current_result
@@ -352,10 +360,14 @@ def test_distinct_protocols_coexist_and_same_protocol_is_idempotent(
     assert {record.evaluation_id for record in records} == set(evaluation_ids)
     assert len(records) == 4
 
+    immutable_report = run_dir / "evaluations" / f"{evaluation_ids[0]}.json"
+    immutable_bytes = immutable_report.read_bytes()
     current_result[0] = requests[0][0]
+    current_result[0].wall_time_seconds = 9.0
     evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
     assert len(tuple((run_dir / "evaluations").glob("*.json"))) == 4
     assert len(read_metrics(run_dir / "metrics.jsonl")) == 4
+    assert immutable_report.read_bytes() == immutable_bytes
 
     scopes_by_id = {
         evaluation_id: {
@@ -368,3 +380,58 @@ def test_distinct_protocols_coexist_and_same_protocol_is_idempotent(
     assert all(scopes == {"seed", "aggregate"} for scopes in scopes_by_id.values())
     assert bundle.details["last_evaluation"]["status"] == "completed"
     assert sink.finished
+
+
+def test_policy_bytes_are_part_of_evaluation_identity(tmp_path, monkeypatch) -> None:
+    run_dir, bundle, _, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    policy = run_dir / "policy"
+
+    evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+    first_id = bundle.details["last_evaluation"]["evaluation_id"]
+    first_report = json.loads((run_dir / "evaluation.json").read_text())
+    assert first_report["protocol"]["selected_policy_sha256"] == hashlib.sha256(
+        b"fixture-policy-v1"
+    ).hexdigest()
+
+    policy.write_bytes(b"fixture-policy-v2")
+    evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+    second_id = bundle.details["last_evaluation"]["evaluation_id"]
+
+    assert second_id != first_id
+    assert len(tuple((run_dir / "evaluations").glob("*.json"))) == 2
+
+
+def test_policy_change_during_rollout_prevents_publication(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    run_dir, bundle, sink, current_result = _prepare_evaluation_shell(
+        tmp_path, monkeypatch
+    )
+
+    def mutate_policy_during_rollout(*args, **kwargs):
+        del args, kwargs
+        (run_dir / "policy").write_bytes(b"mutated-during-rollout")
+        return current_result[0]
+
+    monkeypatch.setattr(evaluation, "evaluate_policy", mutate_policy_during_rollout)
+
+    with pytest.raises(ValueError, match="changed while evaluation was running"):
+        evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+
+    assert bundle.details["last_evaluation"]["failure_stage"] == "protocol_identity"
+    assert not (run_dir / "evaluation.json").exists()
+    assert not (run_dir / "metrics.jsonl").exists()
+    assert not sink.finished
+
+
+def test_immutable_report_rejects_changed_result_for_same_protocol(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    run_dir, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+    current_result[0].aggregate.economic_cost_mean = 2.0
+
+    with pytest.raises(ValueError, match="immutable evaluation report differs"):
+        evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))

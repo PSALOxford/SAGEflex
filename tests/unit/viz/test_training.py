@@ -1,11 +1,13 @@
 """Tests for validation-selected run cost plots."""
 
+import hashlib
 import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 
-from sageflex.experiments.artifacts import MetricRecord, append_metric
+from sageflex.experiments.artifacts import MetricRecord, append_metric, fingerprint_json
 from sageflex.viz import plot_run_costs
 from sageflex.viz.training import _evaluation_cost_series
 
@@ -66,16 +68,6 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
     append_metric(metrics_path, _record("train", "train", 0, 8.0))
     append_metric(metrics_path, _record("train", "train", 10, 6.0))
     append_metric(metrics_path, _record("evaluation", "validation", 10, 5.5))
-    append_metric(
-        metrics_path,
-        _record(
-            "evaluation",
-            "test",
-            20,
-            5.7,
-            evaluation_id="a" * 64,
-        ),
-    )
     (tmp_path / "selection.json").write_text(
         json.dumps(
             {
@@ -88,15 +80,32 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    evaluation_id = "a" * 64
+    policy_path = tmp_path / "policies" / "validation_00000010.msgpack"
+    policy_path.parent.mkdir()
+    policy_path.write_bytes(b"selected policy")
+    protocol = {
+        "selected_policy": "policies/validation_00000010.msgpack",
+        "selected_policy_sha256": hashlib.sha256(
+            policy_path.read_bytes()
+        ).hexdigest(),
+    }
+    evaluation_id = fingerprint_json(protocol)
+    append_metric(
+        metrics_path,
+        _record(
+            "evaluation",
+            "test",
+            20,
+            5.7,
+            evaluation_id=evaluation_id,
+        ),
+    )
     (tmp_path / "evaluations").mkdir()
     (tmp_path / "evaluations" / f"{evaluation_id}.json").write_text(
         json.dumps(
             {
                 "evaluation_id": evaluation_id,
-                "protocol": {
-                    "selected_policy": "policies/validation_00000010.msgpack"
-                },
+                "protocol": protocol,
             }
         ),
         encoding="utf-8",
@@ -121,23 +130,31 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
     assert output_path.is_file()
 
 
-def test_plot_run_costs_rejects_test_metrics_from_an_old_policy(
+@pytest.mark.parametrize(
+    ("reported_policy", "reported_digest", "tamper_protocol"),
+    (
+        (
+            "policies/final.msgpack",
+            hashlib.sha256(b"selected policy").hexdigest(),
+            False,
+        ),
+        ("policies/validation_00000010.msgpack", "0" * 64, False),
+        (
+            "policies/validation_00000010.msgpack",
+            hashlib.sha256(b"selected policy").hexdigest(),
+            True,
+        ),
+    ),
+)
+def test_plot_run_costs_rejects_unbound_test_evidence(
     tmp_path: Path,
+    reported_policy: str,
+    reported_digest: str,
+    tamper_protocol: bool,
 ) -> None:
     metrics_path = tmp_path / "metrics.jsonl"
     append_metric(metrics_path, _record("train", "train", 10, 6.0))
     append_metric(metrics_path, _record("evaluation", "validation", 10, 5.5))
-    evaluation_id = "a" * 64
-    append_metric(
-        metrics_path,
-        _record(
-            "evaluation",
-            "test",
-            20,
-            5.7,
-            evaluation_id=evaluation_id,
-        ),
-    )
     (tmp_path / "selection.json").write_text(
         json.dumps(
             {
@@ -154,18 +171,36 @@ def test_plot_run_costs_rejects_test_metrics_from_an_old_policy(
         json.dumps({"config": {"constraint_coeffs": {"soc_step": 1.0}}}),
         encoding="utf-8",
     )
+    policy_path = tmp_path / "policies" / "validation_00000010.msgpack"
+    policy_path.parent.mkdir()
+    policy_path.write_bytes(b"selected policy")
+    protocol = {
+        "selected_policy": reported_policy,
+        "selected_policy_sha256": reported_digest,
+    }
+    evaluation_id = fingerprint_json(protocol)
+    if tamper_protocol:
+        protocol["unbound_field"] = "tampered"
+    append_metric(
+        metrics_path,
+        _record(
+            "evaluation",
+            "test",
+            20,
+            5.7,
+            evaluation_id=evaluation_id,
+        ),
+    )
     (tmp_path / "evaluations").mkdir()
     (tmp_path / "evaluations" / f"{evaluation_id}.json").write_text(
         json.dumps(
             {
                 "evaluation_id": evaluation_id,
-                "protocol": {"selected_policy": "policies/final.msgpack"},
+                "protocol": protocol,
             }
         ),
         encoding="utf-8",
     )
 
-    with np.testing.assert_raises_regex(
-        ValueError, "different selected policy"
-    ):
+    with pytest.raises(ValueError, match="different selected policy artifact"):
         plot_run_costs(tmp_path)

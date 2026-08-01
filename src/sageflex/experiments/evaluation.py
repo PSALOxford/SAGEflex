@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -86,6 +87,7 @@ def run_evaluation(
                 ),
                 decode_policy_config=entry.decode_policy_config,
             )
+            selected_policy_sha256 = stored.artifact_sha256
             policy = entry.load_policy(stored.policy, runtime.metadata)
 
             def scenarios() -> Iterator[ScenarioBatch]:
@@ -140,15 +142,35 @@ def run_evaluation(
 
     try:
         failure_stage = "protocol_identity"
+        if _file_sha256(policy_path) != selected_policy_sha256:
+            raise ValueError("Selected policy changed while evaluation was running.")
         completed_updates = _completed_updates(bundle.path)
         metrics_path = bundle.path / "metrics.jsonl"
         protocol = _evaluation_protocol(
             result,
             max_episodes=max_episodes,
             selected_policy=policy_path.relative_to(bundle.path.resolve()).as_posix(),
+            selected_policy_sha256=selected_policy_sha256,
         )
         evaluation_id = fingerprint_json(protocol)
         report_relative_path = f"evaluations/{evaluation_id}.json"
+        report = json_value(result, path="evaluation")
+        assert isinstance(report, dict)
+        report["schema_version"] = "1.0.0"
+        report["evaluation_id"] = evaluation_id
+        report["protocol"] = protocol
+        report["run_identity"] = bundle.identity.to_document()
+        immutable_report = bundle.path / report_relative_path
+        if immutable_report.is_file():
+            existing_report = json.loads(
+                immutable_report.read_text(encoding="utf-8")
+            )
+            if _without_wall_times(existing_report) != _without_wall_times(report):
+                raise ValueError(
+                    "Existing immutable evaluation report differs for the "
+                    "same protocol identity."
+                )
+            report = existing_report
     except BaseException as error:
         bundle.update_details(
             {
@@ -228,13 +250,8 @@ def run_evaluation(
         )
 
         failure_stage = "report_publication"
-        report = json_value(result, path="evaluation")
-        assert isinstance(report, dict)
-        report["schema_version"] = "1.0.0"
-        report["evaluation_id"] = evaluation_id
-        report["protocol"] = protocol
-        report["run_identity"] = bundle.identity.to_document()
-        write_json_document(bundle.path / report_relative_path, report)
+        if not immutable_report.is_file():
+            write_json_document(immutable_report, report)
         # This explicit latest copy preserves the convenient stable path while
         # every protocol-specific report remains immutable and addressable.
         write_json_document(bundle.path / "evaluation.json", report)
@@ -291,6 +308,7 @@ def _evaluation_protocol(
     *,
     max_episodes: int | None,
     selected_policy: str,
+    selected_policy_sha256: str,
 ) -> dict[str, Any]:
     """Describe the policy, evaluator settings, and exact episode population."""
     return {
@@ -301,6 +319,7 @@ def _evaluation_protocol(
         "requested_max_episodes": max_episodes,
         "evaluation_seeds": list(result.evaluation_seeds),
         "selected_policy": selected_policy,
+        "selected_policy_sha256": selected_policy_sha256,
         "episodes_by_seed": [
             {
                 "seed": seed_result.seed,
@@ -318,6 +337,25 @@ def _evaluation_protocol(
             for seed_result in result.per_seed
         ],
     }
+
+
+def _file_sha256(path: Path) -> str:
+    """Hash the exact policy artifact bytes named by the protocol."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _without_wall_times(value: Any) -> Any:
+    """Remove operational timing leaves before immutable-result comparison."""
+    if isinstance(value, dict):
+        return {
+            name: _without_wall_times(item)
+            for name, item in value.items()
+            if name != "wall_time_seconds"
+        }
+    if isinstance(value, list):
+        return [_without_wall_times(item) for item in value]
+    return value
 
 
 def _verify_run_compatibility(

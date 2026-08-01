@@ -1,5 +1,6 @@
 """Plot cost-reporting training runs and primal-dual metric histories."""
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -8,7 +9,11 @@ from typing import Sequence
 import matplotlib.pyplot as plt
 import numpy as np
 
-from sageflex.experiments.artifacts import MetricRecord, read_metrics
+from sageflex.experiments.artifacts import (
+    MetricRecord,
+    fingerprint_json,
+    read_metrics,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +131,14 @@ def plot_run_costs(
     evaluation = _evaluation_cost_series(records, selected_step)
     if not np.isclose(selection["score"], evaluation.selected_cost):
         raise ValueError("selection.json score does not match the selected metrics.")
+    selected_policy = (run_path / selection["policy"]).resolve()
+    try:
+        selected_policy.relative_to(run_path.resolve())
+    except ValueError as error:
+        raise ValueError("Selected policy resolves outside the run directory.") from error
+    if not selected_policy.is_file():
+        raise FileNotFoundError(f"Selected policy is missing: {selected_policy}")
+    selected_policy_sha256 = hashlib.sha256(selected_policy.read_bytes()).hexdigest()
 
     resolved = json.loads(
         (run_path / "resolved_config.json").read_text(encoding="utf-8")
@@ -154,10 +167,12 @@ def plot_run_costs(
         if (
             report.get("evaluation_id") != evaluation_id
             or not isinstance(protocol, dict)
+            or fingerprint_json(protocol) != evaluation_id
             or protocol.get("selected_policy") != selection["policy"]
+            or protocol.get("selected_policy_sha256") != selected_policy_sha256
         ):
             raise ValueError(
-                "Test metrics were produced by a different selected policy; "
+                "Test metrics were produced by a different selected policy artifact; "
                 "run evaluation again before plotting."
             )
     # Host plotting arrays: frequencies float32 (C,), one per configured constraint.

@@ -622,6 +622,7 @@ def test_policy_artifact_roundtrip_carries_environment_fingerprint(tmp_path):
     assert restored.environment_metadata_fingerprint == (
         fingerprint_environment_metadata(environment)
     )
+    assert restored.artifact_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("mismatch", ["algorithm", "environment"])
