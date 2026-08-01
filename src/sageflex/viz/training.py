@@ -1,6 +1,5 @@
 """Plot cost-reporting training runs and primal-dual metric histories."""
 
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,8 +10,10 @@ import numpy as np
 
 from sageflex.experiments.artifacts import (
     MetricRecord,
+    file_sha256,
     fingerprint_json,
     read_metrics,
+    resolve_run_artifact,
 )
 
 
@@ -131,14 +132,12 @@ def plot_run_costs(
     evaluation = _evaluation_cost_series(records, selected_step)
     if not np.isclose(selection["score"], evaluation.selected_cost):
         raise ValueError("selection.json score does not match the selected metrics.")
-    selected_policy = (run_path / selection["policy"]).resolve()
-    try:
-        selected_policy.relative_to(run_path.resolve())
-    except ValueError as error:
-        raise ValueError("Selected policy resolves outside the run directory.") from error
-    if not selected_policy.is_file():
-        raise FileNotFoundError(f"Selected policy is missing: {selected_policy}")
-    selected_policy_sha256 = hashlib.sha256(selected_policy.read_bytes()).hexdigest()
+    selected_policy = resolve_run_artifact(
+        run_path,
+        selection["policy"],
+        label="Selected policy",
+    )
+    selected_policy_sha256 = file_sha256(selected_policy)
 
     resolved = json.loads(
         (run_path / "resolved_config.json").read_text(encoding="utf-8")

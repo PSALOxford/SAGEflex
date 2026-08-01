@@ -160,6 +160,42 @@ def test_canonical_json_has_stable_order_and_rejects_non_finite_values():
         canonical_json({"loss": float("nan")})
 
 
+def test_file_sha256_streams_the_exact_artifact_bytes(tmp_path):
+    path = tmp_path / "policy.bin"
+    path.write_bytes(b"selected policy")
+
+    assert artifacts.file_sha256(path) == hashlib.sha256(
+        b"selected policy"
+    ).hexdigest()
+
+
+def test_resolve_run_artifact_accepts_only_canonical_in_run_files(tmp_path):
+    run = tmp_path / "run"
+    policy = run / "policies" / "selected.policy"
+    policy.parent.mkdir(parents=True)
+    policy.write_bytes(b"policy")
+
+    assert artifacts.resolve_run_artifact(
+        run,
+        "policies/selected.policy",
+        label="Selected policy",
+    ) == policy.resolve()
+    for invalid in (
+        "../outside.policy",
+        "/outside.policy",
+        "policies//selected.policy",
+        "policies\\selected.policy",
+    ):
+        with pytest.raises(ValueError, match="Selected policy"):
+            artifacts.resolve_run_artifact(run, invalid, label="Selected policy")
+    with pytest.raises(FileNotFoundError, match="Selected policy"):
+        artifacts.resolve_run_artifact(
+            run,
+            "policies/missing.policy",
+            label="Selected policy",
+        )
+
+
 def test_public_json_writer_is_canonical_atomic_and_finite(tmp_path, monkeypatch):
     path = tmp_path / "evaluation.json"
     write_json_document(path, {"z": 2, "a": 1})

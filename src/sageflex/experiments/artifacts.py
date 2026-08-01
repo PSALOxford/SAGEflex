@@ -207,6 +207,43 @@ def fingerprint_json(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
+def file_sha256(path: str | Path) -> str:
+    """Hash a file without materializing its complete payload in memory."""
+    file_path = Path(path)
+    if not file_path.is_file():
+        raise FileNotFoundError(f"Artifact file is unavailable: {file_path}")
+    with file_path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def resolve_run_artifact(
+    run_directory: str | Path,
+    relative_path: str,
+    *,
+    label: str = "Run artifact",
+) -> Path:
+    """Resolve one canonical file path that must remain inside a run bundle."""
+    if not isinstance(relative_path, str) or not relative_path:
+        raise ValueError(f"{label} path must be non-empty text.")
+    portable = PurePosixPath(relative_path)
+    if (
+        portable.is_absolute()
+        or ".." in portable.parts
+        or "\\" in relative_path
+        or portable.as_posix() != relative_path
+    ):
+        raise ValueError(f"{label} must be a canonical path inside the run.")
+    run_path = Path(run_directory).resolve()
+    artifact_path = (run_path / Path(*portable.parts)).resolve()
+    try:
+        artifact_path.relative_to(run_path)
+    except ValueError as error:
+        raise ValueError(f"{label} resolves outside the run directory.") from error
+    if not artifact_path.is_file():
+        raise FileNotFoundError(f"{label} is unavailable: {artifact_path}")
+    return artifact_path
+
+
 def write_json_document(path: str | Path, document: Mapping[str, Any]) -> None:
     """Atomically write one finite canonical JSON object with a final newline."""
     if not isinstance(document, Mapping):

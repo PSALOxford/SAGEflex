@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -17,9 +16,11 @@ from .artifacts import (
     build_run_identity,
     capture_source_provenance,
     environment_metadata_document,
+    file_sha256,
     fingerprint_json,
     load_policy_artifact,
     replace_evaluation_metrics,
+    resolve_run_artifact,
     write_json_document,
 )
 from .evaluator import EvaluationResult, aggregate_metrics, evaluate_policy
@@ -134,7 +135,7 @@ def run_evaluation(
 
     try:
         failure_stage = "protocol_identity"
-        if _file_sha256(policy_path) != selected_policy_sha256:
+        if file_sha256(policy_path) != selected_policy_sha256:
             raise ValueError("Selected policy changed while evaluation was running.")
         completed_updates = _completed_updates(bundle.path)
         metrics_path = bundle.path / "metrics.jsonl"
@@ -329,12 +330,6 @@ def _evaluation_protocol(
     }
 
 
-def _file_sha256(path: Path) -> str:
-    """Hash the exact policy artifact bytes named by the protocol."""
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
-
-
 def _without_wall_times(value: Any) -> Any:
     """Remove operational timing leaves before immutable-result comparison."""
     if isinstance(value, dict):
@@ -424,11 +419,8 @@ def _selected_policy_path(run_dir: Path) -> Path:
     relative = selection.get("policy")
     if not isinstance(relative, str) or not relative:
         raise ValueError("selection.json policy must be a non-empty path.")
-    policy_path = (run_dir / relative).resolve()
-    try:
-        policy_path.relative_to(run_dir.resolve())
-    except ValueError as error:
-        raise ValueError("selection.json policy must remain inside the run.") from error
-    if not policy_path.is_file():
-        raise FileNotFoundError(f"Selected policy is unavailable: {policy_path}")
-    return policy_path
+    return resolve_run_artifact(
+        run_dir,
+        relative,
+        label="selection.json policy",
+    )

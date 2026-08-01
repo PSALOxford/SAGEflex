@@ -21,7 +21,9 @@ from sageflex.experiments.artifacts import (
     REFERENCE_REPLAY_CLEAR_ENV_VARS,
     RunBundle,
     _identity_config_document,
+    file_sha256,
     fingerprint_json,
+    resolve_run_artifact,
     write_json_document,
 )
 
@@ -165,11 +167,6 @@ def _require_sha256(value: Any, label: str) -> str:
     ):
         raise ValueError(f"{label} must be a lowercase SHA-256 digest.")
     return value
-
-
-def _file_sha256(path: Path) -> str:
-    with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def _require_git_source(source: dict[str, Any], label: str) -> dict[str, Any]:
@@ -673,19 +670,17 @@ def _validate_evaluation(
     selection = _read_object(run_directory / "selection.json")
     selected_policy = protocol.get("selected_policy")
     _require_equal(selected_policy, selection.get("policy"), "selected policy")
-    policy_path = (run_directory / str(selected_policy)).resolve()
-    try:
-        policy_path.relative_to(run_directory.resolve())
-    except ValueError as error:
-        raise ValueError("Selected policy resolves outside its run.") from error
-    if not policy_path.is_file():
-        raise FileNotFoundError(f"Selected policy is missing: {policy_path}")
+    policy_path = resolve_run_artifact(
+        run_directory,
+        selected_policy,
+        label="Selected policy",
+    )
     selected_policy_sha256 = _require_sha256(
         protocol.get("selected_policy_sha256"),
         f"{label} selected policy",
     )
     _require_equal(
-        _file_sha256(policy_path),
+        file_sha256(policy_path),
         selected_policy_sha256,
         f"{label} selected policy bytes",
     )
@@ -760,7 +755,7 @@ def _validate_evaluation(
         _require_equal(last_evaluation.get(name), expected, f"{label} metadata {name}")
     return (
         expected_aggregate,
-        _file_sha256(immutable_path),
+        file_sha256(immutable_path),
         selected_policy_sha256,
     )
 
