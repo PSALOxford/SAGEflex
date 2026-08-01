@@ -1,17 +1,16 @@
-"""Shared training configuration base for all SAGEflex algorithm trainers."""
+"""Pure user configuration shared by SAGEflex algorithms and the runner."""
 
 from dataclasses import dataclass, field
+from typing import Any
 
-from ..data.providers import BaseEpisodeProvider
 
-
-@dataclass
+@dataclass(frozen=True)
 class BaseTrainingConfig:
-    """Fields shared by every SAGEflex trainer.
+    """Immutable experiment intent shared by every algorithm.
 
-    Algorithm-specific subclasses add their own fields on top of this base.
-    All fields have defaults so subclasses can freely reorder without
-    triggering the "non-default after default" dataclass restriction.
+    Runtime objects such as providers, environments, learner state, and output
+    handles never belong here. ``build_experiment`` resolves those objects once
+    from this value.
     """
 
     num_agents: int = 0
@@ -28,6 +27,12 @@ class BaseTrainingConfig:
     seed: int = 42
     """Base random seed for environment initialisation and training."""
 
+    split_seed: int = 42
+    """Independent seed used only to assign source episodes to data splits."""
+
+    evaluation_seed: int = 12345
+    """Independent seed used for policy evaluation and rollout sampling."""
+
     learning_rate: float = 3e-4
     """Adam optimiser learning rate."""
 
@@ -43,20 +48,29 @@ class BaseTrainingConfig:
     ppo_epochs: int = 4
     """Number of PPO optimisation epochs per rollout."""
 
-    print_every: int = 1
-    """How often (in steps) to print training progress."""
+    chunk_updates: int = 10
+    """Learner updates between normal host logging/checkpoint boundaries."""
+
+    checkpoint_every_chunks: int = 1
+    """Completed runner chunks between atomic resumable checkpoints."""
+
+    validation_every_chunks: int = 1
+    """Runner chunks between held-out validation evaluations when configured."""
+
+    selection_metric: str = "economic_cost_mean"
+    """Validation metric used to retain an inference policy."""
+
+    selection_direction: str = "minimize"
+    """Whether a lower or higher validation metric selects the policy."""
+
+    debug_per_update: bool = False
+    """Allow per-update host metrics for interactive debugging only."""
 
     test_prop: float = 0.2
     """Fraction of episodes held out for evaluation."""
 
     validation_prop: float = 0.0
     """Fraction of episodes held out for validation."""
-
-    algorithm_dir: str = "rl"
-    """Subdirectory under ``outputs/`` where artefacts are saved."""
-
-    artifact_tag: str | None = None
-    """Optional short label used in saved checkpoint/result filenames."""
 
     env_name: str | None = None
     """Required exact built-in environment name: ``"distnet"``, ``"hems"``,
@@ -91,17 +105,40 @@ class BaseTrainingConfig:
     """Initial log standard deviation for Gaussian policies. Only relevant for
     continuous action spaces."""
 
-    agent_configs: object = None
+    agent_configs: list[dict[str, Any]] | None = None
     """Required list of per-agent configuration dictionaries. Each entry must
     include an ``agent_name`` and a ``devices`` list. See :doc:`/training` for
     the full device schema."""
-
-    episode_provider: BaseEpisodeProvider | None = None
-    """EpisodeProvider instance responsible for loading and serving timeseries data
-    in batches during training and evaluation."""
 
     profile_data: dict = field(default_factory=dict)
     """Dataset directory and per-group sharing policy for compact profile data."""
 
     data_storage: str = "auto"
     """Compact data backing: ``"auto"``, ``"memory"``, or ``"disk"``."""
+
+    run_root: str = "runs"
+    """Directory containing authoritative versioned run bundles."""
+
+    run_name: str | None = None
+    """Optional readable run-directory prefix; scientific identity ignores it."""
+
+    tracking_mode: str = "disabled"
+    """Optional W&B mirror mode: ``disabled``, ``offline``, or ``online``."""
+
+    tracking_project: str = "sageflex"
+    """W&B project used only when optional tracking is enabled."""
+
+    tracking_entity: str | None = None
+    """Explicit W&B user or organization for a stable remote run identity."""
+
+    source_path: str | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+        metadata={"artifact": False},
+    )
+    """Absolute loader provenance used to copy the original config into a run.
+
+    This is not experiment intent and is excluded from the resolved-config
+    fingerprint. Config files cannot set it themselves.
+    """

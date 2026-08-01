@@ -93,6 +93,16 @@ def _provider(episode_length: int = 4) -> GrainEpisodeProvider:
     )
 
 
+def _provider_for(config: TrainingConfig) -> GrainEpisodeProvider:
+    return GrainEpisodeProvider(
+        agent_configs=config.agent_configs,
+        profile_requirements=build_profile_requirements(config.agent_configs),
+        profile_data=config.profile_data,
+        episode_length=config.episode_length,
+        episodes_per_batch=config.episodes_per_batch,
+    )
+
+
 def _training_config(
     *,
     constraint_mode: str = "dual",
@@ -115,7 +125,6 @@ def _training_config(
         test_prop=0.2,
         agent_configs=_agent_configs(),
         profile_data=_profile_data(),
-        episode_provider=_provider(),
         constraint_coeffs={
             "soc_step": 1.5,
             "soc_end": 2.5,
@@ -154,29 +163,31 @@ def _single_action_config(
         "path": EXAMPLE_DEVICE_DATA,
         "shared": {"agent": False, "demand": False, "solar": False},
     }
-    config = _training_config()
-    config.policy_variant = policy_variant
-    config.action_type = action_type
-    config.agent_configs = agent_configs
-    config.profile_data = profile_data
-    config.episode_provider = GrainEpisodeProvider(
+    return replace(
+        _training_config(),
+        policy_variant=policy_variant,
+        action_type=action_type,
         agent_configs=agent_configs,
-        profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
-        episode_length=config.episode_length,
-        episodes_per_batch=1,
     )
-    return config
 
 
 @pytest.fixture(scope="module")
-def dual_learner() -> PrimalDualLearner:
+def dual_provider() -> GrainEpisodeProvider:
+    provider = _provider()
+    yield provider
+    provider.close()
+
+
+@pytest.fixture(scope="module")
+def dual_learner(dual_provider: GrainEpisodeProvider) -> PrimalDualLearner:
     config = _training_config()
-    return PrimalDualLearner(config, make_env(config, mode="train"))
+    env = make_env(config, mode="train", episode_provider=dual_provider)
+    return PrimalDualLearner(config, env)
 
 
-def _first_time_step(config: TrainingConfig, env):
-    episode_batch = next(iter(config.episode_provider))
+def _first_time_step(provider: GrainEpisodeProvider, env):
+    episode_batch = next(iter(provider))
     first_episode_step = jax.tree.map(
         lambda values: values[0],
         slice_episode_step(episode_batch, 0),
@@ -278,11 +289,12 @@ def test_inference_policy_accepts_batched_time_steps(
     deterministic: bool,
 ) -> None:
     config = _single_action_config(policy_variant, action_type)
+    provider = _provider_for(config)
     try:
-        env = make_env(config, mode="test")
+        env = make_env(config, mode="test", episode_provider=provider)
         learner = PrimalDualLearner(config, env)
         policy = learner.make_policy(learner.init(jax.random.PRNGKey(4)))
-        _, time_step = _first_time_step(config, env)
+        _, time_step = _first_time_step(provider, env)
         batched_time_step = jax.tree.map(
             lambda value: jnp.stack((value, value)),
             time_step,
@@ -299,7 +311,7 @@ def test_inference_policy_accepts_batched_time_steps(
         assert info.values.shape == (1, 2, 2)
         assert info.values.dtype == jnp.float32
     finally:
-        config.episode_provider.close()
+        provider.close()
 
 
 def test_type_signature_encoding_is_stable_and_float32() -> None:
@@ -338,9 +350,14 @@ def test_learner_init_contains_only_algorithm_state(
 
 def test_projected_dual_update_and_fixed_penalties() -> None:
     dual_config = _training_config()
+    dual_provider = _provider_for(dual_config)
     dual = PrimalDualLearner(
         dual_config,
-        make_env(dual_config, mode="train"),
+        make_env(
+            dual_config,
+            mode="train",
+            episode_provider=dual_provider,
+        ),
     )
     dual_state = dual.init(jax.random.PRNGKey(1))
     updated = dual._dual_update_step(
@@ -356,9 +373,14 @@ def test_projected_dual_update_and_fixed_penalties() -> None:
     )
 
     fixed_config = _training_config(constraint_mode="fixed")
+    fixed_provider = _provider_for(fixed_config)
     fixed = PrimalDualLearner(
         fixed_config,
-        make_env(fixed_config, mode="train"),
+        make_env(
+            fixed_config,
+            mode="train",
+            episode_provider=fixed_provider,
+        ),
     )
     fixed_state = fixed.init(jax.random.PRNGKey(2))
     np.testing.assert_array_equal(
@@ -368,15 +390,19 @@ def test_projected_dual_update_and_fixed_penalties() -> None:
         ),
         fixed_state.lambdas,
     )
+    dual_provider.close()
+    fixed_provider.close()
 
 
 def test_learn_chunk_is_jitted_and_uses_caller_owned_batches(
     dual_learner: PrimalDualLearner,
+    dual_provider: GrainEpisodeProvider,
 ) -> None:
-    provider = dual_learner.config.episode_provider
-    provider.set_split("train")
+    dual_provider.set_split("train")
     state = dual_learner.init(jax.random.PRNGKey(4))
-    state, metrics = dual_learner.learn_chunk(state, next(iter(provider)))
+    state, metrics = dual_learner.learn_chunk(
+        state, next(iter(dual_provider))
+    )
     jax.block_until_ready((state, metrics))
 
     assert int(state.update_count) == 1
@@ -388,7 +414,7 @@ def test_learn_chunk_is_jitted_and_uses_caller_owned_batches(
         np.zeros((dual_learner.n_constraints,), dtype=np.float32),
     )
 
-    state, metrics = dual_learner.learn_chunk(state, next(provider))
+    state, metrics = dual_learner.learn_chunk(state, next(dual_provider))
     jax.block_until_ready((state, metrics))
     assert int(state.update_count) == 2
     assert bool(jnp.all(jnp.isfinite(state.lambdas)))
@@ -396,32 +422,38 @@ def test_learn_chunk_is_jitted_and_uses_caller_owned_batches(
 
 def test_policy_artifact_round_trip_reproduces_deterministic_actions() -> None:
     config = _training_config()
-    env = make_env(config, mode="test")
-    learner = PrimalDualLearner(config, env)
-    state = learner.init(jax.random.PRNGKey(21))
-    _, time_step = _first_time_step(config, env)
-    expected_policy = learner.make_policy(state)
-    expected_actions, _, expected_info = expected_policy.act(
-        (),
-        time_step,
-        jax.random.PRNGKey(22),
-        deterministic=True,
-    )
+    provider = _provider_for(config)
+    try:
+        env = make_env(config, mode="test", episode_provider=provider)
+        learner = PrimalDualLearner(config, env)
+        state = learner.init(jax.random.PRNGKey(21))
+        _, time_step = _first_time_step(provider, env)
+        expected_policy = learner.make_policy(state)
+        expected_actions, _, expected_info = expected_policy.act(
+            (),
+            time_step,
+            jax.random.PRNGKey(22),
+            deterministic=True,
+        )
 
-    metadata = build_env_metadata(env)
-    artifact = learner.export_policy(state, metadata)
-    restored_policy = PRIMAL_DUAL_ENTRY.load_policy(artifact, metadata)
-    restored_actions, _, restored_info = restored_policy.act(
-        (),
-        time_step,
-        jax.random.PRNGKey(999),
-        deterministic=True,
-    )
+        metadata = build_env_metadata(env)
+        artifact = learner.export_policy(state, metadata)
+        restored_policy = PRIMAL_DUAL_ENTRY.load_policy(artifact, metadata)
+        restored_actions, _, restored_info = restored_policy.act(
+            (),
+            time_step,
+            jax.random.PRNGKey(999),
+            deterministic=True,
+        )
 
-    assert isinstance(artifact.policy_config, PrimalDualPolicyConfig)
-    for name in env.agents:
-        np.testing.assert_array_equal(restored_actions[name], expected_actions[name])
-    np.testing.assert_array_equal(restored_info.values, expected_info.values)
+        assert isinstance(artifact.policy_config, PrimalDualPolicyConfig)
+        for name in env.agents:
+            np.testing.assert_array_equal(
+                restored_actions[name], expected_actions[name]
+            )
+        np.testing.assert_array_equal(restored_info.values, expected_info.values)
+    finally:
+        provider.close()
 
 
 @pytest.mark.parametrize(
@@ -440,35 +472,43 @@ def test_policy_artifact_rejects_invalid_static_fields(
     expected_error: str,
 ) -> None:
     config = _training_config()
-    env = make_env(config, mode="test")
-    learner = PrimalDualLearner(config, env)
-    learner_state = learner.init(jax.random.PRNGKey(23))
-    metadata = build_env_metadata(env)
-    artifact = learner.export_policy(learner_state, metadata)
-    invalid_artifact = replace(
-        artifact,
-        policy_config=replace(artifact.policy_config, **{field: value}),
-    )
+    provider = _provider_for(config)
+    try:
+        env = make_env(config, mode="test", episode_provider=provider)
+        learner = PrimalDualLearner(config, env)
+        learner_state = learner.init(jax.random.PRNGKey(23))
+        metadata = build_env_metadata(env)
+        artifact = learner.export_policy(learner_state, metadata)
+        invalid_artifact = replace(
+            artifact,
+            policy_config=replace(artifact.policy_config, **{field: value}),
+        )
 
-    with pytest.raises((TypeError, ValueError), match=expected_error):
-        PRIMAL_DUAL_ENTRY.load_policy(invalid_artifact, metadata)
+        with pytest.raises((TypeError, ValueError), match=expected_error):
+            PRIMAL_DUAL_ENTRY.load_policy(invalid_artifact, metadata)
+    finally:
+        provider.close()
 
 
 @pytest.mark.parametrize("value", (True, np.nan, 1.0 + 2.0j))
 def test_learner_rejects_invalid_initial_log_standard_deviation(value) -> None:
-    config = _training_config()
-    config.init_log_std = value
-    with pytest.raises((TypeError, ValueError), match="init_log_std"):
-        PrimalDualLearner(config, make_env(config, mode="train"))
+    config = replace(_training_config(), init_log_std=value)
+    provider = _provider_for(config)
+    try:
+        env = make_env(config, mode="train", episode_provider=provider)
+        with pytest.raises((TypeError, ValueError), match="init_log_std"):
+            PrimalDualLearner(config, env)
+    finally:
+        provider.close()
 
 
 def test_algorithm_entry_builds_the_complete_public_learner() -> None:
     config = _training_config()
-    env = make_env(config, mode="train")
+    provider = _provider_for(config)
+    env = make_env(config, mode="train", episode_provider=provider)
     learner = PRIMAL_DUAL_ENTRY.build(config, env)
 
     assert learner.num_updates == 4
-    assert learner.print_every == config.print_every
     assert learner.metric_names[:5] == (
         "cost",
         "actor_loss",
@@ -476,14 +516,15 @@ def test_algorithm_entry_builds_the_complete_public_learner() -> None:
         "entropy",
         "ratio",
     )
+    provider.close()
 
 
 def test_primal_dual_full_rollout_keeps_exact_batch_shapes(
     dual_learner: PrimalDualLearner,
+    dual_provider: GrainEpisodeProvider,
 ) -> None:
-    provider = dual_learner.config.episode_provider
-    provider.set_split("train")
-    episode_batch = next(iter(provider))
+    dual_provider.set_split("train")
+    episode_batch = next(iter(dual_provider))
     state = dual_learner.init(jax.random.PRNGKey(30))
     rollout = dual_learner._collect_batch(
         state.params,

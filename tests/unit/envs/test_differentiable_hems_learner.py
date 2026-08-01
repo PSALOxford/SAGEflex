@@ -24,7 +24,6 @@ def _config(**overrides) -> TrainingConfig:
         "num_agents": 1,
         "episode_length": 4,
         "num_primal_steps": 2,
-        "print_every": 1,
         "learning_rate": 1e-3,
         "reward_coefficient": 0.0,
         "margin_coefficients": {"substation_kW": 1.0},

@@ -14,7 +14,6 @@ from flax.linen.initializers import constant, orthogonal
 from sageflex.algorithms.api import (
     AlgorithmCapabilities,
     AlgorithmEntry,
-    ArtifactLabels,
     ControllerContext,
     EnvMetadata,
     EpisodeBatch,
@@ -104,7 +103,7 @@ class IPPOLearnerState:
     update_count: jax.Array  # int32 scalar
 
 
-@dataclass
+@dataclass(frozen=True)
 class TrainingConfig(BaseTrainingConfig):
     """Hyperparameters for the grouped-agent IPPO trainer.
 
@@ -149,6 +148,21 @@ def _policy_config(config: TrainingConfig) -> IPPOPolicyConfig:
         activation=activation,
         init_log_std=init_log_std,
     )
+
+
+def _decode_policy_config(
+    type_name: str,
+    fields: dict[str, Any],
+) -> IPPOPolicyConfig:
+    """Decode only this algorithm's exact versioned policy config type."""
+    expected = f"{IPPOPolicyConfig.__module__}:{IPPOPolicyConfig.__qualname__}"
+    if type_name != expected:
+        raise ValueError(
+            f"IPPO policy config type must be {expected!r}, found {type_name!r}."
+        )
+    config = IPPOPolicyConfig(**fields)
+    hidden_dim, activation, init_log_std = _policy_hyperparameters(config)
+    return IPPOPolicyConfig(hidden_dim, activation, init_log_std)
 
 
 class IPPOPolicy(nn.Module):
@@ -980,13 +994,13 @@ class IPPOLearner:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@struct.dataclass
 class IPPOInferencePolicy:
     """Feed-forward IPPO controller containing inference parameters only."""
 
     parameters: Any
-    network: IPPOPolicy | IPPODiscretePolicy
-    metadata: EnvMetadata
+    network: IPPOPolicy | IPPODiscretePolicy = struct.field(pytree_node=False)
+    metadata: EnvMetadata = struct.field(pytree_node=False)
     info_names: ClassVar[tuple[str, ...]] = ("value", "log_prob")
 
     def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
@@ -1075,12 +1089,13 @@ def _build_learner(config: TrainingConfig, env: Any) -> Learner:
     return Learner(
         num_updates=config.num_primal_steps,
         episode_steps_per_update=config.num_envstep_per_update,
-        print_every=config.print_every,
         metric_names=implementation.metric_names,
         init=implementation.init,
         learn_chunk=implementation.learn_chunk,
         make_policy=implementation.make_policy,
         export_policy=implementation.export_policy,
+        serialize_state=serialization.to_bytes,
+        restore_state=serialization.from_bytes,
     )
 
 
@@ -1109,19 +1124,11 @@ def _load_policy(
     )
 
 
-def _artifact_labels(config: TrainingConfig) -> ArtifactLabels:
-    return ArtifactLabels(
-        constraint_weights=dict(config.constraint_coeffs),
-        policy_variant=None,
-    )
-
-
 IPPO_ENTRY = AlgorithmEntry(
     name=ALGORITHM_NAME,
     config_type=TrainingConfig,
     capabilities=IPPO_CAPABILITIES,
     build=_build_learner,
     load_policy=_load_policy,
-    policy_config=_policy_config,
-    artifact_labels=_artifact_labels,
+    decode_policy_config=_decode_policy_config,
 )

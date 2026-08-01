@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sageflex.dev/schemas/source-v1.schema.json",
+  "title": "SAGEflex source provenance v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "source"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "commit",
+        "package_version",
+        "package_digest",
+        "dirty",
+        "tracked_patch_sha256",
+        "callables",
+        "reconstructable",
+        "non_reconstructable_reasons",
+        "captured_files"
+      ],
+      "properties": {
+        "kind": {
+          "enum": ["git_checkout", "installed_package"]
+        },
+        "commit": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+            },
+            { "type": "null" }
+          ]
+        },
+        "package_version": {
+          "oneOf": [
+            { "type": "string", "minLength": 1 },
+            { "type": "null" }
+          ]
+        },
+        "package_digest": {
+          "oneOf": [
+            { "$ref": "#/$defs/sha256" },
+            { "type": "null" }
+          ]
+        },
+        "dirty": { "type": "boolean" },
+        "tracked_patch_sha256": {
+          "oneOf": [
+            { "$ref": "#/$defs/sha256" },
+            { "type": "null" }
+          ]
+        },
+        "callables": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/callable" }
+        },
+        "reconstructable": { "type": "boolean" },
+        "non_reconstructable_reasons": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "captured_files": {
+          "type": "object",
+          "propertyNames": { "type": "string", "minLength": 1 },
+          "additionalProperties": { "$ref": "#/$defs/sha256" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nullable_string": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "null" }
+      ]
+    },
+    "callable": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "module",
+        "qualified_name",
+        "source_path",
+        "source_sha256",
+        "reconstructable",
+        "reason"
+      ],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "module": { "$ref": "#/$defs/nullable_string" },
+        "qualified_name": { "$ref": "#/$defs/nullable_string" },
+        "source_path": { "$ref": "#/$defs/nullable_string" },
+        "source_sha256": {
+          "oneOf": [
+            { "$ref": "#/$defs/sha256" },
+            { "type": "null" }
+          ]
+        },
+        "reconstructable": { "type": "boolean" },
+        "reason": { "$ref": "#/$defs/nullable_string" }
+      }
+    }
+  }
+}

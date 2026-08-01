@@ -14,7 +14,6 @@ from flax.linen.initializers import constant, orthogonal
 from sageflex.algorithms.api import (
     AlgorithmCapabilities,
     AlgorithmEntry,
-    ArtifactLabels,
     ControllerContext,
     EnvMetadata,
     EpisodeBatch,
@@ -65,7 +64,7 @@ class PrimalDualLearnerState:
     update_count: jax.Array  # int32 scalar
 
 
-@dataclass
+@dataclass(frozen=True)
 class TrainingConfig(BaseTrainingConfig):
     """Hyperparameters for the primal-dual MARL trainer.
 
@@ -92,7 +91,6 @@ class TrainingConfig(BaseTrainingConfig):
     num_agents: int = 10
     learning_rate: float = 5e-4
     ppo_epochs: int = 80
-    print_every: int = 5
     test_prop: float = 0.2
     ent_coef: float = 0.005
 
@@ -174,6 +172,27 @@ def _validate_policy_config(
         init_log_std=float(runtime_log_std),
         agent_type_signatures=signatures,
     )
+
+
+def _decode_policy_config(
+    type_name: str,
+    fields: dict[str, Any],
+) -> PrimalDualPolicyConfig:
+    """Decode JSON fields without consulting a mutable training config."""
+    expected = (
+        f"{PrimalDualPolicyConfig.__module__}:"
+        f"{PrimalDualPolicyConfig.__qualname__}"
+    )
+    if type_name != expected:
+        raise ValueError(
+            "Primal-dual policy config type must be "
+            f"{expected!r}, found {type_name!r}."
+        )
+    values = dict(fields)
+    signatures = values.get("agent_type_signatures")
+    if isinstance(signatures, list):
+        values["agent_type_signatures"] = tuple(signatures)
+    return PrimalDualPolicyConfig(**values)
 
 
 # ==============================================================================
@@ -1322,14 +1341,14 @@ class PrimalDualLearner:
         )
 
 
-@dataclass(frozen=True, slots=True)
+@struct.dataclass
 class PrimalDualInferencePolicy:
     """Feed-forward constrained MARL controller without optimizer state."""
 
     parameters: Any
-    network: MARLPolicy
-    metadata: EnvMetadata
-    policy_variant: str
+    network: MARLPolicy = struct.field(pytree_node=False)
+    metadata: EnvMetadata = struct.field(pytree_node=False)
+    policy_variant: str = struct.field(pytree_node=False)
     device_type_one_hot: jax.Array  # float32 (A, K)
     info_names: ClassVar[tuple[str, ...]] = ("value", "log_prob")
 
@@ -1425,12 +1444,13 @@ def _build_learner(config: TrainingConfig, env: Any) -> Learner:
     return Learner(
         num_updates=config.num_dual_iterations * config.primal_steps_per_dual,
         episode_steps_per_update=config.episode_length,
-        print_every=config.print_every,
         metric_names=implementation.metric_names,
         init=implementation.init,
         learn_chunk=implementation.learn_chunk,
         make_policy=implementation.make_policy,
         export_policy=implementation.export_policy,
+        serialize_state=serialization.to_bytes,
+        restore_state=serialization.from_bytes,
     )
 
 
@@ -1477,19 +1497,11 @@ def _load_policy(
     )
 
 
-def _artifact_labels(config: TrainingConfig) -> ArtifactLabels:
-    return ArtifactLabels(
-        constraint_weights=get_active_constraint_weights(config),
-        policy_variant=_validate_policy_variant(config.policy_variant),
-    )
-
-
 PRIMAL_DUAL_ENTRY = AlgorithmEntry(
     name=ALGORITHM_NAME,
     config_type=TrainingConfig,
     capabilities=PRIMAL_DUAL_CAPABILITIES,
     build=_build_learner,
     load_policy=_load_policy,
-    policy_config=_policy_config,
-    artifact_labels=_artifact_labels,
+    decode_policy_config=_decode_policy_config,
 )

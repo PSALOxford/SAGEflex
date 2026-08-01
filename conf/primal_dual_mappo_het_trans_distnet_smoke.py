@@ -28,7 +28,7 @@ config = dict(
     seed=11,
     episode_length=96,
     profile_data={
-        "path": "src/sageflex/data/envs/example_device_data",
+        "path": "../src/sageflex/data/envs/example_device_data",
         "shared": {
             "agent": True,
             "demand": True,
@@ -42,10 +42,8 @@ config = dict(
     primal_steps_per_dual=1,
     ppo_epochs=1,
     num_minibatches=1,
-    print_every=1,
     test_prop=4 / 8,
-    algorithm_dir="rl",
-    artifact_tag="smoke",
+    run_name="smoke",
     constraint_lrs=constraint_lrs,
     gamma=0.9999,
     gae_lambda=0.95,

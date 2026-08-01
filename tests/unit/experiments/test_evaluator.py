@@ -1,0 +1,327 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+from flax import struct
+
+from sageflex.algorithms.api import PolicyInfo
+from sageflex.data.scenario import EpisodeMetadata, ScenarioBatch
+from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
+from sageflex.experiments.evaluator import evaluate_policy
+
+
+@struct.dataclass
+class _ToyState:
+    t: jax.Array  # int32 scalar
+    physical: jax.Array  # float32 (1,)
+
+
+@struct.dataclass
+class _RecurrentPolicyState:
+    episode_count: jax.Array  # int32 scalar
+    step_count: jax.Array  # int32 scalar
+
+
+@struct.dataclass
+class _RecurrentToyPolicy:
+    info_names = ("step_count",)
+
+    def initial_state(self, batch_shape):
+        assert batch_shape == ()
+        return _RecurrentPolicyState(
+            episode_count=jnp.asarray(0, dtype=jnp.int32),
+            step_count=jnp.asarray(0, dtype=jnp.int32),
+        )
+
+    def prepare_episode(self, policy_state, context):
+        del context
+        return policy_state.replace(
+            episode_count=policy_state.episode_count + jnp.int32(1)
+        )
+
+    def reset(self, policy_state, episode_start):
+        return policy_state.replace(
+            step_count=jnp.where(
+                episode_start,
+                jnp.int32(0),
+                policy_state.step_count,
+            )
+        )
+
+    def act(self, policy_state, time_step, key, *, deterministic):
+        del time_step
+        action = policy_state.episode_count.astype(
+            jnp.float32
+        ) * 10.0 + policy_state.step_count.astype(jnp.float32)
+        if not deterministic:
+            action += jax.random.uniform(
+                key,
+                shape=(),
+                minval=-0.5,
+                maxval=0.5,
+                dtype=jnp.float32,
+            )
+        next_state = policy_state.replace(
+            step_count=policy_state.step_count + jnp.int32(1)
+        )
+        return (
+            {"agent_0": action[None]},
+            next_state,
+            PolicyInfo(values=action.reshape((1, 1))),
+        )
+
+
+class _ToyEnv:
+    episode_length = 3
+    agents = ["agent_0"]
+    num_agents = 1
+    physical_state_fields = ("physical",)
+    agent_constraint_names = ["local_limit"]
+    global_constraint_names = ["global_limit"]
+    agent_constraint_specs = (
+        SimpleNamespace(name="local_limit", raw_name="local_limit_kW"),
+    )
+    global_constraint_original_names = {"global_limit": "global_limit_kW"}
+
+    def _time_step(self, *, signal, action, truncated):
+        local_violation = jnp.maximum(action - 15.0, 0.0)[None]
+        global_violation = jnp.maximum(action - 25.0, 0.0)
+        agent_true = jnp.ones((1,), dtype=jnp.bool_)
+        scalar_true = jnp.asarray(True, dtype=jnp.bool_)
+        constraints = ConstraintValues(
+            normalised_agent_violations={"local_limit": local_violation},
+            raw_agent_violations={"local_limit_kW": local_violation},
+            normalised_global_violations={"global_limit": global_violation},
+            raw_global_violations={"global_limit_kW": global_violation},
+            normalised_agent_margins={"local_limit": local_violation},
+            raw_agent_margins={"local_limit_kW": local_violation},
+            normalised_global_margins={"global_limit": global_violation},
+            raw_global_margins={"global_limit_kW": global_violation},
+            agent_applicability={"local_limit": agent_true},
+            global_applicability={"global_limit": scalar_true},
+        )
+        return TimeStep(
+            observations={"agent_0": signal.reshape((1,))},
+            global_observation=signal.reshape((1,)),
+            rewards={"agent_0": jnp.asarray(0.0, dtype=jnp.float32)},
+            first=jnp.asarray(False, dtype=jnp.bool_),
+            terminated=jnp.asarray(False, dtype=jnp.bool_),
+            truncated=jnp.asarray(truncated, dtype=jnp.bool_),
+            discount=jnp.asarray(1.0, dtype=jnp.float32),
+            costs=StepCosts(
+                normalised_agent=jnp.zeros((1,), dtype=jnp.float32),
+                original_agent=jnp.zeros((1,), dtype=jnp.float32),
+                normalised_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
+                original_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
+            ),
+            constraints=constraints,
+        )
+
+    def reset(self, key, episode_step):
+        del key
+        signal = episode_step["agent"]["signal"][0]
+        state = _ToyState(
+            t=jnp.asarray(0, dtype=jnp.int32),
+            physical=jnp.zeros((1,), dtype=jnp.float32),
+        )
+        time_step = self._time_step(
+            signal=signal,
+            action=jnp.asarray(0.0, dtype=jnp.float32),
+            truncated=False,
+        ).replace(first=jnp.asarray(True, dtype=jnp.bool_))
+        return state, time_step
+
+    def reset_from_state(self, key, episode_step, init_state_arrays):
+        del key
+        signal = episode_step["agent"]["signal"][0]
+        state = _ToyState(
+            t=jnp.asarray(0, dtype=jnp.int32),
+            physical=jnp.asarray(init_state_arrays[0], dtype=jnp.float32),
+        )
+        time_step = self._time_step(
+            signal=signal,
+            action=jnp.asarray(0.0, dtype=jnp.float32),
+            truncated=False,
+        ).replace(first=jnp.asarray(True, dtype=jnp.bool_))
+        return state, time_step
+
+    def step_with_telemetry(self, key, state, actions, next_episode_step):
+        del key
+        action = actions["agent_0"][0]
+        physical = state.physical + jnp.ones((1,), dtype=jnp.float32)
+        next_t = state.t + jnp.int32(1)
+        signal = next_episode_step["agent"]["signal"][0]
+        time_step = self._time_step(
+            signal=signal,
+            action=action,
+            truncated=next_t >= self.episode_length,
+        )
+        economic_cost = physical[0] + action
+        time_step = time_step.replace(
+            costs=time_step.costs.replace(original_agent=economic_cost.reshape((1,)))
+        )
+        telemetry = {
+            "network_solver_converged": action < 21.0,
+            "network_solver_residual": jnp.abs(action) / 100.0,
+            "unused_device_array": jnp.ones((32,), dtype=jnp.float32),
+        }
+        return _ToyState(t=next_t, physical=physical), time_step, telemetry
+
+
+class _StreamingToyEnv(_ToyEnv):
+    def __init__(self, events):
+        self.events = events
+
+    def reset(self, key, episode_step):
+        self.events.append("reset")
+        return super().reset(key, episode_step)
+
+
+def _scenario_batch(*metadata: EpisodeMetadata) -> ScenarioBatch:
+    batch_size = len(metadata)
+    profiles = jnp.arange(
+        batch_size * _ToyEnv.episode_length,
+        dtype=jnp.float32,
+    ).reshape((batch_size, 1, _ToyEnv.episode_length))
+    return ScenarioBatch(
+        profiles={"agent": {"signal": profiles}},
+        metadata=metadata,
+    )
+
+
+def _metadata(block_id: int, start: int) -> EpisodeMetadata:
+    return EpisodeMetadata(
+        source_block_id=block_id,
+        timeline_start=start,
+        timeline_end=start + 2,
+        manifest_step=1,
+    )
+
+
+def test_recurrent_policy_lifecycle_and_physical_kpis():
+    result = evaluate_policy(
+        _ToyEnv(),
+        _RecurrentToyPolicy(),
+        [_scenario_batch(_metadata(0, 0), _metadata(1, 3))],
+        evaluation_seeds=(4,),
+    )
+
+    episodes = result.per_seed[0].episodes
+    assert [episode.economic_cost for episode in episodes] == [39.0, 69.0]
+    assert [episode.source_block_id for episode in episodes] == [0, 1]
+    assert [episode.timeline_start for episode in episodes] == [0, 3]
+    assert [episode.timeline_end for episode in episodes] == [2, 5]
+    assert [episode.manifest_step for episode in episodes] == [1, 1]
+    assert result.information_set == "current_observation"
+    assert result.aggregate.truncated_count == 2
+    assert result.aggregate.terminated_count == 0
+    local = result.aggregate.agent_constraints["local_limit"]
+    assert local.violation_events == 3
+    assert local.applicable_events == 6
+    assert local.frequency == 0.5
+    assert local.mean_episode_magnitude == 9.0
+    solver = result.aggregate.solvers["network"]
+    assert solver.failure_count == 2
+    assert solver.observation_count == 6
+    assert solver.residual_max == pytest.approx(0.22)
+
+
+def test_multi_seed_results_are_reproducible_and_aggregated():
+    kwargs = dict(
+        env=_ToyEnv(),
+        policy=_RecurrentToyPolicy(),
+        scenario_batches=[_scenario_batch(_metadata(0, 0))],
+        evaluation_seeds=(3, 7),
+        deterministic=False,
+    )
+    first = evaluate_policy(**kwargs)
+    second = evaluate_policy(**kwargs)
+
+    first_costs = [item.aggregate.economic_cost_mean for item in first.per_seed]
+    second_costs = [item.aggregate.economic_cost_mean for item in second.per_seed]
+    assert first_costs == second_costs
+    assert first_costs[0] != first_costs[1]
+    assert first.aggregate.economic_cost_mean == pytest.approx(np.mean(first_costs))
+    assert first.evaluation_seeds == (3, 7)
+    assert all(item.wall_time_seconds > 0.0 for item in first.per_seed)
+    assert first.wall_time_seconds >= sum(
+        item.wall_time_seconds for item in first.per_seed
+    )
+
+
+def test_scenario_factory_reopens_and_streams_batches_for_each_seed():
+    events = []
+
+    def scenario_factory():
+        events.append("factory")
+
+        def batches():
+            events.append("yield_0")
+            yield _scenario_batch(_metadata(0, 0))
+            events.append("yield_1")
+            yield _scenario_batch(_metadata(1, 3))
+
+        return batches()
+
+    result = evaluate_policy(
+        _StreamingToyEnv(events),
+        _RecurrentToyPolicy(),
+        scenario_factory,
+        evaluation_seeds=(1, 2),
+    )
+
+    assert events == [
+        "factory",
+        "yield_0",
+        "reset",
+        "yield_1",
+        "reset",
+        "factory",
+        "yield_0",
+        "reset",
+        "yield_1",
+        "reset",
+    ]
+    assert result.aggregate.episode_count == 4
+
+
+def test_chronological_carry_accepts_adjacent_metadata_and_carries_state():
+    result = evaluate_policy(
+        _ToyEnv(),
+        _RecurrentToyPolicy(),
+        [
+            _scenario_batch(_metadata(0, 0)),
+            _scenario_batch(_metadata(1, 3)),
+        ],
+        evaluation_seeds=(0,),
+        mode="chronological_carry",
+    )
+
+    assert [episode.economic_cost for episode in result.per_seed[0].episodes] == [
+        39.0,
+        78.0,
+    ]
+    assert result.mode == "chronological_carry"
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        (_metadata(0, 0), _metadata(2, 3)),
+        (_metadata(1, 0), _metadata(0, 3)),
+        (_metadata(0, 0), _metadata(1, 4)),
+    ],
+)
+def test_chronological_carry_rejects_gap_or_wraparound(metadata):
+    with pytest.raises(ValueError, match="gap|wraparound"):
+        evaluate_policy(
+            _ToyEnv(),
+            _RecurrentToyPolicy(),
+            [_scenario_batch(*metadata)],
+            evaluation_seeds=(0,),
+            mode="chronological_carry",
+        )

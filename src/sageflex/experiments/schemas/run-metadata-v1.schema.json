@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sageflex.dev/schemas/run-metadata-v1.schema.json",
+  "title": "SAGEflex run metadata v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "checkpoint_format_version",
+    "policy_format_version",
+    "algorithm",
+    "identity",
+    "environment",
+    "shapes",
+    "normalization",
+    "seeds",
+    "runtime",
+    "details"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "checkpoint_format_version": { "const": "1.0.0" },
+    "policy_format_version": { "const": "1.0.0" },
+    "algorithm": { "type": "string", "minLength": 1 },
+    "identity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "environment_fingerprint",
+        "shape_fingerprint",
+        "source_fingerprint",
+        "dataset_fingerprint",
+        "normalization_fingerprint",
+        "config_fingerprint"
+      ],
+      "properties": {
+        "algorithm": { "type": "string", "minLength": 1 },
+        "environment_fingerprint": { "$ref": "#/$defs/sha256" },
+        "shape_fingerprint": { "$ref": "#/$defs/sha256" },
+        "source_fingerprint": { "$ref": "#/$defs/sha256" },
+        "dataset_fingerprint": { "$ref": "#/$defs/sha256" },
+        "normalization_fingerprint": { "$ref": "#/$defs/sha256" },
+        "config_fingerprint": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "environment": { "type": "object" },
+    "shapes": { "type": "object" },
+    "normalization": { "$ref": "#/$defs/normalization" },
+    "seeds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "training",
+        "data_split",
+        "evaluation_action",
+        "evaluation_environment",
+        "independent_run"
+      ],
+      "properties": {
+        "training": { "type": "integer", "minimum": 0 },
+        "data_split": { "type": "integer", "minimum": 0 },
+        "evaluation_action": { "type": "integer", "minimum": 0 },
+        "evaluation_environment": { "type": "integer", "minimum": 0 },
+        "independent_run": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "runtime": { "type": "object" },
+    "details": { "type": "object" }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "episode_id": {
+      "oneOf": [
+        { "type": "integer" },
+        { "type": "string" }
+      ]
+    },
+    "normalization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["parameters", "training_episode_ids"],
+      "properties": {
+        "parameters": { "type": "object" },
+        "training_episode_ids": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/episode_id" },
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}

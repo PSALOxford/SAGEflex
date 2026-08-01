@@ -3,7 +3,11 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 
 import sageflex.envs.registry as registry
+from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs import DistNetEnv, HEMS, TransDistNetEnv
+
+
+PROVIDER = BaseEpisodeProvider()
 
 
 def _config(**overrides):
@@ -14,7 +18,6 @@ def _config(**overrides):
         "env_kwargs": {},
         "env_name": "hems",
         "episode_length": 4,
-        "episode_provider": object(),
         "network_name": "hems",
     }
     values.update(overrides)
@@ -41,7 +44,7 @@ def test_make_env_requires_all_config_fields():
     del config.env_name
 
     with pytest.raises(ValueError, match=r"missing fields: \['env_name'\]"):
-        registry.make_env(config, mode="train")
+        registry.make_env(config, mode="train", episode_provider=PROVIDER)
 
 
 @pytest.mark.parametrize("env_name", [None, "", "HEMS", " hems", "unknown"])
@@ -50,29 +53,41 @@ def test_make_env_rejects_noncanonical_environment_names(env_name):
         ValueError,
         match="Available environments: distnet, hems, trans_distnet",
     ):
-        registry.make_env(_config(env_name=env_name), mode="train")
+        registry.make_env(
+            _config(env_name=env_name),
+            mode="train",
+            episode_provider=PROVIDER,
+        )
 
 
 @pytest.mark.parametrize("mode", ["", "TRAIN", "evaluation", None])
 def test_make_env_rejects_unknown_modes(mode):
     with pytest.raises(ValueError, match="exactly 'train' or 'test'"):
-        registry.make_env(_config(), mode=mode)
+        registry.make_env(_config(), mode=mode, episode_provider=PROVIDER)
 
 
 @pytest.mark.parametrize("network_name", ["", "   "])
 def test_make_env_requires_nonempty_network_name(network_name: str):
     with pytest.raises(ValueError, match="network_name must be a non-empty string"):
-        registry.make_env(_config(network_name=network_name), mode="train")
+        registry.make_env(
+            _config(network_name=network_name),
+            mode="train",
+            episode_provider=PROVIDER,
+        )
 
 
 def test_make_env_requires_dict_env_kwargs():
     with pytest.raises(TypeError, match="env_kwargs must be a dict"):
-        registry.make_env(_config(env_kwargs=None), mode="train")
+        registry.make_env(
+            _config(env_kwargs=None),
+            mode="train",
+            episode_provider=PROVIDER,
+        )
 
 
-def test_make_env_requires_an_injected_episode_provider():
-    with pytest.raises(ValueError, match="episode_provider must be injected"):
-        registry.make_env(_config(episode_provider=None), mode="train")
+def test_make_env_requires_an_explicit_episode_provider():
+    with pytest.raises(TypeError, match="BaseEpisodeProvider"):
+        registry.make_env(_config(), mode="train", episode_provider=None)
 
 
 def test_make_env_rejects_factory_argument_overrides():
@@ -80,6 +95,7 @@ def test_make_env_rejects_factory_argument_overrides():
         registry.make_env(
             _config(env_kwargs={"mode": "test", "network_name": "other"}),
             mode="train",
+            episode_provider=PROVIDER,
         )
 
 
@@ -95,14 +111,17 @@ def test_make_env_passes_explicit_arguments(monkeypatch):
         MappingProxyType({"hems": _Env}),
     )
     monkeypatch.setattr(registry, "validate_env", lambda env: None)
-    provider = object()
+    provider = BaseEpisodeProvider()
     config = _config(
         agent_configs=[{"agent_name": "home_0"}],
-        episode_provider=provider,
         env_kwargs={"hours": 1, "dt": 0.25},
     )
 
-    env = registry.make_env(config, mode="test")
+    env = registry.make_env(
+        config,
+        mode="test",
+        episode_provider=provider,
+    )
 
     assert env.kwargs == {
         "action_nbins": 5,
@@ -129,4 +148,8 @@ def test_make_env_rejects_horizon_mismatch(monkeypatch):
     )
 
     with pytest.raises(ValueError, match="does not match the environment horizon 5"):
-        registry.make_env(_config(), mode="test")
+        registry.make_env(
+            _config(),
+            mode="test",
+            episode_provider=PROVIDER,
+        )

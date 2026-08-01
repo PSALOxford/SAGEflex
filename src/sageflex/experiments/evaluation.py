@@ -1,227 +1,401 @@
-"""Shared evaluation entry that consumes an algorithm-owned Policy."""
+"""Evaluate an inference policy from one authoritative run directory."""
 
 from __future__ import annotations
 
-import os
+from collections.abc import Iterator, Sequence
+import json
+from pathlib import Path
 from typing import Any
 
-import jax
-import jax.numpy as jnp
+from sageflex.data.scenario import ScenarioBatch
+from sageflex.utils.config_loader import load_config
 
-from sageflex.algorithms.api import (
-    ControllerContext,
-    PolicyArtifact,
-    build_env_metadata,
+from .artifacts import (
+    MetricRecord,
+    RunBundle,
+    build_run_identity,
+    capture_source_provenance,
+    environment_metadata_document,
+    fingerprint_json,
+    load_policy_artifact,
+    replace_evaluation_metrics,
+    write_json_document,
 )
-from sageflex.algorithms.catalog import get_algorithm
-from sageflex.data.runner_support import build_episode_provider
-from sageflex.envs.device_catalog import build_profile_requirements
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
-from sageflex.envs.networks.distribution import DistributionBackend
-from sageflex.envs.networks.transmission_distribution import (
-    TransmissionDistributionBackend,
+from .evaluator import EvaluationResult, aggregate_metrics, evaluate_policy
+from .provenance import (
+    dataset_provenance,
+    environment_document,
+    json_value,
+    normalization_provenance,
+    resolved_config_document,
+    runtime_callables,
+    shape_document,
 )
-from sageflex.envs.registry import make_env
-from sageflex.utils.artifacts import (
-    build_artifact_stem,
-    build_run_tag,
-    load_policy_payload,
-)
-from sageflex.utils.evaluate_stateful_episodes import run_independent_evaluation
-from sageflex.viz.rollout_viz_tools import animate_rollout, run_and_plot_rollout
-
-
-OUTPUT_DIR = "outputs"
-
-
-def _feed_forward_action_fn(policy: Any):
-    """Adapt a stateless Policy to the current Phase 4 rollout utility."""
-    policy_state = policy.initial_state(())
-    policy_state = policy.prepare_episode(
-        policy_state,
-        ControllerContext(
-            episode_index=jnp.asarray(0, dtype=jnp.int32),
-            source_episode_id=jnp.asarray(0, dtype=jnp.int32),
-        ),
-    )
-    policy_state = policy.reset(
-        policy_state,
-        jnp.asarray(True, dtype=jnp.bool_),
-    )
-    if jax.tree.leaves(policy_state):
-        raise ValueError(
-            "The Phase 4 evaluator accepts feed-forward policies only; "
-            "stateful policy carry arrives with the Phase 5 evaluator."
-        )
-
-    def action_fn(time_step, env_state, key):
-        del env_state
-        next_key, policy_key = jax.random.split(key)
-        actions, _, _ = policy.act(
-            policy_state,
-            time_step,
-            policy_key,
-            deterministic=True,
-        )
-        return actions, next_key
-
-    return action_fn
+from .runtime import ExperimentRuntime, build_experiment
+from .tracking import create_tracking_sink
 
 
 def run_evaluation(
-    config: Any,
+    run_dir: str | Path,
     *,
-    config_path: str | None = None,
-    model_path: str | None = None,
-    data_idx: int = 0,
-    force_random_policy: bool = False,
-) -> None:
-    """Evaluate one loaded policy on independent held-out episodes."""
-    entry = get_algorithm(config.algorithm)
-    config_label = config_path or "<loaded config>"
-    selected_model = "[random init]" if force_random_policy else model_path
-    print(f"Config: {config_label}")
-    print(f"Model:  {selected_model}")
-
-    env_logic = config.env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
-    provider = build_episode_provider(
-        agent_configs=config.agent_configs,
-        profile_requirements=build_profile_requirements(
-            config.agent_configs,
-            env_logic.device_specs,
-            env_logic.agent_spec,
-        ),
-        profile_data=config.profile_data,
-        episode_length=config.episode_length,
-        episodes_per_batch=1,
-        test_prop=config.test_prop,
-        validation_prop=config.validation_prop,
-        seed=config.seed,
-        purpose="evaluation",
-        data_storage=config.data_storage,
-    )
-    config.episode_provider = provider
+    evaluation_seeds: Sequence[int] | None = None,
+    mode: str = "independent",
+    deterministic: bool = True,
+    max_episodes: int | None = None,
+    data_path: str | Path | None = None,
+) -> EvaluationResult:
+    """Load, verify, and evaluate only the policy stored in ``run_dir``."""
+    bundle = RunBundle.open(run_dir)
+    failure_stage = "configuration"
     try:
-        print(provider.assignment_summary)
-        print(
-            "Episode data: Grain | "
-            f"cache={'hit' if provider.profile_cache_hit else 'built'} | "
-            f"storage={provider.data_storage} | "
-            f"host_compact={provider.compact_bytes / (1024**2):.2f} MiB | "
-            f"accelerator_batch={provider.episode_batch_bytes / (1024**2):.2f} MiB"
+        config_path = _resolve_config_path(bundle.path)
+        config = load_config(str(config_path))
+        dataset_document = json.loads(
+            (bundle.path / "dataset.json").read_text(encoding="utf-8")
+        )["dataset"]
+        resolved_data_path = data_path or dataset_document["local_path"]
+        seeds = (
+            (config.evaluation_seed,)
+            if evaluation_seeds is None
+            else tuple(evaluation_seeds)
         )
-        print(f"Profile cache: {provider.profile_cache_path}")
-        provider.set_split("test")
+        if max_episodes is not None and (
+            type(max_episodes) is not int or max_episodes <= 0
+        ):
+            raise ValueError("max_episodes must be None or a positive integer.")
 
-        env = make_env(config, mode="test")
-        metadata = build_env_metadata(env)
-        labels = entry.artifact_labels(config)
-        run_tag = build_run_tag(
-            config.env_name,
-            config.num_agents,
-            dict(labels.constraint_weights),
-            artifact_tag=getattr(config, "artifact_tag", None),
-        )
-        artifact_stem = build_artifact_stem(
-            entry.name,
-            config.action_type,
-            run_tag,
-            policy_variant=labels.policy_variant,
-        )
-        output_dir = os.path.join(OUTPUT_DIR, config.algorithm_dir)
+        failure_stage = "runtime_build"
+        with build_experiment(
+            config,
+            purpose="evaluation",
+            config_path=config_path,
+            data_path=resolved_data_path,
+            split_episode_ids=dataset_document["split_episode_ids"],
+        ) as runtime:
+            failure_stage = "compatibility"
+            _verify_run_compatibility(bundle, runtime)
 
-        if force_random_policy:
-            learner = entry.build(config, env)
-            learner_state = learner.init(jax.random.PRNGKey(config.seed))
-            policy = learner.make_policy(learner_state)
-            eval_artifact_stem = f"random_{artifact_stem}"
-            print("Using a randomly initialised policy.")
-        else:
-            resolved_model_path = model_path or os.path.join(
-                output_dir,
-                "checkpoints",
-                f"{artifact_stem}.msgpack",
+            failure_stage = "policy_load"
+            entry = runtime.resolved.algorithm
+            policy_path = _selected_policy_path(bundle.path)
+            stored = load_policy_artifact(
+                policy_path,
+                expected_algorithm=entry.name,
+                expected_environment_metadata=environment_metadata_document(
+                    runtime.metadata
+                ),
+                decode_policy_config=entry.decode_policy_config,
             )
-            if not os.path.exists(resolved_model_path):
-                raise FileNotFoundError(
-                    f"Model not found: {resolved_model_path}\n"
-                    f"Run `sageflex train {config_label}` first."
-                )
-            artifact = PolicyArtifact(
-                algorithm=entry.name,
-                payload=load_policy_payload(resolved_model_path),
-                policy_config=entry.policy_config(config),
-            )
-            policy = entry.load_policy(artifact, metadata)
-            eval_artifact_stem = artifact_stem
-            print(f"Policy loaded from {resolved_model_path}.")
+            policy = entry.load_policy(stored.policy, runtime.metadata)
 
-        action_fn = _feed_forward_action_fn(policy)
-        figures_dir = os.path.join(output_dir, "figures")
-        results_dir = os.path.join(output_dir, "results")
-        os.makedirs(figures_dir, exist_ok=True)
-        os.makedirs(results_dir, exist_ok=True)
+            def scenarios() -> Iterator[ScenarioBatch]:
+                if mode == "chronological_carry":
+                    episode_count = (
+                        runtime.scenarios.get_split_episode_count("test")
+                        if max_episodes is None
+                        else max_episodes
+                    )
+                    yield runtime.scenarios.contiguous(
+                        split="test",
+                        start=0,
+                        count=episode_count,
+                    )
+                    return
 
-        print("\nRunning independent held-out evaluation...")
-        eval_prefix = os.path.join(
-            results_dir,
-            f"independent_eval_{eval_artifact_stem}",
-        )
-        eval_result = run_independent_evaluation(
-            env=env,
-            action_fn=action_fn,
-            key=jax.random.PRNGKey(config.seed + 12345),
-            num_days=provider.get_split_episode_count("test"),
-            start_day=0,
-            save_prefix=eval_prefix,
-        )
-        summary = eval_result["summary_metrics"]
-        global_parts = []
-        for global_name in env.global_constraint_names:
-            frequency_key = f"{global_name}_step_violation_frequency"
-            magnitude_key = f"{global_name}_violation_magnitude"
-            if frequency_key in summary and magnitude_key in summary:
-                global_parts.append(
-                    f"{global_name}Freq: {summary[frequency_key]:.4f} | "
-                    f"{global_name}Mag: {summary[magnitude_key]:.4f}"
+                iterator = runtime.scenarios.batches(
+                    split="test",
+                    batch_size=1,
+                    seed=config.split_seed,
+                    shuffle=False,
+                    repeat=False,
                 )
-        if not global_parts:
-            global_parts.append("Global constraints: none")
-        print(
-            "Evaluation summary | "
-            + " | ".join(global_parts)
-            + " | "
-            f"EndFreq: {summary['end_state_violation_frequency']:.4f} | "
-            f"EndMag: {summary['end_state_violation_magnitude']:.4f} | "
-            f"MeanDailyCost: {summary['mean_daily_cost']:.4f}"
+                try:
+                    for index, batch in enumerate(iterator):
+                        if max_episodes is not None and index >= max_episodes:
+                            break
+                        yield batch
+                finally:
+                    iterator.close()
+
+            failure_stage = "rollout"
+            result = evaluate_policy(
+                runtime.env,
+                policy,
+                scenarios,
+                evaluation_seeds=seeds,
+                mode=mode,
+                deterministic=deterministic,
+            )
+    except BaseException as error:
+        bundle.update_details(
+            {
+                "last_evaluation": {
+                    "status": "failed",
+                    "failure_stage": failure_stage,
+                    "error_type": type(error).__name__,
+                }
+            }
+        )
+        raise
+
+    try:
+        failure_stage = "protocol_identity"
+        completed_updates = _completed_updates(bundle.path)
+        metrics_path = bundle.path / "metrics.jsonl"
+        protocol = _evaluation_protocol(
+            result,
+            max_episodes=max_episodes,
+            selected_policy=policy_path.relative_to(bundle.path.resolve()).as_posix(),
+        )
+        evaluation_id = fingerprint_json(protocol)
+        report_relative_path = f"evaluations/{evaluation_id}.json"
+    except BaseException as error:
+        bundle.update_details(
+            {
+                "last_evaluation": {
+                    "status": "failed",
+                    "failure_stage": failure_stage,
+                    "error_type": type(error).__name__,
+                }
+            }
+        )
+        raise
+    try:
+        tracking_state = json.loads(
+            (bundle.path / "tracking.json").read_text(encoding="utf-8")
+        )
+        tracking = create_tracking_sink(
+            bundle.path,
+            mode=tracking_state["mode"],
+            local_run_id=bundle.identity.fingerprint,
+            local_sweep_id=tracking_state["local_sweep_id"],
+            entity=tracking_state["entity"],
+            project=tracking_state["project"],
+            resolved_config=resolved_config_document(config),
+        )
+    except BaseException as error:
+        bundle.update_details(
+            {
+                "last_evaluation": {
+                    "status": "failed",
+                    "failure_stage": "tracking_setup",
+                    "error_type": type(error).__name__,
+                }
+            }
+        )
+        raise
+
+    failure_stage = "metric_publication"
+    try:
+        metric_records = []
+        seed_metric_values = []
+        for seed_result in result.per_seed:
+            seed_metrics = aggregate_metrics(seed_result.aggregate)
+            seed_metric_values.append((seed_result.seed, seed_metrics))
+            metric_records.append(
+                MetricRecord(
+                    kind="evaluation",
+                    split="test",
+                    step=completed_updates,
+                    sample_count=seed_result.aggregate.step_count,
+                    seed=seed_result.seed,
+                    episode_ids=tuple(
+                        episode.source_block_id for episode in seed_result.episodes
+                    ),
+                    metrics=seed_metrics,
+                    wall_time_seconds=seed_result.wall_time_seconds,
+                    evaluation_id=evaluation_id,
+                )
+            )
+        replace_evaluation_metrics(metrics_path, tuple(metric_records))
+
+        failure_stage = "tracking_metrics"
+        for seed, seed_metrics in seed_metric_values:
+            tracking.log_evaluation(
+                completed_updates,
+                "test",
+                seed_metrics,
+                seed=seed,
+                evaluation_id=evaluation_id,
+            )
+        tracking.log_evaluation(
+            completed_updates,
+            "test",
+            aggregate_metrics(result.aggregate),
+            seed=None,
+            evaluation_id=evaluation_id,
+            scope="aggregate",
         )
 
-        if env.num_agents <= 10:
-            rollout_path = os.path.join(
-                figures_dir,
-                f"{eval_artifact_stem}_rollout_day{data_idx}.png",
-            )
-            rollout = run_and_plot_rollout(
-                env,
-                action_fn,
-                key=jax.random.PRNGKey(config.seed),
-                data_idx=data_idx,
-                save_path=rollout_path,
-            )
-            backend = env.network_backend
-            if isinstance(
-                backend,
-                (DistributionBackend, TransmissionDistributionBackend),
-            ):
-                animation_path = os.path.join(
-                    figures_dir,
-                    f"{eval_artifact_stem}_rollout_day{data_idx}.mp4",
-                )
-                animate_rollout(
-                    env,
-                    rollout,
-                    data_idx=data_idx,
-                    save_path=animation_path,
-                )
+        failure_stage = "report_publication"
+        report = json_value(result, path="evaluation")
+        assert isinstance(report, dict)
+        report["schema_version"] = "1.0.0"
+        report["evaluation_id"] = evaluation_id
+        report["protocol"] = protocol
+        report["run_identity"] = bundle.identity.to_document()
+        write_json_document(bundle.path / report_relative_path, report)
+        # This explicit latest copy preserves the convenient stable path while
+        # every protocol-specific report remains immutable and addressable.
+        write_json_document(bundle.path / "evaluation.json", report)
+
+        failure_stage = "tracking_report"
+        tracking.log_artifact_metadata(
+            f"evaluation_report_{evaluation_id}",
+            {
+                "path": report_relative_path,
+                "evaluation_id": evaluation_id,
+                "mode": result.mode,
+                "seed_count": len(result.per_seed),
+            },
+        )
+        failure_stage = "evaluation_metadata"
+        bundle.update_details(
+            {
+                "last_evaluation": {
+                    "status": "completed",
+                    "evaluation_id": evaluation_id,
+                    "report": report_relative_path,
+                    "mode": result.mode,
+                    "deterministic": result.deterministic,
+                    "evaluation_seeds": list(result.evaluation_seeds),
+                    "episode_count": result.aggregate.episode_count,
+                }
+            }
+        )
+    except BaseException as error:
+        bundle.update_details(
+            {
+                "last_evaluation": {
+                    "status": "failed",
+                    "failure_stage": failure_stage,
+                    "error_type": type(error).__name__,
+                    "evaluation_id": evaluation_id,
+                }
+            }
+        )
+        raise
     finally:
-        provider.close()
+        tracking.finish()
+    print(
+        f"Evaluation | mode={result.mode} | seeds={len(result.per_seed)} | "
+        f"episodes={result.aggregate.episode_count} | "
+        f"economic_cost_mean={result.aggregate.economic_cost_mean:.4f}"
+    )
+    print(f"Report: {bundle.path / report_relative_path}")
+    return result
+
+
+def _evaluation_protocol(
+    result: EvaluationResult,
+    *,
+    max_episodes: int | None,
+    selected_policy: str,
+) -> dict[str, Any]:
+    """Describe the policy, evaluator settings, and exact episode population."""
+    return {
+        "schema_version": "1.0.0",
+        "mode": result.mode,
+        "deterministic": result.deterministic,
+        "information_set": result.information_set,
+        "requested_max_episodes": max_episodes,
+        "evaluation_seeds": list(result.evaluation_seeds),
+        "selected_policy": selected_policy,
+        "episodes_by_seed": [
+            {
+                "seed": seed_result.seed,
+                "episodes": [
+                    {
+                        "episode_index": episode.episode_index,
+                        "source_block_id": episode.source_block_id,
+                        "timeline_start": episode.timeline_start,
+                        "timeline_end": episode.timeline_end,
+                        "manifest_step": episode.manifest_step,
+                    }
+                    for episode in seed_result.episodes
+                ],
+            }
+            for seed_result in result.per_seed
+        ],
+    }
+
+
+def _verify_run_compatibility(
+    bundle: RunBundle,
+    runtime: ExperimentRuntime,
+) -> None:
+    repository = Path(__file__).resolve().parents[3]
+    source, _, _ = capture_source_provenance(
+        repository,
+        runtime_callables(runtime),
+        config_path=runtime.resolved.config_path,
+    )
+    current = build_run_identity(
+        runtime.resolved.algorithm.name,
+        environment_document(
+            runtime.metadata,
+            runtime.env,
+            runtime.resolved.algorithm.capabilities,
+        ),
+        shape_document(runtime.metadata, runtime.env, runtime.scenarios),
+        normalization_provenance(runtime.scenarios),
+        resolved_config_document(runtime.resolved.config),
+        dataset_provenance(runtime.scenarios),
+        source,
+    )
+    fields = (
+        "algorithm",
+        "environment_fingerprint",
+        "shape_fingerprint",
+        "source_fingerprint",
+        "dataset_fingerprint",
+        "normalization_fingerprint",
+        "config_fingerprint",
+    )
+    mismatches = [
+        field
+        for field in fields
+        if getattr(current, field) != getattr(bundle.identity, field)
+    ]
+    if mismatches:
+        raise ValueError(
+            "Run evaluation compatibility mismatch: " + ", ".join(mismatches)
+        )
+
+
+def _resolve_config_path(run_dir: Path) -> Path:
+    copied = run_dir / "config.py"
+    if not copied.is_file():
+        raise FileNotFoundError(
+            "This run has no reconstructable config.py; train from a config "
+            "file before evaluating by run directory."
+        )
+    return copied
+
+
+def _completed_updates(run_dir: Path) -> int:
+    metadata = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
+    value = metadata["details"].get("completed_updates", 0)
+    if type(value) is not int or value < 0:
+        raise ValueError("Run metadata completed_updates must be non-negative.")
+    return value
+
+
+def _selected_policy_path(run_dir: Path) -> Path:
+    selection_path = run_dir / "selection.json"
+    if not selection_path.is_file():
+        raise FileNotFoundError(
+            f"Run selection record is unavailable: {selection_path}"
+        )
+    selection = json.loads(selection_path.read_text(encoding="utf-8"))
+    relative = selection.get("policy")
+    if not isinstance(relative, str) or not relative:
+        raise ValueError("selection.json policy must be a non-empty path.")
+    policy_path = (run_dir / relative).resolve()
+    try:
+        policy_path.relative_to(run_dir.resolve())
+    except ValueError as error:
+        raise ValueError("selection.json policy must remain inside the run.") from error
+    if not policy_path.is_file():
+        raise FileNotFoundError(f"Selected policy is unavailable: {policy_path}")
+    return policy_path

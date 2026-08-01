@@ -12,7 +12,7 @@ network_constraint_names = (
 )
 
 config = deepcopy(constrained_config)
-config["artifact_tag"] = "network_unconstrained"
+config["run_name"] = "network_unconstrained"
 config["constraint_lrs"] = dict(constrained_config["constraint_lrs"])
 for name in network_constraint_names:
     config["constraint_lrs"][name] = 0.0

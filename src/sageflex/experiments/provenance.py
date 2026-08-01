@@ -1,0 +1,279 @@
+"""Explicit JSON descriptions used by run identities and reports."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import fields, is_dataclass
+import hashlib
+import importlib.metadata
+import math
+from pathlib import Path
+import tomllib
+from typing import Any
+
+import jax
+import numpy as np
+
+from sageflex.algorithms.api import AlgorithmCapabilities, EnvMetadata
+from sageflex.data.providers import GrainEpisodeProvider
+
+from .artifacts import DatasetProvenance, NormalizationProvenance
+
+
+def json_value(value: Any, *, path: str = "value") -> Any:
+    """Convert supported research config values to finite canonical JSON data.
+
+    This is deliberately strict. New config-domain objects must define a clear
+    representation here instead of being silently stringified.
+    """
+    if value is None or type(value) in {bool, int, str}:
+        return value
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ValueError(f"{path} must be finite.")
+        return value
+    if isinstance(value, np.generic):
+        return json_value(value.item(), path=path)
+    if isinstance(value, np.dtype):
+        return str(value)
+    if isinstance(value, Path):
+        return value.as_posix()
+    if isinstance(value, Mapping):
+        document: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str) or not key:
+                raise TypeError(f"{path} mapping keys must be non-empty strings.")
+            document[key] = json_value(item, path=f"{path}.{key}")
+        return document
+    if isinstance(value, (list, tuple)):
+        return [
+            json_value(item, path=f"{path}[{index}]")
+            for index, item in enumerate(value)
+        ]
+    if is_dataclass(value) and not isinstance(value, type):
+        return {
+            field.name: json_value(
+                getattr(value, field.name),
+                path=f"{path}.{field.name}",
+            )
+            for field in fields(value)
+            if field.init and field.metadata.get("artifact", True)
+        }
+    if callable(value):
+        module = getattr(value, "__module__", None)
+        qualified_name = getattr(value, "__qualname__", None)
+        if not module or not qualified_name:
+            raise TypeError(f"{path} callable has no stable source name.")
+        return {"callable": f"{module}:{qualified_name}"}
+    raise TypeError(
+        f"{path} has unsupported artifact type {type(value).__name__}."
+    )
+
+
+def resolved_config_document(config: Any) -> dict[str, Any]:
+    """Describe one immutable algorithm config without runtime objects."""
+    document = json_value(config, path="config")
+    if not isinstance(document, dict):
+        raise TypeError("The resolved experiment config must be a dataclass object.")
+    return document
+
+
+def environment_document(
+    metadata: EnvMetadata,
+    env: Any,
+    algorithm_capabilities: AlgorithmCapabilities,
+) -> dict[str, Any]:
+    """Describe the policy/environment compatibility boundary."""
+    signature = metadata.differentiability
+    requirements = algorithm_capabilities.differentiability
+    mapping = env.mapping
+    return {
+        "environment_name": metadata.environment_name,
+        "network_name": metadata.network_name,
+        "environment_type": _type_name(type(env)),
+        "network_backend_type": _type_name(type(env.network_backend)),
+        "agent_names": list(metadata.agent_names),
+        "action_type": metadata.action_type,
+        "observation_specs": [_array_spec(spec) for spec in metadata.observation_specs],
+        "action_specs": [_array_spec(spec) for spec in metadata.action_specs],
+        "global_observation_spec": _array_spec(metadata.global_observation_spec),
+        "action_cardinalities": [
+            list(values) for values in metadata.action_cardinalities
+        ],
+        "layout": {
+            "num_agents": mapping.num_agents,
+            "num_devices": mapping.num_devices,
+            "num_controllable_devices": mapping.num_controllable_devices,
+            "device_to_agent": np.asarray(mapping.device_to_agent).tolist(),
+            "controllable_device_indices": np.asarray(
+                mapping.controllable_device_indices
+            ).tolist(),
+            "device_types": json_value(
+                env.agent_device_types, path="environment.device_types"
+            ),
+            "device_names": json_value(
+                env.agent_device_names, path="environment.device_names"
+            ),
+        },
+        "agent_constraint_names": list(metadata.agent_constraint_names),
+        "global_constraint_names": list(metadata.global_constraint_names),
+        "differentiability": json_value(signature, path="differentiability"),
+        "algorithm_derivative_requirements": json_value(
+            requirements,
+            path="algorithm_derivative_requirements",
+        ),
+        "differentiability_mode": (
+            "certified" if requirements.required else "not_required"
+        ),
+    }
+
+
+def shape_document(
+    metadata: EnvMetadata,
+    env: Any,
+    provider: GrainEpisodeProvider,
+) -> dict[str, Any]:
+    """Record exact static policy, layout, and profile batch shapes."""
+    mapping = env.mapping
+    profile_shapes = {
+        group_name: {
+            signal_name: {
+                "dtype": "float32",
+                "shape": [
+                    provider.episodes_per_batch,
+                    source_shape[0],
+                    provider.episode_length,
+                ],
+            }
+            for signal_name, source_shape in group_signals.items()
+        }
+        for group_name, group_signals in provider.profile_shapes.items()
+    }
+    return {
+        "observation_specs": [_array_spec(spec) for spec in metadata.observation_specs],
+        "action_specs": [_array_spec(spec) for spec in metadata.action_specs],
+        "global_observation_spec": _array_spec(metadata.global_observation_spec),
+        "action_cardinalities": [list(values) for values in metadata.action_cardinalities],
+        "layout": {
+            "num_agents": mapping.num_agents,
+            "num_devices": mapping.num_devices,
+            "num_controllable_devices": mapping.num_controllable_devices,
+            "device_to_agent": np.asarray(mapping.device_to_agent).tolist(),
+            "controllable_device_indices": np.asarray(
+                mapping.controllable_device_indices
+            ).tolist(),
+            "device_types": json_value(
+                env.agent_device_types, path="shapes.device_types"
+            ),
+            "device_names": json_value(
+                env.agent_device_names, path="shapes.device_names"
+            ),
+        },
+        # Each leaf enters a learner update as float32 (B, P_group, T).
+        "episode_batch": profile_shapes,
+    }
+
+
+def dataset_provenance(provider: GrainEpisodeProvider) -> DatasetProvenance:
+    """Build portable and local dataset records without conflating identities."""
+    identity = provider.dataset_identity
+    return DatasetProvenance(
+        release_id=identity.dataset_id,
+        content_digest=identity.content_sha256,
+        portable=identity.portable,
+        local_cache_key=provider.cache_key,
+        local_path=str(provider.dataset_root),
+        split_episode_ids=provider._dataset_splits(),
+    )
+
+
+def normalization_provenance(
+    provider: GrainEpisodeProvider,
+) -> NormalizationProvenance:
+    """Copy the small train-fitted vectors once at run construction."""
+    host_stats = jax.device_get(provider.get_normalization_stats("train"))
+    parameters = {
+        name: np.asarray(values).tolist()
+        for name, values in sorted(host_stats.items())
+    }
+    return NormalizationProvenance(
+        parameters=parameters,
+        training_episode_ids=provider.get_split_episode_ids("train"),
+    )
+
+
+def runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
+    """Collect every Python callable that changes compiled experiment logic."""
+    logic = runtime.env.env_logic
+    callables: dict[str, Callable[..., Any]] = {
+        "algorithm.build": runtime.resolved.algorithm.build,
+        "algorithm.load_policy": runtime.resolved.algorithm.load_policy,
+        "algorithm.decode_policy_config": (
+            runtime.resolved.algorithm.decode_policy_config
+        ),
+        "environment.type": type(runtime.env),
+        "network_backend.type": type(runtime.env.network_backend),
+    }
+    for field in fields(logic):
+        value = getattr(logic, field.name)
+        if callable(value):
+            callables[f"env_logic.{field.name}"] = value
+    for spec in logic.device_specs:
+        callables[f"device.{spec.type_name}"] = spec.block_cls
+    return callables
+
+
+def lockfile_record(repository: str | Path) -> dict[str, Any]:
+    """Record the canonical lock hash when the source checkout provides one."""
+    lock_path = Path(repository) / "uv.lock"
+    if not lock_path.is_file():
+        return {
+            "path": None,
+            "sha256": None,
+            "locked_numerical_versions": {},
+            "installed_deviations": {},
+        }
+    numerical_packages = (
+        "flax",
+        "grain",
+        "jax",
+        "jaxlib",
+        "numpy",
+        "optax",
+        "sageflex",
+    )
+    lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+    locked_versions = {
+        name: sorted(
+            {
+                package["version"]
+                for package in lock["package"]
+                if package["name"] == name
+            }
+        )
+        for name in numerical_packages
+    }
+    installed = {
+        name: importlib.metadata.version(name) for name in numerical_packages
+    }
+    return {
+        "path": "uv.lock",
+        "sha256": hashlib.sha256(lock_path.read_bytes()).hexdigest(),
+        "locked_numerical_versions": locked_versions,
+        "installed_deviations": {
+            name: {
+                "installed": installed[name],
+                "locked": locked_versions[name],
+            }
+            for name in numerical_packages
+            if installed[name] not in locked_versions[name]
+        },
+    }
+
+
+def _array_spec(spec: Any) -> dict[str, Any]:
+    return {"shape": list(spec.shape), "dtype": str(spec.dtype)}
+
+
+def _type_name(value: type[Any]) -> str:
+    return f"{value.__module__}:{value.__qualname__}"

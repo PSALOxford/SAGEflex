@@ -28,10 +28,9 @@ from .benchmark_runtime import (
     _reproducibility_environment,
     _source_metadata,
 )
-from sageflex import load_config, make_env
+from sageflex import build_experiment, load_config
 from sageflex.algorithms.util import slice_episode_step
 from sageflex.data.profile_schema import resolve_profile_plan
-from sageflex.data.runner_support import build_episode_provider
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.env_base import gather_profile_values
 from sageflex.envs.logic import DEFAULT_ENV_LOGIC
@@ -192,21 +191,12 @@ def hems_fixture() -> dict[str, Any]:
         logic.agent_spec,
     )
     requirement_seconds = time.perf_counter() - start
-    provider = build_episode_provider(
-        agent_configs=config.agent_configs,
-        profile_requirements=requirements,
-        profile_data=config.profile_data,
-        episode_length=config.episode_length,
-        episodes_per_batch=config.episodes_per_batch,
-        test_prop=config.test_prop,
-        validation_prop=config.validation_prop,
-        seed=config.seed,
+    with build_experiment(
+        config,
         purpose="training",
-        data_storage=config.data_storage,
-    )
-    config.episode_provider = provider
-    try:
-        env = make_env(config, mode="train")
+    ) as runtime:
+        provider = runtime.scenarios
+        env = runtime.env
         episode_batch = jax.tree.map(np.asarray, next(iter(provider)))
         initial_steps = slice_episode_step(episode_batch, 0)
         first_step = jax.tree.map(lambda values: values[0], initial_steps)
@@ -231,8 +221,6 @@ def hems_fixture() -> dict[str, Any]:
             "num_agents": int(env.num_agents),
             "num_devices": int(env.num_devices),
         }
-    finally:
-        provider.close()
 
 
 def measure_state(

@@ -9,7 +9,7 @@ config = dict(
     seed=42,
     episode_length=96,
     profile_data={
-        "path": "src/sageflex/data/envs/example_device_data",
+        "path": "../src/sageflex/data/envs/example_device_data",
         "shared": {
             "agent": False,
             "demand": False,
@@ -23,9 +23,7 @@ config = dict(
     num_primal_steps=1,
     ppo_epochs=1,
     num_minibatches=1,
-    print_every=1,
     test_prop=2 / 8,
-    algorithm_dir="rl",
     constraint_coeffs={
         "soc_step": 50.0,
         "soc_end": 50.0,

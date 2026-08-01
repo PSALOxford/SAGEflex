@@ -13,7 +13,6 @@ import numpy as np
 from sageflex.algorithms.api import (
     AlgorithmCapabilities,
     AlgorithmEntry,
-    ArtifactLabels,
     ControllerContext,
     DifferentiabilityRequirements,
     EnvMetadata,
@@ -88,7 +87,7 @@ def _finite_float32(
     return runtime_value
 
 
-@dataclass
+@dataclass(frozen=True)
 class TrainingConfig(BaseTrainingConfig):
     """Hyperparameters for direct differentiation through certified HEMS."""
 
@@ -113,12 +112,12 @@ class DifferentiableHEMSLearnerState:
     update_count: jax.Array  # int32 scalar
 
 
-@dataclass(frozen=True, slots=True)
+@struct.dataclass
 class DifferentiableHEMSPolicy:
     """Stateless constant-action policy exported by the example learner."""
 
     action_logits: jax.Array  # float32 (A, D)
-    agent_names: tuple[str, ...]
+    agent_names: tuple[str, ...] = struct.field(pytree_node=False)
     info_names: ClassVar[tuple[str, ...]] = ()
 
     def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
@@ -422,12 +421,13 @@ def _build_learner(config: TrainingConfig, env: Any) -> Learner:
     return Learner(
         num_updates=config.num_primal_steps,
         episode_steps_per_update=config.episode_length,
-        print_every=config.print_every,
         metric_names=implementation.metric_names,
         init=implementation.init,
         learn_chunk=implementation.learn_chunk,
         make_policy=implementation.make_policy,
         export_policy=implementation.export_policy,
+        serialize_state=serialization.to_bytes,
+        restore_state=serialization.from_bytes,
     )
 
 
@@ -463,16 +463,21 @@ def _load_policy(
     )
 
 
-def _policy_config(config: TrainingConfig) -> DifferentiableHEMSPolicyConfig:
-    del config
-    return DifferentiableHEMSPolicyConfig()
-
-
-def _artifact_labels(config: TrainingConfig) -> ArtifactLabels:
-    return ArtifactLabels(
-        constraint_weights=dict(config.margin_coefficients),
-        policy_variant="direct_gradient",
+def _decode_policy_config(
+    type_name: str,
+    fields: dict[str, Any],
+) -> DifferentiableHEMSPolicyConfig:
+    """Decode the parameter-free direct-gradient policy description."""
+    expected = (
+        f"{DifferentiableHEMSPolicyConfig.__module__}:"
+        f"{DifferentiableHEMSPolicyConfig.__qualname__}"
     )
+    if type_name != expected:
+        raise ValueError(
+            "Differentiable HEMS policy config type must be "
+            f"{expected!r}, found {type_name!r}."
+        )
+    return DifferentiableHEMSPolicyConfig(**fields)
 
 
 DIFFERENTIABLE_HEMS_ENTRY = AlgorithmEntry(
@@ -481,6 +486,5 @@ DIFFERENTIABLE_HEMS_ENTRY = AlgorithmEntry(
     capabilities=DIFFERENTIABLE_HEMS_CAPABILITIES,
     build=_build_learner,
     load_policy=_load_policy,
-    policy_config=_policy_config,
-    artifact_labels=_artifact_labels,
+    decode_policy_config=_decode_policy_config,
 )

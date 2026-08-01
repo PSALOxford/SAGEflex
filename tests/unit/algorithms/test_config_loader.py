@@ -184,6 +184,25 @@ def test_populate_dataclass_validates_data_storage():
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
+@pytest.mark.parametrize("mode", ["offline", "online"])
+def test_enabled_tracking_requires_an_explicit_entity(mode):
+    raw = _valid_raw_config()
+    raw["tracking_mode"] = mode
+
+    with pytest.raises(ValueError, match="tracking_entity"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_enabled_tracking_accepts_an_explicit_entity():
+    raw = _valid_raw_config()
+    raw["tracking_mode"] = "offline"
+    raw["tracking_entity"] = "research-group"
+
+    config = _populate_dataclass(IPPOTrainingConfig, raw)
+
+    assert config.tracking_entity == "research-group"
+
+
 # ==============================================================================
 # load_config
 # ==============================================================================
@@ -195,7 +214,18 @@ def test_load_config_dispatches_to_primal_dual(tmp_path):
 
 def test_load_config_dispatches_to_ippo(tmp_path):
     cfg = _write_config_dict(tmp_path, _valid_raw_config())
-    assert isinstance(load_config(str(cfg)), IPPOTrainingConfig)
+    config = load_config(str(cfg))
+    assert isinstance(config, IPPOTrainingConfig)
+    assert config.source_path == str(cfg.resolve())
+
+
+def test_source_path_is_loader_owned_and_not_a_config_field(tmp_path):
+    raw = _valid_raw_config()
+    raw["source_path"] = "/tmp/injected.py"
+    cfg = _write_config_dict(tmp_path, raw)
+
+    with pytest.raises(ValueError, match="Unknown config fields.*source_path"):
+        load_config(str(cfg))
 
 
 def test_load_config_rejects_policy_variant_as_algorithm(tmp_path):

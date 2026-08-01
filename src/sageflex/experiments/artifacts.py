@@ -1,0 +1,1772 @@
+"""Versioned, local-first artifacts for reproducible SAGEflex runs.
+
+This module is intentionally host-only.  It stores JSON provenance and opaque
+algorithm bytes, but never imports a learner, rebuilds an environment, or
+touches accelerator arrays.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field, is_dataclass
+from functools import lru_cache
+import hashlib
+import importlib.metadata
+import importlib.util
+import inspect
+import json
+import os
+from pathlib import Path
+from pathlib import PurePosixPath
+import platform
+import re
+import struct
+import subprocess
+import shutil
+import sys
+import tempfile
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from jsonschema import Draft202012Validator
+import numpy as np
+
+if TYPE_CHECKING:
+    from ..algorithms.api import EnvMetadata, PolicyArtifact
+
+
+type EpisodeId = int | str
+T = TypeVar("T")
+
+RUN_BUNDLE_VERSION = "1.0.0"
+CHECKPOINT_FORMAT_VERSION = "1.0.0"
+POLICY_FORMAT_VERSION = "1.0.0"
+METRIC_SCHEMA_VERSION = "1.0.0"
+
+_CHECKPOINT_MAGIC = b"SAGEFLEX-CHECKPOINT-V1\n"
+_POLICY_MAGIC = b"SAGEFLEX-POLICY-V1\n"
+_SHA256_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
+_GIT_COMMIT_PATTERN = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
+_SCHEMA_DIR = Path(__file__).with_name("schemas")
+_OPERATIONAL_CONFIG_FIELDS = {
+    "checkpoint_every_chunks",
+    "data_storage",
+    "debug_per_update",
+    "run_name",
+    "run_root",
+    "tracking_mode",
+    "tracking_entity",
+    "tracking_project",
+}
+
+
+def canonical_json(value: Any) -> bytes:
+    """Return the sole canonical JSON representation used for fingerprints."""
+    try:
+        text = json.dumps(
+            value,
+            allow_nan=False,
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+    except (TypeError, ValueError) as error:
+        raise TypeError(
+            "Artifact values must be finite, directly JSON-serializable data."
+        ) from error
+    return text.encode("utf-8")
+
+
+def fingerprint_json(value: Any) -> str:
+    """Hash canonical JSON with SHA-256."""
+    return hashlib.sha256(canonical_json(value)).hexdigest()
+
+
+def write_json_document(path: str | Path, document: Mapping[str, Any]) -> None:
+    """Atomically write one finite canonical JSON object with a final newline."""
+    if not isinstance(document, Mapping):
+        raise TypeError("document must be a mapping.")
+    payload = canonical_json(dict(document)) + b"\n"
+    _atomic_write(Path(path), payload)
+
+
+def fingerprint_environment_metadata(metadata: Any) -> str:
+    """Fingerprint an explicit JSON description of public environment metadata."""
+    return fingerprint_json(metadata)
+
+
+def environment_metadata_document(metadata: EnvMetadata) -> dict[str, Any]:
+    """Convert the complete public environment contract to canonical JSON data."""
+    from ..algorithms.api import EnvMetadata
+
+    if not isinstance(metadata, EnvMetadata):
+        raise TypeError("metadata must be EnvMetadata.")
+
+    def spec_document(spec: Any) -> dict[str, Any]:
+        return {"shape": list(spec.shape), "dtype": np.dtype(spec.dtype).name}
+
+    return {
+        "environment_name": metadata.environment_name,
+        "network_name": metadata.network_name,
+        "agent_names": list(metadata.agent_names),
+        "observation_specs": [
+            spec_document(spec) for spec in metadata.observation_specs
+        ],
+        "action_specs": [spec_document(spec) for spec in metadata.action_specs],
+        "global_observation_spec": spec_document(
+            metadata.global_observation_spec
+        ),
+        "action_type": metadata.action_type,
+        "action_cardinalities": [
+            list(cardinalities) for cardinalities in metadata.action_cardinalities
+        ],
+        "agent_constraint_names": list(metadata.agent_constraint_names),
+        "global_constraint_names": list(metadata.global_constraint_names),
+        "differentiability": asdict(metadata.differentiability),
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class NormalizationProvenance:
+    """Training-only statistics and the source episodes used to fit them."""
+
+    parameters: Mapping[str, Any]
+    training_episode_ids: tuple[EpisodeId, ...]
+
+    def __post_init__(self) -> None:
+        _validate_episode_ids(self.training_episode_ids, "training_episode_ids")
+        canonical_json(self.parameters)
+
+    def to_document(self) -> dict[str, Any]:
+        return {
+            "parameters": dict(self.parameters),
+            "training_episode_ids": list(self.training_episode_ids),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class DatasetProvenance:
+    """Portable dataset identity kept separate from the machine-local cache."""
+
+    release_id: str
+    content_digest: str
+    portable: bool
+    local_cache_key: str
+    local_path: str
+    split_episode_ids: Mapping[str, tuple[EpisodeId, ...]]
+
+    def __post_init__(self) -> None:
+        _require_text(self.release_id, "release_id")
+        _require_sha256(self.content_digest, "content_digest")
+        if type(self.portable) is not bool:
+            raise TypeError("DatasetProvenance.portable must be a Boolean.")
+        _require_text(self.local_cache_key, "local_cache_key")
+        _require_text(self.local_path, "local_path")
+        if "train" not in self.split_episode_ids:
+            raise ValueError("split_episode_ids must contain the training split.")
+        unknown = set(self.split_episode_ids) - {"train", "validation", "test"}
+        if unknown:
+            raise ValueError(f"Unknown dataset splits: {sorted(unknown)}")
+        for split, episode_ids in self.split_episode_ids.items():
+            _validate_episode_ids(episode_ids, f"split_episode_ids[{split!r}]")
+        all_ids = [
+            episode_id
+            for episode_ids in self.split_episode_ids.values()
+            for episode_id in episode_ids
+        ]
+        if len(all_ids) != len(set(all_ids)):
+            raise ValueError("Dataset split episode IDs must be disjoint.")
+
+    def to_document(self) -> dict[str, Any]:
+        return {
+            "release_id": self.release_id,
+            "content_digest": self.content_digest,
+            "portable": self.portable,
+            "local_cache_key": self.local_cache_key,
+            "local_path": self.local_path,
+            "split_episode_ids": {
+                split: list(episode_ids)
+                for split, episode_ids in sorted(self.split_episode_ids.items())
+            },
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CallableProvenance:
+    """Source identity for one custom callable."""
+
+    name: str
+    module: str | None
+    qualified_name: str | None
+    source_path: str | None
+    source_sha256: str | None
+    reconstructable: bool
+    reason: str | None
+
+    def __post_init__(self) -> None:
+        _require_text(self.name, "CallableProvenance.name")
+        if self.source_sha256 is not None:
+            _require_sha256(self.source_sha256, "source_sha256")
+        if self.reconstructable and self.reason is not None:
+            raise ValueError("A reconstructable callable cannot have a failure reason.")
+        if not self.reconstructable:
+            _require_text(self.reason, "non-reconstructable callable reason")
+
+    def to_document(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class SourceProvenance:
+    """Exact Git-checkout or installed-package source identity."""
+
+    kind: str
+    commit: str | None
+    package_version: str | None
+    package_digest: str | None
+    dirty: bool
+    tracked_patch_sha256: str | None
+    callables: tuple[CallableProvenance, ...]
+    reconstructable: bool
+    non_reconstructable_reasons: tuple[str, ...]
+    captured_files: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"git_checkout", "installed_package"}:
+            raise ValueError(
+                "source kind must be 'git_checkout' or 'installed_package'."
+            )
+        if self.kind == "git_checkout":
+            if (
+                not isinstance(self.commit, str)
+                or _GIT_COMMIT_PATTERN.fullmatch(self.commit) is None
+            ):
+                raise ValueError("Git source requires a full commit object ID.")
+            if self.package_version is not None or self.package_digest is not None:
+                raise ValueError("Git source cannot declare installed-package fields.")
+        else:
+            if self.commit is not None or self.dirty or self.tracked_patch_sha256:
+                raise ValueError(
+                    "Installed-package source cannot declare Git state."
+                )
+            _require_text(self.package_version, "package_version")
+            _require_sha256(self.package_digest, "package_digest")
+        if type(self.dirty) is not bool:
+            raise TypeError("SourceProvenance.dirty must be a Boolean.")
+        if self.tracked_patch_sha256 is not None:
+            _require_sha256(self.tracked_patch_sha256, "tracked_patch_sha256")
+        if self.reconstructable != all(item.reconstructable for item in self.callables):
+            raise ValueError(
+                "SourceProvenance.reconstructable must match its callable records."
+            )
+        expected_reasons = tuple(
+            item.reason for item in self.callables if item.reason is not None
+        )
+        if self.non_reconstructable_reasons != expected_reasons:
+            raise ValueError(
+                "non_reconstructable_reasons must list callable failures in order."
+            )
+        for path, digest in self.captured_files.items():
+            _validate_captured_path(path)
+            _require_sha256(digest, f"captured file {path!r}")
+
+    def to_document(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "commit": self.commit,
+            "package_version": self.package_version,
+            "package_digest": self.package_digest,
+            "dirty": self.dirty,
+            "tracked_patch_sha256": self.tracked_patch_sha256,
+            "callables": [item.to_document() for item in self.callables],
+            "reconstructable": self.reconstructable,
+            "non_reconstructable_reasons": list(
+                self.non_reconstructable_reasons
+            ),
+            "captured_files": dict(self.captured_files),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class SeedRecord:
+    """Independent random streams needed to interpret a run."""
+
+    training: int
+    data_split: int
+    evaluation_action: int
+    evaluation_environment: int
+    independent_run: int
+
+    def __post_init__(self) -> None:
+        for name, value in asdict(self).items():
+            if type(value) is not int or value < 0:
+                raise ValueError(f"SeedRecord.{name} must be a non-negative integer.")
+
+    def to_document(self) -> dict[str, int]:
+        return asdict(self)
+
+
+@dataclass(frozen=True, slots=True)
+class RunIdentity:
+    """Compatibility identity checked before checkpoint deserialization."""
+
+    algorithm: str
+    environment_fingerprint: str
+    shape_fingerprint: str
+    source_fingerprint: str
+    dataset_fingerprint: str
+    normalization_fingerprint: str
+    config_fingerprint: str
+
+    def __post_init__(self) -> None:
+        _require_text(self.algorithm, "RunIdentity.algorithm")
+        for name, value in asdict(self).items():
+            if name != "algorithm":
+                _require_sha256(value, f"RunIdentity.{name}")
+
+    @property
+    def fingerprint(self) -> str:
+        return fingerprint_json(self.to_document())
+
+    def to_document(self) -> dict[str, str]:
+        return asdict(self)
+
+    @classmethod
+    def from_document(cls, document: Mapping[str, Any]) -> "RunIdentity":
+        return cls(**dict(document))
+
+
+def build_run_identity(
+    algorithm: str,
+    environment: Mapping[str, Any],
+    shapes: Mapping[str, Any],
+    normalization: NormalizationProvenance,
+    resolved_config: Mapping[str, Any],
+    dataset: DatasetProvenance,
+    source: SourceProvenance,
+) -> RunIdentity:
+    """Build the current compatibility identity without creating a run directory."""
+    _require_text(algorithm, "algorithm")
+    normalization_document = normalization.to_document()
+    dataset_document = dataset.to_document()
+    _validate_normalization_split(dataset_document, normalization_document)
+    return RunIdentity(
+        algorithm=algorithm,
+        environment_fingerprint=fingerprint_json(environment),
+        shape_fingerprint=fingerprint_json(shapes),
+        source_fingerprint=fingerprint_json(source.to_document()),
+        dataset_fingerprint=fingerprint_json(
+            _portable_dataset_document(dataset_document)
+        ),
+        normalization_fingerprint=fingerprint_json(normalization_document),
+        config_fingerprint=fingerprint_json(
+            _identity_config_document(resolved_config)
+        ),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class RunBundle:
+    """A validated version-1 run directory."""
+
+    path: Path
+    identity: RunIdentity
+
+    @classmethod
+    def create(
+        cls,
+        path: str | Path,
+        *,
+        algorithm: str,
+        environment: Mapping[str, Any],
+        shapes: Mapping[str, Any],
+        normalization: NormalizationProvenance,
+        resolved_config: Mapping[str, Any],
+        dataset: DatasetProvenance,
+        source: SourceProvenance,
+        seeds: SeedRecord,
+        runtime: Mapping[str, Any],
+        details: Mapping[str, Any],
+        config_text: str | None = None,
+        tracked_source_patch: bytes | None = None,
+        local_sources: Mapping[str, bytes] | None = None,
+    ) -> "RunBundle":
+        """Publish a complete bundle directory with one atomic rename."""
+        destination = Path(path)
+        if destination.exists():
+            raise FileExistsError(f"Run bundle already exists: {destination}")
+
+        normalization_document = normalization.to_document()
+        dataset_document = dataset.to_document()
+        source_document = source.to_document()
+        config_document = dict(resolved_config)
+        identity = build_run_identity(
+            algorithm,
+            environment,
+            shapes,
+            normalization,
+            resolved_config,
+            dataset,
+            source,
+        )
+        metadata_document = {
+            "schema_version": RUN_BUNDLE_VERSION,
+            "checkpoint_format_version": CHECKPOINT_FORMAT_VERSION,
+            "policy_format_version": POLICY_FORMAT_VERSION,
+            "algorithm": algorithm,
+            "identity": identity.to_document(),
+            "environment": dict(environment),
+            "shapes": dict(shapes),
+            "normalization": normalization_document,
+            "seeds": seeds.to_document(),
+            "runtime": dict(runtime),
+            "details": dict(details),
+        }
+        documents = {
+            "metadata.json": metadata_document,
+            "resolved_config.json": {
+                "schema_version": RUN_BUNDLE_VERSION,
+                "config": config_document,
+            },
+            "dataset.json": {
+                "schema_version": RUN_BUNDLE_VERSION,
+                "dataset": dataset_document,
+            },
+            "source.json": {
+                "schema_version": RUN_BUNDLE_VERSION,
+                "source": source_document,
+            },
+        }
+        for file_name, document in documents.items():
+            _validate_document(file_name, document)
+        _validate_source_patch(source, tracked_source_patch)
+        if config_text is not None and not isinstance(config_text, str):
+            raise TypeError("config_text must be text or None.")
+        source_files = dict(local_sources or {})
+        _validate_captured_files(
+            source,
+            config_text=config_text,
+            local_sources=source_files,
+        )
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        staging = Path(
+            tempfile.mkdtemp(
+                prefix=f".{destination.name}.", suffix=".tmp", dir=destination.parent
+            )
+        )
+        try:
+            for file_name, document in documents.items():
+                _atomic_write(staging / file_name, canonical_json(document) + b"\n")
+            if config_text is not None:
+                _atomic_write(staging / "config.py", config_text.encode("utf-8"))
+            if tracked_source_patch is not None:
+                _atomic_write(staging / "source.patch", tracked_source_patch)
+            for relative_path, payload in source_files.items():
+                _atomic_write(staging / relative_path, payload)
+            for directory in ("checkpoints", "policies", "figures"):
+                (staging / directory).mkdir()
+            os.replace(staging, destination)
+            _fsync_directory(destination.parent)
+        finally:
+            if staging.exists():
+                shutil.rmtree(staging)
+        return cls(path=destination, identity=identity)
+
+    @classmethod
+    def open(cls, path: str | Path) -> "RunBundle":
+        """Validate schemas and all identity fingerprints in an existing bundle."""
+        bundle_path = Path(path)
+        documents = {
+            name: _read_json(bundle_path / name)
+            for name in (
+                "metadata.json",
+                "resolved_config.json",
+                "dataset.json",
+                "source.json",
+            )
+        }
+        for file_name, document in documents.items():
+            _validate_document(file_name, document)
+
+        metadata = documents["metadata.json"]
+        _validate_stored_source_patch(
+            bundle_path, documents["source.json"]["source"]
+        )
+        _validate_stored_captured_files(
+            bundle_path, documents["source.json"]["source"]
+        )
+        _validate_normalization_split(
+            documents["dataset.json"]["dataset"], metadata["normalization"]
+        )
+        stored_identity = RunIdentity.from_document(metadata["identity"])
+        computed_identity = RunIdentity(
+            algorithm=metadata["algorithm"],
+            environment_fingerprint=fingerprint_json(metadata["environment"]),
+            shape_fingerprint=fingerprint_json(metadata["shapes"]),
+            source_fingerprint=fingerprint_json(documents["source.json"]["source"]),
+            dataset_fingerprint=fingerprint_json(
+                _portable_dataset_document(documents["dataset.json"]["dataset"])
+            ),
+            normalization_fingerprint=fingerprint_json(metadata["normalization"]),
+            config_fingerprint=fingerprint_json(
+                _identity_config_document(
+                    documents["resolved_config.json"]["config"]
+                )
+            ),
+        )
+        _assert_compatible(stored_identity, computed_identity)
+        return cls(path=bundle_path, identity=stored_identity)
+
+    def update_details(self, details: Mapping[str, Any]) -> None:
+        """Atomically merge runtime details without changing run identity."""
+        validated_bundle = RunBundle.open(self.path)
+        _assert_compatible(self.identity, validated_bundle.identity)
+        metadata_path = self.path / "metadata.json"
+        metadata = _read_json(metadata_path)
+        merged_details = dict(metadata["details"])
+        merged_details.update(details)
+        metadata["details"] = merged_details
+        _validate_document("metadata.json", metadata)
+        _atomic_write(metadata_path, canonical_json(metadata) + b"\n")
+
+
+@dataclass(frozen=True, slots=True)
+class RunnerCounters:
+    """Host runner progress stored outside opaque learner bytes."""
+
+    update_count: int
+    sample_count: int
+    chunk_count: int
+    schedules: Mapping[str, Any]
+
+    def __post_init__(self) -> None:
+        for name in ("update_count", "sample_count", "chunk_count"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"RunnerCounters.{name} must be non-negative.")
+        canonical_json(self.schedules)
+
+    def to_document(self) -> dict[str, Any]:
+        return {
+            "update_count": self.update_count,
+            "sample_count": self.sample_count,
+            "chunk_count": self.chunk_count,
+            "schedules": dict(self.schedules),
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class ScenarioState:
+    """Lossless host copy of ``data.scenario.ScenarioSnapshot``.
+
+    ``order`` is a permutation of source block IDs, not a batch tensor.  These
+    fields recreate Grain's schedule without serializing a Grain reader.
+    """
+
+    split: str
+    order: tuple[int, ...]
+    cursor: int
+    repeat_count: int
+    batch_size: int
+    seed: int
+    shuffle: bool
+    repeat: bool
+
+    def __post_init__(self) -> None:
+        _require_text(self.split, "ScenarioState.split")
+        if not self.order or any(
+            type(value) is not int or value < 0 for value in self.order
+        ):
+            raise ValueError("ScenarioState.order must contain non-negative integers.")
+        if len(set(self.order)) != len(self.order):
+            raise ValueError("ScenarioState.order must not contain duplicates.")
+        for name in ("cursor", "repeat_count", "seed"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"ScenarioState.{name} must be non-negative.")
+        if type(self.batch_size) is not int or self.batch_size <= 0:
+            raise ValueError("ScenarioState.batch_size must be positive.")
+        if type(self.shuffle) is not bool or type(self.repeat) is not bool:
+            raise TypeError("ScenarioState.shuffle and repeat must be Boolean.")
+        if self.repeat and self.cursor >= len(self.order):
+            raise ValueError("A repeating scenario cursor must index order.")
+        if not self.repeat and self.cursor > len(self.order):
+            raise ValueError("A finite scenario cursor cannot exceed order length.")
+        if not self.repeat and self.repeat_count != 0:
+            raise ValueError("A finite scenario must have repeat_count=0.")
+
+    @classmethod
+    def from_snapshot(cls, snapshot: Any) -> "ScenarioState":
+        """Copy all fields from the provider's host snapshot type."""
+        from ..data.scenario import ScenarioSnapshot
+
+        if type(snapshot) is not ScenarioSnapshot:
+            raise TypeError("snapshot must be data.scenario.ScenarioSnapshot.")
+        return cls(**asdict(snapshot))
+
+    def to_snapshot(self) -> Any:
+        """Recreate the exact host snapshot accepted by the scenario provider."""
+        from ..data.scenario import ScenarioSnapshot
+
+        return ScenarioSnapshot(**asdict(self))
+
+    def to_document(self) -> dict[str, Any]:
+        return {
+            "split": self.split,
+            "order": list(self.order),
+            "cursor": self.cursor,
+            "repeat_count": self.repeat_count,
+            "batch_size": self.batch_size,
+            "seed": self.seed,
+            "shuffle": self.shuffle,
+            "repeat": self.repeat,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class CheckpointEnvelope:
+    """Opaque learner bytes plus every host-owned resume field."""
+
+    identity: RunIdentity
+    learner_bytes: bytes
+    runner: RunnerCounters
+    scenario: ScenarioState
+    normalization: NormalizationProvenance
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.learner_bytes, bytes) or not self.learner_bytes:
+            raise ValueError("Checkpoint learner_bytes must be non-empty bytes.")
+        if (
+            fingerprint_json(self.normalization.to_document())
+            != self.identity.normalization_fingerprint
+        ):
+            raise ValueError(
+                "Checkpoint normalization does not match its run identity."
+            )
+
+
+@dataclass(frozen=True, slots=True)
+class RestoredCheckpoint:
+    """Deserialized learner state with validated host resume fields."""
+
+    learner_state: Any
+    runner: RunnerCounters
+    scenario: ScenarioState
+    normalization: NormalizationProvenance
+
+
+def save_checkpoint(path: str | Path, envelope: CheckpointEnvelope) -> None:
+    """Atomically publish one resumable checkpoint."""
+    header = {
+        "format_version": CHECKPOINT_FORMAT_VERSION,
+        "identity": envelope.identity.to_document(),
+        "learner_sha256": hashlib.sha256(envelope.learner_bytes).hexdigest(),
+        "runner": envelope.runner.to_document(),
+        "scenario": envelope.scenario.to_document(),
+        "normalization": envelope.normalization.to_document(),
+    }
+    _validate_schema("checkpoint-header-v1.schema.json", header)
+    payload = _encode_frame(_CHECKPOINT_MAGIC, header, envelope.learner_bytes)
+    _atomic_write(Path(path), payload)
+
+
+def load_checkpoint(
+    path: str | Path,
+    *,
+    expected_identity: RunIdentity,
+    deserialize_learner: Callable[[bytes], T],
+) -> RestoredCheckpoint:
+    """Check every compatibility field before invoking learner deserialization."""
+    header, learner_bytes = _read_frame(Path(path), _CHECKPOINT_MAGIC)
+    _validate_schema("checkpoint-header-v1.schema.json", header)
+    if header.get("format_version") != CHECKPOINT_FORMAT_VERSION:
+        raise ValueError(
+            f"Unsupported checkpoint format {header.get('format_version')!r}."
+        )
+    stored_identity = RunIdentity.from_document(header["identity"])
+    _assert_compatible(expected_identity, stored_identity)
+    if hashlib.sha256(learner_bytes).hexdigest() != header.get("learner_sha256"):
+        raise ValueError("Checkpoint learner payload hash does not match its header.")
+
+    normalization = NormalizationProvenance(
+        parameters=header["normalization"]["parameters"],
+        training_episode_ids=tuple(
+            header["normalization"]["training_episode_ids"]
+        ),
+    )
+    if (
+        fingerprint_json(normalization.to_document())
+        != stored_identity.normalization_fingerprint
+    ):
+        raise ValueError("Checkpoint normalization provenance is incompatible.")
+    runner = RunnerCounters(**header["runner"])
+    scenario = ScenarioState(
+        split=header["scenario"]["split"],
+        order=tuple(header["scenario"]["order"]),
+        cursor=header["scenario"]["cursor"],
+        repeat_count=header["scenario"]["repeat_count"],
+        batch_size=header["scenario"]["batch_size"],
+        seed=header["scenario"]["seed"],
+        shuffle=header["scenario"]["shuffle"],
+        repeat=header["scenario"]["repeat"],
+    )
+    learner_state = deserialize_learner(learner_bytes)
+    return RestoredCheckpoint(learner_state, runner, scenario, normalization)
+
+
+@dataclass(frozen=True, slots=True)
+class InferencePolicyArtifact:
+    """Policy artifact whose environment contract was verified on load."""
+
+    policy: PolicyArtifact
+    environment_metadata_fingerprint: str
+
+    def __post_init__(self) -> None:
+        _require_sha256(
+            self.environment_metadata_fingerprint,
+            "environment_metadata_fingerprint",
+        )
+
+
+def save_policy_artifact(
+    path: str | Path,
+    artifact: PolicyArtifact,
+    *,
+    environment_metadata: Mapping[str, Any],
+) -> None:
+    """Atomically save inference bytes and a typed JSON policy configuration."""
+    if not is_dataclass(artifact.policy_config) or isinstance(
+        artifact.policy_config, type
+    ):
+        raise TypeError("PolicyArtifact.policy_config must be a dataclass instance.")
+    config_type = type(artifact.policy_config)
+    header = {
+        "format_version": POLICY_FORMAT_VERSION,
+        "algorithm": artifact.algorithm,
+        "environment_metadata_fingerprint": fingerprint_environment_metadata(
+            environment_metadata
+        ),
+        "policy_config_type": f"{config_type.__module__}:{config_type.__qualname__}",
+        "policy_config": asdict(artifact.policy_config),
+        "payload_sha256": hashlib.sha256(artifact.payload).hexdigest(),
+    }
+    _validate_schema("policy-header-v1.schema.json", header)
+    _atomic_write(Path(path), _encode_frame(_POLICY_MAGIC, header, artifact.payload))
+
+
+def load_policy_artifact(
+    path: str | Path,
+    *,
+    expected_algorithm: str,
+    expected_environment_metadata: Mapping[str, Any],
+    decode_policy_config: Callable[[str, Mapping[str, Any]], Any],
+) -> InferencePolicyArtifact:
+    """Validate algorithm and environment before decoding algorithm config."""
+    from ..algorithms.api import PolicyArtifact
+
+    header, payload = _read_frame(Path(path), _POLICY_MAGIC)
+    _validate_schema("policy-header-v1.schema.json", header)
+    if header.get("format_version") != POLICY_FORMAT_VERSION:
+        raise ValueError(f"Unsupported policy format {header.get('format_version')!r}.")
+    if header.get("algorithm") != expected_algorithm:
+        raise ValueError(
+            "Policy algorithm is incompatible: "
+            f"expected {expected_algorithm!r}, found {header.get('algorithm')!r}."
+        )
+    expected_env_fingerprint = fingerprint_environment_metadata(
+        expected_environment_metadata
+    )
+    stored_env_fingerprint = header.get("environment_metadata_fingerprint")
+    if stored_env_fingerprint != expected_env_fingerprint:
+        raise ValueError("Policy environment metadata fingerprint is incompatible.")
+    if hashlib.sha256(payload).hexdigest() != header.get("payload_sha256"):
+        raise ValueError("Policy payload hash does not match its header.")
+
+    policy_config = decode_policy_config(
+        header["policy_config_type"], header["policy_config"]
+    )
+    artifact = PolicyArtifact(
+        algorithm=header["algorithm"], payload=payload, policy_config=policy_config
+    )
+    return InferencePolicyArtifact(artifact, stored_env_fingerprint)
+
+
+@dataclass(frozen=True, slots=True)
+class MetricRecord:
+    """One common train/evaluation metrics line."""
+
+    kind: str
+    split: str
+    step: int
+    sample_count: int
+    seed: int
+    episode_ids: tuple[EpisodeId, ...]
+    metrics: Mapping[str, float]
+    wall_time_seconds: float
+    evaluation_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in {"train", "evaluation"}:
+            raise ValueError("MetricRecord.kind must be 'train' or 'evaluation'.")
+        if self.split not in {"train", "validation", "test"}:
+            raise ValueError("MetricRecord.split is not a public data split.")
+        for name in ("step", "sample_count", "seed"):
+            value = getattr(self, name)
+            if type(value) is not int or value < 0:
+                raise ValueError(f"MetricRecord.{name} must be non-negative.")
+        _validate_episode_ids(self.episode_ids, "MetricRecord.episode_ids")
+        if not self.metrics:
+            raise ValueError("MetricRecord.metrics must be non-empty.")
+        for name, value in self.metrics.items():
+            _require_text(name, "metric name")
+            if type(value) not in {int, float} or not _finite(value):
+                raise ValueError(f"Metric {name!r} must be a finite real number.")
+        if type(self.wall_time_seconds) not in {int, float} or not _finite(
+            self.wall_time_seconds
+        ) or self.wall_time_seconds < 0:
+            raise ValueError("wall_time_seconds must be finite and non-negative.")
+        if self.kind == "train" and self.evaluation_id is not None:
+            raise ValueError("Training metric records cannot have an evaluation_id.")
+        if self.kind == "evaluation" and self.split == "test":
+            _require_sha256(self.evaluation_id, "test evaluation_id")
+        elif self.evaluation_id is not None:
+            _require_sha256(self.evaluation_id, "evaluation_id")
+
+    def to_document(self) -> dict[str, Any]:
+        return {
+            "schema_version": METRIC_SCHEMA_VERSION,
+            "kind": self.kind,
+            "split": self.split,
+            "step": self.step,
+            "sample_count": self.sample_count,
+            "seed": self.seed,
+            "episode_ids": list(self.episode_ids),
+            "metrics": dict(self.metrics),
+            "wall_time_seconds": self.wall_time_seconds,
+            "evaluation_id": self.evaluation_id,
+        }
+
+    @classmethod
+    def from_document(cls, document: Mapping[str, Any]) -> "MetricRecord":
+        values = dict(document)
+        values.pop("schema_version")
+        values["episode_ids"] = tuple(values["episode_ids"])
+        return cls(**values)
+
+
+def append_metric(path: str | Path, record: MetricRecord) -> None:
+    """Append and fsync one record, discarding a previous truncated tail."""
+    metric_path = Path(path)
+    document = record.to_document()
+    _validate_schema("metric-record-v1.schema.json", document)
+    metric_path.parent.mkdir(parents=True, exist_ok=True)
+    mode = "r+b" if metric_path.exists() else "w+b"
+    with metric_path.open(mode) as stream:
+        complete_length, last_line = _jsonl_append_position(stream)
+        if last_line:
+            _parse_complete_metric_lines(last_line + b"\n")
+        stream.truncate(complete_length)
+        stream.seek(complete_length)
+        stream.write(canonical_json(document) + b"\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def read_metrics(path: str | Path) -> tuple[MetricRecord, ...]:
+    """Read complete records; a non-newline-terminated final fragment is ignored."""
+    metric_path = Path(path)
+    if not metric_path.exists():
+        raise FileNotFoundError(metric_path)
+    return tuple(_parse_complete_metric_lines(metric_path.read_bytes()))
+
+
+def truncate_metrics(path: str | Path, *, max_step: int) -> None:
+    """Atomically discard metric records newer than a resumed checkpoint."""
+    if type(max_step) is not int or max_step < 0:
+        raise ValueError("max_step must be a non-negative integer.")
+    metric_path = Path(path)
+    records = read_metrics(metric_path)
+    if any(
+        later.step < earlier.step
+        for earlier, later in zip(records, records[1:], strict=False)
+    ):
+        raise ValueError("Metric record steps must be non-decreasing.")
+    retained = tuple(record for record in records if record.step <= max_step)
+    payload = b"".join(
+        canonical_json(record.to_document()) + b"\n" for record in retained
+    )
+    _atomic_write(metric_path, payload)
+
+
+def replace_evaluation_metrics(
+    path: str | Path,
+    records: tuple[MetricRecord, ...],
+) -> None:
+    """Atomically replace evaluation rows for the same split, step, and seeds."""
+    if not records or any(record.kind != "evaluation" for record in records):
+        raise ValueError("records must contain evaluation metrics only.")
+    splits = {record.split for record in records}
+    steps = {record.step for record in records}
+    evaluation_ids = {record.evaluation_id for record in records}
+    if len(splits) != 1 or len(steps) != 1 or len(evaluation_ids) != 1:
+        raise ValueError(
+            "Replacement records must share one split, step, and evaluation ID."
+        )
+    split = records[0].split
+    step = records[0].step
+    evaluation_id = records[0].evaluation_id
+    seeds = {record.seed for record in records}
+    metric_path = Path(path)
+    existing = read_metrics(metric_path) if metric_path.exists() else ()
+    retained = tuple(
+        record
+        for record in existing
+        if not (
+            record.kind == "evaluation"
+            and record.split == split
+            and record.step == step
+            and record.evaluation_id == evaluation_id
+            and record.seed in seeds
+        )
+    )
+    payload = b"".join(
+        canonical_json(record.to_document()) + b"\n"
+        for record in (*retained, *records)
+    )
+    _atomic_write(metric_path, payload)
+
+
+def capture_callable_provenance(
+    name: str,
+    value: Callable[..., Any],
+    *,
+    repository: str | Path,
+    config_path: str | Path | None = None,
+) -> CallableProvenance:
+    """Describe whether one callable can be reconstructed from Git plus patch."""
+    git_root = _find_git_root(Path(repository))
+    source_root = (
+        git_root
+        if git_root is not None
+        else Path(__file__).resolve().parents[1].parent
+    )
+    record, _ = _capture_callable_provenance(
+        name,
+        value,
+        repository=source_root,
+        config_path=config_path,
+        require_git_tracking=git_root is not None,
+    )
+    return record
+
+
+def _capture_callable_provenance(
+    name: str,
+    value: Callable[..., Any],
+    *,
+    repository: str | Path,
+    config_path: str | Path | None,
+    require_git_tracking: bool,
+) -> tuple[CallableProvenance, tuple[str, bytes] | None]:
+    """Return provenance and one selectively captured config-local module."""
+    _require_text(name, "callable provenance name")
+    repository_path = Path(repository).resolve()
+    module = getattr(value, "__module__", None)
+    qualified_name = getattr(value, "__qualname__", None)
+    try:
+        source_file = inspect.getsourcefile(value)
+        source = inspect.getsource(value)
+    except (OSError, TypeError):
+        source_file = None
+        source = None
+
+    resolved_config_path = (
+        None if config_path is None else Path(config_path).resolve()
+    )
+    reason: str | None = None
+    relative_source: str | None = None
+    captured_source: tuple[str, bytes] | None = None
+    if not callable(value):
+        reason = "object is not callable"
+    elif module is None or qualified_name is None:
+        reason = "callable has no stable module and qualified name"
+    elif "<lambda>" in qualified_name:
+        reason = "lambda callables have no importable qualified name"
+    elif "<locals>" in qualified_name:
+        reason = "local or closure callables have no importable qualified name"
+    elif inspect.isfunction(value) and value.__closure__:
+        reason = "closure state is not represented by source text"
+    elif source_file is None or source is None:
+        reason = "callable source text is unavailable"
+    else:
+        source_path = Path(source_file).resolve()
+        if source_path == resolved_config_path:
+            relative_source = "config.py"
+        elif (
+            resolved_config_path is not None
+            and _is_relative_to(source_path, resolved_config_path.parent)
+            and module != "sageflex"
+            and not module.startswith("sageflex.")
+        ):
+            captured_path = _captured_module_path(module, source_path)
+            if captured_path is None:
+                reason = (
+                    "config-local callable source has no importable Python "
+                    "module path"
+                )
+            else:
+                payload = source_path.read_bytes()
+                relative_source = captured_path
+                captured_source = (captured_path, payload)
+        else:
+            try:
+                repository_relative = source_path.relative_to(repository_path)
+            except ValueError:
+                captured_path = _captured_module_path(module, source_path)
+                config_directory = (
+                    resolved_config_path.parent
+                    if resolved_config_path is not None
+                    else None
+                )
+                if (
+                    captured_path is not None
+                    and config_directory is not None
+                    and _is_relative_to(source_path, config_directory)
+                ):
+                    payload = source_path.read_bytes()
+                    relative_source = captured_path
+                    captured_source = (captured_path, payload)
+                else:
+                    reason = "callable source is outside the recorded repository"
+            else:
+                relative_source = repository_relative.as_posix()
+                if require_git_tracking:
+                    if not _git_tracks(repository_path, source_path):
+                        captured_path = _captured_module_path(module, source_path)
+                        if captured_path is None:
+                            reason = (
+                                "untracked callable source has no importable "
+                                "Python module path"
+                            )
+                        elif module == "sageflex" or module.startswith("sageflex."):
+                            reason = (
+                                "untracked sageflex package modules cannot be "
+                                "reconstructed from local_source"
+                            )
+                        else:
+                            payload = source_path.read_bytes()
+                            relative_source = captured_path
+                            captured_source = (captured_path, payload)
+                elif not relative_source.startswith("sageflex/"):
+                    captured_path = _captured_module_path(module, source_path)
+                    config_directory = (
+                        resolved_config_path.parent
+                        if resolved_config_path is not None
+                        else None
+                    )
+                    if (
+                        captured_path is not None
+                        and config_directory is not None
+                        and _is_relative_to(source_path, config_directory)
+                    ):
+                        payload = source_path.read_bytes()
+                        relative_source = captured_path
+                        captured_source = (captured_path, payload)
+                    else:
+                        reason = "callable source is outside the installed package"
+
+    return CallableProvenance(
+        name=name,
+        module=module,
+        qualified_name=qualified_name,
+        source_path=relative_source,
+        source_sha256=(
+            hashlib.sha256(source.encode("utf-8")).hexdigest()
+            if source is not None
+            else None
+        ),
+        reconstructable=reason is None,
+        reason=reason,
+    ), captured_source
+
+
+def capture_source_provenance(
+    repository: str | Path,
+    callables: Mapping[str, Callable[..., Any]],
+    *,
+    config_path: str | Path | None = None,
+) -> tuple[SourceProvenance, bytes | None, dict[str, bytes]]:
+    """Capture one exact Git checkout or installed package."""
+    git_root = _tracked_package_git_root(Path(repository))
+    if git_root is None:
+        package_root = Path(__file__).resolve().parents[1]
+        source_root = package_root.parent
+        kind = "installed_package"
+        commit = None
+        package_version = importlib.metadata.version("sageflex")
+        package_digest = _package_tree_digest(package_root)
+        patch = b""
+        status = b""
+    else:
+        source_root = git_root
+        kind = "git_checkout"
+        commit = _run_git(git_root, "rev-parse", "HEAD").decode().strip()
+        package_version = None
+        package_digest = None
+        patch = _run_git(git_root, "diff", "--binary", "HEAD")
+        status = _run_git(
+            git_root, "status", "--porcelain", "--untracked-files=all"
+        )
+    captures = tuple(
+        _capture_callable_provenance(
+            name,
+            value,
+            repository=source_root,
+            config_path=config_path,
+            require_git_tracking=git_root is not None,
+        )
+        for name, value in sorted(callables.items())
+    )
+    callable_records = tuple(record for record, _ in captures)
+    local_sources = _capture_config_local_modules(
+        config_path,
+        source_root=source_root,
+        git_root=git_root,
+    )
+    for _, captured_source in captures:
+        if captured_source is None:
+            continue
+        path, payload = captured_source
+        existing = local_sources.setdefault(path, payload)
+        if existing != payload:
+            raise ValueError(f"Conflicting captured source module: {path}")
+    captured_files: dict[str, str] = {}
+    if config_path is not None:
+        config_payload = Path(config_path).read_text(
+            encoding="utf-8"
+        ).encode("utf-8")
+        captured_files["config.py"] = hashlib.sha256(config_payload).hexdigest()
+    captured_files.update(
+        (path, hashlib.sha256(payload).hexdigest())
+        for path, payload in sorted(local_sources.items())
+    )
+    reasons = tuple(
+        item.reason for item in callable_records if item.reason is not None
+    )
+    provenance = SourceProvenance(
+        kind=kind,
+        commit=commit,
+        package_version=package_version,
+        package_digest=package_digest,
+        dirty=bool(status),
+        tracked_patch_sha256=(hashlib.sha256(patch).hexdigest() if patch else None),
+        callables=callable_records,
+        reconstructable=not reasons,
+        non_reconstructable_reasons=reasons,
+        captured_files=captured_files,
+    )
+    return provenance, patch or None, local_sources
+
+
+def _capture_config_local_modules(
+    config_path: str | Path | None,
+    *,
+    source_root: Path,
+    git_root: Path | None,
+) -> dict[str, bytes]:
+    """Copy only imported local modules absent from the recorded source tree."""
+    if config_path is None:
+        return {}
+    config_file = Path(config_path).resolve()
+    pending = list(_source_imports(config_file, package=None))
+    visited: set[str] = set()
+    captured: dict[str, bytes] = {}
+    package_root = Path(__file__).resolve().parents[1]
+    bundled_source = config_file.parent / "local_source"
+
+    while pending:
+        module_name = pending.pop()
+        if module_name in visited:
+            continue
+        visited.add(module_name)
+        source_path = _module_source_path(
+            module_name,
+            local_source=(bundled_source if bundled_source.is_dir() else None),
+        )
+        if source_path is None:
+            continue
+
+        in_source_tree = _is_relative_to(source_path, source_root)
+        beside_config = _is_relative_to(source_path, config_file.parent)
+        if not in_source_tree and not beside_config:
+            # Standard-library and installed dependency versions are recorded
+            # by runtime/lock provenance rather than copied into each run.
+            continue
+        if _is_relative_to(source_path, package_root):
+            if git_root is not None and not _git_tracks(git_root, source_path):
+                raise ValueError(
+                    "Config imports an untracked sageflex package module; "
+                    "commit it or move the research extension beside the config: "
+                    f"{module_name}"
+                )
+            continue
+        if (
+            git_root is not None
+            and not beside_config
+            and _git_tracks(git_root, source_path)
+        ):
+            continue
+
+        captured_path = _captured_module_path(module_name, source_path)
+        if captured_path is None:
+            raise ValueError(
+                "Config imports a local module without a portable Python source "
+                f"path: {module_name}"
+            )
+        payload = source_path.read_bytes()
+        previous = captured.setdefault(captured_path, payload)
+        if previous != payload:
+            raise ValueError(f"Conflicting local module sources: {module_name}")
+
+        package = (
+            module_name
+            if source_path.name == "__init__.py"
+            else module_name.rpartition(".")[0] or None
+        )
+        pending.extend(_source_imports(source_path, package=package))
+        parent = module_name.rpartition(".")[0]
+        if parent:
+            pending.append(parent)
+
+    return captured
+
+
+def _source_imports(path: Path, *, package: str | None) -> tuple[str, ...]:
+    """Return static imports needed to reconstruct one Python source file."""
+    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    imported: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            imported.extend(alias.name for alias in node.names)
+            continue
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        if node.level:
+            if package is None:
+                raise ValueError(
+                    f"Copied config cannot use a relative import: {path}"
+                )
+            relative = "." * node.level + (node.module or "")
+            base = importlib.util.resolve_name(relative, package)
+        else:
+            if node.module is None:
+                continue
+            base = node.module
+        imported.append(base)
+        for alias in node.names:
+            candidate = f"{base}.{alias.name}"
+            imported.append(candidate)
+    return tuple(imported)
+
+
+def _module_source_path(
+    module_name: str,
+    *,
+    local_source: Path | None = None,
+) -> Path | None:
+    """Resolve Python module source without treating built-ins as local files."""
+    if local_source is not None:
+        relative = Path(*module_name.split("."))
+        candidates = (
+            local_source / relative.with_suffix(".py"),
+            local_source / relative / "__init__.py",
+        )
+        for candidate in candidates:
+            if candidate.is_file():
+                return candidate.resolve()
+    module = sys.modules.get(module_name)
+    spec = getattr(module, "__spec__", None)
+    if spec is None:
+        try:
+            spec = importlib.util.find_spec(module_name)
+        except (ImportError, ModuleNotFoundError, ValueError):
+            return None
+    origin = getattr(spec, "origin", None)
+    if origin in {None, "built-in", "frozen"}:
+        return None
+    path = Path(origin).resolve()
+    return path if path.suffix in {".py", ".pyw"} and path.is_file() else None
+
+
+def _captured_module_path(module_name: str, source_path: Path) -> str | None:
+    """Map an importable module name to its run-local source path."""
+    parts = module_name.split(".")
+    if not parts or any(not part.isidentifier() for part in parts):
+        return None
+    if source_path.name == "__init__.py":
+        relative = PurePosixPath(*parts, "__init__.py")
+    elif source_path.suffix in {".py", ".pyw"}:
+        relative = PurePosixPath(*parts).with_suffix(".py")
+    else:
+        return None
+    return str(PurePosixPath("local_source") / relative)
+
+
+def _git_tracks(repository: Path, source_path: Path) -> bool:
+    """Return whether one source file is represented by commit plus patch."""
+    try:
+        relative = source_path.resolve().relative_to(repository.resolve())
+    except ValueError:
+        return False
+    result = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(repository),
+            "ls-files",
+            "--error-unmatch",
+            "--",
+            relative.as_posix(),
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return result.returncode == 0
+
+
+def _is_relative_to(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+    except ValueError:
+        return False
+    return True
+
+
+def _tracked_package_git_root(repository: Path) -> Path | None:
+    """Return Git provenance only when this SAGEflex package is tracked there."""
+    package_root = Path(__file__).resolve().parents[1]
+    requested_root = _find_git_root(repository)
+    package_git_root = _find_git_root(package_root)
+    if requested_root is None or package_git_root != requested_root:
+        return None
+    package_marker = package_root / "__init__.py"
+    try:
+        relative_marker = package_marker.relative_to(package_git_root)
+    except ValueError:
+        return None
+    tracked = subprocess.run(
+        [
+            "git",
+            "-C",
+            str(package_git_root),
+            "ls-files",
+            "--error-unmatch",
+            "--",
+            relative_marker.as_posix(),
+        ],
+        check=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return package_git_root if tracked.returncode == 0 else None
+
+
+def _find_git_root(path: Path) -> Path | None:
+    """Return the containing checkout without treating Git as optional data."""
+    result = subprocess.run(
+        ["git", "-C", str(path.resolve()), "rev-parse", "--show-toplevel"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0:
+        return None
+    return Path(result.stdout.strip()).resolve()
+
+
+def _package_tree_digest(package_root: Path) -> str:
+    """Hash installed package files by portable relative path and bytes."""
+    digest = hashlib.sha256()
+    for path in sorted(
+        candidate
+        for candidate in package_root.rglob("*")
+        if candidate.is_file()
+        and "__pycache__" not in candidate.parts
+        and ".sageflex-cache" not in candidate.parts
+        and candidate.suffix != ".pyc"
+    ):
+        relative = path.relative_to(package_root).as_posix().encode("utf-8")
+        payload = path.read_bytes()
+        digest.update(len(relative).to_bytes(8, "big"))
+        digest.update(relative)
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+    return digest.hexdigest()
+
+
+def capture_runtime_provenance() -> dict[str, Any]:
+    """Capture numerical runtime state without recording arbitrary environment data."""
+    import jax
+
+    devices = jax.devices()
+    if not devices:
+        raise RuntimeError("JAX reported no runtime devices.")
+    client = devices[0].client
+    package_names = ("sageflex", "jax", "jaxlib", "numpy", "flax", "optax", "grain")
+    return {
+        "python": sys.version.split()[0],
+        "platform": platform.platform(),
+        "packages": {
+            name: importlib.metadata.version(name) for name in package_names
+        },
+        "jax": {
+            "backend": jax.default_backend(),
+            "enable_x64": bool(jax.config.jax_enable_x64),
+            "default_matmul_precision": str(
+                jax.config.jax_default_matmul_precision
+            ),
+            "default_prng_impl": str(jax.config.jax_default_prng_impl),
+            "platform_version": str(client.platform_version),
+            "devices": [
+                {
+                    "id": int(device.id),
+                    "platform": str(device.platform),
+                    "kind": str(device.device_kind),
+                    "process_index": int(device.process_index),
+                }
+                for device in devices
+            ],
+        },
+        "compile_environment": {
+            name: os.environ[name]
+            for name in (
+                "CUDA_VISIBLE_DEVICES",
+                "JAX_COMPILATION_CACHE_DIR",
+                "JAX_DEFAULT_MATMUL_PRECISION",
+                "JAX_ENABLE_X64",
+                "JAX_PLATFORMS",
+                "XLA_FLAGS",
+            )
+            if name in os.environ
+        },
+    }
+
+
+def _parse_complete_metric_lines(data: bytes) -> list[MetricRecord]:
+    complete_end = data.rfind(b"\n")
+    if complete_end < 0:
+        return []
+    records: list[MetricRecord] = []
+    for line_number, line in enumerate(data[:complete_end].split(b"\n"), start=1):
+        try:
+            document = _decode_json(line)
+            _validate_schema("metric-record-v1.schema.json", document)
+            records.append(MetricRecord.from_document(document))
+        except (KeyError, TypeError, ValueError, UnicodeDecodeError) as error:
+            raise ValueError(
+                f"Invalid complete metrics record at line {line_number}."
+            ) from error
+    return records
+
+
+def _jsonl_append_position(stream: Any) -> tuple[int, bytes]:
+    """Return the complete prefix length and its final line in bounded I/O."""
+    stream.seek(0, os.SEEK_END)
+    size = stream.tell()
+    if size == 0:
+        return 0, b""
+    stream.seek(size - 1)
+    if stream.read(1) == b"\n":
+        final_newline = size - 1
+    else:
+        final_newline = _previous_newline(stream, size)
+    if final_newline < 0:
+        return 0, b""
+    previous_newline = _previous_newline(stream, final_newline)
+    line_start = previous_newline + 1
+    stream.seek(line_start)
+    return final_newline + 1, stream.read(final_newline - line_start)
+
+
+def _previous_newline(stream: Any, before: int) -> int:
+    """Find the final newline before one byte offset without reading the file."""
+    position = before
+    while position > 0:
+        start = max(0, position - 65_536)
+        stream.seek(start)
+        block = stream.read(position - start)
+        index = block.rfind(b"\n")
+        if index >= 0:
+            return start + index
+        position = start
+    return -1
+
+
+def _encode_frame(magic: bytes, header: Mapping[str, Any], payload: bytes) -> bytes:
+    header_bytes = canonical_json(header)
+    return magic + struct.pack(">Q", len(header_bytes)) + header_bytes + payload
+
+
+def _read_frame(path: Path, magic: bytes) -> tuple[dict[str, Any], bytes]:
+    data = path.read_bytes()
+    prefix_size = len(magic) + 8
+    if len(data) < prefix_size or data[: len(magic)] != magic:
+        raise ValueError(f"Invalid artifact framing: {path}")
+    header_size = struct.unpack(">Q", data[len(magic) : prefix_size])[0]
+    header_end = prefix_size + header_size
+    if header_size == 0 or header_end >= len(data):
+        raise ValueError(f"Truncated artifact frame: {path}")
+    header = _decode_json(data[prefix_size:header_end])
+    if not isinstance(header, dict):
+        raise ValueError("Artifact frame header must be a JSON object.")
+    return header, data[header_end:]
+
+
+def _atomic_write(path: Path, payload: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        _fsync_directory(path.parent)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def _fsync_directory(path: Path) -> None:
+    # Windows cannot open a directory with os.open; file contents are already
+    # flushed before os.replace, while POSIX also permits syncing the rename.
+    if os.name == "nt":
+        return
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _validate_source_patch(
+    source: SourceProvenance,
+    tracked_source_patch: bytes | None,
+) -> None:
+    expected = source.tracked_patch_sha256
+    actual = (
+        hashlib.sha256(tracked_source_patch).hexdigest()
+        if tracked_source_patch is not None
+        else None
+    )
+    if actual != expected:
+        raise ValueError("Tracked source patch does not match source provenance.")
+
+
+def _validate_stored_source_patch(
+    bundle_path: Path, source: Mapping[str, Any]
+) -> None:
+    patch_path = bundle_path / "source.patch"
+    expected = source["tracked_patch_sha256"]
+    actual = (
+        hashlib.sha256(patch_path.read_bytes()).hexdigest()
+        if patch_path.exists()
+        else None
+    )
+    if actual != expected:
+        raise ValueError("Stored source.patch does not match source provenance.")
+
+
+def _validate_captured_files(
+    source: SourceProvenance,
+    *,
+    config_text: str | None,
+    local_sources: Mapping[str, bytes],
+) -> None:
+    actual: dict[str, str] = {}
+    if config_text is not None:
+        actual["config.py"] = hashlib.sha256(
+            config_text.encode("utf-8")
+        ).hexdigest()
+    for path, payload in local_sources.items():
+        _validate_captured_path(path)
+        if not isinstance(payload, bytes):
+            raise TypeError(f"Captured source {path!r} must contain bytes.")
+        actual[path] = hashlib.sha256(payload).hexdigest()
+    if actual != dict(source.captured_files):
+        raise ValueError("Captured source files do not match source provenance.")
+
+
+def _validate_stored_captured_files(
+    bundle_path: Path,
+    source: Mapping[str, Any],
+) -> None:
+    declared = source["captured_files"]
+    for relative_path, expected_digest in declared.items():
+        _validate_captured_path(relative_path)
+        path = bundle_path / relative_path
+        if path.is_symlink() or not path.is_file():
+            raise FileNotFoundError(f"Captured source file is missing: {path}")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != expected_digest:
+            raise ValueError(f"Captured source file was modified: {path}")
+    actual: set[str] = set()
+    config_path = bundle_path / "config.py"
+    if config_path.exists():
+        if config_path.is_symlink() or not config_path.is_file():
+            raise ValueError("Captured config.py must be a regular file.")
+        actual.add("config.py")
+    local_source = bundle_path / "local_source"
+    if local_source.exists():
+        if local_source.is_symlink() or not local_source.is_dir():
+            raise ValueError("Captured local_source must be a regular directory.")
+        for path in local_source.rglob("*"):
+            if path.is_symlink():
+                raise ValueError(f"Captured source cannot be a symlink: {path}")
+            if path.is_file():
+                if path.suffix != ".py":
+                    raise ValueError(
+                        f"Captured local source must be Python text: {path}"
+                    )
+                actual.add(path.relative_to(bundle_path).as_posix())
+    if actual != set(declared):
+        undeclared = sorted(actual - set(declared))
+        missing = sorted(set(declared) - actual)
+        raise ValueError(
+            "Captured source file set differs from source provenance: "
+            f"undeclared={undeclared}, missing={missing}"
+        )
+
+
+def _validate_captured_path(path: str) -> None:
+    if not isinstance(path, str) or not path:
+        raise ValueError("Captured source paths must be non-empty text.")
+    pure = PurePosixPath(path)
+    if pure.is_absolute() or ".." in pure.parts or str(pure) != path:
+        raise ValueError(f"Captured source path must be canonical and relative: {path!r}")
+    if path != "config.py" and not path.startswith("local_source/"):
+        raise ValueError(
+            "Captured sources must be config.py or live below local_source/."
+        )
+    if path.startswith("local_source/") and pure.suffix != ".py":
+        raise ValueError("Captured local source paths must end in .py.")
+
+
+def _validate_normalization_split(
+    dataset: Mapping[str, Any], normalization: Mapping[str, Any]
+) -> None:
+    train_ids = set(dataset["split_episode_ids"]["train"])
+    fitted_ids = set(normalization["training_episode_ids"])
+    if not fitted_ids <= train_ids:
+        raise ValueError("Normalization provenance may reference training IDs only.")
+
+
+def _portable_dataset_document(dataset: Mapping[str, Any]) -> dict[str, Any]:
+    """Exclude the machine-local cache key from scientific compatibility."""
+    return {
+        "release_id": dataset["release_id"],
+        "content_digest": dataset["content_digest"],
+        "portable": dataset["portable"],
+        "split_episode_ids": dataset["split_episode_ids"],
+    }
+
+
+def _identity_config_document(config: Mapping[str, Any]) -> dict[str, Any]:
+    """Remove output and storage controls that cannot change research results."""
+    identity = {
+        name: value
+        for name, value in config.items()
+        if name not in _OPERATIONAL_CONFIG_FIELDS
+    }
+    profile_data = identity.get("profile_data")
+    if isinstance(profile_data, Mapping):
+        identity["profile_data"] = {
+            name: value for name, value in profile_data.items() if name != "path"
+        }
+    return identity
+
+
+def _assert_compatible(expected: RunIdentity, actual: RunIdentity) -> None:
+    mismatches = [
+        name
+        for name in asdict(expected)
+        if getattr(expected, name) != getattr(actual, name)
+    ]
+    if mismatches:
+        raise ValueError(
+            "Artifact compatibility mismatch: " + ", ".join(mismatches)
+        )
+
+
+def _validate_episode_ids(values: tuple[EpisodeId, ...], name: str) -> None:
+    if not isinstance(values, tuple):
+        raise TypeError(f"{name} must be a tuple.")
+    if any(type(value) not in {int, str} for value in values):
+        raise TypeError(f"{name} entries must be integer or string IDs.")
+    if len(set(values)) != len(values):
+        raise ValueError(f"{name} must not contain duplicate episode IDs.")
+
+
+def _require_text(value: Any, name: str) -> None:
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"{name} must be non-empty text.")
+
+
+def _require_sha256(value: Any, name: str) -> None:
+    if not isinstance(value, str) or _SHA256_PATTERN.fullmatch(value) is None:
+        raise ValueError(f"{name} must be a lowercase SHA-256 digest.")
+
+
+def _finite(value: int | float) -> bool:
+    return value == value and value not in {float("inf"), float("-inf")}
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    document = _decode_json(path.read_bytes())
+    if not isinstance(document, dict):
+        raise ValueError(f"Artifact JSON must contain an object: {path}")
+    return document
+
+
+def _decode_json(data: bytes) -> Any:
+    def reject_constant(value: str) -> None:
+        raise ValueError(f"Non-finite JSON constant {value!r} is forbidden.")
+
+    return json.loads(data.decode("utf-8"), parse_constant=reject_constant)
+
+
+def _validate_document(file_name: str, document: Mapping[str, Any]) -> None:
+    schema_names = {
+        "metadata.json": "run-metadata-v1.schema.json",
+        "resolved_config.json": "resolved-config-v1.schema.json",
+        "dataset.json": "dataset-v1.schema.json",
+        "source.json": "source-v1.schema.json",
+    }
+    _validate_schema(schema_names[file_name], document)
+
+
+@lru_cache(maxsize=None)
+def _validator(schema_name: str) -> Draft202012Validator:
+    schema = _read_json(_SCHEMA_DIR / schema_name)
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
+
+
+def _validate_schema(schema_name: str, document: Any) -> None:
+    errors = sorted(_validator(schema_name).iter_errors(document), key=str)
+    if errors:
+        raise ValueError(f"Invalid {schema_name}: {errors[0].message}")
+
+
+def _run_git(repository: Path, *arguments: str) -> bytes:
+    completed = subprocess.run(
+        ["git", "-C", str(repository), *arguments],
+        check=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    return completed.stdout

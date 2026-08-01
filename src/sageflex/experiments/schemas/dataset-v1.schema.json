@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sageflex.dev/schemas/dataset-v1.schema.json",
+  "title": "SAGEflex dataset provenance v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "dataset"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "dataset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "release_id",
+        "content_digest",
+        "portable",
+        "local_cache_key",
+        "local_path",
+        "split_episode_ids"
+      ],
+      "properties": {
+        "release_id": { "type": "string", "minLength": 1 },
+        "content_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "portable": { "type": "boolean" },
+        "local_cache_key": { "type": "string", "minLength": 1 },
+        "local_path": { "type": "string", "minLength": 1 },
+        "split_episode_ids": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["train"],
+          "properties": {
+            "train": { "$ref": "#/$defs/episode_ids" },
+            "validation": { "$ref": "#/$defs/episode_ids" },
+            "test": { "$ref": "#/$defs/episode_ids" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "episode_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          { "type": "integer" },
+          { "type": "string" }
+        ]
+      }
+    }
+  }
+}

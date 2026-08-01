@@ -1,0 +1,1057 @@
+"""Strict tests for the versioned Phase 5 artifact boundary."""
+
+from dataclasses import dataclass, replace
+import hashlib
+import json
+from pathlib import Path
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from sageflex.algorithms.api import PolicyArtifact
+from sageflex.experiments import artifacts
+from sageflex.experiments.artifacts import (
+    CallableProvenance,
+    CheckpointEnvelope,
+    DatasetProvenance,
+    MetricRecord,
+    NormalizationProvenance,
+    RunBundle,
+    RunnerCounters,
+    ScenarioState,
+    SeedRecord,
+    SourceProvenance,
+    append_metric,
+    build_run_identity,
+    canonical_json,
+    capture_callable_provenance,
+    capture_source_provenance,
+    environment_metadata_document,
+    fingerprint_environment_metadata,
+    fingerprint_json,
+    load_checkpoint,
+    load_policy_artifact,
+    read_metrics,
+    save_checkpoint,
+    save_policy_artifact,
+    truncate_metrics,
+    write_json_document,
+)
+from sageflex.utils.config_loader import _load_raw_config
+
+
+def _normalization() -> NormalizationProvenance:
+    return NormalizationProvenance(
+        parameters={"demand": {"min": 0.0, "max": 4.0}},
+        training_episode_ids=(0, 1),
+    )
+
+
+def _dataset() -> DatasetProvenance:
+    return DatasetProvenance(
+        release_id="hems-example-v1",
+        content_digest="d" * 64,
+        portable=True,
+        local_cache_key="cache-machine-17",
+        local_path="/datasets/hems-example-v1",
+        split_episode_ids={"train": (0, 1), "validation": (2,), "test": (3,)},
+    )
+
+
+def _source() -> SourceProvenance:
+    return SourceProvenance(
+        kind="git_checkout",
+        commit="a" * 40,
+        package_version=None,
+        package_digest=None,
+        dirty=False,
+        tracked_patch_sha256=None,
+        callables=(),
+        reconstructable=True,
+        non_reconstructable_reasons=(),
+    )
+
+
+def _source_with_config(config_text: str) -> SourceProvenance:
+    return replace(
+        _source(),
+        captured_files={
+            "config.py": hashlib.sha256(config_text.encode()).hexdigest()
+        },
+    )
+
+
+def _seeds() -> SeedRecord:
+    return SeedRecord(
+        training=1,
+        data_split=2,
+        evaluation_action=3,
+        evaluation_environment=4,
+        independent_run=5,
+    )
+
+
+def _create_bundle(path: Path) -> RunBundle:
+    config_text = "config = {'algorithm': 'ippo'}\n"
+    source = _source_with_config(config_text)
+    return RunBundle.create(
+        path,
+        algorithm="ippo",
+        environment={"name": "hems-v1", "network": "copper-plate-v1"},
+        shapes={"agents": 2, "observation": [2, 7], "action": [2, 1]},
+        normalization=_normalization(),
+        resolved_config={"algorithm": "ippo", "episode_length": 8, "seed": 1},
+        dataset=_dataset(),
+        source=source,
+        seeds=_seeds(),
+        runtime={"python": "3.12", "jax": {"backend": "cpu"}},
+        details={"compile_seconds": 1.25, "steady_seconds": 0.5},
+        config_text=config_text,
+    )
+
+
+def _checkpoint(
+    bundle: RunBundle, payload: bytes = b"learner-state"
+) -> CheckpointEnvelope:
+    return CheckpointEnvelope(
+        identity=bundle.identity,
+        learner_bytes=payload,
+        runner=RunnerCounters(
+            update_count=12,
+            sample_count=3_072,
+            chunk_count=3,
+            schedules={"learning_rate": 1e-4},
+        ),
+        scenario=ScenarioState(
+            split="train",
+            order=(1, 0),
+            cursor=1,
+            repeat_count=2,
+            batch_size=8,
+            seed=11,
+            shuffle=True,
+            repeat=True,
+        ),
+        normalization=_normalization(),
+    )
+
+
+def _metric(step: int = 0) -> MetricRecord:
+    return MetricRecord(
+        kind="train",
+        split="train",
+        step=step,
+        sample_count=step * 64,
+        seed=7,
+        episode_ids=(0, 1),
+        metrics={"economic_cost": 12.5 - step},
+        wall_time_seconds=0.25 * step,
+    )
+
+
+def test_canonical_json_has_stable_order_and_rejects_non_finite_values():
+    assert canonical_json({"z": 1, "a": [2, 3]}) == b'{"a":[2,3],"z":1}'
+    assert fingerprint_json({"a": 1, "b": 2}) == fingerprint_json(
+        {"b": 2, "a": 1}
+    )
+
+    with pytest.raises(TypeError, match="finite"):
+        canonical_json({"loss": float("nan")})
+
+
+def test_public_json_writer_is_canonical_atomic_and_finite(tmp_path, monkeypatch):
+    path = tmp_path / "evaluation.json"
+    write_json_document(path, {"z": 2, "a": 1})
+    assert path.read_bytes() == b'{"a":1,"z":2}\n'
+
+    with pytest.raises(TypeError, match="finite"):
+        write_json_document(path, {"loss": float("inf")})
+    assert path.read_bytes() == b'{"a":1,"z":2}\n'
+
+    def fail_replace(_source, _destination):
+        raise OSError("simulated interruption")
+
+    monkeypatch.setattr(artifacts.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="interruption"):
+        write_json_document(path, {"a": 3})
+    assert path.read_bytes() == b'{"a":1,"z":2}\n'
+
+
+def test_environment_metadata_document_records_specs_and_certificate():
+    import numpy as np
+
+    from sageflex.algorithms.api import EnvMetadata
+    from sageflex.envs.differentiability import DISTNET_V0_DIFFERENTIABILITY
+    from sageflex.envs.types import ArraySpec
+
+    metadata = EnvMetadata(
+        environment_name="DistNet-v0",
+        network_name="DistributionBackend",
+        agent_names=("home_0",),
+        observation_specs=(ArraySpec((7,), np.dtype(np.float32)),),
+        action_specs=(ArraySpec((1,), np.dtype(np.float32)),),
+        global_observation_spec=ArraySpec((9,), np.dtype(np.float32)),
+        action_type="continuous",
+        action_cardinalities=((),),
+        agent_constraint_names=("soc",),
+        global_constraint_names=("voltage",),
+        differentiability=DISTNET_V0_DIFFERENTIABILITY,
+    )
+
+    document = environment_metadata_document(metadata)
+
+    assert document["observation_specs"] == [{"shape": [7], "dtype": "float32"}]
+    assert document["differentiability"]["status"] == "pending"
+
+
+def test_runtime_provenance_records_explicit_gpu_visibility(monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
+
+    runtime = artifacts.capture_runtime_provenance()
+
+    assert runtime["compile_environment"]["CUDA_VISIBLE_DEVICES"] == "1"
+
+
+def test_run_bundle_is_published_with_versioned_canonical_documents(tmp_path):
+    bundle = _create_bundle(tmp_path / "run-001")
+
+    assert bundle.path.is_dir()
+    assert {"checkpoints", "policies", "figures"} <= {
+        path.name for path in bundle.path.iterdir() if path.is_dir()
+    }
+    for file_name in (
+        "metadata.json",
+        "resolved_config.json",
+        "dataset.json",
+        "source.json",
+    ):
+        payload = (bundle.path / file_name).read_bytes()
+        document = json.loads(payload)
+        assert payload == canonical_json(document) + b"\n"
+        assert document["schema_version"] == "1.0.0"
+    assert (bundle.path / "config.py").read_text() == (
+        "config = {'algorithm': 'ippo'}\n"
+    )
+    assert RunBundle.open(bundle.path).identity == bundle.identity
+
+
+def test_run_identity_can_be_built_without_creating_a_directory(tmp_path):
+    config_text = "config = {'algorithm': 'ippo'}\n"
+    identity = build_run_identity(
+        "ippo",
+        {"name": "hems-v1", "network": "copper-plate-v1"},
+        {"agents": 2, "observation": [2, 7], "action": [2, 1]},
+        _normalization(),
+        {"algorithm": "ippo", "episode_length": 8, "seed": 1},
+        _dataset(),
+        _source_with_config(config_text),
+    )
+
+    assert identity == _create_bundle(tmp_path / "run").identity
+
+
+def test_run_identity_excludes_output_tracking_and_storage_controls():
+    arguments = (
+        "ippo",
+        {"name": "hems"},
+        {"agents": 1},
+        _normalization(),
+    )
+    first = build_run_identity(
+        *arguments,
+        {
+            "seed": 1,
+            "learning_rate": 3e-4,
+            "run_root": "runs/a",
+            "run_name": "first",
+            "tracking_mode": "disabled",
+            "data_storage": "memory",
+        },
+        _dataset(),
+        _source(),
+    )
+    second = build_run_identity(
+        *arguments,
+        {
+            "seed": 1,
+            "learning_rate": 3e-4,
+            "run_root": "runs/b",
+            "run_name": "second",
+            "tracking_mode": "offline",
+            "data_storage": "disk",
+        },
+        _dataset(),
+        _source(),
+    )
+
+    assert first == second
+
+
+def test_run_bundle_recomputes_identity_instead_of_trusting_metadata(tmp_path):
+    bundle = _create_bundle(tmp_path / "run-001")
+    dataset_path = bundle.path / "dataset.json"
+    document = json.loads(dataset_path.read_text())
+    document["dataset"]["content_digest"] = "e" * 64
+    dataset_path.write_bytes(canonical_json(document) + b"\n")
+
+    with pytest.raises(ValueError, match="dataset_fingerprint"):
+        RunBundle.open(bundle.path)
+
+
+def test_machine_local_cache_key_does_not_change_scientific_identity():
+    first = build_run_identity(
+        "ippo", {}, {}, _normalization(), {}, _dataset(), _source()
+    )
+    second_dataset = replace(
+        _dataset(),
+        local_cache_key="another-machine-cache",
+        local_path="/another-machine/hems-example-v1",
+    )
+    second = build_run_identity(
+        "ippo", {}, {}, _normalization(), {}, second_dataset, _source()
+    )
+
+    assert first.dataset_fingerprint == second.dataset_fingerprint
+
+
+def test_run_bundle_atomically_replaces_runtime_details_without_identity_change(
+    tmp_path
+):
+    bundle = _create_bundle(tmp_path / "run-001")
+    identity = bundle.identity
+    details = {
+        "compile_seconds": 2.5,
+        "steady_seconds": 8.0,
+        "updates": 50,
+        "samples_per_second": 64_000.0,
+    }
+
+    bundle.update_details(details)
+
+    metadata = json.loads((bundle.path / "metadata.json").read_text())
+    assert metadata["details"] == details
+    assert RunBundle.open(bundle.path).identity == identity
+
+
+def test_run_bundle_rejects_wrong_tracked_patch_before_creating_directory(tmp_path):
+    source = replace(
+        _source(),
+        dirty=True,
+        tracked_patch_sha256=hashlib.sha256(b"expected patch").hexdigest(),
+    )
+    destination = tmp_path / "run"
+
+    with pytest.raises(ValueError, match="patch"):
+        RunBundle.create(
+            destination,
+            algorithm="ippo",
+            environment={},
+            shapes={},
+            normalization=_normalization(),
+            resolved_config={},
+            dataset=_dataset(),
+            source=source,
+            seeds=_seeds(),
+            runtime={},
+            details={},
+            tracked_source_patch=b"wrong patch",
+        )
+    assert not destination.exists()
+
+
+def test_run_bundle_open_rejects_a_tampered_tracked_patch(tmp_path):
+    patch = b"diff --git a/example.py b/example.py\n"
+    source = replace(
+        _source(),
+        dirty=True,
+        tracked_patch_sha256=hashlib.sha256(patch).hexdigest(),
+    )
+    destination = tmp_path / "run"
+    RunBundle.create(
+        destination,
+        algorithm="ippo",
+        environment={},
+        shapes={},
+        normalization=_normalization(),
+        resolved_config={},
+        dataset=_dataset(),
+        source=source,
+        seeds=_seeds(),
+        runtime={},
+        details={},
+        tracked_source_patch=patch,
+    )
+    (destination / "source.patch").write_bytes(b"tampered")
+
+    with pytest.raises(ValueError, match="source.patch"):
+        RunBundle.open(destination)
+
+
+def test_run_bundle_open_rejects_tampered_captured_config(tmp_path):
+    bundle = _create_bundle(tmp_path / "run")
+    (bundle.path / "config.py").write_text("config = {}\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Captured source file was modified"):
+        RunBundle.open(bundle.path)
+
+
+def test_run_bundle_open_rejects_undeclared_importable_source(tmp_path):
+    bundle = _create_bundle(tmp_path / "run")
+    local_source = bundle.path / "local_source"
+    local_source.mkdir()
+    (local_source / "injected.py").write_text(
+        "VALUE = 'not recorded'\n", encoding="utf-8"
+    )
+
+    with pytest.raises(ValueError, match="undeclared=.*injected.py"):
+        RunBundle.open(bundle.path)
+
+
+def test_run_bundle_captures_only_declared_local_source_files(tmp_path):
+    payload = b"def custom_reward(x):\n    return x\n"
+    relative = "local_source/custom/reward.py"
+    source = replace(
+        _source(),
+        captured_files={relative: hashlib.sha256(payload).hexdigest()},
+    )
+    bundle = RunBundle.create(
+        tmp_path / "run",
+        algorithm="ippo",
+        environment={},
+        shapes={},
+        normalization=_normalization(),
+        resolved_config={},
+        dataset=_dataset(),
+        source=source,
+        seeds=_seeds(),
+        runtime={},
+        details={},
+        local_sources={relative: payload},
+    )
+
+    assert (bundle.path / relative).read_bytes() == payload
+    (bundle.path / relative).write_bytes(b"tampered")
+    with pytest.raises(ValueError, match="Captured source file was modified"):
+        RunBundle.open(bundle.path)
+
+
+def test_dataset_splits_and_normalization_sources_cannot_leak(tmp_path):
+    with pytest.raises(ValueError, match="disjoint"):
+        replace(_dataset(), split_episode_ids={"train": (0, 1), "test": (1,)})
+
+    with pytest.raises(ValueError, match="training IDs only"):
+        RunBundle.create(
+            tmp_path / "run",
+            algorithm="ippo",
+            environment={},
+            shapes={},
+            normalization=NormalizationProvenance({}, (3,)),
+            resolved_config={},
+            dataset=_dataset(),
+            source=_source(),
+            seeds=_seeds(),
+            runtime={},
+            details={},
+        )
+
+
+def test_run_bundle_never_overwrites_an_existing_run(tmp_path):
+    destination = tmp_path / "run"
+    destination.mkdir()
+    marker = destination / "keep"
+    marker.write_text("original")
+
+    with pytest.raises(FileExistsError):
+        _create_bundle(destination)
+    assert marker.read_text() == "original"
+
+
+def test_checkpoint_roundtrip_restores_host_fields_and_opaque_learner(tmp_path):
+    bundle = _create_bundle(tmp_path / "run")
+    path = bundle.path / "checkpoints" / "resume_12.msgpack"
+    save_checkpoint(path, _checkpoint(bundle))
+
+    restored = load_checkpoint(
+        path,
+        expected_identity=bundle.identity,
+        deserialize_learner=lambda payload: {"decoded": payload.decode()},
+    )
+
+    assert restored.learner_state == {"decoded": "learner-state"}
+    assert restored.runner.update_count == 12
+    assert restored.runner.sample_count == 3_072
+    assert restored.runner.chunk_count == 3
+    assert restored.scenario == ScenarioState(
+        split="train",
+        order=(1, 0),
+        cursor=1,
+        repeat_count=2,
+        batch_size=8,
+        seed=11,
+        shuffle=True,
+        repeat=True,
+    )
+    assert restored.normalization == _normalization()
+
+
+def test_scenario_state_losslessly_roundtrips_provider_snapshot():
+    from sageflex.data.scenario import ScenarioSnapshot
+
+    snapshot = ScenarioSnapshot(
+        split="validation",
+        order=(5, 4, 6),
+        cursor=2,
+        repeat_count=3,
+        batch_size=16,
+        seed=42,
+        shuffle=True,
+        repeat=True,
+    )
+
+    state = ScenarioState.from_snapshot(snapshot)
+
+    assert state.to_snapshot() == snapshot
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "algorithm",
+        "environment_fingerprint",
+        "shape_fingerprint",
+        "source_fingerprint",
+        "dataset_fingerprint",
+        "normalization_fingerprint",
+        "config_fingerprint",
+    ],
+)
+def test_checkpoint_checks_every_identity_field_before_deserializing(
+    tmp_path, field
+):
+    bundle = _create_bundle(tmp_path / "run")
+    path = bundle.path / "checkpoints" / "resume.msgpack"
+    save_checkpoint(path, _checkpoint(bundle))
+    replacement = "other" if field == "algorithm" else "f" * 64
+    expected = replace(bundle.identity, **{field: replacement})
+    called = False
+
+    def deserialize(_payload):
+        nonlocal called
+        called = True
+        return object()
+
+    with pytest.raises(ValueError, match=field):
+        load_checkpoint(
+            path,
+            expected_identity=expected,
+            deserialize_learner=deserialize,
+        )
+    assert not called
+
+
+def test_checkpoint_checks_payload_hash_before_deserializing(tmp_path):
+    bundle = _create_bundle(tmp_path / "run")
+    path = bundle.path / "checkpoints" / "resume.msgpack"
+    save_checkpoint(path, _checkpoint(bundle))
+    data = bytearray(path.read_bytes())
+    data[-1] ^= 1
+    path.write_bytes(data)
+    called = False
+
+    def deserialize(_payload):
+        nonlocal called
+        called = True
+
+    with pytest.raises(ValueError, match="payload hash"):
+        load_checkpoint(
+            path,
+            expected_identity=bundle.identity,
+            deserialize_learner=deserialize,
+        )
+    assert not called
+
+
+def test_checkpoint_atomic_replace_keeps_previous_file_on_failure(
+    tmp_path, monkeypatch
+):
+    bundle = _create_bundle(tmp_path / "run")
+    path = bundle.path / "checkpoints" / "resume.msgpack"
+    save_checkpoint(path, _checkpoint(bundle, b"old-state"))
+    original = path.read_bytes()
+
+    def fail_replace(_source, _destination):
+        raise OSError("simulated interruption")
+
+    monkeypatch.setattr(artifacts.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="interruption"):
+        save_checkpoint(path, _checkpoint(bundle, b"new-state"))
+
+    assert path.read_bytes() == original
+    assert not tuple(path.parent.glob(f".{path.name}.*.tmp"))
+
+
+@dataclass(frozen=True)
+class _ToyPolicyConfig:
+    hidden_dim: int
+    activation: str
+
+
+def test_policy_artifact_roundtrip_carries_environment_fingerprint(tmp_path):
+    path = tmp_path / "policy.msgpack"
+    environment = {"name": "hems-v1", "agents": ["home_0", "home_1"]}
+    policy = PolicyArtifact(
+        algorithm="ippo",
+        payload=b"inference-parameters",
+        policy_config=_ToyPolicyConfig(hidden_dim=64, activation="tanh"),
+    )
+    save_policy_artifact(path, policy, environment_metadata=environment)
+
+    def decode(type_name, fields):
+        assert type_name.endswith(":_ToyPolicyConfig")
+        return _ToyPolicyConfig(**fields)
+
+    restored = load_policy_artifact(
+        path,
+        expected_algorithm="ippo",
+        expected_environment_metadata=environment,
+        decode_policy_config=decode,
+    )
+
+    assert restored.policy == policy
+    assert restored.environment_metadata_fingerprint == (
+        fingerprint_environment_metadata(environment)
+    )
+
+
+@pytest.mark.parametrize("mismatch", ["algorithm", "environment"])
+def test_policy_rejects_incompatible_header_before_config_decode(
+    tmp_path, mismatch
+):
+    path = tmp_path / "policy.msgpack"
+    environment = {"name": "hems-v1"}
+    save_policy_artifact(
+        path,
+        PolicyArtifact("ippo", b"params", _ToyPolicyConfig(32, "relu")),
+        environment_metadata=environment,
+    )
+    called = False
+
+    def decode(_type_name, _fields):
+        nonlocal called
+        called = True
+
+    with pytest.raises(ValueError, match="algorithm|environment metadata"):
+        load_policy_artifact(
+            path,
+            expected_algorithm="other" if mismatch == "algorithm" else "ippo",
+            expected_environment_metadata=(
+                {"name": "other"} if mismatch == "environment" else environment
+            ),
+            decode_policy_config=decode,
+        )
+    assert not called
+
+
+def test_metrics_roundtrip_uses_one_train_and_evaluation_schema(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    training = _metric(0)
+    evaluation = MetricRecord(
+        kind="evaluation",
+        split="validation",
+        step=10,
+        sample_count=640,
+        seed=99,
+        episode_ids=("day-4",),
+        metrics={"economic_cost": 8.25, "constraint_rate": 0.0},
+        wall_time_seconds=2.5,
+    )
+    append_metric(path, training)
+    append_metric(path, evaluation)
+
+    assert read_metrics(path) == (training, evaluation)
+    assert path.read_bytes().endswith(b"\n")
+
+
+def test_metrics_reader_ignores_only_a_truncated_final_line(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    append_metric(path, _metric(0))
+    path.write_bytes(path.read_bytes() + b'{"schema_version":"1.0')
+
+    assert read_metrics(path) == (_metric(0),)
+
+
+def test_metrics_append_removes_truncated_tail_before_resuming(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    append_metric(path, _metric(0))
+    path.write_bytes(path.read_bytes() + b'{"broken":')
+    append_metric(path, _metric(1))
+
+    assert read_metrics(path) == (_metric(0), _metric(1))
+
+
+def test_metrics_reader_rejects_a_bad_complete_middle_line(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    append_metric(path, _metric(0))
+    path.write_bytes(path.read_bytes() + b"not-json\n")
+
+    with pytest.raises(ValueError, match="line 2"):
+        read_metrics(path)
+    with pytest.raises(ValueError, match="complete metrics record"):
+        append_metric(path, _metric(1))
+
+
+def test_metrics_truncation_removes_complete_records_newer_than_checkpoint(
+    tmp_path
+):
+    path = tmp_path / "metrics.jsonl"
+    for step in (0, 1, 2, 3):
+        append_metric(path, _metric(step))
+    path.write_bytes(path.read_bytes() + b'{"truncated":')
+
+    truncate_metrics(path, max_step=1)
+
+    assert read_metrics(path) == (_metric(0), _metric(1))
+    assert path.read_bytes().endswith(b"\n")
+
+
+def test_metrics_truncation_rejects_non_monotonic_steps_without_writing(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    append_metric(path, _metric(2))
+    append_metric(path, _metric(1))
+    original = path.read_bytes()
+
+    with pytest.raises(ValueError, match="non-decreasing"):
+        truncate_metrics(path, max_step=1)
+
+    assert path.read_bytes() == original
+
+
+def test_source_provenance_marks_lambda_non_reconstructable():
+    record = capture_callable_provenance(
+        "custom_reward", lambda value: value, repository=Path.cwd()
+    )
+
+    assert not record.reconstructable
+    assert record.reason == "lambda callables have no importable qualified name"
+    assert record.source_sha256 is not None
+
+
+def test_source_provenance_marks_callable_objects_without_source_name():
+    class CallableObject:
+        def __call__(self, value):
+            return value
+
+    record = capture_callable_provenance(
+        "custom_reward", CallableObject(), repository=Path.cwd()
+    )
+
+    assert not record.reconstructable
+    assert record.reason == "callable has no stable module and qualified name"
+
+
+def test_source_capture_records_current_git_commit_and_dirty_state():
+    source, patch, local_sources = capture_source_provenance(Path.cwd(), {})
+
+    assert source.kind == "git_checkout"
+    assert len(source.commit) in {40, 64}
+    assert source.package_version is None
+    assert source.package_digest is None
+    assert type(source.dirty) is bool
+    assert source.reconstructable
+    assert source.tracked_patch_sha256 == (
+        hashlib.sha256(patch).hexdigest() if patch is not None else None
+    )
+    assert local_sources == {}
+
+
+def test_source_capture_supports_an_installed_package(monkeypatch):
+    monkeypatch.setattr(artifacts, "_find_git_root", lambda _path: None)
+
+    source, patch, local_sources = capture_source_provenance(
+        Path.cwd(),
+        {"canonical_json": canonical_json},
+    )
+
+    assert source.kind == "installed_package"
+    assert source.commit is None
+    assert source.package_version
+    assert len(source.package_digest) == 64
+    assert not source.dirty
+    assert source.reconstructable
+    assert patch is None
+    assert local_sources == {}
+
+
+def test_source_capture_rejects_an_untracked_wheel_inside_a_git_repo(
+    monkeypatch,
+):
+    repository = Path.cwd().resolve()
+    monkeypatch.setattr(
+        artifacts,
+        "_find_git_root",
+        lambda _path: repository,
+    )
+    monkeypatch.setattr(
+        artifacts.subprocess,
+        "run",
+        lambda *_args, **_kwargs: SimpleNamespace(returncode=1),
+    )
+
+    assert artifacts._tracked_package_git_root(repository) is None
+
+
+def test_installed_package_digest_ignores_runtime_profile_caches(tmp_path):
+    package = tmp_path / "sageflex"
+    package.mkdir()
+    (package / "module.py").write_text("VALUE = 1\n", encoding="utf-8")
+    before = artifacts._package_tree_digest(package)
+    cache = package / "data" / ".sageflex-cache" / "1" / "fingerprint"
+    cache.mkdir(parents=True)
+    (cache / "profiles.npy").write_bytes(b"runtime cache")
+
+    assert artifacts._package_tree_digest(package) == before
+
+
+def test_source_capture_copies_a_config_local_data_module(tmp_path, monkeypatch):
+    module_name = "phase5_local_config_values"
+    helper = tmp_path / f"{module_name}.py"
+    helper.write_text("AGENTS = [{'name': 'home_0'}]\n", encoding="utf-8")
+    config_path = tmp_path / "experiment.py"
+    config_text = (
+        f"from {module_name} import AGENTS\n"
+        "config = {'algorithm': 'ippo', 'agent_configs': AGENTS}\n"
+    )
+    config_path.write_text(config_text, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    assert _load_raw_config(str(config_path))["agent_configs"][0]["name"] == (
+        "home_0"
+    )
+    # A tracked sibling still needs copying because config.py moves into the
+    # run directory and must not depend on the caller's current directory.
+    monkeypatch.setattr(artifacts, "_git_tracks", lambda *_args: True)
+
+    source, patch, local_sources = capture_source_provenance(
+        Path.cwd(), {}, config_path=config_path
+    )
+    relative = f"local_source/{module_name}.py"
+    assert source.reconstructable
+    assert local_sources == {relative: helper.read_bytes()}
+    assert source.captured_files[relative] == hashlib.sha256(
+        helper.read_bytes()
+    ).hexdigest()
+
+    bundle = RunBundle.create(
+        tmp_path / "run",
+        algorithm="ippo",
+        environment={},
+        shapes={},
+        normalization=_normalization(),
+        resolved_config={"algorithm": "ippo"},
+        dataset=_dataset(),
+        source=source,
+        seeds=_seeds(),
+        runtime={},
+        details={},
+        config_text=config_text,
+        tracked_source_patch=patch,
+        local_sources=local_sources,
+    )
+    helper.unlink()
+    sys.modules.pop(module_name, None)
+
+    copied = _load_raw_config(str(bundle.path / "config.py"))
+    assert copied["agent_configs"] == [{"name": "home_0"}]
+    assert not tuple(bundle.path.rglob("__pycache__"))
+    restored_source, _, restored_local_sources = capture_source_provenance(
+        Path.cwd(), {}, config_path=bundle.path / "config.py"
+    )
+    assert restored_source.to_document() == source.to_document()
+    assert restored_local_sources == local_sources
+
+
+def test_source_capture_copies_an_untracked_config_local_callable(
+    tmp_path, monkeypatch
+):
+    module_name = "phase5_local_reward"
+    helper = tmp_path / f"{module_name}.py"
+    helper.write_text(
+        "def reward(value):\n    return -value\n",
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "experiment.py"
+    config_path.write_text(
+        f"from {module_name} import reward\nconfig = {{'reward': reward}}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(tmp_path))
+    reward = _load_raw_config(str(config_path))["reward"]
+    monkeypatch.setattr(artifacts, "_git_tracks", lambda *_args: True)
+
+    source, patch, local_sources = capture_source_provenance(
+        Path.cwd(), {"env_logic.reward": reward}, config_path=config_path
+    )
+
+    assert source.reconstructable
+    assert source.callables[0].source_path == (
+        f"local_source/{module_name}.py"
+    )
+    assert local_sources[f"local_source/{module_name}.py"] == helper.read_bytes()
+    config_text = config_path.read_text(encoding="utf-8")
+    bundle = RunBundle.create(
+        tmp_path / "run",
+        algorithm="ippo",
+        environment={},
+        shapes={},
+        normalization=_normalization(),
+        resolved_config={"algorithm": "ippo"},
+        dataset=_dataset(),
+        source=source,
+        seeds=_seeds(),
+        runtime={},
+        details={},
+        config_text=config_text,
+        tracked_source_patch=patch,
+        local_sources=local_sources,
+    )
+    helper.unlink()
+    sys.modules.pop(module_name, None)
+    restored_reward = _load_raw_config(str(bundle.path / "config.py"))["reward"]
+    restored_source, _, restored_files = capture_source_provenance(
+        Path.cwd(),
+        {"env_logic.reward": restored_reward},
+        config_path=bundle.path / "config.py",
+    )
+
+    assert restored_source.to_document() == source.to_document()
+    assert restored_files == local_sources
+
+
+def test_source_capture_reconstructs_a_local_package_submodule(
+    tmp_path, monkeypatch
+):
+    package_name = "phase5_local_helpers"
+    package = tmp_path / package_name
+    package.mkdir()
+    initializer = package / "__init__.py"
+    initializer.write_text("\n", encoding="utf-8")
+    values = package / "values.py"
+    values.write_text("AGENTS = [{'name': 'home_0'}]\n", encoding="utf-8")
+    config_path = tmp_path / "experiment.py"
+    config_text = (
+        f"from {package_name} import values\n"
+        "config = {'agent_configs': values.AGENTS}\n"
+    )
+    config_path.write_text(config_text, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    _load_raw_config(str(config_path))
+
+    source, patch, local_sources = capture_source_provenance(
+        Path.cwd(), {}, config_path=config_path
+    )
+    assert set(local_sources) == {
+        f"local_source/{package_name}/__init__.py",
+        f"local_source/{package_name}/values.py",
+    }
+    bundle = RunBundle.create(
+        tmp_path / "run",
+        algorithm="ippo",
+        environment={},
+        shapes={},
+        normalization=_normalization(),
+        resolved_config={"algorithm": "ippo"},
+        dataset=_dataset(),
+        source=source,
+        seeds=_seeds(),
+        runtime={},
+        details={},
+        config_text=config_text,
+        tracked_source_patch=patch,
+        local_sources=local_sources,
+    )
+    sys.modules.pop(f"{package_name}.values", None)
+    sys.modules.pop(package_name, None)
+    values.unlink()
+    initializer.unlink()
+    package.rmdir()
+
+    assert _load_raw_config(str(bundle.path / "config.py"))["agent_configs"] == [
+        {"name": "home_0"}
+    ]
+    restored_source, _, restored_files = capture_source_provenance(
+        Path.cwd(), {}, config_path=bundle.path / "config.py"
+    )
+    assert restored_source.to_document() == source.to_document()
+    assert restored_files == local_sources
+
+
+def test_evaluation_metric_replacement_is_idempotent_and_seed_local(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    append_metric(path, _metric(0))
+    seed_1 = replace(
+        _metric(4),
+        kind="evaluation",
+        split="test",
+        seed=1,
+        evaluation_id="a" * 64,
+    )
+    seed_2 = replace(seed_1, seed=2, metrics={"economic_cost": 9.0})
+    artifacts.replace_evaluation_metrics(path, (seed_1, seed_2))
+    replacement = replace(seed_1, metrics={"economic_cost": 7.0})
+
+    artifacts.replace_evaluation_metrics(path, (replacement,))
+    artifacts.replace_evaluation_metrics(path, (replacement,))
+
+    assert read_metrics(path) == (_metric(0), seed_2, replacement)
+
+
+def test_distinct_evaluation_protocols_do_not_replace_each_other(tmp_path):
+    path = tmp_path / "metrics.jsonl"
+    full = replace(
+        _metric(4),
+        kind="evaluation",
+        split="test",
+        seed=1,
+        evaluation_id="a" * 64,
+    )
+    smoke = replace(full, evaluation_id="b" * 64)
+
+    artifacts.replace_evaluation_metrics(path, (full,))
+    artifacts.replace_evaluation_metrics(path, (smoke,))
+
+    assert read_metrics(path) == (full, smoke)
+
+
+def test_non_reconstructable_source_requires_exact_ordered_reasons():
+    callable_record = CallableProvenance(
+        name="reward",
+        module="conf.local",
+        qualified_name="<lambda>",
+        source_path=None,
+        source_sha256="b" * 64,
+        reconstructable=False,
+        reason="lambda has no importable name",
+    )
+
+    with pytest.raises(ValueError, match="failures in order"):
+        SourceProvenance(
+            kind="git_checkout",
+            commit="a" * 40,
+            package_version=None,
+            package_digest=None,
+            dirty=True,
+            tracked_patch_sha256=None,
+            callables=(callable_record,),
+            reconstructable=False,
+            non_reconstructable_reasons=("different reason",),
+        )
+
+
+def test_all_artifact_json_schemas_are_valid_draft_2020_12():
+    from jsonschema import Draft202012Validator
+
+    schema_dir = Path(artifacts.__file__).with_name("schemas")
+    schema_paths = tuple(schema_dir.glob("*.schema.json"))
+    assert schema_paths
+    for schema_path in schema_paths:
+        Draft202012Validator.check_schema(json.loads(schema_path.read_text()))

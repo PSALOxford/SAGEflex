@@ -153,19 +153,20 @@ def test_benchmark_cli_help(arguments):
     assert "usage:" in result.stdout
 
 
-def test_runtime_workload_counts_are_parsed_from_trainer_output():
+def test_runtime_bundle_path_is_parsed_from_runner_output():
     module = runpy.run_path(str(BENCHMARK_DIR / "benchmark_runtime.py"))
-    output = """
-      Episodes Per Batch: 500
-      Env Steps Per Update: 96
-      Num Primal Steps: 500
-      Agents: 3
-    """
+    output = "Run bundle: /tmp/sageflex-run\n"
 
     required_match = module["_required_match"]
-    assert int(required_match(module["BATCH_PATTERN"], "batch", output).group(1)) == 500
-    assert int(required_match(module["STEPS_PATTERN"], "steps", output).group(1)) == 96
-    assert int(required_match(module["UPDATES_PATTERN"], "updates", output).group(1)) == 500
-    assert int(required_match(module["AGENTS_PATTERN"], "agents", output).group(1)) == 3
+    match = required_match(
+        module["RUN_BUNDLE_PATTERN"],
+        "run bundle path",
+        output,
+    )
+    assert match.group(1) == "/tmp/sageflex-run"
     with pytest.raises(RuntimeError, match="missing metric"):
-        required_match(module["BATCH_PATTERN"], "missing metric", "")
+        required_match(
+            module["RUN_BUNDLE_PATTERN"],
+            "missing metric",
+            "",
+        )

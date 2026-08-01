@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol, TypeAlias
 
 import chex
@@ -100,7 +101,12 @@ class TrainMetrics:
 
 
 class Policy(Protocol):
-    """Inference controller independent of optimizer and learner internals."""
+    """JAX-PyTree controller independent of optimizer and learner internals.
+
+    Parameter leaves are dynamic JAX values; architecture and metadata fields
+    are static PyTree fields. This lets one compiled evaluator accept updated
+    parameters without recompiling at every validation boundary.
+    """
 
     info_names: tuple[str, ...]
 
@@ -149,7 +155,6 @@ class Learner:
 
     num_updates: int
     episode_steps_per_update: int
-    print_every: int
     metric_names: tuple[str, ...]
     init: Callable[[chex.PRNGKey], LearnerState]
     learn_chunk: Callable[
@@ -158,6 +163,8 @@ class Learner:
     ]
     make_policy: Callable[[LearnerState], Policy]
     export_policy: Callable[[LearnerState, EnvMetadata], PolicyArtifact]
+    serialize_state: Callable[[LearnerState], bytes]
+    restore_state: Callable[[LearnerState, bytes], LearnerState]
 
     def __post_init__(self) -> None:
         if type(self.num_updates) is not int or self.num_updates <= 0:
@@ -169,8 +176,6 @@ class Learner:
             raise ValueError(
                 "Learner.episode_steps_per_update must be a positive integer."
             )
-        if type(self.print_every) is not int or self.print_every <= 0:
-            raise ValueError("Learner.print_every must be a positive integer.")
         if not self.metric_names or len(set(self.metric_names)) != len(
             self.metric_names
         ):
@@ -179,19 +184,12 @@ class Learner:
 
 @dataclass(frozen=True, slots=True)
 class TrainResult:
-    """Final in-memory state, reduced history, and inference policy."""
+    """Small host result pointing to the authoritative local run bundle."""
 
-    learner_state: LearnerState
-    history: Mapping[str, Any]
-    policy: Policy
-
-
-@dataclass(frozen=True, slots=True)
-class ArtifactLabels:
-    """Algorithm-owned labels used by the temporary Phase 4 file layout."""
-
-    constraint_weights: Mapping[str, float]
-    policy_variant: str | None = None
+    run_dir: Path
+    completed_updates: int
+    metric_summary: Mapping[str, float]
+    interrupted: bool
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,8 +201,7 @@ class AlgorithmEntry:
     capabilities: AlgorithmCapabilities
     build: Callable[[Any, SAGEflexEnv], Learner]
     load_policy: Callable[[PolicyArtifact, EnvMetadata], Policy]
-    policy_config: Callable[[Any], Any]
-    artifact_labels: Callable[[Any], ArtifactLabels]
+    decode_policy_config: Callable[[str, Mapping[str, Any]], Any]
 
 
 def build_env_metadata(env: SAGEflexEnv) -> EnvMetadata:

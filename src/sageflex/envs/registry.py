@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import MappingProxyType
 from typing import Any, Final
 
+from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.distnet_env import DistNetEnv
 from sageflex.envs.hems import HEMS
 from sageflex.envs.interface import validate_env
@@ -26,7 +27,6 @@ _REQUIRED_CONFIG_FIELDS = (
     "env_kwargs",
     "env_name",
     "episode_length",
-    "episode_provider",
     "network_name",
 )
 _FACTORY_ARGUMENTS = {
@@ -39,7 +39,12 @@ _FACTORY_ARGUMENTS = {
 }
 
 
-def make_env(config: Any, *, mode: str):
+def make_env(
+    config: Any,
+    *,
+    mode: str,
+    episode_provider: BaseEpisodeProvider,
+):
     """Build the exact built-in environment named by ``config.env_name``."""
     if mode not in ("train", "test"):
         raise ValueError("mode must be exactly 'train' or 'test'.")
@@ -67,10 +72,8 @@ def make_env(config: Any, *, mode: str):
     env_kwargs = config.env_kwargs
     if not isinstance(env_kwargs, dict):
         raise TypeError("config.env_kwargs must be a dict.")
-    if config.episode_provider is None:
-        raise ValueError(
-            "config.episode_provider must be injected before environment construction."
-        )
+    if not isinstance(episode_provider, BaseEpisodeProvider):
+        raise TypeError("episode_provider must implement BaseEpisodeProvider.")
     conflicting_kwargs = sorted(_FACTORY_ARGUMENTS.intersection(env_kwargs))
     if conflicting_kwargs:
         raise ValueError(
@@ -85,7 +88,7 @@ def make_env(config: Any, *, mode: str):
         network_name=network_name,
         action_type=config.action_type,
         action_nbins=config.action_nbins,
-        episode_provider=config.episode_provider,
+        episode_provider=episode_provider,
         **env_kwargs,
     )
     if int(env.episode_length) != int(config.episode_length):

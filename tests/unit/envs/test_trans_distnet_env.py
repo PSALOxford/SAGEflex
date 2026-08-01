@@ -552,7 +552,12 @@ def test_make_env_can_select_trans_distnet_without_renaming_feeder():
         episode_provider = _DummyEpisodeProvider()
         env_kwargs = {"hours": 1, "dt": 1.0}
 
-    env = make_env(Config(), mode="test")
+    config = Config()
+    env = make_env(
+        config,
+        mode="test",
+        episode_provider=config.episode_provider,
+    )
 
     assert isinstance(env, TransDistNetEnv)
     assert env.network_name == "ieee13"

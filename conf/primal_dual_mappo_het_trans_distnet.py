@@ -28,7 +28,7 @@ config = dict(
     seed=11,
     episode_length=96,
     profile_data={
-        "path": "src/sageflex/data/envs/example_device_data",
+        "path": "../src/sageflex/data/envs/example_device_data",
         "shared": {
             "agent": True,
             "demand": True,
@@ -42,10 +42,8 @@ config = dict(
     primal_steps_per_dual=5,
     ppo_epochs=40,
     num_minibatches=1,
-    print_every=5,
     test_prop=2 / 8,
-    algorithm_dir="rl",
-    artifact_tag="network_constrained",
+    run_name="network_constrained",
     constraint_lrs=constraint_lrs,
     gamma=0.9999,
     gae_lambda=0.95,

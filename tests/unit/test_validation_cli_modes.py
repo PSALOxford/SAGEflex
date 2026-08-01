@@ -29,7 +29,6 @@ def _run_script(script: Path, argv: list[str]) -> None:
         (TRAIN_SCRIPT, "--data-path"),
         (TRAIN_SCRIPT, "--validation"),
         (TRAIN_SCRIPT, "--episode-provider"),
-        (TEST_SCRIPT, "--data-path"),
         (TEST_SCRIPT, "--validation"),
         (TEST_SCRIPT, "--episode-provider"),
     ],

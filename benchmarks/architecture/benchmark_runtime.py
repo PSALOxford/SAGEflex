@@ -20,12 +20,7 @@ from typing import Any, TextIO
 
 
 SCHEMA_VERSION = "sageflex-architecture-baseline-0.1"
-JIT_PATTERN = re.compile(r"JIT compilation:\s*([0-9.]+)s")
-TRAIN_PATTERN = re.compile(r"Training time \(excl\. JIT\):\s*([0-9.]+)s")
-BATCH_PATTERN = re.compile(r"Episodes Per Batch:\s*([0-9]+)")
-STEPS_PATTERN = re.compile(r"Env Steps Per Update:\s*([0-9]+)")
-UPDATES_PATTERN = re.compile(r"Num Primal Steps:\s*([0-9]+)")
-AGENTS_PATTERN = re.compile(r"Agents:\s*([0-9]+)")
+RUN_BUNDLE_PATTERN = re.compile(r"^Run bundle:\s*(.+)$", re.MULTILINE)
 REPRODUCIBILITY_ENV_VARS = (
     "CUDA_VISIBLE_DEVICES",
     "JAX_PLATFORMS",
@@ -213,21 +208,6 @@ def _measure_runtime(args: argparse.Namespace) -> dict[str, Any]:
 
     start = time.perf_counter()
 
-    # Patch only the runner's provider factory so exact allocation sizes are
-    # captured before the provider closes. Both values count float32 arrays:
-    # compact host profiles (P_group, T_total) and one batch (B, P_group, T).
-    from sageflex.data import runner_support
-
-    data_bytes: dict[str, int] = {}
-    original_builder = runner_support.build_episode_provider
-
-    def capture_provider_bytes(*builder_args: Any, **builder_kwargs: Any):
-        provider = original_builder(*builder_args, **builder_kwargs)
-        data_bytes["host_compact_bytes"] = int(provider.compact_bytes)
-        data_bytes["accelerator_batch_bytes"] = int(provider.episode_batch_bytes)
-        return provider
-
-    runner_support.build_episode_provider = capture_provider_bytes
     old_argv = sys.argv
     tee = _StderrTee(sys.stderr)
     try:
@@ -236,42 +216,44 @@ def _measure_runtime(args: argparse.Namespace) -> dict[str, Any]:
             runpy.run_path(args.script, run_name="__main__")
     finally:
         sys.argv = old_argv
-        runner_support.build_episode_provider = original_builder
     wall_seconds = time.perf_counter() - start
 
     output = "".join(tee.parts)
-    jit_match = _required_match(JIT_PATTERN, "IPPO JIT time", output)
-    train_match = _required_match(TRAIN_PATTERN, "IPPO training time", output)
-    batch_match = _required_match(BATCH_PATTERN, "IPPO batch size", output)
-    steps_match = _required_match(STEPS_PATTERN, "IPPO steps per update", output)
-    updates_match = _required_match(UPDATES_PATTERN, "IPPO update count", output)
-    agents_match = _required_match(AGENTS_PATTERN, "logical agent count", output)
-    if len(data_bytes) != 2:
+    run_match = _required_match(RUN_BUNDLE_PATTERN, "run bundle path", output)
+    run_directory = Path(run_match.group(1).strip())
+    metadata = json.loads(
+        (run_directory / "metadata.json").read_text(encoding="utf-8")
+    )
+    resolved_config = json.loads(
+        (run_directory / "resolved_config.json").read_text(encoding="utf-8")
+    )["config"]
+    details = metadata["details"]
+    episodes_per_batch = int(resolved_config["episodes_per_batch"])
+    steps_per_update = int(resolved_config["num_envstep_per_update"])
+    updates = int(details["completed_updates"])
+    logical_agents = int(metadata["environment"]["layout"]["num_agents"])
+    steady_state_seconds = float(details["steady_seconds"])
+    total_environment_steps = int(details["sample_count"])
+    expected_steps = updates * episodes_per_batch * steps_per_update
+    if total_environment_steps != expected_steps:
         raise RuntimeError(
-            "Training did not build an episode provider with byte metrics."
+            "Run metadata sample_count disagrees with the resolved training shape."
         )
-
-    steady_state_seconds = float(train_match.group(1))
-    episodes_per_batch = int(batch_match.group(1))
-    steps_per_update = int(steps_match.group(1))
-    updates = int(updates_match.group(1))
-    logical_agents = int(agents_match.group(1))
-    environment_steps_per_update = episodes_per_batch * steps_per_update
-    total_environment_steps = updates * environment_steps_per_update
     accelerator, gpu_memory = _jax_device_metrics(args.device_index)
     metrics = {
-        "jit_seconds": float(jit_match.group(1)),
+        "jit_seconds": float(details["compile_seconds"]),
         "steady_state_seconds": steady_state_seconds,
         "wall_seconds": wall_seconds,
         "updates": updates,
         "logical_agents": logical_agents,
         "episodes_per_batch": episodes_per_batch,
         "episode_steps_per_update": steps_per_update,
-        "environment_steps_per_update": environment_steps_per_update,
+        "environment_steps_per_update": episodes_per_batch * steps_per_update,
         "environment_steps": total_environment_steps,
         "environment_steps_per_second": total_environment_steps / steady_state_seconds,
         "peak_rss_kib": _peak_rss_kib(),
-        **data_bytes,
+        "host_compact_bytes": int(details["host_compact_bytes"]),
+        "accelerator_batch_bytes": int(details["episode_batch_bytes"]),
         "gpu_memory": gpu_memory,
     }
     return _record("runtime", benchmark_command, metrics, accelerator)

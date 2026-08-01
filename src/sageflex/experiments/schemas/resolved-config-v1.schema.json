@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sageflex.dev/schemas/resolved-config-v1.schema.json",
+  "title": "SAGEflex resolved config v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "config"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "config": { "type": "object" }
+  }
+}
