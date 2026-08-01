@@ -27,6 +27,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -49,27 +50,42 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT / "conf"))
 sys.path.insert(0, str(BENCHMARK_DIR))
 
-N_STEPS = 96
-N_ENVS = 10
-ENV_STEPS_PER_UPDATE = N_ENVS * N_STEPS
-PPO_EPOCHS = 10
-EPYMARL_Q_NSTEP = 5
-SAGEFLEX_DATA_PIPELINE = "agent_meter_grain_v2"
-SAGEFLEX_TIMING_CONTRACT = "external_jit_plus_train_only_v1"
-HIDDEN_DIM = 16
-SEED = 42
-EPYMARL_CONFIG = "ippo_ns"
+from fleet_configs import (
+    COMPARISON_FLEET_CONTRACT,
+    COMPARISON_RETURN_CONTRACT,
+    DISTNET_BASE_N_AGENTS,
+    DISTNET_CAPACITY_SCALER,
+    build_benchmark_constraint_coeffs,
+    build_distnet_agent_configs,
+)
+from result_contracts import (
+    BENCHMARK_CONFIG_CONTRACT,
+    EPYMARL_DATA_PIPELINE,
+    SAGEFLEX_DATA_PIPELINE,
+    SAGEFLEX_TIMING_CONTRACT,
+    validate_completed_epymarl_result,
+    validate_completed_sageflex_result,
+    validate_epymarl_timeout_result,
+    validate_sageflex_timeout_result,
+)
+from run_benchmark import (
+    EPYMARL_Q_NSTEP,
+    HIDDEN_DIM,
+    N_ENVS,
+    N_STEPS,
+    PPO_EPOCHS,
+    SEED,
+    _apply_sageflex_process_timing,
+    _find_latest_sacred_run,
+    _parse_sacred_metrics,
+    _sacred_run_dirs,
+    build_epymarl_command,
+)
 
-BASE_N_AGENTS = 5
-SAGEFLEX_AUTO_CAPACITY_SCALER = 80.0
-BASE_NET_INDICES = [0, 5, 14, 23, 31]
-BASE_BATTERIES = [
-    dict(capacity=8.0, max_power=3.5, end_soc_target=4.0),
-    dict(capacity=9.0, max_power=4.0, end_soc_target=4.5),
-    dict(capacity=7.5, max_power=3.2, end_soc_target=3.75),
-    dict(capacity=8.5, max_power=3.7, end_soc_target=4.25),
-    dict(capacity=10.0, max_power=4.4, end_soc_target=5.0),
-]
+ENV_STEPS_PER_UPDATE = N_ENVS * N_STEPS
+SAGEFLEX_FLEET_CONTRACT = COMPARISON_FLEET_CONTRACT
+BENCHMARK_RETURN_CONTRACT = COMPARISON_RETURN_CONTRACT
+EPYMARL_CONFIG = "ippo_ns"
 
 
 def _parse_args() -> argparse.Namespace:
@@ -83,7 +99,6 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--n-updates", type=int, default=30)
     parser.add_argument("--epymarl-timeout-sec", type=float, default=300.0)
     parser.add_argument("--sageflex-timeout-sec", type=float, default=600.0)
-    parser.add_argument("--data-size", type=int, default=32)
     parser.add_argument("--out-prefix", default="distnet_scaling_ieee13")
     parser.add_argument("--skip-epymarl", action="store_true")
     parser.add_argument("--skip-sageflex", action="store_true")
@@ -112,11 +127,7 @@ def _jax_steps_for_envs(n_envs: int) -> int:
 
 
 def _capacity_scaler(n_agents: int) -> float:
-    return SAGEFLEX_AUTO_CAPACITY_SCALER * BASE_N_AGENTS / float(n_agents)
-
-
-def _pre_scale_for_sageflex(n_agents: int) -> float:
-    return BASE_N_AGENTS / float(n_agents)
+    return DISTNET_CAPACITY_SCALER * DISTNET_BASE_N_AGENTS / float(n_agents)
 
 
 def _tag(prefix: str, n_agents: int, n_updates: int) -> str:
@@ -139,133 +150,216 @@ def _load_npz(tag: str) -> dict | None:
     path = RESULTS_DIR / f"{tag}.npz"
     if not path.exists():
         return None
-    data = np.load(path, allow_pickle=True)
-    return {k: data[k] for k in data.files}
+    with np.load(path, allow_pickle=False) as data:
+        return {key: np.array(data[key], copy=True) for key in data.files}
+
+
+def _result_scalar(result: dict, key: str) -> float:
+    values = np.asarray(result[key])
+    if values.size != 1:
+        raise ValueError(f"Scale result field {key!r} must contain one value.")
+    value = float(values.flat[0])
+    if not np.isfinite(value):
+        raise ValueError(f"Scale result field {key!r} must be finite.")
+    return value
+
+
+def _validate_scale_progress(
+    result: dict,
+    *,
+    n_agents: int,
+    n_updates: int,
+    n_envs: int,
+    n_steps: int,
+) -> None:
+    """Validate process-level throughput stored by the scaling runner."""
+    required = {
+        "completed_env_steps",
+        "completed_updates",
+        "target_env_steps",
+        "capacity_scaler",
+        "env_steps_per_sec_process",
+        "agent_steps_per_sec_process",
+    }
+    missing = sorted(required - set(result))
+    if missing:
+        raise ValueError(f"Scale result is missing fields: {missing}")
+
+    status = str(np.asarray(result["status"]).flat[0])
+    env_steps_per_update = n_envs * n_steps
+    target_env_steps = n_updates * env_steps_per_update
+    completed_env_steps = _result_scalar(result, "completed_env_steps")
+    completed_updates = _result_scalar(result, "completed_updates")
+    stored_target = _result_scalar(result, "target_env_steps")
+    if status == "completed" and completed_env_steps != target_env_steps:
+        raise ValueError("Completed scale result has incomplete environment steps.")
+    if stored_target != target_env_steps:
+        raise ValueError("Scale result target_env_steps is inconsistent.")
+    if not np.isclose(
+        completed_updates,
+        completed_env_steps / float(env_steps_per_update),
+    ):
+        raise ValueError("Scale result completed_updates is inconsistent.")
+    if not np.isclose(
+        _result_scalar(result, "capacity_scaler"),
+        _capacity_scaler(n_agents),
+    ):
+        raise ValueError("Scale result capacity_scaler is inconsistent.")
+
+    total_time = _result_scalar(result, "total_time")
+    env_steps_per_second = completed_env_steps / total_time
+    if not np.isclose(
+        _result_scalar(result, "env_steps_per_sec_process"),
+        env_steps_per_second,
+    ):
+        raise ValueError("Scale result process environment throughput is inconsistent.")
+    if not np.isclose(
+        _result_scalar(result, "agent_steps_per_sec_process"),
+        env_steps_per_second * n_agents,
+    ):
+        raise ValueError("Scale result process agent throughput is inconsistent.")
 
 
 def _matching_npz(
     tag: str,
+    *,
+    framework: str,
     n_agents: int,
     n_updates: int,
-    n_envs: int | None = None,
-    n_steps: int | None = None,
-    data_size: int | None = None,
-    data_pipeline: str | None = None,
-    timing_contract: str | None = None,
+    n_envs: int,
+    n_steps: int,
+    timeout_seconds: float,
 ) -> dict | None:
-    h = _load_npz(tag)
-    if h is None:
-        return None
     try:
-        if int(np.asarray(h["n_agents"]).flat[0]) != int(n_agents):
+        result = _load_npz(tag)
+        if result is None:
             return None
-        if int(np.asarray(h["n_updates"]).flat[0]) != int(n_updates):
-            return None
-        if n_envs is not None and int(np.asarray(h["n_envs"]).flat[0]) != int(n_envs):
-            return None
-        if n_steps is not None and int(np.asarray(h["n_steps"]).flat[0]) != int(n_steps):
-            return None
-        if data_size is not None and int(np.asarray(h["data_size"]).flat[0]) != int(data_size):
-            return None
-        if data_pipeline is not None:
-            stored_pipeline = str(np.asarray(h["data_pipeline"]).flat[0])
-            if stored_pipeline != data_pipeline:
-                return None
-        if timing_contract is not None:
-            stored_contract = str(np.asarray(h["timing_contract"]).flat[0])
-            if stored_contract != timing_contract:
-                return None
-        return h
-    except Exception:
+        status = str(np.asarray(result["status"]).flat[0])
+        common = {
+            "n_agents": n_agents,
+            "n_updates": n_updates,
+            "n_envs": n_envs,
+            "n_steps": n_steps,
+            "ppo_epochs": PPO_EPOCHS,
+            "config_contract": BENCHMARK_CONFIG_CONTRACT,
+            "seed": SEED,
+            "hidden_dim": HIDDEN_DIM,
+        }
+        if status == "completed" and framework == "EPyMARL":
+            validate_completed_epymarl_result(
+                result,
+                **common,
+                data_pipeline=EPYMARL_DATA_PIPELINE,
+                epymarl_config=EPYMARL_CONFIG,
+                q_nstep=EPYMARL_Q_NSTEP,
+                fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+                return_contract=BENCHMARK_RETURN_CONTRACT,
+            )
+        elif status == "completed" and framework == "SAGEflex":
+            validate_completed_sageflex_result(
+                result,
+                **common,
+                data_pipeline=SAGEFLEX_DATA_PIPELINE,
+                timing_contract=SAGEFLEX_TIMING_CONTRACT,
+                fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+                return_contract=BENCHMARK_RETURN_CONTRACT,
+            )
+        elif status == "timeout" and framework == "EPyMARL":
+            validate_epymarl_timeout_result(
+                result,
+                **common,
+                data_pipeline=EPYMARL_DATA_PIPELINE,
+                timeout_seconds=timeout_seconds,
+                fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+                epymarl_config=EPYMARL_CONFIG,
+                q_nstep=EPYMARL_Q_NSTEP,
+                return_contract=BENCHMARK_RETURN_CONTRACT,
+            )
+        elif status == "timeout" and framework == "SAGEflex":
+            validate_sageflex_timeout_result(
+                result,
+                **common,
+                data_pipeline=SAGEFLEX_DATA_PIPELINE,
+                timeout_seconds=timeout_seconds,
+                timing_contract=SAGEFLEX_TIMING_CONTRACT,
+                fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+                return_contract=BENCHMARK_RETURN_CONTRACT,
+            )
+        else:
+            raise ValueError("Scale result status or framework is not reusable.")
+        _validate_scale_progress(
+            result,
+            n_agents=n_agents,
+            n_updates=n_updates,
+            n_envs=n_envs,
+            n_steps=n_steps,
+        )
+        return result
+    except (
+        BadZipFile,
+        EOFError,
+        IndexError,
+        KeyError,
+        OSError,
+        TypeError,
+        ValueError,
+    ):
         return None
 
 
-def _parse_sacred_metrics(run_dir: Path) -> dict:
-    mp = run_dir / "metrics.json"
-    if not mp.exists():
-        return {}
-    raw = json.load(open(mp))
-    h: dict = {}
-    for key, data in raw.items():
-        h[key] = np.asarray(data.get("values", []))
-        h[key + "_steps"] = np.asarray(data.get("steps", []))
-    if "total_return_mean" in h and "return_mean" not in h:
-        h["return_mean"] = h["total_return_mean"]
-        h["return_mean_steps"] = h["total_return_mean_steps"]
-    return h
+def _valid_return_prefix(
+    history: dict,
+    target_updates: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Keep only paired finite returns at the exact update cadence."""
+    values = np.asarray(history.get("return_mean", []))
+    steps = np.asarray(history.get("return_mean_steps", []))
+    if (
+        values.ndim != 1
+        or steps.ndim != 1
+        or not np.issubdtype(values.dtype, np.number)
+        or not np.issubdtype(steps.dtype, np.number)
+        or not np.isrealobj(values)
+        or not np.isrealobj(steps)
+    ):
+        return np.empty(0, dtype=np.float64), np.empty(0, dtype=np.int64)
 
-
-def _find_latest_sacred_run(env_key: str, alg_name: str) -> Path | None:
-    base = EPYMARL_DIR / "results" / "sacred" / alg_name / env_key
-    if not base.exists():
-        return None
-    runs = sorted(
-        (p for p in base.iterdir() if p.is_dir() and p.name.isdigit()),
-        key=lambda p: p.stat().st_mtime,
+    count = min(values.size, steps.size, target_updates)
+    expected_steps = np.arange(1, count + 1, dtype=np.int64) * (
+        N_ENVS * N_STEPS
     )
-    return runs[-1] if runs else None
-
-
-def _epymarl_cmd(n_updates: int) -> list[str]:
-    t_max = max(0, n_updates * ENV_STEPS_PER_UPDATE - 1)
-    helper = str(BENCHMARK_DIR / "run_epymarl.py")
-    return [
-        "conda", "run", "-n", "epymarl", "python", helper,
-        f"--config={EPYMARL_CONFIG}", "--env-config=gymma", "with",
-        "env_args.key=DistNetBattery-v0",
-        f"env_args.time_limit={N_STEPS}",
-        f"seed={SEED}",
-        f"t_max={t_max}",
-        "runner=parallel",
-        f"batch_size_run={N_ENVS}",
-        f"buffer_size={N_ENVS}",
-        f"batch_size={N_ENVS}",
-        "lr=3e-4",
-        "gamma=0.9999",
-        "eps_clip=0.2",
-        "entropy_coef=0.002",
-        f"epochs={PPO_EPOCHS}",
-        f"q_nstep={EPYMARL_Q_NSTEP}",
-        f"hidden_dim={HIDDEN_DIM}",
-        "grad_norm_clip=0.5",
-        "target_update_interval_or_tau=0.01",
-        "use_rnn=False",
-        "obs_agent_id=False",
-        "obs_last_action=False",
-        "standardise_rewards=False",
-        "standardise_returns=False",
-        "common_reward=False",
-        "test_interval=999999999",
-        f"runner_log_interval={ENV_STEPS_PER_UPDATE}",
-        "use_wandb=False",
-        "use_cuda=False",
-        "checkpoint_path=''",
-    ]
-
-
-def _completed_env_steps(h: dict, target_env_steps: int) -> int:
-    steps = np.asarray(h.get("return_mean_steps", []), dtype=float).ravel()
-    if len(steps):
-        return int(min(float(np.max(steps)), float(target_env_steps)))
-    returns = np.asarray(h.get("return_mean", []), dtype=float).ravel()
-    if len(returns):
-        return int(min(len(returns) * ENV_STEPS_PER_UPDATE, target_env_steps))
-    return 0
+    valid = (
+        np.isfinite(values[:count])
+        & np.isfinite(steps[:count])
+        & (steps[:count] == expected_steps)
+    )
+    invalid_indices = np.flatnonzero(~valid)
+    valid_count = int(invalid_indices[0]) if invalid_indices.size else count
+    return (
+        np.asarray(values[:valid_count], dtype=np.float64),  # float64 (U_valid,)
+        expected_steps[:valid_count],  # int64 (U_valid,)
+    )
 
 
 def _run_epymarl_timeout(
     n_agents: int,
     n_updates: int,
     timeout_sec: float,
-    data_size: int,
 ) -> dict:
     target_env_steps = n_updates * ENV_STEPS_PER_UPDATE
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")
     env["DISTNET_BATTERY_KWARGS_JSON"] = json.dumps(
-        {"n_agents": n_agents, "data_size": data_size}
+        {"n_agents": n_agents}
     )
 
+    previous_runs = set(
+        _sacred_run_dirs(
+            EPYMARL_DIR,
+            "DistNetBattery-v0",
+            EPYMARL_CONFIG,
+        )
+    )
     print(
         f"  [EPyMARL n={n_agents}] target_updates={n_updates} "
         f"timeout={timeout_sec:.0f}s scaler={_capacity_scaler(n_agents):.4g}",
@@ -273,7 +367,11 @@ def _run_epymarl_timeout(
     )
     t0 = time.perf_counter()
     proc = subprocess.Popen(
-        _epymarl_cmd(n_updates),
+        build_epymarl_command(
+            "DistNetBattery-v0",
+            n_updates,
+            EPYMARL_CONFIG,
+        ),
         cwd=str(REPO_ROOT),
         env=env,
         stdout=subprocess.PIPE,
@@ -297,12 +395,32 @@ def _run_epymarl_timeout(
     if proc.returncode not in (0, None) and status != "timeout":
         status = "failed"
 
-    run_dir = _find_latest_sacred_run("DistNetBattery-v0", EPYMARL_CONFIG)
+    run_dir = _find_latest_sacred_run(
+        EPYMARL_DIR,
+        "DistNetBattery-v0",
+        EPYMARL_CONFIG,
+        previous_runs,
+    )
     h = _parse_sacred_metrics(run_dir) if run_dir else {}
-    completed_env_steps = _completed_env_steps(h, target_env_steps)
-    completed_updates = completed_env_steps / float(ENV_STEPS_PER_UPDATE)
-    env_steps_per_sec = completed_env_steps / elapsed if elapsed > 0 else 0.0
-    agent_steps_per_sec = env_steps_per_sec * n_agents
+    raw_return_values = np.asarray(h.get("return_mean", []))
+    raw_return_steps = np.asarray(h.get("return_mean_steps", []))
+    exact_complete_shapes = (
+        raw_return_values.shape == (n_updates,)
+        and raw_return_steps.shape == (n_updates,)
+    )
+    return_mean, return_steps = _valid_return_prefix(h, n_updates)
+    completed_updates = len(return_mean)
+    completed_env_steps = completed_updates * ENV_STEPS_PER_UPDATE
+    h["return_mean"] = return_mean
+    h["return_mean_steps"] = return_steps
+    if status == "completed" and (
+        not exact_complete_shapes or completed_updates != n_updates
+    ):
+        status = "incomplete"
+    elif status == "timeout" and completed_updates >= n_updates:
+        status = "incomplete"
+    env_steps_per_second = completed_env_steps / elapsed
+    agent_steps_per_second = env_steps_per_second * n_agents
 
     h.update(
         {
@@ -310,8 +428,10 @@ def _run_epymarl_timeout(
             "total_time": np.asarray([elapsed]),
             "completed_env_steps": np.asarray([completed_env_steps]),
             "completed_updates": np.asarray([completed_updates]),
-            "env_steps_per_sec": np.asarray([env_steps_per_sec]),
-            "agent_steps_per_sec": np.asarray([agent_steps_per_sec]),
+            "env_steps_per_sec_process": np.asarray([env_steps_per_second]),
+            "agent_steps_per_sec_process": np.asarray(
+                [agent_steps_per_second]
+            ),
             "target_env_steps": np.asarray([target_env_steps]),
             "env_steps_per_update": np.asarray([ENV_STEPS_PER_UPDATE]),
             "n_updates": np.asarray([n_updates]),
@@ -319,72 +439,103 @@ def _run_epymarl_timeout(
             "n_envs": np.asarray([N_ENVS]),
             "n_steps": np.asarray([N_STEPS]),
             "ppo_epochs": np.asarray([PPO_EPOCHS]),
-            "data_size": np.asarray([data_size]),
             "capacity_scaler": np.asarray([_capacity_scaler(n_agents)]),
+            "data_pipeline": np.asarray([EPYMARL_DATA_PIPELINE]),
+            "fleet_contract": np.asarray([SAGEFLEX_FLEET_CONTRACT]),
+            "return_contract": np.asarray([BENCHMARK_RETURN_CONTRACT]),
+            "config_contract": np.asarray([BENCHMARK_CONFIG_CONTRACT]),
+            "seed": np.asarray([SEED]),
+            "hidden_dim": np.asarray([HIDDEN_DIM]),
             "epymarl_config": np.asarray([EPYMARL_CONFIG]),
             "epymarl_q_nstep": np.asarray([EPYMARL_Q_NSTEP]),
+            "timeout_seconds": np.asarray([timeout_sec]),
         }
     )
+
+    common = {
+        "n_agents": n_agents,
+        "n_updates": n_updates,
+        "n_envs": N_ENVS,
+        "n_steps": N_STEPS,
+        "ppo_epochs": PPO_EPOCHS,
+        "config_contract": BENCHMARK_CONFIG_CONTRACT,
+        "seed": SEED,
+        "hidden_dim": HIDDEN_DIM,
+    }
+    if status == "completed":
+        validate_completed_epymarl_result(
+            h,
+            **common,
+            data_pipeline=EPYMARL_DATA_PIPELINE,
+            epymarl_config=EPYMARL_CONFIG,
+            q_nstep=EPYMARL_Q_NSTEP,
+            fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+            return_contract=BENCHMARK_RETURN_CONTRACT,
+        )
+        _validate_scale_progress(
+            h,
+            n_agents=n_agents,
+            n_updates=n_updates,
+            n_envs=N_ENVS,
+            n_steps=N_STEPS,
+        )
+    elif status == "timeout":
+        validate_epymarl_timeout_result(
+            h,
+            **common,
+            data_pipeline=EPYMARL_DATA_PIPELINE,
+            timeout_seconds=timeout_sec,
+            epymarl_config=EPYMARL_CONFIG,
+            q_nstep=EPYMARL_Q_NSTEP,
+            fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+            return_contract=BENCHMARK_RETURN_CONTRACT,
+        )
+        _validate_scale_progress(
+            h,
+            n_agents=n_agents,
+            n_updates=n_updates,
+            n_envs=N_ENVS,
+            n_steps=N_STEPS,
+        )
 
     if status == "failed":
         print("    EPyMARL failed; stderr tail:", stderr[-1000:], flush=True)
     print(
         f"    status={status} elapsed={elapsed:.1f}s "
         f"completed_updates={completed_updates:.2f} "
-        f"agent_steps/s={agent_steps_per_sec:.1f}",
+        f"process agent_steps/s={agent_steps_per_second:.1f}",
         flush=True,
     )
     return h
 
 
-def _build_sageflex_agent_configs(n_agents: int) -> list[dict]:
-    pre_scale = _pre_scale_for_sageflex(n_agents)
-    agents = []
-    for idx in range(int(n_agents)):
-        bat = dict(BASE_BATTERIES[idx % len(BASE_BATTERIES)])
-        bat["capacity"] = float(bat["capacity"]) * pre_scale
-        bat["max_power"] = float(bat["max_power"]) * pre_scale
-        bat["end_soc_target"] = float(bat["end_soc_target"]) * pre_scale
-        bat["net_index"] = BASE_NET_INDICES[idx % len(BASE_NET_INDICES)]
-        agents.append(
-            dict(
-                agent_name=f"bat_{idx}",
-                devices=[
-                    dict(type="battery", device_name="battery_main", **bat),
-                    dict(
-                        type="demand",
-                        device_name="demand_main",
-                        peak_power_kW=4.0,
-                        net_index=bat["net_index"],
-                    ),
-                    dict(
-                        type="solar",
-                        device_name="solar_main",
-                        peak_power_kW=3.0,
-                        net_index=bat["net_index"],
-                    ),
-                ],
-            )
-        )
-    return agents
-
-
-def _sageflex_raw_config(
+def _sageflex_config(
     n_agents: int,
     n_updates: int,
     n_envs: int,
     n_steps: int,
-) -> dict:
-    import importlib
+) -> object:
+    from dataclasses import replace
 
-    raw = dict(importlib.import_module("ippo_ieee13_d5").config)
-    raw["agent_configs"] = _build_sageflex_agent_configs(n_agents)
-    raw["episodes_per_batch"] = n_envs
-    raw["num_primal_steps"] = n_updates
-    raw["num_envstep_per_update"] = n_steps
-    raw["ppo_epochs"] = PPO_EPOCHS
-    raw["print_every"] = max(1, n_updates // 5)
-    return raw
+    from sageflex import load_config
+
+    base_config = load_config(str(REPO_ROOT / "conf" / "ippo_ieee13_d5.py"))
+    agent_configs = build_distnet_agent_configs(n_agents)
+    return replace(
+        base_config,
+        agent_configs=agent_configs,
+        num_agents=len(agent_configs),
+        episodes_per_batch=n_envs,
+        num_primal_steps=n_updates,
+        num_envstep_per_update=n_steps,
+        ppo_epochs=PPO_EPOCHS,
+        seed=SEED,
+        hidden_dim=HIDDEN_DIM,
+        constraint_coeffs=build_benchmark_constraint_coeffs(
+            base_config.constraint_coeffs,
+            "distnet",
+        ),
+    )
 
 
 def _run_sageflex_distnet_inprocess(
@@ -393,30 +544,9 @@ def _run_sageflex_distnet_inprocess(
     n_envs: int,
     n_steps: int,
 ) -> dict:
-    from sageflex.algorithms.ippo import IPPOTrainer, TrainingConfig
-    from sageflex.data.runner_support import build_episode_provider
-    from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
+    from sageflex_runner import run_sageflex_learner
 
-    raw = _sageflex_raw_config(n_agents, n_updates, n_envs, n_steps)
-    fields = TrainingConfig.__dataclass_fields__
-    cfg = TrainingConfig(**{k: v for k, v in raw.items() if k in fields})
-    cfg.agent_configs = raw["agent_configs"]
-    cfg.constraint_coeffs = raw["constraint_coeffs"]
-    cfg.episode_provider = build_episode_provider(
-        agent_configs=cfg.agent_configs,
-        profile_requirements=build_profile_requirements(
-            cfg.agent_configs,
-            DEVICE_SPECS,
-        ),
-        profile_data=cfg.profile_data,
-        episode_length=cfg.episode_length,
-        episodes_per_batch=cfg.episodes_per_batch,
-        test_prop=cfg.test_prop,
-        validation_prop=cfg.validation_prop,
-        seed=cfg.seed,
-        purpose="training",
-        data_storage=cfg.data_storage,
-    )
+    config = _sageflex_config(n_agents, n_updates, n_envs, n_steps)
 
     print(
         f"  [SAGEflex n={n_agents}] updates={n_updates} "
@@ -425,36 +555,23 @@ def _run_sageflex_distnet_inprocess(
         f"effective_scaler={_capacity_scaler(n_agents):.4g}",
         flush=True,
     )
-    try:
-        print("    constructing trainer...", flush=True)
-        trainer = IPPOTrainer(cfg)
-        actual_n = int(trainer.env.num_agents)
-        print("    warming up JIT...", flush=True)
-
-        t_jit0 = time.perf_counter()
-        trainer._warmup()
-        jit_time = time.perf_counter() - t_jit0
-
-        t0 = time.perf_counter()
-        _, history = trainer.train(warmup=False)
-        train_time = time.perf_counter() - t0
-        total_time = jit_time + train_time
-    finally:
-        cfg.episode_provider.close()
+    print("    constructing runtime and warming up JIT...", flush=True)
+    history, jit_time, train_time, actual_n = run_sageflex_learner(config)
+    if actual_n != n_agents:
+        raise ValueError(
+            f"SAGEflex built {actual_n} agents, expected {n_agents}."
+        )
+    metric_names = tuple(history)
     env_steps = n_updates * n_envs * n_steps
-    env_steps_per_sec = env_steps / total_time if total_time > 0 else 0.0
-    agent_steps_per_sec = env_steps_per_sec * actual_n
 
     history.update(
         {
-            "status": ["completed"],
-            "total_time": [total_time],
+            "status": ["inner_complete"],
+            "metric_names": metric_names,
             "jit_time": [jit_time],
             "train_only_time": [train_time],
             "completed_env_steps": [env_steps],
             "completed_updates": [n_updates],
-            "env_steps_per_sec": [env_steps_per_sec],
-            "agent_steps_per_sec": [agent_steps_per_sec],
             "target_env_steps": [env_steps],
             "env_steps_per_update": [n_envs * n_steps],
             "n_updates": [n_updates],
@@ -465,11 +582,15 @@ def _run_sageflex_distnet_inprocess(
             "capacity_scaler": [_capacity_scaler(n_agents)],
             "data_pipeline": [SAGEFLEX_DATA_PIPELINE],
             "timing_contract": [SAGEFLEX_TIMING_CONTRACT],
+            "fleet_contract": [SAGEFLEX_FLEET_CONTRACT],
+            "return_contract": [BENCHMARK_RETURN_CONTRACT],
+            "config_contract": [BENCHMARK_CONFIG_CONTRACT],
+            "seed": [SEED],
+            "hidden_dim": [HIDDEN_DIM],
         }
     )
     print(
-        f"    total={total_time:.1f}s jit={jit_time:.1f}s train={train_time:.1f}s "
-        f"agent_steps/s={agent_steps_per_sec:.1f}",
+        f"    inner JIT={jit_time:.1f}s train={train_time:.1f}s",
         flush=True,
     )
     return history
@@ -488,7 +609,8 @@ def _run_sageflex_distnet(
         "sys.path.insert(0, '.'); "
         "from benchmarks.epymarl.scale_distnet import "
         "_run_sageflex_distnet_inprocess, _save_npz; "
-        f"h = _run_sageflex_distnet_inprocess({n_agents}, {n_updates}, {n_envs}, {n_steps}); "
+        f"h = _run_sageflex_distnet_inprocess("
+        f"{n_agents}, {n_updates}, {n_envs}, {n_steps}); "
         f"_save_npz({tag!r}, h)"
     )
     cmd = ["uv", "run", "python", "-c", code]
@@ -516,6 +638,30 @@ def _run_sageflex_distnet(
             n_updates=n_updates,
             n_envs=n_envs,
             n_steps=n_steps,
+            timeout_seconds=timeout_sec,
+        )
+        validate_sageflex_timeout_result(
+            h,
+            n_agents=n_agents,
+            n_updates=n_updates,
+            n_envs=n_envs,
+            n_steps=n_steps,
+            ppo_epochs=PPO_EPOCHS,
+            data_pipeline=SAGEFLEX_DATA_PIPELINE,
+            timeout_seconds=timeout_sec,
+            timing_contract=SAGEFLEX_TIMING_CONTRACT,
+            fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+            return_contract=BENCHMARK_RETURN_CONTRACT,
+            config_contract=BENCHMARK_CONFIG_CONTRACT,
+            seed=SEED,
+            hidden_dim=HIDDEN_DIM,
+        )
+        _validate_scale_progress(
+            h,
+            n_agents=n_agents,
+            n_updates=n_updates,
+            n_envs=n_envs,
+            n_steps=n_steps,
         )
         print(
             f"    SAGEflex timeout after {elapsed:.1f}s; saved incomplete result",
@@ -532,8 +678,13 @@ def _run_sageflex_distnet(
             n_updates=n_updates,
             n_envs=n_envs,
             n_steps=n_steps,
+            timeout_seconds=timeout_sec,
         )
-        print(f"    SAGEflex failed rc={proc.returncode}; saved incomplete result", flush=True)
+        print(
+            f"    SAGEflex failed rc={proc.returncode}; "
+            "saved incomplete result",
+            flush=True,
+        )
         _save_npz(tag, h)
         return h
 
@@ -546,9 +697,51 @@ def _run_sageflex_distnet(
             n_updates=n_updates,
             n_envs=n_envs,
             n_steps=n_steps,
+            timeout_seconds=timeout_sec,
         )
-        print(f"    SAGEflex subprocess finished but {tag}.npz was not written.", flush=True)
+        print(
+            f"    SAGEflex subprocess finished but {tag}.npz was not written.",
+            flush=True,
+        )
         _save_npz(tag, h)
+        return h
+
+    h = _apply_sageflex_process_timing(h, elapsed)
+    completed_env_steps = n_updates * n_envs * n_steps
+    env_steps_per_second = completed_env_steps / elapsed
+    h["env_steps_per_sec_process"] = np.asarray([env_steps_per_second])
+    h["agent_steps_per_sec_process"] = np.asarray(
+        [env_steps_per_second * n_agents]
+    )
+    h["timeout_seconds"] = np.asarray([timeout_sec])
+    validate_completed_sageflex_result(
+        h,
+        n_agents=n_agents,
+        n_updates=n_updates,
+        n_envs=n_envs,
+        n_steps=n_steps,
+        ppo_epochs=PPO_EPOCHS,
+        data_pipeline=SAGEFLEX_DATA_PIPELINE,
+        timing_contract=SAGEFLEX_TIMING_CONTRACT,
+        fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+        return_contract=BENCHMARK_RETURN_CONTRACT,
+        config_contract=BENCHMARK_CONFIG_CONTRACT,
+        seed=SEED,
+        hidden_dim=HIDDEN_DIM,
+    )
+    _validate_scale_progress(
+        h,
+        n_agents=n_agents,
+        n_updates=n_updates,
+        n_envs=n_envs,
+        n_steps=n_steps,
+    )
+    _save_npz(tag, h)
+    print(
+        f"    process wall={elapsed:.1f}s "
+        f"process agent_steps/s={env_steps_per_second * n_agents:.1f}",
+        flush=True,
+    )
     return h
 
 
@@ -560,6 +753,7 @@ def _sageflex_incomplete_result(
     n_updates: int,
     n_envs: int,
     n_steps: int,
+    timeout_seconds: float,
 ) -> dict:
     target_env_steps = n_updates * n_envs * n_steps
     return {
@@ -569,8 +763,8 @@ def _sageflex_incomplete_result(
         "train_only_time": np.asarray([np.nan]),
         "completed_env_steps": np.asarray([0]),
         "completed_updates": np.asarray([0.0]),
-        "env_steps_per_sec": np.asarray([np.nan]),
-        "agent_steps_per_sec": np.asarray([np.nan]),
+        "env_steps_per_sec_process": np.asarray([0.0]),
+        "agent_steps_per_sec_process": np.asarray([0.0]),
         "target_env_steps": np.asarray([target_env_steps]),
         "env_steps_per_update": np.asarray([n_envs * n_steps]),
         "n_updates": np.asarray([n_updates]),
@@ -581,6 +775,12 @@ def _sageflex_incomplete_result(
         "capacity_scaler": np.asarray([_capacity_scaler(n_agents)]),
         "data_pipeline": np.asarray([SAGEFLEX_DATA_PIPELINE]),
         "timing_contract": np.asarray([SAGEFLEX_TIMING_CONTRACT]),
+        "fleet_contract": np.asarray([SAGEFLEX_FLEET_CONTRACT]),
+        "return_contract": np.asarray([BENCHMARK_RETURN_CONTRACT]),
+        "config_contract": np.asarray([BENCHMARK_CONFIG_CONTRACT]),
+        "seed": np.asarray([SEED]),
+        "hidden_dim": np.asarray([HIDDEN_DIM]),
+        "timeout_seconds": np.asarray([timeout_seconds]),
     }
 
 
@@ -602,40 +802,54 @@ def _throughput_from_time(agent_steps: float, seconds: float) -> float:
 
 
 def _row(experiment: str, n_agents: int, ep: dict | None, jax_h: dict | None) -> dict:
-    ep_agent_sps = float(_scalar(ep, "agent_steps_per_sec", 0.0))
-    jax_agent_sps = float(_scalar(jax_h, "agent_steps_per_sec", 0.0))
+    ep_status = _status(ep)
+    jax_status = _status(jax_h)
+    ep_process_agent_sps = (
+        float(_scalar(ep, "agent_steps_per_sec_process", 0.0))
+        if ep_status in {"completed", "timeout"}
+        else 0.0
+    )
+    jax_process_agent_sps = (
+        float(_scalar(jax_h, "agent_steps_per_sec_process", 0.0))
+        if jax_status in {"completed", "timeout"}
+        else 0.0
+    )
     jax_completed_env_steps = float(_scalar(jax_h, "completed_env_steps", 0.0))
     jax_actual_agents = float(_scalar(jax_h, "n_agents", n_agents))
     jax_train_s = float(_scalar(jax_h, "train_only_time", np.nan))
     jax_train_agent_steps = jax_completed_env_steps * jax_actual_agents
-    jax_train_agent_sps = _throughput_from_time(jax_train_agent_steps, jax_train_s)
-    speedup_incl_jit = np.nan
-    speedup_excl_jit = np.nan
-    if np.isfinite(ep_agent_sps) and np.isfinite(jax_agent_sps) and ep_agent_sps > 0 and jax_agent_sps > 0:
-        speedup_incl_jit = jax_agent_sps / ep_agent_sps
-    if np.isfinite(ep_agent_sps) and np.isfinite(jax_train_agent_sps) and ep_agent_sps > 0 and jax_train_agent_sps > 0:
-        speedup_excl_jit = jax_train_agent_sps / ep_agent_sps
+    jax_learner_agent_sps = _throughput_from_time(
+        jax_train_agent_steps,
+        jax_train_s,
+    )
+    process_speedup = np.nan
+    if ep_process_agent_sps > 0.0 and jax_process_agent_sps > 0.0:
+        process_speedup = jax_process_agent_sps / ep_process_agent_sps
     return {
         "experiment": experiment,
         "n_agents": n_agents,
         "capacity_scaler": _capacity_scaler(n_agents),
         "target_updates": int(_scalar(jax_h, "n_updates", _scalar(ep, "n_updates", 0))),
-        "epymarl_status": _status(ep),
+        "epymarl_status": ep_status,
         "epymarl_n_envs": int(_scalar(ep, "n_envs", N_ENVS)),
         "epymarl_n_steps": int(_scalar(ep, "n_steps", N_STEPS)),
-        "epymarl_elapsed_s": float(_scalar(ep, "total_time", np.nan)),
+        "epymarl_process_wall_s": float(_scalar(ep, "total_time", np.nan)),
         "epymarl_completed_updates": float(_scalar(ep, "completed_updates", 0.0)),
-        "epymarl_agent_steps_per_sec": ep_agent_sps,
-        "sageflex_status": _status(jax_h),
+        "epymarl_agent_steps_per_sec_process": ep_process_agent_sps,
+        "sageflex_status": jax_status,
         "sageflex_n_envs": int(_scalar(jax_h, "n_envs", N_ENVS)),
         "sageflex_n_steps": int(_scalar(jax_h, "n_steps", N_STEPS)),
-        "sageflex_total_s_incl_jit": float(_scalar(jax_h, "total_time", np.nan)),
+        "sageflex_process_wall_s": float(_scalar(jax_h, "total_time", np.nan)),
+        "sageflex_process_overhead_s": float(
+            _scalar(jax_h, "process_overhead_time", np.nan)
+        ),
         "sageflex_jit_s": float(_scalar(jax_h, "jit_time", np.nan)),
         "sageflex_train_s": jax_train_s,
-        "sageflex_agent_steps_per_sec_incl_jit": jax_agent_sps,
-        "sageflex_agent_steps_per_sec_excl_jit": jax_train_agent_sps,
-        "speedup_estimate": speedup_incl_jit,
-        "speedup_excl_jit": speedup_excl_jit,
+        "sageflex_agent_steps_per_sec_process": jax_process_agent_sps,
+        "sageflex_agent_steps_per_sec_learner_diagnostic": (
+            jax_learner_agent_sps
+        ),
+        "process_speedup": process_speedup,
     }
 
 
@@ -793,25 +1007,47 @@ def _annotate_bad_rows(ax, rows: list[dict], x_key: str, y_key: str) -> None:
             )
 
 
-def _write_outputs(agent_rows: list[dict], env_rows: list[dict], out_prefix: str) -> None:
+def _write_outputs(
+    agent_rows: list[dict],
+    env_rows: list[dict],
+    out_prefix: str,
+) -> None:
     RESULTS_DIR.mkdir(parents=True, exist_ok=True)
     csv_path = RESULTS_DIR / f"{out_prefix}.csv"
     json_path = RESULTS_DIR / f"{out_prefix}.json"
     png_path = RESULTS_DIR / f"{out_prefix}.png"
     rows = agent_rows + env_rows
 
-    with open(csv_path, "w", newline="") as f:
+    with csv_path.open("w", newline="", encoding="utf-8") as f:
         writer = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
         writer.writeheader()
         writer.writerows(rows)
-    with open(json_path, "w") as f:
-        json.dump(rows, f, indent=2)
+    with json_path.open("w", encoding="utf-8") as f:
+        json_rows = [
+            {
+                key: (
+                    None
+                    if isinstance(value, (float, np.floating))
+                    and not np.isfinite(value)
+                    else value
+                )
+                for key, value in row.items()
+            }
+            for row in rows
+        ]
+        json.dump(json_rows, f, indent=2, allow_nan=False)
 
     agent_x = np.asarray([r["n_agents"] for r in agent_rows], dtype=float)
-    agent_speedup = np.asarray([r["speedup_excl_jit"] for r in agent_rows], dtype=float)
+    agent_speedup = np.asarray(
+        [r["process_speedup"] for r in agent_rows],
+        dtype=float,
+    )
     agent_jit = np.asarray([r["sageflex_jit_s"] for r in agent_rows], dtype=float)
     env_x = np.asarray([r["sageflex_n_envs"] for r in env_rows], dtype=float)
-    env_speedup = np.asarray([r["speedup_excl_jit"] for r in env_rows], dtype=float)
+    env_speedup = np.asarray(
+        [r["process_speedup"] for r in env_rows],
+        dtype=float,
+    )
     env_jit = np.asarray([r["sageflex_jit_s"] for r in env_rows], dtype=float)
     fixed_n = int(env_rows[0]["n_agents"]) if env_rows else 0
 
@@ -839,10 +1075,10 @@ def _write_outputs(agent_rows: list[dict], env_rows: list[dict], out_prefix: str
         _set_data_xticks(ax, agent_x)
         ax.set_xlabel("Number of agents")
         ax.set_ylabel("Speedup vs EPyMARL")
-        ax.set_title("Agent scaling, training only")
+        ax.set_title("Agent scaling, process wall")
         _panel_label(ax, "a")
         _annotate_speedups(ax, agent_x, agent_speedup)
-        _annotate_bad_rows(ax, agent_rows, "n_agents", "speedup_excl_jit")
+        _annotate_bad_rows(ax, agent_rows, "n_agents", "process_speedup")
 
         ax = axes[0, 1]
         _plot_valid(ax, env_x, env_speedup, "o-", color=speed_color, **line_kwargs)
@@ -850,10 +1086,15 @@ def _write_outputs(agent_rows: list[dict], env_rows: list[dict], out_prefix: str
         _set_data_xticks(ax, env_x)
         ax.set_xlabel("SAGEflex parallel envs")
         ax.set_ylabel(f"Speedup vs EPyMARL ({N_ENVS} envs)")
-        ax.set_title(f"Env parallelism at N_agents={fixed_n}, training only")
+        ax.set_title(f"Env parallelism at N_agents={fixed_n}, process wall")
         _panel_label(ax, "b")
         _annotate_speedups(ax, env_x, env_speedup)
-        _annotate_bad_rows(ax, env_rows, "sageflex_n_envs", "speedup_excl_jit")
+        _annotate_bad_rows(
+            ax,
+            env_rows,
+            "sageflex_n_envs",
+            "process_speedup",
+        )
 
         ax = axes[1, 0]
         _plot_valid(ax, agent_x, agent_jit, "s-", color=jit_color, **line_kwargs)
@@ -882,10 +1123,12 @@ def _write_outputs(agent_rows: list[dict], env_rows: list[dict], out_prefix: str
             0.5,
             -0.015,
             (
-                f"Top row excludes SAGEflex compilation/JIT from speedup; "
-                f"bottom row reports SAGEflex compilation/JIT. "
+                "Top-row speedups use parent-measured process wall time "
+                "for both frameworks, including setup and SAGEflex JIT; "
+                "bottom row reports SAGEflex JIT as a diagnostic. "
                 f"EPyMARL baseline uses {N_ENVS} envs x {N_STEPS} steps; "
-                f"JAX env sweep uses ceil({ENV_STEPS_PER_UPDATE}/envs) steps/env/update."
+                f"JAX env sweep uses ceil({ENV_STEPS_PER_UPDATE}/envs) "
+                "steps/env/update."
             ),
             ha="center",
             va="top",
@@ -916,11 +1159,12 @@ def _get_epymarl_result(
     elif not args.force:
         ep_h = _matching_npz(
             ep_tag,
-            n_agents,
-            args.n_updates,
+            framework="EPyMARL",
+            n_agents=n_agents,
+            n_updates=args.n_updates,
             n_envs=N_ENVS,
             n_steps=N_STEPS,
-            data_size=args.data_size,
+            timeout_seconds=args.epymarl_timeout_sec,
         )
         if ep_h is not None:
             print(f"  [EPyMARL] using cached {ep_tag}.npz", flush=True)
@@ -929,7 +1173,6 @@ def _get_epymarl_result(
             n_agents=n_agents,
             n_updates=args.n_updates,
             timeout_sec=args.epymarl_timeout_sec,
-            data_size=args.data_size,
         )
         _save_npz(ep_tag, ep_h)
 
@@ -956,12 +1199,12 @@ def _get_sageflex_result(
     elif not args.force:
         jax_h = _matching_npz(
             jax_tag,
-            n_agents,
-            args.n_updates,
+            framework="SAGEflex",
+            n_agents=n_agents,
+            n_updates=args.n_updates,
             n_envs=n_envs,
             n_steps=n_steps,
-            data_pipeline=SAGEFLEX_DATA_PIPELINE,
-            timing_contract=SAGEFLEX_TIMING_CONTRACT,
+            timeout_seconds=args.sageflex_timeout_sec,
         )
         if jax_h is not None:
             print(f"  [SAGEflex] using cached {jax_tag}.npz", flush=True)
@@ -987,8 +1230,13 @@ def main() -> None:
         raise SystemExit("--n-updates must be positive.")
     if args.fixed_agent <= 0:
         raise SystemExit("--fixed-agent must be positive.")
-    if args.data_size <= 1:
-        raise SystemExit("--data-size must be > 1.")
+    if (
+        not math.isfinite(args.epymarl_timeout_sec)
+        or not math.isfinite(args.sageflex_timeout_sec)
+        or args.epymarl_timeout_sec <= 0.0
+        or args.sageflex_timeout_sec <= 0.0
+    ):
+        raise SystemExit("Benchmark timeouts must be finite and positive.")
     if os.environ.get("VIRTUAL_ENV"):
         raise SystemExit("Run scale_distnet.py with plain python, not uv run python.")
 
@@ -1011,10 +1259,14 @@ def main() -> None:
         row = _row("agent_scaling", n_agents, ep_h, jax_h)
         agent_rows.append(row)
         print(
-            f"  speedup_excl_jit={row['speedup_excl_jit']:.2f}x "
-            f"speedup_incl_jit={row['speedup_estimate']:.2f}x "
-            f"EPyMARL={row['epymarl_agent_steps_per_sec']:.1f} agent-step/s "
-            f"SAGEflex_train_only={row['sageflex_agent_steps_per_sec_excl_jit']:.1f} agent-step/s",
+            f"  process_speedup={row['process_speedup']:.2f}x "
+            f"EPyMARL_process="
+            f"{row['epymarl_agent_steps_per_sec_process']:.1f} agent-step/s "
+            f"SAGEflex_process="
+            f"{row['sageflex_agent_steps_per_sec_process']:.1f} agent-step/s "
+            f"SAGEflex_learner_diagnostic="
+            f"{row['sageflex_agent_steps_per_sec_learner_diagnostic']:.1f} "
+            "agent-step/s",
             flush=True,
         )
 
@@ -1046,10 +1298,16 @@ def main() -> None:
             row = _row("jax_env_sweep", fixed_agent, ep_h, jax_h)
             env_rows.append(row)
             print(
-                f"  env_sweep_speedup_excl_jit={row['speedup_excl_jit']:.2f}x "
-                f"incl_jit={row['speedup_estimate']:.2f}x "
-                f"EPyMARL10env={row['epymarl_agent_steps_per_sec']:.1f} agent-step/s "
-                f"SAGEflex{n_envs}env_train_only={row['sageflex_agent_steps_per_sec_excl_jit']:.1f} agent-step/s",
+                f"  process_speedup={row['process_speedup']:.2f}x "
+                f"EPyMARL{N_ENVS}env_process="
+                f"{row['epymarl_agent_steps_per_sec_process']:.1f} "
+                "agent-step/s "
+                f"SAGEflex{n_envs}env_process="
+                f"{row['sageflex_agent_steps_per_sec_process']:.1f} "
+                "agent-step/s "
+                f"SAGEflex{n_envs}env_learner_diagnostic="
+                f"{row['sageflex_agent_steps_per_sec_learner_diagnostic']:.1f} "
+                "agent-step/s",
                 flush=True,
             )
 

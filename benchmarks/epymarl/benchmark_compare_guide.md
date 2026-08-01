@@ -54,6 +54,12 @@ Use plain `python` for the benchmark wrapper commands below. The wrappers launch
 the real EPyMARL training through `conda run -n epymarl ...` and the SAGEflex
 training through `uv run python ...`.
 
+Both frameworks use the canonical `example_device_data` contract: shared
+`profile_0`, six seed-42 training episodes, two disjoint test episodes,
+4 kW passive-demand peaks, and 3 kW passive-solar peaks. Every result stores
+this pipeline identity, so files from the previous repeated-profile path are
+rebuilt instead of reused.
+
 ## Figure 1: Training-Curve Comparison
 
 Run:
@@ -75,10 +81,19 @@ What this figure means:
 - It compares 5 battery agents on the IEEE13 DistNet environment.
 - It is the correctness check: SAGEflex and EPyMARL should reach similar final
   training return if the implementations match closely.
-- The left panel shows training return versus training time. SAGEflex time on
-  this panel excludes compilation/JIT.
-- The right panel shows end-to-end wall-clock time. SAGEflex time on this panel
-  includes compilation/JIT.
+- The left panel shows the pre-update rollout used by each learner update.
+  Point 0 is the initial policy; point `k` is collected after `k` completed
+  updates. This compares learning progress at the same cadence without mixing
+  in framework-specific compilation or process-startup time.
+- The right panel compares process wall-clock time measured by the outer
+  wrapper for both frameworks, from process launch until the result is ready.
+  The SAGEflex label separates process overhead, JIT compilation, and
+  learner time, but the reported speedup uses the full process time.
+- The plot accepts only complete result files with the current data, matched
+  fleet, return, hyperparameter, seed, hidden-size, logging-cadence, and timing
+  contracts. Stale or partially written files are rejected rather than plotted.
+- A SAGEflex run with any network-solver failure is rejected because the
+  EPyMARL mirror has no equivalent solver-failure return term.
 - The intended result is similar final training return, with SAGEflex much
   faster.
 
@@ -101,8 +116,7 @@ python benchmarks/epymarl/scale_distnet.py \
   --epymarl-timeout-sec 300 \
   --sageflex-timeout-sec 300 \
   --fixed-agent 1000 \
-  --jax-envs 10,60,120,240,480 \
-  --data-size 32
+  --jax-envs 10,60,120,240,480
 ```
 
 This creates:
@@ -113,18 +127,19 @@ benchmarks/epymarl/results/distnet_scaling_ieee13.json
 benchmarks/epymarl/results/distnet_scaling_ieee13.png
 ```
 
-![DistNet scaling benchmark](results/distnet_scaling_ieee13.png)
-
 What this figure means:
 
-- The top row shows SAGEflex speedup over EPyMARL using SAGEflex training-only
-  time, so compilation/JIT is excluded from the speedup.
-- The bottom row shows SAGEflex compilation/JIT time.
+- The top row shows SAGEflex speedup over EPyMARL using parent-measured process
+  throughput for both frameworks. Setup and SAGEflex compilation/JIT are
+  included in that comparison.
+- The bottom row shows SAGEflex compilation/JIT time as a diagnostic; it is not
+  substituted for either framework's full process time.
 - The left column shows scaling as `N_agents` increases.
-- The right column fixes `N_agents=300` and varies SAGEflex parallel env count.
+- The right column fixes `N_agents=1000` and varies SAGEflex parallel env count.
   The EPyMARL baseline remains 10 parallel envs.
 - If EPyMARL is too slow, the script stops it at `--epymarl-timeout-sec` and
-  estimates throughput from completed updates.
+  estimates process throughput only from its strictly validated, completed
+  update history.
 - SAGEflex scales per-device power and capacity down as agent count increases,
   which keeps total flexible load reasonable for the network.
 

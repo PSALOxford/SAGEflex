@@ -16,19 +16,47 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
+from zipfile import BadZipFile
 
 import numpy as np
+
+from fleet_configs import (
+    COMPARISON_FLEET_CONTRACT,
+    COMPARISON_RETURN_CONTRACT,
+)
+from result_contracts import (
+    BENCHMARK_CONFIG_CONTRACT,
+    EPYMARL_DATA_PIPELINE,
+    SAGEFLEX_DATA_PIPELINE,
+    SAGEFLEX_TIMING_CONTRACT,
+    validate_completed_epymarl_result,
+    validate_completed_sageflex_result,
+    validate_matched_distnet_return_metrics,
+)
+from run_benchmark import (
+    EPYMARL_Q_NSTEP,
+    HIDDEN_DIM,
+    N_ENVS,
+    N_STEPS,
+    PPO_EPOCHS,
+    SEED,
+    _run_epymarl as run_epymarl_benchmark,
+    _run_sageflex_subprocess,
+)
 
 
 BENCHMARK_DIR = Path(__file__).resolve().parent
 REPO_ROOT = BENCHMARK_DIR.parents[1]
 RESULTS_DIR = BENCHMARK_DIR / "results"
+SAGEFLEX_FLEET_CONTRACT = COMPARISON_FLEET_CONTRACT
+BENCHMARK_RETURN_CONTRACT = COMPARISON_RETURN_CONTRACT
 
 SUPPORTED = {
     ("ieee13", 5): {
         "ep_env_key": "DistNetBattery-v0",
         "ep_config": "ippo_ns",
         "jax_config": "ippo_ieee13_d5",
+        "fleet": "distnet",
         "plot_script": "plot_ieee13_n5.py",
     },
 }
@@ -40,9 +68,18 @@ def _parse_args() -> argparse.Namespace:
         epilog="Supported combinations:\n" + _supported_text(),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--network", required=True, help="Benchmark network name, e.g. ieee13.")
+    parser.add_argument(
+        "--network",
+        required=True,
+        help="Benchmark network name, e.g. ieee13.",
+    )
     parser.add_argument("--n-agents", type=int, required=True, help="Number of agents.")
-    parser.add_argument("--n-updates", type=int, required=True, help="Number of gradient updates.")
+    parser.add_argument(
+        "--n-updates",
+        type=int,
+        required=True,
+        help="Number of gradient updates.",
+    )
     parser.add_argument(
         "--force",
         action="store_true",
@@ -60,15 +97,75 @@ def _tag(prefix: str, network: str, n_agents: int, n_updates: int) -> str:
     return f"{prefix}_ippo_{network}_n{n_agents}_u{n_updates}"
 
 
-def _matching_npz_exists(tag: str, n_updates: int) -> bool:
+def _matching_npz_exists(
+    tag: str,
+    *,
+    framework: str,
+    n_agents: int,
+    n_updates: int,
+    epymarl_config: str | None = None,
+) -> bool:
+    if framework not in {"epymarl", "sageflex"}:
+        raise ValueError("framework must be exactly 'epymarl' or 'sageflex'.")
+    if framework == "epymarl" and epymarl_config is None:
+        raise ValueError("epymarl_config is required for EPyMARL results.")
+
     path = RESULTS_DIR / f"{tag}.npz"
     if not path.exists():
         return False
     try:
-        data = np.load(path, allow_pickle=True)
-        return int(np.asarray(data["n_updates"]).flat[0]) == int(n_updates)
-    except Exception:
+        result = _load_result(tag)
+        if framework == "epymarl":
+            validate_completed_epymarl_result(
+                result,
+                n_agents=n_agents,
+                n_updates=n_updates,
+                n_envs=N_ENVS,
+                n_steps=N_STEPS,
+                ppo_epochs=PPO_EPOCHS,
+                data_pipeline=EPYMARL_DATA_PIPELINE,
+                epymarl_config=epymarl_config,
+                q_nstep=EPYMARL_Q_NSTEP,
+                fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+                return_contract=BENCHMARK_RETURN_CONTRACT,
+                config_contract=BENCHMARK_CONFIG_CONTRACT,
+                seed=SEED,
+                hidden_dim=HIDDEN_DIM,
+            )
+        else:
+            validate_completed_sageflex_result(
+                result,
+                n_agents=n_agents,
+                n_updates=n_updates,
+                n_envs=N_ENVS,
+                n_steps=N_STEPS,
+                ppo_epochs=PPO_EPOCHS,
+                data_pipeline=SAGEFLEX_DATA_PIPELINE,
+                timing_contract=SAGEFLEX_TIMING_CONTRACT,
+                fleet_contract=SAGEFLEX_FLEET_CONTRACT,
+                return_contract=BENCHMARK_RETURN_CONTRACT,
+                config_contract=BENCHMARK_CONFIG_CONTRACT,
+                seed=SEED,
+                hidden_dim=HIDDEN_DIM,
+            )
+            validate_matched_distnet_return_metrics(
+                result,
+                n_updates=n_updates,
+            )
+    except (BadZipFile, EOFError, KeyError, OSError, TypeError, ValueError):
         return False
+    return True
+
+
+def _load_result(tag: str) -> dict[str, np.ndarray]:
+    path = RESULTS_DIR / f"{tag}.npz"
+    with np.load(path, allow_pickle=False) as data:
+        return {key: np.array(data[key], copy=True) for key in data.files}
+
+
+def _save_result(tag: str, result: dict) -> None:
+    path = RESULTS_DIR / f"{tag}.npz"
+    np.savez(path, **{key: np.asarray(value) for key, value in result.items()})
 
 
 def _run(cmd: list[str], label: str) -> None:
@@ -80,21 +177,26 @@ def _run(cmd: list[str], label: str) -> None:
 
 
 def _run_epymarl(cfg: dict, n_agents: int, n_updates: int, tag: str) -> None:
-    code = (
-        "from benchmarks.epymarl.run_benchmark import _run_epymarl, _save; "
-        f"h = _run_epymarl({cfg['ep_env_key']!r}, {n_agents}, {n_updates}, {cfg['ep_config']!r}); "
-        f"_save({tag!r}, h)"
+    print("\n== EPyMARL ==", flush=True)
+    result = run_epymarl_benchmark(
+        cfg["ep_env_key"],
+        n_agents,
+        n_updates,
+        cfg["ep_config"],
     )
-    _run([sys.executable, "-c", code], "EPyMARL")
+    _save_result(tag, result)
 
 
 def _run_sageflex(cfg: dict, n_agents: int, n_updates: int, tag: str) -> None:
-    code = (
-        "from benchmarks.epymarl.run_benchmark import _run_sageflex, _save; "
-        f"h = _run_sageflex({n_agents}, {n_updates}, {cfg['jax_config']!r}); "
-        f"_save({tag!r}, h)"
+    print("\n== SAGEflex ==", flush=True)
+    result = _run_sageflex_subprocess(
+        n_agents,
+        n_updates,
+        cfg["jax_config"],
+        cfg["fleet"],
+        tag,
     )
-    _run(["uv", "run", "python", "-c", code], "SAGEflex")
+    _save_result(tag, result)
 
 
 def _plot(cfg: dict, ep_tag: str, jax_tag: str, out_name: str) -> None:
@@ -151,12 +253,23 @@ def main() -> None:
     print(f"SAGEflex result: {RESULTS_DIR / (jax_tag + '.npz')}", flush=True)
     print(f"Plot output    : {RESULTS_DIR / out_name}", flush=True)
 
-    if args.force or not _matching_npz_exists(ep_tag, n_updates):
+    if args.force or not _matching_npz_exists(
+        ep_tag,
+        framework="epymarl",
+        n_agents=n_agents,
+        n_updates=n_updates,
+        epymarl_config=cfg["ep_config"],
+    ):
         _run_epymarl(cfg, n_agents, n_updates, ep_tag)
     else:
         print(f"\n== EPyMARL ==\n[skip] matching result exists: {ep_tag}.npz", flush=True)
 
-    if args.force or not _matching_npz_exists(jax_tag, n_updates):
+    if args.force or not _matching_npz_exists(
+        jax_tag,
+        framework="sageflex",
+        n_agents=n_agents,
+        n_updates=n_updates,
+    ):
         _run_sageflex(cfg, n_agents, n_updates, jax_tag)
     else:
         print(f"\n== SAGEflex ==\n[skip] matching result exists: {jax_tag}.npz", flush=True)

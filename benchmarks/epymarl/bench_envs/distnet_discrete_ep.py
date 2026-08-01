@@ -20,10 +20,17 @@ from pathlib import Path
 import numpy as np
 from gymnasium.envs.registration import register
 
+from fleet_configs import (
+    BENCHMARK_CONSTRAINT_COEFF,
+    DISTNET_BASE_N_AGENTS,
+    DISTNET_BATTERIES,
+    DISTNET_CAPACITY_SCALER,
+    DISTNET_NET_INDICES,
+)
+
 from .hems_discrete_ep import (
     ACTION_MULTS,
     CHARGE_EFF,
-    DATA_SIZE,
     DEG_COST_COEFF,
     DISCHARGE_EFF,
     DT,
@@ -34,22 +41,20 @@ from .hems_discrete_ep import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 NETWORK_PF_PATH = REPO_ROOT / "src" / "sageflex" / "networks" / "Network_3ph_pf.py"
 
-DEFAULT_NET_INDICES = [0, 5, 14, 23, 31]
+DEFAULT_NET_INDICES = DISTNET_NET_INDICES
 BASE_LOAD_SCALE = 0.2
-BASE_N_AGENTS = 5
-CAPACITY_SCALER = 80.0
+BASE_N_AGENTS = DISTNET_BASE_N_AGENTS
+CAPACITY_SCALER = DISTNET_CAPACITY_SCALER
 V_MIN = 0.95
 V_MAX = 1.05
 
-_BAT_5 = [
-    dict(capacity=8.0, max_power=3.5, end_soc_target=4.0, solar_scaler=0.8),
-    dict(capacity=9.0, max_power=4.0, end_soc_target=4.5, solar_scaler=1.0),
-    dict(capacity=7.5, max_power=3.2, end_soc_target=3.75, solar_scaler=1.1),
-    dict(capacity=8.5, max_power=3.7, end_soc_target=4.25, solar_scaler=0.9),
-    dict(capacity=10.0, max_power=4.4, end_soc_target=5.0, solar_scaler=1.2),
-]
+_BAT_5 = [dict(battery) for battery in DISTNET_BATTERIES]
 
-_CC = dict(soc_step=50.0, soc_end=50.0, voltage=50.0)
+_CC = {
+    "soc_step": BENCHMARK_CONSTRAINT_COEFF,
+    "soc_end": BENCHMARK_CONSTRAINT_COEFF,
+    "voltage": BENCHMARK_CONSTRAINT_COEFF,
+}
 
 
 def _scale_batteries(bat_params: list[dict], capacity_scaler: float) -> list[dict]:
@@ -106,7 +111,6 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
         v_max: float = V_MAX,
         base_load_scale: float = BASE_LOAD_SCALE,
         capacity_scaler: float | None = None,
-        data_size: int = DATA_SIZE,
     ):
         self.net_indices = np.asarray(
             net_indices if net_indices is not None else _tile_net_indices(n_agents),
@@ -132,7 +136,6 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
             mode=mode,
             bat_params=_scale_batteries(raw_bat_params, self.capacity_scaler),
             perturb_init=True,
-            data_size=data_size,
         )
 
         network_cls = _load_network_cls()
@@ -248,12 +251,9 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
         return obs_list, rewards.astype(np.float32), terminated, truncated, {}
 
 
-try:
-    _kws = json.loads(os.environ.get("DISTNET_BATTERY_KWARGS_JSON", "{}"))
-except Exception:
-    _kws = {}
-
-try:
-    register(id="DistNetBattery-v0", entry_point=__name__ + ":DistNetBatteryEnv", kwargs=_kws)
-except Exception:
-    pass
+_kws = json.loads(os.environ.get("DISTNET_BATTERY_KWARGS_JSON", "{}"))
+register(
+    id="DistNetBattery-v0",
+    entry_point=__name__ + ":DistNetBatteryEnv",
+    kwargs=_kws,
+)
