@@ -1,9 +1,10 @@
-"""Runtime checks for the accepted Phase 2 transition shape signatures."""
+"""Runtime checks for the accepted Phase 3 exact-size state signatures."""
 
 from dataclasses import fields
 import json
 from pathlib import Path
 
+from flax.core import FrozenDict
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -15,10 +16,13 @@ from .test_distnet_env import (
     _two_agent_battery_env as build_distnet,
 )
 from .test_env_base import (
+    _params,
+    _provider_for,
     _reset_env as reset_hems,
     _step as step_hems,
     _two_agent_battery_env as build_hems,
 )
+from sageflex.envs.hems import HEMS
 
 
 SIGNATURE_PATH = (
@@ -26,18 +30,64 @@ SIGNATURE_PATH = (
     / "benchmarks"
     / "architecture"
     / "contracts"
-    / "phase2_shape_signatures.json"
+    / "phase3_shape_signatures.json"
 )
+
+
+def build_heterogeneous_hems() -> HEMS:
+    """Build A=2, D=6, C=3 with four unequal profile target axes."""
+    configs = [
+        {
+            "agent_name": "home_0",
+            "devices": [
+                {"type": "battery", "device_name": "battery"},
+                {"type": "heat_pump", "device_name": "heat_pump"},
+                {
+                    "type": "demand",
+                    "device_name": "demand",
+                    "peak_power_kW": 4.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar",
+                    "peak_power_kW": 3.0,
+                },
+            ],
+        },
+        {
+            "agent_name": "home_1",
+            "devices": [
+                {"type": "gen", "device_name": "generator"},
+                {
+                    "type": "demand",
+                    "device_name": "demand",
+                    "peak_power_kW": 5.0,
+                },
+            ],
+        },
+    ]
+    return HEMS(
+        agent_configs=configs,
+        dt=1.0,
+        env_params=_params(),
+        episode_provider=_provider_for(configs),
+    )
 
 
 @pytest.mark.parametrize(
     ("case_name", "build_env", "reset_env", "step_fn"),
     [
         ("two_node_hems", build_hems, reset_hems, step_hems),
+        (
+            "heterogeneous_hems",
+            build_heterogeneous_hems,
+            reset_hems,
+            step_hems,
+        ),
         ("two_node_distnet", build_distnet, reset_distnet, step_distnet),
     ],
 )
-def test_phase_two_shape_signatures_match_runtime(
+def test_phase_three_shape_signatures_match_runtime(
     case_name,
     build_env,
     reset_env,
@@ -68,16 +118,13 @@ def test_phase_two_shape_signatures_match_runtime(
         assert list(observation.shape) == observation_spec["shape"]
 
     state_spec = expected["state"]
-    scalar_float_fields = state_spec.get(
-        "scalar_float32_fields",
-        state_spec.get("scalar_network_fields", []),
-    )
     expected_state_fields = {
         *state_spec["scalar_int_fields"],
         *state_spec["device_float32_fields"],
-        *state_spec["agent_float32_fields"],
-        *scalar_float_fields,
+        *state_spec["scalar_float32_fields"],
+        "profile_values",
         "user_state",
+        "network_state",
     }
     assert {field.name for field in fields(state)} == expected_state_fields
 
@@ -89,25 +136,33 @@ def test_phase_two_shape_signatures_match_runtime(
         value = np.asarray(getattr(state, field_name))
         assert value.dtype == np.float32
         assert value.shape == (expected["D"],)
-    for field_name in state_spec["agent_float32_fields"]:
+    for field_name in state_spec["scalar_float32_fields"]:
         value = np.asarray(getattr(state, field_name))
         assert value.dtype == np.float32
-        assert value.shape == (expected["A"],)
-
-    dtype_overrides = state_spec.get("scalar_network_dtypes", {})
-    for field_name in scalar_float_fields:
-        expected_dtype = dtype_overrides.get(
-            field_name,
-            dtype_overrides.get("default", "float32"),
-        )
-        value = np.asarray(getattr(state, field_name))
-        assert value.dtype.name == expected_dtype
         assert value.shape == ()
+
+    profile_spec = state_spec["profile_values"]
+    assert profile_spec["pytree"] == "FrozenDict"
+    assert isinstance(state.profile_values, FrozenDict)
+    actual_profile_paths = {
+        f"{group_name}/{signal_name}"
+        for group_name, signals in state.profile_values.items()
+        for signal_name in signals
+    }
+    assert actual_profile_paths == set(profile_spec["leaves"])
+    for path, leaf_spec in profile_spec["leaves"].items():
+        group_name, signal_name = path.split("/", maxsplit=1)
+        value = np.asarray(state.profile_values[group_name][signal_name])
+        assert value.dtype.name == leaf_spec["dtype"]
+        assert list(value.shape) == leaf_spec["shape"]
 
     user_state_spec = state_spec["user_state"]
     assert user_state_spec["pytree"] == "empty_tuple"
     assert state.user_state == ()
     assert len(jax.tree.leaves(state.user_state)) == user_state_spec["leaves"]
+    network_state_spec = state_spec["network_state"]
+    assert type(state.network_state).__name__ == network_state_spec["type"]
+    assert len(jax.tree.leaves(state.network_state)) == network_state_spec["leaves"]
     assert jax.tree.structure(next_state) == jax.tree.structure(state)
 
     reward_spec = expected["step"]["reward"]

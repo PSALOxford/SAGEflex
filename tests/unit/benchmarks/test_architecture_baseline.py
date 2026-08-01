@@ -108,11 +108,13 @@ def test_runtime_workload_counts_are_parsed_from_trainer_output():
       Episodes Per Batch: 500
       Env Steps Per Update: 96
       Num Primal Steps: 500
+      Agents: 3
     """
 
     required_match = module["_required_match"]
     assert int(required_match(module["BATCH_PATTERN"], "batch", output).group(1)) == 500
     assert int(required_match(module["STEPS_PATTERN"], "steps", output).group(1)) == 96
     assert int(required_match(module["UPDATES_PATTERN"], "updates", output).group(1)) == 500
+    assert int(required_match(module["AGENTS_PATTERN"], "agents", output).group(1)) == 3
     with pytest.raises(RuntimeError, match="missing metric"):
         required_match(module["BATCH_PATTERN"], "missing metric", "")

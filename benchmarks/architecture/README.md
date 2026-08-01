@@ -81,7 +81,54 @@ GPU record also reports its relative JIT, steady-state, throughput, and peak
 allocation changes from the Phase 0 record.
 
 `contracts/phase0_shape_signatures.json` freezes the two-agent HEMS and IEEE13
-distribution-network reset/state/step shapes before the environment protocol
-migration. It remains historical evidence. The accepted `EnvState + TimeStep`
-shapes live separately in `contracts/phase2_shape_signatures.json` and are
-checked against the current runtime.
+distribution-network shapes before the environment-protocol migration.
+`contracts/phase2_shape_signatures.json` records the accepted `EnvState +
+TimeStep` migration and remains historical evidence. The current profile-plan,
+typed-backend, and nested-network-state contract lives in
+`contracts/phase3_shape_signatures.json` and is checked against the runtime by
+`tests/unit/envs/test_phase3_shape_signatures.py`.
+
+## Device-state layout spike
+
+`state_layout_spike.py` is a standalone Phase 3 architecture experiment. It
+steps one degrading-battery batch and one three-layer thermal-store batch under
+three state representations, then reports recursive JAXPR counts, state-tree
+bytes and paths, compile time, execution time, and compiled memory analysis.
+It does not register the example devices in the production environment.
+
+Run candidates in separate processes so their compile measurements do not
+share an in-process compiler cache:
+
+```bash
+for candidate in typed_tuple frozen_tree arrays_plus_extensions; do
+  JAX_PLATFORMS=cpu uv run python \
+    benchmarks/architecture/state_layout_spike.py "$candidate"
+done
+```
+
+The accepted comparison is recorded in
+`state_layout/2026-07-31-cpu.json`, and the decision is explained by
+`docs/architecture/adr/002-device-state-layout.md`.
+
+## Phase 3 component benchmark
+
+`phase3_components.py` measures the accepted frozen state-tree spike, the real
+HEMS `ResolvedProfilePlan` and exact-target gather, and `CopperPlateBackend`
+step/scan costs. It reports logical host-to-device bytes and transfer counts
+from explicit `device_put` calls. Compiler buffer sizes come from JAX memory
+analysis; allocator peaks are marked unavailable when the backend does not
+expose them.
+
+Run a quick structural CPU check with:
+
+```bash
+JAX_PLATFORMS=cpu uv run python -m \
+  benchmarks.architecture.phase3_components --quick --iterations 1
+```
+
+Omit `--quick` for the acceptance-sized component workload. Its copper-plate
+scan reads the Phase 0 full HEMS update shape `(B=500, T=96, A=3)` from the
+checked-in runtime artifact rather than duplicating those dimensions. Component
+numbers explain where time and memory go, but they do not replace a clean-clone
+CPU smoke and GPU `conf/ippo_hems.py` run through `benchmark_runtime.py`. Output
+conforms to `phase3_components.schema.json`.
