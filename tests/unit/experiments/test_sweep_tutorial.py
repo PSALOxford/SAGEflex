@@ -1,0 +1,115 @@
+"""Contract tests for the local validation-selected sweep tutorial."""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from sageflex.experiments.sweep_runner import load_sweep_spec
+from sageflex.experiments.sweeps import Grid
+from sageflex.utils.config_loader import load_config
+
+
+ROOT = Path(__file__).resolve().parents[3]
+BASE_CONFIG = ROOT / "conf" / "ippo_hems_validation_tutorial.py"
+SWEEP_CONFIG = ROOT / "conf" / "sweeps" / "ippo_hems_validation_tutorial.py"
+NOTEBOOK = ROOT / "docs" / "tutorials" / "08_validation_sweep.ipynb"
+
+
+def test_full_tutorial_config_uses_real_episodes_and_local_tracking(monkeypatch):
+    monkeypatch.delenv("SAGEFLEX_TUTORIAL_MODE", raising=False)
+    monkeypatch.delenv("SAGEFLEX_TUTORIAL_TRACKING", raising=False)
+
+    config = load_config(str(BASE_CONFIG))
+
+    assert config.episode_length == 96
+    assert config.num_envstep_per_update == 96
+    assert config.env_kwargs == {"hours": 24.0, "dt": 0.25}
+    assert config.num_primal_steps == 8
+    assert config.chunk_updates == 4
+    assert config.validation_prop == 0.25
+    assert config.test_prop == 0.25
+    assert config.tracking_mode == "disabled"
+    assert config.tracking_entity is None
+
+
+def test_ci_tutorial_config_reduces_only_the_training_workload(monkeypatch):
+    monkeypatch.setenv("SAGEFLEX_TUTORIAL_MODE", "ci")
+    monkeypatch.delenv("SAGEFLEX_TUTORIAL_TRACKING", raising=False)
+
+    config = load_config(str(BASE_CONFIG))
+
+    assert config.episode_length == 8
+    assert config.num_envstep_per_update == 8
+    assert config.env_kwargs == {"hours": 2.0, "dt": 0.25}
+    assert config.num_primal_steps == 1
+    assert config.ppo_epochs == 1
+    assert config.validation_prop == 0.25
+    assert config.test_prop == 0.25
+    assert config.profile_data["path"].endswith("example_device_data")
+
+
+@pytest.mark.parametrize("mode", ("", "fast", "CI", " full"))
+def test_tutorial_config_rejects_unknown_execution_mode(monkeypatch, mode):
+    monkeypatch.setenv("SAGEFLEX_TUTORIAL_MODE", mode)
+
+    with pytest.raises(ValueError, match="must be exactly 'full' or 'ci'"):
+        load_config(str(BASE_CONFIG))
+
+
+def test_tutorial_config_allows_offline_but_rejects_online_tracking(monkeypatch):
+    monkeypatch.setenv("SAGEFLEX_TUTORIAL_MODE", "ci")
+    monkeypatch.setenv("SAGEFLEX_TUTORIAL_TRACKING", "offline")
+
+    offline = load_config(str(BASE_CONFIG))
+
+    assert offline.tracking_mode == "offline"
+    assert offline.tracking_entity == "local-tutorial"
+
+    monkeypatch.setenv("SAGEFLEX_TUTORIAL_TRACKING", "online")
+    with pytest.raises(ValueError, match="must be exactly 'disabled' or 'offline'"):
+        load_config(str(BASE_CONFIG))
+
+
+def test_tutorial_sweep_changes_only_learning_rate():
+    spec = load_sweep_spec(SWEEP_CONFIG)
+
+    assert Path(spec.base_config_path) == BASE_CONFIG
+    assert tuple(spec.parameters) == ("algorithm.learning_rate",)
+    assert spec.parameters["algorithm.learning_rate"] == Grid((3e-4, 1e-3))
+    assert spec.validation_objective == "validation/economic_cost_mean"
+    assert spec.candidate_count == 2
+    assert spec.final_fit_data == "train_only"
+    assert spec.execution == "sequential"
+
+
+def test_nested_sweep_configs_are_not_ignored():
+    ignore_lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+
+    assert "/sweeps/" in ignore_lines
+    assert "sweeps/" not in ignore_lines
+
+
+def test_sweep_notebook_exercises_selection_final_fit_and_local_tracking():
+    notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    code = "\n".join(
+        "".join(cell["source"])
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "code"
+    )
+    prose = "\n".join(
+        "".join(cell["source"])
+        for cell in notebook["cells"]
+        if cell["cell_type"] == "markdown"
+    )
+
+    compile(code, str(NOTEBOOK), "exec")
+    assert "'sageflex'" in code and "'sweep'" in code
+    assert "candidates.jsonl" in code
+    assert "selection.json" in code
+    assert "final_evaluations.json" in code
+    assert "tracking.json" in code
+    assert "SAGEFLEX_TUTORIAL_MODE" in code
+    assert "SAGEFLEX_TUTORIAL_TRACKING" in code
+    assert "sageflex sync" not in code
+    assert "not executed or tested" in prose

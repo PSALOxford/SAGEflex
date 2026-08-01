@@ -209,7 +209,7 @@ __marimo__/
 # wandb results
 wandb/
 runs/
-sweeps/
+/sweeps/
 results/
 outputs/
 models/
