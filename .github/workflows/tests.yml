@@ -5,9 +5,8 @@ on:
     branches: [ main ]
     paths:
     - '.github/workflows/tests.yml'
-    - 'src/train.py'
-    - 'src/test.py'
     - 'src/sageflex/**'
+    - 'benchmarks/epymarl/**'
     - 'conf/**'
     - 'ci/**'
     - 'tests/**'
@@ -19,9 +18,8 @@ on:
     branches: [ main ]
     paths:
     - '.github/workflows/tests.yml'
-    - 'src/train.py'
-    - 'src/test.py'
     - 'src/sageflex/**'
+    - 'benchmarks/epymarl/**'
     - 'conf/**'
     - 'ci/**'
     - 'tests/**'
@@ -59,8 +57,8 @@ jobs:
         retention-days: 14
     - name: Run installed HEMS 2-node smoke training
       run: uv run sageflex train conf/ippo_hems_smoke_2node.py
-    - name: Run legacy-wrapper primal-dual smoke training
-      run: uv run src/train.py --config conf/primal_dual_hems_smoke_2node.py
+    - name: Run installed primal-dual smoke training
+      run: uv run sageflex train conf/primal_dual_hems_smoke_2node.py
 
   notebooks:
     runs-on: ubuntu-latest

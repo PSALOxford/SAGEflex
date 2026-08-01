@@ -15,12 +15,13 @@ ACCEPTED_COMPONENT = (
 
 
 @pytest.fixture(scope="module")
-def component_record():
+def component_record(tmp_path_factory: pytest.TempPathFactory):
     """Compile each component once with small, structurally identical sizes."""
     environment = {
         **os.environ,
         "JAX_PLATFORMS": "cpu",
         "MPLCONFIGDIR": "/tmp/matplotlib",
+        "XDG_CACHE_HOME": str(tmp_path_factory.mktemp("phase3-profile-cache")),
     }
     result = subprocess.run(
         [

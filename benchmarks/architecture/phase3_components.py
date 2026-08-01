@@ -544,8 +544,7 @@ def run(*, quick: bool, iterations: int) -> dict[str, Any]:
         "full_runtime_acceptance": {
             "measured_here": False,
             "required_command": (
-                "benchmark_runtime.py runtime src/train.py "
-                "--config conf/ippo_hems.py"
+                "benchmark_runtime.py runtime conf/ippo_hems.py"
             ),
         },
     }

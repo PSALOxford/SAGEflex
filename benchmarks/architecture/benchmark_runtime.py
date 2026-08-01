@@ -12,7 +12,6 @@ import os
 from pathlib import Path
 import platform
 import re
-import runpy
 import subprocess
 import sys
 import time
@@ -202,20 +201,13 @@ def _measure_runtime(args: argparse.Namespace) -> dict[str, Any]:
         "python",
         *sys.argv,
     ]
-    script_args = list(args.script_args)
-    if script_args[:1] == ["--"]:
-        script_args.pop(0)
-
     start = time.perf_counter()
 
-    old_argv = sys.argv
     tee = _StderrTee(sys.stderr)
-    try:
-        sys.argv = [args.script, *script_args]
-        with contextlib.redirect_stdout(tee):
-            runpy.run_path(args.script, run_name="__main__")
-    finally:
-        sys.argv = old_argv
+    from sageflex.cli import main as sageflex_main
+
+    with contextlib.redirect_stdout(tee):
+        sageflex_main(["train", str(args.config)])
     wall_seconds = time.perf_counter() - start
 
     output = "".join(tee.parts)
@@ -282,14 +274,11 @@ def _build_parser() -> argparse.ArgumentParser:
     import_parser.add_argument("--output", type=Path)
 
     runtime_parser = subparsers.add_parser(
-        "runtime", help="Run a Python training script in-process."
+        "runtime", help="Run one SAGEflex config in-process."
     )
     runtime_parser.add_argument("--device-index", type=int, default=0)
     runtime_parser.add_argument("--output", type=Path)
-    runtime_parser.add_argument(
-        "script", help="Python runner, for example src/train.py"
-    )
-    runtime_parser.add_argument("script_args", nargs=argparse.REMAINDER)
+    runtime_parser.add_argument("config", type=Path, help="Python training config.")
     return parser
 
 

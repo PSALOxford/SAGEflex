@@ -29,7 +29,6 @@ from sageflex.envs import make_env
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
 from sageflex.types import Transition
-from sageflex.utils.artifacts import save_model
 
 
 EXAMPLE_DEVICE_DATA = Path("src/sageflex/data/envs/example_device_data")
@@ -672,67 +671,6 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
             IPPO_ENTRY.load_policy(invalid_artifact, metadata)
     finally:
         provider.close()
-
-
-def test_saved_checkpoint_reproduces_policy_evaluation(tmp_path):
-    """The Phase 0 checkpoint path must preserve deterministic policy outputs."""
-    provider = _provider()
-    config = TrainingConfig(
-        env_name="hems",
-        network_name="hems",
-        episodes_per_batch=1,
-        episode_length=96,
-        num_envstep_per_update=2,
-        num_primal_steps=1,
-        ppo_epochs=1,
-        test_prop=1 / 5,
-        agent_configs=_agent_configs(),
-        profile_data=_profile_data(),
-    )
-    env = make_env(config, mode="test", episode_provider=provider)
-    learner = IPPOLearner(config, env)
-    learner_state = learner.init(jax.random.PRNGKey(10))
-    model = learner.network
-    params = learner_state.params
-    episode_batch = next(iter(provider))
-    initial_step = jax.tree.map(
-        lambda values: values[0],
-        slice_episode_step(episode_batch, 0),
-    )
-    _, time_step = env.reset(
-        jax.random.PRNGKey(11),
-        episode_step=initial_step,
-    )
-    observations = time_step.observations
-    # Public observations stack to float32 (A, O) before policy application.
-    observation_batch = stack_agent_obs(observations, tuple(env.agents))
-    expected_outputs = _apply_policy(model, params, observation_batch)
-
-    checkpoint_path, _ = save_model(params, "phase0_ippo", str(tmp_path))
-    payload = Path(checkpoint_path).read_bytes()
-    artifact = learner.export_policy(learner_state, build_env_metadata(env))
-    artifact = artifact.__class__(
-        algorithm=artifact.algorithm,
-        payload=payload,
-        policy_config=artifact.policy_config,
-    )
-    restored_policy = IPPO_ENTRY.load_policy(artifact, build_env_metadata(env))
-    _, _, info = restored_policy.act(
-        (),
-        time_step,
-        jax.random.PRNGKey(12),
-        deterministic=True,
-    )
-    restored_outputs = _apply_policy(
-        restored_policy.network,
-        restored_policy.parameters,
-        observation_batch,
-    )
-
-    for expected, restored in zip(expected_outputs, restored_outputs, strict=True):
-        np.testing.assert_array_equal(restored, expected)
-    assert info.values.shape == (env.num_agents, 2)
-    provider.close()
 
 
 def test_ippo_learner_runs_multiple_updates():

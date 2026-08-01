@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import runpy
 import subprocess
 import sys
 import tomllib
@@ -240,46 +239,3 @@ def test_public_commands_reject_obsolete_flags(command: str, obsolete_flag: str)
         cli.main([command, "conf/example.py", obsolete_flag, "unused"])
 
     assert exc_info.value.code == 2
-
-
-@pytest.mark.parametrize(
-    ("script_name", "argv", "expected"),
-    [
-        (
-            "train.py",
-            ["train.py", "--config", "conf/example.py"],
-            ["train", "conf/example.py"],
-        ),
-        (
-            "test.py",
-            [
-                "test.py",
-                "--config",
-                "conf/example.py",
-                "--model",
-                "model.msgpack",
-                "--force_random_policy",
-            ],
-            [
-                "evaluate",
-                "conf/example.py",
-                "--model",
-                "model.msgpack",
-                "--force-random-policy",
-            ],
-        ),
-    ],
-)
-def test_legacy_scripts_only_translate_arguments(
-    monkeypatch,
-    script_name: str,
-    argv: list[str],
-    expected: list[str],
-):
-    calls = []
-    monkeypatch.setattr(cli, "main", lambda values: calls.append(values))
-    monkeypatch.setattr(sys, "argv", argv)
-
-    runpy.run_path(str(ROOT / "src" / script_name), run_name="__main__")
-
-    assert calls == [expected]
