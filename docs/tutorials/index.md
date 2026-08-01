@@ -17,8 +17,10 @@ If you are preparing your own dataset, start with [Dataset Authoring Guide](06_d
 | 6 | Parameters, new device, task logic, full step | Tutorials 1–5 | GPU for full convergence | all four extension levels execute |
 | 7 | Reward and raw-margin differentiation | Tutorial 2 | GPU recommended | real certified gradients execute |
 | 8 | Validation-selected local sweep | Tutorial 4 | CPU | selection, final fit, and test execute |
+| 9 | Custom network backend | Tutorial 3 | CPU | custom physics, a real IPPO update, and rollout execute |
+| 10 | Custom algorithm boundary | Tutorial 5 | CPU | custom learner, policy, updates, and visualization execute |
 
-Tutorial 6 defaults to the verified 500-update GPU budget. Tutorials 6–8
+Tutorial 6 defaults to the verified 500-update GPU budget. Tutorials 6–10
 accept only `SAGEFLEX_TUTORIAL_MODE=full` or `ci`; CI selects `ci` explicitly,
 while normal notebook execution remains the full research demonstration.
 
@@ -34,4 +36,6 @@ while normal notebook execution remains the full research demonstration.
 06_dataset_authoring
 07_differentiable_hems
 08_validation_sweep
+09_custom_network_backend
+10_custom_algorithm
 ```
