@@ -646,6 +646,7 @@ def _validate_evaluation(
     label: str,
 ) -> tuple[dict[str, Any], str, str]:
     for name, expected in {
+        "schema_version": "1.0.0",
         "mode": "independent",
         "deterministic": True,
         "information_set": "current_observation",
@@ -1005,12 +1006,6 @@ def _validate_run(
         "final source provenance",
     )
 
-    _require_equal(evaluation.get("schema_version"), "1.0.0", "evaluation schema")
-    _require_equal(evaluation.get("deterministic"), True, "evaluation policy mode")
-    _require_equal(evaluation.get("mode"), "independent", "evaluation reset mode")
-    _require_equal(
-        evaluation.get("evaluation_seeds"), [314159], "evaluation seeds"
-    )
     _validate_all_network_records(evaluation, f"final seed {seed}")
     aggregate, report_sha256, selected_policy_sha256 = _validate_evaluation(
         run_directory,

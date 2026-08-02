@@ -862,6 +862,29 @@ def test_exporter_rejects_unbound_evaluation_protocol(tmp_path):
         _export(bundle)
 
 
+@pytest.mark.parametrize(
+    ("field", "value"),
+    (
+        ("schema_version", "0.9.0"),
+        ("mode", "shared"),
+        ("deterministic", False),
+        ("evaluation_seeds", [1]),
+    ),
+)
+def test_exporter_rejects_invalid_evaluation_contract(tmp_path, field, value):
+    bundle = _make_sweep_bundle(tmp_path)
+    evaluation = (
+        bundle
+        / "final_runs"
+        / "final-candidate-0000-pilot-seed-3"
+        / "evaluation.json"
+    )
+    _mutate_json(evaluation, lambda document: document.update({field: value}))
+
+    with pytest.raises(ValueError, match=rf"evaluation {field} mismatch"):
+        _export(bundle)
+
+
 def test_exporter_rejects_non_test_episode_ids(tmp_path):
     bundle = _make_sweep_bundle(tmp_path)
     evaluation = (
