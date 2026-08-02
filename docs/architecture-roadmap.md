@@ -1,7 +1,8 @@
 # SAGEflex research architecture roadmap
 
-**Status:** active roadmap
-**Last reviewed:** 2026-08-01
+**Status:** repository architecture implementation and verification complete;
+the first versioned release is a normal pending maintainer launch
+**Last reviewed:** 2026-08-02
 **Target:** a widely adopted, research-first JAX platform for multi-agent grid-flexibility experiments
 
 ## Executive decision
@@ -1822,6 +1823,78 @@ Acceptance:
 
 ### Phase 7 — Turn the architecture into an adoptable research product
 
+**Status:** repository implementation and acceptance gates complete and
+independently reviewed on 2026-08-02; the first versioned release remains the
+launch-dependent deliverable. The clean detached CPU quickstart at
+commit `101e78a` compiled in 2.28 seconds, ran 200 IPPO updates in 24.89
+seconds, reduced the mean of its first/last five recorded training costs from
+8.362 to 7.661 GBP, selected validation checkpoint 50 without reading test
+data, and obtained 3.0481 GBP on two held-out test episodes. Its evaluation
+policy digest matches the selected policy bytes and its run bundle contains a
+valid 2325 × 600 `learning.png`.
+
+All ten tutorials execute in reduced CI mode in 227.30 seconds with the NVIDIA
+RTX PRO 5000 Blackwell exposed. This includes real customization training, HEMS
+reward/raw-margin gradients, a validation-selected sweep with isolated local
+artifacts, and executable backend and algorithm extensions. The full CPU suite
+reports 1,264 passing tests in 424.11 seconds and 82% coverage; a separate GPU
+run reports 26
+passing HEMS certificate/learner tests, the CLI GPU smoke completes, Sphinx
+`-E` succeeds with four known non-blocking warnings, and the wheel builds,
+installs into a fresh environment, imports from `site-packages`, and exposes
+the expected CLI.
+
+Tutorial 06 also passes its full four-level, 500-update-per-level run on an
+NVIDIA RTX A6000 (driver 610.43.02) in 224.80 seconds. Its saved first/last-100
+update mean costs fall from 14.476 to 11.536, 19.142 to 16.811, 21.305 to
+18.398, and 21.255 to 18.411 GBP. This is practical end-to-end customization
+evidence, not a multi-seed convergence claim.
+
+The committed {doc}`benchmarks` evidence records CPU and GPU compile time,
+throughput, host/device memory, hardware, runtime, source, data, and exact
+replay commands. The {doc}`science-baselines` page is generated from three
+schema-validated, clean-source GPU records sharing one commit, lockfile, and
+dataset identity. Their three-seed held-out costs are 27.549373 ± 0.230003 GBP
+for HEMS, 921.683852 ± 104.531726 GBP for distribution, and 931.936549 ±
+93.691273 GBP for transmission-distribution. These are practical protocol
+calibrations, not convergence, feasibility, safety, or differentiability
+claims; all recorded constraint outcomes remain visible and only the dedicated
+HEMS fixture is certified.
+
+The `performance evidence` workflow now measures the accepted frozen
+state-layout spike plus the real HEMS profile-gather and network-scan paths at
+quick and acceptance sizes on relevant pull requests, `main` updates, and a
+weekly schedule. Production HEMS state metadata and transfer size are recorded
+separately; the timed state kernel is not presented as a production device
+transition. The workflow validates exact payload scaling and callback-free
+compiled paths, records compilation cost, steady-state throughput, and compiled
+memory, runs an end-to-end CPU update, and retains the raw JSON for 30 days.
+Pull requests interleave two clean base/head acceptance measurements and fail
+only when both repeats show throughput below 75% of base or effective compiled
+memory above 120%; a one-repeat crossing remains explicitly inconclusive. The
+automatic CPU job also executes the full six-case agents/devices/batch matrix
+once, so the manually dispatched CUDA path cannot silently rot. Every report
+states whether data loading, compilation, training, and evaluation are included.
+
+The checked-in `sageflex-hems-scaling-0.1` record from clean commit `1e6f278`
+measures 20 executions per endpoint on one NVIDIA RTX A6000 with driver
+610.43.02. `A=1→8` at `D=32, B=16` changes throughput from 1,076,214 to 746,171
+environment steps/s; `D=4→32` at `A=1, B=16` changes it from 1,074,381 to
+1,036,540; and `B=1→64` at `A=1, D=32` changes it from 40,529 to 4,244,624.
+All cases use `T=32`, exact `float32 (B, P_group=1, T)` compact leaves, the real
+profile gather/device aggregation/network scan, and no host callback. The
+locked runtime has no installed deviations and reports a 16,829,184-byte peak
+JAX allocation. Shared-runner timings remain trend evidence rather than an
+unstable absolute release threshold; formal comparisons use this clean,
+hardware-labelled reference procedure.
+
+Release materials, citation metadata, changelog, templates, newcomer issue
+drafts, and an explicit {doc}`releasing` checklist are ready. This roadmap task
+does not create a version tag, hosted release, package-index upload, real
+authenticated W&B sync, or public issue. Those remain normal explicit
+maintainer actions for the formal launch; verification contains no implicit
+publication step.
+
 **Goal:** make the technical quality visible and easy to experience.
 
 Deliverables:
@@ -2001,7 +2074,8 @@ code once used them.
 
 ## Definition of done for the architecture programme
 
-The programme is complete when all of the following are true:
+The repository architecture implementation is complete when all of the
+following are true:
 
 1. `import sageflex`, `sageflex train`, `sageflex evaluate`,
    `sageflex.load_config`, and `sageflex.build_experiment` are the obvious and
