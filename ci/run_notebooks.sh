@@ -6,5 +6,9 @@ REPO_ROOT="$(dirname "$SCRIPT_DIR")"
 
 export SAGEFLEX_TUTORIAL_MODE=ci
 export SAGEFLEX_TUTORIAL_TRACKING=disabled
+# Never resume a notebook sweep created from a different source identity.
+NOTEBOOK_OUTPUT_ROOT="$(mktemp -d)"
+trap 'rm -rf -- "$NOTEBOOK_OUTPUT_ROOT"' EXIT
+export SAGEFLEX_TUTORIAL_OUTPUT_ROOT="$NOTEBOOK_OUTPUT_ROOT"
 
 uv run --with nbmake pytest --nbmake "$REPO_ROOT/docs/tutorials/" -v --nbmake-timeout=1800

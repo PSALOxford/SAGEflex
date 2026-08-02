@@ -31,3 +31,5 @@ def test_notebook_ci_selects_local_reduced_execution() -> None:
 
     assert "SAGEFLEX_TUTORIAL_MODE=ci" in script
     assert "SAGEFLEX_TUTORIAL_TRACKING=disabled" in script
+    assert "SAGEFLEX_TUTORIAL_OUTPUT_ROOT" in script
+    assert "mktemp -d" in script

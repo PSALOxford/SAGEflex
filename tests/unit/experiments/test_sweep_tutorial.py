@@ -111,6 +111,7 @@ def test_sweep_notebook_exercises_selection_final_fit_and_local_tracking():
     assert "tracking.json" in code
     assert "SAGEFLEX_TUTORIAL_MODE" in code
     assert "SAGEFLEX_TUTORIAL_TRACKING" in code
+    assert "SAGEFLEX_TUTORIAL_OUTPUT_ROOT" in code
     assert "sageflex sync" not in code
     assert "do not contact external services" in prose
     assert "explicit operator action" in prose
