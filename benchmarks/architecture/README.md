@@ -255,6 +255,25 @@ Reference GPU scaling also requires a clean checkout, the locked numerical
 runtime, one visible CUDA device, and the same guarded environment preflight as
 the end-to-end benchmark recorder.
 
+### Checked-in GPU scaling evidence
+
+`scaling/2026-08-02-phase7-gpu-hems.json` records 20 steady executions per
+endpoint from clean commit `1e6f278` on one NVIDIA RTX A6000 with driver
+610.43.02. All six compiled paths contain one `scan`, the profile `gather`, the
+device-to-agent `scatter-add`, and no host callback. Effective compiled memory
+below is argument + output + temporary − alias bytes; the process-wide JAX
+allocator peak was 16,829,184 bytes.
+
+| Scaled axis | Low → high endpoint | JIT seconds | Environment steps/s | Effective bytes |
+|---|---|---:|---:|---:|
+| Agents | `A=1→8`, `D=32, B=16` | 0.257 → 0.245 | 1,076,214 → 746,171 | 24,192 → 26,240 |
+| Devices | `D=4→32`, `A=1, B=16` | 0.146 → 0.146 | 1,074,381 → 1,036,540 | 24,192 → 24,192 |
+| Episode batch | `B=1→64`, `A=1, D=32` | 0.116 → 0.242 | 40,529 → 4,244,624 | 1,952 → 93,312 |
+
+These are controlled reference measurements, not universal performance
+guarantees. In particular, batch scaling changes accelerator occupancy while
+agent and device scaling change the work performed by each environment step.
+
 Run the same matrix directly on one visible GPU:
 
 ```bash
