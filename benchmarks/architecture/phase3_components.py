@@ -56,6 +56,14 @@ QUICK_SIZES = {
     "backend_batch": 2,
     "backend_steps": 3,
 }
+MEASUREMENT_INCLUSIONS = {
+    "data_loading_in_timing": False,
+    "compilation_in_steady_timing": False,
+    "compilation_reported_separately": True,
+    "training_in_timing": False,
+    "evaluation_in_timing": False,
+    "steady_timing": "compiled component execution only",
+}
 
 
 def tree_metrics(tree: Any) -> dict[str, Any]:
@@ -205,17 +213,19 @@ def hems_fixture() -> dict[str, Any]:
         source_ids = {
             group.group: group.source_ids for group in provider.profile_plan.groups
         }
+        shared_by_group = dict(config.profile_data["shared"])
         start = time.perf_counter()
         plan = resolve_profile_plan(
             requirements,
             source_ids_by_group=source_ids,
-            shared_by_group=config.profile_data["shared"],
+            shared_by_group=shared_by_group,
         )
         resolve_seconds = time.perf_counter() - start
         return {
             "state": state,
             "episode_batch": episode_batch,
             "profile_plan": plan,
+            "shared_by_group": shared_by_group,
             "requirement_seconds": requirement_seconds,
             "resolve_seconds": resolve_seconds,
             "num_agents": int(env.num_agents),
@@ -318,6 +328,7 @@ def measure_profile(
 
         return jax.vmap(jax.vmap(gather_one))(step_major)
 
+    histogram = primitives(gather_batch, device_compact)
     expanded, timing = compile_and_time(
         gather_batch,
         (device_compact,),
@@ -359,6 +370,13 @@ def measure_profile(
             "episode_length": T,
             "num_agents": A,
             "num_devices": D,
+            "source_counts_by_group": {
+                group.group: len(group.source_ids) for group in plan.groups
+            },
+            "signals_by_group": {
+                group.group: list(group.signal_names) for group in plan.groups
+            },
+            "shared_by_group": fixture["shared_by_group"],
             "targets_by_group": {
                 group.group: len(group.requirement.targets) for group in plan.groups
             },
@@ -372,6 +390,7 @@ def measure_profile(
         "expansion_scope": "standalone_materialized_targets",
         "host_to_device": transfer,
         "timing": timing,
+        "callbacks": [name for name in histogram if "callback" in name],
         "expanded_values_per_second": (
             target_metrics["elements"] / timing["steady_seconds"]
         ),
@@ -516,6 +535,7 @@ def run(*, quick: bool, iterations: int) -> dict[str, Any]:
         "schema_version": "sageflex-phase3-components-0.1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "measurement_scope": "component_benchmark_not_full_training",
+        "measurement_inclusions": MEASUREMENT_INCLUSIONS,
         "source": _source_metadata(),
         "machine": {
             "platform": platform.platform(),

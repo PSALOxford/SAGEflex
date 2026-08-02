@@ -211,6 +211,62 @@ from explicit `device_put` calls. Compiler buffer sizes come from JAX memory
 analysis; allocator peaks are marked unavailable when the backend does not
 expose them.
 
+The `performance evidence` workflow runs the quick and acceptance component
+sizes on relevant pull requests and `main` updates, and once a week even when
+the source is unchanged. `continuous_performance.py` checks the paired JSON
+records, exact state-payload scaling, callback-free compiled paths, compact
+profile layout, and the full HEMS update shape. It retains compilation time,
+steady-state throughput, compiled-memory analysis, and a one-update CPU runtime
+record as CI artifacts for 30 days. The automatic CPU job also executes all six
+A/D/B scaling cases once, so changes to the scaling runner cannot rely only on
+the manually dispatched GPU job.
+
+Pull requests also measure the acceptance workload in interleaved
+base/head/head/base processes on one runner. `compare_performance.py` fails only
+when both paired measurements show throughput below 75% of base or effective
+compiled memory above 120% of base. A one-off threshold crossing is reported as
+inconclusive and does not block the pull request; JIT time is recorded but is
+not gated on a shared runner. Failed checks still upload their raw JSON.
+
+Shared CI runners are not stable reference machines, so the workflow rejects
+structurally invalid measurements but does not gate on one absolute wall-time
+threshold. Release or paper claims continue to use the clean, hardware-labelled
+reference procedure above; CI artifacts reveal trends that should trigger a
+controlled rerun on the same hardware.
+
+The manual GPU job uses a self-hosted runner labelled `gpu` to measure six HEMS
+endpoints. Each pair changes exactly one dimension: agents `A=1→8` at
+`D=32, B=16`; passive demand devices `D=4→32` at `A=1, B=16`; or episode batch
+`B=1→64` at `A=1, D=32`. Every case keeps `T=32` and compiles the real shared
+profile-plan gather, device-to-agent aggregation, and `CopperPlateBackend` scan.
+Compact inputs are `float32 (B, P_group=1, T)`; gathered tariffs and demand are
+exact-size `float32 (A,)` and `float32 (D,)` values at each step.
+
+The GPU scaling report excludes synthetic profile construction, profile-plan
+resolution, and host-to-device transfer from each timed case. Lowering and
+compilation are reported separately and excluded from steady-state time. The
+steady timer covers only the compiled profile gather, device-to-agent
+aggregation, and network scan; it includes neither learner training nor policy
+evaluation. Throughput uses `environment_step` as its work-item unit, so each
+case contains exactly `B × T` work items. The component and PR-comparison
+reports carry the same explicit
+data-loading, compilation, training, and evaluation inclusion fields.
+Reference GPU scaling also requires a clean checkout, the locked numerical
+runtime, one visible CUDA device, and the same guarded environment preflight as
+the end-to-end benchmark recorder.
+
+Run the same matrix directly on one visible GPU:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 CUDA_CACHE_DISABLE=1 \
+JAX_ENABLE_COMPILATION_CACHE=false \
+uv run --locked --extra cuda12 python -m \
+  benchmarks.architecture.hems_scaling \
+  --accelerator cuda12 \
+  --iterations 20 \
+  --output /tmp/hems-scaling-gpu.json
+```
+
 Run a quick structural CPU check with:
 
 ```bash

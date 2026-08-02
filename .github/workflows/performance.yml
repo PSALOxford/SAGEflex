@@ -1,0 +1,193 @@
+name: performance evidence
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/performance.yml"
+      - "benchmarks/architecture/**"
+      - "conf/ippo_hems*.py"
+      - "src/sageflex/**"
+      - "pyproject.toml"
+      - "uv.lock"
+  pull_request:
+    branches: [main]
+    paths:
+      - ".github/workflows/performance.yml"
+      - "benchmarks/architecture/**"
+      - "conf/ippo_hems*.py"
+      - "src/sageflex/**"
+      - "pyproject.toml"
+      - "uv.lock"
+  schedule:
+    - cron: "17 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      run_gpu_scaling:
+        description: Run the A/D/B matrix on a GPU-labelled self-hosted runner
+        required: true
+        type: boolean
+        default: false
+      gpu_device:
+        description: CUDA device exposed inside the self-hosted runner
+        required: true
+        type: string
+        default: "0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-regression:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the target revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+      - name: Check out the proposed revision
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: head
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - name: Install both locked environments
+        run: |
+          cd base
+          uv sync --locked
+          cd ../head
+          uv sync --locked
+      - name: Measure target and proposed revisions twice
+        env:
+          JAX_ENABLE_COMPILATION_CACHE: "false"
+          JAX_PLATFORMS: cpu
+        run: |
+          cd base
+          uv run --locked python -m benchmarks.architecture.phase3_components \
+            --iterations 10 --output "${RUNNER_TEMP}/base-1.json" > /dev/null
+          cd ../head
+          uv run --locked python -m benchmarks.architecture.phase3_components \
+            --iterations 10 --output "${RUNNER_TEMP}/head-1.json" > /dev/null
+          uv run --locked python -m benchmarks.architecture.phase3_components \
+            --iterations 10 --output "${RUNNER_TEMP}/head-2.json" > /dev/null
+          cd ../base
+          uv run --locked python -m benchmarks.architecture.phase3_components \
+            --iterations 10 --output "${RUNNER_TEMP}/base-2.json" > /dev/null
+      - name: Check for repeated major regressions
+        run: |
+          cd head
+          uv run --locked python benchmarks/architecture/compare_performance.py \
+            "${RUNNER_TEMP}/base-1.json" "${RUNNER_TEMP}/base-2.json" \
+            "${RUNNER_TEMP}/head-1.json" "${RUNNER_TEMP}/head-2.json" \
+            --output "${RUNNER_TEMP}/regression-summary.json"
+      - name: Retain comparison evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: performance-comparison-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/base-1.json
+            ${{ runner.temp }}/base-2.json
+            ${{ runner.temp }}/head-1.json
+            ${{ runner.temp }}/head-2.json
+            ${{ runner.temp }}/regression-summary.json
+          if-no-files-found: error
+          retention-days: 30
+
+  cpu-performance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - name: Install the locked environment
+        run: uv sync --locked
+      - name: Measure quick and acceptance component sizes
+        env:
+          JAX_ENABLE_COMPILATION_CACHE: "false"
+          JAX_PLATFORMS: cpu
+        run: |
+          uv run --locked python -m benchmarks.architecture.phase3_components \
+            --quick --iterations 10 \
+            --output "${RUNNER_TEMP}/components-quick.json"
+          uv run --locked python -m benchmarks.architecture.phase3_components \
+            --iterations 10 --output "${RUNNER_TEMP}/components-acceptance.json"
+          uv run --locked python \
+            benchmarks/architecture/continuous_performance.py \
+            "${RUNNER_TEMP}/components-quick.json" \
+            "${RUNNER_TEMP}/components-acceptance.json" \
+            --output "${RUNNER_TEMP}/performance-summary.json"
+      - name: Check the agents, devices, and batch matrix on CPU
+        env:
+          JAX_ENABLE_COMPILATION_CACHE: "false"
+          JAX_PLATFORMS: cpu
+        run: |
+          uv run --locked python -m benchmarks.architecture.hems_scaling \
+            --accelerator cpu --iterations 1 \
+            --output "${RUNNER_TEMP}/hems-scaling-cpu.json" > /dev/null
+      - name: Measure one end-to-end CPU update
+        env:
+          JAX_ENABLE_COMPILATION_CACHE: "false"
+          JAX_PLATFORMS: cpu
+        run: |
+          uv run --isolated --locked python \
+            benchmarks/architecture/benchmark_runtime.py runtime \
+            --accelerator cpu --profile-cache-state cold \
+            --label "Continuous CPU HEMS smoke" \
+            --output benchmarks/architecture/baselines/ci-cpu-hems.json \
+            conf/ippo_hems_smoke_2node.py
+      - name: Retain raw measurements
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: performance-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/components-quick.json
+            ${{ runner.temp }}/components-acceptance.json
+            ${{ runner.temp }}/performance-summary.json
+            ${{ runner.temp }}/hems-scaling-cpu.json
+            benchmarks/architecture/baselines/ci-cpu-hems.json
+          if-no-files-found: error
+          retention-days: 30
+
+  gpu-scaling:
+    if: github.event_name == 'workflow_dispatch' && inputs.run_gpu_scaling
+    runs-on: [self-hosted, linux, x64, gpu]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd  # v6.0.2
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5.6.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b  # v8.1.0
+      - name: Install the locked CUDA environment
+        run: uv sync --locked --extra cuda12
+      - name: Measure agents, devices, and episode batches
+        env:
+          CUDA_CACHE_DISABLE: "1"
+          CUDA_VISIBLE_DEVICES: ${{ inputs.gpu_device }}
+          JAX_ENABLE_COMPILATION_CACHE: "false"
+          JAX_PLATFORMS: cuda
+        run: |
+          uv run --locked --extra cuda12 python -m \
+            benchmarks.architecture.hems_scaling \
+            --accelerator cuda12 --iterations 20 \
+            --output "${RUNNER_TEMP}/hems-scaling-gpu.json" > /dev/null
+      - name: Retain GPU scaling evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+        with:
+          name: gpu-scaling-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/hems-scaling-gpu.json
+          if-no-files-found: error
+          retention-days: 30

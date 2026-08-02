@@ -51,6 +51,12 @@ def test_phase_three_record_matches_its_schema(component_record):
         schema,
         format_checker=validator_class.FORMAT_CHECKER,
     ).validate(component_record)
+    scope = component_record["measurement_inclusions"]
+    assert scope["data_loading_in_timing"] is False
+    assert scope["compilation_in_steady_timing"] is False
+    assert scope["compilation_reported_separately"] is True
+    assert scope["training_in_timing"] is False
+    assert scope["evaluation_in_timing"] is False
 
 
 def test_accepted_component_has_clean_full_workload_provenance():
