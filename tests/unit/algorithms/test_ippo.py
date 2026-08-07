@@ -698,6 +698,7 @@ def test_ippo_learner_runs_multiple_updates():
     provider.set_split("train")
     env = make_env(config, mode="train", episode_provider=provider)
     trainer = IPPOLearner(config, env)
+    assert trainer.metric_names[0] == "rollout_return_mean"
     np.testing.assert_allclose(
         np.asarray(trainer.agent_constraint_coeffs),
         np.array([1.5, 2.5, 3.5, 4.5, 0.0], dtype=np.float32),
@@ -716,6 +717,11 @@ def test_ippo_learner_runs_multiple_updates():
     history = jnp.stack(metrics)
     assert history.shape == (3, len(trainer.metric_names))
     assert bool(jnp.all(jnp.isfinite(history)))
+    clip_fraction = history[:, trainer.metric_names.index("clip_fraction")]
+    assert bool(jnp.all((clip_fraction >= 0.0) & (clip_fraction <= 1.0)))
+    assert bool(
+        jnp.all(history[:, trainer.metric_names.index("policy_std_mean")] > 0.0)
+    )
     assert int(state.update_count) == 3
     assert len(jax.tree_util.tree_leaves(state.params)) > 0
     provider.close()

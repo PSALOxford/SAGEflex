@@ -13,7 +13,11 @@ import jax.numpy as jnp
 import numpy as np
 from flax import struct
 
-from sageflex.algorithms.api import ControllerContext, Policy
+from sageflex.algorithms.api import (
+    ControllerContext,
+    Policy,
+    align_constraint_weights,
+)
 from sageflex.algorithms.util import (
     episode_next_time_indices,
     slice_episode_step,
@@ -23,6 +27,7 @@ from sageflex.envs.interface import SAGEflexEnv
 
 
 EvaluationMode = Literal["independent", "chronological_carry"]
+ConstraintRegime = Literal["soft", "hard"]
 ScenarioBatchSource = Sequence[ScenarioBatch] | Callable[[], Iterable[ScenarioBatch]]
 
 
@@ -70,7 +75,9 @@ class EpisodeEvaluation:
     timeline_end: int
     manifest_step: int
     step_count: int
+    episode_return: float | None
     economic_cost: float
+    normalized_constraint_violation: float
     terminated: bool
     truncated: bool
     agent_constraints: Mapping[str, EpisodeConstraintKPI]
@@ -84,10 +91,12 @@ class AggregateEvaluation:
 
     episode_count: int
     step_count: int
+    episode_return_mean: float | None
     economic_cost_total: float
     economic_cost_mean: float
     economic_cost_median: float
     economic_cost_std: float
+    normalized_constraint_violation_mean: float
     terminated_count: int
     truncated_count: int
     agent_constraints: Mapping[str, AggregateConstraintKPI]
@@ -110,6 +119,7 @@ class EvaluationResult:
     """Complete multi-seed report returned by :func:`evaluate_policy`."""
 
     mode: EvaluationMode
+    constraint_regime: ConstraintRegime
     deterministic: bool
     information_set: str
     kpi_denominator_policy: str
@@ -130,6 +140,8 @@ class _RolloutStep:
     """Small device-side evaluation record emitted for each transition."""
 
     economic_cost: jax.Array  # float32 scalar
+    return_component: jax.Array  # float32 scalar
+    normalized_constraint_violation: jax.Array  # float32 scalar
     terminated: jax.Array  # bool scalar
     truncated: jax.Array  # bool scalar
     raw_agent_violations: dict[str, jax.Array]  # each float32 (A,)
@@ -288,8 +300,14 @@ def _select_active(active: jax.Array, candidate: Any, previous: Any) -> Any:
     )
 
 
-@lru_cache(maxsize=1)
-def _build_rollout(env: SAGEflexEnv, deterministic: bool):
+@lru_cache(maxsize=16)
+def _build_rollout(
+    env: SAGEflexEnv,
+    deterministic: bool,
+    constraint_regime: ConstraintRegime,
+    agent_constraint_coeffs: tuple[float, ...],
+    global_constraint_coeffs: tuple[float, ...],
+):
     """Compile one episode scan while keeping host metadata outside JAX.
 
     Equivalent Python control flow is: act, step, and record while the episode
@@ -297,6 +315,9 @@ def _build_rollout(env: SAGEflexEnv, deterministic: bool):
     scan rows invalid. This retains one static ``T``-step JAX program without
     allowing filler rows to change policy, physical, or RNG state.
     """
+
+    agent_coeffs = jnp.asarray(agent_constraint_coeffs, dtype=jnp.float32)
+    global_coeffs = jnp.asarray(global_constraint_coeffs, dtype=jnp.float32)
 
     @jax.jit
     def rollout(
@@ -385,6 +406,38 @@ def _build_rollout(env: SAGEflexEnv, deterministic: bool):
                 jnp.sum(candidate_time_step.costs.original_agent)
                 + candidate_time_step.costs.original_global_extra
             ).astype(jnp.float32)
+            base_rewards = jnp.stack(
+                [candidate_time_step.rewards[name] for name in env.agents]
+            )
+            constraint_penalty = jnp.zeros_like(base_rewards)
+            normalized_constraint_violation = jnp.asarray(0.0, dtype=jnp.float32)
+            for index, name in enumerate(env.agent_constraint_names):
+                values = jnp.where(
+                    candidate_time_step.constraints.agent_applicability[name],
+                    candidate_time_step.constraints.normalised_agent_violations[name],
+                    0.0,
+                )
+                constraint_penalty = constraint_penalty + values * agent_coeffs[index]
+                normalized_constraint_violation = (
+                    normalized_constraint_violation
+                    + jnp.sum(values) / env.agent_constraint_denoms[name]
+                )
+            global_penalty = jnp.asarray(0.0, dtype=jnp.float32)
+            for index, name in enumerate(env.global_constraint_names):
+                value = jnp.where(
+                    candidate_time_step.constraints.global_applicability[name],
+                    candidate_time_step.constraints.normalised_global_violations[name],
+                    0.0,
+                )
+                global_penalty = global_penalty + value * global_coeffs[index]
+                normalized_constraint_violation = (
+                    normalized_constraint_violation + value
+                )
+            if constraint_regime == "soft":
+                base_rewards = base_rewards - (
+                    constraint_penalty + global_penalty
+                ) / 1000.0
+            return_component = jnp.mean(base_rewards).astype(jnp.float32)
             solver_telemetry = {
                 name: value
                 for name, value in telemetry.items()
@@ -393,6 +446,8 @@ def _build_rollout(env: SAGEflexEnv, deterministic: bool):
             }
             record = _RolloutStep(
                 economic_cost=economic_cost,
+                return_component=return_component,
+                normalized_constraint_violation=normalized_constraint_violation,
                 terminated=candidate_time_step.terminated,
                 truncated=candidate_time_step.truncated,
                 raw_agent_violations=(
@@ -534,6 +589,7 @@ def _episode_result(
     agent_name_map: Mapping[str, str],
     global_name_map: Mapping[str, str],
     violation_eps: float,
+    constraint_regime: ConstraintRegime,
 ) -> EpisodeEvaluation:
     valid_steps = int(np.count_nonzero(valid))
     if valid_steps == 0:
@@ -556,8 +612,24 @@ def _episode_result(
         timeline_end=metadata.timeline_end,
         manifest_step=metadata.manifest_step,
         step_count=valid_steps,
+        episode_return=(
+            float(
+                np.sum(
+                    np.asarray(records.return_component)[valid],
+                    dtype=np.float64,
+                )
+            )
+            if constraint_regime == "soft"
+            else None
+        ),
         economic_cost=float(
             np.sum(np.asarray(records.economic_cost)[valid], dtype=np.float64)
+        ),
+        normalized_constraint_violation=float(
+            np.sum(
+                np.asarray(records.normalized_constraint_violation)[valid],
+                dtype=np.float64,
+            )
         ),
         terminated=terminated,
         truncated=truncated,
@@ -643,13 +715,30 @@ def _aggregate_episodes(
     costs = np.asarray(
         [episode.economic_cost for episode in episodes], dtype=np.float64
     )
+    episode_returns = [episode.episode_return for episode in episodes]
+    if any(value is None for value in episode_returns) and not all(
+        value is None for value in episode_returns
+    ):
+        raise ValueError("Episode return availability changed between episodes.")
+    normalized_violations = np.asarray(
+        [episode.normalized_constraint_violation for episode in episodes],
+        dtype=np.float64,
+    )
     return AggregateEvaluation(
         episode_count=len(episodes),
         step_count=sum(episode.step_count for episode in episodes),
+        episode_return_mean=(
+            None
+            if episode_returns[0] is None
+            else float(np.mean(np.asarray(episode_returns, dtype=np.float64)))
+        ),
         economic_cost_total=float(np.sum(costs)),
         economic_cost_mean=float(np.mean(costs)),
         economic_cost_median=float(np.median(costs)),
         economic_cost_std=float(np.std(costs)),
+        normalized_constraint_violation_mean=float(
+            np.mean(normalized_violations)
+        ),
         terminated_count=sum(episode.terminated for episode in episodes),
         truncated_count=sum(episode.truncated for episode in episodes),
         agent_constraints=_aggregate_constraints(
@@ -677,6 +766,8 @@ def evaluate_policy(
     information_set: str = "current_observation",
     initial_state_arrays: tuple[jax.Array, ...] | None = None,
     violation_eps: float = 1e-8,
+    constraint_regime: ConstraintRegime = "soft",
+    constraint_coeffs: Mapping[str, float] | None = None,
 ) -> EvaluationResult:
     """Evaluate a Policy over fixed scenarios and independent RNG seeds.
 
@@ -688,6 +779,8 @@ def evaluate_policy(
     """
     if mode not in ("independent", "chronological_carry"):
         raise ValueError("mode must be exactly 'independent' or 'chronological_carry'.")
+    if constraint_regime not in ("soft", "hard"):
+        raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
     if type(deterministic) is not bool:
         raise TypeError("deterministic must be a Python bool.")
     if information_set != "current_observation":
@@ -702,7 +795,28 @@ def evaluate_policy(
 
     seeds = _validate_seeds(evaluation_seeds)
     agent_name_map, global_name_map = _constraint_name_maps(env)
-    rollout = _build_rollout(env, deterministic)
+    coefficients = {} if constraint_coeffs is None else constraint_coeffs
+    if constraint_regime == "hard" and coefficients:
+        raise ValueError("Hard evaluation does not use constraint_coeffs.")
+    constraint_names = (
+        *env.agent_constraint_names,
+        *env.global_constraint_names,
+    )
+    aligned_coefficients = align_constraint_weights(
+        coefficients,
+        constraint_names,
+        field_name="constraint_coeffs",
+    )
+    agent_constraint_count = len(env.agent_constraint_names)
+    agent_coefficients = aligned_coefficients[:agent_constraint_count]
+    global_coefficients = aligned_coefficients[agent_constraint_count:]
+    rollout = _build_rollout(
+        env,
+        deterministic,
+        constraint_regime,
+        agent_coefficients,
+        global_coefficients,
+    )
 
     start_time = time.perf_counter()
     seed_results: list[SeedEvaluation] = []
@@ -787,6 +901,7 @@ def evaluate_policy(
                 agent_name_map=agent_name_map,
                 global_name_map=global_name_map,
                 violation_eps=violation_eps,
+                constraint_regime=constraint_regime,
             )
             current_seed_results.append(episode_result)
             all_episode_results.append(episode_result)
@@ -810,6 +925,7 @@ def evaluate_policy(
 
     return EvaluationResult(
         mode=mode,
+        constraint_regime=constraint_regime,
         deterministic=deterministic,
         information_set=information_set,
         kpi_denominator_policy=(
@@ -830,9 +946,14 @@ def aggregate_metrics(aggregate: AggregateEvaluation) -> dict[str, float]:
         "economic_cost_mean": aggregate.economic_cost_mean,
         "economic_cost_median": aggregate.economic_cost_median,
         "economic_cost_std": aggregate.economic_cost_std,
+        "normalized_constraint_violation_mean": (
+            aggregate.normalized_constraint_violation_mean
+        ),
         "terminated_count": float(aggregate.terminated_count),
         "truncated_count": float(aggregate.truncated_count),
     }
+    if aggregate.episode_return_mean is not None:
+        metrics["episode_return_mean"] = aggregate.episode_return_mean
     for scope, constraints in (
         ("agent", aggregate.agent_constraints),
         ("global", aggregate.global_constraints),

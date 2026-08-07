@@ -2,11 +2,14 @@
 
 config = dict(
     algorithm="ippo",
+    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="discrete",  # 'continuous' or 'discrete'
     action_nbins=5,
     seed=42,
+    selection_strategy="validation",
+    validation_seeds=(101, 202, 303),
     episode_length=96,
     profile_data={
         "path": "../src/sageflex/data/envs/example_device_data",
@@ -23,6 +26,8 @@ config = dict(
     num_primal_steps=100,
     ppo_epochs=80,
     num_minibatches=1,
+    validation_every_chunks=1,
+    validation_prop=2 / 8,
     test_prop=2 / 8,
     constraint_coeffs={
         "soc_step": 50.0,

@@ -21,11 +21,15 @@ constraint_lrs = {
 config = dict(
     algorithm="primal_dual_marl",
     policy_variant="mappo_het",
+    constraint_regime="hard",
+    feasibility_tolerance=1e-3,
     env_name="trans_distnet",
     network_name="ieee13",
     action_type="continuous",
     action_nbins=5,
     seed=11,
+    selection_strategy="final",
+    validation_seeds=(),
     episode_length=96,
     profile_data={
         "path": "../src/sageflex/data/envs/example_device_data",

@@ -21,6 +21,7 @@ from sageflex.algorithms.api import (
     PolicyArtifact,
     PolicyInfo,
     TrainMetrics,
+    align_constraint_weights,
     build_env_metadata,
     validate_capabilities,
 )
@@ -49,6 +50,7 @@ IPPO_CAPABILITIES = AlgorithmCapabilities(
     action_rank=1,
     homogeneous_observations=True,
     homogeneous_actions=True,
+    constraint_regimes=("soft",),
 )
 
 
@@ -112,6 +114,9 @@ class TrainingConfig(BaseTrainingConfig):
 
     algorithm: str = ALGORITHM_NAME
     """Trainer identifier. Always ``"ippo"``."""
+
+    constraint_regime: str | None = "soft"
+    """IPPO uses fixed reward penalties for soft constraints."""
 
     network_name: str = "hems"
     """Environment network to load (e.g. ``"hems"``)."""
@@ -390,13 +395,17 @@ class IPPOLearner:
             + [1.0] * len(self.global_constraint_names),
             dtype=jnp.float32,
         )
+        constraint_coeffs = align_constraint_weights(
+            config.constraint_coeffs,
+            self.all_constraint_names,
+            field_name="constraint_coeffs",
+        )
+        agent_constraint_count = len(self.agent_constraint_names)
         self.agent_constraint_coeffs = jnp.asarray(
-            [config.constraint_coeffs.get(name, 0.0) for name in self.agent_constraint_names],
-            dtype=jnp.float32,
+            constraint_coeffs[:agent_constraint_count], dtype=jnp.float32
         )
         self.global_constraint_coeffs = jnp.asarray(
-            [config.constraint_coeffs.get(name, 0.0) for name in self.global_constraint_names],
-            dtype=jnp.float32,
+            constraint_coeffs[agent_constraint_count:], dtype=jnp.float32
         )
 
         self.is_discrete = self.metadata.action_type == "discrete"
@@ -422,12 +431,22 @@ class IPPOLearner:
             optax.clip_by_global_norm(config.max_grad_norm),
             optimizer,
         )
+        return_metric = (
+            "episode_return_mean"
+            if config.num_envstep_per_update == env.episode_length
+            else "rollout_return_mean"
+        )
         self.metric_names = (
+            return_metric,
             "cost",
+            "normalized_constraint_violation_mean",
             "actor_loss",
             "critic_loss",
             "entropy",
             "ratio",
+            "approx_kl",
+            "clip_fraction",
+            *(("policy_std_mean",) if not self.is_discrete else ()),
             *(f"vio_{name}" for name in self.all_constraint_names),
         )
         self._compiled_learn_chunk = jax.jit(self._learn_chunk)
@@ -513,6 +532,16 @@ class IPPOLearner:
             valid, log_probs - traj_batch.log_prob, 0.0
         )
         ratio = jnp.exp(log_prob_delta)
+        approx_kl = masked_mean((ratio - 1.0) - log_prob_delta, valid)
+        clip_fraction = masked_mean(
+            (jnp.abs(ratio - 1.0) > self.config.clip_eps).astype(jnp.float32),
+            valid,
+        )
+        policy_std_mean = (
+            jnp.mean(jnp.exp(policy_out[2]))
+            if not self.is_discrete
+            else jnp.asarray(0.0, dtype=jnp.float32)
+        )
         loss_actor_1 = ratio * advantages
         loss_actor_2 = jnp.clip(
             ratio,
@@ -531,6 +560,9 @@ class IPPOLearner:
             "critic_loss": value_loss,
             "entropy": entropy,
             "ratio": masked_mean(ratio, valid),
+            "approx_kl": approx_kl,
+            "clip_fraction": clip_fraction,
+            "policy_std_mean": policy_std_mean,
         }
 
     def _init_rollout_state(
@@ -793,6 +825,9 @@ class IPPOLearner:
                 "critic_loss": aux_metrics["critic_loss"].mean(),
                 "entropy": aux_metrics["entropy"].mean(),
                 "ratio": aux_metrics["ratio"].mean(),
+                "approx_kl": aux_metrics["approx_kl"].mean(),
+                "clip_fraction": aux_metrics["clip_fraction"].mean(),
+                "policy_std_mean": aux_metrics["policy_std_mean"].mean(),
                 "valid_minibatch": jnp.asarray(1.0, dtype=jnp.float32),
             }
             return (next_params, next_opt_state), metrics
@@ -805,6 +840,9 @@ class IPPOLearner:
                 "critic_loss": zero,
                 "entropy": zero,
                 "ratio": zero,
+                "approx_kl": zero,
+                "clip_fraction": zero,
+                "policy_std_mean": zero,
                 "valid_minibatch": zero,
             }
             return carry, metrics
@@ -930,6 +968,7 @@ class IPPOLearner:
         )
 
         mean_cost = jnp.mean(jnp.sum(trajectory.info["cost"], axis=0))
+        mean_episode_return = jnp.mean(jnp.sum(trajectory.reward, axis=0))
         mean_violations = jnp.mean(
             jnp.sum(trajectory.info["all_vio"], axis=0),
             axis=0,
@@ -957,13 +996,21 @@ class IPPOLearner:
             update_count=learner_state.update_count
             + jnp.asarray(1, dtype=jnp.int32),
         )
+        learning_metrics = (
+            update_metrics["actor_loss"],
+            update_metrics["critic_loss"],
+            update_metrics["entropy"],
+            update_metrics["ratio"],
+            update_metrics["approx_kl"],
+            update_metrics["clip_fraction"],
+            *((update_metrics["policy_std_mean"],) if not self.is_discrete else ()),
+        )
         base_metrics = jnp.stack(
             (
+                mean_episode_return,
                 mean_cost,
-                update_metrics["actor_loss"],
-                update_metrics["critic_loss"],
-                update_metrics["entropy"],
-                update_metrics["ratio"],
+                jnp.sum(mean_violations),
+                *learning_metrics,
             )
         ).astype(jnp.float32)
         return next_state, TrainMetrics(

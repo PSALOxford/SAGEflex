@@ -15,12 +15,15 @@ SCIENCE_INTENT = {
 
 config = dict(
     algorithm="ippo",
+    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="continuous",
     seed=3,
     split_seed=20260801,
     evaluation_seed=314159,
+    selection_strategy="validation",
+    validation_seeds=(271828, 161803, 577215),
     episode_length=96,
     profile_data={
         "path": "../../src/sageflex/data/envs/example_device_data",
@@ -43,8 +46,6 @@ config = dict(
     validation_every_chunks=2,
     validation_prop=0.25,
     test_prop=0.25,
-    selection_metric="economic_cost_mean",
-    selection_direction="minimize",
     tracking_mode="disabled",
     tracking_entity=None,
     constraint_coeffs={

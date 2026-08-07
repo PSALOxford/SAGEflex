@@ -39,12 +39,13 @@ from .artifacts import (
     _fsync_directory,
     load_checkpoint,
     read_metrics,
+    replace_evaluation_metrics,
     save_checkpoint,
     save_policy_artifact,
     truncate_metrics,
     write_json_document,
 )
-from .evaluator import aggregate_metrics, evaluate_policy
+from .evaluator import EvaluationResult, aggregate_metrics, evaluate_policy
 from .provenance import (
     dataset_provenance,
     environment_document,
@@ -55,7 +56,11 @@ from .provenance import (
     shape_document,
 )
 from .runtime import ExperimentRuntime, build_experiment
-from .tracking import create_tracking_sink
+from .tracking import (
+    TrackingSink,
+    _recorded_evaluation_events,
+    create_tracking_sink,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,6 +76,19 @@ class _RunDocuments:
     source_patch: bytes | None
     local_sources: dict[str, bytes]
     runtime: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _ValidationSelection:
+    """Regime-aware validation evidence for one training step."""
+
+    constraint_regime: str
+    step: int
+    episode_return_mean: float | None
+    economic_cost_mean: float
+    normalized_constraint_violation: float
+    feasibility_tolerance: float | None
+    feasible: bool | None
 
 
 def run_training(
@@ -147,14 +165,14 @@ def _run_training_with_verified_config(
         iterator = runtime.scenarios.batches(
             split="train",
             batch_size=config.episodes_per_batch,
-            seed=config.seed,
+            seed=config.split_seed,
             shuffle=True,
             repeat=True,
         )
         completed_updates = 0
         sample_count = 0
         chunk_count = 0
-        best_validation: tuple[float, int] | None = None
+        best_validation: _ValidationSelection | None = None
         bundle = resume_bundle
         previous_learner_seconds = 0.0
         previous_validation_seconds_including_compile = 0.0
@@ -208,15 +226,15 @@ def _run_training_with_verified_config(
             truncate_metrics(metrics_path, max_step=completed_updates)
             best_validation = _best_validation(
                 read_metrics(metrics_path),
-                config.selection_metric,
-                config.selection_direction,
+                config.constraint_regime,
+                config.feasibility_tolerance,
+                config.validation_seeds,
             )
             if best_validation is not None:
                 _write_validation_selection(
                     bundle,
                     best_validation,
-                    config.selection_metric,
-                    config.selection_direction,
+                    config.validation_seeds,
                 )
             print(f"Resuming {bundle.path} after {completed_updates} updates.")
 
@@ -272,9 +290,16 @@ def _run_training_with_verified_config(
             raise
         try:
             if created_bundle:
+                initial_metric_summary = _metric_dict(
+                    learner.metric_names,
+                    initial_metrics,
+                )
                 tracking.log_chunk(
                     0,
-                    _metric_dict(learner.metric_names, initial_metrics),
+                    _tracking_metric_dict(
+                        config.algorithm,
+                        initial_metric_summary,
+                    ),
                 )
         except BaseException as error:
             try:
@@ -302,6 +327,65 @@ def _run_training_with_verified_config(
         last_checkpoint_update = completed_updates
         failure_stage = "training_loop"
         try:
+            if resume_from is not None and config.selection_strategy == "validation":
+                failure_stage = "validation_tracking_recovery"
+                resumed_records = _validation_records_for_step(
+                    read_metrics(bundle.path / "metrics.jsonl"),
+                    completed_updates,
+                    config.constraint_regime,
+                    config.validation_seeds,
+                )
+                if resumed_records:
+                    _log_validation_tracking(
+                        tracking,
+                        bundle.path,
+                        resumed_records,
+                        constraint_regime=config.constraint_regime,
+                        feasibility_tolerance=config.feasibility_tolerance,
+                    )
+            if config.selection_strategy == "validation":
+                metrics_path = bundle.path / "metrics.jsonl"
+                validation_records = (
+                    read_metrics(metrics_path) if metrics_path.exists() else ()
+                )
+                resumed_boundary = resume_from is not None and (
+                    chunk_count % config.validation_every_chunks == 0
+                    or completed_updates == learner.num_updates
+                )
+                validation_due = (
+                    completed_updates == 0 or resumed_boundary
+                ) and not _validation_step_complete(
+                    validation_records,
+                    completed_updates,
+                    config.constraint_regime,
+                    config.validation_seeds,
+                )
+            else:
+                validation_due = False
+            if validation_due:
+                failure_stage = "validation"
+                validation_state = jax.device_get(learner_state)
+                validation_start = time.perf_counter()
+                try:
+                    validation_result = _evaluate_validation(
+                        runtime,
+                        learner.make_policy(validation_state),
+                        config.validation_seeds,
+                    )
+                finally:
+                    validation_seconds_including_compile_segment += (
+                        time.perf_counter() - validation_start
+                    )
+                best_validation = _publish_validation(
+                    runtime,
+                    learner,
+                    validation_state,
+                    bundle,
+                    tracking,
+                    validation_result,
+                    completed_updates,
+                    best_validation,
+                )
             while completed_updates < learner.num_updates:
                 failure_stage = "training_loop"
                 requested = min(
@@ -345,10 +429,13 @@ def _run_training_with_verified_config(
                         or completed_updates == learner.num_updates
                         or interrupted
                     )
-                    validation_due = config.validation_prop > 0.0 and (
-                        chunk_count % config.validation_every_chunks == 0
-                        or completed_updates == learner.num_updates
-                        or interrupted
+                    validation_due = (
+                        config.selection_strategy == "validation"
+                        and (
+                            chunk_count % config.validation_every_chunks == 0
+                            or completed_updates == learner.num_updates
+                            or interrupted
+                        )
                     )
                     if checkpoint_due or validation_due:
                         host_state, last_metrics = jax.device_get(
@@ -391,9 +478,16 @@ def _run_training_with_verified_config(
                     )
                     last_checkpoint_update = completed_updates
                 failure_stage = "training_tracking"
+                training_metric_summary = _metric_dict(
+                    learner.metric_names,
+                    last_metrics,
+                )
                 tracking.log_chunk(
                     completed_updates,
-                    _metric_dict(learner.metric_names, last_metrics),
+                    _tracking_metric_dict(
+                        config.algorithm,
+                        training_metric_summary,
+                    ),
                 )
                 if validation_due:
                     failure_stage = "validation"
@@ -403,69 +497,22 @@ def _run_training_with_verified_config(
                         validation_result = _evaluate_validation(
                             runtime,
                             learner.make_policy(host_state),
-                            config.evaluation_seed,
+                            config.validation_seeds,
                         )
                     finally:
                         validation_seconds_including_compile_segment += (
                             time.perf_counter() - validation_start
                         )
-                    validation_metrics = aggregate_metrics(validation_result.aggregate)
-                    if config.selection_metric not in validation_metrics:
-                        available = ", ".join(sorted(validation_metrics))
-                        raise ValueError(
-                            "Validation selection metric "
-                            f"{config.selection_metric!r} is unavailable; "
-                            f"available metrics: {available}."
-                        )
-                    score = validation_metrics[config.selection_metric]
-                    improved = best_validation is None or _is_improved(
-                        score,
-                        best_validation[0],
-                        config.selection_direction,
-                    )
-                    if improved:
-                        validation_policy = learner.export_policy(
-                            host_state, runtime.metadata
-                        )
-                        save_policy_artifact(
-                            bundle.path
-                            / "policies"
-                            / f"validation_{completed_updates:08d}.msgpack",
-                            validation_policy,
-                            environment_metadata=(
-                                environment_metadata_document(runtime.metadata)
-                            ),
-                        )
-                    append_metric(
-                        bundle.path / "metrics.jsonl",
-                        MetricRecord(
-                            kind="evaluation",
-                            split="validation",
-                            step=completed_updates,
-                            sample_count=(validation_result.aggregate.step_count),
-                            seed=config.evaluation_seed,
-                            episode_ids=tuple(
-                                episode.source_block_id
-                                for episode in (validation_result.per_seed[0].episodes)
-                            ),
-                            metrics=validation_metrics,
-                            wall_time_seconds=(validation_result.wall_time_seconds),
-                        ),
-                    )
-                    tracking.log_evaluation(
+                    best_validation = _publish_validation(
+                        runtime,
+                        learner,
+                        host_state,
+                        bundle,
+                        tracking,
+                        validation_result,
                         completed_updates,
-                        "validation",
-                        validation_metrics,
-                        seed=config.evaluation_seed,
+                        best_validation,
                     )
-                    if improved:
-                        best_validation = (score, completed_updates)
-                        _write_validation_selection(
-                            bundle,
-                            best_validation,
-                            config.selection_metric,
-                            config.selection_direction,
-                        )
                 _print_metrics(
                     "Training",
                     completed_updates,
@@ -540,12 +587,14 @@ def _run_training_with_verified_config(
                     "completed_updates": completed_updates,
                 },
             )
-            if best_validation is None:
+            if config.selection_strategy == "final":
                 failure_stage = "selection_publication"
                 write_json_document(
                     bundle.path / "selection.json",
                     {
                         "schema_version": "1.0.0",
+                        "strategy": "final",
+                        "constraint_regime": config.constraint_regime,
                         "rule": "final_training_checkpoint",
                         "split": "train",
                         "metric": None,
@@ -553,6 +602,10 @@ def _run_training_with_verified_config(
                         "step": completed_updates,
                         "policy": "policies/final.msgpack",
                     },
+                )
+            elif best_validation is None:
+                raise RuntimeError(
+                    "Validation selection completed without a selected policy."
                 )
 
             failure_stage = "final_metadata"
@@ -584,16 +637,16 @@ def _run_training_with_verified_config(
                 "episode_batch_bytes": runtime.scenarios.episode_batch_bytes,
                 "resumed": resume_from is not None,
                 "selection": (
-                    {
-                        "split": "validation",
-                        "metric": config.selection_metric,
-                        "direction": config.selection_direction,
-                        "score": best_validation[0],
-                        "step": best_validation[1],
-                    }
+                    _validation_selection_document(
+                        best_validation,
+                        config.validation_seeds,
+                        policy=None,
+                    )
                     if best_validation is not None
                     else {
                         "split": "train",
+                        "strategy": "final",
+                        "constraint_regime": config.constraint_regime,
                         "metric": None,
                         "score": None,
                         "step": completed_updates,
@@ -766,15 +819,16 @@ def _verified_config_path(
 def _evaluate_validation(
     runtime: ExperimentRuntime,
     policy: Any,
-    evaluation_seed: int,
-) -> Any:
+    evaluation_seeds: tuple[int, ...],
+) -> EvaluationResult:
     """Evaluate one policy without disturbing the training iterator."""
 
     def scenarios():
+        # The iterator seed is inert when shuffle=False; held-out order is temporal.
         iterator = runtime.scenarios.batches(
             split="validation",
             batch_size=1,
-            seed=evaluation_seed,
+            seed=0,
             shuffle=False,
             repeat=False,
         )
@@ -787,66 +841,391 @@ def _evaluate_validation(
         runtime.env,
         policy,
         scenarios,
-        evaluation_seeds=(evaluation_seed,),
+        evaluation_seeds=evaluation_seeds,
         mode="independent",
         deterministic=True,
+        constraint_regime=runtime.resolved.config.constraint_regime,
+        constraint_coeffs=runtime.resolved.config.constraint_coeffs,
     )
+
+
+def _publish_validation(
+    runtime: ExperimentRuntime,
+    learner: Learner,
+    host_state: Any,
+    bundle: RunBundle,
+    tracking: TrackingSink,
+    result: EvaluationResult,
+    step: int,
+    previous_best: _ValidationSelection | None,
+) -> _ValidationSelection:
+    """Publish validation evidence and apply the configured regime rule."""
+    config = runtime.resolved.config
+    seed_rows = tuple(
+        (seed_result, aggregate_metrics(seed_result.aggregate))
+        for seed_result in result.per_seed
+    )
+    records = tuple(
+        MetricRecord(
+            kind="evaluation",
+            split="validation",
+            step=step,
+            sample_count=seed_result.aggregate.step_count,
+            seed=seed_result.seed,
+            episode_ids=tuple(
+                episode.source_block_id for episode in seed_result.episodes
+            ),
+            metrics=metrics,
+            wall_time_seconds=seed_result.wall_time_seconds,
+        )
+        for seed_result, metrics in seed_rows
+    )
+    candidate = _selection_from_records(
+        records,
+        config.constraint_regime,
+        config.feasibility_tolerance,
+    )
+    improved = previous_best is None or _selection_key(
+        candidate
+    ) < _selection_key(previous_best)
+    if improved:
+        validation_policy = learner.export_policy(host_state, runtime.metadata)
+        save_policy_artifact(
+            bundle.path / "policies" / f"validation_{step:08d}.msgpack",
+            validation_policy,
+            environment_metadata=environment_metadata_document(runtime.metadata),
+        )
+
+    replace_evaluation_metrics(bundle.path / "metrics.jsonl", records)
+    _log_validation_tracking(
+        tracking,
+        bundle.path,
+        records,
+        constraint_regime=config.constraint_regime,
+        feasibility_tolerance=config.feasibility_tolerance,
+    )
+
+    status = "updated" if improved else "kept"
+    if candidate.constraint_regime == "soft":
+        rendered = (
+            f"Validation | step={step} | seeds={len(seed_rows)} | "
+            f"episode_return_mean={candidate.episode_return_mean:.4f} | "
+            f"best={status}"
+        )
+    else:
+        rendered = (
+            f"Validation | step={step} | seeds={len(seed_rows)} | "
+            f"cost={candidate.economic_cost_mean:.4f} | "
+            "violation_worst_seed="
+            f"{candidate.normalized_constraint_violation:.6f} | "
+            f"feasible={candidate.feasible} | best={status}"
+        )
+    print(rendered)
+
+    if not improved:
+        assert previous_best is not None
+        return previous_best
+    _write_validation_selection(
+        bundle,
+        candidate,
+        tuple(seed_result.seed for seed_result, _ in seed_rows),
+    )
+    return candidate
 
 
 def _best_validation(
     records: tuple[MetricRecord, ...],
-    metric: str,
-    direction: str,
-) -> tuple[float, int] | None:
-    candidates = [
-        (record.metrics[metric], record.step)
-        for record in records
-        if record.kind == "evaluation"
-        and record.split == "validation"
-        and metric in record.metrics
-    ]
+    constraint_regime: str,
+    feasibility_tolerance: float | None,
+    validation_seeds: tuple[int, ...],
+) -> _ValidationSelection | None:
+    grouped: dict[int, list[MetricRecord]] = {}
+    for record in records:
+        if (
+            record.kind != "evaluation"
+            or record.split != "validation"
+        ):
+            continue
+        rows = grouped.setdefault(record.step, [])
+        if any(row.seed == record.seed for row in rows):
+            raise ValueError(
+                f"Duplicate validation metric for step={record.step}, "
+                f"seed={record.seed}."
+            )
+        rows.append(record)
+    candidates: list[_ValidationSelection] = []
+    for step, rows in grouped.items():
+        complete_records = _validation_records_for_step(
+            tuple(rows),
+            step,
+            constraint_regime,
+            validation_seeds,
+        )
+        if not complete_records:
+            continue
+        candidates.append(
+            _selection_from_records(
+                complete_records,
+                constraint_regime,
+                feasibility_tolerance,
+            )
+        )
     if not candidates:
         return None
-    if direction == "minimize":
-        return min(candidates, key=lambda item: (item[0], item[1]))
-    if direction == "maximize":
-        return min(candidates, key=lambda item: (-item[0], item[1]))
-    raise ValueError("selection direction must be 'minimize' or 'maximize'.")
+    return min(candidates, key=_selection_key)
 
 
-def _is_improved(value: float, best: float, direction: str) -> bool:
-    if direction == "minimize":
-        return value < best
-    if direction == "maximize":
-        return value > best
-    raise ValueError("selection direction must be 'minimize' or 'maximize'.")
+def _validation_records_for_step(
+    records: tuple[MetricRecord, ...],
+    step: int,
+    constraint_regime: str,
+    validation_seeds: tuple[int, ...],
+) -> tuple[MetricRecord, ...]:
+    required_metrics = {
+        "economic_cost_mean",
+        "normalized_constraint_violation_mean",
+    }
+    if constraint_regime == "soft":
+        required_metrics.add("episode_return_mean")
+    elif constraint_regime != "hard":
+        raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+    by_seed: dict[int, MetricRecord] = {}
+    for record in records:
+        if (
+            record.kind != "evaluation"
+            or record.split != "validation"
+            or record.step != step
+            or not required_metrics.issubset(record.metrics)
+        ):
+            continue
+        if record.seed in by_seed:
+            return ()
+        by_seed[record.seed] = record
+    if set(by_seed) != set(validation_seeds):
+        return ()
+    return tuple(by_seed[seed] for seed in validation_seeds)
+
+
+def _validation_step_complete(
+    records: tuple[MetricRecord, ...],
+    step: int,
+    constraint_regime: str,
+    validation_seeds: tuple[int, ...],
+) -> bool:
+    return bool(
+        _validation_records_for_step(
+            records,
+            step,
+            constraint_regime,
+            validation_seeds,
+        )
+    )
+
+
+def _log_validation_tracking(
+    tracking: TrackingSink,
+    run_directory: Path,
+    records: tuple[MetricRecord, ...],
+    *,
+    constraint_regime: str,
+    feasibility_tolerance: float | None,
+) -> None:
+    """Idempotently mirror only the validation selection summary."""
+    if not records:
+        raise ValueError("Validation metric records cannot be empty.")
+    step = records[0].step
+    if any(record.step != step for record in records):
+        raise ValueError("Validation tracking records must share one step.")
+    existing = _recorded_evaluation_events(
+        run_directory,
+        step=step,
+        split="validation",
+    )
+
+    def already_recorded(
+        *,
+        scope: str,
+        seed: int | None,
+        scalars: Mapping[str, float],
+    ) -> bool:
+        expected = {name: float(value) for name, value in scalars.items()}
+        return any(
+            event["scope"] == scope
+            and event["seed"] == seed
+            and event["scalars"] == expected
+            for event in existing
+        )
+
+    selection = _selection_from_records(
+        records,
+        constraint_regime,
+        feasibility_tolerance,
+    )
+    if selection.constraint_regime == "soft":
+        if selection.episode_return_mean is None:
+            raise ValueError("Soft validation tracking requires episode return.")
+        summary = {
+            "episode_return_mean": selection.episode_return_mean,
+            "economic_cost_mean": selection.economic_cost_mean,
+            "normalized_constraint_violation_mean": (
+                selection.normalized_constraint_violation
+            ),
+        }
+    else:
+        summary = {
+            "economic_cost_mean": selection.economic_cost_mean,
+            "normalized_constraint_violation_worst_seed": (
+                selection.normalized_constraint_violation
+            ),
+            "feasible": 1.0 if selection.feasible else 0.0,
+        }
+    if not already_recorded(scope="aggregate", seed=None, scalars=summary):
+        tracking.log_evaluation(
+            step,
+            "validation",
+            summary,
+            seed=None,
+            scope="aggregate",
+        )
+
+
+def _selection_from_records(
+    records: tuple[MetricRecord, ...],
+    constraint_regime: str,
+    feasibility_tolerance: float | None,
+) -> _ValidationSelection:
+    if not records:
+        raise ValueError("Validation selection requires at least one seed record.")
+    step = records[0].step
+    if any(record.step != step for record in records):
+        raise ValueError("Validation selection records must share one step.")
+    required = {
+        "economic_cost_mean",
+        "normalized_constraint_violation_mean",
+    }
+    if constraint_regime == "soft":
+        required.add("episode_return_mean")
+    elif constraint_regime != "hard":
+        raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+    if any(not required.issubset(record.metrics) for record in records):
+        raise ValueError(
+            f"Validation records for {constraint_regime!r} selection are incomplete."
+        )
+    cost = float(
+        np.mean([record.metrics["economic_cost_mean"] for record in records])
+    )
+    violations = [
+        record.metrics["normalized_constraint_violation_mean"]
+        for record in records
+    ]
+    if constraint_regime == "soft":
+        return _ValidationSelection(
+            constraint_regime="soft",
+            step=step,
+            episode_return_mean=float(
+                np.mean([record.metrics["episode_return_mean"] for record in records])
+            ),
+            economic_cost_mean=cost,
+            normalized_constraint_violation=float(np.mean(violations)),
+            feasibility_tolerance=None,
+            feasible=None,
+        )
+    if feasibility_tolerance is None:
+        raise ValueError("Hard selection requires feasibility_tolerance.")
+    worst_violation = float(max(violations))
+    return _ValidationSelection(
+        constraint_regime="hard",
+        step=step,
+        episode_return_mean=None,
+        economic_cost_mean=cost,
+        normalized_constraint_violation=worst_violation,
+        feasibility_tolerance=feasibility_tolerance,
+        feasible=worst_violation <= feasibility_tolerance,
+    )
+
+
+def _selection_key(selection: _ValidationSelection) -> tuple[float, ...]:
+    if selection.constraint_regime == "soft":
+        if selection.episode_return_mean is None:
+            raise ValueError("Soft selection requires episode return.")
+        return (-selection.episode_return_mean, float(selection.step))
+    if selection.constraint_regime == "hard":
+        feasible_rank = 0.0 if selection.feasible else 1.0
+        if selection.feasible:
+            return (
+                feasible_rank,
+                selection.economic_cost_mean,
+                selection.normalized_constraint_violation,
+                float(selection.step),
+            )
+        return (
+            feasible_rank,
+            selection.normalized_constraint_violation,
+            selection.economic_cost_mean,
+            float(selection.step),
+        )
+    raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
 
 
 def _write_validation_selection(
     bundle: RunBundle,
-    selection: tuple[float, int],
-    metric: str,
-    direction: str,
+    selection: _ValidationSelection,
+    validation_seeds: tuple[int, ...],
 ) -> None:
-    score, step = selection
-    policy = f"policies/validation_{step:08d}.msgpack"
+    policy = f"policies/validation_{selection.step:08d}.msgpack"
     if not (bundle.path / policy).is_file():
         raise FileNotFoundError(
             f"Validation-selected policy is unavailable: {bundle.path / policy}"
         )
     write_json_document(
         bundle.path / "selection.json",
-        {
-            "schema_version": "1.0.0",
-            "rule": f"{direction}_validation_metric",
-            "split": "validation",
-            "metric": metric,
-            "direction": direction,
-            "score": score,
-            "step": step,
-            "policy": policy,
-        },
+        _validation_selection_document(selection, validation_seeds, policy=policy),
     )
+
+
+def _validation_selection_document(
+    selection: _ValidationSelection,
+    validation_seeds: tuple[int, ...],
+    *,
+    policy: str | None,
+) -> dict[str, Any]:
+    document: dict[str, Any] = {
+        "schema_version": "1.0.0",
+        "strategy": "validation",
+        "constraint_regime": selection.constraint_regime,
+        "split": "validation",
+        "validation_seeds": list(validation_seeds),
+        "economic_cost_mean": selection.economic_cost_mean,
+        "normalized_constraint_violation": (
+            selection.normalized_constraint_violation
+        ),
+        "step": selection.step,
+    }
+    if policy is not None:
+        document["policy"] = policy
+    if selection.constraint_regime == "soft":
+        document.update(
+            {
+                "rule": "maximize_episode_return",
+                "metric": "episode_return_mean",
+                "direction": "maximize",
+                "seed_aggregation": "mean",
+                "score": selection.episode_return_mean,
+            }
+        )
+    else:
+        document.update(
+            {
+                "rule": "feasibility_first",
+                "cost_metric": "economic_cost_mean",
+                "violation_metric": "normalized_constraint_violation_mean",
+                "feasibility_tolerance": selection.feasibility_tolerance,
+                "seed_aggregation": {"cost": "mean", "violation": "max"},
+                "feasible": selection.feasible,
+                "score": selection.economic_cost_mean,
+            }
+        )
+    return document
 
 
 def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
@@ -941,6 +1320,7 @@ def _create_bundle(
                 evaluation_action=config.evaluation_seed,
                 evaluation_environment=config.evaluation_seed,
                 independent_run=config.seed,
+                validation=config.validation_seeds,
             ),
             runtime=documents.runtime,
             details={
@@ -1040,6 +1420,41 @@ def _metric_dict(names: tuple[str, ...], values: np.ndarray) -> dict[str, float]
             f"Metric vector has shape {values.shape}, expected {(len(names),)}."
         )
     return {name: float(values[index]) for index, name in enumerate(names)}
+
+
+def _tracking_metric_dict(
+    algorithm: str,
+    metrics: Mapping[str, float],
+) -> dict[str, float]:
+    """Keep W&B training curves focused on outcomes and PPO diagnostics."""
+    ppo_diagnostics = (
+        "actor_loss",
+        "critic_loss",
+        "entropy",
+        "approx_kl",
+        "clip_fraction",
+    )
+    if algorithm == "ippo":
+        names = (
+            "episode_return_mean",
+            "cost",
+            "normalized_constraint_violation_mean",
+            *ppo_diagnostics,
+        )
+    elif algorithm == "primal_dual_marl":
+        names = (
+            "cost",
+            "normalized_constraint_violation_mean",
+            *ppo_diagnostics,
+        )
+    else:
+        return {name: float(value) for name, value in metrics.items()}
+    if "policy_std_mean" in metrics:
+        names = (*names, "policy_std_mean")
+    missing = tuple(name for name in names if name not in metrics)
+    if missing:
+        raise ValueError(f"Training metrics are missing W&B fields: {missing}.")
+    return {name: float(metrics[name]) for name in names}
 
 
 def _unique_ids(values: tuple[int, ...]) -> tuple[int, ...]:

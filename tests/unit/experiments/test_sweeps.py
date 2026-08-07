@@ -58,10 +58,10 @@ def _grid_spec(config: Path, **changes) -> SweepSpec:
             "algorithm.learning_rate": Grid((0.001, 0.01)),
         },
         "train_seeds": (3, 7),
-        "validation_objective": "validation/economic_cost_mean",
+        "constraint_regime": "hard",
+        "feasibility_tolerance": 1.0,
         "seed_aggregation": "mean",
         "min_successful_seeds": 2,
-        "direction": "minimize",
         "candidate_count": 4,
         "sampler_seed": 19,
         "execution": "sequential",
@@ -81,6 +81,8 @@ def _successful_child(root: Path, values: list[tuple[dict, int]]):
         return ChildRunResult(
             str(run_dir),
             1.0,
+            0.0,
+            True,
             RUN_IDENTITY,
             DATASET_FINGERPRINT,
             CONFIG_FINGERPRINT,
@@ -104,6 +106,8 @@ def _gpu_child(config_path, overrides, seed, device):
     return ChildRunResult(
         str(run_dir),
         float(seed),
+        0.0,
+        True,
         RUN_IDENTITY,
         DATASET_FINGERPRINT,
         CONFIG_FINGERPRINT,
@@ -166,10 +170,10 @@ def test_random_candidates_and_sampler_state_are_reproducible(
             "algorithm.learning_rate": LogUniform(1e-5, 1e-3),
         },
         train_seeds=(1,),
-        validation_objective="validation/economic_cost_mean",
+        constraint_regime="hard",
+        feasibility_tolerance=1.0,
         seed_aggregation="mean",
         min_successful_seeds=1,
-        direction="maximize",
         candidate_count=5,
         sampler_seed=123,
         execution="sequential",
@@ -249,6 +253,8 @@ def test_pruned_children_are_recorded_and_excluded_from_aggregation(
         return ChildRunResult(
             str(run_dir),
             float(hidden_dim + seed),
+            0.0,
+            True,
             RUN_IDENTITY,
             DATASET_FINGERPRINT,
             CONFIG_FINGERPRINT,
@@ -454,6 +460,8 @@ def test_resume_skips_completed_children_and_rejects_identity_changes(
         return ChildRunResult(
             str(run_dir),
             float(seed),
+            0.0,
+            True,
             RUN_IDENTITY,
             DATASET_FINGERPRINT,
             CONFIG_FINGERPRINT,
@@ -521,6 +529,8 @@ def test_sweep_rejects_dataset_or_resolved_config_drift_across_seeds(
         return ChildRunResult(
             str(run_dir),
             float(seed),
+            0.0,
+            True,
             RUN_IDENTITY,
             DATASET_FINGERPRINT if seed == 1 else "d" * 64,
             CONFIG_FINGERPRINT,
@@ -537,6 +547,8 @@ def test_sweep_rejects_dataset_or_resolved_config_drift_across_seeds(
         return ChildRunResult(
             str(run_dir),
             float(seed),
+            0.0,
+            True,
             RUN_IDENTITY,
             DATASET_FINGERPRINT,
             CONFIG_FINGERPRINT if seed == 1 else "f" * 64,
@@ -575,6 +587,8 @@ def test_failures_and_minimum_seed_count_control_median_selection(
         return ChildRunResult(
             str(run_dir),
             float(hidden_dim + seed),
+            0.0,
+            True,
             RUN_IDENTITY,
             DATASET_FINGERPRINT,
             CONFIG_FINGERPRINT,
@@ -623,6 +637,8 @@ def test_test_callback_runs_only_after_validation_selection_is_locked(
         return ChildRunResult(
             str(run_dir),
             float(hidden_dim),
+            0.0,
+            True,
             RUN_IDENTITY,
             DATASET_FINGERPRINT,
             CONFIG_FINGERPRINT,
@@ -723,10 +739,10 @@ def test_one_process_per_gpu_uses_fixed_visible_device_assignment(
         base_config_path=str(config),
         parameters={"algorithm.hidden_dim": Grid((8,))},
         train_seeds=(0, 1, 2, 3),
-        validation_objective="validation/economic_cost_mean",
+        constraint_regime="hard",
+        feasibility_tolerance=1.0,
         seed_aggregation="mean",
         min_successful_seeds=4,
-        direction="minimize",
         candidate_count=1,
         sampler_seed=0,
         execution="one-process-per-gpu",
@@ -750,19 +766,13 @@ def test_one_process_per_gpu_uses_fixed_visible_device_assignment(
     ]
 
 
-@pytest.mark.parametrize(
-    "objective",
-    (
-        "validation/",
-        "test/economic_cost",
-        "economic_cost",
-        " validation/economic_cost",
-    ),
-)
-def test_sweep_spec_rejects_non_validation_selection_metrics(
-    tmp_path: Path,
-    objective: str,
-) -> None:
+def test_sweep_spec_rejects_invalid_constraint_protocol(tmp_path: Path) -> None:
     config = _write_config(tmp_path)
-    with pytest.raises(ValueError, match="validation_objective"):
-        _grid_spec(config, validation_objective=objective)
+    with pytest.raises(ValueError, match="constraint_regime"):
+        _grid_spec(config, constraint_regime="penalty")
+    with pytest.raises(ValueError, match="do not accept feasibility_tolerance"):
+        _grid_spec(
+            config,
+            constraint_regime="soft",
+            feasibility_tolerance=1e-3,
+        )

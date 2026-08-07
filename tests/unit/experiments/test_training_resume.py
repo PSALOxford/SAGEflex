@@ -33,6 +33,18 @@ def _config_file(tmp_path: Path) -> Path:
     return path
 
 
+def _validation_config_file(tmp_path: Path) -> Path:
+    path = _config_file(tmp_path)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "config['selection_strategy'] = 'validation'\n"
+            "config['validation_prop'] = 0.25\n"
+            "config['validation_seeds'] = (3, 7)\n"
+            "config['validation_every_chunks'] = 1\n"
+        )
+    return path
+
+
 def _scientific_metrics(run_directory: Path) -> list[dict]:
     return [
         {
@@ -182,6 +194,109 @@ def test_checkpoint_failure_becomes_history_after_successful_resume(
         completed_details["end_to_end_training_seconds"]
         - completed_details["learner_seconds"]
         - completed_details["validation_seconds_including_compile"]
+    )
+
+
+def test_validation_publication_failure_resumes_without_repeating_update_zero(
+    tmp_path, monkeypatch
+) -> None:
+    config = load_config(str(_validation_config_file(tmp_path)))
+    uninterrupted = training.run_training(config)
+    failed_run = tmp_path / "validation_tracking_failure"
+    original_log = training._log_validation_tracking
+    publication_calls = 0
+
+    def fail_first_tracking_publication(*args, **kwargs):
+        nonlocal publication_calls
+        publication_calls += 1
+        if publication_calls == 1:
+            raise RuntimeError("validation tracking interrupted")
+        return original_log(*args, **kwargs)
+
+    monkeypatch.setattr(
+        training,
+        "_log_validation_tracking",
+        fail_first_tracking_publication,
+    )
+    with pytest.raises(RuntimeError, match="validation tracking interrupted"):
+        training.run_training(config, output_directory=failed_run)
+
+    failed_validation = [
+        record
+        for record in read_metrics(failed_run / "metrics.jsonl")
+        if record.split == "validation"
+    ]
+    assert [(record.step, record.seed) for record in failed_validation] == [
+        (0, 3),
+        (0, 7),
+    ]
+
+    monkeypatch.setattr(training, "_log_validation_tracking", original_log)
+    original_evaluate = training._evaluate_validation
+    resumed_evaluations = 0
+
+    def count_resumed_evaluations(*args, **kwargs):
+        nonlocal resumed_evaluations
+        resumed_evaluations += 1
+        return original_evaluate(*args, **kwargs)
+
+    monkeypatch.setattr(
+        training,
+        "_evaluate_validation",
+        count_resumed_evaluations,
+    )
+    resumed = training.run_training(config, resume_from=failed_run)
+
+    assert resumed_evaluations == 2
+    resumed_update_zero = tuple(
+        record
+        for record in read_metrics(resumed.run_dir / "metrics.jsonl")
+        if record.split == "validation" and record.step == 0
+    )
+    assert resumed_update_zero == tuple(failed_validation)
+
+    resumed_metrics = _scientific_metrics(resumed.run_dir)
+    uninterrupted_metrics = _scientific_metrics(uninterrupted.run_dir)
+    assert len(resumed_metrics) == len(uninterrupted_metrics)
+    for resumed_record, uninterrupted_record in zip(
+        resumed_metrics,
+        uninterrupted_metrics,
+        strict=True,
+    ):
+        resumed_values = resumed_record.pop("metrics")
+        uninterrupted_values = uninterrupted_record.pop("metrics")
+        assert resumed_record == uninterrupted_record
+        assert resumed_values == pytest.approx(
+            uninterrupted_values,
+            rel=1e-6,
+            abs=1e-8,
+        )
+
+    resumed_selection = json.loads(
+        (resumed.run_dir / "selection.json").read_text()
+    )
+    uninterrupted_selection = json.loads(
+        (uninterrupted.run_dir / "selection.json").read_text()
+    )
+    resumed_score = resumed_selection.pop("score")
+    uninterrupted_score = uninterrupted_selection.pop("score")
+    resumed_cost = resumed_selection.pop("economic_cost_mean")
+    uninterrupted_cost = uninterrupted_selection.pop("economic_cost_mean")
+    resumed_violation = resumed_selection.pop("normalized_constraint_violation")
+    uninterrupted_violation = uninterrupted_selection.pop(
+        "normalized_constraint_violation"
+    )
+    assert resumed_selection == uninterrupted_selection
+    assert resumed_score == pytest.approx(
+        uninterrupted_score,
+        rel=1e-7,
+        abs=1e-8,
+    )
+    assert resumed_cost == pytest.approx(uninterrupted_cost, rel=1e-7, abs=1e-8)
+    assert resumed_violation == pytest.approx(
+        uninterrupted_violation,
+        rel=1e-7,
+        abs=1e-8,
     )
 
 

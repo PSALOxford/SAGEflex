@@ -81,6 +81,7 @@ class _ToyEnv:
     num_agents = 1
     physical_state_fields = ("physical",)
     agent_constraint_names = ["local_limit"]
+    agent_constraint_denoms = {"local_limit": 1.0}
     global_constraint_names = ["global_limit"]
     agent_constraint_specs = (
         SimpleNamespace(name="local_limit", raw_name="local_limit_kW"),

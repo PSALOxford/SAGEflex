@@ -17,6 +17,7 @@ from sageflex.algorithms.api import (
     PolicyArtifact,
     PolicyInfo,
     TrainMetrics,
+    align_constraint_weights,
     build_env_metadata,
     validate_capabilities,
 )
@@ -34,6 +35,26 @@ STANDARD_CAPABILITIES = AlgorithmCapabilities(
     homogeneous_observations=True,
     homogeneous_actions=True,
 )
+
+
+def test_constraint_weights_are_exact_finite_and_non_negative() -> None:
+    assert align_constraint_weights(
+        {"soc": 2.0},
+        ("soc", "temp"),
+        field_name="constraint_coeffs",
+    ) == (2.0, 0.0)
+    with pytest.raises(ValueError, match="Unknown constraint_coeffs"):
+        align_constraint_weights(
+            {"typo": 1.0},
+            ("soc",),
+            field_name="constraint_coeffs",
+        )
+    with pytest.raises(ValueError, match="finite and non-negative"):
+        align_constraint_weights(
+            {"soc": np.nan},
+            ("soc",),
+            field_name="constraint_coeffs",
+        )
 
 
 def _metadata(

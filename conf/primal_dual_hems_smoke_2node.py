@@ -3,11 +3,15 @@
 config = dict(
     algorithm="primal_dual_marl",
     policy_variant="ippo",
+    constraint_regime="hard",
+    feasibility_tolerance=1e-3,
     env_name="hems",
     network_name="hems",
     action_type="continuous",
     action_nbins=5,
     seed=42,
+    selection_strategy="final",
+    validation_seeds=(),
     episode_length=96,
     data_storage="disk",
     profile_data={

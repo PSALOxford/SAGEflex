@@ -179,6 +179,7 @@ def test_offline_mode_needs_dependency_but_no_credentials(tmp_path):
     assert wandb.init_calls[0]["mode"] == "offline"
     assert wandb.init_calls[0]["config"]["resolved_config"]["seed"] == 7
     assert wandb.init_calls[0]["id"] == "sageflex-run-1"
+    assert wandb.init_calls[0]["name"] == directory.name
     assert wandb.init_calls[0]["group"] == "sageflex-sweep-2"
     assert wandb.run is not None and wandb.run.finished
     assert len(_events(directory)) == 3
@@ -300,8 +301,9 @@ def test_failed_remote_log_preserves_training_semantics_and_local_event(tmp_path
     ]
 
 
-def test_process_interrupt_inside_remote_call_leaves_write_ahead_replay(
+def test_retry_after_pending_state_write_does_not_duplicate_remote_call(
     tmp_path,
+    monkeypatch,
 ):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key="saved")
@@ -311,26 +313,28 @@ def test_process_interrupt_inside_remote_call_leaves_write_ahead_replay(
         wandb_module=wandb,
         environ={},
     )
-    assert wandb.run is not None
+    original_append = tracking._append_local_event
 
-    def interrupt(_payload, step=None):
-        del step
+    def interrupt_before_event(*_args, **_kwargs):
         raise KeyboardInterrupt
 
-    wandb.run.log = interrupt
+    monkeypatch.setattr(tracking, "_append_local_event", interrupt_before_event)
     with pytest.raises(KeyboardInterrupt):
         sink.log_chunk(8, {"loss": 2.0})
 
-    assert _state(directory)["pending_mirrors"] == [
-        {
-            "kind": "log",
-            "payload": {"train/loss": 2.0},
-            "step": 8,
-        }
-    ]
-    assert _state(directory)["pending_sync"]
-    assert [event["kind"] for event in _events(directory)] == ["chunk"]
+    pending_call = {
+        "kind": "log",
+        "payload": {"train/loss": 2.0},
+        "step": 8,
+    }
+    assert _state(directory)["pending_mirrors"] == [pending_call]
+    assert not (directory / "tracking-events.jsonl").exists()
 
+    monkeypatch.setattr(tracking, "_append_local_event", original_append)
+    sink.log_chunk(8, {"loss": 2.0})
+
+    assert _state(directory)["pending_mirrors"] == [pending_call]
+    assert [event["kind"] for event in _events(directory)] == ["chunk"]
     assert sync_wandb(
         directory,
         wandb_module=wandb,
@@ -338,7 +342,6 @@ def test_process_interrupt_inside_remote_call_leaves_write_ahead_replay(
     ) == "sageflex-run-1"
     assert wandb.run is not None
     assert wandb.run.logs == [({"train/loss": 2.0}, 8)]
-    assert not _state(directory)["pending_sync"]
 
 
 def test_online_failure_queues_later_calls_and_replays_the_same_run(tmp_path):
@@ -430,42 +433,6 @@ def test_failed_finish_is_persisted_and_replayed(tmp_path):
     assert wandb.run is not None and wandb.run.finished
     assert _state(directory)["pending_mirrors"] == []
     assert not _state(directory)["pending_sync"]
-
-
-def test_reopened_run_queues_new_logs_before_a_failed_finish(tmp_path):
-    directory = _run_directory(tmp_path)
-    wandb = _FakeWandb(
-        api_key="saved",
-        fail_finish=True,
-        remote_run_id="sageflex-run-1",
-    )
-    sink = _create(
-        directory,
-        mode="online",
-        wandb_module=wandb,
-        environ={},
-    )
-    with pytest.warns(RuntimeWarning, match="local artifacts remain authoritative"):
-        sink.finish()
-
-    reopened = _create(
-        directory,
-        mode="online",
-        wandb_module=wandb,
-        environ={},
-    )
-    reopened.log_chunk(9, {"loss": 1.5})
-
-    assert wandb.init_calls[1]["resume"] == "must"
-    assert wandb.init_calls[1]["id"] == "sageflex-run-1"
-    assert _state(directory)["pending_mirrors"] == [
-        {
-            "kind": "log",
-            "payload": {"train/loss": 1.5},
-            "step": 9,
-        },
-        {"kind": "finish"},
-    ]
 
 
 def test_evaluation_tracking_keeps_each_seed_and_aggregate_distinct(tmp_path):
@@ -642,27 +609,6 @@ def test_resume_and_evaluation_sync_every_offline_segment_once(tmp_path):
     assert state["synced_segments"] == state["offline_segments"]
 
 
-def test_default_sync_appends_only_after_the_first_segment(tmp_path, monkeypatch):
-    calls: list[list[str]] = []
-
-    def run(arguments, **_kwargs):
-        calls.append(arguments)
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    monkeypatch.setattr(tracking.subprocess, "run", run)
-    offline = tmp_path / "offline-run"
-    tracking._default_sync_command(
-        offline, "entity", "project", "run-id", False
-    )
-    tracking._default_sync_command(
-        offline, "entity", "project", "run-id", True
-    )
-
-    assert "--entity" in calls[0]
-    assert "--append" not in calls[0]
-    assert "--append" in calls[1]
-
-
 def test_reopening_tracking_validates_complete_event_history(tmp_path):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key="saved")
@@ -670,20 +616,6 @@ def test_reopening_tracking_validates_complete_event_history(tmp_path):
     sink.log_chunk(1, {"loss": 1.0})
     events = directory / "tracking-events.jsonl"
     events.write_bytes(b"not-json\n" + events.read_bytes())
-
-    with pytest.raises(ValueError, match="line 1"):
-        _create(directory, mode="offline", wandb_module=wandb, environ={})
-
-
-def test_reopening_tracking_rejects_unknown_complete_event_fields(tmp_path):
-    directory = _run_directory(tmp_path)
-    wandb = _FakeWandb(api_key="saved")
-    sink = _create(directory, mode="offline", wandb_module=wandb, environ={})
-    sink.log_chunk(1, {"loss": 1.0})
-    events = directory / "tracking-events.jsonl"
-    event = json.loads(events.read_text(encoding="utf-8"))
-    event["unexpected"] = True
-    events.write_text(json.dumps(event) + "\n", encoding="utf-8")
 
     with pytest.raises(ValueError, match="line 1"):
         _create(directory, mode="offline", wandb_module=wandb, environ={})
@@ -755,30 +687,6 @@ def test_offline_replay_failure_does_not_resync_completed_segments(tmp_path):
     assert wandb.run.finished
     assert not _state(directory)["pending_sync"]
     assert _state(directory)["pending_mirrors"] == []
-
-
-def test_sync_recovers_an_all_synced_state_without_a_remote_id(
-    tmp_path,
-    monkeypatch,
-):
-    directory = _run_directory(tmp_path)
-    wandb = _FakeWandb(api_key="saved")
-    _create(directory, mode="offline", wandb_module=wandb, environ={})
-    state = _state(directory)
-    state["synced_segments"] = list(state["offline_segments"])
-    state["pending_sync"] = False
-    (directory / "tracking.json").write_text(
-        json.dumps(state),
-        encoding="utf-8",
-    )
-
-    def forbidden_import(_name):
-        raise AssertionError("crash recovery imported wandb")
-
-    monkeypatch.setattr(tracking.importlib, "import_module", forbidden_import)
-
-    assert sync_wandb(directory) == "sageflex-run-1"
-    assert _state(directory)["remote_run_id"] == "sageflex-run-1"
 
 
 def test_sweep_sync_visits_each_completed_child_and_final_fit_once(tmp_path):

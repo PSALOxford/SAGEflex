@@ -21,6 +21,7 @@ from sageflex.algorithms.api import (
     PolicyArtifact,
     PolicyInfo,
     TrainMetrics,
+    align_constraint_weights,
     build_env_metadata,
     validate_capabilities,
 )
@@ -50,6 +51,7 @@ PRIMAL_DUAL_CAPABILITIES = AlgorithmCapabilities(
     homogeneous_actions=True,
     uses_global_observation=True,
     max_discrete_action_components=1,
+    constraint_regimes=("hard",),
 )
 
 
@@ -74,15 +76,13 @@ class TrainingConfig(BaseTrainingConfig):
     algorithm: str = ALGORITHM_NAME
     """Trainer identifier. Always ``"primal_dual_marl"``."""
 
+    constraint_regime: str | None = "hard"
+    """Primal-dual learning keeps hard constraints outside the cost objective."""
+
     policy_variant: str = "mappo_het"
     """Critic architecture — ``"ippo"`` (independent critics),
     ``"mappo_homo"`` (single shared global critic), or ``"mappo_het"``
     (shared-weight per-agent critic with device-type one-hot input)."""
-
-    constraint_mode: str = "dual"
-    """How constraint penalties are applied. ``"dual"`` learns Lagrange
-    multipliers via projected subgradient ascent. ``"fixed"`` uses the
-    constant coefficients in ``constraint_coeffs`` throughout training."""
 
     network_name: str = "ieee13"
     """Distribution network to load (e.g. ``"ieee13"``)."""
@@ -105,7 +105,7 @@ class TrainingConfig(BaseTrainingConfig):
     constraint_lrs: dict = field(default_factory=dict)
     """Per-constraint dual variable learning rates, keyed by constraint name.
     Constraints absent from this dict (or with rate ``0.0``) have their
-    multiplier frozen. Only used when ``constraint_mode="dual"``."""
+    multiplier frozen."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,14 +118,7 @@ class PrimalDualPolicyConfig:
 
 
 def get_active_constraint_weights(config: TrainingConfig) -> dict:
-    if config.constraint_mode == "fixed":
-        return dict(config.constraint_coeffs)
-    if config.constraint_mode == "dual":
-        return dict(config.constraint_lrs)
-    raise ValueError(
-        f"Unsupported constraint_mode={config.constraint_mode!r}. "
-        "Expected 'dual' or 'fixed'."
-    )
+    return dict(config.constraint_lrs)
 
 
 def _validate_policy_variant(policy_variant: str) -> str:
@@ -500,12 +493,6 @@ class PrimalDualLearner:
                 f"got {config.algorithm!r}."
             )
         self.policy_variant = _validate_policy_variant(config.policy_variant)
-        self.constraint_mode = config.constraint_mode
-        if self.constraint_mode not in {"dual", "fixed"}:
-            raise ValueError(
-                f"Unsupported constraint_mode={config.constraint_mode!r}. "
-                "Expected 'dual' or 'fixed'."
-            )
         if config.action_type != self.metadata.action_type:
             raise ValueError(
                 "config.action_type must match the built environment: "
@@ -592,16 +579,13 @@ class PrimalDualLearner:
             dtype=jnp.float32,
         )
 
-        # Constraint coefficients aligned to all_constraint_names.
-        coeffs = config.constraint_coeffs
-        self.constraint_coeffs = jnp.array(
-            [coeffs.get(n, 0.0) for n in self.all_constraint_names], dtype=jnp.float32
-        )
-
-        # Learning rates aligned to all_constraint_names.
-        lrs = config.constraint_lrs
         self.lrs = jnp.array(
-            [lrs.get(n, 0.0) for n in self.all_constraint_names], dtype=jnp.float32
+            align_constraint_weights(
+                config.constraint_lrs,
+                self.all_constraint_names,
+                field_name="constraint_lrs",
+            ),
+            dtype=jnp.float32,
         )
 
         self.model = _build_policy_network(self.policy_config, self.metadata)
@@ -612,10 +596,14 @@ class PrimalDualLearner:
         )
         self.metric_names = (
             "cost",
+            "normalized_constraint_violation_mean",
             "actor_loss",
             "critic_loss",
             "entropy",
             "ratio",
+            "approx_kl",
+            "clip_fraction",
+            *(("policy_std_mean",) if self.action_type == "continuous" else ()),
             *(f"vio_{name}" for name in self.all_constraint_names),
             *(f"lam_{name}" for name in self.all_constraint_names),
         )
@@ -631,11 +619,7 @@ class PrimalDualLearner:
             self.device_type_one_hot,
             parameter_key,
         )
-        lambdas = (
-            self.constraint_coeffs
-            if self.constraint_mode == "fixed"
-            else jnp.zeros((self.n_constraints,), dtype=jnp.float32)
-        )
+        lambdas = jnp.zeros((self.n_constraints,), dtype=jnp.float32)
         return PrimalDualLearnerState(
             params=params,
             opt_state=self.tx.init(params),
@@ -1051,6 +1035,19 @@ class PrimalDualLearner:
                 0.0,
             )
             ratio = jnp.exp(log_prob_delta)
+            approx_kl = masked_mean(
+                (ratio - 1.0) - log_prob_delta,
+                valid_mb,
+            )
+            clip_fraction = masked_mean(
+                (jnp.abs(ratio - 1.0) > config.clip_eps).astype(jnp.float32),
+                valid_mb,
+            )
+            policy_std_mean = (
+                masked_mean(jnp.exp(log_stds), valid_mb)
+                if not is_discrete
+                else jnp.asarray(0.0, dtype=jnp.float32)
+            )
             if self.policy_variant == "mappo_homo":
                 adv_mean = masked_mean(adv_mb, valid_mb)
                 adv_variance = masked_mean(
@@ -1097,7 +1094,15 @@ class PrimalDualLearner:
             total_loss = (
                 loss_actor + config.vf_coef * value_loss - config.ent_coef * entropy
             )
-            return total_loss, (loss_actor, value_loss, entropy, mean_ratio)
+            return total_loss, (
+                loss_actor,
+                value_loss,
+                entropy,
+                mean_ratio,
+                approx_kl,
+                clip_fraction,
+                policy_std_mean,
+            )
 
         def _update_minibatch(carry, minibatch):
             (
@@ -1138,7 +1143,7 @@ class PrimalDualLearner:
 
             def skip_update(current):
                 zero = jnp.asarray(0.0, dtype=jnp.float32)
-                return current, (zero, zero, zero, zero, zero, zero)
+                return current, (zero,) * 9
 
             return jax.lax.cond(
                 jnp.any(valid_mb),
@@ -1184,7 +1189,16 @@ class PrimalDualLearner:
             _update_epoch, (params, opt_state), epoch_rngs
         )
         last = jax.tree_util.tree_map(lambda x: x[-1], epoch_metrics)
-        total_loss, actor_loss, critic_loss, entropy, ratio = last
+        (
+            total_loss,
+            actor_loss,
+            critic_loss,
+            entropy,
+            ratio,
+            approx_kl,
+            clip_fraction,
+            policy_std_mean,
+        ) = last
         return (
             final_params,
             final_opt_state,
@@ -1193,12 +1207,13 @@ class PrimalDualLearner:
             critic_loss,
             entropy,
             ratio,
+            approx_kl,
+            clip_fraction,
+            policy_std_mean,
         )
 
     def _dual_update_step(self, lambdas, mean_vios):
         """Apply projected ascent: lambda = max(0, lambda + lr * violation)."""
-        if self.constraint_mode == "fixed":
-            return lambdas
         return jnp.maximum(0.0, lambdas + self.lrs * mean_vios)
 
     def _batch_gae(self, rewards, values, discounts, valid, final_values):
@@ -1273,6 +1288,9 @@ class PrimalDualLearner:
             critic_loss,
             entropy,
             ratio,
+            approx_kl,
+            clip_fraction,
+            policy_std_mean,
         ) = self._ppo_update_epochs(
             learner_state.params,
             learner_state.opt_state,
@@ -1304,8 +1322,21 @@ class PrimalDualLearner:
             rng=next_rng,
             update_count=update_count,
         )
+        learning_metrics = (
+            actor_loss,
+            critic_loss,
+            entropy,
+            ratio,
+            approx_kl,
+            clip_fraction,
+            *((policy_std_mean,) if self.action_type == "continuous" else ()),
+        )
         base_metrics = jnp.stack(
-            (mean_cost, actor_loss, critic_loss, entropy, ratio),
+            (
+                mean_cost,
+                jnp.sum(mean_violations),
+                *learning_metrics,
+            ),
             dtype=jnp.float32,
         )
         metrics = jnp.concatenate(

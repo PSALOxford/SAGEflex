@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 from copy import deepcopy
 from dataclasses import fields
+import math
 from pathlib import Path
 import sys
 from typing import Any, TypeVar
@@ -76,6 +77,17 @@ def _populate_dataclass(
     unknown_fields = sorted(set(raw_config) - field_names)
     if unknown_fields:
         raise ValueError(f"Unknown config fields: {unknown_fields}")
+    if "selection_strategy" not in raw_config:
+        raise ValueError(
+            "config.selection_strategy must be declared explicitly as "
+            "'validation' or 'final'."
+        )
+    entry = get_algorithm(raw_config.get("algorithm"))
+    supported_regimes = entry.capabilities.constraint_regimes
+    if supported_regimes and "constraint_regime" not in raw_config:
+        raise ValueError(
+            "RL configs must declare config.constraint_regime explicitly."
+        )
     values = deepcopy(raw_config)
     agent_configs = values.get("agent_configs")
     if agent_configs is None:
@@ -99,6 +111,15 @@ def _populate_dataclass(
 
     if type(config.episode_length) is not int or config.episode_length < 1:
         raise ValueError("config.episode_length must be a positive integer.")
+    if (
+        config.algorithm == "ippo"
+        and config.num_envstep_per_update != config.episode_length
+    ):
+        raise ValueError(
+            "IPPO run configs require num_envstep_per_update == episode_length: "
+            "each update fresh-resets its scenario, and published training metrics "
+            "represent complete episodes."
+        )
 
     if not isinstance(config.profile_data, dict) or not config.profile_data:
         raise ValueError("config.profile_data must be a non-empty dict.")
@@ -130,11 +151,72 @@ def _populate_dataclass(
             raise ValueError(f"config.{name} must be a positive integer.")
     if type(config.debug_per_update) is not bool:
         raise TypeError("config.debug_per_update must be bool.")
-    if not isinstance(config.selection_metric, str) or not config.selection_metric:
-        raise ValueError("config.selection_metric must be non-empty text.")
-    if config.selection_direction not in {"minimize", "maximize"}:
+    if config.selection_strategy not in {"validation", "final"}:
         raise ValueError(
-            "config.selection_direction must be 'minimize' or 'maximize'."
+            "config.selection_strategy must be 'validation' or 'final'."
+        )
+    if type(config.validation_seeds) is not tuple:
+        raise TypeError("config.validation_seeds must be a tuple of integers.")
+    maximum_seed = 2**32 - 1
+    if any(
+        type(seed) is not int or not 0 <= seed <= maximum_seed
+        for seed in config.validation_seeds
+    ):
+        raise ValueError(
+            "config.validation_seeds must contain integers in the uint32 range."
+        )
+    if len(set(config.validation_seeds)) != len(config.validation_seeds):
+        raise ValueError("config.validation_seeds must be unique.")
+    if config.selection_strategy == "validation":
+        if config.validation_prop <= 0.0:
+            raise ValueError(
+                "config.selection_strategy='validation' requires "
+                "config.validation_prop > 0."
+            )
+        if not config.validation_seeds:
+            raise ValueError(
+                "config.selection_strategy='validation' requires at least one "
+                "config.validation_seeds entry."
+            )
+    elif config.validation_prop != 0.0:
+        raise ValueError(
+            "config.selection_strategy='final' requires config.validation_prop=0."
+        )
+    elif config.validation_seeds:
+        raise ValueError(
+            "config.selection_strategy='final' requires empty "
+            "config.validation_seeds."
+        )
+    if supported_regimes:
+        if config.constraint_regime not in supported_regimes:
+            supported = ", ".join(supported_regimes)
+            raise ValueError(
+                f"algorithm {config.algorithm!r} supports constraint_regime: "
+                f"{supported}."
+            )
+        if config.constraint_regime == "soft":
+            if config.feasibility_tolerance is not None:
+                raise ValueError(
+                    "Soft-constrained RL does not use feasibility_tolerance."
+                )
+        else:
+            if config.constraint_coeffs:
+                raise ValueError(
+                    "Hard-constrained RL does not use constraint_coeffs."
+                )
+            if (
+                isinstance(config.feasibility_tolerance, bool)
+                or not isinstance(config.feasibility_tolerance, (int, float))
+                or not math.isfinite(float(config.feasibility_tolerance))
+                or float(config.feasibility_tolerance) < 0.0
+            ):
+                raise ValueError(
+                    "Hard-constrained RL requires a finite non-negative "
+                    "feasibility_tolerance."
+                )
+    elif config.constraint_regime is not None or config.feasibility_tolerance is not None:
+        raise ValueError(
+            f"algorithm {config.algorithm!r} does not use an RL constraint regime."
         )
     if not isinstance(config.run_root, str) or not config.run_root:
         raise ValueError("config.run_root must be a non-empty string.")

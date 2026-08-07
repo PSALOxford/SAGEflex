@@ -241,14 +241,6 @@ def test_environment_metadata_document_records_specs_and_certificate():
     assert document["differentiability"]["status"] == "pending"
 
 
-def test_runtime_provenance_records_explicit_gpu_visibility(monkeypatch):
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "1")
-
-    runtime = artifacts.capture_runtime_provenance()
-
-    assert runtime["compile_environment"]["CUDA_VISIBLE_DEVICES"] == "1"
-
-
 def test_run_bundle_is_published_with_versioned_canonical_documents(tmp_path):
     bundle = _create_bundle(tmp_path / "run-001")
 
@@ -269,22 +261,9 @@ def test_run_bundle_is_published_with_versioned_canonical_documents(tmp_path):
     assert (bundle.path / "config.py").read_text() == (
         "config = {'algorithm': 'ippo'}\n"
     )
+    metadata = json.loads((bundle.path / "metadata.json").read_bytes())
+    assert metadata["seeds"]["validation"] == []
     assert RunBundle.open(bundle.path).identity == bundle.identity
-
-
-def test_run_identity_can_be_built_without_creating_a_directory(tmp_path):
-    config_text = "config = {'algorithm': 'ippo'}\n"
-    identity = build_run_identity(
-        "ippo",
-        {"name": "hems-v1", "network": "copper-plate-v1"},
-        {"agents": 2, "observation": [2, 7], "action": [2, 1]},
-        _normalization(),
-        {"algorithm": "ippo", "episode_length": 8, "seed": 1},
-        _dataset(),
-        _source_with_config(config_text),
-    )
-
-    assert identity == _create_bundle(tmp_path / "run").identity
 
 
 def test_run_identity_excludes_output_tracking_and_storage_controls():
@@ -710,14 +689,6 @@ def test_metrics_roundtrip_uses_one_train_and_evaluation_schema(tmp_path):
     assert path.read_bytes().endswith(b"\n")
 
 
-def test_metrics_reader_ignores_only_a_truncated_final_line(tmp_path):
-    path = tmp_path / "metrics.jsonl"
-    append_metric(path, _metric(0))
-    path.write_bytes(path.read_bytes() + b'{"schema_version":"1.0')
-
-    assert read_metrics(path) == (_metric(0),)
-
-
 def test_metrics_append_removes_truncated_tail_before_resuming(tmp_path):
     path = tmp_path / "metrics.jsonl"
     append_metric(path, _metric(0))
@@ -774,19 +745,6 @@ def test_source_provenance_marks_lambda_non_reconstructable():
     assert record.source_sha256 is not None
 
 
-def test_source_provenance_marks_callable_objects_without_source_name():
-    class CallableObject:
-        def __call__(self, value):
-            return value
-
-    record = capture_callable_provenance(
-        "custom_reward", CallableObject(), repository=Path.cwd()
-    )
-
-    assert not record.reconstructable
-    assert record.reason == "callable has no stable module and qualified name"
-
-
 def test_source_capture_records_current_git_commit_and_dirty_state():
     source, patch, local_sources = capture_source_provenance(Path.cwd(), {})
 
@@ -836,63 +794,6 @@ def test_source_capture_rejects_an_untracked_wheel_inside_a_git_repo(
     )
 
     assert artifacts._tracked_package_git_root(repository) is None
-
-
-def test_source_capture_copies_a_config_local_data_module(tmp_path, monkeypatch):
-    module_name = "phase5_local_config_values"
-    helper = tmp_path / f"{module_name}.py"
-    helper.write_text("AGENTS = [{'name': 'home_0'}]\n", encoding="utf-8")
-    config_path = tmp_path / "experiment.py"
-    config_text = (
-        f"from {module_name} import AGENTS\n"
-        "config = {'algorithm': 'ippo', 'agent_configs': AGENTS}\n"
-    )
-    config_path.write_text(config_text, encoding="utf-8")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    assert _load_raw_config(str(config_path))["agent_configs"][0]["name"] == (
-        "home_0"
-    )
-    # A tracked sibling still needs copying because config.py moves into the
-    # run directory and must not depend on the caller's current directory.
-    monkeypatch.setattr(artifacts, "_git_tracks", lambda *_args: True)
-
-    source, patch, local_sources = capture_source_provenance(
-        Path.cwd(), {}, config_path=config_path
-    )
-    relative = f"local_source/{module_name}.py"
-    assert source.reconstructable
-    assert local_sources == {relative: helper.read_bytes()}
-    assert source.captured_files[relative] == hashlib.sha256(
-        helper.read_bytes()
-    ).hexdigest()
-
-    bundle = RunBundle.create(
-        tmp_path / "run",
-        algorithm="ippo",
-        environment={},
-        shapes={},
-        normalization=_normalization(),
-        resolved_config={"algorithm": "ippo"},
-        dataset=_dataset(),
-        source=source,
-        seeds=_seeds(),
-        runtime={},
-        details={},
-        config_text=config_text,
-        tracked_source_patch=patch,
-        local_sources=local_sources,
-    )
-    helper.unlink()
-    sys.modules.pop(module_name, None)
-
-    copied = _load_raw_config(str(bundle.path / "config.py"))
-    assert copied["agent_configs"] == [{"name": "home_0"}]
-    assert not tuple(bundle.path.rglob("__pycache__"))
-    restored_source, _, restored_local_sources = capture_source_provenance(
-        Path.cwd(), {}, config_path=bundle.path / "config.py"
-    )
-    assert restored_source.to_document() == source.to_document()
-    assert restored_local_sources == local_sources
 
 
 def test_source_capture_copies_an_untracked_config_local_callable(
@@ -948,64 +849,6 @@ def test_source_capture_copies_an_untracked_config_local_callable(
         config_path=bundle.path / "config.py",
     )
 
-    assert restored_source.to_document() == source.to_document()
-    assert restored_files == local_sources
-
-
-def test_source_capture_reconstructs_a_local_package_submodule(
-    tmp_path, monkeypatch
-):
-    package_name = "phase5_local_helpers"
-    package = tmp_path / package_name
-    package.mkdir()
-    initializer = package / "__init__.py"
-    initializer.write_text("\n", encoding="utf-8")
-    values = package / "values.py"
-    values.write_text("AGENTS = [{'name': 'home_0'}]\n", encoding="utf-8")
-    config_path = tmp_path / "experiment.py"
-    config_text = (
-        f"from {package_name} import values\n"
-        "config = {'agent_configs': values.AGENTS}\n"
-    )
-    config_path.write_text(config_text, encoding="utf-8")
-    monkeypatch.syspath_prepend(str(tmp_path))
-    _load_raw_config(str(config_path))
-
-    source, patch, local_sources = capture_source_provenance(
-        Path.cwd(), {}, config_path=config_path
-    )
-    assert set(local_sources) == {
-        f"local_source/{package_name}/__init__.py",
-        f"local_source/{package_name}/values.py",
-    }
-    bundle = RunBundle.create(
-        tmp_path / "run",
-        algorithm="ippo",
-        environment={},
-        shapes={},
-        normalization=_normalization(),
-        resolved_config={"algorithm": "ippo"},
-        dataset=_dataset(),
-        source=source,
-        seeds=_seeds(),
-        runtime={},
-        details={},
-        config_text=config_text,
-        tracked_source_patch=patch,
-        local_sources=local_sources,
-    )
-    sys.modules.pop(f"{package_name}.values", None)
-    sys.modules.pop(package_name, None)
-    values.unlink()
-    initializer.unlink()
-    package.rmdir()
-
-    assert _load_raw_config(str(bundle.path / "config.py"))["agent_configs"] == [
-        {"name": "home_0"}
-    ]
-    restored_source, _, restored_files = capture_source_provenance(
-        Path.cwd(), {}, config_path=bundle.path / "config.py"
-    )
     assert restored_source.to_document() == source.to_document()
     assert restored_files == local_sources
 

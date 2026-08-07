@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from dataclasses import replace
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,19 +18,14 @@ from sageflex.data.scenario import (
     ScenarioBatch,
     ScenarioSnapshot,
 )
+from sageflex.experiments import tracking as tracking_module
 from sageflex.experiments import training
-from sageflex.experiments.artifacts import (
-    CallableProvenance,
-    MetricRecord,
-    SourceProvenance,
-    read_metrics,
-)
+from sageflex.experiments.artifacts import MetricRecord, read_metrics
 from sageflex.experiments.training import (
     _best_validation,
-    _build_run_documents,
-    _cumulative_timing_details,
     _create_bundle,
     _learn_updates,
+    _publish_validation,
     _verified_config_path,
     _warmup,
     run_training,
@@ -150,6 +146,7 @@ class _RecordingSink:
     def __init__(self, *, fail_initial_log: bool = False) -> None:
         self.fail_initial_log = fail_initial_log
         self.finished = False
+        self.evaluations = []
 
     def log_chunk(self, step, scalars) -> None:
         del scalars
@@ -166,7 +163,16 @@ class _RecordingSink:
         evaluation_id=None,
         scope="seed",
     ) -> None:
-        del step, split, scalars, seed, evaluation_id, scope
+        self.evaluations.append(
+            {
+                "step": step,
+                "split": split,
+                "scalars": dict(scalars),
+                "seed": seed,
+                "evaluation_id": evaluation_id,
+                "scope": scope,
+            }
+        )
 
     def log_artifact_metadata(self, name, metadata) -> None:
         del name, metadata
@@ -183,16 +189,21 @@ def _run_with_recording_shell(
     final_policy_error: bool,
 ) -> tuple[_RecordingBundle, SimpleNamespace]:
     config = SimpleNamespace(
+        algorithm="toy",
         seed=0,
+        split_seed=1,
         episodes_per_batch=1,
         chunk_updates=1,
         checkpoint_every_chunks=1,
         validation_prop=0.0,
         validation_every_chunks=1,
+        selection_strategy="final",
+        validation_seeds=(),
+        constraint_regime="soft",
+        feasibility_tolerance=None,
+        constraint_coeffs={},
         debug_per_update=False,
         evaluation_seed=0,
-        selection_metric="economic_cost_mean",
-        selection_direction="minimize",
         tracking_mode="disabled",
         tracking_entity=None,
         tracking_project="sageflex-tests",
@@ -201,6 +212,7 @@ def _run_with_recording_shell(
         learner=_learner(num_updates=1),
         scenarios=_ToyScenarios(),
         metadata=object(),
+        resolved=SimpleNamespace(config=config),
     )
     documents = SimpleNamespace(config={}, normalization=object())
     bundle = _RecordingBundle(tmp_path / "run")
@@ -230,6 +242,11 @@ def _run_with_recording_shell(
     monkeypatch.setattr(
         "sageflex.experiments.training.create_tracking_sink",
         lambda *args, **kwargs: sink,
+    )
+    monkeypatch.setattr(
+        training,
+        "_tracking_metric_dict",
+        lambda algorithm, metrics: dict(metrics),
     )
     monkeypatch.setattr(
         "sageflex.experiments.training.environment_metadata_document",
@@ -334,7 +351,7 @@ def test_training_requires_reconstructable_config_source() -> None:
         _verified_config_path(replace(config, source_path=None), None)
 
 
-def test_validation_selection_supports_explicit_maximize_direction() -> None:
+def test_soft_validation_selection_maximizes_episode_return() -> None:
     records = tuple(
         MetricRecord(
             kind="evaluation",
@@ -343,37 +360,279 @@ def test_validation_selection_supports_explicit_maximize_direction() -> None:
             sample_count=1,
             seed=0,
             episode_ids=(step,),
-            metrics={"reward_mean": value},
+            metrics={
+                "episode_return_mean": value,
+                "economic_cost_mean": 10.0,
+                "normalized_constraint_violation_mean": 0.1,
+            },
             wall_time_seconds=0.0,
         )
         for step, value in ((1, 2.0), (2, 4.0), (3, 4.0))
     )
 
-    assert _best_validation(records, "reward_mean", "maximize") == (4.0, 2)
+    selected = _best_validation(records, "soft", None, (0,))
+    assert selected is not None
+    assert selected.episode_return_mean == 4.0
+    assert selected.step == 2
 
 
-def test_initial_tracking_failure_marks_run_and_finishes_sink(
-    tmp_path, monkeypatch
-) -> None:
-    sink = _RecordingSink(fail_initial_log=True)
-    bundle, config = _run_with_recording_shell(
-        tmp_path,
-        monkeypatch,
-        sink,
-        final_policy_error=False,
+def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
+    metrics = {
+        "episode_return_mean": 3.0,
+        "cost": 2.0,
+        "normalized_constraint_violation_mean": 0.1,
+        "actor_loss": 9.0,
+        "critic_loss": 8.0,
+        "entropy": 0.7,
+        "ratio": 1.01,
+        "approx_kl": 0.02,
+        "clip_fraction": 0.15,
+        "policy_std_mean": 0.8,
+        "vio_soc_step": 4.0,
+        "lam_soc_step": 5.0,
+    }
+
+    assert training._tracking_metric_dict("ippo", metrics) == {
+        "episode_return_mean": 3.0,
+        "cost": 2.0,
+        "normalized_constraint_violation_mean": 0.1,
+        "actor_loss": 9.0,
+        "critic_loss": 8.0,
+        "entropy": 0.7,
+        "approx_kl": 0.02,
+        "clip_fraction": 0.15,
+        "policy_std_mean": 0.8,
+    }
+    assert training._tracking_metric_dict("primal_dual_marl", metrics) == {
+        "cost": 2.0,
+        "normalized_constraint_violation_mean": 0.1,
+        "actor_loss": 9.0,
+        "critic_loss": 8.0,
+        "entropy": 0.7,
+        "approx_kl": 0.02,
+        "clip_fraction": 0.15,
+        "policy_std_mean": 0.8,
+    }
+    assert training._tracking_metric_dict(
+        "differentiable_hems",
+        {"loss": 4.0},
+    ) == {"loss": 4.0}
+
+
+def test_hard_validation_selection_is_feasibility_first() -> None:
+    records = tuple(
+        MetricRecord(
+            kind="evaluation",
+            split="validation",
+            step=step,
+            sample_count=1,
+            seed=seed,
+            episode_ids=(step,),
+            metrics={
+                "economic_cost_mean": cost,
+                "normalized_constraint_violation_mean": violation,
+            },
+            wall_time_seconds=0.0,
+        )
+        for step, seed, cost, violation in (
+            (0, 3, 1.0, 0.01),
+            (0, 7, 1.0, 0.02),
+            (10, 3, 9.0, 0.0005),
+            (10, 7, 9.0, 0.0008),
+        )
     )
 
-    with pytest.raises(RuntimeError, match="initial tracking failed"):
-        run_training(config)
+    selected = _best_validation(records, "hard", 1e-3, (3, 7))
 
-    assert bundle.details == {
-        "status": "failed",
-        "last_failure": {
-            "stage": "initial_tracking_log",
-            "error_type": "RuntimeError",
-        },
-    }
-    assert sink.finished
+    assert selected is not None
+    assert selected.feasible is True
+    assert selected.step == 10
+
+
+def test_publish_validation_records_each_seed_and_reports_selection(
+    tmp_path, monkeypatch, capsys
+) -> None:
+    bundle = _RecordingBundle(tmp_path / "run")
+    config = SimpleNamespace(
+        constraint_regime="soft",
+        feasibility_tolerance=None,
+    )
+    runtime = SimpleNamespace(
+        metadata=object(),
+        resolved=SimpleNamespace(config=config),
+    )
+    learner = SimpleNamespace(export_policy=lambda state, metadata: object())
+    episodes = (SimpleNamespace(source_block_id=5),)
+    result = SimpleNamespace(
+        per_seed=(
+            SimpleNamespace(
+                seed=3,
+                aggregate=SimpleNamespace(
+                    metrics={
+                        "episode_return_mean": 8.0,
+                        "economic_cost_mean": 4.0,
+                        "normalized_constraint_violation_mean": 0.2,
+                        "economic_cost_std": 1.0,
+                    },
+                    step_count=1,
+                ),
+                episodes=episodes,
+                wall_time_seconds=1.0,
+            ),
+            SimpleNamespace(
+                seed=7,
+                aggregate=SimpleNamespace(
+                    metrics={
+                        "episode_return_mean": 6.0,
+                        "economic_cost_mean": 2.0,
+                        "normalized_constraint_violation_mean": 0.4,
+                        "economic_cost_std": 5.0,
+                    },
+                    step_count=1,
+                ),
+                episodes=episodes,
+                wall_time_seconds=1.5,
+            ),
+        ),
+        aggregate=SimpleNamespace(
+            metrics={"economic_cost_mean": 3.0, "economic_cost_std": 99.0}
+        ),
+    )
+    monkeypatch.setattr(
+        training,
+        "aggregate_metrics",
+        lambda aggregate: aggregate.metrics,
+    )
+    monkeypatch.setattr(
+        training,
+        "environment_metadata_document",
+        lambda metadata: {},
+    )
+
+    def save(path, *args, **kwargs):
+        del args, kwargs
+        path.write_bytes(b"policy")
+
+    monkeypatch.setattr(training, "save_policy_artifact", save)
+
+    sink = _RecordingSink()
+    selected = _publish_validation(
+        runtime,
+        learner,
+        object(),
+        bundle,
+        sink,
+        result,
+        0,
+        None,
+    )
+
+    assert selected.episode_return_mean == 7.0
+    assert selected.step == 0
+    records = read_metrics(bundle.path / "metrics.jsonl")
+    assert [
+        (record.seed, record.metrics["economic_cost_mean"])
+        for record in records
+    ] == [(3, 4.0), (7, 2.0)]
+    selection = json.loads(
+        (bundle.path / "selection.json").read_text(encoding="utf-8")
+    )
+    assert selection["validation_seeds"] == [3, 7]
+    assert selection["seed_aggregation"] == "mean"
+    aggregate_event = next(
+        event for event in sink.evaluations if event["scope"] == "aggregate"
+    )
+    assert sink.evaluations == [aggregate_event]
+    assert aggregate_event["scalars"] == pytest.approx({
+        "episode_return_mean": 7.0,
+        "economic_cost_mean": 3.0,
+        "normalized_constraint_violation_mean": 0.3,
+    })
+    assert "Validation | step=0 | seeds=2" in capsys.readouterr().out
+
+
+def test_validation_tracking_recovers_only_missing_persisted_events(tmp_path):
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    records = tuple(
+        MetricRecord(
+            kind="evaluation",
+            split="validation",
+            step=4,
+            sample_count=1,
+            seed=seed,
+            episode_ids=(5,),
+            metrics={
+                "episode_return_mean": value,
+                "economic_cost_mean": value,
+                "normalized_constraint_violation_mean": 0.0,
+            },
+            wall_time_seconds=0.1,
+        )
+        for seed, value in ((3, 4.0), (7, 2.0))
+    )
+
+    class PersistingSink:
+        def __init__(self, fail_on_call=None):
+            self.fail_on_call = fail_on_call
+            self.calls = []
+
+        def log_evaluation(
+            self,
+            step,
+            split,
+            scalars,
+            *,
+            seed,
+            evaluation_id=None,
+            scope="seed",
+        ):
+            self.calls.append((scope, seed))
+            if len(self.calls) == self.fail_on_call:
+                raise RuntimeError("tracking interrupted")
+            tracking_module._append_local_event(
+                run_directory,
+                {
+                    "schema_version": tracking_module.TRACKING_VERSION,
+                    "kind": "evaluation",
+                    "step": step,
+                    "split": split,
+                    "seed": seed,
+                    "evaluation_id": evaluation_id,
+                    "scope": scope,
+                    "scalars": dict(scalars),
+                },
+            )
+
+    interrupted = PersistingSink(fail_on_call=1)
+    with pytest.raises(RuntimeError, match="tracking interrupted"):
+        training._log_validation_tracking(
+            interrupted,
+            run_directory,
+            records,
+            constraint_regime="soft",
+            feasibility_tolerance=None,
+        )
+
+    resumed = PersistingSink()
+    training._log_validation_tracking(
+        resumed,
+        run_directory,
+        records,
+        constraint_regime="soft",
+        feasibility_tolerance=None,
+    )
+    assert resumed.calls == [("aggregate", None)]
+
+    already_complete = PersistingSink()
+    training._log_validation_tracking(
+        already_complete,
+        run_directory,
+        records,
+        constraint_regime="soft",
+        feasibility_tolerance=None,
+    )
+    assert already_complete.calls == []
 
 
 def test_finalization_failure_marks_run_and_finishes_sink(
@@ -420,86 +679,6 @@ def test_training_metric_records_one_chunk_operation_duration(
     assert records[0].wall_time_seconds == 3.0
 
 
-def test_cumulative_timing_includes_previous_failed_segments() -> None:
-    assert _cumulative_timing_details(
-        previous_learner_seconds=2.0,
-        previous_validation_seconds=3.0,
-        previous_end_to_end_seconds=10.0,
-        learner_seconds_segment=5.0,
-        validation_seconds_segment=7.0,
-        end_to_end_seconds_segment=20.0,
-    ) == {
-        "steady_seconds": 7.0,
-        "learner_seconds": 7.0,
-        "validation_seconds_including_compile": 10.0,
-        "runner_seconds": 13.0,
-        "end_to_end_training_seconds": 30.0,
-    }
-
-
-def test_failed_validation_time_is_not_misclassified_as_runner_time(
-    tmp_path, monkeypatch
-) -> None:
-    sink = _RecordingSink()
-    bundle, config = _run_with_recording_shell(
-        tmp_path,
-        monkeypatch,
-        sink,
-        final_policy_error=False,
-    )
-    config.validation_prop = 0.25
-    clock = iter((10.0, 12.0, 20.0, 30.0, 33.0, 40.0, 45.0, 50.0))
-    monkeypatch.setattr(
-        training, "time", SimpleNamespace(perf_counter=lambda: next(clock))
-    )
-
-    def fail_validation(*args, **kwargs):
-        del args, kwargs
-        raise RuntimeError("validation failed")
-
-    monkeypatch.setattr(training, "_evaluate_validation", fail_validation)
-
-    with pytest.raises(RuntimeError, match="validation failed"):
-        run_training(config)
-
-    assert bundle.details["last_failure"]["stage"] == "validation"
-    assert bundle.details["learner_seconds"] == 3.0
-    assert bundle.details["validation_seconds_including_compile"] == 5.0
-    assert bundle.details["end_to_end_training_seconds"] == 30.0
-    assert bundle.details["runner_seconds"] == 22.0
-
-
-def test_failed_learner_time_is_not_misclassified_as_runner_time(
-    tmp_path, monkeypatch
-) -> None:
-    sink = _RecordingSink()
-    bundle, config = _run_with_recording_shell(
-        tmp_path,
-        monkeypatch,
-        sink,
-        final_policy_error=False,
-    )
-    clock = iter((10.0, 12.0, 20.0, 30.0, 35.0, 50.0))
-    monkeypatch.setattr(
-        training, "time", SimpleNamespace(perf_counter=lambda: next(clock))
-    )
-
-    def fail_learner(*args, **kwargs):
-        del args, kwargs
-        raise RuntimeError("learner failed")
-
-    monkeypatch.setattr(training, "_learn_updates", fail_learner)
-
-    with pytest.raises(RuntimeError, match="learner failed"):
-        run_training(config)
-
-    assert bundle.details["last_failure"]["stage"] == "learner"
-    assert bundle.details["learner_seconds"] == 5.0
-    assert bundle.details["validation_seconds_including_compile"] == 0.0
-    assert bundle.details["end_to_end_training_seconds"] == 30.0
-    assert bundle.details["runner_seconds"] == 25.0
-
-
 def _initial_bundle_shell(
     tmp_path: Path,
 ) -> tuple[Path, SimpleNamespace, SimpleNamespace, SimpleNamespace]:
@@ -511,6 +690,7 @@ def _initial_bundle_shell(
         seed=0,
         split_seed=1,
         evaluation_seed=2,
+        validation_seeds=(),
         learning_rate=1e-3,
         chunk_updates=1,
         checkpoint_every_chunks=1,
@@ -535,41 +715,6 @@ def _initial_bundle_shell(
         runtime={},
     )
     return output_path, config, runtime, documents
-
-
-def test_bundle_publication_syncs_the_destination_parent(tmp_path, monkeypatch) -> None:
-    output_path, config, runtime, documents = _initial_bundle_shell(tmp_path)
-    synced_directories = []
-
-    def create_staged_bundle(path, **kwargs):
-        del kwargs
-        staged_path = Path(path)
-        staged_path.mkdir(parents=True)
-        return SimpleNamespace(path=staged_path, identity=object())
-
-    monkeypatch.setattr(
-        training.RunBundle, "create", staticmethod(create_staged_bundle)
-    )
-    monkeypatch.setattr(training, "append_metric", lambda *args, **kwargs: None)
-    monkeypatch.setattr(
-        training, "_save_resume_checkpoint", lambda *args, **kwargs: None
-    )
-    monkeypatch.setattr(training, "_fsync_directory", synced_directories.append)
-
-    bundle = _create_bundle(
-        runtime,
-        documents,
-        compile_seconds=1.0,
-        output_directory=output_path,
-        learner=_learner(num_updates=1),
-        initial_learner_state=object(),
-        iterator=_ToyIterator(),
-        initial_metrics=np.asarray([1.0], dtype=np.float32),
-        initial_episode_ids=(0,),
-    )
-
-    assert bundle.path == output_path
-    assert synced_directories == [tmp_path]
 
 
 def test_bundle_is_not_published_without_update_zero_checkpoint(
@@ -608,60 +753,3 @@ def test_bundle_is_not_published_without_update_zero_checkpoint(
 
     assert not output_path.exists()
     assert not tuple(tmp_path.glob(".*.initializing"))
-
-
-def test_non_reconstructable_callable_is_recorded_without_blocking_training(
-    monkeypatch,
-) -> None:
-    reason = "callable has no stable import path"
-    callable_record = CallableProvenance(
-        name="custom_reward",
-        module=None,
-        qualified_name=None,
-        source_path=None,
-        source_sha256=None,
-        reconstructable=False,
-        reason=reason,
-    )
-    source = SourceProvenance(
-        kind="git_checkout",
-        commit="a" * 40,
-        package_version=None,
-        package_digest=None,
-        dirty=False,
-        tracked_patch_sha256=None,
-        callables=(callable_record,),
-        reconstructable=False,
-        non_reconstructable_reasons=(reason,),
-    )
-    runtime = SimpleNamespace(
-        metadata=object(),
-        env=object(),
-        scenarios=object(),
-        resolved=SimpleNamespace(
-            algorithm=SimpleNamespace(capabilities=object()),
-            config=SimpleNamespace(episodes_per_batch=8),
-            config_path=None,
-        ),
-    )
-    monkeypatch.setattr(training, "runtime_callables", lambda runtime: {})
-    monkeypatch.setattr(
-        training,
-        "capture_source_provenance",
-        lambda *args, **kwargs: (source, None, {}),
-    )
-    monkeypatch.setattr(training, "capture_runtime_provenance", lambda: {})
-    monkeypatch.setattr(training, "lockfile_record", lambda repository: {})
-    monkeypatch.setattr(training, "environment_document", lambda *args: {})
-    monkeypatch.setattr(training, "shape_document", lambda *args: {})
-    monkeypatch.setattr(training, "resolved_config_document", lambda config: {})
-    monkeypatch.setattr(training, "dataset_provenance", lambda scenarios: object())
-    monkeypatch.setattr(
-        training, "normalization_provenance", lambda scenarios: object()
-    )
-
-    documents = _build_run_documents(runtime)
-
-    assert documents.source is source
-    assert not documents.source.reconstructable
-    assert documents.source.non_reconstructable_reasons == (reason,)

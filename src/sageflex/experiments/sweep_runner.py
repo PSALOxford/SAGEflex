@@ -39,12 +39,13 @@ from .sweeps import (
 
 
 _RUNNER_OWNED_FIELDS = {
+    "constraint_regime",
+    "feasibility_tolerance",
     "num_agents",
     "run_name",
     "run_root",
     "seed",
-    "selection_direction",
-    "selection_metric",
+    "selection_strategy",
     "source_path",
 }
 _PARENT_DATA_FIELDS = {
@@ -63,6 +64,7 @@ _FAIRNESS_AND_OPERATIONAL_FIELDS = {
     "tracking_entity",
     "tracking_project",
     "validation_every_chunks",
+    "validation_seeds",
 }
 
 
@@ -100,16 +102,16 @@ def run_sweep_file(
     output = output.resolve()
     child_runner = SAGEflexSweepChild(
         sweep_directory=str(output),
-        validation_objective=sweep.validation_objective,
-        direction=sweep.direction,
+        constraint_regime=sweep.constraint_regime,
+        feasibility_tolerance=sweep.feasibility_tolerance,
     )
     final_runner = (
         SAGEflexSweepFinal(str(output)) if final_evaluation else None
     )
     child_validator = SAGEflexSweepChildValidator(
         str(output),
-        sweep.validation_objective,
-        sweep.direction,
+        sweep.constraint_regime,
+        sweep.feasibility_tolerance,
     )
     selection = run_sweep(
         output,
@@ -130,12 +132,19 @@ def run_sweep_file(
 
 
 @dataclass(frozen=True, slots=True)
+class _SelectedValidation:
+    value: float
+    normalized_constraint_violation: float
+    feasible: bool | None
+
+
+@dataclass(frozen=True, slots=True)
 class SAGEflexSweepChild:
     """Pickle-safe callback that creates one ordinary training run."""
 
     sweep_directory: str
-    validation_objective: str
-    direction: str
+    constraint_regime: str
+    feasibility_tolerance: float | None
 
     def __call__(
         self,
@@ -158,16 +167,21 @@ class SAGEflexSweepChild:
             Path(base_config_path),
             overrides,
             seed,
-            self.validation_objective,
-            self.direction,
             stage="selection",
             candidate_id=None,
         )
         config = load_config(str(config_path))
-        if config.validation_prop <= 0.0:
+        if config.selection_strategy != "validation":
             raise ValueError(
-                "Sweep child configs require validation_prop > 0; test data "
-                "cannot substitute for model selection."
+                "Sweep child configs require selection_strategy='validation'; "
+                "test data cannot substitute for model selection."
+            )
+        if (
+            config.constraint_regime != self.constraint_regime
+            or config.feasibility_tolerance != self.feasibility_tolerance
+        ):
+            raise ValueError(
+                "Sweep selection protocol does not match the base config."
             )
         run_directory = sweep_directory / "runs" / config_path.stem
         bundle = _run_deterministic_training(
@@ -187,10 +201,10 @@ class SAGEflexSweepChild:
                 raise RuntimeError(
                     f"GPU child {device} lost its fixed visible-device assignment."
                 )
-        score = _selected_validation_score(
+        selected = _selected_validation_result(
             run_directory,
-            self.validation_objective,
-            self.direction,
+            self.constraint_regime,
+            self.feasibility_tolerance,
         )
         candidate_fingerprint, base_fingerprint = _sweep_config_fingerprints(
             run_directory,
@@ -199,7 +213,11 @@ class SAGEflexSweepChild:
         )
         return ChildRunResult(
             run_directory=str(run_directory),
-            validation_value=score,
+            validation_value=selected.value,
+            normalized_constraint_violation=(
+                selected.normalized_constraint_violation
+            ),
+            feasible=selected.feasible,
             run_identity=bundle.identity.fingerprint,
             dataset_fingerprint=bundle.identity.dataset_fingerprint,
             config_fingerprint=bundle.identity.config_fingerprint,
@@ -214,8 +232,8 @@ class SAGEflexSweepChildValidator:
     """Reopen each official child bundle before selection or resume."""
 
     sweep_directory: str
-    validation_objective: str
-    direction: str
+    constraint_regime: str
+    feasibility_tolerance: float | None
 
     def __call__(self, record: Mapping[str, Any]) -> None:
         run_directory = Path(record["run_directory"])
@@ -279,20 +297,29 @@ class SAGEflexSweepChildValidator:
             raise ValueError(
                 "Completed child compilation signature does not match its RunBundle."
             )
-        score = _selected_validation_score(
+        selected = _selected_validation_result(
             run_directory,
-            self.validation_objective,
-            self.direction,
+            self.constraint_regime,
+            self.feasibility_tolerance,
         )
         if not math.isclose(
             float(record["validation_value"]),
-            score,
+            selected.value,
             rel_tol=0.0,
             abs_tol=0.0,
         ):
             raise ValueError(
                 "Completed child validation value does not match its selected "
                 "metric record."
+            )
+        if not math.isclose(
+            float(record["normalized_constraint_violation"]),
+            selected.normalized_constraint_violation,
+            rel_tol=0.0,
+            abs_tol=0.0,
+        ) or record["feasible"] != selected.feasible:
+            raise ValueError(
+                "Completed child constraint evidence does not match its selection."
             )
 
 
@@ -380,6 +407,8 @@ class SAGEflexSweepFinal:
         expected_final_config = deepcopy(selected_scientific_config)
         if final_fit_data == "train_plus_validation":
             expected_final_config["validation_prop"] = 0.0
+            expected_final_config["selection_strategy"] = "final"
+            expected_final_config["validation_seeds"] = []
 
         planned_runs = []
         for seed in train_seeds:
@@ -388,8 +417,6 @@ class SAGEflexSweepFinal:
                 Path(base_config_path),
                 overrides,
                 seed,
-                selection["validation_objective"],
-                selection["direction"],
                 stage="final_fit",
                 candidate_id=candidate_id,
                 final_fit_data=final_fit_data,
@@ -411,6 +438,12 @@ class SAGEflexSweepFinal:
             if final_fit_data == "train_plus_validation":
                 final_base_config["validation_prop"] = (
                     selected_scientific_config["validation_prop"]
+                )
+                final_base_config["selection_strategy"] = (
+                    selected_scientific_config["selection_strategy"]
+                )
+                final_base_config["validation_seeds"] = (
+                    selected_scientific_config["validation_seeds"]
                 )
             for path in sweep_paths:
                 _remove_sweep_path(final_base_config, path)
@@ -436,10 +469,15 @@ class SAGEflexSweepFinal:
         for seed, config_path, config, run_directory in planned_runs:
             if (
                 final_fit_data == "train_plus_validation"
-                and config.validation_prop != 0.0
+                and (
+                    config.validation_prop != 0.0
+                    or config.selection_strategy != "final"
+                    or config.validation_seeds
+                )
             ):
                 raise RuntimeError(
-                    "Train-plus-validation final fit requires validation_prop=0."
+                    "Train-plus-validation final fit requires explicit final "
+                    "selection with no validation split or seeds."
                 )
             bundle = _run_deterministic_training(
                 config,
@@ -534,8 +572,6 @@ def _write_generated_config(
     base_config_path: Path,
     overrides: Mapping[str, JsonValue],
     seed: int,
-    objective: str,
-    direction: str,
     *,
     stage: str,
     candidate_id: str | None,
@@ -559,7 +595,6 @@ def _write_generated_config(
     for path, _ in assignments:
         _validate_override_path(path, raw_config, loaded)
 
-    metric = objective.removeprefix("validation/")
     base_data_path = Path(loaded.profile_data["path"])
     if not base_data_path.is_absolute():
         base_data_path = (base_config_path.parent / base_data_path).resolve()
@@ -584,15 +619,17 @@ def _write_generated_config(
             f"config['profile_data']['path'] = {str(base_data_path)!r}",
             f"config['seed'] = {seed!r}",
             *(
-                ("config['validation_prop'] = 0.0",)
+                (
+                    "config['validation_prop'] = 0.0",
+                    "config['selection_strategy'] = 'final'",
+                    "config['validation_seeds'] = ()",
+                )
                 if (
                     stage == "final_fit"
                     and final_fit_data == "train_plus_validation"
                 )
                 else ()
             ),
-            f"config['selection_metric'] = {metric!r}",
-            f"config['selection_direction'] = {direction!r}",
             f"config['run_root'] = {str(run_root)!r}",
             f"config['run_name'] = {stem!r}",
             "",
@@ -669,24 +706,23 @@ def _assignment_line(path: tuple[str, ...], value: JsonValue) -> str:
     return f"{target} = {value!r}"
 
 
-def _selected_validation_score(
+def _selected_validation_result(
     run_directory: Path,
-    objective: str,
-    direction: str,
-) -> float:
+    constraint_regime: str,
+    feasibility_tolerance: float | None,
+) -> _SelectedValidation:
     selection = _read_json(run_directory / "selection.json")
-    metric = objective.removeprefix("validation/")
-    if (
-        selection.get("split") != "validation"
-        or selection.get("metric") != metric
-        or selection.get("direction") != direction
-    ):
+    if selection.get("split") != "validation" or selection.get(
+        "constraint_regime"
+    ) != constraint_regime:
         raise ValueError(
-            "Child run selection does not match the sweep validation objective."
+            "Child run selection does not match the sweep constraint regime."
         )
-    score = selection.get("score")
-    if type(score) not in {int, float} or not math.isfinite(float(score)):
-        raise ValueError("Child validation score must be finite.")
+    metric = (
+        "episode_return_mean"
+        if constraint_regime == "soft"
+        else "economic_cost_mean"
+    )
     matching_records = tuple(
         record
         for record in read_metrics(run_directory / "metrics.jsonl")
@@ -694,17 +730,88 @@ def _selected_validation_score(
         and record.split == "validation"
         and record.step == selection.get("step")
         and metric in record.metrics
+        and "normalized_constraint_violation_mean" in record.metrics
     )
-    if len(matching_records) != 1 or not math.isclose(
-        matching_records[0].metrics[metric],
-        float(score),
+    selected_seeds = selection.get("validation_seeds")
+    strategy = selection.get("strategy")
+    if (
+        strategy != "validation"
+        or not isinstance(selected_seeds, list)
+        or not selected_seeds
+        or any(type(seed) is not int for seed in selected_seeds)
+        or len(set(selected_seeds)) != len(selected_seeds)
+        or len(matching_records) != len(selected_seeds)
+        or {record.seed for record in matching_records} != set(selected_seeds)
+    ):
+        raise ValueError(
+            "Child selection does not name one complete validation seed set."
+        )
+    recorded_value = float(
+        np.mean(
+            np.asarray(
+                [record.metrics[metric] for record in matching_records],
+                dtype=np.float64,
+            )
+        )
+    )
+    violations = tuple(
+        record.metrics["normalized_constraint_violation_mean"]
+        for record in matching_records
+    )
+    if constraint_regime == "soft":
+        recorded_violation = float(np.mean(violations))
+        valid_contract = (
+            selection.get("rule") == "maximize_episode_return"
+            and selection.get("metric") == metric
+            and selection.get("direction") == "maximize"
+            and selection.get("seed_aggregation") == "mean"
+            and selection.get("feasible") is None
+        )
+        feasible = None
+    elif constraint_regime == "hard":
+        if feasibility_tolerance is None:
+            raise ValueError("Hard sweep selection requires feasibility_tolerance.")
+        recorded_violation = float(max(violations))
+        feasible = recorded_violation <= feasibility_tolerance
+        valid_contract = (
+            selection.get("rule") == "feasibility_first"
+            and selection.get("cost_metric") == metric
+            and selection.get("violation_metric")
+            == "normalized_constraint_violation_mean"
+            and selection.get("seed_aggregation")
+            == {"cost": "mean", "violation": "max"}
+            and selection.get("feasibility_tolerance")
+            == feasibility_tolerance
+            and selection.get("feasible") == feasible
+        )
+    else:
+        raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+    if not valid_contract:
+        raise ValueError("Child selection protocol is invalid.")
+    score = selection.get("score")
+    if type(score) not in {int, float} or not math.isfinite(float(score)):
+        raise ValueError("Child validation score must be finite.")
+    selected_violation = selection.get("normalized_constraint_violation")
+    if type(selected_violation) not in {int, float}:
+        raise ValueError("Child selected violation must be numeric.")
+    if not math.isclose(recorded_value, float(score), rel_tol=0.0, abs_tol=0.0):
+        raise ValueError(
+            "Child selection score is not backed by its validation metric records."
+        )
+    if not math.isclose(
+        recorded_violation,
+        float(selected_violation),
         rel_tol=0.0,
         abs_tol=0.0,
     ):
         raise ValueError(
-            "Child selection score is not backed by one validation metric record."
+            "Child selected violation is not backed by validation records."
         )
-    return float(score)
+    return _SelectedValidation(
+        value=float(score),
+        normalized_constraint_violation=recorded_violation,
+        feasible=feasible,
+    )
 
 
 def _compilation_signature(run_directory: Path) -> str:
@@ -876,6 +983,13 @@ def _build_parent_lock(sweep: SweepSpec) -> dict[str, Any]:
     config_path = Path(sweep.base_config_path).resolve()
     raw_config = _load_raw_config(str(config_path))
     config = load_config(str(config_path))
+    if (
+        config.constraint_regime != sweep.constraint_regime
+        or config.feasibility_tolerance != sweep.feasibility_tolerance
+    ):
+        raise ValueError(
+            "Sweep constraint protocol must match its base config."
+        )
     override_paths = tuple(
         _normalise_override_path(path) for path in sweep.parameters
     )
@@ -967,7 +1081,6 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
             num_episode_blocks=num_steps // config.episode_length,
             test_prop=config.test_prop,
             validation_prop=config.validation_prop,
-            rng=np.random.default_rng(config.split_seed),
         )
         if config.test_prop > 0.0 and not splits["test"].size:
             raise ValueError("Configured test_prop produces no test episodes.")

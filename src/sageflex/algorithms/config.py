@@ -28,7 +28,7 @@ class BaseTrainingConfig:
     """Base random seed for environment initialisation and training."""
 
     split_seed: int = 42
-    """Independent seed used only to assign source episodes to data splits."""
+    """Seed for training-episode iteration order; split membership is chronological."""
 
     evaluation_seed: int = 12345
     """Independent seed used for policy evaluation and rollout sampling."""
@@ -57,11 +57,22 @@ class BaseTrainingConfig:
     validation_every_chunks: int = 1
     """Runner chunks between held-out validation evaluations when configured."""
 
-    selection_metric: str = "economic_cost_mean"
-    """Validation metric used to retain an inference policy."""
+    selection_strategy: str = "final"
+    """Explicit policy-selection strategy: ``"validation"`` or ``"final"``.
 
-    selection_direction: str = "minimize"
-    """Whether a lower or higher validation metric selects the policy."""
+    Python config files must declare this field. ``"validation"`` evaluates
+    update zero and later validation boundaries, while ``"final"`` deliberately
+    publishes the last training policy without reserving validation data.
+    """
+
+    validation_seeds: tuple[int, ...] = ()
+    """Environment RNG seeds averaged on the same fixed validation timeline."""
+
+    constraint_regime: str | None = None
+    """Explicit RL constraint protocol: ``"soft"`` or ``"hard"``."""
+
+    feasibility_tolerance: float | None = None
+    """Maximum validation violation accepted by hard-constrained RL."""
 
     debug_per_update: bool = False
     """Allow per-update host metrics for interactive debugging only."""
@@ -80,8 +91,7 @@ class BaseTrainingConfig:
     """Optional keyword arguments passed through to the selected environment."""
 
     constraint_coeffs: dict = field(default_factory=dict)
-    """Fixed penalty coefficients keyed by constraint name. Used by IPPO and
-    by the primal-dual trainer when ``constraint_mode="fixed"``."""
+    """Fixed soft-constraint penalty coefficients keyed by constraint name."""
 
     gamma: float = 0.9999
     """Discount factor for future rewards."""

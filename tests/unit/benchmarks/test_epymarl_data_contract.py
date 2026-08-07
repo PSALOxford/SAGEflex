@@ -550,11 +550,15 @@ def test_sageflex_benchmark_runner_uses_the_current_learner_api() -> None:
     assert jit_seconds > 0.0
     assert train_seconds > 0.0
     assert tuple(history) == (
+        "episode_return_mean",
         "cost",
+        "normalized_constraint_violation_mean",
         "actor_loss",
         "critic_loss",
         "entropy",
         "ratio",
+        "approx_kl",
+        "clip_fraction",
         "vio_soc_step",
         "vio_soc_end",
         "vio_temp_step",

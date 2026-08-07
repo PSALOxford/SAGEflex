@@ -33,6 +33,7 @@ else:
 
 config = dict(
     algorithm="ippo",
+    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="discrete",
@@ -40,6 +41,8 @@ config = dict(
     seed=3,
     split_seed=42,
     evaluation_seed=12345,
+    selection_strategy="validation",
+    validation_seeds=(101, 202, 303),
     episode_length=episode_length,
     env_kwargs={"hours": episode_length * 0.25, "dt": 0.25},
     profile_data={
@@ -62,8 +65,6 @@ config = dict(
     validation_every_chunks=1,
     test_prop=0.25,
     validation_prop=0.25,
-    selection_metric="economic_cost_mean",
-    selection_direction="minimize",
     constraint_coeffs={
         "soc_step": 50.0,
         "soc_end": 50.0,

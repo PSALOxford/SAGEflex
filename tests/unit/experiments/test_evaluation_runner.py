@@ -83,6 +83,7 @@ def _result(
     )
     return SimpleNamespace(
         mode=mode,
+        constraint_regime="soft",
         deterministic=deterministic,
         information_set="current_observation",
         evaluation_seeds=(3,),
@@ -132,7 +133,12 @@ def _prepare_evaluation_shell(
     bundle = _RecordingBundle(run_dir)
     sink = _RecordingSink()
     current_result = [_result()]
-    config = SimpleNamespace(evaluation_seed=0, split_seed=1)
+    config = SimpleNamespace(
+        evaluation_seed=0,
+        split_seed=1,
+        constraint_regime="soft",
+        constraint_coeffs={},
+    )
     algorithm = SimpleNamespace(
         name="toy",
         decode_policy_config=lambda *args: None,
@@ -308,6 +314,7 @@ def test_metric_records_preserve_each_seed_operation_duration(
     )
     current_result[0] = SimpleNamespace(
         mode="independent",
+        constraint_regime="soft",
         deterministic=True,
         information_set="current_observation",
         evaluation_seeds=(3, 7),

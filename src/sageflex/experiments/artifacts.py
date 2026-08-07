@@ -458,18 +458,36 @@ class SeedRecord:
     """Independent random streams needed to interpret a run."""
 
     training: int
-    data_split: int
+    data_split: int  # v1 name; chronological membership, training-order seed
     evaluation_action: int
     evaluation_environment: int
     independent_run: int
+    validation: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
-        for name, value in asdict(self).items():
+        for name in (
+            "training",
+            "data_split",
+            "evaluation_action",
+            "evaluation_environment",
+            "independent_run",
+        ):
+            value = getattr(self, name)
             if type(value) is not int or value < 0:
                 raise ValueError(f"SeedRecord.{name} must be a non-negative integer.")
+        if type(self.validation) is not tuple:
+            raise TypeError("SeedRecord.validation must be a tuple of integers.")
+        if any(type(seed) is not int or seed < 0 for seed in self.validation):
+            raise ValueError(
+                "SeedRecord.validation must contain non-negative integers."
+            )
+        if len(set(self.validation)) != len(self.validation):
+            raise ValueError("SeedRecord.validation seeds must be unique.")
 
-    def to_document(self) -> dict[str, int]:
-        return asdict(self)
+    def to_document(self) -> dict[str, Any]:
+        document = asdict(self)
+        document["validation"] = list(self.validation)
+        return document
 
 
 @dataclass(frozen=True, slots=True)

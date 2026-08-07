@@ -140,10 +140,12 @@ def _network_kpis(
 def _aggregate(cost: float, observation_count: int) -> dict[str, Any]:
     network_failure, solver = _network_kpis(observation_count)
     return {
+        "episode_return_mean": -cost,
         "economic_cost_total": 2.0 * cost,
         "economic_cost_mean": cost,
         "economic_cost_median": cost,
         "economic_cost_std": 0.0,
+        "normalized_constraint_violation_mean": 0.0,
         "episode_count": 2,
         "step_count": observation_count,
         "terminated_count": 2,
@@ -171,7 +173,9 @@ def _episode(cost: float, source_block_id: int, episode_index: int) -> dict[str,
         "timeline_end": (source_block_id + 1) * 96,
         "manifest_step": 1,
         "step_count": 96,
+        "episode_return": -cost,
         "economic_cost": cost,
+        "normalized_constraint_violation": 0.0,
         "terminated": True,
         "truncated": False,
         "agent_constraints": {
@@ -272,6 +276,7 @@ def _create_run(
             evaluation_action=314159,
             evaluation_environment=314159,
             independent_run=seed,
+            validation=tuple(config.get("validation_seeds", ())),
         ),
         runtime=deepcopy(_runtime()),
         details={"status": "completed"},
@@ -319,10 +324,12 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             }
         },
         "train_seeds": [3, 7, 11],
-        "validation_objective": "validation/economic_cost_mean",
+        "constraint_regime": "soft",
+        "feasibility_tolerance": None,
+        "validation_objective": "validation/episode_return_mean",
         "seed_aggregation": "mean",
         "min_successful_seeds": 3,
-        "direction": "minimize",
+        "direction": "maximize",
         "candidate_count": 1,
         "sampler_seed": 20260801,
         "execution": "sequential",
@@ -381,16 +388,23 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             dataset=dataset,
             source=source,
         )
-        validation_value = float(seed)
+        validation_value = -float(seed)
+        validation_seeds = list(config["validation_seeds"])
         _write_json(
             run / "selection.json",
             {
                 "schema_version": "1.0.0",
-                "rule": "minimize_validation_metric",
+                "strategy": "validation",
+                "constraint_regime": "soft",
+                "rule": "maximize_episode_return",
                 "split": "validation",
-                "metric": "economic_cost_mean",
-                "direction": "minimize",
+                "metric": "episode_return_mean",
+                "direction": "maximize",
+                "seed_aggregation": "mean",
+                "validation_seeds": validation_seeds,
                 "score": validation_value,
+                "economic_cost_mean": float(seed),
+                "normalized_constraint_violation": 0.0,
                 "step": 1,
                 "policy": "policies/selected.policy",
             },
@@ -404,12 +418,17 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
                     "split": "validation",
                     "step": 1,
                     "sample_count": 192,
-                    "seed": 314159,
+                    "seed": validation_seed,
                     "episode_ids": [4, 5],
-                    "metrics": {"economic_cost_mean": validation_value},
+                    "metrics": {
+                        "episode_return_mean": validation_value,
+                        "economic_cost_mean": float(seed),
+                        "normalized_constraint_violation_mean": 0.0,
+                    },
                     "wall_time_seconds": 0.1,
-                    "evaluation_id": f"{seed:064x}",
+                    "evaluation_id": None,
                 }
+                for validation_seed in validation_seeds
             ],
         )
         candidate_fingerprint, base_fingerprint = _sweep_config_fingerprints(
@@ -427,10 +446,14 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
                 "overrides": {
                     "algorithm.learning_rate": definition.learning_rate
                 },
+                "constraint_regime": "soft",
+                "feasibility_tolerance": None,
                 "status": "completed",
                 "run_directory": str(run),
-                "validation_objective": "validation/economic_cost_mean",
+                "validation_objective": "validation/episode_return_mean",
                 "validation_value": validation_value,
+                "normalized_constraint_violation": 0.0,
+                "feasible": None,
                 "compilation_signature": _compilation_signature(run),
                 "run_identity": opened.identity.fingerprint,
                 "dataset_fingerprint": opened.identity.dataset_fingerprint,
@@ -464,10 +487,14 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             "final_error": None,
             "successful_seeds": [3, 7, 11],
             "dataset_fingerprint": dataset_fingerprint,
-            "validation_objective": "validation/economic_cost_mean",
-            "direction": "minimize",
+            "constraint_regime": "soft",
+            "feasibility_tolerance": None,
+            "validation_objective": "validation/episode_return_mean",
+            "direction": "maximize",
             "seed_aggregation": "mean",
             "aggregate_validation_value": validation_mean,
+            "aggregate_normalized_constraint_violation": 0.0,
+            "feasible": None,
             "compilation_signatures": compilation_signatures,
             "config_fingerprints": config_fingerprints,
             "candidate_config_fingerprint": candidate_config_fingerprint,
@@ -491,9 +518,11 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
                 "failed_seeds": [],
                 "pruned_seeds": [],
                 "overrides": {"algorithm.learning_rate": definition.learning_rate},
-                "validation_objective": "validation/economic_cost_mean",
+                "validation_objective": "validation/episode_return_mean",
                 "seed_aggregation": "mean",
                 "aggregate_validation_value": validation_mean,
+                "aggregate_normalized_constraint_violation": 0.0,
+                "feasible": None,
                 "compilation_signatures": compilation_signatures,
                 "config_fingerprints": config_fingerprints,
                 "candidate_config_fingerprint": candidate_config_fingerprint,
@@ -522,6 +551,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
         protocol = {
             "schema_version": "1.0.0",
             "mode": "independent",
+            "constraint_regime": "soft",
             "deterministic": True,
             "information_set": "current_observation",
             "requested_max_episodes": None,
@@ -557,6 +587,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             "run_identity": opened.identity.to_document(),
             "deterministic": True,
             "mode": "independent",
+            "constraint_regime": "soft",
             "information_set": "current_observation",
             "kpi_denominator_policy": SCIENCE_MODULE["KPI_DENOMINATOR_POLICY"],
             "evaluation_seeds": [314159],
@@ -681,7 +712,15 @@ def test_science_sweeps_use_three_fresh_final_fits(
     assert spec.parameters == {"algorithm.learning_rate": Grid((learning_rate,))}
     assert spec.candidate_count == 1
     assert spec.min_successful_seeds == 3
-    assert spec.validation_objective == "validation/economic_cost_mean"
+    expected_objective = (
+        "validation/episode_return_mean"
+        if _algorithm == "ippo"
+        else "validation/economic_cost_mean"
+    )
+    assert spec.validation_objective == expected_objective
+    assert spec.constraint_regime == (
+        "soft" if _algorithm == "ippo" else "hard"
+    )
     assert spec.final_fit_data == "train_only"
     assert spec.execution == "sequential"
 

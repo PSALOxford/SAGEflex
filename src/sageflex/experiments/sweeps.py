@@ -37,7 +37,7 @@ _DOTTED_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\
 
 Execution = Literal["sequential", "one-process-per-gpu"]
 Aggregation = Literal["mean", "median"]
-Direction = Literal["minimize", "maximize"]
+ConstraintRegime = Literal["soft", "hard"]
 FinalFitData = Literal["train_only", "train_plus_validation"]
 SeedTreatment = Literal["exclude"]
 TieBreak = Literal["candidate_id"]
@@ -184,10 +184,10 @@ class SweepSpec:
     base_config_path: str
     parameters: Mapping[str, ParameterDistribution]
     train_seeds: tuple[int, ...]
-    validation_objective: str
+    constraint_regime: ConstraintRegime
+    feasibility_tolerance: float | None
     seed_aggregation: Aggregation
     min_successful_seeds: int
-    direction: Direction
     candidate_count: int
     sampler_seed: int
     execution: Execution
@@ -235,15 +235,21 @@ class SweepSpec:
         )
         if len(set(seeds)) != len(seeds):
             raise ValueError("train_seeds must be unique.")
-        if (
-            type(self.validation_objective) is not str
-            or not self.validation_objective.startswith("validation/")
-            or len(self.validation_objective) == len("validation/")
-            or self.validation_objective != self.validation_objective.strip()
-        ):
-            raise ValueError(
-                "validation_objective must be an exact 'validation/...' metric."
+        if self.constraint_regime not in ("soft", "hard"):
+            raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+        if self.constraint_regime == "soft":
+            if self.feasibility_tolerance is not None:
+                raise ValueError(
+                    "Soft sweeps do not accept feasibility_tolerance."
+                )
+        else:
+            tolerance = _require_bound(
+                self.feasibility_tolerance,
+                "feasibility_tolerance",
             )
+            if tolerance < 0.0:
+                raise ValueError("feasibility_tolerance must be non-negative.")
+            object.__setattr__(self, "feasibility_tolerance", tolerance)
         if self.seed_aggregation not in ("mean", "median"):
             raise ValueError("seed_aggregation must be 'mean' or 'median'.")
         minimum = _require_non_negative_integer(
@@ -253,8 +259,6 @@ class SweepSpec:
             raise ValueError(
                 "min_successful_seeds must be in [1, len(train_seeds)]."
             )
-        if self.direction not in ("minimize", "maximize"):
-            raise ValueError("direction must be 'minimize' or 'maximize'.")
         count = _require_non_negative_integer(
             self.candidate_count, "candidate_count"
         )
@@ -308,6 +312,16 @@ class SweepSpec:
             else "random"
         )
 
+    @property
+    def validation_objective(self) -> str:
+        if self.constraint_regime == "soft":
+            return "validation/episode_return_mean"
+        return "validation/economic_cost_mean"
+
+    @property
+    def direction(self) -> Literal["minimize", "maximize"]:
+        return "maximize" if self.constraint_regime == "soft" else "minimize"
+
     def to_document(self) -> dict[str, Any]:
         return {
             "base_config_path": self.base_config_path,
@@ -316,6 +330,8 @@ class SweepSpec:
                 for path, distribution in self.parameters.items()
             },
             "train_seeds": list(self.train_seeds),
+            "constraint_regime": self.constraint_regime,
+            "feasibility_tolerance": self.feasibility_tolerance,
             "validation_objective": self.validation_objective,
             "seed_aggregation": self.seed_aggregation,
             "min_successful_seeds": self.min_successful_seeds,
@@ -348,6 +364,8 @@ class ChildRunResult:
 
     run_directory: str
     validation_value: float
+    normalized_constraint_violation: float
+    feasible: bool | None
     run_identity: str
     dataset_fingerprint: str
     config_fingerprint: str
@@ -370,7 +388,10 @@ class SweepSelection:
     sweep_id: str
     candidate_id: str
     overrides: Mapping[str, JsonValue]
+    constraint_regime: ConstraintRegime
     aggregate_validation_value: float
+    aggregate_normalized_constraint_violation: float
+    feasible: bool | None
     final_run_directory: str | None
 
 
@@ -394,6 +415,8 @@ class _Candidate:
 class _ValidatedChild:
     run_directory: str
     validation_value: float
+    normalized_constraint_violation: float
+    feasible: bool | None
     compilation_signature: str
     run_identity: str
     dataset_fingerprint: str
@@ -550,7 +573,7 @@ def _set_visible_gpu(device: int) -> None:
 
 def _validated_child_result(
     result: object,
-    explicit_signature: str | None,
+    spec: SweepSpec,
 ) -> _ValidatedChild:
     if type(result) is not ChildRunResult:
         raise TypeError("run_child must return ChildRunResult.")
@@ -560,15 +583,30 @@ def _validated_child_result(
             f"Child run directory does not exist: {run_directory}"
         )
     value = _require_bound(result.validation_value, "validation_value")
-    signature = explicit_signature or result.compilation_signature
+    violation = _require_bound(
+        result.normalized_constraint_violation,
+        "normalized_constraint_violation",
+    )
+    if violation < 0.0:
+        raise ValueError("normalized_constraint_violation must be non-negative.")
+    if spec.constraint_regime == "soft":
+        if result.feasible is not None:
+            raise ValueError("Soft child results must set feasible=None.")
+    else:
+        expected_feasible = violation <= spec.feasibility_tolerance
+        if type(result.feasible) is not bool or result.feasible != expected_feasible:
+            raise ValueError(
+                "Hard child feasible must match feasibility_tolerance."
+            )
+    signature = spec.compilation_signature or result.compilation_signature
     if type(signature) is not str or not signature or signature != signature.strip():
         raise ValueError(
             "Each child must provide one exact compilation signature."
         )
     if (
-        explicit_signature is not None
+        spec.compilation_signature is not None
         and result.compilation_signature is not None
-        and result.compilation_signature != explicit_signature
+        and result.compilation_signature != spec.compilation_signature
     ):
         raise ValueError(
             "Child compilation signature does not match SweepSpec."
@@ -586,6 +624,8 @@ def _validated_child_result(
     return _ValidatedChild(
         run_directory=str(run_directory.resolve()),
         validation_value=value,
+        normalized_constraint_violation=violation,
+        feasible=result.feasible,
         compilation_signature=signature,
         run_identity=result.run_identity,
         dataset_fingerprint=result.dataset_fingerprint,
@@ -632,6 +672,8 @@ def _record_child(
         "seed": seed,
         "device": device,
         "overrides": candidate.overrides,
+        "constraint_regime": spec.constraint_regime,
+        "feasibility_tolerance": spec.feasibility_tolerance,
     }
     if completed is not None:
         document.update(
@@ -640,6 +682,10 @@ def _record_child(
                 "run_directory": completed.run_directory,
                 "validation_objective": spec.validation_objective,
                 "validation_value": completed.validation_value,
+                "normalized_constraint_violation": (
+                    completed.normalized_constraint_violation
+                ),
+                "feasible": completed.feasible,
                 "compilation_signature": completed.compilation_signature,
                 "run_identity": completed.run_identity,
                 "dataset_fingerprint": completed.dataset_fingerprint,
@@ -659,6 +705,8 @@ def _record_child(
                 "run_directory": None,
                 "validation_objective": spec.validation_objective,
                 "validation_value": None,
+                "normalized_constraint_violation": None,
+                "feasible": None,
                 "compilation_signature": spec.compilation_signature,
                 "run_identity": None,
                 "dataset_fingerprint": None,
@@ -676,6 +724,8 @@ def _record_child(
                 "run_directory": None,
                 "validation_objective": spec.validation_objective,
                 "validation_value": None,
+                "normalized_constraint_violation": None,
+                "feasible": None,
                 "compilation_signature": spec.compilation_signature,
                 "run_identity": None,
                 "dataset_fingerprint": None,
@@ -732,7 +782,7 @@ def _finish_child(
     error: Exception | None = None
     try:
         completed = _validated_child_result(
-            get_result(), spec.compilation_signature
+            get_result(), spec
         )
     except PrunedChildRun as pruned:
         completed = None
@@ -869,9 +919,18 @@ def _validate_stored_child_records(
             raise ValueError(
                 f"Stored child {child_id!r} changed validation objective."
             )
+        if (
+            record.get("constraint_regime") != spec.constraint_regime
+            or record.get("feasibility_tolerance") != spec.feasibility_tolerance
+        ):
+            raise ValueError(
+                f"Stored child {child_id!r} changed constraint selection protocol."
+            )
         if record["status"] == "completed":
             run_directory = record.get("run_directory")
             value = record.get("validation_value")
+            violation = record.get("normalized_constraint_violation")
+            feasible = record.get("feasible")
             signature = record.get("compilation_signature")
             if not isinstance(run_directory, str) or not Path(
                 run_directory
@@ -880,6 +939,23 @@ def _validate_stored_child_records(
                     f"Stored completed child directory is unavailable: {child_id}"
                 )
             _require_bound(value, "stored validation_value")
+            violation = _require_bound(
+                violation,
+                "stored normalized_constraint_violation",
+            )
+            if violation < 0.0:
+                raise ValueError(
+                    "Stored normalized_constraint_violation must be non-negative."
+                )
+            if spec.constraint_regime == "soft":
+                if feasible is not None:
+                    raise ValueError("Stored soft child feasible must be null.")
+            elif type(feasible) is not bool or feasible != (
+                violation <= spec.feasibility_tolerance
+            ):
+                raise ValueError(
+                    "Stored hard child feasible does not match the tolerance."
+                )
             if not isinstance(signature, str) or not signature:
                 raise ValueError(
                     f"Stored child {child_id!r} has no compilation signature."
@@ -1016,6 +1092,10 @@ def _candidate_summaries(
             if record is not None and record.get("status") == "completed"
         )
         values = tuple(float(record["validation_value"]) for record in successes)
+        violations = tuple(
+            float(record["normalized_constraint_violation"])
+            for record in successes
+        )
         signatures = sorted(
             {record["compilation_signature"] for record in successes}
         )
@@ -1063,6 +1143,20 @@ def _candidate_summaries(
                 "aggregate_validation_value": (
                     float(aggregate(values)) if eligible else None
                 ),
+                "aggregate_normalized_constraint_violation": (
+                    (
+                        float(max(violations))
+                        if spec.constraint_regime == "hard"
+                        else float(aggregate(violations))
+                    )
+                    if eligible
+                    else None
+                ),
+                "feasible": (
+                    all(record["feasible"] for record in successes)
+                    if eligible and spec.constraint_regime == "hard"
+                    else None
+                ),
                 "compilation_signatures": signatures,
                 "config_fingerprints": config_fingerprints,
                 "candidate_config_fingerprint": candidate_config_fingerprint,
@@ -1079,21 +1173,32 @@ def _candidate_summaries(
 
 def _select_summary(
     summaries: Sequence[dict[str, Any]],
-    direction: Direction,
+    spec: SweepSpec,
 ) -> dict[str, Any]:
     eligible = tuple(
         summary for summary in summaries if summary["status"] == "eligible"
     )
     if not eligible:
         raise RuntimeError("No candidate reached min_successful_seeds.")
-    if direction == "minimize":
-        key = lambda summary: (
-            summary["aggregate_validation_value"], summary["candidate_id"]
-        )
-    else:
+    if spec.constraint_regime == "soft":
         key = lambda summary: (
             -summary["aggregate_validation_value"], summary["candidate_id"]
         )
+    else:
+        def key(summary):
+            if summary["feasible"]:
+                return (
+                    0,
+                    summary["aggregate_validation_value"],
+                    summary["aggregate_normalized_constraint_violation"],
+                    summary["candidate_id"],
+                )
+            return (
+                1,
+                summary["aggregate_normalized_constraint_violation"],
+                summary["aggregate_validation_value"],
+                summary["candidate_id"],
+            )
     return min(eligible, key=key)
 
 
@@ -1102,9 +1207,14 @@ def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
         sweep_id=document["sweep_id"],
         candidate_id=document["candidate_id"],
         overrides=document["overrides"],
+        constraint_regime=document["constraint_regime"],
         aggregate_validation_value=float(
             document["aggregate_validation_value"]
         ),
+        aggregate_normalized_constraint_violation=float(
+            document["aggregate_normalized_constraint_violation"]
+        ),
+        feasible=document["feasible"],
         final_run_directory=document.get("final_run_directory"),
     )
 
@@ -1261,7 +1371,7 @@ def _run_sweep_unlocked(
         summaries = list(
             _candidate_summaries(candidates, spec, child_records, sweep_id)
         )
-        expected = _select_summary(summaries, spec.direction)
+        expected = _select_summary(summaries, spec)
         for summary in summaries:
             summary["selected"] = (
                 summary["candidate_id"] == expected["candidate_id"]
@@ -1287,6 +1397,9 @@ def _run_sweep_unlocked(
             or selection.get("candidate_id") != expected["candidate_id"]
             or selection.get("aggregate_validation_value")
             != expected["aggregate_validation_value"]
+            or selection.get("aggregate_normalized_constraint_violation")
+            != expected["aggregate_normalized_constraint_violation"]
+            or selection.get("feasible") != expected["feasible"]
             or selection.get("successful_seeds")
             != expected["successful_seeds"]
             or selection.get("compilation_signatures")
@@ -1371,7 +1484,7 @@ def _run_sweep_unlocked(
         _candidate_summaries(candidates, spec, latest_children, sweep_id)
     )
     _write_jsonl(candidate_path, summaries)
-    selected = _select_summary(summaries, spec.direction)
+    selected = _select_summary(summaries, spec)
     for summary in summaries:
         summary["selected"] = summary["candidate_id"] == selected["candidate_id"]
     _write_jsonl(candidate_path, summaries)
@@ -1382,10 +1495,16 @@ def _run_sweep_unlocked(
         "locked": True,
         "candidate_id": selected["candidate_id"],
         "overrides": selected["overrides"],
+        "constraint_regime": spec.constraint_regime,
+        "feasibility_tolerance": spec.feasibility_tolerance,
         "validation_objective": spec.validation_objective,
         "seed_aggregation": spec.seed_aggregation,
         "direction": spec.direction,
         "aggregate_validation_value": selected["aggregate_validation_value"],
+        "aggregate_normalized_constraint_violation": selected[
+            "aggregate_normalized_constraint_violation"
+        ],
+        "feasible": selected["feasible"],
         "successful_seeds": selected["successful_seeds"],
         "tie_break": spec.tie_break,
         "compilation_signatures": selected["compilation_signatures"],

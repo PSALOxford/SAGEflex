@@ -2,12 +2,15 @@
 
 config = dict(
     algorithm="ippo",
+    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="continuous",
     seed=7,
     split_seed=7,
     evaluation_seed=101,
+    selection_strategy="validation",
+    validation_seeds=(11, 23, 47),
     episode_length=96,
     profile_data={
         "path": "../src/sageflex/data/envs/example_device_data",

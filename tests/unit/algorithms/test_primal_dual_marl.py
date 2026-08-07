@@ -105,13 +105,13 @@ def _provider_for(config: TrainingConfig) -> GrainEpisodeProvider:
 
 def _training_config(
     *,
-    constraint_mode: str = "dual",
     primal_steps_per_dual: int = 2,
 ) -> TrainingConfig:
     return TrainingConfig(
         algorithm=ALGORITHM_NAME,
         policy_variant="ippo",
-        constraint_mode=constraint_mode,
+        constraint_regime="hard",
+        feasibility_tolerance=1e-3,
         env_name="hems",
         network_name="hems",
         num_agents=1,
@@ -125,14 +125,6 @@ def _training_config(
         test_prop=0.2,
         agent_configs=_agent_configs(),
         profile_data=_profile_data(),
-        constraint_coeffs={
-            "soc_step": 1.5,
-            "soc_end": 2.5,
-            "temp_step": 3.5,
-            "temp_end": 4.5,
-            "gen_ramp": 0.0,
-            "substation": 5.5,
-        },
         constraint_lrs={
             "soc_step": 2.0,
             "soc_end": 0.0,
@@ -199,19 +191,11 @@ def _first_time_step(provider: GrainEpisodeProvider, env):
     return episode_batch, time_step
 
 
-def test_constraint_weights_follow_the_declared_mode() -> None:
-    fixed = TrainingConfig(
-        constraint_mode="fixed",
-        constraint_coeffs={"soc_step": 3.0},
-        constraint_lrs={"soc_step": 99.0},
-    )
-    dual = TrainingConfig(
-        constraint_mode="dual",
-        constraint_coeffs={"soc_step": 99.0},
+def test_active_constraint_weights_are_dual_learning_rates() -> None:
+    config = TrainingConfig(
         constraint_lrs={"soc_step": 3.0},
     )
-    assert get_active_constraint_weights(fixed) == {"soc_step": 3.0}
-    assert get_active_constraint_weights(dual) == {"soc_step": 3.0}
+    assert get_active_constraint_weights(config) == {"soc_step": 3.0}
 
 
 def test_policy_variants_build_their_exact_critic_inputs() -> None:
@@ -348,7 +332,7 @@ def test_learner_init_contains_only_algorithm_state(
     assert not hasattr(state, "episode_provider")
 
 
-def test_projected_dual_update_and_fixed_penalties() -> None:
+def test_projected_dual_update() -> None:
     dual_config = _training_config()
     dual_provider = _provider_for(dual_config)
     dual = PrimalDualLearner(
@@ -372,26 +356,7 @@ def test_projected_dual_update_and_fixed_penalties() -> None:
         np.asarray([6.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0], dtype=np.float32),
     )
 
-    fixed_config = _training_config(constraint_mode="fixed")
-    fixed_provider = _provider_for(fixed_config)
-    fixed = PrimalDualLearner(
-        fixed_config,
-        make_env(
-            fixed_config,
-            mode="train",
-            episode_provider=fixed_provider,
-        ),
-    )
-    fixed_state = fixed.init(jax.random.PRNGKey(2))
-    np.testing.assert_array_equal(
-        fixed._dual_update_step(
-            fixed_state.lambdas,
-            jnp.ones((fixed.n_constraints,), dtype=jnp.float32),
-        ),
-        fixed_state.lambdas,
-    )
     dual_provider.close()
-    fixed_provider.close()
 
 
 def test_learn_chunk_is_jitted_and_uses_caller_owned_batches(
@@ -409,6 +374,13 @@ def test_learn_chunk_is_jitted_and_uses_caller_owned_batches(
     assert metrics.values.shape == (len(dual_learner.metric_names),)
     assert metrics.values.dtype == jnp.float32
     assert bool(jnp.all(jnp.isfinite(metrics.values)))
+    clip_fraction = metrics.values[
+        dual_learner.metric_names.index("clip_fraction")
+    ]
+    assert 0.0 <= float(clip_fraction) <= 1.0
+    assert float(
+        metrics.values[dual_learner.metric_names.index("policy_std_mean")]
+    ) > 0.0
     np.testing.assert_array_equal(
         state.lambdas,
         np.zeros((dual_learner.n_constraints,), dtype=np.float32),
@@ -509,12 +481,16 @@ def test_algorithm_entry_builds_the_complete_public_learner() -> None:
     learner = PRIMAL_DUAL_ENTRY.build(config, env)
 
     assert learner.num_updates == 4
-    assert learner.metric_names[:5] == (
+    assert learner.metric_names[:9] == (
         "cost",
+        "normalized_constraint_violation_mean",
         "actor_loss",
         "critic_loss",
         "entropy",
         "ratio",
+        "approx_kl",
+        "clip_fraction",
+        "policy_std_mean",
     )
     provider.close()
 

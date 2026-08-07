@@ -77,7 +77,8 @@ def test_tutorial_sweep_changes_only_learning_rate():
     assert Path(spec.base_config_path) == BASE_CONFIG
     assert tuple(spec.parameters) == ("algorithm.learning_rate",)
     assert spec.parameters["algorithm.learning_rate"] == Grid((3e-4, 1e-3))
-    assert spec.validation_objective == "validation/economic_cost_mean"
+    assert spec.validation_objective == "validation/episode_return_mean"
+    assert spec.constraint_regime == "soft"
     assert spec.candidate_count == 2
     assert spec.final_fit_data == "train_only"
     assert spec.execution == "sequential"

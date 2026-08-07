@@ -19,9 +19,11 @@ def _write_config(tmp_path: Path, body: str) -> Path:
 
 
 def _valid_raw_config(algorithm: str = "ippo") -> dict:
-    return {
+    config = {
         "algorithm": algorithm,
+        "constraint_regime": "soft" if algorithm == "ippo" else "hard",
         "env_name": "hems",
+        "selection_strategy": "final",
         "agent_configs": [
             {
                 "agent_name": "home_0",
@@ -43,6 +45,49 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
             },
         },
     }
+    if algorithm == "ippo":
+        config["num_envstep_per_update"] = 4
+    if algorithm == "primal_dual_marl":
+        config["feasibility_tolerance"] = 1e-3
+    return config
+
+
+def test_rl_config_requires_explicit_constraint_regime():
+    raw = _valid_raw_config()
+    del raw["constraint_regime"]
+
+    with pytest.raises(ValueError, match="constraint_regime explicitly"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_constraint_regime_must_match_algorithm():
+    soft = _valid_raw_config()
+    soft["constraint_regime"] = "hard"
+    soft["feasibility_tolerance"] = 1e-3
+    with pytest.raises(ValueError, match="supports constraint_regime"):
+        _populate_dataclass(IPPOTrainingConfig, soft)
+
+    hard = _valid_raw_config("primal_dual_marl")
+    hard["constraint_regime"] = "soft"
+    hard["feasibility_tolerance"] = None
+    with pytest.raises(ValueError, match="supports constraint_regime"):
+        _populate_dataclass(PrimalDualTrainingConfig, hard)
+
+
+def test_hard_constraint_regime_rejects_fixed_penalties():
+    hard = _valid_raw_config("primal_dual_marl")
+    hard["constraint_coeffs"] = {"soc_step": 1.0}
+
+    with pytest.raises(ValueError, match="does not use constraint_coeffs"):
+        _populate_dataclass(PrimalDualTrainingConfig, hard)
+
+
+def test_ippo_run_config_requires_complete_episode_rollouts():
+    soft = _valid_raw_config()
+    soft["num_envstep_per_update"] = 2
+
+    with pytest.raises(ValueError, match="complete episodes"):
+        _populate_dataclass(IPPOTrainingConfig, soft)
 
 
 def _write_config_dict(tmp_path: Path, config: dict) -> Path:
@@ -133,6 +178,60 @@ def test_populate_dataclass_requires_explicit_profile_data():
     del raw["profile_data"]
 
     with pytest.raises(ValueError, match="profile_data must be a non-empty dict"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_requires_explicit_selection_strategy():
+    raw = _valid_raw_config()
+    del raw["selection_strategy"]
+
+    with pytest.raises(ValueError, match="selection_strategy must be declared"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_validation_selection_requires_split_and_seeds():
+    raw = _valid_raw_config()
+    raw["selection_strategy"] = "validation"
+
+    with pytest.raises(ValueError, match="validation_prop > 0"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    raw["validation_prop"] = 0.25
+    with pytest.raises(ValueError, match="validation_seeds"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_validation_selection_accepts_multiple_unique_seeds():
+    raw = _valid_raw_config()
+    raw.update(
+        selection_strategy="validation",
+        validation_prop=0.25,
+        validation_seeds=(3, 7, 11),
+    )
+
+    config = _populate_dataclass(IPPOTrainingConfig, raw)
+
+    assert config.validation_seeds == (3, 7, 11)
+
+
+@pytest.mark.parametrize("validation_seeds", [(3, 3), [3, 7], (-1,)])
+def test_validation_selection_rejects_invalid_seeds(validation_seeds):
+    raw = _valid_raw_config()
+    raw.update(
+        selection_strategy="validation",
+        validation_prop=0.25,
+        validation_seeds=validation_seeds,
+    )
+
+    with pytest.raises((TypeError, ValueError), match="validation_seeds"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_final_selection_rejects_reserved_validation_data():
+    raw = _valid_raw_config()
+    raw["validation_prop"] = 0.25
+
+    with pytest.raises(ValueError, match="requires config.validation_prop=0"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 

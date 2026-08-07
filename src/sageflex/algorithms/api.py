@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from numbers import Real
 from pathlib import Path
 from typing import Any, Protocol, TypeAlias
 
@@ -51,6 +52,7 @@ class AlgorithmCapabilities:
     uses_global_observation: bool = False
     recurrent_policy: bool = False
     max_discrete_action_components: int | None = None
+    constraint_regimes: tuple[str, ...] = ()
     differentiability: DifferentiabilityRequirements = (
         DifferentiabilityRequirements()
     )
@@ -202,6 +204,34 @@ class AlgorithmEntry:
     build: Callable[[Any, SAGEflexEnv], Learner]
     load_policy: Callable[[PolicyArtifact, EnvMetadata], Policy]
     decode_policy_config: Callable[[str, Mapping[str, Any]], Any]
+
+
+def align_constraint_weights(
+    weights: Mapping[str, Any],
+    constraint_names: tuple[str, ...],
+    *,
+    field_name: str,
+) -> tuple[float, ...]:
+    """Validate named non-negative weights and align missing entries to zero."""
+    if not isinstance(weights, Mapping):
+        raise TypeError(f"{field_name} must be a mapping.")
+    unknown = sorted(set(weights) - set(constraint_names))
+    if unknown:
+        raise ValueError(f"Unknown {field_name} constraint names: {unknown}.")
+    aligned: list[float] = []
+    for name in constraint_names:
+        value = weights.get(name, 0.0)
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, Real)
+            or not np.isfinite(float(value))
+            or float(value) < 0.0
+        ):
+            raise ValueError(
+                f"{field_name}[{name!r}] must be finite and non-negative."
+            )
+        aligned.append(float(value))
+    return tuple(aligned)
 
 
 def build_env_metadata(env: SAGEflexEnv) -> EnvMetadata:

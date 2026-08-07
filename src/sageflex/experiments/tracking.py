@@ -221,18 +221,20 @@ class WandbTrackingSink:
         pending_call = dict(call)
         pending_mirrors = state["pending_mirrors"]
         work_was_pending = bool(pending_mirrors)
+        call_was_pending = pending_call in pending_mirrors
         if work_was_pending:
             if pending_call["kind"] == "finish" and any(
                 item["kind"] == "finish" for item in pending_mirrors
             ):
                 return
-            if (
-                pending_call["kind"] == "log"
-                and pending_mirrors[-1]["kind"] == "finish"
-            ):
-                pending_mirrors.insert(len(pending_mirrors) - 1, pending_call)
-            else:
-                pending_mirrors.append(pending_call)
+            if not call_was_pending:
+                if (
+                    pending_call["kind"] == "log"
+                    and pending_mirrors[-1]["kind"] == "finish"
+                ):
+                    pending_mirrors.insert(len(pending_mirrors) - 1, pending_call)
+                else:
+                    pending_mirrors.append(pending_call)
         else:
             pending_mirrors.append(pending_call)
         _refresh_pending_sync(state)
@@ -340,6 +342,7 @@ def create_tracking_sink(
         entity=entity,
         project=project,
         id=requested_run_id,
+        name=directory.name,
         group=local_sweep_id,
         config=mirror_config,
         mode=mode,
@@ -760,11 +763,17 @@ def _append_local_event(directory: Path, event: Mapping[str, Any]) -> None:
 
 def _validate_local_events(directory: Path) -> None:
     """Validate historical mirror records once when a tracking segment opens."""
+    _read_local_events(directory)
+
+
+def _read_local_events(directory: Path) -> tuple[dict[str, Any], ...]:
+    """Read valid complete tracking events and ignore a truncated final write."""
     path = directory / TRACKING_EVENTS_FILE
     if not path.exists():
-        return
+        return ()
     data = path.read_bytes()
     complete_length = data.rfind(b"\n") + 1
+    events = []
     for line_number, line in enumerate(
         data[:complete_length].splitlines(), start=1
     ):
@@ -784,6 +793,28 @@ def _validate_local_events(directory: Path) -> None:
             raise ValueError(
                 f"Invalid complete tracking event at line {line_number}."
             ) from error
+        events.append(decoded)
+    return tuple(events)
+
+
+def _recorded_evaluation_events(
+    directory: Path,
+    *,
+    step: int,
+    split: str,
+) -> tuple[dict[str, Any], ...]:
+    """Return local evaluation mirror evidence for one training boundary."""
+    _non_negative_integer(step, "tracking event step")
+    if split not in {"train", "validation", "test"}:
+        raise ValueError("split must be train, validation, or test.")
+    return tuple(
+        event
+        for event in _read_local_events(directory)
+        if event["kind"] == "evaluation"
+        and event["step"] == step
+        and event["split"] == split
+        and event["evaluation_id"] is None
+    )
 
 
 def _validate_tracking_event(event: Mapping[str, Any]) -> None:

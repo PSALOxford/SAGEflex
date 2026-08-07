@@ -261,6 +261,14 @@ def _validate_sweep_intent(
     from sageflex.utils.config_loader import load_config
 
     config_path = REPOSITORY_ROOT / definition.config_path
+    loaded_config = load_config(str(config_path))
+    constraint_regime = loaded_config.constraint_regime
+    validation_objective = (
+        "validation/episode_return_mean"
+        if constraint_regime == "soft"
+        else "validation/economic_cost_mean"
+    )
+    direction = "maximize" if constraint_regime == "soft" else "minimize"
     config_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
     _require_equal(
         sweep.get("base_config_sha256"),
@@ -276,10 +284,12 @@ def _validate_sweep_intent(
         raise ValueError("Sweep base config path does not match the baseline definition.")
     expected_spec = {
         "train_seeds": list(EXPECTED_TRAIN_SEEDS),
-        "validation_objective": "validation/economic_cost_mean",
+        "constraint_regime": constraint_regime,
+        "feasibility_tolerance": loaded_config.feasibility_tolerance,
+        "validation_objective": validation_objective,
         "seed_aggregation": "mean",
         "min_successful_seeds": 3,
-        "direction": "minimize",
+        "direction": direction,
         "candidate_count": 1,
         "sampler_seed": 20260801,
         "execution": "sequential",
@@ -308,7 +318,7 @@ def _validate_sweep_intent(
     base_config = parent_lock.get("base_resolved_config")
     if not isinstance(base_config, dict):
         raise ValueError("Sweep parent lock has no resolved base config.")
-    loaded_base = resolved_config_document(load_config(str(config_path)))
+    loaded_base = resolved_config_document(loaded_config)
     _require_tracking_disabled(loaded_base, "base config")
     expected_base = _seedless_scientific_config(loaded_base, training_seed=3)
     del expected_base["learning_rate"]
@@ -351,6 +361,8 @@ def _validate_selection(
     sweep_id: str,
     dataset_fingerprint: str,
     learning_rate: float,
+    constraint_regime: str,
+    feasibility_tolerance: float | None,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
     from sageflex.experiments.sweep_runner import SAGEflexSweepChildValidator
 
@@ -369,12 +381,28 @@ def _validate_selection(
         dataset_fingerprint,
         "selection dataset fingerprint",
     )
+    validation_objective = (
+        "validation/episode_return_mean"
+        if constraint_regime == "soft"
+        else "validation/economic_cost_mean"
+    )
+    direction = "maximize" if constraint_regime == "soft" else "minimize"
     _require_equal(
         selection.get("validation_objective"),
-        "validation/economic_cost_mean",
+        validation_objective,
         "selection objective",
     )
-    _require_equal(selection.get("direction"), "minimize", "selection direction")
+    _require_equal(selection.get("direction"), direction, "selection direction")
+    _require_equal(
+        selection.get("constraint_regime"),
+        constraint_regime,
+        "selection constraint regime",
+    )
+    _require_equal(
+        selection.get("feasibility_tolerance"),
+        feasibility_tolerance,
+        "selection feasibility tolerance",
+    )
     overrides = {"algorithm.learning_rate": learning_rate}
     _require_equal(selection.get("overrides"), overrides, "selected overrides")
     candidate_id = selection.get("candidate_id")
@@ -394,7 +422,7 @@ def _validate_selection(
         "failed_seeds": [],
         "pruned_seeds": [],
         "overrides": overrides,
-        "validation_objective": "validation/economic_cost_mean",
+        "validation_objective": validation_objective,
     }.items():
         _require_equal(candidate.get(name), expected, f"candidate {name}")
 
@@ -408,8 +436,8 @@ def _validate_selection(
     )
     child_validator = SAGEflexSweepChildValidator(
         sweep_directory=str(bundle),
-        validation_objective="validation/economic_cost_mean",
-        direction="minimize",
+        constraint_regime=constraint_regime,
+        feasibility_tolerance=feasibility_tolerance,
     )
     child_runtimes: list[dict[str, Any]] = []
     for record in children:
@@ -420,7 +448,9 @@ def _validate_selection(
             "dataset_fingerprint": dataset_fingerprint,
             "error": None,
             "pruning_reason": None,
-            "validation_objective": "validation/economic_cost_mean",
+            "validation_objective": validation_objective,
+            "constraint_regime": constraint_regime,
+            "feasibility_tolerance": feasibility_tolerance,
         }.items():
             _require_equal(record.get(name), expected, f"child {name}")
         run_directory = Path(str(record.get("run_directory"))).resolve()
@@ -615,6 +645,15 @@ def _episode_aggregate(episodes: list[dict[str, Any]]) -> dict[str, Any]:
     if not episodes:
         raise ValueError("Evaluation contains no test episodes.")
     costs = [float(episode["economic_cost"]) for episode in episodes]
+    episode_returns = [episode.get("episode_return") for episode in episodes]
+    if any(value is None for value in episode_returns) and not all(
+        value is None for value in episode_returns
+    ):
+        raise ValueError("Evaluation episode return availability changed.")
+    normalized_violations = [
+        float(episode["normalized_constraint_violation"])
+        for episode in episodes
+    ]
     for index, episode in enumerate(episodes):
         if type(episode.get("terminated")) is not bool or type(
             episode.get("truncated")
@@ -625,10 +664,16 @@ def _episode_aggregate(episodes: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "episode_count": len(episodes),
         "step_count": sum(episode["step_count"] for episode in episodes),
+        "episode_return_mean": (
+            None
+            if episode_returns[0] is None
+            else mean(float(value) for value in episode_returns)
+        ),
         "economic_cost_total": sum(costs),
         "economic_cost_mean": mean(costs),
         "economic_cost_median": median(costs),
         "economic_cost_std": pstdev(costs),
+        "normalized_constraint_violation_mean": mean(normalized_violations),
         "terminated_count": sum(episode["terminated"] for episode in episodes),
         "truncated_count": sum(episode["truncated"] for episode in episodes),
         "agent_constraints": _constraint_aggregate(episodes, "agent_constraints"),
@@ -645,9 +690,12 @@ def _validate_evaluation(
     test_episode_ids: list[int],
     label: str,
 ) -> tuple[dict[str, Any], str, str]:
+    resolved_config = _read_object(run_directory / "resolved_config.json")["config"]
+    constraint_regime = resolved_config["constraint_regime"]
     for name, expected in {
         "schema_version": "1.0.0",
         "mode": "independent",
+        "constraint_regime": constraint_regime,
         "deterministic": True,
         "information_set": "current_observation",
         "kpi_denominator_policy": KPI_DENOMINATOR_POLICY,
@@ -673,6 +721,7 @@ def _validate_evaluation(
     for name, expected in {
         "schema_version": "1.0.0",
         "mode": "independent",
+        "constraint_regime": constraint_regime,
         "deterministic": True,
         "information_set": "current_observation",
         "requested_max_episodes": None,
@@ -1124,6 +1173,8 @@ def export_baseline(
         sweep_id,
         dataset_fingerprint,
         definition.learning_rate,
+        parent_lock["base_resolved_config"]["constraint_regime"],
+        parent_lock["base_resolved_config"]["feasibility_tolerance"],
     )
     final_report = _read_object(bundle / "final_evaluations.json")
     for name, expected in {
@@ -1252,7 +1303,7 @@ def export_baseline(
             "sweep_id": sweep_id,
             "candidate_id": candidate_id,
             "train_seeds": list(EXPECTED_TRAIN_SEEDS),
-            "validation_objective": "validation/economic_cost_mean",
+            "validation_objective": selection["validation_objective"],
             "final_fit_data": "train_only",
         },
         "source": source,

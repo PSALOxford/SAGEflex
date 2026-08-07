@@ -105,10 +105,11 @@ def run_evaluation(
                     )
                     return
 
+                # The iterator seed is inert when shuffle=False.
                 iterator = runtime.scenarios.batches(
                     split="test",
                     batch_size=1,
-                    seed=config.split_seed,
+                    seed=0,
                     shuffle=False,
                     repeat=False,
                 )
@@ -128,6 +129,8 @@ def run_evaluation(
                 evaluation_seeds=seeds,
                 mode=mode,
                 deterministic=deterministic,
+                constraint_regime=config.constraint_regime,
+                constraint_coeffs=config.constraint_coeffs,
             )
     except BaseException as error:
         _record_evaluation_failure(bundle, failure_stage, error)
@@ -305,6 +308,7 @@ def _evaluation_protocol(
     return {
         "schema_version": "1.0.0",
         "mode": result.mode,
+        "constraint_regime": result.constraint_regime,
         "deterministic": result.deterministic,
         "information_set": result.information_set,
         "requested_max_episodes": max_episodes,

@@ -62,7 +62,12 @@
         "data_split": { "type": "integer", "minimum": 0 },
         "evaluation_action": { "type": "integer", "minimum": 0 },
         "evaluation_environment": { "type": "integer", "minimum": 0 },
-        "independent_run": { "type": "integer", "minimum": 0 }
+        "independent_run": { "type": "integer", "minimum": 0 },
+        "validation": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 0 }
+        }
       }
     },
     "runtime": { "type": "object" },
