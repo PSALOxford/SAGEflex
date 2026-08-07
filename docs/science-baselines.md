@@ -4,6 +4,8 @@
 
 These are three-seed **practical protocol calibrations**, not convergence claims. Each sweep locks its single candidate from validation cost, creates three fresh train-only final fits, and only then evaluates their selected policies on the held-out test episodes. Cost and constraint outcomes below are test results; the untouched JSON retains every seed, constraint, solver, policy hash, report hash, source, dataset, lockfile, and runtime identity.
 
+**Historical protocol notice:** these immutable v0.1 records were generated before proportional time-series splits became strictly chronological. Their recorded train/validation/test IDs were shuffled by the old split protocol, so the numbers remain reproducible only at the pinned source commit and must not be treated as current reference results. New baselines require regeneration with chronological splits.
+
 | Task | Algorithm | Test economic cost (GBP, mean ± population std) | Test coverage | Reliability | Differentiability | Runtime | Commit | Evidence |
 | --- | --- | ---: | --- | --- | --- | --- | --- | --- |
 | HEMS | ippo | 27.549373 ± 0.230003 | 3 seeds × 2 episodes | network failures 0; solver failures 0; non-finite residuals 0; max residual 0.000e+00 | fixture only (hems-copper-plate/action-v2) | NVIDIA RTX PRO 5000 Blackwell; driver 610.43.02; Python 3.12.12; JAX 0.9.2 | 6cd5176f4e2a1265041b5ace88ec01b86a702253 | [JSON](../benchmarks/science/results/hems-ippo-pilot-v1.json) |
@@ -28,7 +30,7 @@ A normal horizon ending is reported as `truncated`; `terminated` records an earl
 
 ## Protocol and certification boundary
 
-All records use deterministic independent evaluation with seed `314159`, the current-observation information set, split seed `20260801`, training seeds `3`, `7`, and `11`, and `train_only` final fits. HEMS gradients are certified only for the dedicated fixture named by its evidence; the HEMS RL fleet does not inherit that certificate. Distribution and coupled network differentiability remain pending certification.
+All records use deterministic independent evaluation with seed `314159`, the current-observation information set, legacy shuffled split seed `20260801`, training seeds `3`, `7`, and `11`, and `train_only` final fits. These historical split semantics are not the current chronological protocol. HEMS gradients are certified only for the dedicated fixture named by its evidence; the HEMS RL fleet does not inherit that certificate. Distribution and coupled network differentiability remain pending certification.
 
 ## Exact replay commands
 

@@ -290,9 +290,8 @@ class BaseEpisodeProvider:
         num_episode_blocks: int,
         test_prop: float,
         validation_prop: float,
-        rng: np.random.Generator,
     ) -> dict[str, np.ndarray]:
-        """Assign complete episode blocks to deterministic random splits."""
+        """Split complete episode blocks into chronological train/validation/test."""
         test_prop = _require_split_proportion(test_prop, "test_prop")
         validation_prop = _require_split_proportion(
             validation_prop, "validation_prop"
@@ -300,8 +299,6 @@ class BaseEpisodeProvider:
         if test_prop + validation_prop >= 1.0:
             raise ValueError("test_prop + validation_prop must be < 1.0.")
 
-        block_ids = np.arange(num_episode_blocks, dtype=np.int32)
-        rng.shuffle(block_ids)
         num_test = int(np.floor(num_episode_blocks * test_prop))
         num_validation = int(np.floor(num_episode_blocks * validation_prop))
         num_train = num_episode_blocks - num_test - num_validation
@@ -312,9 +309,17 @@ class BaseEpisodeProvider:
             )
 
         return {
-            "train": block_ids[:num_train],
-            "test": block_ids[num_train : num_train + num_test],
-            "validation": block_ids[num_train + num_test :],
+            "train": np.arange(0, num_train, dtype=np.int32),
+            "validation": np.arange(
+                num_train,
+                num_train + num_validation,
+                dtype=np.int32,
+            ),
+            "test": np.arange(
+                num_train + num_validation,
+                num_episode_blocks,
+                dtype=np.int32,
+            ),
         }
 
     def begin_epoch(self) -> None:
@@ -525,7 +530,6 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 num_episode_blocks=self.num_episode_blocks,
                 test_prop=self.test_prop,
                 validation_prop=self.validation_prop,
-                rng=self.rng,
             )
         else:
             self._split_epoch_blocks = self._validate_explicit_splits(
@@ -597,6 +601,19 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             raise ValueError(
                 "split_episode_ids must assign every episode exactly once."
             )
+        expected = self.build_split_epoch_blocks(
+            num_episode_blocks=self.num_episode_blocks,
+            test_prop=self.test_prop,
+            validation_prop=self.validation_prop,
+        )
+        if any(
+            not np.array_equal(splits[split], expected[split])
+            for split in SPLIT_NAMES
+        ):
+            raise ValueError(
+                "split_episode_ids must preserve chronological "
+                "train/validation/test boundaries."
+            )
         return splits
 
     @staticmethod
@@ -625,7 +642,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         split_ids = self._split_epoch_blocks[split_name].copy()
         if split_ids.size == 0:
             raise ValueError(f"The {split_name} split contains no episodes.")
-        if split_ids.size > 1:
+        shuffle = split_name == "train"
+        if shuffle and split_ids.size > 1:
             self.rng.shuffle(split_ids)
         snapshot = ScenarioSnapshot(
             split=split_name,
@@ -634,7 +652,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             repeat_count=0,
             batch_size=self.episodes_per_batch,
             seed=self.seed,
-            shuffle=True,
+            shuffle=shuffle,
             repeat=True,
         )
         self._iterator = ScenarioIterator(self, snapshot)

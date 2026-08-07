@@ -274,6 +274,15 @@ def render(records: list[tuple[Path, str, dict[str, Any]]]) -> str:
             "source, dataset, lockfile, and runtime identity."
         ),
         "",
+        (
+            "**Historical protocol notice:** these immutable v0.1 records were "
+            "generated before proportional time-series splits became strictly "
+            "chronological. Their recorded train/validation/test IDs were shuffled "
+            "by the old split protocol, so the numbers remain reproducible only at "
+            "the pinned source commit and must not be treated as current reference "
+            "results. New baselines require regeneration with chronological splits."
+        ),
+        "",
         "| Task | Algorithm | Test economic cost (GBP, mean ± population std) | Test coverage | Reliability | Differentiability | Runtime | Commit | Evidence |",
         "| --- | --- | ---: | --- | --- | --- | --- | --- | --- |",
     ]
@@ -350,12 +359,13 @@ def render(records: list[tuple[Path, str, dict[str, Any]]]) -> str:
             "",
             (
                 "All records use deterministic independent evaluation with seed "
-                "`314159`, the current-observation information set, split seed "
-                "`20260801`, training seeds `3`, `7`, and `11`, and `train_only` "
-                "final fits. HEMS gradients are certified only for the dedicated "
-                "fixture named by its evidence; the HEMS RL fleet does not inherit "
-                "that certificate. Distribution and coupled network "
-                "differentiability remain pending certification."
+                "`314159`, the current-observation information set, legacy shuffled "
+                "split seed `20260801`, training seeds `3`, `7`, and `11`, and "
+                "`train_only` final fits. These historical split semantics are not "
+                "the current chronological protocol. HEMS gradients are certified "
+                "only for the dedicated fixture named by its evidence; the HEMS RL "
+                "fleet does not inherit that certificate. Distribution and coupled "
+                "network differentiability remain pending certification."
             ),
             "",
             "## Exact replay commands",

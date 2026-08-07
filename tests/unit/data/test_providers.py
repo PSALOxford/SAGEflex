@@ -1088,15 +1088,16 @@ def test_split_block_counts_are_exact() -> None:
         num_episode_blocks=10,
         test_prop=0.2,
         validation_prop=0.1,
-        rng=np.random.default_rng(12),
     )
 
-    assert splits["train"].shape == (7,)
-    assert splits["test"].shape == (2,)
-    assert splits["validation"].shape == (1,)
     np.testing.assert_array_equal(
-        np.sort(np.concatenate(list(splits.values()))),
-        np.arange(10, dtype=np.int32),
+        splits["train"], np.arange(7, dtype=np.int32)
+    )
+    np.testing.assert_array_equal(
+        splits["validation"], np.arange(7, 8, dtype=np.int32)
+    )
+    np.testing.assert_array_equal(
+        splits["test"], np.arange(8, 10, dtype=np.int32)
     )
     split_names = tuple(splits)
     for left_index, left_name in enumerate(split_names):
@@ -1115,6 +1116,32 @@ def test_split_block_counts_are_exact() -> None:
     for left_index, left_name in enumerate(split_names):
         for right_name in split_names[left_index + 1 :]:
             assert raw_windows[left_name].isdisjoint(raw_windows[right_name])
+
+
+def test_default_heldout_iteration_preserves_chronological_order(
+    tmp_path: Path,
+) -> None:
+    agent_configs, profile_data = _make_config(tmp_path, num_steps=24)
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
+        profile_data=profile_data,
+        episode_length=4,
+        episodes_per_batch=1,
+        test_prop=1 / 3,
+        validation_prop=1 / 3,
+        seed=19,
+        data_storage="memory",
+    )
+    try:
+        for split in ("validation", "test"):
+            provider.set_split(split)
+            iter(provider)
+            snapshot = provider.snapshot()
+            assert snapshot.order == provider.get_split_episode_ids(split)
+            assert snapshot.shuffle is False
+    finally:
+        provider.close()
 
 
 def test_training_normalization_uses_only_training_episode_ids(
@@ -1177,7 +1204,6 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
         num_episode_blocks=num_blocks,
         test_prop=1 / 3,
         validation_prop=0.0,
-        rng=np.random.default_rng(seed),
     )
     heldout_block = int(split_ids["test"][0])
     num_steps = episode_length * num_blocks
@@ -1293,9 +1319,9 @@ def test_explicit_split_ids_preserve_locked_membership(
 ) -> None:
     agent_configs, profile_data = mixed_config
     locked_splits = {
-        "train": [2],
-        "validation": [0],
-        "test": [1],
+        "train": [0],
+        "validation": [1],
+        "test": [2],
     }
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
@@ -1316,6 +1342,29 @@ def test_explicit_split_ids_preserve_locked_membership(
         }
     finally:
         provider.close()
+
+
+def test_explicit_split_ids_reject_nonchronological_membership(
+    mixed_config: ProviderConfig,
+) -> None:
+    agent_configs, profile_data = mixed_config
+    with pytest.raises(ValueError, match="chronological"):
+        GrainEpisodeProvider(
+            agent_configs=agent_configs,
+            profile_requirements=build_profile_requirements(agent_configs),
+            profile_data=profile_data,
+            episode_length=4,
+            episodes_per_batch=1,
+            test_prop=1 / 3,
+            validation_prop=1 / 3,
+            seed=23,
+            data_storage="memory",
+            split_episode_ids={
+                "train": [2],
+                "validation": [0],
+                "test": [1],
+            },
+        )
 
 
 @pytest.mark.parametrize(
@@ -1386,7 +1435,6 @@ def test_invalid_split_proportions_fail(
             num_episode_blocks=4,
             test_prop=test_prop,
             validation_prop=validation_prop,
-            rng=np.random.default_rng(0),
         )
 
 
@@ -1409,7 +1457,6 @@ def test_split_proportions_reject_coercion_and_nonfinite_values(
             num_episode_blocks=4,
             test_prop=test_prop,
             validation_prop=validation_prop,
-            rng=np.random.default_rng(0),
         )
 
 
