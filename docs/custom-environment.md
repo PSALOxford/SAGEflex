@@ -22,10 +22,13 @@ from mypackage.my_env import MY_LOGIC
 
 config = dict(
     algorithm="ippo",
+    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="continuous",
     seed=42,
+    selection_strategy="final",
+    validation_seeds=(),
     episode_length=96,
     data_storage="auto",
     env_kwargs={

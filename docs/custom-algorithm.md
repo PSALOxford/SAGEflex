@@ -54,12 +54,14 @@ MY_CAPABILITIES = AlgorithmCapabilities(
     action_rank=1,
     homogeneous_observations=True,
     homogeneous_actions=True,
+    constraint_regimes=("soft",),
 )
 
 
 @dataclass(frozen=True)
 class TrainingConfig(BaseTrainingConfig):
     algorithm: str = ALGORITHM_NAME
+    constraint_regime: str | None = "soft"
     network_name: str = "hems"
     num_updates: int = 100
 
@@ -351,6 +353,7 @@ Create a normal Python config. The exact `algorithm` value selects the entry:
 # conf/my_algorithm_hems.py
 config = dict(
     algorithm="my_algorithm",
+    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="continuous",
@@ -361,12 +364,12 @@ config = dict(
     episodes_per_batch=8,
     test_prop=0.25,
     validation_prop=0.125,
+    selection_strategy="validation",
+    validation_seeds=(101, 202, 303),
     data_storage="auto",
     chunk_updates=10,
     checkpoint_every_chunks=1,
     validation_every_chunks=1,
-    selection_metric="economic_cost_mean",
-    selection_direction="minimize",
     profile_data={
         "path": "../src/sageflex/data/envs/example_device_data",
         "shared": {

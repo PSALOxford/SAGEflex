@@ -21,10 +21,10 @@ sweep = SweepSpec(
         "algorithm.learning_rate": Grid((3e-4, 6e-4)),
     },
     train_seeds=(3, 7, 11),
-    validation_objective="validation/economic_cost_mean",
+    constraint_regime="soft",
+    feasibility_tolerance=None,
     seed_aggregation="mean",
     min_successful_seeds=3,
-    direction="minimize",
     candidate_count=2,
     sampler_seed=17,
     execution="sequential",
@@ -35,11 +35,16 @@ sweep = SweepSpec(
 )
 ```
 
+The sweep selection rule is derived from `constraint_regime` and must match
+the base config. Soft sweeps maximize validation return. Hard sweeps declare a
+`feasibility_tolerance`, require all successful seed runs to be feasible, and
+then minimize cost; when none is feasible they minimize worst violation first.
+
 Parameter names are exact dotted config paths. The optional `algorithm.`
 prefix is removed before applying an override; nested config dictionaries use
 paths such as `constraint_coeffs.soc_step`. Unknown paths fail. Alias collisions
 such as declaring both `learning_rate` and `algorithm.learning_rate` fail, as
-do runner-owned fields. The guard includes training/evaluation/split seeds,
+do runner-owned fields. The guard includes training/evaluation/data-order seeds,
 dataset and split protocol (`test_prop`, `validation_prop`, `episode_length`,
 and `profile_data.path`), run/tracking/storage/debug controls, and checkpoint or
 validation cadence. `profile_data.shared.<group>` remains a valid scientific
@@ -47,7 +52,7 @@ parameter because it changes assignment without changing the parent's portable
 source data or split IDs. Every value in a grid spec is `Grid`, and
 `candidate_count` must equal the Cartesian product size.
 
-The base config fixes the dataset, split seed, and a positive
+The base config fixes the dataset, chronological split proportions, and a positive
 `validation_prop`; those are experiment protocol rather than hyperparameters.
 Before the first child starts, the parent locks the resolved non-swept
 scientific config, recursively captured config-local source, portable dataset
@@ -91,10 +96,15 @@ sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py \
 
 ## Validation discipline
 
-Sweep child configs must have `validation_prop > 0`. Each child records the
-declared validation metric in its normal `metrics.jsonl`, and its
-`selection.json` must point to that exact record. Across training seeds,
-SAGEflex applies the declared mean or median, requires
+Sweep child configs must declare `selection_strategy="validation"`, a positive
+`validation_prop`, and non-empty `validation_seeds`. Each validation boundary
+records one metric row per validation seed in `metrics.jsonl`; `selection.json`
+names that complete seed set and the regime-specific evidence. Every validation
+seed reuses the same chronological validation timeline and changes only the
+environment RNG. Soft selection averages returns; hard selection averages cost
+but uses the worst seed violation for feasibility. Across training seeds,
+SAGEflex applies the sweep's declared mean or median to return/cost, preserves
+worst-seed hard feasibility, requires
 `min_successful_seeds`, and breaks exact score ties by stable candidate ID.
 Failed and intentionally pruned seeds are listed separately and excluded from
 the aggregate; a candidate remains eligible only when its successful count
@@ -112,8 +122,9 @@ validation, and test membership, so policy selection remains validation-only.
 A benchmark that explicitly declares
 `final_fit_data="train_plus_validation"` instead merges the original training
 and validation IDs into one training split, uses an empty validation split,
-records `validation_prop=0`, and refits normalization on the enlarged training
-set. In both modes the locked IDs—not a new proportional split—are
+records `selection_strategy="final"`, `validation_prop=0`, and empty validation
+seeds, then refits normalization on the enlarged training set. In both modes
+the locked IDs—not a new proportional split—are
 authoritative, and the test IDs remain unchanged.
 
 All selected-seed final fits must finish before the controller opens any test
@@ -299,4 +310,22 @@ sageflex sync sweeps/<sweep> --wandb
 
 W&B is a view and transport for small summaries. It is never the source of
 truth for candidate generation, validation selection, checkpoints, or
-reconstruction.
+reconstruction. Formal soft-RL runs use complete episodes and send one
+`episode_return_mean` scalar at each logged training boundary with no return
+standard deviation; enable smoothing on that line in the W&B UI to display a
+rolling-window mean.
+
+Each validation boundary mirrors one three-scalar aggregate only. Soft RL sends
+return, cost, and mean normalized violation; hard RL sends cost, worst-seed
+normalized violation, and feasibility. Complete per-seed constraint and solver
+diagnostics remain in the local `metrics.jsonl`.
+
+Built-in RL training mirrors keep the outcome curves small while retaining the
+PPO signals needed to debug learning. IPPO sends episode return, cost, and total
+normalized violation; primal-dual MARL sends cost and total normalized
+violation. Both also send actor loss, critic loss, entropy, approximate KL, and
+the fraction of samples outside the PPO clipping interval. Continuous policies
+add mean policy standard deviation. The less actionable mean importance ratio,
+per-constraint violations, and dual multipliers remain in local
+`metrics.jsonl`. W&B's separate automatic system telemetry remains enabled for
+GPU, memory, and performance diagnosis.

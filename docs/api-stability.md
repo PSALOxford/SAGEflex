@@ -41,7 +41,11 @@ The following are the supported entry points in the current source tree:
   failed online mirror calls.
 - Python experiment configuration loaded by top-level `sageflex.load_config`,
   including `agent_configs`,
-  `profile_data`, split proportions, and `data_storage`.
+  `profile_data`, split proportions, `data_storage`, and the explicit
+  `selection_strategy`. Validation selection requires declared validation
+  seeds; final-checkpoint selection is a separate intentional mode. Split
+  proportions always produce chronological train/validation/test membership;
+  neither a seed nor a persisted artifact may reshuffle those boundaries.
 - Strict environment construction through top-level
   `sageflex.make_env(config, mode="train" | "test",
   episode_provider=provider)` and context-managed

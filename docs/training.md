@@ -107,6 +107,26 @@ boundary. Checkpoint and validation cadences are measured in whole chunks.
 Set `debug_per_update=True` only for interactive diagnosis: it deliberately
 adds one host synchronization per update.
 
+Every Python config must state its policy-selection intent explicitly.
+`selection_strategy="validation"` requires a positive `validation_prop` and a
+non-empty tuple of unique `validation_seeds`. SAGEflex evaluates the initial
+update-0 policy and every configured validation boundary, writes one metric row
+per seed, and applies the rule fixed by `constraint_regime`. Soft-constrained
+RL maximizes equal-seed-mean episode return. Hard-constrained RL first requires
+the worst validation-seed accumulated normalized constraint violation to be at
+most `feasibility_tolerance`, then minimizes equal-seed-mean economic cost; if
+no policy is feasible, it minimizes worst-seed violation before cost. The
+terminal reports every boundary and whether the best policy was updated or
+kept. Validation does not stop training early.
+Every seed traverses the same fixed validation episodes in chronological order;
+seeds affect environment resets, not data membership or ordering.
+
+`selection_strategy="final"` is the deliberate no-validation mode. It requires
+`validation_prop=0` and empty `validation_seeds`, then publishes the final
+training policy. SAGEflex never silently changes a validation-selected run into
+this mode. It is appropriate for smoke tests and a final fit whose model
+selection protocol has already been locked externally.
+
 Each metric row's `wall_time_seconds` is the duration of the operation that
 produced that row: initial compilation/warmup, one training chunk, or one
 evaluation. Cumulative learner, validation-including-compilation, orchestration,
@@ -119,11 +139,14 @@ The important data and device fields look like this:
 ```python
 config = dict(
     algorithm="ippo",
+    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="discrete",
     action_nbins=5,
     seed=42,
+    selection_strategy="validation",
+    validation_seeds=(101, 202, 303),
     episode_length=96,
     data_storage="auto",
     profile_data={
@@ -367,22 +390,43 @@ do not hash every byte of the source CSVs or cached arrays. Delete the selected
 deliberately preserves file identity metadata, or if storage corruption is
 suspected.
 
-`test_prop` and `validation_prop` split complete episode blocks.
-`split_seed` controls only this assignment. Normalization statistics are fitted
-from the training split only and the run records the exact training episode
-IDs. Any nonzero held-out proportion must select at least one complete episode.
-Resume and evaluation rebuild the provider from all three recorded split-ID
-lists in `dataset.json`; they do not redraw membership from the proportions.
+`test_prop` and `validation_prop` split complete episode blocks in time order;
+membership is never shuffled. Training receives the earliest blocks,
+validation receives the contiguous blocks immediately after training, and test
+receives the latest blocks. Thus, when test is configured, validation is the
+tail of the pre-test period and test remains the final unseen horizon.
+`split_seed` affects only the training iterator's episode order, not split
+membership. Normalization statistics are fitted from the training prefix only,
+and the run records exact episode IDs. Resume and evaluation accept only those
+same chronological split-ID lists from `dataset.json`.
 
-When `validation_prop > 0`, the runner evaluates deterministically every
-`validation_every_chunks` chunks using `evaluation_seed`. `selection_metric`
-(default `economic_cost_mean`) and `selection_direction` (`minimize` or
-`maximize`) choose an inference-only validation policy. `selection.json`
-records the exact metric, score, update, and policy path. The test split is
-not opened during training or model selection.
+With `selection_strategy="validation"`, the runner evaluates update zero and
+then every `validation_every_chunks` chunks using all declared
+`validation_seeds`. An RL config must explicitly declare
+`constraint_regime="soft"` or `"hard"`; each algorithm declares which regimes
+it supports. Soft runs select maximum episode return. Hard runs also declare a
+finite non-negative `feasibility_tolerance` and use feasibility-first cost
+selection as described above. `selection.json` records the regime, evidence,
+seeds, update, and policy path. The test split is not opened during training or
+model selection.
 
-When no validation split is configured, selection is explicitly the final
-training policy; the runner never substitutes test data as validation.
+Formal IPPO run configs require `num_envstep_per_update == episode_length`:
+each update starts a fresh scenario, so a shorter rollout would repeatedly
+train on only a time-series prefix. IPPO logs shaped `episode_return_mean`,
+economic cost, and accumulated normalized constraint violation. The return has
+no companion standard deviation metric; use W&B's line smoothing to view its
+rolling-window mean. This return statistic is distinct from the continuous
+policy's `policy_std_mean`, which diagnoses exploration. Training W&B curves
+also include actor and critic loss, entropy, approximate KL, and PPO clip
+fraction. Validation reports additionally retain each episode's return. Direct
+low-level learner calls with a shorter rollout label the first metric
+`rollout_return_mean`. Hard learners log cost and normalized violation plus the
+same compact PPO diagnostics; detailed per-constraint and dual values stay in
+local artifacts.
+
+With `selection_strategy="final"`, `validation_prop=0`, and empty
+`validation_seeds`, selection is explicitly the final training policy; the
+runner never substitutes test data as validation.
 
 ## Evaluation
 

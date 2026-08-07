@@ -105,20 +105,22 @@ Before carrying state, SAGEflex proves for every adjacent pair that:
 - `next.timeline_start == previous.timeline_end + manifest_step`.
 
 Any source-block gap, split wraparound, timestamp gap, or changed manifest step
-raises an error. This is intentional: random held-out membership must not carry
-battery SoC or temperature between unrelated days. The mode carries only the
-environment's declared physical-state arrays. Policy episode state is still
-prepared/reset at every boundary according to its own protocol.
-
-Many randomly assigned test splits are not contiguous, so
-`chronological_carry` will correctly reject them. Use `independent` unless the
-manifest and split design provide the required chronology.
+raises an error. Built-in proportional splitting produces contiguous temporal
+train/validation/test ranges, but imported explicit split artifacts are still
+revalidated before state is carried. The mode carries only the environment's
+declared physical-state arrays. Policy episode state is still prepared/reset at
+every boundary according to its own protocol. Use `independent` unless the
+research question specifically requires physical state continuity.
 
 ## Selection and data separation
 
-Training selects a policy only from validation records when
-`validation_prop > 0`. `selection.json` names the exact validation metric,
-direction, score, update, and inference policy. With no validation split it
+Training selects a policy from validation records only when the config declares
+`selection_strategy="validation"`, a positive `validation_prop`, and non-empty
+`validation_seeds`. `selection.json` records the explicit soft/hard constraint
+regime and its evidence. Soft RL maximizes equal-seed-mean episode return. Hard
+RL first applies the declared feasibility tolerance to the worst seed, then
+minimizes mean cost; if infeasible, it minimizes violation first. The separate
+`selection_strategy="final"` mode requires no validation split or seeds and
 names the final training policy explicitly. Test data is opened only by
 evaluation, never as a fallback model-selection split.
 

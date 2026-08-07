@@ -313,12 +313,13 @@ optional static scaling parameter. The provider should validate the union of
 schemas selected by the resolved experiment. This remains strict and static;
 it is not schema inference or a runtime registry.
 
-### 14. Stateful evaluation can carry state across non-consecutive episodes
+### 14. Stateful evaluation must reject non-consecutive episodes
 
-The provider shuffles split episode IDs, while the current stateful evaluator
-iterates split-relative positions and carries physical state between them. It
-can therefore propagate state of charge or temperature across random days;
-modulo wrapping can also connect the end of a split back to its beginning.
+Proportional split membership is chronological: training is the earliest
+prefix, validation follows it, and test is the latest suffix. Training may
+shuffle only its own iterator order; validation and evaluation do not shuffle
+held-out membership or traversal. Explicit split artifacts are accepted only
+when they preserve these boundaries.
 
 Two evaluation modes must be explicit:
 
@@ -1074,7 +1075,7 @@ At minimum, metadata records:
 - accelerator runtime/driver, relevant XLA flags, `jax_enable_x64`, default
   matmul precision, and PRNG implementation, excluding secrets and unrelated
   environment variables;
-- all random seeds, separated by training, data split, evaluation action, and
+- all random seeds, separated by training, training-data order, evaluation action, and
   independently trained run;
 - portable dataset release ID/content digest and the separate local cache key;
 - normalization parameters and the training episode IDs used to fit them;
@@ -1102,8 +1103,8 @@ are authoritative and training must work without a network account.
 A sweep is a thin orchestration layer over ordinary experiments, not a second
 trainer or config system. `SweepSpec` references one base `ExperimentConfig`,
 declares a small search space of explicit config paths, training seeds, a
-search strategy, resource limits, exactly one validation objective, its
-cross-seed aggregation rule, and the minimum successful seed count. Every child
+search strategy, resource limits, the explicit soft/hard constraint regime,
+its cross-seed aggregation rule, and the minimum successful seed count. Every child
 run resolves through `build_experiment`, runs through the common runner, and
 produces a normal self-contained run directory.
 
@@ -1115,9 +1116,9 @@ sweep = SweepSpec(
         "algorithm.entropy_coefficient": Choice([0.0, 0.01, 0.03]),
     },
     train_seeds=[0, 1, 2],
-    objective="validation/economic_cost_mean",
+    constraint_regime="soft",
+    feasibility_tolerance=None,
     seed_aggregation="mean",
-    direction="minimize",
 )
 ```
 
@@ -1259,7 +1260,7 @@ close()                           -> release mmap/iterator resources
 `Episode.step(t)` returns one fixed-schema `EpisodeStep`; `EpisodeBatch.step(t)`
 returns the same leaves with a leading batch dimension. Metadata retains source
 episode IDs and time ranges. This makes
-random held-out evaluation, chronological state carry, and distribution-shift
+chronological held-out evaluation, chronological state carry, and distribution-shift
 benchmarks distinct and reproducible. Real and synthetic sources may implement
 the same contract; neither source performs I/O inside a compiled environment
 step.
