@@ -219,7 +219,7 @@ outputs/
 PROGRESS.md
 README.zh-CN.md
 _codex_templates/
-AGENTS.md
+!AGENTS.md
 
 docs/tutorials/outputs/
 
