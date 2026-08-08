@@ -88,12 +88,12 @@ class BlockProfiledLoad:
     def step(
         self,
         global_state: Any,
-        global_action: jax.Array,
+        raw_action: jax.Array,
         device_idx: int,
         profile_values: Mapping[str, jax.Array],
     ) -> BlockStepResult:
         del global_state
-        duty = (jnp.clip(global_action[device_idx], -1.0, 1.0) + 1.0) / 2.0
+        duty = (jnp.clip(raw_action, -1.0, 1.0) + 1.0) / 2.0
         actual_power = (
             jnp.ravel(duty)[0]
             * self.rated_power_kW
@@ -122,13 +122,13 @@ class BlockProfiledLoadWithAuxiliaryDemand(BlockProfiledLoad):
     def step(
         self,
         global_state: Any,
-        global_action: jax.Array,
+        raw_action: jax.Array,
         device_idx: int,
         profile_values: Mapping[str, jax.Array],
     ) -> BlockStepResult:
         result = super().step(
             global_state,
-            global_action,
+            raw_action,
             device_idx,
             profile_values,
         )

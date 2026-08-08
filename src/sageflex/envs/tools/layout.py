@@ -32,7 +32,7 @@ class AgentDeviceMapping:
     """Immutable JIT-friendly index maps for ``A``, ``D``, and ``C`` rows.
 
     ``A`` is the number of logical agents, ``D`` includes every physical
-    device, and ``C`` includes controllable devices in policy-action order.
+    device, and ``C`` includes controllable devices in configured device order.
     All public value transforms use float32 arrays and preserve trailing axes.
     """
 
@@ -235,41 +235,6 @@ class AgentDeviceMapping:
         output_shape = (self.num_agents, *array.shape[1:])
         return jnp.zeros(output_shape, dtype=jnp.float32).at[owners].add(array)
 
-    def controllable_actions_to_device_buffer(
-        self,
-        values: chex.Array,
-    ) -> jnp.ndarray:
-        """Scatter float32 ``(C, 1)`` actions into a zero-filled ``(D, 1)``."""
-        expected_shape = (self.num_controllable_devices, 1)
-        dtype = getattr(values, "dtype", None)
-        shape = getattr(values, "shape", None)
-        if dtype != jnp.float32 or shape != expected_shape:
-            raise ValueError(
-                "controllable actions must have dtype float32 and shape "
-                f"{expected_shape}; received {dtype} {shape}."
-            )
-        array = jnp.asarray(values)
-        return jnp.zeros(
-            (self.num_devices, 1), dtype=jnp.float32
-        ).at[self.controllable_device_indices].set(array)
-
-    def broadcast_agent_commands(
-        self,
-        actions: Mapping[str, Any],
-    ) -> jnp.ndarray:
-        """Broadcast one scalar command per agent into a float32 ``(D, 1)``."""
-        commands = self.stack_agent_dict(actions)
-        expected_shape = (self.num_agents, 1)
-        if commands.shape != expected_shape:
-            raise ValueError(
-                "Each agent command must have shape (1,); stacked shape must be "
-                f"{expected_shape}, received {commands.shape}."
-            )
-        controllable_commands = commands[self.controllable_to_agent]
-        return self.controllable_actions_to_device_buffer(
-            controllable_commands
-        )
-
     @staticmethod
     def _require_float32_leading(
         values: chex.Array,
@@ -339,5 +304,7 @@ class DeviceBatchPlan:
     batched_blocks: Any | None
     device_indices: jnp.ndarray  # int32 (N_batch,)
     control_positions: jnp.ndarray  # int32 (N_batch,) or empty for passive
+    # int32 (N_batch, action_dim), or (N_batch, 0) for passive devices.
+    action_positions: jnp.ndarray
     # int32 (N_batch,) profile target rows, or (0,) when the spec has no schema.
     profile_target_rows: jnp.ndarray

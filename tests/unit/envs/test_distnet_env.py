@@ -760,7 +760,7 @@ def test_passive_blocks_do_not_expand_policy_spaces():
     )
 
     state, time_step = _reset_env(env, jax.random.PRNGKey(0))
-    device_actions = env._agent_actions_to_device_actions(
+    action_components = env._agent_actions_to_control_components(
         {"prosumer": jnp.asarray([0.75], dtype=jnp.float32)}
     )
 
@@ -771,8 +771,8 @@ def test_passive_blocks_do_not_expand_policy_spaces():
     assert state.profile_values["agent"]["import_price"].shape == (1,)
     assert state.profile_values["agent"]["export_price"].shape == (1,)
     np.testing.assert_array_equal(
-        np.asarray(device_actions[:, 0]),
-        np.asarray([0.75, 0.0, 0.0], dtype=np.float32),
+        np.asarray(action_components),
+        np.asarray([0.75], dtype=np.float32),
     )
 
 
@@ -803,12 +803,12 @@ def test_non_controllable_step_initializes_passive_device_buffer():
         np.asarray([0.0, 2.0, -1.0], dtype=np.float32),
     )
 
-    raw_actions = env._agent_actions_to_device_actions(
+    action_components = env._agent_actions_to_control_components(
         {"prosumer": jnp.asarray([0.0], dtype=jnp.float32)}
     )
     device_step = env._run_controllable_blocks(
         state,
-        raw_actions,
+        action_components,
         passive_buffers,
     )
     np.testing.assert_array_equal(

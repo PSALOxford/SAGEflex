@@ -363,7 +363,7 @@ class BlockBattery:
     def step(
         self,
         global_state: EnvState,
-        global_action: jnp.ndarray,
+        raw_action: jnp.ndarray,
         bat_idx: int,
         profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
@@ -371,11 +371,10 @@ class BlockBattery:
         del profile_values
         # 1. Physics: Calculate Next SoC
         soc = global_state.soc[bat_idx]
-        action = global_action[bat_idx]
 
         done = global_state.t >= self.episode_length - 1
 
-        target_power = self.decode_action(action)
+        target_power = self.decode_action(raw_action)
 
         if self.nonlinear_eff_mode:
             x_normalized = target_power / self.max_power
@@ -600,16 +599,15 @@ class BlockGen:
     def step(
         self,
         global_state: EnvState,
-        global_action: jnp.ndarray,
+        raw_action: jnp.ndarray,
         gen_idx: int,
         profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
         del profile_values
         # 1. Physics: Calculate Next Power
         current_power = global_state.gen_p_prev[gen_idx]
-        action = global_action[gen_idx]
 
-        target_p = self.decode_action(action)
+        target_p = self.decode_action(raw_action)
 
         delta_req = target_p - current_power
 
@@ -927,7 +925,7 @@ class BlockHeatPump:
     def step(
         self,
         global_state: EnvState,
-        global_action: jnp.ndarray,
+        raw_action: jnp.ndarray,
         hp_idx: int,
         profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
@@ -937,14 +935,13 @@ class BlockHeatPump:
         Household demand, solar, and tariff accounting belong to their own
         blocks and the logical-agent meter.
         """
-        action = global_action[hp_idx]
         indoor_temp = global_state.indoor_temp[hp_idx]
         outdoor_temp = profile_values["outdoor_temp"]
         done = global_state.t >= self.episode_length - 1
 
         return self.step_temperature(
             indoor_temp=indoor_temp,
-            raw_action=action,
+            raw_action=raw_action,
             outdoor_temp=outdoor_temp,
             done=done,
         )

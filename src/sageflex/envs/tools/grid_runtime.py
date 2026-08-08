@@ -23,47 +23,56 @@ from ..types import (
 
 
 def define_grid_action_spaces(env) -> dict[str, Space]:
-    """Group one scalar device control per logical agent."""
+    """Flatten each agent's configured device-action vectors in device order."""
     action_spaces: dict[str, Space] = {}
     for agent_idx, agent in enumerate(env.agents):
         component_spaces = tuple(
-            env.all_device_instances[device_idx].get_action_space()
-            for device_idx in env.agent_controllable_device_indices[agent_idx]
+            env.controllable_action_spaces[int(position)]
+            for position in env.mapping.agent_controllable_positions[agent_idx]
         )
         if env.action_type == "continuous":
-            if any(
-                not isinstance(space, Box)
-                or space.shape != (1,)
-                or jnp.dtype(space.dtype) != jnp.float32
-                or space.low != -1.0
-                or space.high != 1.0
-                for space in component_spaces
-            ):
-                raise TypeError(
-                    "Continuous grid control requires one float32 "
-                    "Box[-1, 1] scalar per controllable device owned by "
-                    f"{agent!r}."
-                )
             action_spaces[agent] = Box(
                 -1.0,
                 1.0,
-                (len(component_spaces),),
+                (env.agent_action_dims[agent_idx],),
                 dtype=jnp.float32,
             )
         elif env.action_type == "discrete":
-            if any(not isinstance(space, Discrete) for space in component_spaces):
-                raise TypeError(
-                    "Discrete grid control requires one categorical "
-                    f"scalar per controllable device owned by {agent!r}."
-                )
+            category_counts: list[int] = []
+            for space in component_spaces:
+                if isinstance(space, Discrete):
+                    category_counts.append(int(space.n))
+                elif isinstance(space, MultiDiscrete):
+                    category_counts.extend(
+                        int(value) for value in space.num_categories.tolist()
+                    )
+                else:  # Construction validates every device space first.
+                    raise TypeError(
+                        f"Device action space for {agent!r} is not categorical."
+                    )
             action_spaces[agent] = MultiDiscrete(
-                tuple(int(space.n) for space in component_spaces)
+                tuple(category_counts)
             )
         else:
             raise ValueError(
                 f"Unsupported environment action_type={env.action_type!r}."
             )
     return action_spaces
+
+
+def broadcast_agent_commands(
+    env,
+    actions: dict[str, chex.Array],
+) -> jnp.ndarray:
+    """Repeat one float32 scalar agent command over its physical components."""
+    commands = env.mapping.stack_agent_dict(actions)
+    expected_shape = (env.num_agents, 1)
+    if commands.shape != expected_shape:
+        raise ValueError(
+            "Each agent command must have shape (1,); stacked shape must be "
+            f"{expected_shape}, received {commands.shape}."
+        )
+    return commands[:, 0][env.action_component_to_agent]
 
 
 def aggregate_agent_metrics(

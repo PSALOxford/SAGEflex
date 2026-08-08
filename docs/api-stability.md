@@ -126,6 +126,12 @@ algorithms should treat state as an opaque fixed-shape PyTree.
 continuous actions are flat `float32` arrays in `[-1, 1]`; standard discrete
 actions are flat `int32` categorical indices in `[0, action_nbins)`. Device
 configs cannot silently override the environment-wide action distribution.
+Each controllable device may declare a positive fixed `action_dim`; an agent's
+standard flat leaf concatenates its owned device vectors in configured device
+order. Device execution receives exact `(N_plan, action_dim)` batches rather
+than a padded all-device action buffer. The built-in battery, generator, and
+heat pump currently remain one-dimensional. See
+[ADR 005](architecture/adr/005-device-action-layout.md).
 
 These interfaces remain pre-1.0. Direct `make_env` intentionally does not
 create or own a provider; prefer the context-managed experiment builder unless

@@ -125,7 +125,7 @@ class SAGEflexBase(EnvironmentBuilder):
         self,
         actions: dict[str, chex.Array],
     ) -> jnp.ndarray:
-        """Map policy actions to the physical device action buffer."""
+        """Map policy actions to the flat physical action-component vector."""
         raise NotImplementedError(
             "A concrete SAGEflexBase subclass must implement apply_actions()."
         )
@@ -380,17 +380,17 @@ class SAGEflexBase(EnvironmentBuilder):
         """Group float32 ``(C, F)`` rows into one flat vector per agent."""
         observations: list[chex.Array] = []
         start = 0
-        for action_dim in self.agent_action_dims:
-            end = start + action_dim
+        for device_count in self.agent_controllable_device_counts:
+            end = start + device_count
             observations.append(jnp.reshape(controllable_obs[start:end], (-1,)))
             start = end
         return tuple(observations)
 
-    def _agent_actions_to_device_actions(
+    def _agent_actions_to_control_components(
         self,
         actions: dict[str, chex.Array],
     ) -> jnp.ndarray:
-        """Apply and validate the statically selected action mapping."""
+        """Map public agent actions to the flat physical component layout."""
         if set(actions) != set(self.agents):
             raise ValueError(
                 "Actions must have exactly the configured agent keys; "
@@ -406,20 +406,20 @@ class SAGEflexBase(EnvironmentBuilder):
                     f"shape {spec.shape}; received {dtype} {shape}."
                 )
         if self.env_logic.map_actions is DEFAULT_ENV_LOGIC.map_actions:
-            device_actions = self.apply_actions(actions)
+            action_components = self.apply_actions(actions)
         else:
-            device_actions = self.env_logic.map_actions(self, actions)
-        expected_shape = (self.num_devices, 1)
+            action_components = self.env_logic.map_actions(self, actions)
+        expected_shape = (self.num_action_components,)
         if (
-            device_actions.shape != expected_shape
-            or device_actions.dtype != jnp.float32
+            action_components.shape != expected_shape
+            or action_components.dtype != jnp.float32
         ):
             raise ValueError(
                 "apply_actions() must return float32 with shape "
-                f"{expected_shape}; received {device_actions.dtype} "
-                f"{device_actions.shape}."
+                f"{expected_shape}; received {action_components.dtype} "
+                f"{action_components.shape}."
             )
-        return device_actions
+        return action_components
 
     @staticmethod
     def _batch_profile_values(
@@ -559,7 +559,7 @@ class SAGEflexBase(EnvironmentBuilder):
     def _run_controllable_blocks(
         self,
         state: EnvState,
-        raw_action_batch: jnp.ndarray,
+        action_components: jnp.ndarray,
         buffers: StepBuffers,
     ) -> DeviceStep:
         """Run static typed batches; every block reads the same current state."""
@@ -580,11 +580,11 @@ class SAGEflexBase(EnvironmentBuilder):
             batch_size = int(plan.device_indices.shape[0])
             result = jax.vmap(
                 plan.spec.block_cls.step,
-                in_axes=(0, None, None, 0, 0),
+                in_axes=(0, None, 0, 0, 0),
             )(
                 plan.batched_blocks,
                 state,
-                raw_action_batch,
+                action_components[plan.action_positions],
                 plan.device_indices,
                 self._batch_profile_values(state, plan),
             )
@@ -681,8 +681,8 @@ class SAGEflexBase(EnvironmentBuilder):
     ) -> DeviceStep:
         """Execute passive then controllable batches in catalog protocol order."""
         buffers = self._run_non_controllable_blocks(state)
-        raw_actions = self._agent_actions_to_device_actions(actions)
-        return self._run_controllable_blocks(state, raw_actions, buffers)
+        action_components = self._agent_actions_to_control_components(actions)
+        return self._run_controllable_blocks(state, action_components, buffers)
 
     def _agent_constraint_infos(
         self,

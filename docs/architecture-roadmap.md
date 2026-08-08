@@ -715,14 +715,12 @@ through named state fields and mapping tools.
 Adding a device must not require edits to `env_base`, every environment class,
 training code, evaluation code, or visualization code.
 
-The first stable device contract keeps the current one scalar command per
-controllable device; fixed reactive behavior such as `q_over_p` remains a
-static parameter. The locality promise applies to new devices with that action
-contract. A P/Q inverter or another genuinely multi-control device requires a
-separate action-layout ADR and prototype comparing static flat slices with
-typed per-batch action pytrees. It must also state which algorithms support
-heterogeneous agent action specs; the roadmap does not imply that current IPPO
-or primal-dual code already does.
+ADR 005 activates fixed multidimensional controls without heterogeneous
+padding. Agent actions are static flat vectors in configured device order, and
+each compatible device plan receives an exact `(N_plan, action_dim)` batch.
+The built-in blocks remain scalar. Algorithm support remains capability-based:
+the bundled learners require homogeneous agent action specifications and reject
+incompatible agent totals before compilation.
 
 ### 5. Network-block contract
 

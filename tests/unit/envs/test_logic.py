@@ -448,9 +448,7 @@ def _two_component_action_spaces(env):
 
 def _difference_action_mapping(env, actions):
     command = actions[env.agents[0]][0] - actions[env.agents[0]][1]
-    return jnp.zeros((env.num_devices, 1), dtype=jnp.float32).at[
-        env.controllable_indices, 0
-    ].set(command)
+    return jnp.asarray([command], dtype=jnp.float32)
 
 
 def test_components_compose_under_reset_step_and_telemetry_jit():
@@ -480,10 +478,10 @@ def test_components_compose_under_reset_step_and_telemetry_jit():
     assert time_step.global_observation.shape == (9,)
 
     actions = {"home": jnp.asarray([0.8], dtype=jnp.float32)}
-    mapped_actions = env._agent_actions_to_device_actions(actions)
+    mapped_actions = env._agent_actions_to_control_components(actions)
     np.testing.assert_allclose(
         mapped_actions,
-        np.asarray([[0.2]], dtype=np.float32),
+        np.asarray([0.2], dtype=np.float32),
     )
 
     next_state, next_time_step, telemetry = env.step_with_telemetry(
@@ -512,7 +510,10 @@ def test_custom_observation_rejects_host_float64_without_downcast() -> None:
     def observation(env, state, voltage_observation):
         del state, voltage_observation
         return {
-            agent: np.zeros((8 * env.agent_action_dims[index],), dtype=np.float64)
+            agent: np.zeros(
+                (8 * env.agent_controllable_device_counts[index],),
+                dtype=np.float64,
+            )
             for index, agent in enumerate(env.agents)
         }
 
@@ -805,10 +806,10 @@ def test_action_space_and_mapping_define_the_agent_policy_boundary():
     env = _custom_env(logic)
 
     assert env.action_space("home").shape == (2,)
-    mapped = env._agent_actions_to_device_actions(
+    mapped = env._agent_actions_to_control_components(
         {"home": jnp.asarray([0.75, 0.25], dtype=jnp.float32)}
     )
-    np.testing.assert_allclose(mapped, np.asarray([[0.5]], dtype=np.float32))
+    np.testing.assert_allclose(mapped, np.asarray([0.5], dtype=np.float32))
 
 
 def test_custom_components_vectorise_over_parallel_environments():

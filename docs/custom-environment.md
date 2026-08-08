@@ -339,8 +339,8 @@ def action_spaces(env):
 
 
 def map_actions(env, actions):
-    # Each action leaf is float32 (1,); result is float32 (D, 1).
-    return env.mapping.broadcast_agent_commands(actions)
+    # Each action leaf is float32 (1,); repeat it over owned action components.
+    return env.broadcast_agent_commands(actions)
 
 
 def observation(env, state, voltage_observation):
@@ -415,8 +415,9 @@ MY_LOGIC = replace(
 `user_state` may be any JAX-compatible PyTree, but its PyTree definition, leaf
 shapes, and leaf dtypes must remain exact across transitions. Observations must
 have exactly the configured agent keys, and every value must be a rank-one
-`float32` array. The standard typed-device path maps actions to canonical
-`float32 (D, 1)` device rows.
+`float32` array. The standard typed-device path maps actions to one flat
+`float32 (K,)` component vector, where `K` is the sum of the configured
+controllable-device action dimensions.
 
 ### Agent/device mapping toolkit
 
@@ -440,8 +441,8 @@ array contracts:
 
 ```python
 def map_actions(env, actions):
-    # Each action leaf is float32 (1,); the result is float32 (D, 1).
-    return env.mapping.broadcast_agent_commands(actions)
+    # Each action leaf is float32 (1,); repeat it over owned action components.
+    return env.broadcast_agent_commands(actions)
 
 
 def aggregate_metric(env, device_metric):
@@ -453,10 +454,11 @@ def aggregate_metric(env, device_metric):
 configured agent order, and `agent_array_to_dict` performs the inverse split.
 `agent_values_to_devices` gathers `(A, *F)` values into all or an explicit
 static subset of device rows. `sum_device_values_to_agents` performs one
-scatter-sum. `controllable_actions_to_device_buffer` places an exact
-`float32 (C, 1)` array into the canonical zero-filled `(D, 1)` action buffer.
-These operations are expanded into ordinary JAX gather/scatter primitives when
-the environment is traced; they add no per-step Python dispatch.
+scatter-sum. Action layout is separate: `GridEnv.apply_actions` returns the
+flat physical component vector, and `GridEnv.broadcast_agent_commands` repeats
+one scalar continuous command over all components owned by each agent. These
+operations expand into ordinary JAX array operations when the environment is
+traced; they add no per-step Python dispatch.
 
 `GridEnv.costs`, `constraints`, and `rewards` return the three public signal
 groups directly. The transition writes them to `TimeStep.costs`,
@@ -601,7 +603,8 @@ profile_values["agent"]["export_price"]:       float32 (A,)
 profile_values["demand"]["demand"]:             float32 (N_demand,)
 profile_values["solar"]["solar"]:               float32 (N_solar,)
 profile_values["heat_pump"]["outdoor_temp"]:    float32 (N_heat_pump,)
-actions and policy rows:                          sized by C
+policy-observation rows:                          sized by C
+physical action components:                      sized by K = sum(action_dim)
 ```
 
 Full `(P_group, T)` histories remain outside state and `jax.lax.scan`. The
@@ -776,13 +779,15 @@ overflow before JAX tracing.
 
 A controllable block additionally implements:
 
-- `get_action_space()` returning the scalar `Box` or `Discrete` space consumed
-  during environment construction;
+- `get_action_space()` returning its fixed action vector: a float32 `Box` with
+  shape `(action_dim,)`, a scalar `Discrete` when `action_dim == 1`, or a
+  `MultiDiscrete` vector for several categorical controls;
 - `initial_state_bounds()` returning scalar float32
   `(initial, lower, upper, perturb_scale)`;
 - `observe(state, device_idx, remaining_steps, profile_values)` returning
   scalar float32 `(resource, urgency)`;
-- `step(state, actions, device_idx, profile_values)` returning scalar float32
+- `step(state, raw_action, device_idx, profile_values)` receiving this device's
+  own `(action_dim,)` vector and returning scalar float32
   next-state, net-load, actual-power, and raw-cost fields plus every signed
   margin named by its `ConstraintSpec` values.
 
@@ -790,10 +795,16 @@ A controllable block additionally implements:
 hook. The environment validates the vmapped step leaves as float32
 `(N_batch,)` before scattering them into the global buffers.
 
-For each exact device batch, `profile_values` is an immutable mapping from the
+For each exact device batch, the coordinator passes actions with shape
+`(N_batch, action_dim)`. `jax.vmap` gives each block one `(action_dim,)` row.
+For example, two compatible inverters with active- and reactive-power controls
+run together as `(2, 2)`; a scalar battery remains in its own compatible plan.
+No action array is padded to the number of physical devices.
+
+`profile_values` is an immutable mapping from the
 signals declared by that batch's `ProfileSchema` to `float32 (N_batch,)`
 values. Profile-free blocks receive an empty mapping. Under `jax.vmap`, a
-controllable block sees one scalar from each signal; a passive `step_batch`
+controllable block sees one scalar from each profile signal; a passive `step_batch`
 receives the full exact batch vector.
 
 The controllable block must be a registered JAX PyTree, normally a
@@ -814,10 +825,13 @@ transition of each episode. Stateful evaluation reports terminal constraints
 for configured device types; ordinary per-step constraints keep the default
 `terminal=False`.
 
-The canonical typed-device contract remains one scalar action per controllable
-device. `define_action_spaces` and `apply_actions` may expose a different flat
-agent-level policy interface, but `apply_actions` must produce `float32 (D, 1)`
-for the standard device pipeline.
+Set a custom controllable device's config `action_dim` to its positive fixed
+width, and make `get_action_space()` report the same width. The standard agent
+action concatenates owned device vectors in config order. `define_action_spaces`
+and `apply_actions` may expose a different flat policy interface, but
+`apply_actions` must map it to `float32 (K,)`, where `K` is the total number of
+physical action components. The built-in battery, generator, and heat pump
+remain scalar because their present equations each define one control.
 
 The standard transition always keeps float32 `(D,)` arrays named `soc`,
 `indoor_temp`, and `gen_p_prev`, even when the selected catalog omits one of
@@ -885,7 +899,7 @@ Construction or stepping should fail if:
 - a controllable block is not a registered JAX PyTree or has a non-array leaf;
 - custom user state changes PyTree structure, leaf shape, or dtype;
 - observations are not same-key rank-one `float32` arrays;
-- mapped device actions are not exactly `float32 (D, 1)`;
+- mapped physical actions are not exactly `float32 (K,)`;
 - `DeviceNumericBounds` is missing, malformed, or understates any net-load,
   local-cost, or named raw/normalised violation maximum;
 - a device-to-owner or network-wide bound plus its float32 reduction guard is

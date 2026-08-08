@@ -20,7 +20,12 @@ import numpy as np
 
 EpisodeStep: TypeAlias = dict[str, dict[str, chex.Array]]
 BlockLeafSignature: TypeAlias = tuple[tuple[int, ...], str]
-BlockBatchSignature: TypeAlias = tuple[Any, tuple[BlockLeafSignature, ...]]
+DeviceActionSignature: TypeAlias = tuple[str, int, tuple[int, ...]]
+BlockBatchSignature: TypeAlias = tuple[
+    Any,
+    tuple[BlockLeafSignature, ...],
+    DeviceActionSignature,
+]
 
 ProfileValues: TypeAlias = FrozenDict[
     str,

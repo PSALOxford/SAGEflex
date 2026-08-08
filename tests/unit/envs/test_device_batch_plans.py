@@ -22,7 +22,7 @@ from sageflex.envs.networks import (
     StatelessNetworkState,
 )
 from sageflex.envs.tools.network_validation import validate_meter_injections
-from sageflex.jaxmarl_util.spaces import Box
+from sageflex.jaxmarl_util.spaces import Box, MultiDiscrete
 
 from .test_env_base import _episode_step, _params, _provider_for
 
@@ -71,6 +71,7 @@ def _hems(
     dt: float = 1.0,
     capacity_scaler: float = 1.0,
     split_episode_count: int = 3,
+    action_type: str = "continuous",
     env_logic=DEFAULT_ENV_LOGIC,
 ) -> HEMS:
     episode_length = int(round(hours / dt))
@@ -90,6 +91,7 @@ def _hems(
             split_episode_count=split_episode_count,
             device_specs=profile_device_specs,
         ),
+        action_type=action_type,
         env_logic=env_logic,
     )
 
@@ -803,7 +805,7 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
 
     device_step = env._step_devices(state, actions)
     metrics = env._aggregate_agent_metrics(state, device_step.buffers)
-    action_batch = env._agent_actions_to_device_actions(actions)
+    action_components = env._agent_actions_to_control_components(actions)
     # Reconstruct violation buffers directly from the authoritative signed
     # margins, independently of the coordinator's aggregation path.
     legacy_raw = jnp.zeros(
@@ -813,11 +815,11 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     for plan in env.controllable_device_batch_plans:
         result = jax.vmap(
             plan.spec.block_cls.step,
-            in_axes=(0, None, None, 0, 0),
+            in_axes=(0, None, 0, 0, 0),
         )(
             plan.batched_blocks,
             state,
-            action_batch,
+            action_components[plan.action_positions],
             plan.device_indices,
             env._batch_profile_values(state, plan),
         )
@@ -955,13 +957,13 @@ def test_multi_agent_actions_and_observation_rows_follow_configured_control_orde
         "home_b": jnp.asarray([0.44, 0.55, 0.66], dtype=jnp.float32),
     }
 
-    device_actions = env._agent_actions_to_device_actions(actions)
-    assert device_actions.shape == (10, 1)
-    assert device_actions.dtype == jnp.float32
+    action_components = env._agent_actions_to_control_components(actions)
+    assert action_components.shape == (6,)
+    assert action_components.dtype == jnp.float32
     np.testing.assert_allclose(
-        device_actions[:, 0],
+        action_components,
         np.asarray(
-            [0.0, 0.11, 0.0, 0.22, 0.33, 0.44, 0.0, 0.55, 0.66, 0.0],
+            [0.11, 0.22, 0.33, 0.44, 0.55, 0.66],
             dtype=np.float32,
         ),
     )
@@ -1007,6 +1009,9 @@ class BlockVectorControl:
     """Test-only controllable block with variable-shape dynamic leaves."""
 
     coefficients: jax.Array
+    action_dim: int = struct.field(pytree_node=False, default=1)
+    action_nbins: int = struct.field(pytree_node=False, default=5)
+    action_type: str = struct.field(pytree_node=False, default="continuous")
 
     @classmethod
     def from_config(
@@ -1018,16 +1023,22 @@ class BlockVectorControl:
         capacity_scaler: float,
         default_action_type: str,
     ) -> "BlockVectorControl":
-        del dt, episode_length, capacity_scaler, default_action_type
+        del dt, episode_length, capacity_scaler
         return cls(
-            coefficients=jnp.asarray(config["coefficients"], dtype=jnp.float32)
+            coefficients=jnp.asarray(config["coefficients"], dtype=jnp.float32),
+            action_dim=int(config["action_dim"]),
+            action_nbins=int(config["action_nbins"]),
+            action_type=str(config.get("action_type", default_action_type)),
         )
 
     def metadata_values(self) -> tuple[float, float, float, float]:
         return 1.0, 1.0, 0.0, 1.0
 
     def numeric_bounds(self) -> DeviceNumericBounds:
-        maximum_power = float(
+        maximum_component = (
+            1.0 if self.action_type == "continuous" else self.action_nbins - 1
+        )
+        maximum_power = maximum_component * self.action_dim * float(
             np.sum(np.abs(np.asarray(self.coefficients)), dtype=np.float64)
         )
         return DeviceNumericBounds(
@@ -1036,8 +1047,10 @@ class BlockVectorControl:
             constraints=(),
         )
 
-    def get_action_space(self) -> Box:
-        return Box(-1, 1, (1,))
+    def get_action_space(self) -> Box | MultiDiscrete:
+        if self.action_type == "continuous":
+            return Box(-1, 1, (self.action_dim,), dtype=jnp.float32)
+        return MultiDiscrete((self.action_nbins,) * self.action_dim)
 
     def initial_state_bounds(
         self,
@@ -1070,13 +1083,13 @@ class BlockVectorControl:
     def step(
         self,
         global_state: Any,
-        global_action: jax.Array,
+        raw_action: jax.Array,
         device_idx: int,
         profile_values: Mapping[str, jax.Array],
     ) -> BlockStepResult:
         del profile_values
         power = (
-            jnp.ravel(global_action[device_idx])[0]
+            jnp.sum(raw_action, dtype=jnp.float32)
             * jnp.sum(self.coefficients, dtype=jnp.float32)
         )
         next_soc = global_state.soc[device_idx] + power
@@ -1096,13 +1109,13 @@ class BlockIntegerControl(BlockVectorControl):
     def step(
         self,
         global_state: Any,
-        global_action: jax.Array,
+        raw_action: jax.Array,
         device_idx: int,
         profile_values: Mapping[str, jax.Array],
     ) -> BlockStepResult:
         result = super().step(
             global_state,
-            global_action,
+            raw_action,
             device_idx,
             profile_values,
         )
@@ -1394,7 +1407,14 @@ def test_heat_pumps_with_different_rc_parameters_share_one_batch_plan() -> None:
     )
 
 
-def test_dynamic_leaf_shapes_split_controllable_plans_and_step():
+@pytest.mark.parametrize(
+    ("action_type", "action_dtype"),
+    (("continuous", jnp.float32), ("discrete", jnp.int32)),
+)
+def test_exact_multidimensional_actions_split_plans_and_step(
+    action_type: str,
+    action_dtype: jnp.dtype,
+):
     configs = [
         {
             "agent_name": "home",
@@ -1403,11 +1423,13 @@ def test_dynamic_leaf_shapes_split_controllable_plans_and_step():
                     "type": "vector_control",
                     "device_name": "vector_a",
                     "coefficients": [1.0, 2.0],
+                    "action_dim": 2,
                 },
                 {
                     "type": "vector_control",
                     "device_name": "vector_b",
                     "coefficients": [3.0, 4.0],
+                    "action_dim": 2,
                 },
                 {
                     "type": "vector_control",
@@ -1424,25 +1446,44 @@ def test_dynamic_leaf_shapes_split_controllable_plans_and_step():
             _VECTOR_CONTROL_SPEC,
         ),
     )
-    env = _hems(configs, env_logic=logic)
+    env = _hems(configs, action_type=action_type, env_logic=logic)
 
     plans = env.device_plans_by_type["vector_control"]
     assert len(plans) == 2
+    assert env.action_space("home").shape == (5,)
+    assert env.agent_action_dims == (5,)
     np.testing.assert_array_equal(plans[0].device_indices, [0, 1])
+    np.testing.assert_array_equal(plans[0].action_positions, [[0, 1], [2, 3]])
     assert plans[0].batched_blocks.coefficients.shape == (2, 2)
     np.testing.assert_array_equal(plans[1].device_indices, [2])
+    np.testing.assert_array_equal(plans[1].action_positions, [[4]])
     assert plans[1].batched_blocks.coefficients.shape == (1, 1)
 
     state = _reset(env, soc=0.0)
+    policy_action = jnp.ones((5,), dtype=action_dtype)
+    action_components = env._agent_actions_to_control_components(
+        {"home": policy_action}
+    )
+    assert action_components.shape == (5,)
+    assert action_components.dtype == jnp.float32
+    assert action_components[plans[0].action_positions].shape == (2, 2)
+    assert action_components[plans[1].action_positions].shape == (1, 1)
     next_state, _ = _jitted_step(
         env,
         state,
-        jnp.ones((3,), dtype=jnp.float32),
+        policy_action,
+    )
+    compiled_state, _ = jax.jit(
+        lambda current_state, action: _jitted_step(env, current_state, action)
+    )(
+        state,
+        policy_action,
     )
     np.testing.assert_allclose(
         next_state.soc,
-        np.asarray([3.0, 7.0, 5.0], dtype=np.float32),
+        np.asarray([6.0, 14.0, 5.0], dtype=np.float32),
     )
+    np.testing.assert_array_equal(compiled_state.soc, next_state.soc)
 
 
 def test_controllable_batch_result_requires_exact_float32_vector() -> None:

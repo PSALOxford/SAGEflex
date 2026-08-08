@@ -204,7 +204,7 @@ def test_nonlinear_efficiency_avoids_endpoint_cancellation() -> None:
     )
     result = jax.jit(battery.step)(
         make_state(soc=[0.5]),
-        jnp.asarray([[-1.0]], dtype=jnp.float32),
+        jnp.asarray([-1.0], dtype=jnp.float32),
         0,
         EMPTY_PROFILE_VALUES,
     )
@@ -297,7 +297,7 @@ def test_battery_validates_only_the_active_efficiency_model(
     )
     result = battery.step(
         make_state(soc=[5.0]),
-        jnp.asarray([[-1.0]], dtype=jnp.float32),
+        jnp.asarray([-1.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -373,7 +373,7 @@ def test_battery_accepted_numeric_boundary_has_finite_outputs(
     )
     result = battery.step(
         make_state(t=1, soc=[1.0e30]),
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -399,7 +399,7 @@ def test_real_battery_power_avoids_large_soc_cancellation() -> None:
     )
     result = battery.step(
         make_state(soc=[99_999_992.0]),
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -426,7 +426,7 @@ def test_virtual_battery_power_avoids_state_difference_cancellation() -> None:
     )
     result = battery.step(
         make_state(soc=[5.0e29]),
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -454,7 +454,7 @@ def test_real_battery_recovered_power_never_exceeds_command() -> None:
     )
     result = battery.step(
         make_state(soc=[0.0]),
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -490,7 +490,7 @@ def test_battery_full_charge_and_discharge_remain_finite(
     for action in (-1.0, 1.0):
         result = battery.step(
             state,
-            jnp.asarray([[action]], dtype=jnp.float32),
+            jnp.asarray([action], dtype=jnp.float32),
             bat_idx=0,
             profile_values=EMPTY_PROFILE_VALUES,
         )
@@ -542,7 +542,7 @@ def test_battery_charging_increases_soc():
     bat = make_battery(capacity=capacity, max_power=max_power, dt=dt, charge_eff=0.95)
     init_soc = 2.0
     state = make_state(soc=[init_soc])
-    action = jnp.array([[1.0]])  # full charge
+    action = jnp.array([1.0])  # full charge
 
     result = bat.step(state, action, bat_idx=0, profile_values=EMPTY_PROFILE_VALUES)
 
@@ -556,7 +556,7 @@ def test_battery_discharging_decreases_soc():
     bat = make_battery(capacity=10.0, max_power=5.0, dt=1.0, discharge_eff=0.95)
     init_soc = 8.0
     state = make_state(soc=[init_soc])
-    action = jnp.array([[-1.0]])  # full discharge
+    action = jnp.array([-1.0])  # full discharge
 
     result = bat.step(state, action, bat_idx=0, profile_values=EMPTY_PROFILE_VALUES)
 
@@ -572,7 +572,7 @@ def test_battery_soc_clamped_within_bounds():
     state_full = make_state(soc=[9.9])
     result_over = bat.step(
         state_full,
-        jnp.array([[1.0]]),
+        jnp.array([1.0]),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -582,7 +582,7 @@ def test_battery_soc_clamped_within_bounds():
     state_empty = make_state(soc=[0.1])
     result_under = bat.step(
         state_empty,
-        jnp.array([[-1.0]]),
+        jnp.array([-1.0]),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -593,7 +593,7 @@ def test_battery_terminal_constraint_fires_only_on_done():
     """Terminal SoC violation should appear only on the final transition."""
     bat = make_battery(capacity=10.0, max_power=5.0, end_soc_target=5.0, dt=1.0)
     # SoC below target, zero action
-    action = jnp.array([[0.0]])
+    action = jnp.array([0.0])
 
     state_mid = make_state(soc=[2.0], t=10, episode_length=24)
     state_done = make_state(soc=[2.0], t=23, episode_length=24)  # last step
@@ -653,13 +653,13 @@ def test_device_horizon_remains_an_exact_static_integer() -> None:
 
     before_terminal = battery.step(
         make_state(t=horizon - 2, soc=[0.0]),
-        jnp.asarray([[0.0]], dtype=jnp.float32),
+        jnp.asarray([0.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     terminal = battery.step(
         make_state(t=horizon - 1, soc=[0.0]),
-        jnp.asarray([[0.0]], dtype=jnp.float32),
+        jnp.asarray([0.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -677,13 +677,13 @@ def test_battery_discharge_produces_negative_net_load_contrib():
 
     result_idle = bat.step(
         state,
-        jnp.array([[0.0]]),
+        jnp.array([0.0]),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     result_discharge = bat.step(
         state,
-        jnp.array([[-1.0]]),
+        jnp.array([-1.0]),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -701,7 +701,7 @@ def test_battery_contribution_excludes_household_baseline():
 
     result = bat.step(
         state,
-        jnp.asarray([[0.0]], dtype=jnp.float32),
+        jnp.asarray([0.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1101,7 +1101,7 @@ def test_heatpump_heating_raises_temperature():
     hp = make_heat_pump(theta_r=20.0, p_rated=5.6, cop=2.5, deadband=2.0, dt=1.0)
     cold_temp = 15.0
     state = make_state(indoor_temp=[cold_temp], outdoor_temp=[5.0])
-    action = jnp.array([[1.0]])  # full heat
+    action = jnp.array([1.0])  # full heat
 
     result = hp.step(
         state,
@@ -1160,7 +1160,7 @@ def test_heatpump_actual_power_nonnegative():
     for action_val in [-1.0, 0.0, 0.5, 1.0]:
         result = hp.step(
             state,
-            jnp.array([[action_val]]),
+            jnp.array([action_val]),
             hp_idx=0,
             profile_values=_heat_pump_profile(state),
         )
@@ -1181,7 +1181,7 @@ def test_heatpump_contribution_excludes_household_baseline():
 
     result = hp.step(
         state,
-        jnp.asarray([[-1.0]], dtype=jnp.float32),
+        jnp.asarray([-1.0], dtype=jnp.float32),
         hp_idx=0,
         profile_values=_heat_pump_profile(state),
     )
@@ -1228,7 +1228,7 @@ def test_generator_precomputed_ramp_normalisation_avoids_xla_underflow() -> None
         default_action_type="continuous",
     )
     state = make_state(gen_p=[0.0])
-    action = jnp.asarray([[1.0]], dtype=jnp.float32)
+    action = jnp.asarray([1.0], dtype=jnp.float32)
 
     eager = generator.step(
         state,
@@ -1271,7 +1271,7 @@ def test_generator_ramp_bound_covers_gpu_fast_division() -> None:
         default_action_type="continuous",
     )
     state = make_state(gen_p=[0.0])
-    action = jnp.asarray([[1.0]], dtype=jnp.float32)
+    action = jnp.asarray([1.0], dtype=jnp.float32)
 
     result = jax.jit(
         lambda: generator.step(
@@ -1305,7 +1305,7 @@ def test_generator_stable_cost_avoids_irrelevant_square_overflow() -> None:
     )
     result = generator.step(
         make_state(gen_p=[0.0]),
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1344,7 +1344,7 @@ def test_generator_stable_cost_scales_large_coefficients_before_adding() -> None
     )
     result = generator.step(
         make_state(gen_p=[0.0]),
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1372,7 +1372,7 @@ def test_generator_decode_preserves_float32_power_endpoint() -> None:
     )
     result = generator.step(
         make_state(gen_p=[p_min]),
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1403,7 +1403,7 @@ def test_generator_cost_bound_covers_batched_xla_rounding() -> None:
         generator,
     )
     state = make_state(gen_p=[float(generator.p_min)])
-    action = jnp.asarray([[1.0]], dtype=jnp.float32)
+    action = jnp.asarray([1.0], dtype=jnp.float32)
 
     costs = jax.jit(
         jax.vmap(
@@ -1437,7 +1437,7 @@ def test_generator_cost_bound_covers_gpu_fast_division_endpoint() -> None:
         default_action_type="continuous",
     )
     state = make_state(gen_p=[0.0])
-    action = jnp.asarray([[1.0]], dtype=jnp.float32)
+    action = jnp.asarray([1.0], dtype=jnp.float32)
 
     cost = jax.jit(
         lambda: generator.step(
@@ -1469,7 +1469,7 @@ def test_generator_scales_cost_terms_by_timestep_before_adding() -> None:
     )
     result = generator.step(
         make_state(gen_p=[0.0]),
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1485,7 +1485,7 @@ def test_gen_ramp_limits_output_change():
     # ramp_up = 0.1 means max delta per step = 0.1 * p_max * dt = 0.1 * 10 * 1 = 1 kW
     gen = make_gen(p_min=0.0, p_max=10.0, ramp_up=0.1, ramp_down=0.1, dt=1.0)
     state = make_state(gen_p=[0.0])
-    action = jnp.array([[1.0]])  # request full output
+    action = jnp.array([1.0])  # request full output
 
     result = gen.step(
         state,
@@ -1504,7 +1504,7 @@ def test_gen_ramp_violation_penalizes_reward():
     gen_free = make_gen(p_min=0.0, p_max=10.0, ramp_up=1.0, ramp_down=1.0, dt=1.0)
 
     state = make_state(gen_p=[0.0], demand=[5.0], solar=[0.0], p_imp=[0.3], p_exp=[0.1])
-    action = jnp.array([[1.0]])
+    action = jnp.array([1.0])
 
     result_limited = gen_limited.step(
         state,
@@ -1533,13 +1533,13 @@ def test_gen_output_clipped_to_pmin_pmax():
 
     result_max = gen.step(
         state,
-        jnp.array([[1.0]]),
+        jnp.array([1.0]),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     result_min = gen.step(
         state,
-        jnp.array([[-1.0]]),
+        jnp.array([-1.0]),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1555,7 +1555,7 @@ def test_gen_contribution_excludes_household_baseline():
 
     result = gen.step(
         state,
-        jnp.asarray([[-1.0]], dtype=jnp.float32),
+        jnp.asarray([-1.0], dtype=jnp.float32),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1569,7 +1569,7 @@ def test_signed_margins_preserve_block_physics_costs_and_constraints():
     battery_state = make_state(soc=[9.5], t=23, episode_length=24)
     battery_result = battery.step(
         battery_state,
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         bat_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1656,7 +1656,7 @@ def test_signed_margins_preserve_block_physics_costs_and_constraints():
     generator_state = make_state(gen_p=[0.0])
     generator_result = generator.step(
         generator_state,
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
@@ -1687,7 +1687,7 @@ def test_signed_margins_preserve_block_physics_costs_and_constraints():
     virtual_generator = generator.replace(sim_real="virtual")
     virtual_result = virtual_generator.step(
         generator_state,
-        jnp.asarray([[1.0]], dtype=jnp.float32),
+        jnp.asarray([1.0], dtype=jnp.float32),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )

@@ -14,6 +14,7 @@ from .tools.env_base import SAGEflexBase, gather_profile_values
 from .tools.grid_runtime import (
     aggregate_agent_metrics,
     aggregate_agent_net_demand,
+    broadcast_agent_commands as broadcast_grid_agent_commands,
     define_grid_action_spaces,
     device_observation_features,
     grid_telemetry,
@@ -134,17 +135,25 @@ class GridEnv(SAGEflexBase):
 
     # 2. Actions -------------------------------------------------------------
     def define_action_spaces(self) -> dict[str, Space]:
-        """Expose one scalar control per controllable device owned by an agent."""
+        """Expose one flat vector of owned device-action components per agent."""
         return define_grid_action_spaces(self)
 
     def apply_actions(
         self,
         actions: dict[str, chex.Array],
     ) -> jnp.ndarray:
-        """Place grouped agent controls into the physical ``(D, 1)`` buffer."""
-        grouped = [actions[agent].astype(jnp.float32) for agent in self.agents]
-        controllable = jnp.concatenate(grouped, axis=0)[:, None]
-        return self.mapping.controllable_actions_to_device_buffer(controllable)
+        """Flatten agent controls into configured controllable-device order."""
+        return jnp.concatenate(
+            [actions[agent].astype(jnp.float32) for agent in self.agents],
+            axis=0,
+        )
+
+    def broadcast_agent_commands(
+        self,
+        actions: dict[str, chex.Array],
+    ) -> jnp.ndarray:
+        """Repeat one scalar command per agent across all owned components."""
+        return broadcast_grid_agent_commands(self, actions)
 
     # 3. Observation ---------------------------------------------------------
     def observe(

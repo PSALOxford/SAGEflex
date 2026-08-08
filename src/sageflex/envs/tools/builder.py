@@ -19,6 +19,7 @@ import numpy as np
 from ...data.profile_source import flatten_config_devices
 from ...data.profile_schema import require_exact_name
 from ...data.providers import BaseEpisodeProvider
+from ...jaxmarl_util.spaces import Box, Discrete, MultiDiscrete, Space
 from ..device_catalog import (
     AgentSpec,
     ConstraintSpec,
@@ -42,6 +43,7 @@ from ..types import (
     ArraySpec,
     BlockBatchSignature,
     BlockLeafSignature,
+    DeviceActionSignature,
 )
 
 
@@ -615,13 +617,17 @@ class EnvironmentBuilder:
                     device_config["action_type"] = action_type
                     device_config["action_nbins"] = action_nbins
                     action_dim = device_config.get("action_dim", 1)
-                    if type(action_dim) is not int or action_dim != 1:
+                    if (
+                        type(action_dim) is not int
+                        or action_dim <= 0
+                        or action_dim > np.iinfo(np.int32).max
+                    ):
                         raise ValueError(
                             f"agent_configs[{agent_idx}].devices[{local_idx}] "
-                            f"requested action_dim={action_dim!r}; SAGEflex currently "
-                            "requires one scalar action per controllable device."
+                            "action_dim must be a positive integer that fits "
+                            f"in int32; received {action_dim!r}."
                         )
-                    device_config["action_dim"] = 1
+                    device_config["action_dim"] = action_dim
                     controllable_device_indices.append(device_idx)
                     has_controllable_device = True
                 else:
@@ -767,7 +773,7 @@ class EnvironmentBuilder:
             tuple(int(index) for index in indices.tolist())
             for indices in self.mapping.agent_controllable_device_indices
         )
-        self.agent_action_dims = tuple(
+        self.agent_controllable_device_counts = tuple(
             int(positions.shape[0])
             for positions in self.mapping.agent_controllable_positions
         )
@@ -902,6 +908,64 @@ class EnvironmentBuilder:
             ) from exc
         return jnp.asarray(rows, dtype=jnp.int32)
 
+    @staticmethod
+    def _device_action_schema(
+        spec: DeviceSpec,
+        block: Any,
+        config: dict[str, Any],
+        action_type: str,
+    ) -> tuple[Space, DeviceActionSignature]:
+        """Validate one block's fixed action vector before JIT tracing."""
+        device_name = config["device_name"]
+        action_dim = config["action_dim"]
+        action_nbins = config["action_nbins"]
+        try:
+            space = block.get_action_space()
+        except AttributeError as exc:
+            raise TypeError(
+                f"Controllable device {device_name!r} ({spec.type_name}) must "
+                "define get_action_space()."
+            ) from exc
+
+        if action_type == "continuous":
+            if (
+                not isinstance(space, Box)
+                or space.shape != (action_dim,)
+                or jnp.dtype(space.dtype) != jnp.float32
+                or space.low != -1.0
+                or space.high != 1.0
+            ):
+                raise TypeError(
+                    f"Controllable device {device_name!r} ({spec.type_name}) "
+                    "must expose a float32 Box[-1, 1] with shape "
+                    f"{(action_dim,)}."
+                )
+            return space, ("continuous", action_dim, ())
+
+        if isinstance(space, Discrete) and action_dim == 1:
+            if int(space.n) != action_nbins or jnp.dtype(space.dtype) != jnp.int32:
+                raise TypeError(
+                    f"Controllable device {device_name!r} ({spec.type_name}) "
+                    f"must expose Discrete({action_nbins}) with int32 dtype."
+                )
+            return space, ("discrete", 1, (action_nbins,))
+
+        if isinstance(space, MultiDiscrete) and space.shape == (action_dim,):
+            category_counts = tuple(
+                int(value) for value in np.asarray(space.num_categories)
+            )
+            if (
+                jnp.dtype(space.dtype) == jnp.int32
+                and category_counts == (action_nbins,) * action_dim
+            ):
+                return space, ("discrete", action_dim, category_counts)
+
+        raise TypeError(
+            f"Controllable device {device_name!r} ({spec.type_name}) must "
+            f"expose {action_dim} int32 categorical components, each with "
+            f"{action_nbins} bins."
+        )
+
     # Device blocks are grouped into exact-size static JAX batches.
     def _initialize_devices(
         self,
@@ -921,6 +985,8 @@ class EnvironmentBuilder:
         net_load_power_bounds: list[float] = []
         raw_constraint_bounds: list[np.ndarray] = []
         normalised_constraint_bounds: list[np.ndarray] = []
+        controllable_action_spaces: list[Space] = []
+        action_signature_by_device: dict[int, DeviceActionSignature] = {}
 
         for device_idx, config in enumerate(device_configs):
             device_type = config["type"]
@@ -937,6 +1003,14 @@ class EnvironmentBuilder:
             device_types.append(device_type)
             if spec.controllable:
                 controllable_indices.append(device_idx)
+                action_space, action_signature = self._device_action_schema(
+                    spec,
+                    block,
+                    config,
+                    action_type,
+                )
+                controllable_action_spaces.append(action_space)
+                action_signature_by_device[device_idx] = action_signature
             block_metadata = block.metadata_values()
             if not isinstance(block_metadata, tuple) or len(block_metadata) != 4:
                 raise ValueError(
@@ -1050,6 +1124,45 @@ class EnvironmentBuilder:
                 f"requires {self.controllable_indices_list}."
             )
         self.all_device_instances = tuple(device_instances)
+        self.controllable_action_spaces = tuple(controllable_action_spaces)
+        self.controllable_action_dims = tuple(
+            action_signature_by_device[device_idx][1]
+            for device_idx in self.controllable_indices_list
+        )
+        self.agent_action_dims = tuple(
+            sum(
+                self.controllable_action_dims[int(position)]
+                for position in positions.tolist()
+            )
+            for positions in self.mapping.agent_controllable_positions
+        )
+        action_offsets_wide = np.concatenate(
+            (
+                np.asarray([0], dtype=np.int64),
+                np.cumsum(
+                    np.asarray(self.controllable_action_dims, dtype=np.int64),
+                    dtype=np.int64,
+                ),
+            )
+        )
+        if action_offsets_wide[-1] > np.iinfo(np.int32).max:
+            raise ValueError(
+                "The total number of controllable action components must fit "
+                "in int32."
+            )
+        action_offsets = action_offsets_wide.astype(np.int32)
+        self.controllable_action_offsets = tuple(
+            int(value) for value in action_offsets
+        )
+        self.num_action_components = int(action_offsets[-1])
+        component_owners = np.repeat(
+            np.asarray(self.mapping.controllable_to_agent, dtype=np.int32),
+            np.asarray(self.controllable_action_dims, dtype=np.int32),
+        )
+        self.action_component_to_agent = jnp.asarray(
+            component_owners,
+            dtype=jnp.int32,
+        )
         self.device_types_list = device_types
         self.device_local_cost_bounds = np.asarray(
             device_local_cost_bounds, dtype=np.float32
@@ -1125,6 +1238,10 @@ class EnvironmentBuilder:
                         ),
                         device_indices=indices,
                         control_positions=jnp.empty((0,), dtype=jnp.int32),
+                        action_positions=jnp.empty(
+                            (len(typed_device_indices), 0),
+                            dtype=jnp.int32,
+                        ),
                         profile_target_rows=self._profile_target_rows(
                             spec,
                             typed_device_indices,
@@ -1139,7 +1256,11 @@ class EnvironmentBuilder:
                 tuple[BlockBatchSignature, list[tuple[int, Any]]]
             ] = []
             for item in typed_instances:
-                signature = self._controllable_block_signature(spec, item[1])
+                signature = self._controllable_block_signature(
+                    spec,
+                    item[1],
+                    action_signature_by_device[item[0]],
+                )
                 for existing_signature, group in variant_groups:
                     if signature == existing_signature:
                         group.append(item)
@@ -1154,6 +1275,28 @@ class EnvironmentBuilder:
                     self.mapping.device_to_controllable_position[indices],
                     dtype=jnp.int32,
                 )
+                action_dim = action_signature_by_device[
+                    typed_device_indices[0]
+                ][1]
+                action_positions = jnp.asarray(
+                    np.stack(
+                        [
+                            np.arange(
+                                self.controllable_action_offsets[
+                                    int(position)
+                                ],
+                                self.controllable_action_offsets[
+                                    int(position)
+                                ]
+                                + action_dim,
+                                dtype=np.int32,
+                            )
+                            for position in np.asarray(positions)
+                        ],
+                        axis=0,
+                    ),
+                    dtype=jnp.int32,
+                )
                 blocks = [block for _, block in group]
                 batched_blocks = jax.tree_util.tree_map(
                     lambda *values: jnp.stack(values),
@@ -1165,6 +1308,7 @@ class EnvironmentBuilder:
                         batched_blocks=batched_blocks,
                         device_indices=indices,
                         control_positions=positions,
+                        action_positions=action_positions,
                         profile_target_rows=self._profile_target_rows(
                             spec,
                             typed_device_indices,
@@ -1199,6 +1343,7 @@ class EnvironmentBuilder:
     def _controllable_block_signature(
         spec: DeviceSpec,
         block: Any,
+        action_signature: DeviceActionSignature,
     ) -> BlockBatchSignature:
         """Return the exact PyTree and dynamic-leaf contract for batching."""
         leaves, tree_def = jax.tree_util.tree_flatten(block)
@@ -1223,7 +1368,7 @@ class EnvironmentBuilder:
                     f"{leaf_index} must be array-like."
                 ) from exc
             leaf_signature.append((tuple(value.shape), str(value.dtype)))
-        return tree_def, tuple(leaf_signature)
+        return tree_def, tuple(leaf_signature), action_signature
 
     def _cache_initial_state_metadata(self) -> None:
         """Build float32 ``(D,)`` initial values and bounds from block hooks."""

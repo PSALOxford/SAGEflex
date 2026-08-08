@@ -221,51 +221,13 @@ def test_selected_device_indices_are_strictly_validated(
         )
 
 
-def test_action_buffer_and_scalar_agent_broadcast_are_exact(
-    mapping: AgentDeviceMapping,
-):
-    controllable_actions = jnp.asarray(
-        [[0.25], [0.5], [-0.75]], dtype=jnp.float32
-    )
-    np.testing.assert_array_equal(
-        mapping.controllable_actions_to_device_buffer(controllable_actions),
-        np.asarray([[0.25], [0.0], [0.5], [0.0], [-0.75]], dtype=np.float32),
-    )
-    broadcast = mapping.broadcast_agent_commands(
-        {
-            "alpha": jnp.asarray([0.4], dtype=jnp.float32),
-            "beta": jnp.asarray([-0.2], dtype=jnp.float32),
-        }
-    )
-    np.testing.assert_array_equal(
-        broadcast,
-        np.asarray([[0.4], [0.0], [0.4], [0.0], [-0.2]], dtype=np.float32),
-    )
-
-    with pytest.raises(ValueError, match=r"shape \(3, 1\)"):
-        mapping.controllable_actions_to_device_buffer(
-            jnp.ones((3,), dtype=jnp.float32)
-        )
-    with pytest.raises(ValueError, match="dtype float32"):
-        mapping.controllable_actions_to_device_buffer(
-            np.ones((3, 1), dtype=np.float64)
-        )
-    with pytest.raises(ValueError, match=r"shape \(1,\)"):
-        mapping.broadcast_agent_commands(
-            {
-                "alpha": jnp.ones((2,), dtype=jnp.float32),
-                "beta": jnp.ones((2,), dtype=jnp.float32),
-            }
-        )
-
-
 def test_mapping_transforms_compile_with_static_selected_indices(
     mapping: AgentDeviceMapping,
 ):
     selected_indices = mapping.controllable_device_indices
 
     @jax.jit
-    def transform(agent_values, selected_device_values, alpha, beta):
+    def transform(agent_values, selected_device_values):
         gathered = mapping.agent_values_to_devices(
             agent_values,
             device_indices=selected_indices,
@@ -274,20 +236,14 @@ def test_mapping_transforms_compile_with_static_selected_indices(
             selected_device_values,
             device_indices=selected_indices,
         )
-        actions = mapping.broadcast_agent_commands(
-            {"alpha": alpha, "beta": beta}
-        )
-        return gathered, summed, actions
+        return gathered, summed
 
-    gathered, summed, actions = transform(
+    gathered, summed = transform(
         jnp.asarray([[1.0], [2.0]], dtype=jnp.float32),
         jnp.asarray([[1.0], [3.0], [5.0]], dtype=jnp.float32),
-        jnp.asarray([0.25], dtype=jnp.float32),
-        jnp.asarray([-0.5], dtype=jnp.float32),
     )
     np.testing.assert_array_equal(gathered[:, 0], [1.0, 1.0, 2.0])
     np.testing.assert_array_equal(summed[:, 0], [4.0, 5.0])
-    np.testing.assert_array_equal(actions[:, 0], [0.25, 0.0, 0.25, 0.0, -0.5])
 
 
 def _scalar_action_spaces(env):
@@ -295,7 +251,7 @@ def _scalar_action_spaces(env):
 
 
 def _broadcast_actions(env, actions):
-    return env.mapping.broadcast_agent_commands(actions)
+    return env.broadcast_agent_commands(actions)
 
 
 def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
@@ -366,11 +322,11 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
         "beta": jnp.asarray([-0.5], dtype=jnp.float32),
     }
     mapped_actions = jax.jit(
-        lambda values: env._agent_actions_to_device_actions(values)
+        lambda values: env._agent_actions_to_control_components(values)
     )(actions)
     np.testing.assert_array_equal(
-        mapped_actions[:, 0],
-        np.asarray([0.25, 0.0, 0.25, 0.0, -0.5], dtype=np.float32),
+        mapped_actions,
+        np.asarray([0.25, 0.25, -0.5], dtype=np.float32),
     )
 
     state, _ = env.reset(
@@ -430,7 +386,7 @@ def test_device_construction_rejects_controllable_order_mismatch(monkeypatch):
         )
 
 
-def test_standard_action_mapping_uses_the_same_controllable_buffer_order():
+def test_standard_action_mapping_uses_controllable_component_order():
     configs = [
         {
             "agent_name": "alpha",
@@ -459,6 +415,6 @@ def test_standard_action_mapping_uses_the_same_controllable_buffer_order():
         }
     )
     np.testing.assert_array_equal(
-        mapped[:, 0],
-        np.asarray([0.1, 0.0, 0.2, 0.3], dtype=np.float32),
+        mapped,
+        np.asarray([0.1, 0.2, 0.3], dtype=np.float32),
     )
