@@ -11,6 +11,7 @@ import pytest
 
 from sageflex.algorithms.ippo import (
     IPPO_ENTRY,
+    IPPOExecutionGroup,
     IPPOLearner,
     IPPORolloutState,
     IPPOPolicy,
@@ -78,6 +79,18 @@ def _profile_data():
             "demand": False,
             "solar": False,
             "heat_pump": False,
+        },
+    }
+
+
+def _shared_profile_data():
+    return {
+        "path": EXAMPLE_DEVICE_DATA,
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
+            "heat_pump": True,
         },
     }
 
@@ -167,6 +180,19 @@ class _ParametricScalarPolicy:
         return action_means, values, log_stds
 
 
+def _single_agent_execution_group() -> IPPOExecutionGroup:
+    return IPPOExecutionGroup(
+        key="group_0",
+        agent_names=("agent",),
+        agent_indices=(0,),
+        parameter_indices=(0,),
+        num_parameters=1,
+        observation_dim=1,
+        action_dim=1,
+        action_cardinalities=(),
+    )
+
+
 def test_episode_next_time_indices_respect_rollout_and_episode_lengths() -> None:
     np.testing.assert_array_equal(
         episode_next_time_indices(num_steps=3, episode_length=5),
@@ -188,7 +214,8 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
         gae_lambda=0.95,
     )
     trainer.env = _EarlyStopEnv()
-    trainer.network = _ScalarPolicy()
+    trainer.networks = (_ScalarPolicy(),)
+    trainer.execution_groups = (_single_agent_execution_group(),)
     trainer.is_discrete = False
     trainer.num_agents = 1
     trainer.agent_names = ("agent",)
@@ -202,7 +229,9 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
             step_count=jnp.zeros((2,), dtype=jnp.int32),
             stop_after=jnp.asarray([1, 3], dtype=jnp.int32),
         ),
-        obs_stack=jnp.zeros((1, 2, 1), dtype=jnp.float32),
+        observations={
+            "group_0": jnp.zeros((1, 2, 1), dtype=jnp.float32),
+        },
         active=jnp.ones((2,), dtype=jnp.bool_),
         rng=jax.random.PRNGKey(0),
     )
@@ -214,7 +243,7 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
     }
 
     final_state, trajectory, final_values = trainer._collect_trajectories(
-        params=jnp.zeros((1,), dtype=jnp.float32),
+        params={"group_0": jnp.zeros((1,), dtype=jnp.float32)},
         rollout_state=rollout_state,
         episode_batch=episode_batch,
     )
@@ -227,16 +256,19 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
             [False, False],
         ]
     )
-    np.testing.assert_array_equal(trajectory.valid[:, 0, :], expected_valid)
     np.testing.assert_array_equal(
-        trajectory.reward[:, 0, :],
+        trajectory.valid["group_0"][:, 0, :],
+        expected_valid,
+    )
+    np.testing.assert_array_equal(
+        trajectory.reward["group_0"][:, 0, :],
         np.asarray(
             [[1.0, 1.0], [0.0, 2.0], [0.0, 3.0], [0.0, 0.0]],
             dtype=np.float32,
         ),
     )
     np.testing.assert_array_equal(
-        trajectory.discount[:, 0, :],
+        trajectory.discount["group_0"][:, 0, :],
         np.asarray(
             [[0.0, 1.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]],
             dtype=np.float32,
@@ -257,47 +289,56 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
         np.zeros((4, 2, 2), dtype=np.float32),
     )
     np.testing.assert_array_equal(final_state.env_state.step_count, [1, 3])
-    np.testing.assert_array_equal(final_state.obs_stack[0, :, 0], [0.0, 2.0])
-    np.testing.assert_array_equal(final_state.active, [False, False])
-    np.testing.assert_array_equal(final_values, np.zeros((1, 2), dtype=np.float32))
     np.testing.assert_array_equal(
-        trajectory.obs[:, 0, :, 0],
+        final_state.observations["group_0"][0, :, 0],
+        [0.0, 2.0],
+    )
+    np.testing.assert_array_equal(final_state.active, [False, False])
+    np.testing.assert_array_equal(
+        final_values["group_0"],
+        np.zeros((1, 2), dtype=np.float32),
+    )
+    np.testing.assert_array_equal(
+        trajectory.obs["group_0"][:, 0, :, 0],
         np.asarray(
             [[0.0, 0.0], [0.0, 1.0], [0.0, 2.0], [0.0, 0.0]],
             dtype=np.float32,
         ),
     )
     np.testing.assert_array_equal(
-        trajectory.value[:, 0, :],
-        trajectory.obs[:, 0, :, 0],
+        trajectory.value["group_0"][:, 0, :],
+        trajectory.obs["group_0"][:, 0, :, 0],
     )
-    invalid = ~trajectory.valid
+    invalid = ~trajectory.valid["group_0"]
     np.testing.assert_array_equal(
-        jnp.where(invalid[..., None], trajectory.action, 0.0),
-        jnp.zeros_like(trajectory.action),
+        jnp.where(
+            invalid[..., None],
+            trajectory.action["group_0"],
+            0.0,
+        ),
+        jnp.zeros_like(trajectory.action["group_0"]),
     )
     np.testing.assert_array_equal(
-        jnp.where(invalid, trajectory.log_prob, 0.0),
-        jnp.zeros_like(trajectory.log_prob),
+        jnp.where(invalid, trajectory.log_prob["group_0"], 0.0),
+        jnp.zeros_like(trajectory.log_prob["group_0"]),
     )
     advantages, targets = trainer._compute_advantages(
         trajectory, final_values
     )
-    assert bool(jnp.all(jnp.isfinite(advantages)))
-    assert bool(jnp.all(jnp.isfinite(targets)))
+    assert bool(jnp.all(jnp.isfinite(advantages["group_0"])))
+    assert bool(jnp.all(jnp.isfinite(targets["group_0"])))
     np.testing.assert_array_equal(
-        jnp.where(invalid, advantages, 0.0),
-        jnp.zeros_like(advantages),
+        jnp.where(invalid, advantages["group_0"], 0.0),
+        jnp.zeros_like(advantages["group_0"]),
     )
     np.testing.assert_array_equal(
-        jnp.where(invalid, targets, 0.0),
-        jnp.zeros_like(targets),
+        jnp.where(invalid, targets["group_0"], 0.0),
+        jnp.zeros_like(targets["group_0"]),
     )
 
 
 def test_ippo_masked_loss_is_unchanged_by_early_termination_filler() -> None:
     trainer = object.__new__(IPPOLearner)
-    trainer.network = _ScalarPolicy()
     trainer.is_discrete = False
     trainer.config = SimpleNamespace(
         clip_eps=0.2,
@@ -331,10 +372,18 @@ def test_ippo_masked_loss_is_unchanged_by_early_termination_filler() -> None:
     padded_targets = jnp.asarray([0.5, 1.5, 100.0, -100.0], dtype=jnp.float32)
 
     base_loss, base_metrics = trainer._loss_fn(
-        jnp.asarray(0.0), base, base_advantages, base_targets
+        _ScalarPolicy(),
+        jnp.asarray(0.0),
+        base,
+        base_advantages,
+        base_targets,
     )
     padded_loss, padded_metrics = trainer._loss_fn(
-        jnp.asarray(0.0), padded, padded_advantages, padded_targets
+        _ScalarPolicy(),
+        jnp.asarray(0.0),
+        padded,
+        padded_advantages,
+        padded_targets,
     )
 
     np.testing.assert_allclose(padded_loss, base_loss)
@@ -344,7 +393,8 @@ def test_ippo_masked_loss_is_unchanged_by_early_termination_filler() -> None:
 
 def test_empty_minibatch_preserves_adam_momentum_and_parameters() -> None:
     trainer = object.__new__(IPPOLearner)
-    trainer.network = _ParametricScalarPolicy()
+    trainer.networks = (_ParametricScalarPolicy(),)
+    trainer.execution_groups = (_single_agent_execution_group(),)
     trainer.is_discrete = False
     trainer.num_agents = 1
     trainer.config = SimpleNamespace(
@@ -354,20 +404,22 @@ def test_empty_minibatch_preserves_adam_momentum_and_parameters() -> None:
     )
     trainer.tx = optax.adam(0.1)
 
-    params = jnp.asarray([0.5], dtype=jnp.float32)
+    params = {"group_0": jnp.asarray([0.5], dtype=jnp.float32)}
     opt_state = trainer.tx.init(params)
-    trajectory = Transition(
-        discount=jnp.ones((1, 1), dtype=jnp.float32),
-        valid=jnp.ones((1, 1), dtype=jnp.bool_),
-        action=jnp.zeros((1, 1, 1), dtype=jnp.float32),
-        value=jnp.zeros((1, 1), dtype=jnp.float32),
-        reward=jnp.ones((1, 1), dtype=jnp.float32),
-        log_prob=jnp.zeros((1, 1), dtype=jnp.float32),
-        obs=jnp.ones((1, 1, 1), dtype=jnp.float32),
-        info=jnp.zeros((1, 1), dtype=jnp.float32),
-    )
-    advantages = jnp.ones((1, 1), dtype=jnp.float32)
-    targets = jnp.zeros((1, 1), dtype=jnp.float32)
+    trajectory = {
+        "group_0": Transition(
+            discount=jnp.ones((1, 1), dtype=jnp.float32),
+            valid=jnp.ones((1, 1), dtype=jnp.bool_),
+            action=jnp.zeros((1, 1, 1), dtype=jnp.float32),
+            value=jnp.zeros((1, 1), dtype=jnp.float32),
+            reward=jnp.ones((1, 1), dtype=jnp.float32),
+            log_prob=jnp.zeros((1, 1), dtype=jnp.float32),
+            obs=jnp.ones((1, 1, 1), dtype=jnp.float32),
+            info=jnp.zeros((1, 1), dtype=jnp.float32),
+        )
+    }
+    advantages = {"group_0": jnp.ones((1, 1), dtype=jnp.float32)}
+    targets = {"group_0": jnp.zeros((1, 1), dtype=jnp.float32)}
 
     (updated_params, updated_opt_state), _ = trainer._update_minibatch(
         params,
@@ -376,29 +428,40 @@ def test_empty_minibatch_preserves_adam_momentum_and_parameters() -> None:
         advantages,
         targets,
     )
-    assert not np.array_equal(updated_params, params)
+    assert not np.array_equal(
+        updated_params["group_0"],
+        params["group_0"],
+    )
 
     # A normal zero-gradient Adam call would still apply the stored momentum.
     momentum_updates, _ = trainer.tx.update(
-        jnp.zeros_like(updated_params),
+        jax.tree.map(jnp.zeros_like, updated_params),
         updated_opt_state,
         updated_params,
     )
     momentum_params = optax.apply_updates(updated_params, momentum_updates)
-    assert not np.array_equal(momentum_params, updated_params)
-
-    empty_trajectory = trajectory._replace(
-        valid=jnp.zeros((1, 1), dtype=jnp.bool_),
+    assert not np.array_equal(
+        momentum_params["group_0"],
+        updated_params["group_0"],
     )
+
+    empty_trajectory = {
+        "group_0": trajectory["group_0"]._replace(
+            valid=jnp.zeros((1, 1), dtype=jnp.bool_),
+        )
+    }
     (final_params, final_opt_state), metrics = trainer._update_minibatch(
         updated_params,
         updated_opt_state,
         empty_trajectory,
-        100.0 * advantages,
-        100.0 * targets,
+        jax.tree.map(lambda value: 100.0 * value, advantages),
+        jax.tree.map(lambda value: 100.0 * value, targets),
     )
 
-    np.testing.assert_array_equal(final_params, updated_params)
+    np.testing.assert_array_equal(
+        final_params["group_0"],
+        updated_params["group_0"],
+    )
     for final_leaf, updated_leaf in zip(
         jax.tree.leaves(final_opt_state),
         jax.tree.leaves(updated_opt_state),
@@ -466,8 +529,9 @@ def test_ippo_policy_builds_for_grouped_hems_env():
     env = make_env(config, mode="test", episode_provider=provider)
     learner = IPPOLearner(config, env)
     learner_state = learner.init(jax.random.PRNGKey(0))
-    model = learner.network
-    params = learner_state.params
+    group = learner.execution_groups[0]
+    model = learner.networks[0]
+    params = learner_state.params[group.key]
     episode_batch = next(iter(provider))
 
     initial_steps = slice_episode_step(episode_batch, 0)
@@ -480,12 +544,134 @@ def test_ippo_policy_builds_for_grouped_hems_env():
     assert env.action_spaces["home_0"].shape == (2,)
     assert obs["home_0"].shape == (16,)
     obs_stack = stack_agent_obs(obs, tuple(env.agents))
-    action_means, values, log_stds = _apply_policy(model, params, obs_stack)
+    action_means, values, log_stds = _apply_policy(
+        model,
+        params,
+        obs_stack,
+        group.parameter_indices,
+    )
 
     assert action_means.shape[0] == env.num_agents
     assert values.shape[0] == env.num_agents
     assert log_stds.shape[0] == env.num_agents
     provider.close()
+
+
+def test_ippo_exact_shape_groups_support_explicit_parameter_sharing():
+    full_home = _agent_configs()[0]
+    battery_devices = [
+        dict(device)
+        for device in full_home["devices"]
+        if device["type"] != "heat_pump"
+    ]
+    agent_configs = [
+        {
+            "agent_name": "battery_0",
+            "devices": [dict(device) for device in battery_devices],
+        },
+        {
+            "agent_name": "battery_1",
+            "devices": [dict(device) for device in battery_devices],
+        },
+        {
+            "agent_name": "hybrid_0",
+            "devices": [dict(device) for device in full_home["devices"]],
+        },
+        {
+            "agent_name": "hybrid_1",
+            "devices": [dict(device) for device in full_home["devices"]],
+        },
+    ]
+    profile_data = _shared_profile_data()
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
+        profile_data=profile_data,
+        episode_length=96,
+        episodes_per_batch=1,
+    )
+    config = TrainingConfig(
+        env_name="hems",
+        network_name="hems",
+        episodes_per_batch=1,
+        episode_length=96,
+        num_envstep_per_update=2,
+        num_primal_steps=1,
+        ppo_epochs=1,
+        test_prop=1 / 5,
+        agent_parameter_groups={
+            "battery_0": "shared_battery",
+            "battery_1": "shared_battery",
+        },
+        agent_configs=agent_configs,
+        profile_data=profile_data,
+    )
+    try:
+        provider.set_split("train")
+        env = make_env(config, mode="train", episode_provider=provider)
+        with pytest.raises(ValueError, match="spans incompatible agents"):
+            IPPOLearner(
+                replace(
+                    config,
+                    agent_parameter_groups={
+                        "battery_0": "invalid_shared_group",
+                        "hybrid_0": "invalid_shared_group",
+                    },
+                ),
+                env,
+            )
+        learner = IPPOLearner(config, env)
+        assert tuple(
+            (group.observation_dim, group.action_dim)
+            for group in learner.execution_groups
+        ) == ((8, 1), (16, 2))
+        assert learner.execution_groups[0].parameter_indices == (0, 0)
+        assert learner.execution_groups[0].num_parameters == 1
+        assert learner.execution_groups[1].parameter_indices == (0, 1)
+        assert learner.execution_groups[1].num_parameters == 2
+
+        state = learner.init(jax.random.PRNGKey(17))
+        state, metrics = learner.learn_chunk(state, next(iter(provider)))
+        assert bool(jnp.all(jnp.isfinite(metrics.values)))
+
+        episode_batch = next(iter(provider))
+        first_step = jax.tree.map(
+            lambda value: value[0],
+            slice_episode_step(episode_batch, 0),
+        )
+        _, time_step = env.reset(jax.random.PRNGKey(18), first_step)
+        policy = learner.make_policy(state)
+        actions, _, info = jax.jit(
+            lambda step: policy.act(
+                (),
+                step,
+                jax.random.PRNGKey(19),
+                deterministic=True,
+            )
+        )(time_step)
+        assert actions["battery_0"].shape == (1,)
+        assert actions["battery_1"].shape == (1,)
+        assert actions["hybrid_0"].shape == (2,)
+        assert actions["hybrid_1"].shape == (2,)
+        assert info.values.shape == (4, 2)
+
+        artifact = learner.export_policy(state, build_env_metadata(env))
+        restored = IPPO_ENTRY.load_policy(artifact, build_env_metadata(env))
+        restored_actions, _, _ = restored.act(
+            (),
+            time_step,
+            jax.random.PRNGKey(20),
+            deterministic=True,
+        )
+        for agent_name in env.agents:
+            np.testing.assert_allclose(
+                restored_actions[agent_name],
+                actions[agent_name],
+                rtol=1e-6,
+                atol=1e-7,
+            )
+    finally:
+        provider.close()
 
 
 @pytest.mark.parametrize("action_type", ("continuous", "discrete"))

@@ -424,6 +424,27 @@ low-level learner calls with a shorter rollout label the first metric
 same compact PPO diagnostics; detailed per-constraint and dual values stay in
 local artifacts.
 
+IPPO keeps heterogeneous local observations and actions exact-size. At build
+time it groups agents only when their observation shape, action specification,
+and configured MLP architecture match. Physical device type does not decide
+this execution layout, and one group is never padded to the size of another.
+
+Parameters remain independent by default. To share one policy explicitly, map
+the participating agent names to the same researcher-chosen label:
+
+```python
+agent_parameter_groups={
+    "home_0": "shared_home_policy",
+    "home_1": "shared_home_policy",
+}
+```
+
+Unlisted agents each retain their own parameter set, even when their tensor
+shapes match another agent. One label cannot span incompatible execution
+signatures. SAGEflex can verify tensor compatibility but cannot infer that two
+equally shaped observation or action positions have the same scientific
+meaning; that claim belongs to the experiment configuration.
+
 With `selection_strategy="final"`, `validation_prop=0`, and empty
 `validation_seeds`, selection is explicitly the final training policy; the
 runner never substitutes test data as validation.
