@@ -47,6 +47,12 @@ pip install -e .
 JAX on Windows is experimental. GPU and TPU acceleration are supported only on
 Linux.
 
+> [!WARNING]
+> Identical source, data, and seeds do not guarantee identical GPU training
+> curves. XLA GPU autotuning and parallel reductions or scatter updates can
+> change the float32 accumulation order, which leads to accumulated numerical difference. For strict repeatability, reproduce on CPU with `JAX_PLATFORMS=cpu uv run ...`. Enabling x64 alone is not a
+> determinism switch. See [OpenXLA GPU determinism](https://openxla.org/xla/determinism).
+
 ## Train, evaluate, and see learning
 
 Run the complete CPU quickstart from the repository root:
