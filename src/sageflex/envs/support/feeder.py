@@ -1,38 +1,36 @@
-"""Shared feeder measurement interpretation for grid environments.
+"""Build-time checks and typed measurement support for feeder environments.
 
-The distribution and coupled transmission-distribution environments both need
-the same three-phase feeder voltage semantics, but they hold their feeder
-backend differently: one *is* the backend, the other nests it inside a coupled
-backend.
-
-Every function here therefore takes the feeder backend as an explicit argument
-rather than reading it from ``self``. That is what lets the two environments be
-true siblings: neither has to inherit from the other to reuse this code.
+The scientific state, observation, and constraint equations stay in the
+concrete environment modules. This file owns repeated parameter validation,
+float32 bounds, and typed feeder measurement checks.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import chex
 import jax.numpy as jnp
 import numpy as np
 
-from .logic import NetworkOutput, NetworkStateUpdate
-from .networks.api import (
+from ..networks.api import (
     NetworkStep,
+    require_non_negative_float,
     require_normal_float32,
     require_positive_float,
 )
-from .numerics import (
+from ..numerics import (
     float32_division_upper_bound as _float32_division_upper_bound,
     float32_reduction_upper_bound as _float32_reduction_bound,
 )
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .grid_env import GridEnv
-    from .networks.distribution import DistributionBackend
+    from ..grid_env import GridEnv
+    from ..networks.distribution import (
+        DistributionBackend,
+        DistributionMeasurements,
+    )
 
 
 AUTO_CAPACITY_SCALERS = {
@@ -79,6 +77,58 @@ def resolve_capacity_scaler(
             "capacity_scaler",
         )
     )
+
+
+def resolve_distribution_env_params(
+    env: GridEnv,
+    env_params: Any,
+    network_name: str,
+) -> Any:
+    """Validate and resolve distribution parameters before device build."""
+    from ..networks.distribution import require_distribution_pf_mode
+
+    env_params = env._validate_grid_params(env_params)
+    env_params = env_params.replace(
+        feeder_base_load_scale=require_non_negative_float(
+            env_params.feeder_base_load_scale,
+            "feeder_base_load_scale",
+        ),
+        distribution_pf_mode=require_distribution_pf_mode(
+            env_params.distribution_pf_mode
+        ),
+    )
+    return resolve_capacity_scaler(
+        env_params,
+        network_name,
+        env.num_controllable_devices,
+    )
+
+
+def require_distribution_backend(
+    network_backend: Any,
+    env_params: Any,
+) -> DistributionBackend:
+    """Require an injected feeder to match recorded experiment parameters."""
+    from ..networks.distribution import DistributionBackend
+
+    if not isinstance(network_backend, DistributionBackend):
+        raise TypeError(
+            "Distribution environments require a DistributionBackend."
+        )
+    if (
+        network_backend.network.feeder_base_load_scale
+        != env_params.feeder_base_load_scale
+    ):
+        raise ValueError(
+            "Injected DistributionBackend feeder_base_load_scale must match "
+            "the environment parameters."
+        )
+    if network_backend.distribution_pf_mode != env_params.distribution_pf_mode:
+        raise ValueError(
+            "Injected DistributionBackend distribution_pf_mode must match "
+            "the environment parameters."
+        )
+    return network_backend
 
 
 def voltage_constraint_scale(
@@ -133,18 +183,24 @@ def voltage_constraint_scale(
     return jnp.asarray(normalisation, dtype=jnp.float32)
 
 
-def interpret_feeder_step(
+class ValidatedFeederStep(NamedTuple):
+    """Checked physical arrays consumed by concrete environment equations."""
+
+    backend_step: NetworkStep
+    measurements: DistributionMeasurements
+    valid_bus_voltage_pu: chex.Array  # float32 (N_energised,)
+    phase_a_voltage_pu: chex.Array
+    phase_b_voltage_pu: chex.Array
+    phase_c_voltage_pu: chex.Array
+
+
+def validate_feeder_step(
     env: GridEnv,
     backend_step: NetworkStep,
     backend: DistributionBackend,
-    normalisation: chex.Array,
-) -> NetworkOutput:
-    """Interpret typed feeder measurements as voltage constraints.
-
-    ``backend`` is explicit so a coupled environment can pass its nested feeder
-    without inheriting from the distribution environment.
-    """
-    from .networks.distribution import DistributionMeasurements
+) -> ValidatedFeederStep:
+    """Validate feeder measurements and extract shared physical state."""
+    from ..networks.distribution import DistributionMeasurements
 
     measurements = backend_step.measurements
     if not isinstance(measurements, DistributionMeasurements):
@@ -195,57 +251,30 @@ def interpret_feeder_step(
             )
         )
     )
-    v_mag = measurements.bus_voltage_pu
-    v_local_obs = measurements.meter_voltage_pu[env.device_to_agent]
-    max_line_loading = jnp.max(measurements.line_current_A)
+    bus_voltage = measurements.bus_voltage_pu
     # Restrict summaries to valid phases; absent phases are ignored by NaN
     # reductions exactly as in the original feeder implementation.
-    v_valid = v_mag[network.non_zero_idx]
-    v_A = jnp.where(network.non_zero_idx % 3 == 0, v_valid, jnp.nan)
-    v_B = jnp.where(network.non_zero_idx % 3 == 1, v_valid, jnp.nan)
-    v_C = jnp.where(network.non_zero_idx % 3 == 2, v_valid, jnp.nan)
-    lower_margin = jnp.max(network.v_min - v_valid)
-    upper_margin = jnp.max(v_valid - network.v_max)
-    raw_violation, raw_margin = env._two_sided_constraint(
-        lower_margin, upper_margin
+    valid_bus_voltage = bus_voltage[network.non_zero_idx]
+    phase_a_voltage = jnp.where(
+        network.non_zero_idx % 3 == 0,
+        valid_bus_voltage,
+        jnp.nan,
     )
-    converged = backend_step.status.converged
-    failure_violation, failure_margin = env._solver_failure_constraint(
-        converged
+    phase_b_voltage = jnp.where(
+        network.non_zero_idx % 3 == 1,
+        valid_bus_voltage,
+        jnp.nan,
     )
-    dtype = jnp.float32
-    return NetworkOutput(
+    phase_c_voltage = jnp.where(
+        network.non_zero_idx % 3 == 2,
+        valid_bus_voltage,
+        jnp.nan,
+    )
+    return ValidatedFeederStep(
         backend_step=backend_step,
-        state_update=NetworkStateUpdate(
-            substation_power=backend_step.substation_p_kW,
-            v_min_A=jnp.asarray(jnp.nanmin(v_A), dtype=dtype),
-            v_max_A=jnp.asarray(jnp.nanmax(v_A), dtype=dtype),
-            v_min_B=jnp.asarray(jnp.nanmin(v_B), dtype=dtype),
-            v_max_B=jnp.asarray(jnp.nanmax(v_B), dtype=dtype),
-            v_min_C=jnp.asarray(jnp.nanmin(v_C), dtype=dtype),
-            v_max_C=jnp.asarray(jnp.nanmax(v_C), dtype=dtype),
-            max_line_loading=jnp.asarray(max_line_loading, dtype=dtype),
-        ),
-        voltage_observation=jnp.asarray(v_local_obs, dtype=dtype),
-        normalised_constraints={
-            "voltage": jnp.asarray(raw_violation / normalisation, dtype=dtype),
-            "network_failure": failure_violation,
-        },
-        raw_constraints={
-            "voltage_pu": jnp.asarray(raw_violation, dtype=dtype),
-            "network_failure_flag": failure_violation,
-        },
-        normalised_constraint_margins={
-            "voltage": jnp.asarray(raw_margin / normalisation, dtype=dtype),
-            "network_failure": failure_margin,
-        },
-        raw_constraint_margins={
-            "voltage_pu": jnp.asarray(raw_margin, dtype=dtype),
-            "network_failure_flag": failure_margin,
-        },
-        constraint_applicability={
-            "voltage": converged,
-            "network_failure": jnp.asarray(True, dtype=jnp.bool_),
-        },
-        telemetry={},
+        measurements=measurements,
+        valid_bus_voltage_pu=valid_bus_voltage,
+        phase_a_voltage_pu=phase_a_voltage,
+        phase_b_voltage_pu=phase_b_voltage,
+        phase_c_voltage_pu=phase_c_voltage,
     )

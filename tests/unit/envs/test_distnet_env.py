@@ -17,8 +17,8 @@ from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.distnet_env import DistNetEnv, EnvParams
-from sageflex.envs.feeder import AUTO_CAPACITY_SCALERS
-from sageflex.envs.feeder import resolve_capacity_scaler
+from sageflex.envs.support.feeder import AUTO_CAPACITY_SCALERS
+from sageflex.envs.support.feeder import resolve_capacity_scaler
 from sageflex.envs.logic import DEFAULT_ENV_LOGIC, TelemetryField
 from sageflex.envs.types import TimeStep
 from sageflex.viz.grid import animate_rollout_grid

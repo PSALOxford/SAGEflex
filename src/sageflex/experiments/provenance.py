@@ -97,6 +97,10 @@ def environment_document(
         "network_name": metadata.network_name,
         "environment_type": _type_name(type(env)),
         "network_backend_type": _type_name(type(env.network_backend)),
+        "environment_parameters": json_value(
+            env.env_params,
+            path="environment.parameters",
+        ),
         "agent_names": list(metadata.agent_names),
         "action_type": metadata.action_type,
         "observation_specs": [_array_spec(spec) for spec in metadata.observation_specs],

@@ -12,6 +12,7 @@ from .api import (
     NetworkStep,
     SolverStatus,
     StatelessNetworkState,
+    require_non_negative_float,
     require_non_negative_integer,
     require_positive_float,
     require_positive_integer,
@@ -27,6 +28,25 @@ _SUCCESSFUL_COMPONENT_ABS_LIMIT = np.nextafter(
     dtype=np.float32,
 )
 
+DISTRIBUTION_PF_MODES = (
+    "forward",
+    "implicit_bicgstab",
+    "unrolled",
+)
+
+
+def require_distribution_pf_mode(value: object) -> str:
+    """Require one explicit distribution solver path."""
+    if type(value) is not str:
+        raise TypeError("distribution_pf_mode must be a string.")
+    if value not in DISTRIBUTION_PF_MODES:
+        expected = ", ".join(repr(mode) for mode in DISTRIBUTION_PF_MODES)
+        raise ValueError(
+            f"distribution_pf_mode must be one of {expected}; received "
+            f"{value!r}."
+        )
+    return value
+
 
 @struct.dataclass
 class DistributionMeasurements:
@@ -39,10 +59,13 @@ class DistributionMeasurements:
 
 @struct.dataclass
 class DistributionBackend:
-    """Three-phase distribution power flow with a static meter-to-bus map."""
+    """Three-phase power flow with explicit base loading and solver mode."""
 
     network: DistributionNetworkCore
-    pf_method: str | None = struct.field(pytree_node=False, default=None)
+    distribution_pf_mode: str = struct.field(
+        pytree_node=False,
+        default="forward",
+    )
 
     @classmethod
     def create(
@@ -55,20 +78,13 @@ class DistributionBackend:
         v_max: float,
         i_limit: float,
         episode_length: int,
+        feeder_base_load_scale: float,
         meter_to_bus: list[int | None],
-        pf_method: str | None,
+        distribution_pf_mode: str,
     ) -> "DistributionBackend":
-        supported_methods = {None, "no_grad", "gmres_solver", "direct_unfold"}
-        if pf_method is not None and type(pf_method) is not str:
-            raise ValueError(
-                "pf_method must be one of None, 'no_grad', 'gmres_solver', "
-                "or 'direct_unfold'."
-            )
-        if pf_method not in supported_methods:
-            raise ValueError(
-                "pf_method must be one of None, 'no_grad', 'gmres_solver', "
-                "or 'direct_unfold'."
-            )
+        distribution_pf_mode = require_distribution_pf_mode(
+            distribution_pf_mode
+        )
         num_meters = require_positive_integer(num_meters, "num_meters")
         seed = require_non_negative_integer(seed, "seed")
         v_min, v_max = require_voltage_bounds(
@@ -81,6 +97,10 @@ class DistributionBackend:
             episode_length,
             "episode_length",
         )
+        feeder_base_load_scale = require_non_negative_float(
+            feeder_base_load_scale,
+            "feeder_base_load_scale",
+        )
         network = DistributionNetworkCore.create(
             network_name=network_name,
             num_devices=num_meters,
@@ -89,9 +109,13 @@ class DistributionBackend:
             v_max=v_max,
             i_limit=i_limit,
             episode_length=episode_length,
+            feeder_base_load_scale=feeder_base_load_scale,
             agent_net_indices=meter_to_bus,
         )
-        return cls(network=network, pf_method=pf_method)
+        return cls(
+            network=network,
+            distribution_pf_mode=distribution_pf_mode,
+        )
 
     @staticmethod
     def initial_state() -> StatelessNetworkState:
@@ -140,7 +164,10 @@ class DistributionBackend:
             int(self.network.agent_net_indices.shape[0]),
         )
         loads_va = (p_kW + 1j * q_kVAr).astype(jnp.complex64) * 1000.0
-        result = self.network.step(loads_va, pf_method=self.pf_method)
+        result = self.network.step(
+            loads_va,
+            distribution_pf_mode=self.distribution_pf_mode,
+        )
         measurements = DistributionMeasurements(
             bus_voltage_pu=result.bus_voltage_pu,
             line_current_A=result.line_current_A,

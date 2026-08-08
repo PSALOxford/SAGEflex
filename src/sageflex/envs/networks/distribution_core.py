@@ -31,6 +31,10 @@ class DistributionNetworkCore:
     """Three-phase feeder topology and pure power-flow execution."""
 
     network_name: str = struct.field(pytree_node=False, default="ieee13")
+    feeder_base_load_scale: float = struct.field(
+        pytree_node=False,
+        default=0.2,
+    )
     v_min: float = struct.field(pytree_node=False, default=0.95)
     v_max: float = struct.field(pytree_node=False, default=1.05)
     line_amp_limit: float = struct.field(pytree_node=False, default=300.0)
@@ -59,6 +63,7 @@ class DistributionNetworkCore:
         v_max: float,
         i_limit: float,
         episode_length: int,
+        feeder_base_load_scale: float,
         agent_net_indices: list[int | None],
     ) -> "DistributionNetworkCore":
         """Build feeder arrays and resolve meter placement outside JIT."""
@@ -66,10 +71,9 @@ class DistributionNetworkCore:
         pf_model.vmin = v_min
         pf_model.vmax = v_max
         s_loads, s_wye, s_del = pf_model.get_zbus_pf_inps_from_bus_df()
-        base_scale = 0.2
-        base_sl = jax.device_put(s_loads * base_scale)
-        base_sw = jax.device_put(s_wye * base_scale)
-        base_sd = jax.device_put(s_del * base_scale)
+        base_sl = jax.device_put(s_loads * feeder_base_load_scale)
+        base_sw = jax.device_put(s_wye * feeder_base_load_scale)
+        base_sd = jax.device_put(s_del * feeder_base_load_scale)
 
         valid_indices = np.flatnonzero(
             np.abs(pf_model.Y.diagonal()) > 1.0e-5
@@ -164,6 +168,7 @@ class DistributionNetworkCore:
         ).astype(jnp.int32)
         return cls(
             network_name=network_name,
+            feeder_base_load_scale=feeder_base_load_scale,
             v_min=v_min,
             v_max=v_max,
             line_amp_limit=i_limit,
@@ -187,7 +192,7 @@ class DistributionNetworkCore:
         self,
         meter_loads_va: chex.Array,
         *,
-        pf_method: str | None,
+        distribution_pf_mode: str,
     ) -> DistributionSolve:
         """Solve complex import-positive meter loads, shape ``complex64 (A,)``."""
         total_load = self.base_sl.at[self.agent_net_indices].add(meter_loads_va)
@@ -197,19 +202,32 @@ class DistributionNetworkCore:
         delta_load = self.base_sd.at[self.agent_net_indices].add(
             meter_loads_va * self.agent_is_del
         )
-        solver = (
-            self.pf_model.zbus_pf_jax
-            if pf_method == "no_grad"
-            else self.pf_model.zbus_pf_jax_imp
-        )
-        if pf_method == "no_grad":
-            outputs = solver(total_load, wye_load, delta_load)
-        else:
-            outputs = solver(
+        if distribution_pf_mode == "forward":
+            outputs = self.pf_model.zbus_pf_jax(
                 total_load,
                 wye_load,
                 delta_load,
-                method=pf_method,
+            )
+        elif distribution_pf_mode == "implicit_bicgstab":
+            outputs = self.pf_model.zbus_pf_jax_imp(
+                total_load,
+                wye_load,
+                delta_load,
+                # The raw solver retains this historical private selector;
+                # its custom-VJP linear solve uses BiCGSTAB.
+                method="gmres_solver",
+            )
+        elif distribution_pf_mode == "unrolled":
+            outputs = self.pf_model.zbus_pf_jax_imp(
+                total_load,
+                wye_load,
+                delta_load,
+                method="direct_unfold",
+            )
+        else:  # Construction validates the static mode before tracing.
+            raise ValueError(
+                "distribution_pf_mode must be 'forward', 'implicit_bicgstab', "
+                "or 'unrolled'."
             )
         (
             flat_voltage,

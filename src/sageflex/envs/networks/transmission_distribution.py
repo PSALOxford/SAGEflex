@@ -55,7 +55,7 @@ class TransmissionDistributionState:
 
 @struct.dataclass
 class TransmissionDistributionBackend:
-    """Distribution solve followed by one coupled transmission solve."""
+    """Feeder active power embedded one-way at a transmission PV-type bus."""
 
     distribution: DistributionBackend
     transmission: TransmissionNetworkCore
@@ -109,8 +109,11 @@ class TransmissionDistributionBackend:
             dtype=jnp.float32,
         )
         baseline = distribution.network.step(
-            zeros.astype(jnp.complex64), pf_method="no_grad"
+            zeros.astype(jnp.complex64),
+            distribution_pf_mode="forward",
         )
+        # With no explicit transmission scale, this scaled feeder baseline
+        # calibrates the coupling gain used by the transmission core.
         transmission = TransmissionNetworkCore.create(
             case_name=transmission_case,
             connection_bus=transmission_connection_bus,

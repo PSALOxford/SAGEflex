@@ -515,9 +515,11 @@ def test_environment_rejects_malformed_backend_step(
         ("i_limit", 0.0, ValueError),
         ("i_limit", -1.0, ValueError),
         ("i_limit", 1.0e300, ValueError),
+        ("feeder_base_load_scale", -1.0, ValueError),
+        ("distribution_pf_mode", "no_grad", ValueError),
     ),
 )
-def test_distribution_backend_rejects_invalid_physical_limits(
+def test_distribution_backend_rejects_invalid_parameters(
     field: str,
     value: object,
     error_type: type[Exception],
@@ -530,13 +532,43 @@ def test_distribution_backend_rejects_invalid_physical_limits(
         "v_max": 1.05,
         "i_limit": 300.0,
         "episode_length": 4,
+        "feeder_base_load_scale": 0.2,
         "meter_to_bus": [0],
-        "pf_method": None,
+        "distribution_pf_mode": "forward",
     }
     kwargs[field] = value
 
     with pytest.raises(error_type):
         DistributionBackend.create(**kwargs)
+
+
+def test_feeder_base_load_scale_changes_only_base_injections() -> None:
+    common = {
+        "network_name": "ieee13",
+        "num_meters": 1,
+        "seed": 0,
+        "v_min": 0.95,
+        "v_max": 1.05,
+        "i_limit": 300.0,
+        "episode_length": 4,
+        "meter_to_bus": [0],
+        "distribution_pf_mode": "forward",
+    }
+    lower = DistributionBackend.create(
+        **common,
+        feeder_base_load_scale=0.2,
+    )
+    upper = DistributionBackend.create(
+        **common,
+        feeder_base_load_scale=0.4,
+    )
+
+    assert lower.meter_to_bus.tolist() == upper.meter_to_bus.tolist()
+    assert lower.network.feeder_base_load_scale == pytest.approx(0.2)
+    assert upper.network.feeder_base_load_scale == pytest.approx(0.4)
+    np.testing.assert_allclose(upper.network.base_sl, lower.network.base_sl * 2.0)
+    np.testing.assert_allclose(upper.network.base_sw, lower.network.base_sw * 2.0)
+    np.testing.assert_allclose(upper.network.base_sd, lower.network.base_sd * 2.0)
 
 
 def _one_step_distribution_env(
@@ -559,8 +591,9 @@ def _one_step_distribution_env(
         v_max=v_max,
         i_limit=300.0,
         episode_length=1,
+        feeder_base_load_scale=0.2,
         meter_to_bus=[0],
-        pf_method="no_grad",
+        distribution_pf_mode="forward",
     )
     return DistNetEnv(
         agent_configs=configs,
@@ -823,8 +856,9 @@ def test_direct_unfold_reports_finite_nonconvergence_and_actual_budget() -> None
         v_max=1.05,
         i_limit=300.0,
         episode_length=4,
+        feeder_base_load_scale=0.2,
         meter_to_bus=[0],
-        pf_method="direct_unfold",
+        distribution_pf_mode="unrolled",
     )
     result = backend.step(
         backend.initial_state(),
@@ -940,8 +974,9 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
         v_max=1.05,
         i_limit=300.0,
         episode_length=24,
+        feeder_base_load_scale=0.2,
         meter_to_bus=[0],
-        pf_method="no_grad",
+        distribution_pf_mode="forward",
     )
     configs = [
         {

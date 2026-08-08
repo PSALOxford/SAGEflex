@@ -250,7 +250,6 @@ class EnvironmentBuilder:
         network_name = require_exact_name(network_name, "network_name")
         action_type = require_exact_name(action_type, "action_type")
         mode = self._validate_mode(mode)
-        self.pf_method = None if mode == "train" else "no_grad"
         device_specs = (
             env_logic.device_specs
             if self.device_specs is None
