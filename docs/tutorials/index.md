@@ -1,28 +1,50 @@
 # Tutorials
 
-The tutorials are ordered from equations and environment loops to complete,
-reproducible experiments. Tutorial 4 is the first run-directory workflow: it
-trains a small policy, demonstrates exact resume, evaluates from the run
-bundle, and plots the common metrics file.
+SAGEflex models a simple story: homes contain devices, devices create power at
+their meters, a network carries that power, and an environment decides what an
+agent observes and is rewarded for. You do not need to understand JAX or power
+flow before starting.
 
-If you are preparing your own dataset, start with [Dataset Authoring Guide](06_dataset_authoring.md).
+## Choose a path
 
-| Tutorial | Main customization | Prerequisite | Default hardware | Reduced CI proves |
-| --- | --- | --- | --- | --- |
-| 1 | Device equations and blocks | none | CPU | reset/step equations execute |
-| 2 | HEMS environment loop | Tutorial 1 | CPU | typed multi-agent loop executes |
-| 3 | Distribution-network block | Tutorial 2 | CPU | network block contract executes |
-| 4 | Config, train, resume, evaluate, reproduce | Tutorial 2 | CPU | run-bundle lifecycle executes |
-| 5 | Manifest data, schema, Grain batches | Tutorial 4 | CPU | strict data-to-update path executes |
-| 6 | Parameters, new device, task logic, full step | Tutorials 1–5 | GPU for full convergence | all four extension levels execute |
-| 7 | Reward and raw-margin differentiation | Tutorial 2 | GPU recommended | real certified gradients execute |
-| 8 | Validation-selected local sweep | Tutorial 4 | CPU | selection, final fit, and test execute |
-| 9 | Custom network block | Tutorial 3 | CPU | custom physics, a real IPPO update, and rollout execute |
-| 10 | Custom algorithm boundary | Tutorial 5 | CPU | custom learner, policy, updates, and visualization execute |
+If this is your first visit, read Tutorials 1–3 in order:
 
-Tutorial 6 defaults to the verified 500-update GPU budget. Tutorials 6–10
-accept only `SAGEFLEX_TUTORIAL_MODE=full` or `ci`; CI selects `ci` explicitly,
-while normal notebook execution remains the full research demonstration.
+1. **Tutorial 1** explains the pieces and the direction in which information
+   moves.
+2. **Tutorial 2** runs one complete home-energy environment.
+3. **Tutorial 3** replaces the simple network with a detailed distribution
+   feeder.
+
+After that, choose the path that matches your goal:
+
+| I want to… | Read |
+| --- | --- |
+| train, resume, evaluate, and reproduce one run | Tutorial 4 |
+| use my own CSV time series | Tutorial 5 and the [Dataset Authoring Guide](06_dataset_authoring.md) |
+| change devices, observations, rewards, constraints, or transitions | Tutorial 6 |
+| differentiate through a certified HEMS rollout | Tutorial 7 |
+| compare policies without looking at test data too early | Tutorial 8 |
+| replace the electrical network model | Tutorial 9 |
+| write a new learning algorithm | Tutorial 10 |
+
+## Tutorial map
+
+| Tutorial | Main idea | Suggested prerequisite |
+| --- | --- | --- |
+| 1 | Devices, meters, network blocks, and environment rules | none |
+| 2 | The HEMS reset/step loop | Tutorial 1 |
+| 3 | A detailed distribution feeder | Tutorial 2 |
+| 4 | Train, resume, evaluate, and reproduce | Tutorial 2 |
+| 5 | Dataset manifests and compact batches | Tutorial 4 |
+| 6 | Direct environment customization with a small subclass | Tutorials 1–2 |
+| 7 | Reward and constraint gradients | Tutorial 2 |
+| 8 | Validation-based model selection | Tutorial 4 |
+| 9 | A custom network block | Tutorial 3 |
+| 10 | A custom algorithm | Tutorial 5 |
+
+The examples run on CPU unless a tutorial says otherwise. Tutorials that offer
+`SAGEFLEX_TUTORIAL_MODE=ci` use it only to shorten execution; CI success proves
+that the code path runs, not that a learning algorithm has converged.
 
 ```{toctree}
 :maxdepth: 1

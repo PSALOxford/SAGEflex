@@ -11,10 +11,11 @@ Data is validated and loaded before environment construction. Environments
 consume episode batches and must not open, resample, repair, or reinterpret
 CSV files.
 
-For an existing function-bundle experiment, see
-[Tutorial 6: Composing Environment Logic](tutorials/06_training_tutorial_3.ipynb).
-`EnvLogic` remains supported for those configs, but direct class methods are the
-preferred authoring surface for new work.
+Start with
+[Tutorial 6: Customize a Research Environment](tutorials/06_training_tutorial_3.ipynb)
+for a short example using direct class methods. `EnvLogic` remains supported
+for existing function-bundle configs, but it is not the preferred authoring
+surface for new work.
 
 ## Read and modify the grid RL formulation
 
@@ -70,7 +71,7 @@ class ReturnShapedHEMS(HEMS):
         actions,
         device_step,
         agent_metrics,
-        network_step,
+        network_output,
         next_state,
         costs,
         constraints,
@@ -80,7 +81,7 @@ class ReturnShapedHEMS(HEMS):
             actions,
             device_step,
             agent_metrics,
-            network_step,
+            network_output,
             next_state,
             costs,
             constraints,
@@ -359,7 +360,7 @@ def accounting(
     actions,
     device_step,
     agent_metrics,
-    network_step,
+    network_output,
     next_state,
 ):
     result = env.standard_accounting(
@@ -367,7 +368,7 @@ def accounting(
         actions,
         device_step,
         agent_metrics,
-        network_step,
+        network_output,
         next_state,
     )
     elapsed_penalty = (
@@ -650,9 +651,12 @@ default catalog in `sageflex.envs.device_catalog` defines the built-in types
 and their order within each execution phase:
 
 ```python
+from sageflex.envs.device_catalog import DEVICE_SPECS
+
+
 tuple(
     spec.type_name
-    for spec in DEFAULT_ENV_LOGIC.device_specs
+    for spec in DEVICE_SPECS
 )
 # ("demand", "solar", "battery", "heat_pump", "gen")
 ```
@@ -724,12 +728,12 @@ class BlockFixedLoad:
         )
 ```
 
-Add it to one explicit experiment logic bundle:
+Add it to one explicit environment subclass:
 
 ```python
-from dataclasses import replace
-
-from sageflex.envs import DEFAULT_ENV_LOGIC, DeviceSpec
+from sageflex.envs import DeviceSpec
+from sageflex.envs.device_catalog import DEVICE_SPECS
+from sageflex.envs.hems import HEMS
 
 
 FIXED_LOAD_SPEC = DeviceSpec(
@@ -743,14 +747,14 @@ FIXED_LOAD_SPEC = DeviceSpec(
 )
 
 
-MY_LOGIC = replace(
-    DEFAULT_ENV_LOGIC,
-    device_specs=(
-        *DEFAULT_ENV_LOGIC.device_specs,
-        FIXED_LOAD_SPEC,
-    ),
-)
+class FixedLoadHEMS(HEMS):
+    device_specs = (*DEVICE_SPECS, FIXED_LOAD_SPEC)
 ```
+
+Construct `FixedLoadHEMS` with an `agent_configs` entry whose
+`type="fixed_load"`. No registry or callback bundle is needed for direct Python
+use. A reusable CLI/config integration may bind the class explicitly at build
+time.
 
 `q_over_p` is the fixed reactive-to-active power ratio used by the
 network block. The built-in HEMS task does not place a constraint on the

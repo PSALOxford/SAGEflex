@@ -137,19 +137,17 @@ tensor. See the [custom environment
 guide](docs/custom-environment.md#add-a-device-type) for the extension
 contract.
 
-Experiment behavior is composed with an immutable `EnvLogic`
-rather than an environment subclass. A Python config can replace the device
-catalog, fixed-shape user state, agent action mapping, observations,
-accounting/reward, termination, transition, and evaluation telemetry. These
-pure functions are expanded during JIT tracing; training keeps telemetry out of
-its hot path, while the opt-in `step_with_telemetry` method returns
-`(next_state, time_step, telemetry)` with schema-checked diagnostics for
-evaluation. The public `env.mapping` toolkit exposes the exact agent/device
-index maps plus float32 gather, scatter-sum, and action-broadcast operations,
-so custom logic bundles do not rebuild ownership matrices or padded tensors.
-See the [custom environment
-guide](docs/custom-environment.md#compose-behavior-with-envlogic)
-and the executable [environment-composition
+Grid-control research normally uses a small `GridEnv` subclass. Its readable
+methods expose state, actions, observations, network interpretation, costs,
+constraints, rewards, termination, and transition in that order. Repeated
+construction, batching, JIT, and validation machinery stays under
+`sageflex.envs.tools`. The public `env.mapping` object exposes exact
+agent/device index maps and action broadcasting, so a custom environment does
+not rebuild ownership matrices or padded tensors. `EnvLogic` remains a
+compatibility path for recorded callback configurations, not the preferred
+authoring model for new work. See the [custom environment
+guide](docs/custom-environment.md#read-and-modify-the-grid-rl-formulation) and
+the executable [environment customization
 tutorial](docs/tutorials/06_training_tutorial_3.ipynb).
 
 See the [training guide](docs/training.md), [evaluation
