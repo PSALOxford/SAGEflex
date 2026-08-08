@@ -12,8 +12,8 @@ import chex
 from flax import struct
 import numpy as np
 
-from ..envs.differentiability import DifferentiabilitySignature
-from ..envs.interface import SAGEflexEnv, validate_env
+from ..envs.tools.differentiability import DifferentiabilitySignature
+from ..envs.tools.interface import SAGEflexEnv, validate_env
 from ..envs.types import ArraySpec, TimeStep
 
 
