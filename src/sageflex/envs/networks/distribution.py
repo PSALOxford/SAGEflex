@@ -1,4 +1,4 @@
-"""Adapter exposing the existing three-phase solver as a typed backend."""
+"""Three-phase distribution network block."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from .api import (
     NetworkStep,
     SolverStatus,
     StatelessNetworkState,
+)
+from ..tools.network_validation import (
     require_non_negative_float,
     require_non_negative_integer,
     require_positive_float,
@@ -58,10 +60,10 @@ class DistributionMeasurements:
 
 
 @struct.dataclass
-class DistributionBackend:
+class DistributionNetwork:
     """Three-phase power flow with explicit base loading and solver mode."""
 
-    network: DistributionNetworkCore
+    feeder: DistributionNetworkCore
     distribution_pf_mode: str = struct.field(
         pytree_node=False,
         default="forward",
@@ -81,7 +83,7 @@ class DistributionBackend:
         feeder_base_load_scale: float,
         meter_to_bus: list[int | None],
         distribution_pf_mode: str,
-    ) -> "DistributionBackend":
+    ) -> "DistributionNetwork":
         distribution_pf_mode = require_distribution_pf_mode(
             distribution_pf_mode
         )
@@ -101,7 +103,7 @@ class DistributionBackend:
             feeder_base_load_scale,
             "feeder_base_load_scale",
         )
-        network = DistributionNetworkCore.create(
+        feeder = DistributionNetworkCore.create(
             network_name=network_name,
             num_devices=num_meters,
             seed=seed,
@@ -113,7 +115,7 @@ class DistributionBackend:
             agent_net_indices=meter_to_bus,
         )
         return cls(
-            network=network,
+            feeder=feeder,
             distribution_pf_mode=distribution_pf_mode,
         )
 
@@ -123,7 +125,7 @@ class DistributionBackend:
 
     @property
     def meter_to_bus(self) -> chex.Array:
-        return self.network.agent_net_indices
+        return self.feeder.agent_net_indices
 
     @property
     def injection_component_abs_limit(self) -> np.float32:
@@ -161,10 +163,10 @@ class DistributionBackend:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW,
             q_kVAr,
-            int(self.network.agent_net_indices.shape[0]),
+            int(self.feeder.agent_net_indices.shape[0]),
         )
         loads_va = (p_kW + 1j * q_kVAr).astype(jnp.complex64) * 1000.0
-        result = self.network.step(
+        result = self.feeder.step(
             loads_va,
             distribution_pf_mode=self.distribution_pf_mode,
         )
@@ -201,7 +203,7 @@ class DistributionBackend:
             )
         )
         tolerance = jnp.asarray(
-            max(self.network.pf_model.tol_v, self.network.pf_model.tol_i),
+            max(self.feeder.pf_model.tol_v, self.feeder.pf_model.tol_i),
             dtype=jnp.float32,
         )
         return NetworkStep(

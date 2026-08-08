@@ -11,7 +11,7 @@ import sys
 from typing import Any, TypeVar
 
 from sageflex.algorithms.catalog import get_algorithm
-from sageflex.envs.registry import BUILTIN_ENVS
+from sageflex.envs.tools.registry import BUILTIN_ENVS
 
 ConfigT = TypeVar("ConfigT")
 

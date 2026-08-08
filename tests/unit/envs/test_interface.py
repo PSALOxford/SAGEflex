@@ -7,13 +7,13 @@ from flax.core import freeze
 import numpy as np
 import pytest
 
-from sageflex.envs.differentiability import DISTNET_V0_DIFFERENTIABILITY
-from sageflex.envs.interface import (
+from sageflex.envs.tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
+from sageflex.envs.tools.interface import (
     EnvInterfaceError,
     SAGEflexEnv,
     validate_env,
 )
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.types import (
     ArraySpec,
     ConstraintValues,

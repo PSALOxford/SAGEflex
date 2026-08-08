@@ -96,7 +96,7 @@ def environment_document(
         "environment_name": metadata.environment_name,
         "network_name": metadata.network_name,
         "environment_type": _type_name(type(env)),
-        "network_backend_type": _type_name(type(env.network_backend)),
+        "network_type": _type_name(type(env.network)),
         "environment_parameters": json_value(
             env.env_params,
             path="environment.parameters",
@@ -222,7 +222,7 @@ def runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
             runtime.resolved.algorithm.decode_policy_config
         ),
         "environment.type": type(runtime.env),
-        "network_backend.type": type(runtime.env.network_backend),
+        "network.type": type(runtime.env.network),
     }
     for field in fields(logic):
         value = getattr(logic, field.name)

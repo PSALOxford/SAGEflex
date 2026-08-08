@@ -23,7 +23,7 @@ from sageflex.algorithms.util import (
     slice_episode_step,
 )
 from sageflex.data.scenario import EpisodeMetadata, ScenarioBatch
-from sageflex.envs.interface import SAGEflexEnv
+from sageflex.envs.tools.interface import SAGEflexEnv
 
 
 EvaluationMode = Literal["independent", "chronological_carry"]

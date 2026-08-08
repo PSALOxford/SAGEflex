@@ -17,9 +17,9 @@ from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.distnet_env import DistNetEnv, EnvParams
-from sageflex.envs.support.feeder import AUTO_CAPACITY_SCALERS
-from sageflex.envs.support.feeder import resolve_capacity_scaler
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC, TelemetryField
+from sageflex.envs.tools.feeder import AUTO_CAPACITY_SCALERS
+from sageflex.envs.tools.feeder import resolve_capacity_scaler
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC, TelemetryField
 from sageflex.envs.types import TimeStep
 from sageflex.viz.grid import animate_rollout_grid
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
@@ -603,11 +603,11 @@ def test_two_agent_env_counts():
     assert set(env.agents) == {"home_0", "home_1"}
 
 
-def test_distnet_valid_rollout_plot_and_animation_use_backend(
+def test_distnet_valid_rollout_plot_and_animation_use_network(
     tmp_path,
     monkeypatch,
 ):
-    """Plot and feeder animation consume the explicit distribution backend."""
+    """Plot and feeder animation consume the explicit distribution network."""
     configs = [
         {
             "agent_name": "home_0",
@@ -1140,11 +1140,11 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
     meter_q_kVAr = env.mapping.sum_device_values_to_agents(
         env.device_q_over_p * device_power_kW
     )
-    result = env.network_backend.step(
+    result = env.network.step(
         state.network_state, meter_p_kW, meter_q_kVAr
     )
     output = env.interpret_network_step(result)
-    network = env.network_backend.network
+    network = env.network.feeder
     voltage = result.measurements.bus_voltage_pu[network.non_zero_idx]
     legacy_raw = (
         jnp.max(jax.nn.relu(network.v_min - voltage))

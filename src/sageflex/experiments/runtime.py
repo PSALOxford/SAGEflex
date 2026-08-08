@@ -19,9 +19,9 @@ from sageflex.algorithms.catalog import get_algorithm
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.runner_support import build_episode_provider
 from sageflex.envs.device_catalog import build_profile_requirements
-from sageflex.envs.interface import SAGEflexEnv
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
-from sageflex.envs.registry import make_env
+from sageflex.envs.tools.interface import SAGEflexEnv
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
+from sageflex.envs.tools.registry import make_env
 
 
 RuntimePurpose = Literal["training", "evaluation"]

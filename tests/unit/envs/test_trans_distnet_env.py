@@ -12,7 +12,7 @@ from sageflex.envs.networks.transmission_core import TransmissionNetworkCore
 from sageflex.envs import make_env
 from sageflex.envs.networks import (
     SolverStatus,
-    TransmissionDistributionBackend,
+    TransmissionDistributionNetwork,
 )
 from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
@@ -210,8 +210,8 @@ def test_public_environment_does_not_coerce_transmission_solver_values(
 
 
 @struct.dataclass
-class _ForcedStatusTransDistBackend(TransmissionDistributionBackend):
-    """Test backend that changes status only after running the real solvers."""
+class _ForcedStatusTransDistNetwork(TransmissionDistributionNetwork):
+    """Test network that changes status only after running the real solvers."""
 
     distribution_converged: bool = struct.field(pytree_node=False, default=True)
     transmission_converged: bool = struct.field(pytree_node=False, default=True)
@@ -282,13 +282,13 @@ def _force_solver_status(
     transmission_converged: bool,
     nonfinite_transmission: bool = False,
 ) -> None:
-    backend = env.network_backend
-    assert isinstance(backend, TransmissionDistributionBackend)
-    env.network_backend = _ForcedStatusTransDistBackend(
-        distribution=backend.distribution,
-        transmission=backend.transmission,
-        transmission_iterations=backend.transmission_iterations,
-        transmission_tolerance=backend.transmission_tolerance,
+    network = env.network
+    assert isinstance(network, TransmissionDistributionNetwork)
+    env.network = _ForcedStatusTransDistNetwork(
+        distribution=network.distribution,
+        transmission=network.transmission,
+        transmission_iterations=network.transmission_iterations,
+        transmission_tolerance=network.transmission_tolerance,
         distribution_converged=distribution_converged,
         transmission_converged=transmission_converged,
         nonfinite_transmission=nonfinite_transmission,
@@ -297,9 +297,9 @@ def _force_solver_status(
 
 def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     env = _env()
-    backend = env.network_backend
-    assert isinstance(backend, TransmissionDistributionBackend)
-    assert backend.distribution.network.episode_length == env.episode_length == 1
+    network = env.network
+    assert isinstance(network, TransmissionDistributionNetwork)
+    assert network.distribution.feeder.episode_length == env.episode_length == 1
     episode_step = env.episode_provider.episode_step()
     state, reset_time_step = env.reset(jax.random.PRNGKey(0), episode_step)
     actions = {"home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32)}
@@ -354,12 +354,12 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     )
     constraints = time_step.constraints
     distribution_den = (
-        (backend.distribution.network.v_max - backend.distribution.network.v_min)
+        (network.distribution.feeder.v_max - network.distribution.feeder.v_min)
         / 2.0
         * env.episode_length
     )
     transmission_den = (
-        (backend.transmission.v_max - backend.transmission.v_min)
+        (network.transmission.v_max - network.transmission.v_min)
         / 2.0
         * env.episode_length
     )
@@ -512,7 +512,7 @@ def test_rollout_network_outputs_match_the_completed_transition():
     )
 
 
-def test_transmission_plot_uses_the_backend_voltage_bounds(
+def test_transmission_plot_uses_the_network_voltage_bounds(
     tmp_path,
     monkeypatch,
 ) -> None:

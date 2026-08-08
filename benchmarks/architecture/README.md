@@ -176,7 +176,7 @@ reports `matches_phase0_update_shape=true`.
 distribution-network shapes before the environment-protocol migration.
 `contracts/phase2_shape_signatures.json` records the accepted `EnvState +
 TimeStep` migration and remains historical evidence. The current profile-plan,
-typed-backend, and nested-network-state contract lives in
+typed-network, and nested-network-state contract lives in
 `contracts/phase3_shape_signatures.json` and is checked against the runtime by
 `tests/unit/envs/test_phase3_shape_signatures.py`.
 
@@ -205,7 +205,7 @@ The accepted comparison is recorded in
 ## Phase 3 component benchmark
 
 `phase3_components.py` measures the accepted frozen state-tree spike, the real
-HEMS `ResolvedProfilePlan` and exact-target gather, and `CopperPlateBackend`
+HEMS `ResolvedProfilePlan` and exact-target gather, and `CopperPlateNetwork`
 step/scan costs. It reports logical host-to-device bytes and transfer counts
 from explicit `device_put` calls. Compiler buffer sizes come from JAX memory
 analysis; allocator peaks are marked unavailable when the backend does not
@@ -238,7 +238,7 @@ The manual GPU job uses a self-hosted runner labelled `gpu` to measure six HEMS
 endpoints. Each pair changes exactly one dimension: agents `A=1→8` at
 `D=32, B=16`; passive demand devices `D=4→32` at `A=1, B=16`; or episode batch
 `B=1→64` at `A=1, D=32`. Every case keeps `T=32` and compiles the real shared
-profile-plan gather, device-to-agent aggregation, and `CopperPlateBackend` scan.
+profile-plan gather, device-to-agent aggregation, and `CopperPlateNetwork` scan.
 Compact inputs are `float32 (B, P_group=1, T)`; gathered tariffs and demand are
 exact-size `float32 (A,)` and `float32 (D,)` values at each step.
 

@@ -7,16 +7,16 @@ from typing import Any
 
 
 _EXPORT_MODULES = {
-    "NetworkBackend": ".api",
+    "NetworkBlock": ".api",
     "NetworkNumericBounds": ".api",
     "NetworkStep": ".api",
     "SolverStatus": ".api",
     "StatelessNetworkState": ".api",
-    "CopperPlateBackend": ".copper_plate",
+    "CopperPlateNetwork": ".copper_plate",
     "CopperPlateMeasurements": ".copper_plate",
-    "DistributionBackend": ".distribution",
+    "DistributionNetwork": ".distribution",
     "DistributionMeasurements": ".distribution",
-    "TransmissionDistributionBackend": ".transmission_distribution",
+    "TransmissionDistributionNetwork": ".transmission_distribution",
     "TransmissionDistributionMeasurements": ".transmission_distribution",
     "TransmissionDistributionState": ".transmission_distribution",
     "TransmissionMeasurements": ".transmission_distribution",
@@ -26,7 +26,7 @@ __all__ = tuple(_EXPORT_MODULES)
 
 
 def __getattr__(name: str) -> Any:
-    """Load only the numerical backend explicitly requested by the caller."""
+    """Load only the numerical network explicitly requested by the caller."""
     module_name = _EXPORT_MODULES.get(name)
     if module_name is None:
         raise AttributeError(name)

@@ -11,9 +11,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ..data.profile_schema import ProfileSchema, ResolvedProfilePlan
+from ...data.profile_schema import ProfileSchema, ResolvedProfilePlan
 from .builder import EnvironmentBuilder
-from .device_catalog import DeviceSpec
+from ..device_catalog import DeviceSpec
 from .layout import DeviceBatchPlan
 from .logic import (
     AccountingOutput,
@@ -23,8 +23,8 @@ from .logic import (
     NetworkStateUpdate,
     TelemetryField,
 )
-from .networks.api import NetworkBackend, NetworkStep, SolverStatus
-from .types import (
+from ..networks.api import NetworkBlock, NetworkStep, SolverStatus
+from ..types import (
     AgentStepMetrics,
     ArraySpec,
     ConstraintValues,
@@ -106,7 +106,7 @@ class SAGEflexBase(EnvironmentBuilder):
         hours: int,
         dt: float,
         env_params: Any,
-        network_backend: NetworkBackend | None,
+        network: NetworkBlock | None,
     ) -> None:
         """Build, install, and validate the problem's physical network."""
         raise NotImplementedError(
@@ -146,7 +146,7 @@ class SAGEflexBase(EnvironmentBuilder):
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkOutput,
+        network_output: NetworkOutput,
         next_state: EnvState,
     ) -> StepCosts:
         """Return normalized and physical costs for one transition."""
@@ -160,7 +160,7 @@ class SAGEflexBase(EnvironmentBuilder):
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkOutput,
+        network_output: NetworkOutput,
         next_state: EnvState,
     ) -> ConstraintValues:
         """Return named constraint values for one transition."""
@@ -174,7 +174,7 @@ class SAGEflexBase(EnvironmentBuilder):
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkOutput,
+        network_output: NetworkOutput,
         next_state: EnvState,
         costs: StepCosts,
         constraints: ConstraintValues,
@@ -198,9 +198,9 @@ class SAGEflexBase(EnvironmentBuilder):
 
     def interpret_network_step(
         self,
-        backend_step: NetworkStep,
+        network_step: NetworkStep,
     ) -> NetworkOutput:
-        """Interpret one solved backend step for the RL problem."""
+        """Interpret one solved network step for the RL problem."""
         raise NotImplementedError(
             "A concrete SAGEflexBase subclass must implement "
             "interpret_network_step()."
@@ -299,17 +299,17 @@ class SAGEflexBase(EnvironmentBuilder):
 
     # Network execution consumes already aggregated float32 meter injections.
     def _network_device_indices(self) -> chex.Array:
-        """Expand the backend's int32 ``(A,)`` meter map to device order."""
-        meter_to_bus = self.network_backend.meter_to_bus
+        """Expand the network's int32 ``(A,)`` meter map to device order."""
+        meter_to_bus = self.network.meter_to_bus
         dtype, shape = self._array_metadata(
-            meter_to_bus, "NetworkBackend.meter_to_bus"
+            meter_to_bus, "NetworkBlock.meter_to_bus"
         )
         if (
             dtype != jnp.int32
             or shape != (self.num_agents,)
         ):
             raise ValueError(
-                "NetworkBackend.meter_to_bus must be int32 with shape "
+                "NetworkBlock.meter_to_bus must be int32 with shape "
                 f"{(self.num_agents,)}, got {dtype} {shape}."
             )
         return meter_to_bus[self.device_to_agent]
@@ -320,33 +320,33 @@ class SAGEflexBase(EnvironmentBuilder):
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
     ) -> NetworkOutput:
-        """Run one typed backend and the concrete environment interpreter."""
+        """Run one typed network and the concrete environment interpreter."""
         meter_q_kVAr = self.mapping.sum_device_values_to_agents(
             self.device_q_over_p * device_step.buffers.net_load_contribs
         ).astype(jnp.float32)
-        backend_step = self.network_backend.step(
+        network_step = self.network.step(
             state.network_state,
             agent_metrics.net_load.astype(jnp.float32),
             meter_q_kVAr,
         )
-        self._validate_backend_step(state.network_state, backend_step)
+        self._validate_physical_network_step(state.network_state, network_step)
         output_domain_valid = jnp.logical_and(
-            jnp.abs(backend_step.substation_p_kW)
+            jnp.abs(network_step.substation_p_kW)
             <= self.network_numeric_bounds.substation_p_abs_kW,
-            jnp.abs(backend_step.substation_q_kVAr)
+            jnp.abs(network_step.substation_q_kVAr)
             <= self.network_numeric_bounds.substation_q_abs_kVAr,
         )
-        backend_step = backend_step.replace(
-            status=backend_step.status.replace(
+        network_step = network_step.replace(
+            status=network_step.status.replace(
                 converged=jnp.logical_and(
-                    backend_step.status.converged,
+                    network_step.status.converged,
                     output_domain_valid,
                 )
             )
         )
         if self.env_logic.network is not DEFAULT_ENV_LOGIC.network:
-            return self.env_logic.network(self, backend_step)
-        return self.interpret_network_step(backend_step)
+            return self.env_logic.network(self, network_step)
+        return self.interpret_network_step(network_step)
 
     def action_space(self, agent: str) -> Any:
         return self.action_spaces[agent]
@@ -889,57 +889,57 @@ class SAGEflexBase(EnvironmentBuilder):
             accounting.network_converged, "network_converged", ()
         )
 
-    def _validate_backend_step(
+    def _validate_physical_network_step(
         self,
-        previous_backend_state: Any,
-        backend_step: NetworkStep,
+        previous_network_state: Any,
+        network_step: NetworkStep,
     ) -> None:
         """Validate the common numerical result before task interpretation."""
-        if not isinstance(backend_step, NetworkStep):
-            raise TypeError("NetworkBackend.step() must return NetworkStep.")
-        if not isinstance(backend_step.status, SolverStatus):
+        if not isinstance(network_step, NetworkStep):
+            raise TypeError("NetworkBlock.step() must return NetworkStep.")
+        if not isinstance(network_step.status, SolverStatus):
             raise TypeError("NetworkStep.status must be SolverStatus.")
         if self._tree_signature(
-            previous_backend_state, "previous network state"
-        ) != self._tree_signature(backend_step.state, "next network state"):
+            previous_network_state, "previous network state"
+        ) != self._tree_signature(network_step.state, "next network state"):
             raise ValueError(
-                "NetworkBackend.step() changed its state PyTree, shape, or dtype."
+                "NetworkBlock.step() changed its state PyTree, shape, or dtype."
             )
         self._require_float32_shape(
-            backend_step.substation_p_kW, "substation_p_kW", ()
+            network_step.substation_p_kW, "substation_p_kW", ()
         )
         self._require_float32_shape(
-            backend_step.substation_q_kVAr, "substation_q_kVAr", ()
+            network_step.substation_q_kVAr, "substation_q_kVAr", ()
         )
         self._require_bool_shape(
-            backend_step.status.converged, "solver converged", ()
+            network_step.status.converged, "solver converged", ()
         )
         self._require_float32_shape(
-            backend_step.status.residual, "solver residual", ()
+            network_step.status.residual, "solver residual", ()
         )
         self._require_int32_shape(
-            backend_step.status.iterations, "solver iterations", ()
+            network_step.status.iterations, "solver iterations", ()
         )
-        self._tree_signature(backend_step.measurements, "network measurements")
+        self._tree_signature(network_step.measurements, "network measurements")
 
-    def _validate_network_step(self, network_step: NetworkOutput) -> None:
+    def _validate_network_output(self, network_output: NetworkOutput) -> None:
         """Validate the network shell's fixed state and constraint boundary."""
-        if not isinstance(network_step, NetworkOutput):
+        if not isinstance(network_output, NetworkOutput):
             raise TypeError(
                 "interpret_network_step() must return NetworkOutput."
             )
         for field_name in NetworkStateUpdate._fields:
             self._require_float32_shape(
-                getattr(network_step.state_update, field_name),
+                getattr(network_output.state_update, field_name),
                 f"network state {field_name}",
                 (),
             )
         self._require_float32_shape(
-            network_step.voltage_observation,
+            network_output.voltage_observation,
             "network voltage_observation",
             (self.num_devices,),
         )
-        if set(network_step.normalised_constraints) != set(
+        if set(network_output.normalised_constraints) != set(
             self.global_constraint_names
         ):
             raise ValueError(
@@ -947,39 +947,39 @@ class SAGEflexBase(EnvironmentBuilder):
                 f"{tuple(self.global_constraint_names)} exactly."
             )
         expected_raw_names = set(self.global_constraint_original_names.values())
-        if set(network_step.raw_constraints) != expected_raw_names:
+        if set(network_output.raw_constraints) != expected_raw_names:
             raise ValueError(
                 "Network raw constraints must match "
                 f"{tuple(sorted(expected_raw_names))} exactly."
             )
-        if set(network_step.normalised_constraint_margins) != set(
+        if set(network_output.normalised_constraint_margins) != set(
             self.global_constraint_names
         ):
             raise ValueError(
                 "Network normalised constraint margins must match "
                 f"{tuple(self.global_constraint_names)} exactly."
             )
-        if set(network_step.raw_constraint_margins) != expected_raw_names:
+        if set(network_output.raw_constraint_margins) != expected_raw_names:
             raise ValueError(
                 "Network raw constraint margins must match "
                 f"{tuple(sorted(expected_raw_names))} exactly."
             )
-        if set(network_step.constraint_applicability) != set(
+        if set(network_output.constraint_applicability) != set(
             self.global_constraint_names
         ):
             raise ValueError(
                 "Network constraint applicability must match "
                 f"{tuple(self.global_constraint_names)} exactly."
             )
-        for name, value in network_step.normalised_constraints.items():
+        for name, value in network_output.normalised_constraints.items():
             self._require_float32_shape(value, name, ())
-        for name, value in network_step.raw_constraints.items():
+        for name, value in network_output.raw_constraints.items():
             self._require_float32_shape(value, name, ())
-        for name, value in network_step.normalised_constraint_margins.items():
+        for name, value in network_output.normalised_constraint_margins.items():
             self._require_float32_shape(value, name, ())
-        for name, value in network_step.raw_constraint_margins.items():
+        for name, value in network_output.raw_constraint_margins.items():
             self._require_float32_shape(value, name, ())
-        for name, value in network_step.constraint_applicability.items():
+        for name, value in network_output.constraint_applicability.items():
             self._require_bool_shape(value, name, ())
 
     def _validate_observations(
@@ -1157,7 +1157,7 @@ class SAGEflexBase(EnvironmentBuilder):
         rewards: dict[str, chex.Array],
         costs: StepCosts,
         constraints: ConstraintValues,
-        network_step: NetworkOutput,
+        network_output: NetworkOutput,
     ) -> AccountingOutput:
         """Adapt explicit signals to the legacy accounting callback boundary."""
         return AccountingOutput(
@@ -1174,7 +1174,7 @@ class SAGEflexBase(EnvironmentBuilder):
                 constraints.normalised_global_violations
             ),
             raw_global_constraints=constraints.raw_global_violations,
-            network_converged=network_step.backend_step.status.converged,
+            network_converged=network_output.network_step.status.converged,
         )
 
     def standard_accounting(
@@ -1183,7 +1183,7 @@ class SAGEflexBase(EnvironmentBuilder):
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkOutput,
+        network_output: NetworkOutput,
         next_state: EnvState,
     ) -> AccountingOutput:
         """Build the legacy combined result from explicit signal methods."""
@@ -1192,7 +1192,7 @@ class SAGEflexBase(EnvironmentBuilder):
             actions,
             device_step,
             agent_metrics,
-            network_step,
+            network_output,
             next_state,
         )
         constraints = self.constraints(
@@ -1200,7 +1200,7 @@ class SAGEflexBase(EnvironmentBuilder):
             actions,
             device_step,
             agent_metrics,
-            network_step,
+            network_output,
             next_state,
         )
         rewards = self.rewards(
@@ -1208,7 +1208,7 @@ class SAGEflexBase(EnvironmentBuilder):
             actions,
             device_step,
             agent_metrics,
-            network_step,
+            network_output,
             next_state,
             costs,
             constraints,
@@ -1217,18 +1217,18 @@ class SAGEflexBase(EnvironmentBuilder):
             rewards,
             costs,
             constraints,
-            network_step,
+            network_output,
         )
 
     def _build_next_state(
         self,
         state: EnvState,
         device_step: DeviceStep,
-        network_step: NetworkOutput,
+        network_output: NetworkOutput,
         next_profile_values: ProfileValues,
     ) -> EnvState:
         """Build the common next state before updating the custom user subtree."""
-        update = network_step.state_update
+        update = network_output.state_update
         state_updates = device_step.state_updates
         return self.build_state(
             t=state.t + 1,
@@ -1245,14 +1245,14 @@ class SAGEflexBase(EnvironmentBuilder):
             v_max_C=update.v_max_C,
             max_line_loading=update.max_line_loading,
             user_state=state.user_state,
-            network_state=network_step.backend_step.state,
+            network_state=network_output.network_step.state,
         )
 
     def _build_constraint_values(
         self,
         accounting: AccountingOutput,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkOutput,
+        network_output: NetworkOutput,
     ) -> ConstraintValues:
         """Build the typed learner constraint payload for one transition."""
         (
@@ -1272,11 +1272,11 @@ class SAGEflexBase(EnvironmentBuilder):
             normalised_agent_margins=normalised_agent_margins,
             raw_agent_margins=raw_agent_margins,
             normalised_global_margins=(
-                network_step.normalised_constraint_margins
+                network_output.normalised_constraint_margins
             ),
-            raw_global_margins=network_step.raw_constraint_margins,
+            raw_global_margins=network_output.raw_constraint_margins,
             agent_applicability=agent_applicability,
-            global_applicability=network_step.constraint_applicability,
+            global_applicability=network_output.constraint_applicability,
         )
 
     def _zero_constraint_values(self) -> ConstraintValues:
@@ -1368,15 +1368,34 @@ class SAGEflexBase(EnvironmentBuilder):
         next_episode_step: EpisodeStep,
     ) -> CoreTransition:
         """Select direct or recorded transition logic before JAX tracing."""
-        if self.env_logic.transition is DEFAULT_ENV_LOGIC.transition:
-            return self.transition(key, state, actions, next_episode_step)
-        return self.env_logic.transition(
-            self,
-            key,
-            state,
-            actions,
-            next_episode_step,
+        if self.env_logic.transition is not DEFAULT_ENV_LOGIC.transition:
+            return self.env_logic.transition(
+                self,
+                key,
+                state,
+                actions,
+                next_episode_step,
+            )
+        uses_recorded_callbacks = any(
+            (
+                self.env_logic.update_user_state
+                is not DEFAULT_ENV_LOGIC.update_user_state,
+                self.env_logic.accounting is not DEFAULT_ENV_LOGIC.accounting,
+                self.env_logic.termination
+                is not DEFAULT_ENV_LOGIC.termination,
+            )
         )
+        if uses_recorded_callbacks:
+            from .grid_runtime import legacy_grid_transition
+
+            return legacy_grid_transition(
+                self,
+                key,
+                state,
+                actions,
+                next_episode_step,
+            )
+        return self.transition(key, state, actions, next_episode_step)
 
     def _selected_telemetry_schema(self) -> tuple[TelemetryField, ...]:
         if (
@@ -1562,7 +1581,7 @@ class SAGEflexBase(EnvironmentBuilder):
             v_max_C=1.0,
             max_line_loading=0.0,
             user_state=(),
-            network_state=self.network_backend.initial_state(),
+            network_state=self.network.initial_state(),
         )
         if self.env_logic.init_user_state is DEFAULT_ENV_LOGIC.init_user_state:
             user_state = self.initial_user_state(user_state_key, state)

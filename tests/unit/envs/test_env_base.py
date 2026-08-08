@@ -20,8 +20,8 @@ from sageflex.envs.device_catalog import (
     build_profile_requirements,
 )
 from sageflex.envs.hems import HEMS, EnvParams
-from sageflex.envs.interface import validate_env
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+from sageflex.envs.tools.interface import validate_env
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.types import tree_specs
 from sageflex.jaxmarl_util.spaces import MultiDiscrete
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
@@ -1044,7 +1044,7 @@ def test_reset_from_state_rejects_values_outside_numeric_contract(
         )
 
 
-def test_hems_valid_rollout_plot_uses_copper_plate_backend(
+def test_hems_valid_rollout_plot_uses_copper_plate_network(
     tmp_path,
     monkeypatch,
 ):
@@ -1085,7 +1085,7 @@ def test_hems_valid_rollout_plot_uses_copper_plate_backend(
 
 
 def test_hems_rejects_distribution_grid_telemetry() -> None:
-    """The grid flag must not be silently ignored by a copper-plate backend."""
+    """The grid flag must not be silently ignored by a copper-plate network."""
     env = _single_agent_env()
 
     def zero_action(_time_step, _state, key):

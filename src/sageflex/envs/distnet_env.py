@@ -3,7 +3,7 @@
 ``GridEnv`` owns the shared grid-control formulation, while ``SAGEflexBase``
 owns execution machinery. This module supplies the three-phase feeder physics.
 
-Parameter and measurement checks live in :mod:`sageflex.envs.support.feeder`;
+Parameter and measurement checks live in :mod:`sageflex.envs.tools.feeder`;
 the scientific state, observation, and constraint equations remain visible
 here.
 """
@@ -16,21 +16,21 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
-from .differentiability import DISTNET_V0_DIFFERENTIABILITY
-from .support.feeder import (
-    require_distribution_backend,
+from .tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
+from .tools.feeder import (
+    require_distribution_network,
     resolve_distribution_env_params,
     validate_feeder_step,
     voltage_constraint_scale,
 )
 from .grid_env import GridEnv, State
-from .logic import (
+from .tools.logic import (
     DEFAULT_ENV_LOGIC,
     EnvLogic,
     NetworkOutput,
     NetworkStateUpdate,
 )
-from .networks.api import NetworkBackend, NetworkStep
+from .networks.api import NetworkBlock, NetworkStep
 
 
 __all__ = ("DistNetEnv", "EnvParams", "State")
@@ -72,7 +72,7 @@ class DistNetEnv(GridEnv):
         action_nbins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
-        network_backend: NetworkBackend | None = None,
+        network: NetworkBlock | None = None,
     ):
         """Build the grouped device layout, typed batches, and feeder."""
         super().__init__(
@@ -87,7 +87,7 @@ class DistNetEnv(GridEnv):
             action_nbins=action_nbins,
             episode_provider=episode_provider,
             env_logic=env_logic,
-            network_backend=network_backend,
+            network=network,
         )
         self.differentiability_signature = DISTNET_V0_DIFFERENTIABILITY
 
@@ -108,18 +108,18 @@ class DistNetEnv(GridEnv):
         hours: int,
         dt: float,
         env_params: EnvParams,
-        network_backend: NetworkBackend | None,
+        network: NetworkBlock | None,
     ) -> None:
         """Build the feeder and its voltage/failure constraints."""
-        from .networks.distribution import DistributionBackend
+        from .networks.distribution import DistributionNetwork
 
         self.global_constraint_names = ["voltage", "network_failure"]
         self.global_constraint_original_names = {
             "voltage": "voltage_pu",
             "network_failure": "network_failure_flag",
         }
-        if network_backend is None:
-            network_backend = DistributionBackend.create(
+        if network is None:
+            network = DistributionNetwork.create(
                 network_name=network_name,
                 num_meters=self.num_agents,
                 seed=network_seed,
@@ -131,8 +131,8 @@ class DistNetEnv(GridEnv):
                 meter_to_bus=self._meter_bus_assignments(),
                 distribution_pf_mode=env_params.distribution_pf_mode,
             )
-        feeder = require_distribution_backend(network_backend, env_params)
-        self.set_network_backend(feeder)
+        feeder = require_distribution_network(network, env_params)
+        self.set_network(feeder)
         self.distribution_voltage_normalisation = voltage_constraint_scale(
             self, feeder
         )
@@ -140,20 +140,20 @@ class DistNetEnv(GridEnv):
     # Measurements -> RL signals ------------------------------------------
     def interpret_network_step(
         self,
-        backend_step: NetworkStep,
+        network_step: NetworkStep,
     ) -> NetworkOutput:
         """Map physical feeder outputs into the DistNet RL formulation."""
         feeder = validate_feeder_step(
             self,
-            backend_step,
-            self.network_backend,
+            network_step,
+            self.network,
         )
-        network = self.network_backend.network
+        network = self.network.feeder
 
         feeder_measurements = feeder.measurements
         dtype = jnp.float32
         network_state = NetworkStateUpdate(
-            substation_power=feeder.backend_step.substation_p_kW,
+            substation_power=feeder.network_step.substation_p_kW,
             v_min_A=jnp.nanmin(feeder.phase_a_voltage_pu).astype(dtype),
             v_max_A=jnp.nanmax(feeder.phase_a_voltage_pu).astype(dtype),
             v_min_B=jnp.nanmin(feeder.phase_b_voltage_pu).astype(dtype),
@@ -179,14 +179,14 @@ class DistNetEnv(GridEnv):
             upper_voltage_margin,
         )
 
-        converged = feeder.backend_step.status.converged
+        converged = feeder.network_step.status.converged
         failure_violation, failure_margin = self._solver_failure_constraint(
             converged
         )
         voltage_scale = self.distribution_voltage_normalisation
 
         return NetworkOutput(
-            backend_step=feeder.backend_step,
+            network_step=feeder.network_step,
             state_update=network_state,
             voltage_observation=voltage_observation,
             normalised_constraints={

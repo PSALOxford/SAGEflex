@@ -68,8 +68,8 @@ class EnvState:
     schema-named tree; every signal leaf is ``float32 (N_target,)``, where
     ``N_target`` is exactly the number of configured consumers for that profile
     group. Environment specialisations add typed network summaries and the
-    backend's dynamic-state PyTree when required. Static horizon, mappings,
-    penalty, and solver parameters belong to the bound environment or backend,
+    network's dynamic-state PyTree when required. Static horizon, mappings,
+    penalty, and solver parameters belong to the bound environment or network,
     not to every vmapped state.
     """
 

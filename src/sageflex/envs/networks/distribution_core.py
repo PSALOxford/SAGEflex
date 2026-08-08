@@ -1,4 +1,4 @@
-"""Numerical core for the built-in three-phase distribution backend."""
+"""Numerical core for the built-in three-phase distribution network."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ...networks.Network_3ph_pf_jax import Network_3ph_jax
 
 @struct.dataclass
 class DistributionSolve:
-    """Raw solver outputs consumed by ``DistributionBackend``."""
+    """Raw solver outputs consumed by ``DistributionNetwork``."""
 
     bus_voltage_pu: chex.Array  # float32 (N_phase,)
     line_current_A: chex.Array  # float32 (N_line, 3)

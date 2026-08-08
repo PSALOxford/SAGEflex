@@ -2,7 +2,7 @@ from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
-import sageflex.envs.registry as registry
+import sageflex.envs.tools.registry as registry
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs import DistNetEnv, HEMS, TransDistNetEnv
 

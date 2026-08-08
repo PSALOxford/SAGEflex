@@ -1,4 +1,4 @@
-"""Typed coupled transmission-distribution backend."""
+"""Typed coupled transmission-distribution network."""
 
 from __future__ import annotations
 
@@ -14,12 +14,14 @@ from .api import (
     NetworkStep,
     SolverStatus,
     StatelessNetworkState,
+)
+from ..tools.network_validation import (
     require_positive_float,
     require_positive_integer,
     require_voltage_bounds,
 )
 from .distribution import (
-    DistributionBackend,
+    DistributionNetwork,
     DistributionMeasurements,
     _SUCCESSFUL_COMPONENT_ABS_LIMIT,
 )
@@ -47,17 +49,17 @@ class TransmissionDistributionMeasurements:
 
 @struct.dataclass
 class TransmissionDistributionState:
-    """Fixed coupled state retaining each inner backend's dynamic state."""
+    """Fixed coupled state retaining each inner network's dynamic state."""
 
     distribution: Any
     transmission: StatelessNetworkState
 
 
 @struct.dataclass
-class TransmissionDistributionBackend:
+class TransmissionDistributionNetwork:
     """Feeder active power embedded one-way at a transmission PV-type bus."""
 
-    distribution: DistributionBackend
+    distribution: DistributionNetwork
     transmission: TransmissionNetworkCore
     transmission_iterations: int = struct.field(pytree_node=False)
     transmission_tolerance: float = struct.field(pytree_node=False)
@@ -75,7 +77,7 @@ class TransmissionDistributionBackend:
         transmission_v_max: float,
         transmission_line_mva_limit: float | None,
         transmission_tolerance: float,
-    ) -> "TransmissionDistributionBackend":
+    ) -> "TransmissionDistributionNetwork":
         transmission_connection_bus = require_positive_integer(
             transmission_connection_bus,
             "transmission_connection_bus",
@@ -103,12 +105,12 @@ class TransmissionDistributionBackend:
                 transmission_line_mva_limit,
                 "transmission_line_mva_limit",
             )
-        distribution = DistributionBackend.create(**distribution_kwargs)
+        distribution = DistributionNetwork.create(**distribution_kwargs)
         zeros = jnp.zeros(
-            (int(distribution.network.agent_net_indices.shape[0]),),
+            (int(distribution.feeder.agent_net_indices.shape[0]),),
             dtype=jnp.float32,
         )
-        baseline = distribution.network.step(
+        baseline = distribution.feeder.step(
             zeros.astype(jnp.complex64),
             distribution_pf_mode="forward",
         )
@@ -142,7 +144,7 @@ class TransmissionDistributionBackend:
 
     @property
     def injection_component_abs_limit(self) -> np.float32:
-        """Use the distribution adapter's complex64 input limit."""
+        """Use the distribution block's complex64 input limit."""
         return self.distribution.injection_component_abs_limit
 
     def numeric_bounds(

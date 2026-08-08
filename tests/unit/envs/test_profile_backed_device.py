@@ -23,7 +23,7 @@ from sageflex.envs.device_catalog import (
 )
 from sageflex.envs.env_blocks import BlockStepResult, DeviceNumericBounds
 from sageflex.envs.hems import HEMS
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.jaxmarl_util.spaces import Box
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
 

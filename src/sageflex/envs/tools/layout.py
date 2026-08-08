@@ -10,7 +10,7 @@ import chex
 import jax.numpy as jnp
 import numpy as np
 
-from .device_catalog import DeviceSpec
+from ..device_catalog import DeviceSpec
 
 
 def _canonical_indices(

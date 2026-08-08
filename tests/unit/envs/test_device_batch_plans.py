@@ -13,7 +13,7 @@ from sageflex.envs import ConstraintNumericBounds, DeviceNumericBounds
 from sageflex.envs.device_catalog import DEVICE_SPECS, ConstraintSpec, DeviceSpec
 from sageflex.envs.env_blocks import BlockStepResult
 from sageflex.envs.hems import HEMS
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.networks import (
     CopperPlateMeasurements,
     NetworkNumericBounds,
@@ -21,7 +21,7 @@ from sageflex.envs.networks import (
     SolverStatus,
     StatelessNetworkState,
 )
-from sageflex.envs.networks.api import validate_meter_injections
+from sageflex.envs.tools.network_validation import validate_meter_injections
 from sageflex.jaxmarl_util.spaces import Box
 
 from .test_env_base import _episode_step, _params, _provider_for
@@ -1613,14 +1613,14 @@ def test_plain_controllable_dataclass_requires_registered_jax_pytree():
 
 @struct.dataclass
 class ReactiveProbeMeasurements(CopperPlateMeasurements):
-    """Exact reactive-power vector observed at the backend boundary."""
+    """Exact reactive-power vector observed at the network boundary."""
 
     q_kVAr: jax.Array  # float32 (A,)
 
 
 @struct.dataclass
-class ReactiveProbeBackend:
-    """Minimal typed backend that exposes the received reactive power."""
+class ReactiveProbeNetwork:
+    """Minimal typed network that exposes the received reactive power."""
 
     meter_to_bus: jax.Array  # int32 (A,)
     substation_cap_kW: float = struct.field(pytree_node=False, default=100.0)
@@ -1691,7 +1691,7 @@ def test_custom_q_over_p_reaches_typed_network_boundary():
             "devices": [_battery("battery")],
         }
     ]
-    backend = ReactiveProbeBackend(
+    network = ReactiveProbeNetwork(
         meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
     )
     env = HEMS(
@@ -1704,7 +1704,7 @@ def test_custom_q_over_p_reaches_typed_network_boundary():
             DEFAULT_ENV_LOGIC,
             device_specs=_HIGH_Q_SPECS,
         ),
-        network_backend=backend,
+        network=network,
     )
     np.testing.assert_allclose(
         env.device_q_over_p,

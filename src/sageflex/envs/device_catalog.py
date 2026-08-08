@@ -22,6 +22,8 @@ from .env_blocks import (
     BlockHeatPump,
     BlockNonControllableDemand,
     BlockNonControllableSolar,
+)
+from .tools.device_builders import (
     OUTDOOR_TEMP_MAX_C,
     OUTDOOR_TEMP_MIN_C,
 )

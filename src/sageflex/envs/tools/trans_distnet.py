@@ -14,19 +14,21 @@ import numpy as np
 
 from .feeder import (
     ValidatedFeederStep,
-    require_distribution_backend,
+    require_distribution_network,
     validate_feeder_step,
 )
 from ..networks.api import (
-    NetworkBackend,
+    NetworkBlock,
     NetworkStep,
     SolverStatus,
+)
+from .network_validation import (
     require_normal_float32,
     require_positive_float,
     require_positive_integer,
     require_voltage_bounds,
 )
-from ..numerics import (
+from .numerics import (
     float32_division_upper_bound as _float32_division_upper_bound,
     float32_reduction_upper_bound as _float32_reduction_bound,
 )
@@ -36,7 +38,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..grid_env import GridEnv
     from ..networks.transmission_core import TransmissionNetworkCore
     from ..networks.transmission_distribution import (
-        TransmissionDistributionBackend,
+        TransmissionDistributionNetwork,
         TransmissionMeasurements,
     )
 
@@ -64,9 +66,9 @@ class ResolvedTransmissionSetup(NamedTuple):
 
 
 class ValidatedCoupledStep(NamedTuple):
-    """Typed coupled measurements after backend-domain validation."""
+    """Typed coupled measurements after network-domain validation."""
 
-    backend_step: NetworkStep
+    network_step: NetworkStep
     feeder: ValidatedFeederStep
     transmission_measurements: TransmissionMeasurements
     distribution_status: SolverStatus
@@ -124,21 +126,21 @@ def resolve_transmission_setup(
     )
 
 
-def require_transmission_distribution_backend(
-    network_backend: NetworkBackend | None,
+def require_transmission_distribution_network(
+    network: NetworkBlock | None,
     env_params: TransmissionEnvParameters,
-) -> TransmissionDistributionBackend:
-    """Require the coupled backend and its feeder to match experiment intent."""
+) -> TransmissionDistributionNetwork:
+    """Require the coupled network and its feeder to match experiment intent."""
     from ..networks.transmission_distribution import (
-        TransmissionDistributionBackend,
+        TransmissionDistributionNetwork,
     )
 
-    if not isinstance(network_backend, TransmissionDistributionBackend):
+    if not isinstance(network, TransmissionDistributionNetwork):
         raise TypeError(
-            "TransDistNetEnv requires a TransmissionDistributionBackend."
+            "TransDistNetEnv requires a TransmissionDistributionNetwork."
         )
-    require_distribution_backend(network_backend.distribution, env_params)
-    return network_backend
+    require_distribution_network(network.distribution, env_params)
+    return network
 
 
 def transmission_constraint_scales(
@@ -199,7 +201,7 @@ def transmission_constraint_scales(
     except ValueError as exc:
         raise ValueError(
             "Transmission constraints must remain finite in float32 over "
-            "the backend output domain."
+            "the network output domain."
         ) from exc
     return (
         jnp.asarray(voltage_scale, dtype=jnp.float32),
@@ -209,8 +211,8 @@ def transmission_constraint_scales(
 
 def validate_coupled_step(
     env: GridEnv,
-    backend_step: NetworkStep,
-    network_backend: TransmissionDistributionBackend,
+    network_step: NetworkStep,
+    network: TransmissionDistributionNetwork,
 ) -> ValidatedCoupledStep:
     """Validate typed feeder/transmission measurements and solver domains."""
     from ..networks.transmission_distribution import (
@@ -218,7 +220,7 @@ def validate_coupled_step(
         TransmissionMeasurements,
     )
 
-    measurements = backend_step.measurements
+    measurements = network_step.measurements
     if not isinstance(measurements, TransmissionDistributionMeasurements):
         raise TypeError(
             "TransDistNet default logic requires "
@@ -235,14 +237,14 @@ def validate_coupled_step(
             "must be SolverStatus."
         )
 
-    distribution_step = backend_step.replace(
+    distribution_step = network_step.replace(
         measurements=measurements.distribution,
         status=measurements.distribution_status,
     )
     feeder = validate_feeder_step(
         env,
         distribution_step,
-        network_backend.distribution,
+        network.distribution,
     )
 
     transmission_measurements = measurements.transmission
@@ -251,7 +253,7 @@ def validate_coupled_step(
             "TransmissionDistributionMeasurements.transmission must be "
             "TransmissionMeasurements."
         )
-    transmission = network_backend.transmission
+    transmission = network.transmission
     num_buses = int(transmission.p_inj_base.shape[0])
     num_lines = int(transmission.branch_from.shape[0])
     env._require_float32_shape(
@@ -279,7 +281,7 @@ def validate_coupled_step(
             <= env.network_numeric_bounds.line_flow_abs_MVA
         ),
     )
-    distribution_status = feeder.backend_step.status
+    distribution_status = feeder.network_step.status
     transmission_status = measurements.transmission_status.replace(
         converged=jnp.logical_and(
             measurements.transmission_status.converged,
@@ -291,7 +293,7 @@ def validate_coupled_step(
         transmission_status=transmission_status,
     )
     return ValidatedCoupledStep(
-        backend_step=backend_step.replace(measurements=measurements),
+        network_step=network_step.replace(measurements=measurements),
         feeder=feeder,
         transmission_measurements=transmission_measurements,
         distribution_status=distribution_status,

@@ -1,4 +1,4 @@
-"""Copper-plate backend for aggregate HEMS experiments."""
+"""Copper-plate network for aggregate HEMS experiments."""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from .api import (
     NetworkStep,
     SolverStatus,
     StatelessNetworkState,
+)
+from ..tools.network_validation import (
     require_non_negative_float,
     require_positive_integer,
     validate_meter_injections,
@@ -24,7 +26,7 @@ class CopperPlateMeasurements:
 
 
 @struct.dataclass
-class CopperPlateBackend:
+class CopperPlateNetwork:
     """Lossless aggregate network with import/export capacity parameters."""
 
     num_meters: int = struct.field(pytree_node=False)
@@ -38,7 +40,7 @@ class CopperPlateBackend:
         num_meters: int,
         substation_cap_kW: float,
         substation_reverse_cap_kW: float,
-    ) -> "CopperPlateBackend":
+    ) -> "CopperPlateNetwork":
         """Validate static capacity parameters outside JAX tracing."""
         return cls(
             num_meters=require_positive_integer(

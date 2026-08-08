@@ -2,7 +2,7 @@
 
 This module resolves Python configuration into immutable, exact-size runtime
 metadata. It performs no environment transitions; repeated JAX execution lives
-in :mod:`sageflex.envs.env_base`.
+in :mod:`sageflex.envs.tools.env_base`.
 """
 
 from __future__ import annotations
@@ -16,20 +16,20 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ..data.profile_source import flatten_config_devices
-from ..data.profile_schema import require_exact_name
-from ..data.providers import BaseEpisodeProvider
-from .device_catalog import (
+from ...data.profile_source import flatten_config_devices
+from ...data.profile_schema import require_exact_name
+from ...data.providers import BaseEpisodeProvider
+from ..device_catalog import (
     AgentSpec,
     ConstraintSpec,
     DeviceSpec,
     build_profile_requirements,
 )
-from .env_blocks import ConstraintNumericBounds, DeviceNumericBounds
+from ..env_blocks import ConstraintNumericBounds, DeviceNumericBounds
 from .layout import AgentDeviceLayout, AgentDeviceMapping, DeviceBatchPlan
 from .logic import DEFAULT_ENV_LOGIC, EnvLogic
-from .networks.api import NetworkBackend, NetworkNumericBounds
-from .networks.api import (
+from ..networks.api import NetworkBlock, NetworkNumericBounds
+from .network_validation import (
     require_non_negative_integer,
     require_positive_integer,
 )
@@ -38,7 +38,7 @@ from .numerics import (
     float32_division_upper_bound as _float32_division_upper_bound,
     float32_reduction_upper_bound as _float32_reduction_bound,
 )
-from .types import (
+from ..types import (
     ArraySpec,
     BlockBatchSignature,
     BlockLeafSignature,
@@ -227,7 +227,7 @@ class EnvironmentBuilder:
         action_nbins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
-        network_backend: NetworkBackend | None = None,
+        network: NetworkBlock | None = None,
     ):
         if agent_configs is None:
             raise ValueError(
@@ -329,12 +329,12 @@ class EnvironmentBuilder:
             hours=hours,
             dt=dt,
             env_params=self.env_params,
-            network_backend=network_backend,
+            network=network,
         )
-        if not hasattr(self, "network_backend"):
+        if not hasattr(self, "network"):
             raise RuntimeError(
-                "build_network() must install one backend with "
-                "set_network_backend()."
+                "build_network() must install one network with "
+                "set_network()."
             )
         self._validate_constraint_interface()
         self._publish_grouped_interface(self._network_device_indices())
@@ -1326,19 +1326,19 @@ class EnvironmentBuilder:
         self.state_perturbation_spans = perturbation_span
 
     # A concrete RL problem sets its selected physics before any JIT trace.
-    def set_network_backend(self, network_backend: NetworkBackend) -> None:
-        """Set and validate the backend built by ``build_network``."""
-        self.network_backend = network_backend
+    def set_network(self, network: NetworkBlock) -> None:
+        """Set and validate the network built by ``build_network``."""
+        self.network = network
         self._validate_network_numeric_bounds()
 
     def _validate_network_numeric_bounds(self) -> None:
-        """Reject configurations outside the backend's finite input domain."""
-        if not hasattr(self.network_backend, "injection_component_abs_limit"):
+        """Reject configurations outside the network's finite input domain."""
+        if not hasattr(self.network, "injection_component_abs_limit"):
             raise TypeError(
-                "NetworkBackend must define injection_component_abs_limit as "
+                "NetworkBlock must define injection_component_abs_limit as "
                 "a positive float32 scalar."
             )
-        limit = np.asarray(self.network_backend.injection_component_abs_limit)
+        limit = np.asarray(self.network.injection_component_abs_limit)
         if (
             limit.shape != ()
             or limit.dtype != np.float32
@@ -1346,7 +1346,7 @@ class EnvironmentBuilder:
             or limit <= 0.0
         ):
             raise TypeError(
-                "NetworkBackend.injection_component_abs_limit must be a "
+                "NetworkBlock.injection_component_abs_limit must be a "
                 "positive finite float32 scalar."
             )
         invalid = np.flatnonzero(
@@ -1356,7 +1356,7 @@ class EnvironmentBuilder:
         if invalid.size:
             names = tuple(self.agents[int(index)] for index in invalid)
             raise ValueError(
-                "Maximum meter P/Q injection exceeds the network backend's "
+                "Maximum meter P/Q injection exceeds the network block's "
                 f"finite input limit for agents={names}."
             )
         if (
@@ -1365,20 +1365,20 @@ class EnvironmentBuilder:
         ):
             raise ValueError(
                 "Maximum aggregate P/Q injection exceeds the network "
-                "backend's finite input limit."
+                "network's finite input limit."
             )
-        if not hasattr(self.network_backend, "numeric_bounds"):
+        if not hasattr(self.network, "numeric_bounds"):
             raise TypeError(
-                "NetworkBackend must implement numeric_bounds() for successful "
+                "NetworkBlock must implement numeric_bounds() for successful "
                 "substation P/Q outputs."
             )
-        bounds = self.network_backend.numeric_bounds(
+        bounds = self.network.numeric_bounds(
             np.float32(self.network_net_load_abs_bound),
             np.float32(self.network_q_abs_bound),
         )
         if not isinstance(bounds, NetworkNumericBounds):
             raise TypeError(
-                "NetworkBackend.numeric_bounds() must return "
+                "NetworkBlock.numeric_bounds() must return "
                 "NetworkNumericBounds."
             )
         for name, value in (

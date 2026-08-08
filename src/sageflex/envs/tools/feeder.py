@@ -13,13 +13,13 @@ import chex
 import jax.numpy as jnp
 import numpy as np
 
-from ..networks.api import (
-    NetworkStep,
+from ..networks.api import NetworkStep
+from .network_validation import (
     require_non_negative_float,
     require_normal_float32,
     require_positive_float,
 )
-from ..numerics import (
+from .numerics import (
     float32_division_upper_bound as _float32_division_upper_bound,
     float32_reduction_upper_bound as _float32_reduction_bound,
 )
@@ -28,7 +28,7 @@ from ..numerics import (
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from ..grid_env import GridEnv
     from ..networks.distribution import (
-        DistributionBackend,
+        DistributionNetwork,
         DistributionMeasurements,
     )
 
@@ -104,39 +104,39 @@ def resolve_distribution_env_params(
     )
 
 
-def require_distribution_backend(
-    network_backend: Any,
+def require_distribution_network(
+    network: Any,
     env_params: Any,
-) -> DistributionBackend:
+) -> DistributionNetwork:
     """Require an injected feeder to match recorded experiment parameters."""
-    from ..networks.distribution import DistributionBackend
+    from ..networks.distribution import DistributionNetwork
 
-    if not isinstance(network_backend, DistributionBackend):
+    if not isinstance(network, DistributionNetwork):
         raise TypeError(
-            "Distribution environments require a DistributionBackend."
+            "Distribution environments require a DistributionNetwork."
         )
     if (
-        network_backend.network.feeder_base_load_scale
+        network.feeder.feeder_base_load_scale
         != env_params.feeder_base_load_scale
     ):
         raise ValueError(
-            "Injected DistributionBackend feeder_base_load_scale must match "
+            "Injected DistributionNetwork feeder_base_load_scale must match "
             "the environment parameters."
         )
-    if network_backend.distribution_pf_mode != env_params.distribution_pf_mode:
+    if network.distribution_pf_mode != env_params.distribution_pf_mode:
         raise ValueError(
-            "Injected DistributionBackend distribution_pf_mode must match "
+            "Injected DistributionNetwork distribution_pf_mode must match "
             "the environment parameters."
         )
-    return network_backend
+    return network
 
 
 def voltage_constraint_scale(
     env: GridEnv,
-    backend: DistributionBackend,
+    network: DistributionNetwork,
 ) -> chex.Array:
     """Return the finite float32 scale used by the feeder voltage constraint."""
-    network = backend.network
+    network = network.feeder
     normalisation = require_normal_float32(
         (network.v_max - network.v_min) / 2.0 * env.episode_length,
         "distribution voltage constraint normalisation",
@@ -178,7 +178,7 @@ def voltage_constraint_scale(
     except ValueError as exc:
         raise ValueError(
             "Distribution voltage constraints and observations must remain "
-            "finite in float32 over the backend output domain."
+            "finite in float32 over the network output domain."
         ) from exc
     return jnp.asarray(normalisation, dtype=jnp.float32)
 
@@ -186,7 +186,7 @@ def voltage_constraint_scale(
 class ValidatedFeederStep(NamedTuple):
     """Checked physical arrays consumed by concrete environment equations."""
 
-    backend_step: NetworkStep
+    network_step: NetworkStep
     measurements: DistributionMeasurements
     valid_bus_voltage_pu: chex.Array  # float32 (N_energised,)
     phase_a_voltage_pu: chex.Array
@@ -196,18 +196,18 @@ class ValidatedFeederStep(NamedTuple):
 
 def validate_feeder_step(
     env: GridEnv,
-    backend_step: NetworkStep,
-    backend: DistributionBackend,
+    network_step: NetworkStep,
+    network: DistributionNetwork,
 ) -> ValidatedFeederStep:
     """Validate feeder measurements and extract shared physical state."""
     from ..networks.distribution import DistributionMeasurements
 
-    measurements = backend_step.measurements
+    measurements = network_step.measurements
     if not isinstance(measurements, DistributionMeasurements):
         raise TypeError(
             "Distribution feeder logic requires DistributionMeasurements."
         )
-    network = backend.network
+    network = network.feeder
     num_phases = int(network.base_sl.shape[0])
     num_lines = int(network.pf_model.line_Yseries.shape[0])
     env._require_float32_shape(
@@ -243,10 +243,10 @@ def validate_feeder_step(
             )
         )
     )
-    backend_step = backend_step.replace(
-        status=backend_step.status.replace(
+    network_step = network_step.replace(
+        status=network_step.status.replace(
             converged=jnp.logical_and(
-                backend_step.status.converged,
+                network_step.status.converged,
                 measurement_domain_valid,
             )
         )
@@ -271,7 +271,7 @@ def validate_feeder_step(
         jnp.nan,
     )
     return ValidatedFeederStep(
-        backend_step=backend_step,
+        network_step=network_step,
         measurements=measurements,
         valid_bus_voltage_pu=valid_bus_voltage,
         phase_a_voltage_pu=phase_a_voltage,

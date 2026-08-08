@@ -30,7 +30,7 @@ from sageflex.algorithms.util import (
     episode_next_time_indices,
     slice_episode_step,
 )
-from sageflex.envs.differentiability import (
+from sageflex.envs.tools.differentiability import (
     HEMS_CERTIFIED_INITIAL_STATE,
     HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
 )

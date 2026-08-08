@@ -28,7 +28,7 @@ from sageflex.envs.device_catalog import (
     DeviceSpec,
     build_profile_requirements,
 )
-from sageflex.envs.env_base import gather_profile_values
+from sageflex.envs.tools.env_base import gather_profile_values
 
 
 class _ExampleProfileBlock:

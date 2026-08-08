@@ -40,7 +40,7 @@ from sageflex.algorithms.util import (
     stack_agent_obs,
     zero_inactive_rows,
 )
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 
 ALGORITHM_NAME = "primal_dual_marl"
 POLICY_VARIANTS = ("ippo", "mappo_homo", "mappo_het")

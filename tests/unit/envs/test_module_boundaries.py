@@ -6,12 +6,12 @@ from pathlib import Path
 
 from sageflex.envs import GridEnv as PublicGridEnv
 from sageflex.envs import SAGEflexBase as PublicBase
-from sageflex.envs.builder import (
+from sageflex.envs.tools.builder import (
     STANDARD_PHYSICAL_STATE_FIELDS,
     EnvironmentBuilder,
 )
 from sageflex.envs.distnet_env import DistNetEnv
-from sageflex.envs.env_base import SAGEflexBase, gather_profile_values
+from sageflex.envs.tools.env_base import SAGEflexBase, gather_profile_values
 from sageflex.envs.hems import HEMS
 from sageflex.envs.grid_env import GridEnv
 from sageflex.envs.trans_distnet_env import TransDistNetEnv

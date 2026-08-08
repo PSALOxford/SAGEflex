@@ -8,9 +8,9 @@ from typing import Any, Callable, NamedTuple
 import chex
 import jax.numpy as jnp
 
-from .device_catalog import AGENT_SPEC, DEVICE_SPECS, AgentSpec, DeviceSpec
-from .networks.api import NetworkStep as BackendNetworkStep
-from .types import ConstraintValues, StepCosts
+from ..device_catalog import AGENT_SPEC, DEVICE_SPECS, AgentSpec, DeviceSpec
+from ..networks.api import NetworkStep
+from ..types import ConstraintValues, StepCosts
 
 
 class NetworkStateUpdate(NamedTuple):
@@ -27,9 +27,9 @@ class NetworkStateUpdate(NamedTuple):
 
 
 class NetworkOutput(NamedTuple):
-    """Task interpretation of one typed backend step."""
+    """Task interpretation of one typed network step."""
 
-    backend_step: BackendNetworkStep
+    network_step: NetworkStep
     state_update: NetworkStateUpdate
     voltage_observation: jnp.ndarray  # float32 (D,)
     normalised_constraints: dict[str, jnp.ndarray]  # scalar float32 values
@@ -65,7 +65,7 @@ class TransitionContext(NamedTuple):
     actions: dict[str, chex.Array]
     device_step: Any
     agent_metrics: Any
-    network_step: NetworkOutput
+    network_output: NetworkOutput
     next_profile_values: Any
 
 
@@ -135,9 +135,9 @@ def _standard_observation(
 
 def _standard_network(
     env: Any,
-    backend_step: BackendNetworkStep,
+    network_step: NetworkStep,
 ) -> NetworkOutput:
-    return env.interpret_network_step(backend_step)
+    return env.interpret_network_step(network_step)
 
 
 def _standard_accounting(
@@ -146,7 +146,7 @@ def _standard_accounting(
     actions: dict[str, chex.Array],
     device_step: Any,
     agent_metrics: Any,
-    network_step: NetworkOutput,
+    network_output: NetworkOutput,
     next_state: Any,
 ) -> AccountingOutput:
     return env.standard_accounting(
@@ -154,7 +154,7 @@ def _standard_accounting(
         actions,
         device_step,
         agent_metrics,
-        network_step,
+        network_output,
         next_state,
     )
 

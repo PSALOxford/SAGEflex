@@ -34,7 +34,7 @@ from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.env_base import gather_profile_values
 from sageflex.envs.logic import DEFAULT_ENV_LOGIC
-from sageflex.envs.networks import CopperPlateBackend
+from sageflex.envs.networks import CopperPlateNetwork
 
 
 ROOT = Path(__file__).parents[2]
@@ -53,8 +53,8 @@ QUICK_SIZES = {
     "state_steps": 2,
     "profile_batch": 2,
     "profile_steps": 3,
-    "backend_batch": 2,
-    "backend_steps": 3,
+    "network_batch": 2,
+    "network_steps": 3,
 }
 MEASUREMENT_INCLUSIONS = {
     "data_loading_in_timing": False,
@@ -427,26 +427,26 @@ def phase0_reference() -> dict[str, Any]:
     }
 
 
-def measure_backend(sizes: dict[str, Any], iterations: int) -> dict[str, Any]:
-    """Measure CopperPlateBackend once and over one vmapped HEMS episode."""
+def measure_network(sizes: dict[str, Any], iterations: int) -> dict[str, Any]:
+    """Measure CopperPlateNetwork once and over one vmapped HEMS episode."""
     reference = phase0_reference()
     B, T, A = (
-        sizes.get("backend_batch", reference["batch_size"]),
-        sizes.get("backend_steps", reference["episode_length"]),
+        sizes.get("network_batch", reference["batch_size"]),
+        sizes.get("network_steps", reference["episode_length"]),
         reference["num_meters"],
     )
-    backend = CopperPlateBackend.create(
+    network = CopperPlateNetwork.create(
         num_meters=A,
         substation_cap_kW=15.0,
         substation_reverse_cap_kW=15.0,
     )
-    state = backend.initial_state()
+    state = network.initial_state()
     p = np.linspace(-1.0, 2.0, A, dtype=np.float32)
     q = np.linspace(-0.2, 0.4, A, dtype=np.float32)
     (device_state, device_p, device_q), step_transfer = put((state, p, q))
 
     def step(network_state: Any, p_kW: Any, q_kVAr: Any) -> Any:
-        return backend.step(network_state, p_kW, q_kVAr)
+        return network.step(network_state, p_kW, q_kVAr)
 
     step_output, step_timing = compile_and_time(
         step,
@@ -468,7 +468,7 @@ def measure_backend(sizes: dict[str, Any], iterations: int) -> dict[str, Any]:
             p_t, q_t = injections  # each float32 (B, A)
 
             def solve(p_row: Any, q_row: Any) -> tuple[Any, ...]:
-                result = backend.step(state, p_row, q_row)
+                result = network.step(state, p_row, q_row)
                 return (
                     result.substation_p_kW,
                     result.substation_q_kVAr,
@@ -529,7 +529,7 @@ def run(*, quick: bool, iterations: int) -> dict[str, Any]:
     fixture = hems_fixture()
     state = measure_state(sizes, iterations, fixture)
     profile = measure_profile(sizes, iterations, fixture)
-    backend = measure_backend(sizes, iterations)
+    network = measure_network(sizes, iterations)
     accelerator, allocator = _jax_device_metrics(0)
     return {
         "schema_version": "sageflex-phase3-components-0.1",
@@ -558,7 +558,8 @@ def run(*, quick: bool, iterations: int) -> dict[str, Any]:
         "quick": quick,
         "state": state,
         "profile": profile,
-        "backend": backend,
+        # Retained as the immutable phase-3 artifact schema field.
+        "backend": network,
         "process_peak_rss_kib": _peak_rss_kib(),
         "allocator_memory": allocator,
         "full_runtime_acceptance": {

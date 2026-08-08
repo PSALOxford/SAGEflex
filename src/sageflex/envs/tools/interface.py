@@ -10,7 +10,7 @@ import numpy as np
 
 from .differentiability import DifferentiabilitySignature
 from .logic import EnvLogic
-from .types import ArraySpec, ConstraintValues, EnvState, StepCosts, TimeStep
+from ..types import ArraySpec, ConstraintValues, EnvState, StepCosts, TimeStep
 
 
 class EnvInterfaceError(ValueError):

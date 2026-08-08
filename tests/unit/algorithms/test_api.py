@@ -21,7 +21,7 @@ from sageflex.algorithms.api import (
     build_env_metadata,
     validate_capabilities,
 )
-from sageflex.envs.differentiability import (
+from sageflex.envs.tools.differentiability import (
     DISTNET_V0_DIFFERENTIABILITY,
     HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
 )

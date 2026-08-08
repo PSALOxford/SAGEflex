@@ -9,8 +9,8 @@ from typing import Any, Literal
 import numpy as np
 
 from .logic import DEFAULT_ENV_LOGIC
-from .env_blocks import BlockBattery, BlockGen, BlockHeatPump
-from .networks.copper_plate import CopperPlateBackend
+from ..env_blocks import BlockBattery, BlockGen, BlockHeatPump
+from ..networks.copper_plate import CopperPlateNetwork
 
 @dataclass(frozen=True, slots=True)
 class DifferentiabilitySignature:
@@ -39,7 +39,7 @@ HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
     certification_id="hems-copper-plate/action-v2",
     status="certified",
     environment="HEMS-v0",
-    network="CopperPlateBackend",
+    network="CopperPlateNetwork",
     action_type="continuous",
     environment_logic="DEFAULT_ENV_LOGIC",
     supported_device_types=("demand", "solar", "battery", "heat_pump", "gen"),
@@ -89,7 +89,7 @@ DISTNET_V0_DIFFERENTIABILITY = DifferentiabilitySignature(
     certification_id="DistNet-v0/pending",
     status="pending",
     environment="DistNet-v0",
-    network="DistributionBackend",
+    network="DistributionNetwork",
     action_type="none certified",
     environment_logic="none certified",
     supported_device_types=(),
@@ -108,7 +108,7 @@ TRANSDISTNET_V0_DIFFERENTIABILITY = DifferentiabilitySignature(
     certification_id="TransDistNet-v0/pending",
     status="pending",
     environment="TransDistNet-v0",
-    network="TransmissionDistributionBackend",
+    network="TransmissionDistributionNetwork",
     action_type="none certified",
     environment_logic="none certified",
     supported_device_types=(),
@@ -254,9 +254,9 @@ def hems_differentiability_signature(
     reasons: list[str] = []
     if type(env) is not expected_environment_type:
         reasons.append("environment class is not the built-in HEMS-v0")
-    certified_backend = type(env.network_backend) is CopperPlateBackend
-    if not certified_backend:
-        reasons.append("network backend is not exactly CopperPlateBackend")
+    certified_network = type(env.network) is CopperPlateNetwork
+    if not certified_network:
+        reasons.append("network block is not exactly CopperPlateNetwork")
     if env.action_type != "continuous":
         reasons.append("action_type is not continuous")
     if env.env_logic is not DEFAULT_ENV_LOGIC:
@@ -272,10 +272,10 @@ def hems_differentiability_signature(
         and env.num_agents == 1
         and tuple(env.agents) == ("home",)
         and _resolved_device_configs(env) == _CERTIFIED_HEMS_DEVICE_CONFIGS
-        and certified_backend
-        and env.network_backend.num_meters == 1
-        and env.network_backend.substation_cap_kW == 10.0
-        and env.network_backend.substation_reverse_cap_kW == 8.0
+        and certified_network
+        and env.network.num_meters == 1
+        and env.network.substation_cap_kW == 10.0
+        and env.network.substation_reverse_cap_kW == 8.0
         and type(env.env_params.capacity_scaler) is float
         and env.env_params.capacity_scaler == 1.0
         and type(env.env_params.solver_failure_penalty) is float
@@ -287,15 +287,15 @@ def hems_differentiability_signature(
             "resolved fleet and static parameters do not match the certified fixture"
         )
 
-    if certified_backend:
+    if certified_network:
         reasons.extend(
-            _numeric_field_reasons("network_backend", env.network_backend)
+            _numeric_field_reasons("network", env.network)
         )
-        if env.network_backend.substation_cap_kW < 0:
-            reasons.append("network_backend.substation_cap_kW must be >= 0")
-        if env.network_backend.substation_reverse_cap_kW < 0:
+        if env.network.substation_cap_kW < 0:
+            reasons.append("network.substation_cap_kW must be >= 0")
+        if env.network.substation_reverse_cap_kW < 0:
             reasons.append(
-                "network_backend.substation_reverse_cap_kW must be >= 0"
+                "network.substation_reverse_cap_kW must be >= 0"
             )
 
     for block_index, block in enumerate(env.all_device_instances):

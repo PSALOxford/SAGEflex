@@ -34,7 +34,7 @@ from sageflex.experiments.artifacts import capture_runtime_provenance
 from sageflex.experiments.provenance import lockfile_record
 from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
 from sageflex.envs.env_base import gather_profile_values
-from sageflex.envs.networks import CopperPlateBackend
+from sageflex.envs.networks import CopperPlateNetwork
 
 
 SCHEMA_VERSION = "sageflex-hems-scaling-0.1"
@@ -208,12 +208,12 @@ def _scan_function(
     case: ScalingCase,
     plan: ResolvedProfilePlan,
 ) -> Callable[[Any], Any]:
-    backend = CopperPlateBackend.create(
+    network = CopperPlateNetwork.create(
         num_meters=case.num_agents,
         substation_cap_kW=float(case.num_devices),
         substation_reverse_cap_kW=float(case.num_devices),
     )
-    network_state = backend.initial_state()
+    network_state = network.initial_state()
     demand_group = plan.group("demand")
     # Static owner rows are int32 (D,); one row exists per demand device.
     owner_rows = jnp.asarray(demand_group.owner_indices, dtype=jnp.int32)
@@ -237,7 +237,7 @@ def _scan_function(
                     (case.num_agents,), dtype=jnp.float32
                 ).at[owner_rows].add(demand)  # float32 (A,)
                 meter_q = meter_p * q_over_p  # float32 (A,)
-                network = backend.step(network_state, meter_p, meter_q)
+                network_step = network.step(network_state, meter_p, meter_q)
                 import_price = values["agent"]["import_price"]  # float32 (A,)
                 export_price = values["agent"]["export_price"]  # float32 (A,)
                 cost = jnp.sum(
@@ -247,11 +247,11 @@ def _scan_function(
                 )
                 return {
                     "cost_GBP": cost,
-                    "substation_p_kW": network.substation_p_kW,
-                    "substation_q_kVAr": network.substation_q_kVAr,
-                    "converged": network.status.converged,
-                    "residual": network.status.residual,
-                    "solver_iterations": network.status.iterations,
+                    "substation_p_kW": network_step.substation_p_kW,
+                    "substation_q_kVAr": network_step.substation_q_kVAr,
+                    "converged": network_step.status.converged,
+                    "residual": network_step.status.residual,
+                    "solver_iterations": network_step.status.iterations,
                 }
 
             return None, jax.vmap(solve)(profile_batch)

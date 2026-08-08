@@ -15,9 +15,9 @@ from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
 
-from sageflex.envs.networks.distribution import DistributionBackend
+from sageflex.envs.networks.distribution import DistributionNetwork
 from sageflex.envs.networks.transmission_distribution import (
-    TransmissionDistributionBackend,
+    TransmissionDistributionNetwork,
 )
 
 from .rollouts import RolloutTrace
@@ -59,22 +59,22 @@ class RolloutNetworkTrace:
     max_line_current: np.ndarray
 
 
-def _distribution_backend(env) -> DistributionBackend:
-    """Return the typed feeder backend selected when the environment was built."""
-    backend = env.network_backend
-    if isinstance(backend, TransmissionDistributionBackend):
-        backend = backend.distribution
-    if not isinstance(backend, DistributionBackend):
+def _distribution_network(env) -> DistributionNetwork:
+    """Return the typed feeder network selected when the environment was built."""
+    network = env.network
+    if isinstance(network, TransmissionDistributionNetwork):
+        network = network.distribution
+    if not isinstance(network, DistributionNetwork):
         raise ValueError(
-            "Grid rollout animation requires a DistributionBackend or "
-            "TransmissionDistributionBackend."
+            "Grid rollout animation requires a DistributionNetwork or "
+            "TransmissionDistributionNetwork."
         )
     if not hasattr(env, "device_net_indices"):
         raise ValueError(
             "Grid rollout animation requires `env.device_net_indices` to map devices "
             "onto network buses."
         )
-    return backend
+    return network
 
 
 def _build_tree_layout(
@@ -135,7 +135,7 @@ def build_grid_layout(env) -> GridLayout:
     """
     Build a stable layout once.
     """
-    network = _distribution_backend(env).network
+    network = _distribution_network(env).feeder
 
     bus_df = network.pf_model.bus_df
     line_df = network.pf_model.line_df
@@ -267,8 +267,8 @@ def build_network_trace(
     rollout: RolloutTrace,
 ) -> RolloutNetworkTrace:
     """Build display arrays from measurements captured by the original solve."""
-    backend = _distribution_backend(env)
-    network = backend.network
+    network = _distribution_network(env)
+    network = network.feeder
     device_net_loads = _compute_device_net_loads(env, rollout)
     telemetry = rollout.telemetry
     bus_voltage_pu = np.asarray(
@@ -421,7 +421,7 @@ def animate_rollout_grid(
     The codes compute a layout once, draw static artists once, then only update
     the data-bearing artists at each frame.
     """
-    network = _distribution_backend(env).network
+    network = _distribution_network(env).feeder
     layout = build_grid_layout(env)
     trace = build_network_trace(env, rollout)
     (

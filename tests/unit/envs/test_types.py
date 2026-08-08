@@ -137,7 +137,7 @@ def test_env_state_is_a_fixed_dtype_pytree() -> None:
     _assert_spec(specs.user_state["temperature_bias"], (), np.float32)
 
 
-def test_hems_state_can_append_backend_specific_fields() -> None:
+def test_hems_state_can_append_network_specific_fields() -> None:
     state = _HEMSEnvState(
         **vars(_state()),
         substation_power=_float_scalar(2.0),

@@ -1,4 +1,4 @@
-"""Numerical core for the coupled transmission backend."""
+"""Numerical core for the coupled transmission network."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from ...networks.transmission_nr_sparse import (
 
 @struct.dataclass
 class TransmissionSolve:
-    """Raw solver outputs consumed by the coupled backend."""
+    """Raw solver outputs consumed by the coupled network."""
 
     bus_voltage_pu: chex.Array  # float32 (N_bus,)
     bus_angle_rad: chex.Array  # float32 (N_bus,)

@@ -1027,7 +1027,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
     from sageflex.data.profile_source import prepare_profile_loading
     from sageflex.data.providers import BaseEpisodeProvider
     from sageflex.envs.device_catalog import build_profile_requirements
-    from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+    from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 
     profile_data = dict(config.profile_data)
     dataset_root = Path(profile_data["path"])

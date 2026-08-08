@@ -13,7 +13,7 @@ import sageflex.envs as envs
 from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.env_blocks import BlockBattery
-from sageflex.envs.logic import (
+from sageflex.envs.tools.logic import (
     DEFAULT_ENV_LOGIC,
     AccountingOutput,
     EnvLogic,

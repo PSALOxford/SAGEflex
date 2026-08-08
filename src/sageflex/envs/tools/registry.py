@@ -8,7 +8,7 @@ from typing import Any, Final
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.distnet_env import DistNetEnv
 from sageflex.envs.hems import HEMS
-from sageflex.envs.interface import validate_env
+from sageflex.envs.tools.interface import validate_env
 from sageflex.envs.trans_distnet_env import TransDistNetEnv
 
 

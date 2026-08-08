@@ -14,13 +14,13 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
-from sageflex.envs.logic import TelemetryField, TransitionContext
+from sageflex.envs.tools.logic import TelemetryField, TransitionContext
 from sageflex.envs.networks.distribution import (
-    DistributionBackend,
+    DistributionNetwork,
     DistributionMeasurements,
 )
 from sageflex.envs.networks.transmission_distribution import (
-    TransmissionDistributionBackend,
+    TransmissionDistributionNetwork,
     TransmissionDistributionMeasurements,
 )
 
@@ -54,7 +54,7 @@ def _distribution_measurements(transition: Any) -> DistributionMeasurements:
             "Distribution visualization requires the standard transition "
             "context so it can record the original network measurements."
         )
-    measurements = context.network_step.backend_step.measurements
+    measurements = context.network_output.network_step.measurements
     if isinstance(measurements, TransmissionDistributionMeasurements):
         measurements = measurements.distribution
     if not isinstance(measurements, DistributionMeasurements):
@@ -66,19 +66,19 @@ def _distribution_measurements(transition: Any) -> DistributionMeasurements:
 
 def _with_distribution_telemetry(env: Any) -> Any:
     """Return a shallow visualization shell that records the original solve."""
-    backend = env.network_backend
-    if isinstance(backend, TransmissionDistributionBackend):
-        distribution = backend.distribution
-    elif isinstance(backend, DistributionBackend):
-        distribution = backend
+    network = env.network
+    if isinstance(network, TransmissionDistributionNetwork):
+        distribution = network.distribution
+    elif isinstance(network, DistributionNetwork):
+        distribution = network
     else:
         raise TypeError(
             "include_grid_telemetry=True requires a distribution or "
-            "transmission-distribution network backend."
+            "transmission-distribution network block."
         )
 
     base_logic = env.env_logic
-    network = distribution.network
+    network = distribution.feeder
     num_phases = int(network.base_sl.shape[0])
     num_lines = int(network.pf_model.line_Yseries.shape[0])
 
@@ -361,33 +361,33 @@ def plot_rollout(
     n_devices = int(env.num_devices)
     demand_by_owner = _profile_history_by_owner(env, "demand", demand_hist)
     solar_by_owner = _profile_history_by_owner(env, "solar", solar_hist)
-    backend = env.network_backend
+    network = env.network
     has_substation_panel = "substation" in env.global_constraint_names
     if has_substation_panel and (
-        not hasattr(backend, "substation_cap_kW")
-        or not hasattr(backend, "substation_reverse_cap_kW")
+        not hasattr(network, "substation_cap_kW")
+        or not hasattr(network, "substation_reverse_cap_kW")
     ):
         raise TypeError(
-            "The 'substation' task contract requires backend import/export "
+            "The 'substation' task contract requires network import/export "
             "capacity attributes."
         )
-    if isinstance(backend, TransmissionDistributionBackend):
-        distribution_backend = backend.distribution
-    elif isinstance(backend, DistributionBackend):
-        distribution_backend = backend
+    if isinstance(network, TransmissionDistributionNetwork):
+        distribution_network = network.distribution
+    elif isinstance(network, DistributionNetwork):
+        distribution_network = network
     else:
-        distribution_backend = None
+        distribution_network = None
     has_transmission_panel = (
         transmission_voltage_min_hist is not None
         and transmission_voltage_max_hist is not None
         and transmission_lineflow_actual_mva_hist is not None
     )
-    if distribution_backend is None:
+    if distribution_network is None:
         network_v_min = np.nan
         network_v_max = np.nan
     else:
-        network_v_min = float(distribution_backend.network.v_min)
-        network_v_max = float(distribution_backend.network.v_max)
+        network_v_min = float(distribution_network.feeder.v_min)
+        network_v_max = float(distribution_network.feeder.v_max)
 
     matplotlib.rcParams.update({"font.size": 13})
 
@@ -536,8 +536,8 @@ def plot_rollout(
         ax_sub = fig.add_subplot(gs[4, :])
         ax_sub.step(timesteps, substation_power_hist[:T], where="post",
                     color="steelblue", label="Substation Power")
-        sub_cap = float(backend.substation_cap_kW)
-        sub_cap_rev = float(backend.substation_reverse_cap_kW)
+        sub_cap = float(network.substation_cap_kW)
+        sub_cap_rev = float(network.substation_reverse_cap_kW)
         ax_sub.axhline(sub_cap, color="r", linestyle="--", label=f"Max Import ({sub_cap:.1f} kW)")
         ax_sub.axhline(
             -sub_cap_rev,
@@ -605,14 +605,14 @@ def plot_rollout(
         ax_trans_vio = fig.add_subplot(transmission_gs[0, 2])
         ax_trans_flow_vio = fig.add_subplot(transmission_gs[0, 3])
 
-        if not isinstance(backend, TransmissionDistributionBackend):
+        if not isinstance(network, TransmissionDistributionNetwork):
             raise TypeError(
                 "Transmission histories require a "
-                "TransmissionDistributionBackend."
+                "TransmissionDistributionNetwork."
             )
-        trans_v_min_limit = float(backend.transmission.v_min)
-        trans_v_max_limit = float(backend.transmission.v_max)
-        line_mva_limit = float(backend.transmission.line_mva_limit)
+        trans_v_min_limit = float(network.transmission.v_min)
+        trans_v_max_limit = float(network.transmission.v_max)
+        line_mva_limit = float(network.transmission.line_mva_limit)
         if line_mva_limit > 0:
             transmission_lineflow_vio = np.maximum(
                 transmission_lineflow_actual_mva_hist[:T] - line_mva_limit,

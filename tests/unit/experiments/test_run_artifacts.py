@@ -218,12 +218,12 @@ def test_environment_metadata_document_records_specs_and_certificate():
     import numpy as np
 
     from sageflex.algorithms.api import EnvMetadata
-    from sageflex.envs.differentiability import DISTNET_V0_DIFFERENTIABILITY
+    from sageflex.envs.tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
     from sageflex.envs.types import ArraySpec
 
     metadata = EnvMetadata(
         environment_name="DistNet-v0",
-        network_name="DistributionBackend",
+        network_name="DistributionNetwork",
         agent_names=("home_0",),
         observation_specs=(ArraySpec((7,), np.dtype(np.float32)),),
         action_specs=(ArraySpec((1,), np.dtype(np.float32)),),

@@ -6,14 +6,14 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.envs.differentiability import (
+from sageflex.envs.tools.differentiability import (
     DISTNET_V0_DIFFERENTIABILITY,
     HEMS_CERTIFIED_INITIAL_STATE,
     HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
     TRANSDISTNET_V0_DIFFERENTIABILITY,
 )
 from sageflex.envs.hems import HEMS
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 
 from .test_device_batch_plans import _battery, _hems, _reset
 from .test_env_base import _episode_step, _params, _provider_for
@@ -138,12 +138,12 @@ def test_substation_margin_active_inactive_and_boundary():
     env = _two_battery_env()
 
     def capacity_values(load):
-        backend_step = env.network_backend.step(
-            env.network_backend.initial_state(),
+        network_step = env.network.step(
+            env.network.initial_state(),
             jnp.asarray([load], dtype=jnp.float32),  # float32 (A,)
             jnp.zeros((1,), dtype=jnp.float32),
         )
-        output = env.interpret_network_step(backend_step)
+        output = env.interpret_network_step(network_step)
         return (
             output.raw_constraint_margins["substation_kW"],
             output.raw_constraints["substation_kW"],
@@ -294,12 +294,12 @@ def test_action_jacobian_matches_jit_and_finite_difference():
 def test_nonfinite_network_inputs_do_not_produce_plausible_finite_outputs():
     env = _full_fleet_env()
     def margin(load):
-        backend_step = env.network_backend.step(
-            env.network_backend.initial_state(),
+        network_step = env.network.step(
+            env.network.initial_state(),
             jnp.asarray([load], dtype=jnp.float32),
             jnp.zeros((1,), dtype=jnp.float32),
         )
-        return env.interpret_network_step(backend_step).raw_constraint_margins[
+        return env.interpret_network_step(network_step).raw_constraint_margins[
             "substation_kW"
         ]
 
