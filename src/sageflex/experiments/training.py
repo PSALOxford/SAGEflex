@@ -271,7 +271,7 @@ def _run_training_with_verified_config(
             tracking = create_tracking_sink(
                 bundle.path,
                 mode=config.tracking_mode,
-                local_run_id=bundle.identity.fingerprint,
+                local_run_id=None,
                 local_sweep_id=sweep_id,
                 entity=config.tracking_entity,
                 project=config.tracking_project,

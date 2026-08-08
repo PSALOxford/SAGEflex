@@ -255,6 +255,43 @@ def test_online_mode_accepts_environment_or_existing_login(
     assert wandb.init_calls[0]["entity"] == "sageflex-test-entity"
 
 
+def test_fresh_runs_get_distinct_ids_and_reopen_their_recorded_run(tmp_path):
+    wandb = _FakeWandb(api_key="saved")
+    directories = (tmp_path / "run-a", tmp_path / "run-b")
+    for directory in directories:
+        directory.mkdir()
+        create_tracking_sink(
+            directory,
+            mode="online",
+            local_run_id=None,
+            local_sweep_id=None,
+            entity="sageflex-test-entity",
+            project="sageflex-tests",
+            resolved_config={"seed": 7},
+            wandb_module=wandb,
+            environ={},
+        )
+
+    first_id = _state(directories[0])["local_run_id"]
+    second_id = _state(directories[1])["local_run_id"]
+    assert first_id != second_id
+    assert [call["id"] for call in wandb.init_calls] == [first_id, second_id]
+
+    create_tracking_sink(
+        directories[0],
+        mode="online",
+        local_run_id=None,
+        local_sweep_id=None,
+        entity="sageflex-test-entity",
+        project="sageflex-tests",
+        resolved_config={"seed": 7},
+        wandb_module=wandb,
+        environ={},
+    )
+    assert wandb.init_calls[-1]["id"] == first_id
+    assert wandb.init_calls[-1]["resume"] == "must"
+
+
 def test_wandb_init_must_return_the_requested_stable_run_id(tmp_path):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key="saved", remote_run_id="different-run")

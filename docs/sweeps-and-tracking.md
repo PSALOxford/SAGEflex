@@ -235,10 +235,11 @@ The modes have exact meanings:
   `wandb login` session.
 
 Both enabled modes require an explicit `tracking_entity` user or organization.
-Together, `tracking_entity`, `tracking_project`, and the deterministic local
-run ID define the remote identity; SAGEflex records all three and supplies them
-again on resume and sync instead of depending on a machine's current default
-account. Offline capture still needs no credentials.
+Together, `tracking_entity`, `tracking_project`, and the per-run stable local
+tracking ID define the remote identity. SAGEflex allocates that opaque ID once,
+records it in the run directory, and supplies it again on resume and sync
+instead of depending on a machine's current default account. Offline capture
+still needs no credentials.
 
 Install the optional dependency only when needed:
 
@@ -292,6 +293,12 @@ acknowledgement. If a process dies after W&B accepts an operation but before
 that acknowledgement is persisted, the operation is deliberately replayed at
 least once against the same remote run. SAGEflex does not claim an impossible
 exactly-once transaction across the local filesystem and W&B.
+
+Each fresh local run directory receives its own opaque tracking run ID, even
+when another run has the same scientific identity, resolved configuration, and
+seeds. Reopening, resuming, or evaluating that directory reuses the ID recorded
+in its `tracking.json`. Scientific identity remains in the authoritative run
+bundle fingerprints; it is not used as the remote W&B run ID.
 
 An online run can also become pending if a remote log or finish call fails.
 After credentials or connectivity recover, use the same command. It resumes

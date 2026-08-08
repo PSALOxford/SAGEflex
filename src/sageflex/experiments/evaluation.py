@@ -177,7 +177,7 @@ def run_evaluation(
         tracking = create_tracking_sink(
             bundle.path,
             mode=tracking_state["mode"],
-            local_run_id=bundle.identity.fingerprint,
+            local_run_id=None,
             local_sweep_id=tracking_state["local_sweep_id"],
             entity=tracking_state["entity"],
             project=tracking_state["project"],

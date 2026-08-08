@@ -10,6 +10,7 @@ import math
 import os
 from pathlib import Path, PurePosixPath
 import re
+import secrets
 import subprocess
 from typing import Any, Literal, Protocol
 import warnings
@@ -271,7 +272,7 @@ def create_tracking_sink(
     run_directory: str | Path,
     *,
     mode: TrackingMode,
-    local_run_id: str,
+    local_run_id: str | None,
     local_sweep_id: str | None,
     entity: str | None,
     project: str,
@@ -279,13 +280,18 @@ def create_tracking_sink(
     wandb_module: Any | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> TrackingSink:
-    """Create one explicit tracking mode without changing local authority."""
+    """Create one explicit tracking mode without changing local authority.
+
+    ``local_run_id=None`` allocates an execution ID for a fresh run directory
+    and reuses the recorded ID when that same directory is reopened.
+    """
     directory = Path(run_directory)
     if not directory.is_dir():
         raise FileNotFoundError(f"Run directory does not exist: {directory}")
     if mode not in {"disabled", "offline", "online"}:
         raise ValueError("mode must be disabled, offline, or online.")
-    _non_empty_text(local_run_id, "local_run_id")
+    if local_run_id is not None:
+        _non_empty_text(local_run_id, "local_run_id")
     _non_empty_text(project, "project")
     if entity is not None:
         _non_empty_text(entity, "entity")
@@ -300,7 +306,10 @@ def create_tracking_sink(
     if state_path.exists():
         state = _read_state(directory)
         _validate_local_events(directory)
-        expected = (mode, local_run_id, local_sweep_id, entity, project)
+        effective_run_id = (
+            state["local_run_id"] if local_run_id is None else local_run_id
+        )
+        expected = (mode, effective_run_id, local_sweep_id, entity, project)
         actual = (
             state["mode"],
             state["local_run_id"],
@@ -313,9 +322,10 @@ def create_tracking_sink(
                 "Existing tracking identity does not match the requested run."
             )
     else:
+        effective_run_id = local_run_id or secrets.token_hex(32)
         state = _initial_state(
             mode=mode,
-            local_run_id=local_run_id,
+            local_run_id=effective_run_id,
             local_sweep_id=local_sweep_id,
             entity=entity,
             project=project,
@@ -331,13 +341,13 @@ def create_tracking_sink(
 
     mirror_config = {
         "sageflex": {
-            "local_run_id": local_run_id,
+            "local_run_id": effective_run_id,
             "local_sweep_id": local_sweep_id,
         },
         "resolved_config": config,
     }
     recorded_remote_run_id = state["remote_run_id"]
-    requested_run_id = recorded_remote_run_id or local_run_id
+    requested_run_id = recorded_remote_run_id or effective_run_id
     run = wandb.init(
         entity=entity,
         project=project,
