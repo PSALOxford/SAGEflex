@@ -11,13 +11,13 @@ If you are preparing your own dataset, start with [Dataset Authoring Guide](06_d
 | --- | --- | --- | --- | --- |
 | 1 | Device equations and blocks | none | CPU | reset/step equations execute |
 | 2 | HEMS environment loop | Tutorial 1 | CPU | typed multi-agent loop executes |
-| 3 | Distribution-network backend | Tutorial 2 | CPU | network backend contract executes |
+| 3 | Distribution-network block | Tutorial 2 | CPU | network block contract executes |
 | 4 | Config, train, resume, evaluate, reproduce | Tutorial 2 | CPU | run-bundle lifecycle executes |
 | 5 | Manifest data, schema, Grain batches | Tutorial 4 | CPU | strict data-to-update path executes |
 | 6 | Parameters, new device, task logic, full step | Tutorials 1–5 | GPU for full convergence | all four extension levels execute |
 | 7 | Reward and raw-margin differentiation | Tutorial 2 | GPU recommended | real certified gradients execute |
 | 8 | Validation-selected local sweep | Tutorial 4 | CPU | selection, final fit, and test execute |
-| 9 | Custom network backend | Tutorial 3 | CPU | custom physics, a real IPPO update, and rollout execute |
+| 9 | Custom network block | Tutorial 3 | CPU | custom physics, a real IPPO update, and rollout execute |
 | 10 | Custom algorithm boundary | Tutorial 5 | CPU | custom learner, policy, updates, and visualization execute |
 
 Tutorial 6 defaults to the verified 500-update GPU budget. Tutorials 6–10
@@ -36,6 +36,6 @@ while normal notebook execution remains the full research demonstration.
 06_dataset_authoring
 07_differentiable_hems
 08_validation_sweep
-09_custom_network_backend
+09_custom_network_block
 10_custom_algorithm
 ```

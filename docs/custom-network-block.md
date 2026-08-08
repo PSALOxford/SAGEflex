@@ -1,6 +1,6 @@
-# Add a custom network backend
+# Add a custom network block
 
-A network backend receives the active and reactive power already aggregated at
+A network block receives the active and reactive power already aggregated at
 each logical agent's meter. It does not inspect devices, profiles, policies, or
 learner state. This keeps a custom electrical model independent of the MARL
 algorithm.
@@ -14,8 +14,8 @@ For `A` agents, `step` receives two exact arrays:
   reactive export.
 
 `meter_to_bus` is int32 `(A,)`. It maps each row to a location understood by
-the backend. The environment builds the device-to-agent and reverse mappings
-once, then sums device contributions before calling the backend. Do not add a
+the network. The environment builds the device-to-agent and reverse mappings
+once, then sums device contributions before calling the network. Do not add a
 device axis, zero padding, unit inference, or topology lookup inside `step`.
 
 ## Built-in distribution experiment choices
@@ -52,11 +52,11 @@ bus, that bus has fixed voltage magnitude, and transmission-side reactive
 power is solved by the NR system. There is no voltage feedback or repeated
 transmission-distribution iteration.
 
-The distribution backend returns physical `line_current_A` measurements and
+The distribution network returns physical `line_current_A` measurements and
 retains the configured current reference for plotting and custom logic. The
 standard environments intentionally do not declare a distribution-current
 constraint. A sibling `GridEnv` may convert those measurements into a custom
-constraint without changing the backend equations.
+constraint without changing the network equations.
 
 ## Minimal lossy copper example
 
@@ -77,7 +77,7 @@ from sageflex.envs.networks import (
     SolverStatus,
     StatelessNetworkState,
 )
-from sageflex.envs.networks.api import validate_meter_injections
+from sageflex.envs.tools import validate_meter_injections
 
 
 @struct.dataclass
@@ -86,7 +86,7 @@ class LossyMeasurements(CopperPlateMeasurements):
 
 
 @struct.dataclass
-class LossyCopperBackend:
+class LossyCopperNetwork:
     meter_to_bus: jnp.ndarray  # int32 (A,)
     loss_fraction: float = struct.field(pytree_node=False, default=0.05)
     substation_cap_kW: float = struct.field(pytree_node=False, default=10.0)
@@ -164,21 +164,21 @@ Select it before compilation by passing the instance when the environment is
 built:
 
 ```python
-backend = LossyCopperBackend(
+network = LossyCopperNetwork(
     meter_to_bus=jnp.arange(num_agents, dtype=jnp.int32)
 )
-env = HEMS(..., network_backend=backend)
+env = HEMS(..., network=network)
 ```
 
-HEMS accepts this backend because `LossyMeasurements` refines the copper-plate
-measurement type and the backend declares the capacity parameters HEMS uses.
+HEMS accepts this network because `LossyMeasurements` refines the copper-plate
+measurement type and the network declares the capacity parameters HEMS uses.
 
-A backend with genuinely different measurements or constraints needs a sibling
+A network with genuinely different measurements or constraints needs a sibling
 environment class that inherits `GridEnv` (imported from `sageflex.envs`) and
 implements `build_network` plus `interpret_network_step`.
 Use the closest of `HEMS`, `DistNetEnv`, or `TransDistNetEnv` as a readable
 reference, but inherit directly from `GridEnv` rather than another concrete
-environment. Keep parameter validation, constraint names, backend construction,
+environment. Keep parameter validation, constraint names, network construction,
 finite normalisation checks, and measurement interpretation together in that
 module.
 The methods are direct pre-1.0 research interfaces; they deliberately do not
@@ -187,9 +187,9 @@ form a registry, task object, or additional runtime dispatch layer.
 `injection_component_abs_limit` is a finite positive `np.float32` construction
 limit. It is compared component-wise with P in kW and Q in kVAr; it is a numeric
 domain limit, not a new physical unit. It must cover the absolute value of every
-meter and aggregate P/Q input that the backend can process safely, including
+meter and aggregate P/Q input that the network can process safely, including
 headroom for its own intermediate arithmetic. SAGEflex proves the configured
-device bounds fit below this limit before tracing; the backend still reports any
+device bounds fit below this limit before tracing; the network still reports any
 runtime non-finite result as a failed solve.
 
 `numeric_bounds(aggregate_p_abs_kW, aggregate_q_abs_kVAr)` receives the
@@ -197,9 +197,9 @@ experiment-specific, reduction-safe aggregate input magnitudes as exact
 `np.float32` scalars. It returns exact scalar bounds for every successful
 substation P/Q output, voltage magnitude, line-current component, and
 transmission line flow. Set a measurement bound to zero only when that
-measurement does not exist. A lossy or otherwise transforming backend must
+measurement does not exist. A lossy or otherwise transforming network must
 include its own arithmetic and directed rounding, as above; the environment
-does not assume that output P/Q equals input P/Q. The backend must report
+does not assume that output P/Q equals input P/Q. The network must report
 `converged=False` whenever a runtime output leaves its declared successful
 domain. Standard environments check the same bounds independently and reject a
 constraint or observation normalization that could overflow before JAX
@@ -213,7 +213,7 @@ environment then applies its declared finite solver-failure penalty,
 terminates the task, and marks affected physical constraints inapplicable.
 Never replace a failed voltage, flow, or loss with a nominal value.
 
-For a multi-solver backend, keep typed sub-statuses in the measurement tree.
+For a multi-solver network, keep typed sub-statuses in the measurement tree.
 Use the overall logical conjunction for `NetworkStep.status`; use each
 sub-status only for the KPIs produced by that solver.
 
@@ -226,7 +226,7 @@ At minimum, test:
    `injection_component_abs_limit`, with a safe boundary case accepted and a
    meter or aggregate bound above the limit rejected before tracing;
 3. exact non-negative finite `NetworkNumericBounds` covering successful
-   substation P/Q and measurement components after backend-specific
+   substation P/Q and measurement components after network-specific
    transformations;
 4. the meter map and substation P/Q on a small hand-computable case;
 5. converged, forced-failure, and non-finite paths;
@@ -234,6 +234,6 @@ At minimum, test:
 7. compilation time, steady-state throughput, and peak memory on a
    representative experiment.
 
-The backend is not differentiability-certified merely because it uses JAX.
+The network is not differentiability-certified merely because it uses JAX.
 Claim gradients only after a versioned certificate fixes the environment,
-backend, logic, allowed inputs, requested outputs, and numerical evidence.
+network, logic, allowed inputs, requested outputs, and numerical evidence.

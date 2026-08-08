@@ -3,7 +3,7 @@
 SAGEflex is a JAX-native multi-agent reinforcement learning (MARL) research
 platform for coordinating grid-edge flexibility across system scales. Its
 explicit transition protocol, exact-size typed device batches, profile schemas,
-and network backends are designed for fast experiments without hiding the
+and network blocks are designed for fast experiments without hiding the
 physical or learning equations behind a large framework.
 
 The core motivation behind SAGEflex is to study how decisions made at the grid
@@ -17,14 +17,14 @@ observability.
 SAGEflex exposes three built-in environment shells through the explicit
 environment mapping:
 
-1. `hems`: grouped household agents behind a typed copper-plate backend;
+1. `hems`: grouped household agents behind a typed copper-plate network;
 2. `distnet`: the same device execution contract with three-phase distribution
    power flow;
 3. `trans_distnet`: coupled distribution and transmission power flow.
 
 Each config selects `action_type="discrete"` or `"continuous"`; those are two
 action domains of the same environment, not separate registry names. Custom
-devices, profile schemas, task logic, and network backends are documented
+devices, profile schemas, task logic, and network blocks are documented
 extension contracts.
 
 ## Algorithms
@@ -131,11 +131,11 @@ architecture-roadmap
 api-stability
 custom-environment
 custom-algorithm
-custom-network-backend
+custom-network-block
 newcomer-issue-drafts
 architecture/adr/001-environment-transition-protocol
 architecture/adr/002-device-state-layout
-architecture/adr/003-network-backend-contract
+architecture/adr/003-network-block-contract
 architecture/adr/004-sibling-network-environments
 architecture/adr/template
 architecture/certifications/hems-v0-action-v1

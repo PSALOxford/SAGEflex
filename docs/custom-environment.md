@@ -25,7 +25,7 @@ preferred authoring surface for new work.
 | state | `State`, `build_state` |
 | action | `define_action_spaces`, `apply_actions` |
 | observation | `observe` |
-| base network / physics | `build_network`, `interpret_network_step` |
+| network block / physics | `build_network`, `interpret_network_step` |
 | physical/economic cost | `costs` |
 | constraint signals | `constraints` |
 | RL reward | `rewards` |
@@ -48,10 +48,16 @@ SAGEflexBase                    execution and validation tools
 
 The three concrete environments inherit the formulation rather than each
 other. Each one has two network responsibilities: `build_network` constructs
-and scales the backend, while `interpret_network_step` translates one solve
+and scales the network, while `interpret_network_step` translates one solve
 into state, observation, and constraint signals. Transmission-specific
 telemetry is the only additional hook. For example, reward shaping stays local
 and does not require a new task object:
+
+Researcher-facing formulations and physical blocks stay directly under
+`sageflex/envs/`. Host-side construction, batching, validation, telemetry
+assembly, and recorded-callback compatibility live under
+`sageflex/envs/tools/`. Put a new equation in the environment or block that
+owns its scientific meaning; put repeated execution machinery in `tools/`.
 
 ```python
 from sageflex.envs.hems import HEMS
@@ -154,7 +160,7 @@ Unknown environment names fail with the available names; they never fall back
 to `DistNetEnv`.
 
 Adding a named built-in or project-local environment requires an explicit entry
-in `sageflex.envs.registry.BUILTIN_ENVS`; importing a module has no registration
+in `sageflex.envs.tools.registry.BUILTIN_ENVS`; importing a module has no registration
 side effect. Do not add automatic discovery or a fallback environment.
 
 ## Runtime construction and provider ownership
@@ -472,7 +478,7 @@ runtime fallback in this path. Each logic bundle is an explicit immutable Python
 value.
 
 The run bundle records every runtime callable used by the selected logic,
-device catalog, and network backend. Keep custom logic in a Git-tracked source
+device catalog, and network block. Keep custom logic in a Git-tracked source
 module, or define it directly in the copied config file. Untracked modules,
 closures, lambdas, and source outside the recorded checkout/package are rejected
 before training because another run could not reconstruct them. There is no
@@ -747,7 +753,7 @@ MY_LOGIC = replace(
 ```
 
 `q_over_p` is the fixed reactive-to-active power ratio used by the
-network backend. The built-in HEMS task does not place a constraint on the
+network block. The built-in HEMS task does not place a constraint on the
 reported copper-plate reactive total.
 
 Every selected `type_name` and `type_code` must be unique. Passive specs cannot
@@ -913,7 +919,7 @@ A focused custom-environment suite should cover:
     for wrong type, shape, dtype, name, count, sign, and finiteness;
 17. startup rejection when device, owner, cost, constraint, reactive-power, or
     network-wide aggregation can exceed a finite float32 bound;
-18. backend-declared successful substation P/Q bounds covering any loss or
+18. network-declared successful substation P/Q bounds covering any loss or
     transformation before task constraint normalization.
 
 Run:

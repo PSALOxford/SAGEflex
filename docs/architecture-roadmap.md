@@ -49,7 +49,7 @@ flowchart LR
     G -->|evaluation episode batch| K
     P <--> K
     K --> D[Exact-size typed device batches]
-    D --> N[Build-time NetworkBackend]
+    D --> N[Build-time NetworkBlock]
     N --> K
     A --> R
     P --> R
@@ -65,7 +65,7 @@ inside fixed JAX programs.
 | Priority | Architectural outcome | Why it comes now |
 | --- | --- | --- |
 | Now | freeze correctness/performance evidence; remove import scanning and ambiguous factories | later refactors need a trustworthy baseline and a clean entry point |
-| Next | own the environment `State + TimeStep` protocol; separate build/runtime; add network and scenario boundaries | these are the seams every device, task, backend, algorithm, and evaluator depends on |
+| Next | own the environment `State + TimeStep` protocol; separate build/runtime; add network and scenario boundaries | these are the seams every device, task, network, algorithm, and evaluator depends on |
 | Then | certify differentiable HEMS learning; unify learner/policy/runner/artifacts; add reproducible sweeps | this supports both conventional RL and gradient-through-environment research without splitting the platform |
 | Last | delete legacy systems, split large modules, polish benchmarks/tutorials | structural cleanup is safer after executable contracts exist |
 
@@ -200,8 +200,9 @@ implemented as adapters and tested as such.
 
 ### 3. Environment construction has two competing systems
 
-`src/sageflex/envs/registry.py` exposes decorator registration and a legacy
-uppercase-dictionary factory. `src/sageflex/envs/__init__.py` exposes a second
+At the time of the audit, `src/sageflex/envs/registry.py` exposed decorator
+registration and a legacy uppercase-dictionary factory.
+`src/sageflex/envs/__init__.py` exposed a second
 `make_training_env` path with different selection and fallback behavior.
 
 There should be one explicit environment builder and one static name-to-builder
@@ -236,12 +237,12 @@ architecture, while IPPO and primal-dual MARL use standalone trainers.
 the intended extension path ambiguous and should be deleted rather than kept
 for hypothetical future use.
 
-### 6. Network physics is not a first-class backend
+### 6. Network physics was not a first-class environment block
 
 HEMS, distribution-network, and transmission-distribution environments are
 separate environment shells whose main distinction is network stepping. The
-network solver should be a build-time-selected backend with a common result
-contract, while device and task logic remain shared.
+network solver should be a build-time-selected `NetworkBlock` with a common
+result contract, while device and task logic remain shared.
 
 ### 7. Configuration is mutable and weakly typed at subsystem boundaries
 
@@ -366,7 +367,7 @@ update should remain direct and easy to modify.
 
 ### Build once, execute statically
 
-Python may validate strings, traverse configs, group devices, choose backends,
+Python may validate strings, traverse configs, group devices, choose networks,
 and construct function bundles before JIT compilation. The compiled transition
 must receive only arrays and static pytrees with known shapes.
 
@@ -494,7 +495,7 @@ should show progressive levels:
 2. change reward, observation, action mapping, state, constraints, or
    termination using pure functions;
 3. add one new device type;
-4. add one network backend;
+4. add one network block;
 5. add one learning algorithm.
 
 Each level should include a small training run and a visualization or numeric
@@ -620,15 +621,15 @@ but those adapters must not define the internal environment contract.
 Split the current environment base by responsibility, not by device type:
 
 ```text
-envs/builder.py       Python validation, layout, batch-plan construction
-envs/env_base.py      reset/step execution, validation, and protocol boundaries
-envs/types.py         EnvState, TimeStep, specs, shape aliases
-envs/layout.py        A/D/C mappings and exact-size batch plans
-envs/grid_env.py      readable state/action/obs/cost/constraint/reward/transition
-envs/logic.py         recorded-callback compatibility and typed outputs
+envs/grid_env.py       readable state/action/obs/cost/constraint/reward/transition
+envs/hems.py           copper-plate experiment formulation
+envs/distnet_env.py    distribution experiment formulation
+envs/trans_distnet_env.py coupled experiment formulation
 envs/device_catalog.py explicit device and constraint metadata
-envs/env_blocks.py    coherent typed physical device implementations
-envs/networks/        network backends and numerical solvers
+envs/env_blocks.py     coherent typed physical device implementations
+envs/networks/         network blocks and numerical solvers
+envs/types.py          researcher-facing state and step value types
+envs/tools/            construction, validation, execution, and telemetry tools
 ```
 
 This is a target responsibility map, not a mandate to create many tiny files.
@@ -723,13 +724,13 @@ typed per-batch action pytrees. It must also state which algorithms support
 heterogeneous agent action specs; the roadmap does not imply that current IPPO
 or primal-dual code already does.
 
-### 5. Network backend contract
+### 5. Network-block contract
 
-Select the network backend during environment construction. The per-step
+Select the network block during environment construction. The per-step
 contract should be small and numerical:
 
 ```python
-class NetworkBackend(Protocol):
+class NetworkBlock(Protocol):
     meter_to_bus: Array          # int32[A]
     injection_component_abs_limit: np.float32
 
@@ -745,44 +746,44 @@ class NetworkBackend(Protocol):
 The environment aggregates `float32 (D,)` device contributions to
 `float32 (A,)` meter injections before this boundary. Active power is positive
 for consumption/import and negative for generation/export; reactive power uses
-the same import-positive convention in kVAr. Backend parameters own the static
+the same import-positive convention in kVAr. Network-block parameters own the static
 `int32 (A,)` meter-to-bus mapping and topology, so neither the copper-plate nor
-power-flow backend has to discover agent ownership at runtime.
+power-flow network has to discover agent ownership at runtime.
 The finite `injection_component_abs_limit` additionally declares the largest
-absolute meter and aggregate P/Q input supported by the backend's own float32
+absolute meter and aggregate P/Q input supported by the network's own float32
 arithmetic. It applies component-wise in each signal's native unit rather than
 claiming that P and Q share a physical unit. Environment construction combines
 device bounds with reduction-error guards and rejects unsafe configurations
 before tracing.
 
-`NetworkStep` has a small common shell: updated backend state, scalar
+`NetworkStep` has a small common shell: updated network state, scalar
 substation P/Q, and `SolverStatus(converged: bool[], residual: float32[],
-iterations: int32[])`. Its `measurements` field is a backend-specific typed
-pytree. A copper-plate backend uses an empty measurements pytree; a distribution
-backend may return typed bus-voltage and line-loading arrays. The contract never
-creates fake voltage or line arrays merely to make backends look homogeneous,
+iterations: int32[])`. Its `measurements` field is a network-specific typed
+pytree. A copper-plate network uses an empty measurements pytree; a distribution
+network may return typed bus-voltage and line-loading arrays. The contract never
+creates fake voltage or line arrays merely to make networks look homogeneous,
 and it never exposes solver-specific mutable objects.
 
-The backend reports physics; the concrete environment's
+The network reports physics; the concrete environment's
 `interpret_network_step` turns
 measurements into network state/constraints, and `GridEnv` derives explicit
 costs, constraints, and rewards. Non-convergence is never silently
 replaced by a previous solution or hidden through NaN coercion. The standard
-policy preserves the backend's returned residual and measurements for
+policy preserves the network's returned residual and measurements for
 diagnostics, exposes an always-applicable named failure constraint, adds one
 finite failure cost, terminates the episode, and marks physics-dependent
 network constraints and KPIs inapplicable for that transition. It does not
 cache or reuse an undeclared earlier iterate. Non-finite output is always a
 failed step, and evaluation reports failure counts plus KPI applicability.
 
-Initial backends should be:
+Initial networks should be:
 
-- `CopperPlateBackend` for HEMS/no-network experiments;
-- the current JAX distribution power-flow backend;
-- the current transmission-distribution backend when its output contract is
+- `CopperPlateNetwork` for HEMS/no-network experiments;
+- the current JAX distribution power-flow network;
+- the current transmission-distribution network when its output contract is
   aligned.
 
-The backend protocol is a construction boundary. It does not require dynamic
+The network protocol is a construction boundary. It does not require dynamic
 dispatch inside each compiled step.
 
 ### 6. Algorithm and policy contract
@@ -943,7 +944,7 @@ learner applies its explicitly declared agent/output scalarisation.
 Differentiability is a tested capability, not an implication of using JAX. A
 `DifferentiabilitySignature` identifies the exact environment class and method
 sources, compatibility logic when present, device kernels and static modes,
-continuous action mapping, backend, dtype, certified parameter domain, and
+continuous action mapping, network, dtype, certified parameter domain, and
 supported derivative directions. The report also records known non-smooth
 operations and excluded variables. Any custom environment method, device mode,
 action mapping, or parameter domain outside that signature is pending or
@@ -958,10 +959,10 @@ The initial certification scope is deliberately narrow:
 
 | Environment path | Certification scope | Status |
 | --- | --- | --- |
-| exact `HEMS-v0 + CopperPlateBackend` differentiability signature | fixed-length action VJPs to cumulative reward and every signed continuous constraint margin; one policy integration test is reported separately | Phase 3 `action-v2` recertification; the Phase 0 baseline was `action-v1` over `BlockNetworkSimple`, and backend changes never inherit it |
+| exact `HEMS-v0 + CopperPlateNetwork` differentiability signature | fixed-length action VJPs to cumulative reward and every signed continuous constraint margin; one policy integration test is reported separately | Phase 3 `action-v2` recertification; the Phase 0 baseline was `action-v1` over `BlockNetworkSimple`, and network changes never inherit it |
 | distribution-network environment | no differentiability claim yet | pending certification |
 | transmission-distribution environment | no differentiability claim yet | pending certification |
-| new device or network backend | inherits no certification automatically | pending its own capability report |
+| new device or network block | inherits no certification automatically | pending its own capability report |
 
 For HEMS, the certification fixture must include the passive demand and solar
 blocks plus representative battery, heat-pump, and generator dynamics. Episode
@@ -973,9 +974,9 @@ signature and tests. A separate algorithm-integration test differentiates a
 small policy through `jax.lax.scan`; changing that policy does not invalidate
 the environment certificate.
 
-Network backends expose a small build-time differentiability report with
+Network blocks expose a small build-time differentiability report with
 capabilities such as action/input gradients, selected parameter gradients, and
-reverse-mode support. A power-flow backend may later qualify through fixed
+reverse-mode support. A power-flow network may later qualify through fixed
 iterations, implicit differentiation, or an explicit `custom_vjp`; a dynamic
 convergence loop, non-JAX solver, host callback, silent previous-solution
 fallback, or non-finite coercion cannot be certified without a declared
@@ -998,15 +999,15 @@ Certification tests must include:
 The run metadata records the environment's certification identifier and the
 actual differentiability capabilities used by the algorithm. The experiment
 builder rejects a differentiable algorithm before compilation by default when
-the resolved environment, device set, backend, or requested derivative direction
+the resolved environment, device set, network, or requested derivative direction
 is not certified. Researchers may explicitly opt into an uncertified local
 prototype, but its run is labelled `differentiability_status: experimental`
 and cannot be presented as a certified benchmark result.
 
 Certification is versioned against the resolved transition, device catalog,
-task logic, and backend implementation. A material change to any of them makes
+task logic, and network implementation. A material change to any of them makes
 the previous report stale until its gradient suite passes again; moving HEMS
-behind `CopperPlateBackend` therefore preserves no certification merely by
+behind `CopperPlateNetwork` therefore preserves no certification merely by
 claiming numerical equivalence.
 
 ### 8. Unified runner
@@ -1078,7 +1079,7 @@ At minimum, metadata records:
 
 - SAGEflex version and source commit;
 - whether the source tree was dirty, plus the captured tracked patch;
-- module, qualified name, and source hash for custom logic, devices, backends,
+- module, qualified name, and source hash for custom logic, devices, networks,
   and algorithms;
 - Python, JAX, jaxlib, backend, and device information;
 - lockfile/environment hash plus installed numerical dependency deviations;
@@ -1327,7 +1328,7 @@ A benchmark is more than an environment name. A small versioned
 version. It does not parse or duplicate topology, device, task, or data fields.
 After resolution, its recorded identity includes:
 
-- topology and network backend version;
+- topology and network block version;
 - agent/device composition and task-logic version;
 - portable dataset content identity and explicit train/validation/test episode
   IDs;
@@ -1391,10 +1392,10 @@ reason or a boundary fix.
 | New passive device | one device module/catalog entry, optional manifest signal declaration, tests/docs | environment subclasses, algorithms, evaluator |
 | New scalar-action controllable device | one device module/catalog entry, action/constraint metadata, tests/docs | runner, each network environment, each trainer |
 | First new action shape (for example inverter P/Q) | action-layout ADR/prototype plus affected policy contract and tests | no claim of zero core changes until the new contract is accepted |
-| New network backend | one backend module, one explicit mapping entry, contract tests | devices, algorithms, data loader |
+| New network block | one network module, one explicit mapping entry, contract tests | devices, algorithms, data loader |
 | New algorithm | one algorithm module/package, one mapping entry, tests/docs | train CLI, evaluator, artifact naming |
 | New differentiable algorithm | one algorithm module/package plus declared derivative requirements and tests | environment core when an existing certified capability suffices |
-| Certify an additional environment/backend | capability report plus gradient/numerical/failure tests | unrelated algorithms, data loader, runner |
+| Certify an additional environment/network | capability report plus gradient/numerical/failure tests | unrelated algorithms, data loader, runner |
 | New dataset | manifest plus CSV source files; NPY remains generated cache | Python runtime code when existing signals suffice |
 | New visualization | one visualization module consuming standard telemetry | environment hot path, algorithms |
 | New sweep strategy or tracking sink | one orchestration/logging adapter plus artifact tests | learners, environment hot path, evaluation semantics |
@@ -1421,7 +1422,7 @@ src/sageflex/
     device_catalog.py         explicit device and constraint metadata
     env_blocks.py             coherent typed device physics blocks
     networks/
-      api.py                  NetworkBackend and NetworkStep
+      api.py                  NetworkBlock and NetworkStep
       copper_plate.py
       distribution.py
       transmission_distribution.py
@@ -1514,7 +1515,7 @@ Deliverables:
    representative controllable
    devices. Certify action VJPs to cumulative reward and every signed continuous
    constraint margin, and separately test one policy integration. Mark
-   distribution, transmission-distribution, and all other backend combinations
+   distribution, transmission-distribution, and all other network combinations
    as pending certification.
 
 Acceptance:
@@ -1611,7 +1612,7 @@ Acceptance:
 **Status:** complete and independently reviewed on 2026-08-01. Profiles now
 compile from device-owned schemas into exact immutable plans, device execution
 uses catalogued exact-size batches, and HEMS/distribution/coupled grids share a
-typed backend result contract. The state-layout spike retained the frozen exact
+typed network result contract. The state-layout spike retained the frozen exact
 tree, HEMS was recertified as `hems-copper-plate/action-v2`, and strict float32
 input, reduction, normalization, and successful-output domains fail at build
 time. Final verification reported 914 unit tests, all six GPU-executed tutorial
@@ -1631,12 +1632,12 @@ Deliverables:
 3. In a separate PR series, let each data-backed agent/device specification
    provide one immutable `ProfileSchema` and compile it into a static
    `ResolvedProfilePlan`; remove global hard-coded profile group/unit tables.
-4. In another PR series, introduce `NetworkBackend` and `NetworkStep`.
-5. Express HEMS as the copper-plate backend rather than a separate transition
+4. In another PR series, introduce `NetworkBlock` and `NetworkStep`.
+5. Express HEMS as the copper-plate network rather than a separate transition
    architecture.
 6. Move distribution and transmission-distribution network stepping behind the
    same result contract.
-7. Add one intentionally small example device and one small network backend as
+7. Add one intentionally small example device and one small network block as
    executable extension tests.
 
 Acceptance:
@@ -1644,20 +1645,20 @@ Acceptance:
 - a new device within the accepted state and scalar-action contracts changes no
   trainer, evaluator, or network environment shell;
 - a new data-backed device adds its profile schema in one authoritative place;
-- a new backend changes no device or algorithm code;
-- device injection signs and units are stated at the backend boundary;
-- no backend performs Python discovery during `step`;
-- extracting HEMS into `CopperPlateBackend` reruns and versions the HEMS
+- a new network changes no device or algorithm code;
+- device injection signs and units are stated at the network boundary;
+- no network performs Python discovery during `step`;
+- extracting HEMS into `CopperPlateNetwork` reruns and versions the HEMS
   differentiability certification instead of inheriting it by assumption;
 - forced convergence failure and non-finite solver tests exercise the declared
   termination, penalty, diagnostic, and KPI-denominator policy;
 - exact-size typed batching and no-padding memory properties remain intact;
 - unsafe device, owner, local-cost, named-constraint, reactive-power, and
-  backend-input reductions are rejected at startup from explicit float32 bounds;
-- every backend declares finite successful-output bounds for substation power
+  network-input reductions are rejected at startup from explicit float32 bounds;
+- every network declares finite successful-output bounds for substation power
   and physical measurements, and environment shells independently turn an
   out-of-domain output into the documented solver-failure path;
-- each independent state, profile, and backend PR reports compile time,
+- each independent state, profile, and network PR reports compile time,
   steady-state throughput, host/device peak memory, and transfers against Phase
   0; no metric regresses more than 5% without a documented scientific reason.
 
@@ -1844,7 +1845,7 @@ valid 2325 × 600 `learning.png`.
 All ten tutorials execute in reduced CI mode in 227.30 seconds with the NVIDIA
 RTX PRO 5000 Blackwell exposed. This includes real customization training, HEMS
 reward/raw-margin gradients, a validation-selected sweep with isolated local
-artifacts, and executable backend and algorithm extensions. The full CPU suite
+artifacts, and executable network and algorithm extensions. The full CPU suite
 reports 1,264 passing tests in 424.11 seconds and 82% coverage; a separate GPU
 run reports 26
 passing HEMS certificate/learner tests, the CLI GPU smoke completes, Sphinx
@@ -1909,7 +1910,7 @@ Deliverables:
 
 1. A landing-page quickstart that trains a real small policy and shows the
    resulting behavior, not only installation commands.
-2. Progressive tutorials for configs, task logic, devices, backends,
+2. Progressive tutorials for configs, task logic, devices, networks,
    algorithms, datasets, evaluation, and reproducibility.
 3. A benchmark table with hardware, versions, compile time, throughput, memory,
    and exact command lines.
@@ -1954,7 +1955,7 @@ be deliberately small:
    moving files.
 5. **Remove the incompatible JaxMARL inheritance.** Add adapter tests only if an
    adapter has an active user.
-6. **Extract `NetworkBackend`.** Copper plate first, then distribution, then
+6. **Extract `NetworkBlock`.** Copper plate first, then distribution, then
    transmission-distribution.
 7. **Introduce algorithm entries and policies.** IPPO first; use it to simplify
    evaluation before adapting primal-dual MARL.
@@ -1978,7 +1979,7 @@ known.
 - environment reset and step preserve pytree, shape, and dtype contracts;
 - passive and controllable device ordering is deterministic;
 - device-to-agent accounting preserves power sign and units;
-- network backends return the same named result fields;
+- network blocks return the same named result fields;
 - algorithm entries can train, checkpoint, load a policy, and evaluate;
 - differentiable algorithms declare required derivative directions, and the
   builder accepts certified HEMS combinations while rejecting pending ones;
@@ -2039,7 +2040,7 @@ Examples that deserve ADRs:
 
 - the SAGEflex environment transition contract;
 - public multi-agent container representation;
-- network backend result contract;
+- network block result contract;
 - run artifact schema;
 - checkpoint versioning;
 - differentiability certification scope and derivative rules for a new network
@@ -2067,7 +2068,7 @@ The exact commit may change, but the roadmap should converge on these outcomes:
 | duplicate unreferenced three-phase JAX power-flow implementation | retain one authoritative numerical kernel |
 | algorithm-specific branches in train/test/config loader | replace with `AlgorithmEntry` lookup |
 | evaluator reconstruction of trainer networks | replace with saved policy loading contract |
-| network-specific environment shells | reduce to backend selection where transition structure is shared |
+| network-specific environment shells | reduce to network selection where transition structure is shared |
 | mutable config fields holding providers/derived dimensions | move to resolved/runtime types |
 | checkpoint-only artifact naming logic | replace with a versioned run bundle |
 | v0.1 runtime-adjacent data path | isolate as migration tool or remove |
@@ -2091,12 +2092,12 @@ following are true:
 2. The core owns an honest JAX-native environment protocol and uses external
    ecosystem APIs only through adapters.
 3. Devices run in exact-size typed batches and network physics is selected by a
-   first-class backend without per-step discovery.
+   first-class network without per-step discovery.
 4. Task logic remains replaceable through direct pure functions.
 5. Algorithms expose compiled learner chunks and policy-loading entries, and
    the runner/evaluator have no algorithm-specific branches.
 6. HEMS has an executable, versioned differentiability certification for
-   reward and signed constraint margins; every other environment/backend is
+   reward and signed constraint margins; every other environment/network is
    clearly certified or pending rather than inheriting the claim from JAX.
 7. Every run is a versioned, self-describing artifact with raw metrics and data
    identity.
@@ -2106,7 +2107,7 @@ following are true:
 9. The normal runtime has one strict data path and no legacy fallback.
 10. The largest modules have been split along real responsibility boundaries,
    without fragmenting coherent numerical kernels.
-11. New-device, new-backend, new-algorithm, differentiable-HEMS, sweep, and
+11. New-device, new-network, new-algorithm, differentiable-HEMS, sweep, and
     custom-task tutorials pass in CI.
 12. Numerical correctness, gradient correctness, compilation cost,
     steady-state throughput, and

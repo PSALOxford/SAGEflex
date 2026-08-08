@@ -79,14 +79,16 @@ The following are the supported entry points in the current source tree:
   `StateTelemetry`, and `ProfileTelemetry` from
   `sageflex.envs`;
   `ProfileSchema`, `ProfileSignal`, `ProfileRequirement`, and
-  `ResolvedProfilePlan` from `sageflex.data`; and `NetworkBackend`,
+  `ResolvedProfilePlan` from `sageflex.data`; and `NetworkBlock`,
   `NetworkNumericBounds`, `NetworkStep`, and `SolverStatus` from
-  `sageflex.envs`. They use exact shapes and reject malformed device results,
+  `sageflex.envs`, plus `validate_meter_injections` from
+  `sageflex.envs.tools`. They use exact shapes and reject malformed device
+  results,
   profile steps, and meter injections
   instead of coercing them. Every custom device returns exact float32
   construction bounds through `numeric_bounds()` so meter, local-cost, and
   named violation reductions that could overflow are rejected before tracing.
-  Every network backend also declares a finite float32
+  Every network block also declares a finite float32
   `injection_component_abs_limit` covering each meter and aggregate P/Q input,
   plus experiment-specific successful substation P/Q, voltage, current, and
   line-flow component bounds through `numeric_bounds()`.
@@ -147,8 +149,8 @@ an environment-only test needs explicit lifecycle control.
   are public; low-level orchestration callbacks are provisional.
 - Direct environment-only lifecycle management around `make_env`.
 - Telemetry dictionaries, evaluation helpers, and visualization payloads.
-- Concrete network implementations, backend measurement pytrees, and solver
-  diagnostics. The small `NetworkBackend`/`NetworkStep` boundary itself is
+- Concrete network implementations, network measurement pytrees, and solver
+  diagnostics. The small `NetworkBlock`/`NetworkStep` boundary itself is
   stable.
 
 These surfaces are intended for research extension, but their exact signatures
