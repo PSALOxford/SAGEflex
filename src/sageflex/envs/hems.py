@@ -1,12 +1,11 @@
-"""
-Grouped-agent HEMS environment.
+"""Grouped-agent HEMS environment.
 
-This is the lightweight specialisation of ``DistNetEnv``.
-Most grouped-agent plumbing is inherited unchanged; HEMS mainly customizes:
-- the network block (simple substation-capacity physics)
-- the global constraint namespace (``substation`` instead of ``voltage``)
-- the network/accounting part of ``step``
+HEMS is a **sibling** of the distribution and coupled environments, not a
+specialisation of either. All three inherit the readable RL formulation from
+:class:`~sageflex.envs.grid_env.GridEnv` and define their own network model.
 """
+
+from __future__ import annotations
 
 from typing import Any
 
@@ -16,28 +15,28 @@ from flax import struct
 import numpy as np
 
 from ..data.providers import BaseEpisodeProvider
-from .distnet_env import DistNetEnv, State
-from .numerics import (
-    float32_division_upper_bound as _float32_division_upper_bound,
-    float32_reduction_upper_bound as _float32_reduction_bound,
-)
+from .differentiability import hems_differentiability_signature
+from .grid_env import GridEnv, State
 from .logic import (
     DEFAULT_ENV_LOGIC,
     EnvLogic,
     NetworkOutput,
     NetworkStateUpdate,
 )
-from .networks.api import NetworkBackend, NetworkStep
-from .networks.copper_plate import (
-    CopperPlateBackend,
-    CopperPlateMeasurements,
-)
 from .networks.api import (
+    NetworkBackend,
+    NetworkStep,
     require_normal_float32,
     require_non_negative_float,
     require_positive_float,
 )
-from .differentiability import hems_differentiability_signature
+from .numerics import (
+    float32_division_upper_bound as _float32_division_upper_bound,
+    float32_reduction_upper_bound as _float32_reduction_bound,
+)
+
+
+__all__ = ("HEMS", "EnvParams", "State")
 
 
 @struct.dataclass
@@ -53,24 +52,26 @@ class EnvParams:
     solver_failure_penalty: float = 1.0
 
 
-class HEMS(DistNetEnv):
+class HEMS(GridEnv):
+    """Grouped-agent HEMS with simple aggregate network constraints.
+
+    ``GridEnv`` exposes the shared state, actions, observation, costs,
+    constraints, rewards, and transition. This class defines HEMS physics.
+
+    Most users only need to touch:
+    - ``agent_configs`` to decide which devices each home owns
+    - ``env_params.substation_cap`` and ``substation_cap_reverse``
+    - ``mode`` to choose the provider's train or test split
     """
-    Grouped-agent HEMS with simple aggregate network constraints.
 
-    If you already understand ``DistNetEnv``, read this file as the delta:
-    it keeps the same grouped-agent device execution path and mainly swaps in a
-    simpler network model and a different global constraint name.
-    """
-
-    # --- HEMS-specific configuration hooks ----------------------------------
-
-    @staticmethod
-    def _resolve_capacity_scaler(
+    def _resolve_env_params(
+        self,
         env_params: EnvParams,
         network_name: str,
-        num_devices: int,
     ) -> EnvParams:
-        del network_name, num_devices
+        """Resolve device scaling before the typed device batches are built."""
+        del network_name
+        env_params = self._validate_grid_params(env_params)
         capacity_scaler = (
             1.0
             if env_params.capacity_scaler is None
@@ -96,14 +97,7 @@ class HEMS(DistNetEnv):
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network_backend: NetworkBackend | None = None,
     ):
-        """
-        Build the grouped-agent HEMS variant.
-
-        Most users only need to touch:
-        - ``agent_configs`` to decide which devices each home owns
-        - ``env_params.substation_cap`` and ``substation_cap_reverse``
-        - ``mode`` to choose the provider's train or test split
-        """
+        """Build the grouped-agent HEMS variant."""
         super().__init__(
             agent_configs=agent_configs,
             hours=hours,
@@ -123,16 +117,25 @@ class HEMS(DistNetEnv):
             expected_environment_type=HEMS,
         )
 
-    def _network_definition(
+    def build_network(
         self,
+        *,
         network_name: str,
         network_seed: int,
         hours: int,
         dt: float,
         env_params: EnvParams,
-    ) -> tuple[type[CopperPlateBackend], dict[str, float | int]]:
-        """Define the aggregate HEMS copper-plate backend."""
+        network_backend: NetworkBackend | None,
+    ) -> None:
+        """Build the copper plate and its two explicit global constraints."""
+        from .networks.copper_plate import CopperPlateBackend
+
         del network_name, network_seed, hours, dt
+        self.global_constraint_names = ["substation", "network_failure"]
+        self.global_constraint_original_names = {
+            "substation": "substation_kW",
+            "network_failure": "network_failure_flag",
+        }
         substation_cap = require_non_negative_float(
             env_params.substation_cap,
             "substation_cap",
@@ -141,38 +144,26 @@ class HEMS(DistNetEnv):
             env_params.substation_cap_reverse,
             "substation_cap_reverse",
         )
-        network_kwargs = {
-            "num_meters": self.num_agents,
-            "substation_cap_kW": substation_cap * env_params.capacity_scaler,
-            "substation_reverse_cap_kW": (
-                substation_reverse_cap * env_params.capacity_scaler
-            ),
-        }
-        return CopperPlateBackend, network_kwargs
-
-    def _configure_global_constraint_interface(self) -> None:
-        """Publish the HEMS-specific aggregate-capacity constraint names."""
-        self.global_constraint_names = ["substation", "network_failure"]
-        self.global_constraint_original_names = {
-            "substation": "substation_kW",
-            "network_failure": "network_failure_flag",
-        }
-
-    def _validate_network_constraint_normalisations(self) -> None:
-        """Build the finite scalar used by the substation constraint."""
-        backend = self.network_backend
-        required_capacities = (
-            "substation_cap_kW",
-            "substation_reverse_cap_kW",
-        )
-        if any(not hasattr(backend, name) for name in required_capacities):
+        if network_backend is None:
+            network_backend = CopperPlateBackend.create(
+                num_meters=self.num_agents,
+                substation_cap_kW=(
+                    substation_cap * env_params.capacity_scaler
+                ),
+                substation_reverse_cap_kW=(
+                    substation_reverse_cap * env_params.capacity_scaler
+                ),
+            )
+        self.set_network_backend(network_backend)
+        required_capacities = ("substation_cap_kW", "substation_reverse_cap_kW")
+        if any(not hasattr(network_backend, name) for name in required_capacities):
             raise TypeError(
                 "HEMS default logic requires a backend with finite "
                 "substation_cap_kW and substation_reverse_cap_kW values."
             )
         cap_scale = max(
-            backend.substation_cap_kW,
-            backend.substation_reverse_cap_kW,
+            network_backend.substation_cap_kW,
+            network_backend.substation_reverse_cap_kW,
             1.0e-6,
         )
         normalisation = require_normal_float32(
@@ -188,8 +179,8 @@ class HEMS(DistNetEnv):
                 [
                     self.network_numeric_bounds.substation_p_abs_kW,
                     max(
-                        backend.substation_cap_kW,
-                        backend.substation_reverse_cap_kW,
+                        network_backend.substation_cap_kW,
+                        network_backend.substation_reverse_cap_kW,
                     ),
                 ],
                 dtype=np.float32,
@@ -208,8 +199,13 @@ class HEMS(DistNetEnv):
                 "finite in float32."
             ) from exc
 
-    def standard_network_output(self, backend_step: NetworkStep) -> NetworkOutput:
+    def interpret_network_step(
+        self,
+        backend_step: NetworkStep,
+    ) -> NetworkOutput:
         """Apply the HEMS capacity constraint to a copper-plate solve."""
+        from .networks.copper_plate import CopperPlateMeasurements
+
         if not isinstance(backend_step.measurements, CopperPlateMeasurements):
             raise TypeError(
                 "HEMS default logic requires CopperPlateMeasurements."
@@ -226,8 +222,9 @@ class HEMS(DistNetEnv):
         ).astype(jnp.float32)
         normalisation = self.substation_constraint_normalisation
         converged = backend_step.status.converged
-        failure_violation = jnp.logical_not(converged).astype(jnp.float32)
-        failure_margin = jnp.where(converged, -1.0, 1.0).astype(jnp.float32)
+        failure_violation, failure_margin = self._solver_failure_constraint(
+            converged
+        )
         dtype = jnp.float32
         v_const = jnp.asarray(1.0, dtype=dtype)
         return NetworkOutput(
@@ -244,9 +241,7 @@ class HEMS(DistNetEnv):
                     jnp.abs(substation_power), dtype=dtype
                 ),
             ),
-            voltage_observation=jnp.ones(
-                (self.num_devices,), dtype=dtype
-            ),
+            voltage_observation=jnp.ones((self.num_devices,), dtype=dtype),
             normalised_constraints={
                 "substation": jnp.asarray(
                     raw_violation / normalisation, dtype=dtype
@@ -254,23 +249,17 @@ class HEMS(DistNetEnv):
                 "network_failure": failure_violation,
             },
             raw_constraints={
-                "substation_kW": jnp.asarray(
-                    raw_violation, dtype=dtype
-                ),
+                "substation_kW": jnp.asarray(raw_violation, dtype=dtype),
                 "network_failure_flag": failure_violation,
             },
             normalised_constraint_margins={
                 "substation": jnp.asarray(
-                    raw_margin / normalisation,
-                    dtype=dtype,
+                    raw_margin / normalisation, dtype=dtype
                 ),
                 "network_failure": failure_margin,
             },
             raw_constraint_margins={
-                "substation_kW": jnp.asarray(
-                    raw_margin,
-                    dtype=dtype,
-                ),
+                "substation_kW": jnp.asarray(raw_margin, dtype=dtype),
                 "network_failure_flag": failure_margin,
             },
             constraint_applicability={

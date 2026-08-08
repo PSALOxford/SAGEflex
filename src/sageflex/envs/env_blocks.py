@@ -1,3 +1,5 @@
+"""Typed device physics blocks used by grid environment execution."""
+
 from dataclasses import dataclass
 import math
 from numbers import Real

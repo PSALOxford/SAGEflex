@@ -109,6 +109,36 @@ def _accounting_with_user_reward(
     return standard._replace(rewards=rewards.astype(jnp.float32))
 
 
+def _rewards_with_user_state(
+    env,
+    previous_state,
+    actions,
+    device_step,
+    agent_metrics,
+    network_step,
+    next_state,
+    costs,
+    constraints,
+):
+    del (
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        costs,
+        constraints,
+    )
+    values = (
+        next_state.user_state["action_sum"]
+        + jnp.asarray(10.0, dtype=jnp.float32)
+    )
+    return {
+        agent: values[index]
+        for index, agent in enumerate(env.agents)
+    }
+
+
 def _terminate_after_two_user_steps(env, previous_state, next_state, accounting):
     del env, previous_state, accounting
     return next_state.user_state["step_count"] >= 2
@@ -258,14 +288,29 @@ def _assert_inactive_policy_inputs_are_zero(policy_inputs) -> None:
             np.testing.assert_array_equal(values, np.zeros_like(values))
 
 
-def _custom_env(env_logic=CUSTOM_LOGIC) -> HEMS:
+class _DirectHookHEMS(HEMS):
+    """Exercise the research-facing class hooks without an EnvLogic bundle."""
+
+    agent_spec = DEFAULT_ENV_LOGIC.agent_spec
+    device_specs = DEFAULT_ENV_LOGIC.device_specs
+    initial_user_state = _init_user_state
+    update_user_state = _update_user_state
+    apply_actions = _quarter_scale_actions
+    observe = _observation_with_action_sum
+    rewards = _rewards_with_user_state
+    termination = _terminate_after_two_user_steps
+    telemetry_schema = _telemetry_schema_with_action_sum
+    telemetry = _telemetry_with_action_sum
+
+
+def _custom_env(env_logic=CUSTOM_LOGIC, env_cls=HEMS) -> HEMS:
     configs = [
         {
             "agent_name": "home",
             "devices": [_battery_cfg(device_name="battery")],
         }
     ]
-    return HEMS(
+    return env_cls(
         agent_configs=configs,
         hours=4,
         dt=1.0,
@@ -276,7 +321,8 @@ def _custom_env(env_logic=CUSTOM_LOGIC) -> HEMS:
 
 
 class _NoGlobalConstraintHEMS(HEMS):
-    def _configure_global_constraint_interface(self):
+    def build_network(self, **kwargs):
+        super().build_network(**kwargs)
         self.global_constraint_names = []
         self.global_constraint_original_names = {}
 
@@ -408,7 +454,7 @@ def _difference_action_mapping(env, actions):
 
 
 def test_components_compose_under_reset_step_and_telemetry_jit():
-    env = _custom_env()
+    env = _custom_env(DEFAULT_ENV_LOGIC, _DirectHookHEMS)
     first_episode_step = _episode_step(env.episode_provider, 0)
     next_episode_step = _episode_step(env.episode_provider, 1)
     state, time_step = env.reset(jax.random.PRNGKey(0), first_episode_step)

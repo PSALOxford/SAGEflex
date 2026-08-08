@@ -1,25 +1,102 @@
 # Custom environments
 
-This guide describes the composable runtime contract for custom SAGEflex
-experiments. Most experiments keep a built-in network shell and pass one
-immutable `EnvLogic`; they do not subclass an environment or reimplement its
-public `reset` and `step` methods.
+This guide describes the research-facing contract for custom SAGEflex
+environments. Grid-control research normally subclasses `GridEnv`, which shows
+the complete shared RL formulation in one file. `SAGEflexBase` is the lower
+execution/tool layer for a genuinely non-grid problem. Do not reimplement
+public `reset` and `step` unless the runtime protocol itself is the research
+subject.
 
 Data is validated and loaded before environment construction. Environments
 consume episode batches and must not open, resample, repair, or reinterpret
 CSV files.
 
-For a runnable baseline-versus-custom HEMS experiment, see
+For an existing function-bundle experiment, see
 [Tutorial 6: Composing Environment Logic](tutorials/06_training_tutorial_3.ipynb).
+`EnvLogic` remains supported for those configs, but direct class methods are the
+preferred authoring surface for new work.
 
-## Choose an environment shell
+## Read and modify the grid RL formulation
 
-Select the built-in network model with `env_name` and pass a logic bundle through
-`env_kwargs`:
+`GridEnv` exposes the problem in the order a researcher reads it:
+
+| RL concept | Class definition |
+| --- | --- |
+| state | `State`, `build_state` |
+| action | `define_action_spaces`, `apply_actions` |
+| observation | `observe` |
+| base network / physics | `build_network`, `interpret_network_step` |
+| physical/economic cost | `costs` |
+| constraint signals | `constraints` |
+| RL reward | `rewards` |
+| transition | `transition` |
+
+`SAGEflexBase` supplies provider ownership, layout, typed device execution,
+JIT, validation, horizon handling, and `TimeStep` construction. It deliberately
+does not choose rewards, costs, constraints, or a transition. `GridEnv` makes
+those choices as ordinary Python/JAX methods.
+
+The built-in hierarchy is:
+
+```text
+SAGEflexBase                    execution and validation tools
+└── GridEnv                     readable shared grid RL problem
+    ├── HEMS                    copper-plate physics
+    ├── DistNetEnv              distribution-feeder physics
+    └── TransDistNetEnv         coupled transmission/distribution physics
+```
+
+The three concrete environments inherit the formulation rather than each
+other. Each one has two network responsibilities: `build_network` constructs
+and scales the backend, while `interpret_network_step` translates one solve
+into state, observation, and constraint signals. Transmission-specific
+telemetry is the only additional hook. For example, reward shaping stays local
+and does not require a new task object:
 
 ```python
-from mypackage.my_env import MY_LOGIC
+from sageflex.envs.hems import HEMS
 
+
+class ReturnShapedHEMS(HEMS):
+    def rewards(
+        self,
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        next_state,
+        costs,
+        constraints,
+    ):
+        rewards = super().rewards(
+            previous_state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_step,
+            next_state,
+            costs,
+            constraints,
+        )
+        return {
+            agent: reward + my_shaping_term(next_state, agent)
+            for agent, reward in rewards.items()
+        }
+```
+
+`GridEnv.transition` visibly follows action → devices → agent
+aggregation → network → next state → costs/constraints/rewards → termination →
+observation. Experiment-only state belongs in `user_state`; a genuinely new
+physical state leaf requires a matching `State` and `build_state`. Horizon
+truncation, discount, shape checks, and `TimeStep` construction stay in
+`SAGEflexBase`.
+
+## Select the environment in a config
+
+Built-in environments are selected with `env_name`:
+
+```python
 config = dict(
     algorithm="ippo",
     constraint_regime="soft",
@@ -31,11 +108,7 @@ config = dict(
     validation_seeds=(),
     episode_length=96,
     data_storage="auto",
-    env_kwargs={
-        "hours": 24,
-        "dt": 0.25,
-        "env_logic": MY_LOGIC,
-    },
+    env_kwargs={"hours": 24, "dt": 0.25},
     profile_data={
         # This config lives in conf/, so ../data is repository-local data.
         "path": "../data/myenv",
@@ -80,10 +153,9 @@ built-in mapping. `network_name` then selects the topology used by that shell.
 Unknown environment names fail with the available names; they never fall back
 to `DistNetEnv`.
 
-Most research extensions should keep one of these shells and replace its
-`EnvLogic`. Adding a genuinely new built-in network shell requires
-an explicit entry in `sageflex.envs.registry.BUILTIN_ENVS`; importing a module
-has no registration side effect.
+Adding a named built-in or project-local environment requires an explicit entry
+in `sageflex.envs.registry.BUILTIN_ENVS`; importing a module has no registration
+side effect. Do not add automatic discovery or a fallback environment.
 
 ## Runtime construction and provider ownership
 
@@ -111,7 +183,10 @@ Context exit closes provider resources. A new network-shell constructor must
 accept and forward the explicit provider:
 
 ```python
-class MyEnv(DistNetEnv):
+from sageflex.envs import GridEnv
+
+
+class MyEnv(GridEnv):
     def __init__(self, agent_configs, *, episode_provider, **kwargs):
         super().__init__(
             agent_configs=agent_configs,
@@ -163,7 +238,7 @@ all `D` devices. Invalid values fail before JAX traces environment arithmetic.
 then carry only environment-produced state through the compiled rollout.
 
 `EnvState` is the fixed-shape simulation carry. Treat its concrete fields as
-provisional unless a custom `EnvLogic` hook explicitly needs them. `TimeStep`
+provisional unless a custom class method explicitly needs them. `TimeStep`
 is the public algorithm-facing value:
 
 | Field | Shape and dtype | Meaning |
@@ -191,7 +266,19 @@ beyond a truncated finite-data episode.
 This is an intentional pre-1.0 breaking change. The old `(observations, state)`
 reset result and five-value `step_env` result have no compatibility aliases.
 
-## Compose behavior with `EnvLogic`
+## Compatibility: compose behavior with `EnvLogic`
+
+Existing experiments may keep an immutable `EnvLogic` in `env_kwargs`. The
+built-in class methods invoke a bundle function only when that callback differs
+from `DEFAULT_ENV_LOGIC`, so old configs retain their exact behavior without
+hiding the default scientific path. New subclasses may declare `agent_spec`
+and `device_specs` directly as immutable class attributes; when absent, the
+values from `EnvLogic` remain the default catalogue.
+
+The `standard_*` names used below are legacy composition helpers grouped at the
+end of `GridEnv`; `standard_accounting` is the adapter from direct
+cost/constraint/reward methods to the old combined record. They are not part of
+the new researcher-facing authoring surface.
 
 The standard transition is a fixed, readable pipeline:
 
@@ -200,7 +287,7 @@ exact device batches
     -> network
     -> next exogenous values and provisional physical state
     -> user_state
-    -> accounting and authoritative reward
+    -> costs, constraints, and rewards
     -> termination
     -> observation
 ```
@@ -364,25 +451,21 @@ scatter-sum. `controllable_actions_to_device_buffer` places an exact
 These operations are expanded into ordinary JAX gather/scatter primitives when
 the environment is traced; they add no per-step Python dispatch.
 
-Accounting returns an `AccountingOutput`. Its `rewards` leaf is the objective
-used by the learners; the environment exposes its fixed cost and constraint
-schema as `TimeStep.costs` and `TimeStep.constraints`. Calling
-`env.standard_accounting(...)` and replacing the intended leaf is the smallest
-safe customization when the existing constraint interface is unchanged.
+`GridEnv.costs`, `constraints`, and `rewards` return the three public signal
+groups directly. The transition writes them to `TimeStep.costs`,
+`TimeStep.constraints`, and `TimeStep.rewards`. `AccountingOutput` is retained
+only to replay recorded `EnvLogic.accounting` callbacks; new subclasses should
+not use it as their authoring interface.
 
-`EnvLogic.transition` is the advanced escape hatch for research
-models whose order or state transition cannot use the standard pipeline. The
-custom function receives `(env, key, state, actions, next_episode_step)` and
-must return a complete `CoreTransition`. Its `EnvState` PyTree, leaf shapes, and
-leaf dtypes must remain fixed. Prefer the component hooks above when the
-standard pipeline is sufficient: a full transition also owns device/network
-execution, state construction, accounting, task termination, observations,
-typed costs and constraints, and the opaque `telemetry_context`. The environment
-still owns time progression, horizon truncation, discount, and construction of
-the public `TimeStep`; a custom hook cannot bypass that boundary. A custom
-transition does not need to construct the standard device/network
-`TransitionContext`, but it must also replace the telemetry builder when its
-context has a different structure.
+Override `transition` only when the model order cannot use the standard
+pipeline. It receives `(key, state, actions, next_episode_step)` and must return
+a complete `CoreTransition`. Its `EnvState` PyTree, leaf shapes, and leaf dtypes
+must remain fixed. A full transition owns device/network execution, state
+construction, costs, constraints, rewards, task termination, observations, and
+the opaque `telemetry_context`. The base still owns time
+progression, horizon truncation, discount, and construction of the public
+`TimeStep`; a custom method cannot bypass that boundary. Existing bundles may
+make the equivalent change through `EnvLogic.transition`.
 
 There is intentionally no plugin registry, behavior DSL, optional callback, or
 runtime fallback in this path. Each logic bundle is an explicit immutable Python
@@ -398,7 +481,7 @@ source fallback.
 ## Learner and telemetry boundary
 
 The bundled IPPO and primal-dual learners deliberately expose a narrower
-compiled-policy boundary than `EnvLogic`:
+compiled-policy boundary than the environment authoring surface:
 
 - every agent observation is rank-one `float32` and has the same length;
 - every agent action is a flat vector with the same length and distribution;
@@ -523,11 +606,12 @@ If a custom environment requires another time series, extend the exact schema,
 compact batch, and explicit block profile use together. Do not read an optional
 column or provide a runtime default.
 
-`EnvLogic.agent_spec` selects the agent-level schema passed to the provider and
-environment. The current provider and standard accounting require the canonical
-`import_price` and `export_price` signals; a custom task may add exact signals
-such as carbon intensity and consume them in its observation or accounting
-hook. Removing either tariff is not a supported fallback path.
+A `GridEnv` subclass may declare `agent_spec` and `device_specs` as immutable
+class attributes; an existing `EnvLogic` catalogue is the compatibility
+fallback. The built-in grid aggregation requires the canonical `import_price`
+and `export_price` signals. A custom environment may add exact signals such as
+carbon intensity and consume them directly in `observe`, `costs`, or `rewards`.
+Removing either tariff is not a supported fallback path.
 
 ## Physical accounting contract
 
@@ -550,8 +634,8 @@ standard net-demand observation reads only the built-in demand and solar schema
 leaves from `state.profile_values` and aggregates their exact target rows by
 owner. A custom passive type still contributes to meter accounting and the
 network through its device-step result, but it is not automatically included
-in that observation feature. Replace the `EnvLogic.observation` component when
-agents must observe its power or state.
+in that observation feature. Override `observe` when agents must observe its
+power or state.
 
 ## Add a device type
 
@@ -721,9 +805,9 @@ for configured device types; ordinary per-step constraints keep the default
 `terminal=False`.
 
 The canonical typed-device contract remains one scalar action per controllable
-device. `EnvLogic.action_spaces` and `map_actions` may expose a
-different flat agent-level policy interface, but `map_actions` must produce
-`float32 (D, 1)` for the standard device pipeline.
+device. `define_action_spaces` and `apply_actions` may expose a different flat
+agent-level policy interface, but `apply_actions` must produce `float32 (D, 1)`
+for the standard device pipeline.
 
 The standard transition always keeps float32 `(D,)` arrays named `soc`,
 `indoor_temp`, and `gen_p_prev`, even when the selected catalog omits one of
@@ -735,9 +819,9 @@ shell and transition model; it is never inferred at runtime.
 
 Device configs describe physics and local operating costs; they do not contain
 reward or penalty coefficients. Reward shaping belongs in
-`EnvLogic.accounting`, where costs and signed constraint margins are available
-without coupling task choices to device equations. Legacy device-level penalty
-keys are rejected as unknown config fields.
+`rewards`, which receives both costs and constraint values without coupling
+task choices to device equations. Legacy device-level penalty keys are rejected
+as unknown config fields.
 
 Similarly, a static block needs no dataset change. A new profile-backed type
 adds one immutable `ProfileSchema` to its `DeviceSpec`, which makes that group a
@@ -806,7 +890,7 @@ put mappings into the batch.
 
 A focused custom-environment suite should cover:
 
-1. factory construction with the selected `EnvLogic`;
+1. factory construction with the selected environment class;
 2. provider count and episode-length mismatches;
 3. exact compact batch groups, shapes, and dtypes;
 4. `shared=True` retaining one profile for several targets;

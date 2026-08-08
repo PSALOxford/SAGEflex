@@ -4,45 +4,24 @@ import ast
 from graphlib import TopologicalSorter
 from pathlib import Path
 
-from sageflex.envs.builder import EnvironmentBuilder
-from sageflex.envs.env_base import (
-    AgentStepMetrics,
-    BlockBatchSignature,
-    BlockLeafSignature,
-    DeviceStep,
-    EnvParams,
-    EpisodeStep,
-    SAGEflexBase,
+from sageflex.envs import GridEnv as PublicGridEnv
+from sageflex.envs import SAGEflexBase as PublicBase
+from sageflex.envs.builder import (
     STANDARD_PHYSICAL_STATE_FIELDS,
-    StepBuffers,
-    gather_profile_values,
+    EnvironmentBuilder,
 )
-from sageflex.envs.kernel import (
-    SAGEflexBase as KernelBase,
-    gather_profile_values as kernel_gather_profile_values,
-)
-from sageflex.envs.types import (
-    AgentStepMetrics as ProtocolAgentStepMetrics,
-    BlockBatchSignature as ProtocolBlockBatchSignature,
-    BlockLeafSignature as ProtocolBlockLeafSignature,
-    DeviceStep as ProtocolDeviceStep,
-    EnvParams as ProtocolEnvParams,
-    EpisodeStep as ProtocolEpisodeStep,
-    StepBuffers as ProtocolStepBuffers,
-)
+from sageflex.envs.distnet_env import DistNetEnv
+from sageflex.envs.env_base import SAGEflexBase, gather_profile_values
+from sageflex.envs.hems import HEMS
+from sageflex.envs.grid_env import GridEnv
+from sageflex.envs.trans_distnet_env import TransDistNetEnv
 
 
-def test_env_base_is_an_explicit_export_facade() -> None:
-    """The stable import surface contains aliases, not duplicate implementations."""
-    assert SAGEflexBase is KernelBase
-    assert gather_profile_values is kernel_gather_profile_values
-    assert AgentStepMetrics is ProtocolAgentStepMetrics
-    assert BlockBatchSignature is ProtocolBlockBatchSignature
-    assert BlockLeafSignature is ProtocolBlockLeafSignature
-    assert DeviceStep is ProtocolDeviceStep
-    assert EnvParams is ProtocolEnvParams
-    assert EpisodeStep is ProtocolEpisodeStep
-    assert StepBuffers is ProtocolStepBuffers
+def test_env_base_is_the_public_implementation() -> None:
+    """The public base points directly to the execution implementation."""
+    assert PublicBase is SAGEflexBase
+    assert PublicGridEnv is GridEnv
+    assert callable(gather_profile_values)
     assert STANDARD_PHYSICAL_STATE_FIELDS == (
         "soc",
         "indoor_temp",
@@ -50,9 +29,51 @@ def test_env_base_is_an_explicit_export_facade() -> None:
     )
 
 
-def test_jax_kernel_inherits_host_builder_once() -> None:
-    """Construction precedes the runtime kernel without a parallel class path."""
-    assert KernelBase.__bases__ == (EnvironmentBuilder,)
+def test_env_base_inherits_host_builder_once() -> None:
+    """Construction precedes execution without a parallel base-class path."""
+    assert SAGEflexBase.__bases__ == (EnvironmentBuilder,)
+
+
+def test_concrete_environments_are_sibling_grid_subclasses() -> None:
+    """Grid models share one readable formulation, not each other's physics."""
+    assert GridEnv.__bases__ == (SAGEflexBase,)
+    assert HEMS.__bases__ == (GridEnv,)
+    assert DistNetEnv.__bases__ == (GridEnv,)
+    assert TransDistNetEnv.__bases__ == (GridEnv,)
+    problem_methods = {
+        "initial_user_state",
+        "update_user_state",
+        "define_action_spaces",
+        "apply_actions",
+        "observe",
+        "build_network",
+        "interpret_network_step",
+        "costs",
+        "constraints",
+        "rewards",
+        "termination",
+        "transition",
+        "telemetry_schema",
+        "telemetry",
+    }
+    assert "State" in GridEnv.__dict__
+    assert problem_methods <= GridEnv.__dict__.keys()
+    assert {
+        "standard_action_spaces",
+        "standard_map_actions",
+        "standard_observation",
+        "standard_network_output",
+        "standard_termination",
+        "standard_transition",
+        "standard_telemetry_schema",
+        "standard_telemetry",
+    } <= GridEnv.__dict__.keys()
+    for env_type in (HEMS, DistNetEnv, TransDistNetEnv):
+        assert {
+            "build_network",
+            "interpret_network_step",
+        } <= env_type.__dict__.keys()
+        assert "standard_network_output" not in env_type.__dict__
 
 
 def test_environment_modules_form_an_acyclic_import_graph() -> None:

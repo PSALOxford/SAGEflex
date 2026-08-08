@@ -1,4 +1,15 @@
-"""Hierarchical transmission + distribution environment."""
+"""Hierarchical transmission + distribution environment.
+
+The distribution feeder is treated as a PV bus in the transmission network:
+only the feeder slack real power is injected into the transmission PF, while
+transmission-side Q at the connection bus is solved by the NR system.
+
+This environment is a **sibling** of
+:class:`~sageflex.envs.distnet_env.DistNetEnv`, not a subclass. It reuses the
+feeder equations by calling
+:mod:`sageflex.envs.feeder` with its own nested feeder backend,
+which is why no inheritance is needed to share them.
+"""
 
 from __future__ import annotations
 
@@ -10,7 +21,13 @@ from flax import struct
 import numpy as np
 
 from ..data.providers import BaseEpisodeProvider
-from .distnet_env import DistNetEnv, EnvParams as DistNetEnvParams
+from .differentiability import TRANSDISTNET_V0_DIFFERENTIABILITY
+from .feeder import (
+    interpret_feeder_step,
+    resolve_capacity_scaler,
+    voltage_constraint_scale,
+)
+from .grid_env import GridEnv, State
 from .logic import (
     DEFAULT_ENV_LOGIC,
     EnvLogic,
@@ -30,26 +47,44 @@ from .numerics import (
     float32_division_upper_bound as _float32_division_upper_bound,
     float32_reduction_upper_bound as _float32_reduction_bound,
 )
-from .differentiability import TRANSDISTNET_V0_DIFFERENTIABILITY
+
+
+__all__ = ("TransDistNetEnv", "EnvParams", "State")
 
 
 @struct.dataclass
-class EnvParams(DistNetEnvParams):
+class EnvParams:
     """Hierarchical network knobs."""
 
+    line_amp_limit: float = 300.0
+    v_min: float = 0.95
+    v_max: float = 1.05
+    capacity_scaler: float | None = None
+    solver_failure_penalty: float = 1.0
     transmission_v_min: float = 0.94
     transmission_v_max: float = 1.06
     transmission_line_mva_limit: float | None = None
 
 
-class TransDistNetEnv(DistNetEnv):
-    """
-    Distribution-first environment with an AC transmission solve.
+class TransDistNetEnv(GridEnv):
+    """Distribution-first environment with an AC transmission solve.
 
-    The distribution feeder is treated as a PV bus in the transmission network:
-    only the feeder slack real power is injected into the transmission PF, while
-    transmission-side Q at the connection bus is solved by the NR system.
+    ``GridEnv`` exposes the shared state, actions, observation, costs,
+    constraints, rewards, and transition. This class defines coupled physics.
     """
+
+    def _resolve_env_params(
+        self,
+        env_params: EnvParams,
+        network_name: str,
+    ) -> EnvParams:
+        """Resolve feeder scaling before the typed device batches are built."""
+        env_params = self._validate_grid_params(env_params)
+        return resolve_capacity_scaler(
+            env_params,
+            network_name,
+            self.num_controllable_devices,
+        )
 
     def __init__(
         self,
@@ -71,6 +106,7 @@ class TransDistNetEnv(DistNetEnv):
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network_backend: NetworkBackend | None = None,
     ):
+        """Validate the transmission knobs and build the coupled backend."""
         transmission_connection_bus = require_positive_integer(
             transmission_connection_bus,
             "transmission_connection_bus",
@@ -135,53 +171,21 @@ class TransDistNetEnv(DistNetEnv):
             self.transmission_tolerance = backend.transmission_tolerance
         self.differentiability_signature = TRANSDISTNET_V0_DIFFERENTIABILITY
 
-    def _network_definition(
+    def build_network(
         self,
+        *,
         network_name: str,
         network_seed: int,
         hours: int,
         dt: float,
         env_params: EnvParams,
-    ) -> tuple[type[TransmissionDistributionBackend], dict[str, Any]]:
-        """Build both solvers behind one typed backend boundary."""
+        network_backend: NetworkBackend | None,
+    ) -> None:
+        """Build the coupled grid and its four global constraints."""
         from .networks.transmission_distribution import (
             TransmissionDistributionBackend,
         )
 
-        _, distribution_kwargs = super()._network_definition(
-            network_name,
-            network_seed,
-            hours,
-            dt,
-            env_params,
-        )
-        return TransmissionDistributionBackend, {
-            "distribution_kwargs": distribution_kwargs,
-            "transmission_case": self.transmission_case,
-            "transmission_connection_bus": self.transmission_connection_bus,
-            "transmission_iterations": self.transmission_num_iterations,
-            "transmission_power_scale": self.transmission_power_scale,
-            "transmission_v_min": env_params.transmission_v_min,
-            "transmission_v_max": env_params.transmission_v_max,
-            "transmission_line_mva_limit": env_params.transmission_line_mva_limit,
-            "transmission_tolerance": self.transmission_tolerance,
-        }
-
-    def _distribution_physics(self) -> DistributionBackend:
-        from .networks.transmission_distribution import (
-            TransmissionDistributionBackend,
-        )
-
-        backend = self.network_backend
-        if not isinstance(backend, TransmissionDistributionBackend):
-            raise TypeError(
-                "TransDistNet default logic requires a "
-                "TransmissionDistributionBackend."
-            )
-        return backend.distribution
-
-    def _configure_global_constraint_interface(self) -> None:
-        """Publish the coupled distribution/transmission constraint names."""
         self.global_constraint_names = [
             "distribution_voltage",
             "transmission_voltage",
@@ -194,11 +198,40 @@ class TransDistNetEnv(DistNetEnv):
             "transmission_lineflow": "transmission_lineflow_mva",
             "network_failure": "network_failure_flag",
         }
-
-    def _validate_network_constraint_normalisations(self) -> None:
-        """Build finite distribution and transmission constraint scales."""
-        super()._validate_network_constraint_normalisations()
-        transmission = self.network_backend.transmission
+        if network_backend is None:
+            network_backend = TransmissionDistributionBackend.create(
+                distribution_kwargs={
+                    "network_name": network_name,
+                    "num_meters": self.num_agents,
+                    "seed": network_seed,
+                    "v_min": env_params.v_min,
+                    "v_max": env_params.v_max,
+                    "i_limit": env_params.line_amp_limit,
+                    "episode_length": int(round(hours / dt)),
+                    "meter_to_bus": self._meter_bus_assignments(),
+                    "pf_method": self.pf_method,
+                },
+                transmission_case=self.transmission_case,
+                transmission_connection_bus=self.transmission_connection_bus,
+                transmission_iterations=self.transmission_num_iterations,
+                transmission_power_scale=self.transmission_power_scale,
+                transmission_v_min=env_params.transmission_v_min,
+                transmission_v_max=env_params.transmission_v_max,
+                transmission_line_mva_limit=(
+                    env_params.transmission_line_mva_limit
+                ),
+                transmission_tolerance=self.transmission_tolerance,
+            )
+        if not isinstance(network_backend, TransmissionDistributionBackend):
+            raise TypeError(
+                "TransDistNetEnv requires a "
+                "TransmissionDistributionBackend."
+            )
+        self.set_network_backend(network_backend)
+        self.distribution_voltage_normalisation = voltage_constraint_scale(
+            self, network_backend.distribution
+        )
+        transmission = network_backend.transmission
         voltage_normalisation = require_normal_float32(
             (transmission.v_max - transmission.v_min)
             / 2.0
@@ -272,7 +305,10 @@ class TransDistNetEnv(DistNetEnv):
                 "the backend output domain."
             ) from exc
 
-    def standard_network_output(self, backend_step: NetworkStep) -> NetworkOutput:
+    def interpret_network_step(
+        self,
+        backend_step: NetworkStep,
+    ) -> NetworkOutput:
         """Interpret coupled measurements without exposing solver internals."""
         from .networks.transmission_distribution import (
             TransmissionDistributionMeasurements,
@@ -299,8 +335,13 @@ class TransDistNetEnv(DistNetEnv):
             measurements=measurements.distribution,
             status=measurements.distribution_status,
         )
-        distribution_output = DistNetEnv.standard_network_output(
-            self, distribution_step
+        # Reuse the feeder equations by passing the nested backend explicitly;
+        # no inheritance from DistNetEnv is involved.
+        distribution_output = interpret_feeder_step(
+            self,
+            distribution_step,
+            self.network_backend.distribution,
+            self.distribution_voltage_normalisation,
         )
         transmission = self.network_backend.transmission
         transmission_measurements = measurements.transmission
@@ -360,23 +401,17 @@ class TransDistNetEnv(DistNetEnv):
             status=backend_step.status.replace(converged=overall_converged),
             measurements=measurements,
         )
-        failure_violation = jnp.logical_not(overall_converged).astype(
-            jnp.float32
+        failure_violation, failure_margin = self._solver_failure_constraint(
+            overall_converged
         )
-        failure_margin = jnp.where(
-            overall_converged, -1.0, 1.0
-        ).astype(jnp.float32)
         constraint_voltage = transmission_measurements.bus_voltage_pu[
             transmission.voltage_constraint_idx
         ]
         lower_margin = jnp.max(transmission.v_min - constraint_voltage)
         upper_margin = jnp.max(constraint_voltage - transmission.v_max)
-        voltage_violation = jax.nn.relu(lower_margin) + jax.nn.relu(upper_margin)
-        voltage_margin = jnp.where(
-            voltage_violation > 0.0,
-            voltage_violation,
-            jnp.maximum(lower_margin, upper_margin),
-        ).astype(jnp.float32)
+        voltage_violation, voltage_margin = self._two_sided_constraint(
+            lower_margin, upper_margin
+        )
         voltage_den = self.transmission_voltage_normalisation
         max_line_mva = jnp.max(transmission_measurements.line_flow_MVA)
         line_margin = (max_line_mva - transmission.line_mva_limit).astype(
@@ -413,19 +448,21 @@ class TransDistNetEnv(DistNetEnv):
                 "network_failure_flag": failure_violation,
             },
             normalised_constraint_margins={
-                "distribution_voltage": distribution_output.normalised_constraint_margins[
-                    "voltage"
-                ],
+                "distribution_voltage": (
+                    distribution_output.normalised_constraint_margins["voltage"]
+                ),
                 "transmission_voltage": (voltage_margin / voltage_den).astype(
                     jnp.float32
                 ),
-                "transmission_lineflow": (line_margin / line_den).astype(jnp.float32),
+                "transmission_lineflow": (line_margin / line_den).astype(
+                    jnp.float32
+                ),
                 "network_failure": failure_margin,
             },
             raw_constraint_margins={
-                "distribution_voltage_pu": distribution_output.raw_constraint_margins[
-                    "voltage_pu"
-                ],
+                "distribution_voltage_pu": (
+                    distribution_output.raw_constraint_margins["voltage_pu"]
+                ),
                 "transmission_voltage_pu": voltage_margin,
                 "transmission_lineflow_mva": line_margin,
                 "network_failure_flag": failure_margin,
@@ -476,29 +513,17 @@ class TransDistNetEnv(DistNetEnv):
         """Declare transmission diagnostics kept out of training TimeSteps."""
         return (
             TelemetryField("distribution_slack_p_kW", (), "kW"),
-            TelemetryField(
-                "distribution_solver_converged", (), "bool", "bool"
-            ),
-            TelemetryField(
-                "distribution_solver_residual", (), "solver residual"
-            ),
+            TelemetryField("distribution_solver_converged", (), "bool", "bool"),
+            TelemetryField("distribution_solver_residual", (), "solver residual"),
             TelemetryField(
                 "distribution_solver_iterations", (), "count", "int32"
             ),
-            TelemetryField(
-                "transmission_solver_converged", (), "bool", "bool"
-            ),
-            TelemetryField(
-                "transmission_solver_residual", (), "solver residual"
-            ),
+            TelemetryField("transmission_solver_converged", (), "bool", "bool"),
+            TelemetryField("transmission_solver_residual", (), "solver residual"),
             TelemetryField(
                 "transmission_solver_iterations", (), "count", "int32"
             ),
             TelemetryField("transmission_lineflow_actual_MVA", (), "MVA"),
-            TelemetryField(
-                "transmission_constraint_voltage_min_pu", (), "pu"
-            ),
-            TelemetryField(
-                "transmission_constraint_voltage_max_pu", (), "pu"
-            ),
+            TelemetryField("transmission_constraint_voltage_min_pu", (), "pu"),
+            TelemetryField("transmission_constraint_voltage_max_pu", (), "pu"),
         )

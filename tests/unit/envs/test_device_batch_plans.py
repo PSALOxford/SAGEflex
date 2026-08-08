@@ -802,7 +802,7 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     actions = {"home": jnp.asarray([1.0, 1.0, -1.0], dtype=jnp.float32)}
 
     device_step = env._step_devices(state, actions)
-    metrics = env._aggregate_agent_step(state, device_step.buffers)
+    metrics = env._aggregate_agent_metrics(state, device_step.buffers)
     action_batch = env._agent_actions_to_device_actions(actions)
     # Reconstruct violation buffers directly from the authoritative signed
     # margins, independently of the coordinator's aggregation path.
@@ -975,9 +975,9 @@ def test_multi_agent_actions_and_observation_rows_follow_configured_control_orde
             jnp.zeros((10,), dtype=jnp.float32).at[1].set(1.0).at[8].set(4.0)
         ),
     )
-    observations = env.get_obs(
+    observations = env._validated_observations(
         state,
-        voltage_obs=jnp.ones((10,), dtype=jnp.float32),
+        voltage_observation=jnp.ones((10,), dtype=jnp.float32),
     )
     rows_a = observations["home_a"].reshape(3, 8)
     rows_b = observations["home_b"].reshape(3, 8)

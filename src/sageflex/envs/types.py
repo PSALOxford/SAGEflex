@@ -28,11 +28,6 @@ ProfileValues: TypeAlias = FrozenDict[
 ]
 
 
-@struct.dataclass
-class EnvParams:
-    """Base environment parameters for direct ``SAGEflexBase`` construction."""
-
-
 class StepBuffers(NamedTuple):
     """Per-device workspace accumulated before agent aggregation."""
 

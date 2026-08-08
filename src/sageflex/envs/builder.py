@@ -2,7 +2,7 @@
 
 This module resolves Python configuration into immutable, exact-size runtime
 metadata. It performs no environment transitions; repeated JAX execution lives
-in :mod:`sageflex.envs.kernel`.
+in :mod:`sageflex.envs.env_base`.
 """
 
 from __future__ import annotations
@@ -29,7 +29,10 @@ from .env_blocks import ConstraintNumericBounds, DeviceNumericBounds
 from .layout import AgentDeviceLayout, AgentDeviceMapping, DeviceBatchPlan
 from .logic import DEFAULT_ENV_LOGIC, EnvLogic
 from .networks.api import NetworkBackend, NetworkNumericBounds
-from .networks.api import require_non_negative_integer, require_positive_integer
+from .networks.api import (
+    require_non_negative_integer,
+    require_positive_integer,
+)
 from .numerics import (
     float32_ceiling as _float32_ceiling,
     float32_division_upper_bound as _float32_division_upper_bound,
@@ -39,7 +42,6 @@ from .types import (
     ArraySpec,
     BlockBatchSignature,
     BlockLeafSignature,
-    EnvParams,
 )
 
 
@@ -207,31 +209,79 @@ class EnvironmentBuilder:
             raise ValueError("hours / dt must fit in a positive int32 horizon.")
         return validated[0], validated[1], int(episode_length)
 
+    def _resolve_env_params(self, env_params: Any, network_name: str) -> Any:
+        """Resolve construction parameters needed before device batching."""
+        del network_name
+        return env_params
+
     def __init__(
         self,
-        *,
-        device_configs: list[dict[str, Any]],
+        agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
         mode: str = "train",
         network_seed: int = 42,
         network_name: str = "ieee13",
-        env_params: EnvParams = EnvParams(),
+        env_params: Any = None,
         action_type: str = "continuous",
-        episode_provider: BaseEpisodeProvider,
+        action_nbins: int = 5,
+        episode_provider: BaseEpisodeProvider | None = None,
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network_backend: NetworkBackend | None = None,
     ):
-        self.env_logic = env_logic
-        self.env_params = env_params
+        if agent_configs is None:
+            raise ValueError(
+                f"{type(self).__name__} requires explicit `agent_configs`. Use "
+                "a Python config file such as "
+                "configs/gradmap_agent_mapping_example.py."
+            )
+        if episode_provider is None:
+            raise ValueError(
+                f"{type(self).__name__} requires an episode_provider built from "
+                "the same agent_configs."
+            )
+        if env_params is None:
+            raise ValueError(
+                f"{type(self).__name__} requires explicit `env_params`."
+            )
+
         hours, dt, episode_length = self._validate_horizon(hours, dt)
-        network_seed = require_non_negative_integer(
-            network_seed, "network_seed"
-        )
+        network_seed = require_non_negative_integer(network_seed, "network_seed")
         network_name = require_exact_name(network_name, "network_name")
         action_type = require_exact_name(action_type, "action_type")
+        mode = self._validate_mode(mode)
+        self.pf_method = None if mode == "train" else "no_grad"
+        device_specs = (
+            env_logic.device_specs
+            if self.device_specs is None
+            else self.device_specs
+        )
+        agent_spec = (
+            env_logic.agent_spec
+            if self.agent_spec is None
+            else self.agent_spec
+        )
+        self.device_specs = device_specs
+        self.agent_spec = agent_spec
+        layout = self._process_agent_configs(
+            agent_configs,
+            action_type,
+            action_nbins,
+            device_specs,
+        )
+        self._validate_provider_structure(
+            episode_provider,
+            layout.agent_configs,
+            device_specs,
+            agent_spec,
+        )
+        self.profile_seed = network_seed
+        self._install_agent_device_layout(layout)
+
+        self.env_logic = env_logic
+        self.env_params = self._resolve_env_params(env_params, network_name)
         self.dt = dt
-        self.mode = self._validate_mode(mode)
+        self.mode = mode
         self.hours = hours
         self.episode_length = episode_length
         # float32 scalar. Precompute once so every observation avoids CUDA's
@@ -244,7 +294,6 @@ class EnvironmentBuilder:
         self.network_name = network_name
         self.action_type = action_type
         self.episode_provider = episode_provider
-        self._provided_network_backend = network_backend
         self._protocol_specs: tuple[
             dict[str, ArraySpec],
             Any,
@@ -252,9 +301,8 @@ class EnvironmentBuilder:
         ] | None = None
 
         self._configure_device_catalog()
-        self._validate_constraint_interface()
 
-        self.num_devices = len(device_configs)
+        self.num_devices = len(self.device_configs)
         provider_num_devices = require_positive_integer(
             episode_provider.num_devices,
             "EpisodeProvider.num_devices",
@@ -274,33 +322,47 @@ class EnvironmentBuilder:
                 f"does not match the environment horizon {self.episode_length}."
             )
 
-        self.init_devices(device_configs, self.action_type)
+        self._initialize_devices(self.device_configs, self.action_type)
         self._init_data_profiles()
-        self.init_network()
+        self.build_network(
+            network_name=network_name,
+            network_seed=network_seed,
+            hours=hours,
+            dt=dt,
+            env_params=self.env_params,
+            network_backend=network_backend,
+        )
+        if not hasattr(self, "network_backend"):
+            raise RuntimeError(
+                "build_network() must install one backend with "
+                "set_network_backend()."
+            )
+        self._validate_constraint_interface()
+        self._publish_grouped_interface(self._network_device_indices())
 
     # Catalog and grouped-agent layout are resolved once on the host.
     def _configure_device_catalog(self) -> None:
         """Validate the explicit protocol and derive immutable lookup metadata."""
-        device_specs = self.env_logic.device_specs
+        device_specs = self.device_specs
         if not isinstance(device_specs, tuple):
             raise TypeError(
-                "EnvLogic.device_specs must be an explicit tuple."
+                "device_specs must be an explicit tuple."
             )
         if not device_specs:
             raise ValueError(
-                "EnvLogic.device_specs must contain at least one type."
+                "device_specs must contain at least one type."
             )
 
         type_names = tuple(spec.type_name for spec in device_specs)
         if len(set(type_names)) != len(type_names):
             raise ValueError(
-                "EnvLogic.device_specs contains duplicate types: "
+                "device_specs contains duplicate types: "
                 f"{type_names}."
             )
         type_codes = tuple(spec.type_code for spec in device_specs)
         if len(set(type_codes)) != len(type_codes):
             raise ValueError(
-                "EnvLogic.device_specs contains duplicate type codes: "
+                "device_specs contains duplicate type codes: "
                 f"{type_codes}."
             )
         for spec in device_specs:
@@ -492,7 +554,8 @@ class EnvironmentBuilder:
             for local_idx, raw_device_config in enumerate(raw_devices):
                 if not isinstance(raw_device_config, dict):
                     raise TypeError(
-                        f"agent_configs[{agent_idx}].devices[{local_idx}] must be a dict."
+                        f"agent_configs[{agent_idx}].devices[{local_idx}] "
+                        "must be a dict."
                     )
                 device_config = dict(raw_device_config)
                 context = (
@@ -688,6 +751,7 @@ class EnvironmentBuilder:
         self.agents = list(self.mapping.agent_names)
         self.device_to_agent = self.mapping.device_to_agent
         self.controllable_indices = self.mapping.controllable_device_indices
+        self.num_controllable_devices = self.mapping.num_controllable_devices
         self.controllable_indices_list = tuple(
             int(index)
             for index in self.mapping.controllable_device_indices.tolist()
@@ -735,7 +799,10 @@ class EnvironmentBuilder:
             ],
             dtype=jnp.float32,
         )
-        self.action_spaces = self.env_logic.action_spaces(self)
+        if self.env_logic.action_spaces is DEFAULT_ENV_LOGIC.action_spaces:
+            self.action_spaces = self.define_action_spaces()
+        else:
+            self.action_spaces = self.env_logic.action_spaces(self)
         if set(self.action_spaces) != set(self.agents):
             raise ValueError(
                 "Action spaces must have exactly the configured agent keys; "
@@ -837,7 +904,7 @@ class EnvironmentBuilder:
         return jnp.asarray(rows, dtype=jnp.int32)
 
     # Device blocks are grouped into exact-size static JAX batches.
-    def init_devices(
+    def _initialize_devices(
         self,
         device_configs: list[dict[str, Any]],
         action_type: str,
@@ -1004,8 +1071,6 @@ class EnvironmentBuilder:
             ],
             dtype=np.float32,
         )
-        self.num_controllable_devices = self.mapping.num_controllable_devices
-
         metadata_array = jnp.asarray(metadata, dtype=jnp.float32)
         self.max_power_list = metadata_array[:, 0]
         self.capacity_list = metadata_array[:, 1]
@@ -1261,19 +1326,10 @@ class EnvironmentBuilder:
         # Each value is float32 (D,) and already includes ``(upper-lower)``.
         self.state_perturbation_spans = perturbation_span
 
-    # The selected network backend is validated before any JIT trace starts.
-    def init_network(self) -> None:
-        if self._provided_network_backend is not None:
-            self.network_backend = self._provided_network_backend
-        else:
-            backend_cls = getattr(self, "network_backend_cls", None)
-            if backend_cls is None:
-                raise ValueError(
-                    "network_backend_cls must be set before init_network()."
-                )
-            self.network_backend = backend_cls.create(
-                **getattr(self, "network_backend_kwargs", {})
-            )
+    # A concrete RL problem sets its selected physics before any JIT trace.
+    def set_network_backend(self, network_backend: NetworkBackend) -> None:
+        """Set and validate the backend built by ``build_network``."""
+        self.network_backend = network_backend
         self._validate_network_numeric_bounds()
 
     def _validate_network_numeric_bounds(self) -> None:
@@ -1614,7 +1670,7 @@ class EnvironmentBuilder:
         self.network_net_load_abs_bound = network_wide_net_load
         self.network_q_abs_bound = network_wide_q
 
-        # Mirror `_aggregate_agent_step` exactly: float32 net load is first
+        # Mirror `_aggregate_agent_metrics` exactly: float32 net load is first
         # multiplied by tariff, then by dt, before local cost is added.
         reachable_net_load_f32 = np.asarray(
             reachable_net_load, dtype=np.float32
@@ -1713,22 +1769,14 @@ class EnvironmentBuilder:
                 ],
                 dtype=np.float32,
             )
-            failure_reward_bound = np.asarray(
-                [
-                    _float32_reduction_bound(
-                        np.asarray(
-                            [
-                                reward,
-                                self.env_params.solver_failure_penalty,
-                            ],
-                            dtype=np.float32,
-                        ),
-                        f"Maximum failure reward for agent {agent_index}",
-                    )
-                    for agent_index, reward in enumerate(base_reward_magnitude)
-                ],
-                dtype=np.float32,
-            )
+            for agent_index, reward in enumerate(base_reward_magnitude):
+                _float32_reduction_bound(
+                    np.asarray(
+                        [reward, self.env_params.solver_failure_penalty],
+                        dtype=np.float32,
+                    ),
+                    f"Maximum failure reward for agent {agent_index}",
+                )
         except ValueError as exc:
             raise ValueError(
                 "Maximum failure-adjusted reward magnitude must remain finite "

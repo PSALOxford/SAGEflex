@@ -131,10 +131,18 @@ env = HEMS(..., network_backend=backend)
 ```
 
 HEMS accepts this backend because `LossyMeasurements` refines the copper-plate
-measurement type and the backend declares the capacity parameters used by the
-HEMS task. A model with different measurements or constraints should provide a
-matching `EnvLogic.network` interpreter; learners and device blocks still do
-not change.
+measurement type and the backend declares the capacity parameters HEMS uses.
+
+A backend with genuinely different measurements or constraints needs a sibling
+environment class that inherits `GridEnv` (imported from `sageflex.envs`) and
+implements `build_network` plus `interpret_network_step`.
+Use the closest of `HEMS`, `DistNetEnv`, or `TransDistNetEnv` as a readable
+reference, but inherit directly from `GridEnv` rather than another concrete
+environment. Keep parameter validation, constraint names, backend construction,
+finite normalisation checks, and measurement interpretation together in that
+module.
+The methods are direct pre-1.0 research interfaces; they deliberately do not
+form a registry, task object, or additional runtime dispatch layer.
 
 `injection_component_abs_limit` is a finite positive `np.float32` construction
 limit. It is compared component-wise with P in kW and Q in kVAr; it is a numeric
@@ -153,7 +161,7 @@ measurement does not exist. A lossy or otherwise transforming backend must
 include its own arithmetic and directed rounding, as above; the environment
 does not assume that output P/Q equals input P/Q. The backend must report
 `converged=False` whenever a runtime output leaves its declared successful
-domain. Standard task shells check the same bounds independently and reject a
+domain. Standard environments check the same bounds independently and reject a
 constraint or observation normalization that could overflow before JAX
 tracing.
 

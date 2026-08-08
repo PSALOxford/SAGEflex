@@ -1,6 +1,6 @@
 """Config for MAPPO-het on hierarchical case14 + IEEE13 TransDistNet."""
 
-from sageflex.envs.distnet_env import build_plot_demo_agent_configs
+from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.trans_distnet_env import EnvParams
 
 
@@ -73,5 +73,5 @@ config = dict(
         # transmission constraints are visible and policy-controllable.
         "transmission_power_scale": 15.0,
     },
-    agent_configs=build_plot_demo_agent_configs(),
+    agent_configs=heterogeneous_grid_agent_configs(),
 )

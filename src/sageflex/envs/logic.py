@@ -1,4 +1,4 @@
-"""Static, composable logic for SAGEflex environment behaviour."""
+"""Typed transition records and legacy EnvLogic callback compatibility."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ class NetworkOutput(NamedTuple):
 
 
 class AccountingOutput(NamedTuple):
-    """Authoritative reward and cost/constraint values for one transition."""
+    """Legacy combined signal result retained for recorded EnvLogic callbacks."""
 
     rewards: jnp.ndarray  # float32 (A,)
     normalised_agent_costs: jnp.ndarray  # float32 (A,)
@@ -70,7 +70,7 @@ class TransitionContext(NamedTuple):
 
 
 class CoreTransition(NamedTuple):
-    """Boundary-incomplete transition produced by an ``EnvLogic``.
+    """Boundary-incomplete transition produced by ``env.transition()``.
 
     Custom transition logic owns task semantics and model outputs. The bound
     environment always advances ``next_state.t`` by exactly one and derives
@@ -115,14 +115,14 @@ def _standard_update_user_state(
 
 
 def _standard_action_spaces(env: Any) -> dict[str, Any]:
-    return env.standard_action_spaces()
+    return env.define_action_spaces()
 
 
 def _standard_map_actions(
     env: Any,
     actions: dict[str, chex.Array],
 ) -> jnp.ndarray:
-    return env.standard_map_actions(actions)
+    return env.apply_actions(actions)
 
 
 def _standard_observation(
@@ -130,14 +130,14 @@ def _standard_observation(
     state: Any,
     voltage_observation: chex.Array,
 ) -> dict[str, chex.Array]:
-    return env.standard_observation(state, voltage_observation)
+    return env.observe(state, voltage_observation)
 
 
 def _standard_network(
     env: Any,
     backend_step: BackendNetworkStep,
 ) -> NetworkOutput:
-    return env.standard_network_output(backend_step)
+    return env.interpret_network_step(backend_step)
 
 
 def _standard_accounting(
@@ -165,7 +165,7 @@ def _standard_termination(
     next_state: Any,
     accounting: AccountingOutput,
 ) -> chex.Array:
-    return env.standard_termination(previous_state, next_state, accounting)
+    return env.termination(previous_state, next_state, accounting)
 
 
 def _standard_transition(
@@ -175,26 +175,28 @@ def _standard_transition(
     actions: dict[str, chex.Array],
     next_episode_step: Any,
 ) -> CoreTransition:
-    return env.standard_transition(key, state, actions, next_episode_step)
+    return env.transition(key, state, actions, next_episode_step)
 
 
 def _standard_telemetry_schema(env: Any) -> tuple[TelemetryField, ...]:
-    return env.standard_telemetry_schema()
+    return env.telemetry_schema()
 
 
 def _standard_telemetry(
     env: Any,
     transition: CoreTransition,
 ) -> dict[str, chex.Array]:
-    return env.standard_telemetry(transition)
+    return env.telemetry(transition)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class EnvLogic:
-    """Static functions composing one JIT-traceable environment logic bundle.
+    """Static catalogue plus compatibility implementations for class hooks.
 
-    The environment instance is a static JIT argument, so these callables are
-    expanded while tracing. They do not introduce per-step Python dispatch.
+    New grid research should override ``GridEnv`` methods and may declare
+    ``agent_spec``/``device_specs`` as class attributes. Existing configs may
+    keep these values and replacement functions together here; functions
+    expand while tracing and add no per-step dispatch.
     """
 
     agent_spec: AgentSpec

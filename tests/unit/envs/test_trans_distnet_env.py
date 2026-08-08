@@ -152,6 +152,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
 
 def _env(
     *,
+    capacity_scaler: float | None = 1.0,
     transmission_line_mva_limit: float | None = None,
     transmission_v_min: float = 0.94,
     transmission_v_max: float = 1.06,
@@ -163,7 +164,7 @@ def _env(
         dt=1.0,
         mode="test",
         env_params=EnvParams(
-            capacity_scaler=1.0,
+            capacity_scaler=capacity_scaler,
             transmission_line_mva_limit=transmission_line_mva_limit,
             transmission_v_min=transmission_v_min,
             transmission_v_max=transmission_v_max,
@@ -171,6 +172,11 @@ def _env(
         episode_provider=_DummyEpisodeProvider(),
         **kwargs,
     )
+
+
+def test_auto_capacity_scaler_is_resolved_before_coupled_device_build():
+    env = _env(capacity_scaler=None)
+    assert env.env_params.capacity_scaler is not None
 
 
 def test_transmission_bound_covers_simultaneous_under_and_over_voltage():

@@ -37,20 +37,28 @@ src/
       grain_sources.py         Compact exact-size Grain source
       envs/example_device_data Canonical manifest-backed example dataset
     envs/
-      distnet_env.py           Distribution network environment (IEEE-13, etc.)
-      hems.py                  HEMS grouped-household environment
-      env_base.py              Stable environment facade
+      env_base.py              Validated reset/step execution tools
       builder.py               Host-side config, layout, batches, and numeric bounds
-      kernel.py                Fixed-shape JAX reset, step, accounting, and telemetry
+      grid_env.py              Research-facing grid RL formulation
+      hems.py                  HEMS copper-plate network definition
+      distnet_env.py           Distribution-feeder network definition
+      trans_distnet_env.py     Coupled transmission/distribution definition
+      feeder.py                Shared feeder scaling and result interpretation
       types.py                 Environment buffers and transition types
-      logic.py                 Static composable task-logic recipes
+      logic.py                 Transition records and legacy callback compatibility
       device_catalog.py        Explicit device protocol and constraint metadata
       env_blocks.py            Passive and controllable physical blocks
+      layout.py                Static agent/device mappings and batch plans
+      numerics.py              Conservative float32 construction bounds
+      differentiability.py     Certified differentiability capabilities
+      interface.py             Public environment protocol validation
       networks/
         api.py                 Stable NetworkBackend and NetworkStep boundary
         copper_plate.py        HEMS aggregate backend
         distribution.py        Three-phase distribution adapter
+        distribution_core.py   Three-phase numerical core
         transmission_distribution.py Coupled typed backend
+        transmission_core.py   Transmission numerical core
       registry.py              Explicit built-in environment mapping and factory
       interface.py             Environment interface validation
     utils/
@@ -101,8 +109,8 @@ listed files and focused tests, not unrelated runner or environment layers.
 | --- | --- | --- |
 | Experiment parameters only | one file under `conf/` | training/evaluation command and recorded run identity |
 | Manifest-backed dataset | dataset `manifest.json` and group CSVs; no Python when an existing schema fits | dataset-authoring guide and data schema tests |
-| Built-in device type | `envs/device_catalog.py`, its physical block in `envs/env_blocks.py`, and only the required `EnvLogic` hook | device equation, layout, JIT, accounting, and tutorial tests |
-| Task state, action, observation, reward, constraint, or step logic | one immutable recipe in `envs/logic.py` or a config-local module | focused task-logic test and customization tutorial |
+| Built-in device type | `envs/device_catalog.py`, its physical block in `envs/env_blocks.py`, and only the relevant standard environment method | device equation, layout, JIT, accounting, and tutorial tests |
+| Grid state, action, observation, cost, constraint, reward, or transition | `envs/grid_env.py` or one focused `GridEnv` subclass | focused environment-method test and customization guide |
 | Network backend | one implementation under `envs/networks/` and the explicit mapping in `envs/registry.py` | backend contract, trusted numerical case, config, and tutorial |
 | Algorithm | one module under `algorithms/` and one explicit entry in `algorithms/catalog.py` | learner/policy, checkpoint, resume, evaluation, guide, and executable tutorial |
 | Public artifact field | `experiments/artifacts.py`, its versioned JSON schema, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |

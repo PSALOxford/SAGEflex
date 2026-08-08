@@ -55,6 +55,55 @@ class ConstraintSpec:
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class StateTelemetry:
+    """Publish one controllable device's physical state as standard telemetry."""
+
+    name: str
+    unit: str
+
+    def __post_init__(self) -> None:
+        for field_name in ("name", "unit"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value or value != value.strip():
+                raise ValueError(
+                    f"StateTelemetry.{field_name} must be a non-empty, "
+                    "un-padded string."
+                )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class ProfileTelemetry:
+    """Publish one device profile signal as telemetry and optional net demand.
+
+    ``net_demand_sign`` is ``+1`` for consumption, ``-1`` for generation, and
+    ``0`` for a signal that informs a device but is not itself a meter load.
+    """
+
+    signal: str
+    name: str
+    unit: str
+    net_demand_sign: float = 0.0
+
+    def __post_init__(self) -> None:
+        for field_name in ("signal", "name", "unit"):
+            value = getattr(self, field_name)
+            if not isinstance(value, str) or not value or value != value.strip():
+                raise ValueError(
+                    f"ProfileTelemetry.{field_name} must be a non-empty, "
+                    "un-padded string."
+                )
+        sign = self.net_demand_sign
+        if isinstance(sign, bool) or not isinstance(sign, Real):
+            raise TypeError("ProfileTelemetry.net_demand_sign must be a real scalar.")
+        sign = float(sign)
+        if sign not in (-1.0, 0.0, 1.0):
+            raise ValueError(
+                "ProfileTelemetry.net_demand_sign must be exactly -1, 0, or 1."
+            )
+        object.__setattr__(self, "net_demand_sign", sign)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class DeviceSpec:
     """Static execution metadata for one homogeneous device batch."""
 
@@ -66,6 +115,8 @@ class DeviceSpec:
     type_code: int
     q_over_p: float
     profile_schema: ProfileSchema | None = None
+    state_telemetry: StateTelemetry | None = None
+    profile_telemetry: ProfileTelemetry | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -153,6 +204,33 @@ class DeviceSpec:
                     f"DeviceSpec {self.type_name!r} profile group must match "
                     "its type_name."
                 )
+        if self.state_telemetry is not None:
+            if not isinstance(self.state_telemetry, StateTelemetry):
+                raise TypeError(
+                    "DeviceSpec.state_telemetry must be a StateTelemetry or None."
+                )
+            if self.state_field is None:
+                raise ValueError(
+                    f"DeviceSpec {self.type_name!r} declares state_telemetry "
+                    "without a state_field."
+                )
+        if self.profile_telemetry is not None:
+            if not isinstance(self.profile_telemetry, ProfileTelemetry):
+                raise TypeError(
+                    "DeviceSpec.profile_telemetry must be a ProfileTelemetry "
+                    "or None."
+                )
+            if self.profile_schema is None:
+                raise ValueError(
+                    f"DeviceSpec {self.type_name!r} declares profile_telemetry "
+                    "without a profile_schema."
+                )
+            if self.profile_telemetry.signal not in self.profile_schema.signal_names:
+                raise ValueError(
+                    f"DeviceSpec {self.type_name!r} profile_telemetry signal "
+                    f"{self.profile_telemetry.signal!r} is not declared by its "
+                    f"schema {tuple(self.profile_schema.signal_names)}."
+                )
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -217,6 +295,12 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
             ),
             scale_parameter="peak_power_kW",
         ),
+        profile_telemetry=ProfileTelemetry(
+            signal="demand",
+            name="demand_kW",
+            unit="kW",
+            net_demand_sign=1.0,
+        ),
     ),
     DeviceSpec(
         type_name="solar",
@@ -232,6 +316,12 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
                 ProfileSignal("solar", "unitless", minimum=0.0, maximum=1.0),
             ),
             scale_parameter="peak_power_kW",
+        ),
+        profile_telemetry=ProfileTelemetry(
+            signal="solar",
+            name="solar_kW",
+            unit="kW",
+            net_demand_sign=-1.0,
         ),
     ),
     DeviceSpec(
@@ -256,6 +346,7 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
         ),
         type_code=0,
         q_over_p=0.2,
+        state_telemetry=StateTelemetry(name="soc_kWh", unit="kWh"),
     ),
     DeviceSpec(
         type_name="heat_pump",
@@ -290,6 +381,7 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
                 ),
             ),
         ),
+        state_telemetry=StateTelemetry(name="indoor_temp_degC", unit="degC"),
     ),
     DeviceSpec(
         type_name="gen",
@@ -306,6 +398,7 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
         ),
         type_code=2,
         q_over_p=0.2,
+        state_telemetry=StateTelemetry(name="generator_power_kW", unit="kW"),
     ),
 )
 

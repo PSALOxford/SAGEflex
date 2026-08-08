@@ -66,8 +66,17 @@ The following are the supported entry points in the current source tree:
 - The compact profile-data manifest version documented in the
   [Dataset Authoring Guide](tutorials/06_dataset_authoring.md). Dataset arrays
   are `float32`; provider leaves have shape `(B, P_group, T)`.
+- `GridEnv` as the readable grid-control formulation over `SAGEflexBase`
+  execution tools. Its public pre-1.0 authoring surface is `State`/
+  `build_state`, `define_action_spaces`/`apply_actions`, `observe`, `costs`,
+  `constraints`, `rewards`, and `transition`. `HEMS`, `DistNetEnv`, and
+  `TransDistNetEnv` are sibling `GridEnv` subclasses that provide their own
+  `build_network`/`interpret_network_step`; they inherit no physics from each
+  other. See
+  [ADR 004](architecture/adr/004-sibling-network-environments.md).
 - The documented extension contracts imported as `AgentSpec`, `DeviceSpec`,
-  `ConstraintSpec`, `ConstraintNumericBounds`, and `DeviceNumericBounds` from
+  `ConstraintSpec`, `ConstraintNumericBounds`, `DeviceNumericBounds`,
+  `StateTelemetry`, and `ProfileTelemetry` from
   `sageflex.envs`;
   `ProfileSchema`, `ProfileSignal`, `ProfileRequirement`, and
   `ResolvedProfilePlan` from `sageflex.data`; and `NetworkBackend`,
@@ -122,9 +131,10 @@ an environment-only test needs explicit lifecycle control.
 
 ## Current provisional interfaces
 
-- `EnvLogic`, concrete catalogue contents, layout helpers, and custom reward,
-  observation, constraint, or step hooks. Stable specification types do not
-  make a particular task callback or catalogue membership stable.
+- `EnvLogic` catalogue/default compatibility bundles, concrete catalogue
+  contents, and layout helpers. A subclass may instead declare `agent_spec`
+  and `device_specs` as class attributes. Stable specification types do not
+  make a particular catalogue membership stable.
 - `GrainEpisodeProvider`, `build_episode_provider`, split selection,
   normalization statistics, and provider memory accounting.
 - `TimeStep.costs`, signed raw/normalised constraint margins, non-negative

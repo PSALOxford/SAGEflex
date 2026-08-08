@@ -739,7 +739,7 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
         jnp.asarray([p_kW], dtype=jnp.float32),  # float32 (A,)
         jnp.zeros((1,), dtype=jnp.float32),  # float32 (A,)
     )
-    output = env.standard_network_output(backend_step)
+    output = env.interpret_network_step(backend_step)
 
     np.testing.assert_allclose(backend_step.substation_p_kW, p_kW)
     np.testing.assert_allclose(

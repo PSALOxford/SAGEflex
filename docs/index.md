@@ -136,6 +136,7 @@ newcomer-issue-drafts
 architecture/adr/001-environment-transition-protocol
 architecture/adr/002-device-state-layout
 architecture/adr/003-network-backend-contract
+architecture/adr/004-sibling-network-environments
 architecture/adr/template
 architecture/certifications/hems-v0-action-v1
 architecture/certifications/hems-copper-plate-action-v2

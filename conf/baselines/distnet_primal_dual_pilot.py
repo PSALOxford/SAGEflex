@@ -4,7 +4,7 @@ The ordinary IEEE13 task is used without a synthetic stress modification.
 This budget calibrates the science protocol; it is not a convergence claim.
 """
 
-from sageflex.envs.distnet_env import build_plot_demo_agent_configs
+from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 
 
 SCIENCE_INTENT = {
@@ -68,5 +68,5 @@ config = dict(
     vf_coef=0.25,
     max_grad_norm=0.5,
     init_log_std=0.0,
-    agent_configs=build_plot_demo_agent_configs(),
+    agent_configs=heterogeneous_grid_agent_configs(),
 )

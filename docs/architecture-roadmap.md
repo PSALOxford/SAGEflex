@@ -42,8 +42,8 @@ flowchart LR
     R --> P[Load evaluation Policy]
     X -->|EnvMetadata| P
     X --> K[EnvState + TimeStep kernel]
-    B --> L[Static EnvLogic]
-    L --> K
+    B --> E[Concrete GridEnv environment]
+    E --> K
     G -->|float32 B x P_group x T batches| A
     A <--> K
     G -->|evaluation episode batch| K
@@ -615,17 +615,19 @@ function so large diagnostic arrays do not enter the training rollout.
 Adapters may expose JaxMARL-, Gymnax-, Gymnasium-, or PettingZoo-like behavior,
 but those adapters must not define the internal environment contract.
 
-### 3. Environment builder and runtime kernel
+### 3. Environment construction and execution
 
 Split the current environment base by responsibility, not by device type:
 
 ```text
 envs/builder.py       Python validation, layout, batch-plan construction
-envs/kernel.py        reset and standard transition orchestration
+envs/env_base.py      reset/step execution, validation, and protocol boundaries
 envs/types.py         EnvState, TimeStep, specs, shape aliases
 envs/layout.py        A/D/C mappings and exact-size batch plans
-envs/logic.py         user-replaceable action/obs/reward/constraint functions
-envs/devices/         direct physical block implementations and catalog
+envs/grid_env.py      readable state/action/obs/cost/constraint/reward/transition
+envs/logic.py         recorded-callback compatibility and typed outputs
+envs/device_catalog.py explicit device and constraint metadata
+envs/env_blocks.py    coherent typed physical device implementations
 envs/networks/        network backends and numerical solvers
 ```
 
@@ -634,9 +636,14 @@ For example, two closely related state helpers should stay together. A large
 numerical solver may remain in one file if its equations form one coherent
 unit.
 
-The behavior bundle is named `EnvLogic` because “definition” is too easily
-confused with the complete environment, its physical composition, or its
-config.
+The public authoring surface follows the RL problem. `GridEnv` shows state,
+actions, observation, separate costs/constraints/rewards, and transition in one
+readable template. Concrete subclasses add only their network physics.
+`SAGEflexBase` keeps numerical helpers, reset/step, horizon semantics, and shape
+validation fixed. `EnvLogic` remains as the default immutable catalogue and a
+pre-1.0 compatibility bundle for recorded callbacks;
+new environment work should not add another task object, registry, or dispatch
+layer.
 
 ### 4. Device extension contract
 
@@ -756,8 +763,10 @@ backend may return typed bus-voltage and line-loading arrays. The contract never
 creates fake voltage or line arrays merely to make backends look homogeneous,
 and it never exposes solver-specific mutable objects.
 
-The backend reports physics; `EnvLogic` turns the selected measurement type
-into task constraints, rewards, and metrics. Non-convergence is never silently
+The backend reports physics; the concrete environment's
+`interpret_network_step` turns
+measurements into network state/constraints, and `GridEnv` derives explicit
+costs, constraints, and rewards. Non-convergence is never silently
 replaced by a previous solution or hidden through NaN coercion. The standard
 policy preserves the backend's returned residual and measurements for
 diagnostics, exposes an always-applicable named failure constraint, adds one
@@ -932,12 +941,13 @@ stacks rewards as `float32 (B, A)`, local margins as
 learner applies its explicitly declared agent/output scalarisation.
 
 Differentiability is a tested capability, not an implication of using JAX. A
-`DifferentiabilitySignature` identifies the exact `EnvLogic` source/version,
-device kernels and static modes, continuous action mapping, backend, dtype,
-certified parameter domain, and supported derivative directions. The report
-also records known non-smooth operations and excluded variables. Any custom
-logic, device mode, action mapping, or parameter domain outside that signature
-is pending or experimental even if it still uses the HEMS class. Discrete
+`DifferentiabilitySignature` identifies the exact environment class and method
+sources, compatibility logic when present, device kernels and static modes,
+continuous action mapping, backend, dtype, certified parameter domain, and
+supported derivative directions. The report also records known non-smooth
+operations and excluded variables. Any custom environment method, device mode,
+action mapping, or parameter domain outside that signature is pending or
+experimental even if it still uses the HEMS class. Discrete
 topology, device IDs, integer events, data selection, and termination decisions
 are not claimed to be differentiable. `relu`, `min`, `max`, and clipping may
 provide JAX's defined almost-everywhere subgradient, but certification must test
@@ -1403,18 +1413,13 @@ src/sageflex/
 
   envs/
     builder.py                Python-side validation and construction
-    kernel.py                 reset and standard compiled transition
+    env_base.py               reset/step execution and validation tools
     types.py                  state, TimeStep, specs, telemetry contracts
     layout.py                 A/D/C maps and exact-size batch plans
-    logic.py                  user-replaceable environment behavior
+    logic.py                  transition records and callback compatibility
     registry.py               small static mapping; no decorators/scan
-    devices/
-      catalog.py
-      battery.py
-      demand.py
-      generator.py
-      heat_pump.py
-      solar.py
+    device_catalog.py         explicit device and constraint metadata
+    env_blocks.py             coherent typed device physics blocks
     networks/
       api.py                  NetworkBackend and NetworkStep
       copper_plate.py
@@ -1583,8 +1588,9 @@ Deliverables:
 2. Remove inheritance from the copied incompatible `MultiAgentEnv`.
 3. Move compatibility behavior into opt-in adapters.
 4. Split Python build work from the compiled transition kernel.
-5. Use `EnvLogic` directly through a pre-1.0 migration, without a permanent
-   alias chain.
+5. Expose the grid RL problem directly through named `GridEnv` methods, while
+   `SAGEflexBase` retains execution and validation tools; keep `EnvLogic` only
+   as a pre-1.0 compatibility path for recorded configs.
 6. Make terminated, truncated, discount, and no-auto-reset semantics explicit.
 7. Lock the `x_t -> observation_t -> action_t -> reward_t -> x_{t+1}` table,
    final-sample sentinel, and bootstrap behavior in contract tests.
@@ -1785,7 +1791,7 @@ Acceptance:
 **Status:** complete and independently reviewed on 2026-08-01. Profile data is
 now split into cycle-free manifest, source, cache, and provider layers; the
 environment separates host construction in `builder.py` from compiled
-transitions in `kernel.py`; and every standard visualization consumes one
+transitions in `env_base.py`; and every standard visualization consumes one
 shared rollout trace. Persistent profile artifacts live in the OS user cache,
 so datasets and installed packages remain read-only. The retired v0.1 data
 pipeline, duplicate datasets, script wrappers, runtime utilities, copied
@@ -1809,7 +1815,8 @@ Deliverables:
 2. Remove duplicate data/example locations and update every config/tutorial.
 3. Split `profile_data.py` into manifest, cache, and provider responsibilities
    without changing the batch contract.
-4. Split `env_base.py` into builder, kernel, types, and logic responsibilities.
+4. Split environment responsibilities into host construction, validated
+   execution, typed values, and callback compatibility.
 5. Split visualization modules by standard telemetry consumer, not by copied
    rollout loops.
 6. Delete stale tests and docs together with the legacy code they cover.

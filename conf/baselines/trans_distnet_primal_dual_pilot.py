@@ -4,7 +4,7 @@ This uses the default coupled-network task, not the manually stressed demo
 case. The budget calibrates the protocol and does not claim convergence.
 """
 
-from sageflex.envs.distnet_env import build_plot_demo_agent_configs
+from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 
 
 SCIENCE_INTENT = {
@@ -71,5 +71,5 @@ config = dict(
     max_grad_norm=0.5,
     init_log_std=0.0,
     env_kwargs={},
-    agent_configs=build_plot_demo_agent_configs(),
+    agent_configs=heterogeneous_grid_agent_configs(),
 )

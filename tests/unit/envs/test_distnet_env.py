@@ -16,7 +16,9 @@ import pytest
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
-from sageflex.envs.distnet_env import DistNetEnv, EnvParams, _AUTO_CAPACITY_SCALER_RULES
+from sageflex.envs.distnet_env import DistNetEnv, EnvParams
+from sageflex.envs.feeder import AUTO_CAPACITY_SCALERS
+from sageflex.envs.feeder import resolve_capacity_scaler
 from sageflex.envs.logic import DEFAULT_ENV_LOGIC, TelemetryField
 from sageflex.envs.types import TimeStep
 from sageflex.viz.grid import animate_rollout_grid
@@ -543,22 +545,31 @@ def test_provider_passive_peak_must_match_agent_configs():
 
 
 # ---------------------------------------------------------------------------
-# _resolve_capacity_scaler
+# resolve_capacity_scaler
 # ---------------------------------------------------------------------------
 
 
 def test_explicit_capacity_scaler_unchanged():
-    """If capacity_scaler is already set, _resolve_capacity_scaler must not change it."""
+    """An explicit feeder scale must remain unchanged."""
     params = EnvParams(capacity_scaler=42.0)
-    resolved = DistNetEnv._resolve_capacity_scaler(params, "ieee13", num_devices=10)
+    resolved = resolve_capacity_scaler(params, "ieee13", 10)
     assert float(resolved.capacity_scaler) == pytest.approx(42.0)
 
 
 def test_auto_capacity_scaler_resolved_for_ieee13():
-    """capacity_scaler=None with ieee13 and default v_min should resolve from lookup table."""
+    """Automatic feeder scaling is resolved before device construction."""
     params = EnvParams(capacity_scaler=None)
-    resolved = DistNetEnv._resolve_capacity_scaler(params, "ieee13", num_devices=10)
-    expected = _AUTO_CAPACITY_SCALER_RULES[
+    configs = [
+        {"agent_name": "home_0", "devices": [_battery_cfg()]},
+    ]
+    env = DistNetEnv(
+        agent_configs=configs,
+        dt=1.0,
+        env_params=params,
+        episode_provider=_provider_for(configs),
+    )
+    resolved = env.env_params
+    expected = AUTO_CAPACITY_SCALERS[
         ("ieee13", round(float(params.v_min), 2), "default")
     ]
     assert float(resolved.capacity_scaler) == pytest.approx(float(expected))
@@ -568,7 +579,7 @@ def test_unknown_network_raises():
     """An unrecognised network name with capacity_scaler=None must raise."""
     params = EnvParams(capacity_scaler=None)
     with pytest.raises(ValueError, match="capacity_scaler"):
-        DistNetEnv._resolve_capacity_scaler(params, "nonexistent_net", num_devices=5)
+        resolve_capacity_scaler(params, "nonexistent_net", 5)
 
 
 # ---------------------------------------------------------------------------
@@ -1132,7 +1143,7 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
     result = env.network_backend.step(
         state.network_state, meter_p_kW, meter_q_kVAr
     )
-    output = env.standard_network_output(result)
+    output = env.interpret_network_step(result)
     network = env.network_backend.network
     voltage = result.measurements.bus_voltage_pu[network.non_zero_idx]
     legacy_raw = (

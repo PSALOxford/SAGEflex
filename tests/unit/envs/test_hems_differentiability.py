@@ -99,7 +99,7 @@ def test_agent_margin_is_worst_case_without_changing_violation_sum():
     actions = {"home": jnp.asarray([1.0, 0.0], dtype=jnp.float32)}
 
     device_step = env._step_devices(state, actions)
-    metrics = env._aggregate_agent_step(state, device_step.buffers)
+    metrics = env._aggregate_agent_metrics(state, device_step.buffers)
     constraint_idx = env.constraint_index["soc_step"]
     # Device tensors are float32 (D, K); owner tensors are float32 (A, K).
     device_margins = device_step.buffers.raw_constraint_margins[:, constraint_idx]
@@ -143,7 +143,7 @@ def test_substation_margin_active_inactive_and_boundary():
             jnp.asarray([load], dtype=jnp.float32),  # float32 (A,)
             jnp.zeros((1,), dtype=jnp.float32),
         )
-        output = env.standard_network_output(backend_step)
+        output = env.interpret_network_step(backend_step)
         return (
             output.raw_constraint_margins["substation_kW"],
             output.raw_constraints["substation_kW"],
@@ -299,7 +299,7 @@ def test_nonfinite_network_inputs_do_not_produce_plausible_finite_outputs():
             jnp.asarray([load], dtype=jnp.float32),
             jnp.zeros((1,), dtype=jnp.float32),
         )
-        return env.standard_network_output(backend_step).raw_constraint_margins[
+        return env.interpret_network_step(backend_step).raw_constraint_margins[
             "substation_kW"
         ]
 
