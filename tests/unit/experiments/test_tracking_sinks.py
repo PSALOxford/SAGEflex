@@ -518,6 +518,10 @@ def test_evaluation_tracking_keeps_each_seed_and_aggregate_distinct(tmp_path):
         f"test/{evaluation_id}/seed_7/economic_cost",
         f"test/{evaluation_id}/aggregate/economic_cost_mean",
     ]
+    scopes = ("seed_3", "seed_7", "aggregate")
+    for (payload, mirror_step), scope in zip(wandb.run.logs, scopes, strict=True):
+        assert mirror_step is None
+        assert payload[f"test/{evaluation_id}/{scope}/training_step"] == 12.0
 
 
 def test_sync_requires_credentials_and_preserves_pending_state(tmp_path):

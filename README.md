@@ -53,7 +53,7 @@ Linux.
 > change the float32 accumulation order, which leads to accumulated numerical difference. For strict repeatability, reproduce on CPU with `JAX_PLATFORMS=cpu uv run ...`. Enabling x64 alone is not a
 > determinism switch. See [OpenXLA GPU determinism](https://openxla.org/xla/determinism).
 
-## Train, evaluate, and see learning
+## Train, evaluate, and inspect learning and dispatch
 
 Run the complete CPU quickstart from the repository root:
 
@@ -62,11 +62,12 @@ uv run --locked --no-dev python docs/quickstart.py
 ```
 
 It trains a real IPPO policy, selects a checkpoint on validation episodes,
-evaluates the selected policy on the untouched test split, and saves a
-`learning.png` comparison of cost and constraint outcomes in the authoritative
-run directory. The example exposes the observed cost--constraint trade-off; it
-does not present lower cost alone as a safe policy. The equivalent Python
-workflow remains deliberately small:
+evaluates the selected policy on the untouched test split, and saves two
+figures in the authoritative run directory. `learning.png` compares training,
+validation selection, test cost, and constraint outcomes. The dispatch figure
+shows device power, battery state, agent meter load, tariffs, and network
+exchange in physical units. The equivalent Python workflow remains
+deliberately small:
 
 ```python
 import sageflex
@@ -76,6 +77,14 @@ config = sageflex.load_config("conf/ippo_hems_quickstart.py")
 result = sageflex.train(config)
 sageflex.evaluate(result.run_dir)
 plot_run_costs(result.run_dir)
+sageflex.plot_dispatch(result.run_dir)
+```
+
+For an existing run, choose an evaluated seed and test episode explicitly:
+
+```bash
+sageflex evaluate runs/<run> --seeds 1001 1002 1003
+sageflex plot-dispatch runs/<run> --seed 1001 --episode 0
 ```
 
 Use `sageflex train conf/ippo_hems_smoke_2node.py` for the one-update

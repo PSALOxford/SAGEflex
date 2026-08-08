@@ -89,6 +89,79 @@ result = sageflex.evaluate(
 print(result.aggregate.economic_cost_mean)
 ```
 
+## Plot training and validation evidence
+
+The existing learning-curve function remains available and writes
+`runs/<run>/learning.png` by default:
+
+```python
+from sageflex.viz import plot_run_costs
+
+plot_run_costs("runs/<run>")
+```
+
+Run it after test evaluation so all three panels are complete. They show the
+training cost curve and selected update, every validation candidate together
+with the untouched test result, and the selected policy's validation/test
+constraint-violation frequencies. Pass `save_path=...` to choose another PNG
+location.
+
+## Plot one evaluated dispatch
+
+First evaluate the selected policy, then choose one seed and test episode from
+that report:
+
+```bash
+sageflex evaluate runs/<run> --seeds 1001 1002 1003
+sageflex plot-dispatch runs/<run> --seed 1001 --episode 0
+```
+
+The command saves
+`runs/<run>/dispatch_test_seed1001_episode0.png`. Use `--output PATH` for a
+different PNG path. If `--seed` is omitted, the first seed in the latest
+evaluation report is used; `--episode` defaults to zero. The Python equivalent
+is:
+
+```python
+import sageflex
+
+figure = sageflex.plot_dispatch(
+    "runs/<run>",
+    evaluation_seed=1001,
+    episode_index=0,
+)
+print(figure)
+```
+
+This is a replay of an evaluated result, not a new unrecorded scenario. SAGEflex
+loads only the policy named by `selection.json`, verifies the run source,
+dataset, configuration, policy hash, immutable evaluation protocol, source
+block, and real timeline, then reproduces the evaluator's separate reset,
+action, and environment random streams. Plotting a later episode first replays
+the earlier episodes so its RNG and policy state are unchanged. The command
+also checks that the replayed physical cost matches the immutable report before
+saving the figure.
+
+The compact figure uses these conventions:
+
+- battery power is positive while charging and negative while discharging;
+- agent meter and substation power are positive for import and negative for
+  export;
+- battery state is shown as percent of configured capacity;
+- heat-pump electricity is in kW and indoor temperature is in degrees Celsius;
+- dotted battery lines are end-of-episode targets and shaded temperature bands
+  are configured comfort ranges;
+- power, load, and tariff stairs cover the control interval in which they were
+  applied, while SOC and indoor temperature are placed at that interval's end
+  because they are post-action states.
+
+`plot-dispatch` currently accepts only the latest `independent` evaluation.
+Chronological-carry plots require a different multi-episode presentation and
+are rejected rather than silently resetting the selected episode. Full
+per-step telemetry remains opt-in and is not added to training rollouts,
+`metrics.jsonl`, or evaluation JSON reports. Plotting does not write tracking
+metrics or contact W&B.
+
 ## Chronological state carry
 
 Use chronological carry only when the dataset split is a real adjacent time

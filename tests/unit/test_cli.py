@@ -45,7 +45,7 @@ assert not loaded, loaded
     )
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
-    assert "{train,evaluate,sweep,sync}" in result.stdout
+    assert "{train,evaluate,plot-dispatch,sweep,sync}" in result.stdout
 
 
 def test_project_installs_the_sageflex_command():
@@ -122,6 +122,45 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
     ]
 
 
+def test_plot_dispatch_command_forwards_public_options(monkeypatch):
+    calls = []
+    monkeypatch.setitem(
+        sys.modules,
+        "sageflex.experiments.dispatch",
+        _module(
+            "sageflex.experiments.dispatch",
+            plot_dispatch=lambda value, **kwargs: calls.append((value, kwargs)),
+        ),
+    )
+
+    cli.main(
+        [
+            "plot-dispatch",
+            "runs/example",
+            "--seed",
+            "1001",
+            "--episode",
+            "1",
+            "--output",
+            "figures/dispatch.png",
+            "--data-path",
+            "/datasets/example",
+        ]
+    )
+
+    assert calls == [
+        (
+            "runs/example",
+            {
+                "evaluation_seed": 1001,
+                "episode_index": 1,
+                "output_path": "figures/dispatch.png",
+                "data_path": "/datasets/example",
+            },
+        )
+    ]
+
+
 def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch):
     calls = []
     monkeypatch.setitem(
@@ -154,7 +193,7 @@ def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch):
     ]
 
 
-def test_public_python_train_evaluate_and_sweep_are_lazy(monkeypatch):
+def test_public_python_entrypoints_are_lazy(monkeypatch):
     config = object()
     calls = []
     monkeypatch.setitem(
@@ -187,6 +226,16 @@ def test_public_python_train_evaluate_and_sweep_are_lazy(monkeypatch):
             ),
         ),
     )
+    monkeypatch.setitem(
+        sys.modules,
+        "sageflex.experiments.dispatch",
+        _module(
+            "sageflex.experiments.dispatch",
+            plot_dispatch=lambda value, **kwargs: calls.append(
+                ("plot_dispatch", value, kwargs)
+            ),
+        ),
+    )
 
     sageflex.train(config)
     sageflex.evaluate(
@@ -194,6 +243,7 @@ def test_public_python_train_evaluate_and_sweep_are_lazy(monkeypatch):
         evaluation_seeds=(4,),
         max_episodes=2,
     )
+    sageflex.plot_dispatch("runs/example", evaluation_seed=4, episode_index=1)
     sageflex.sweep("conf/sweep.py", output_directory="sweeps/example")
 
     assert calls == [
@@ -210,6 +260,16 @@ def test_public_python_train_evaluate_and_sweep_are_lazy(monkeypatch):
                 "mode": "independent",
                 "deterministic": True,
                 "max_episodes": 2,
+                "data_path": None,
+            },
+        ),
+        (
+            "plot_dispatch",
+            "runs/example",
+            {
+                "evaluation_seed": 4,
+                "episode_index": 1,
+                "output_path": None,
                 "data_path": None,
             },
         ),

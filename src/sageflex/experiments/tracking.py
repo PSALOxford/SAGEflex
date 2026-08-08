@@ -176,9 +176,16 @@ class WandbTrackingSink:
             f"{split}/{protocol}/{scope_name}/{name}": value
             for name, value in values.items()
         }
+        mirror_step = step
+        if evaluation_id is not None:
+            # A completed W&B run has already advanced beyond its last
+            # training step. Test evaluation is appended later, so reusing the
+            # training step would make W&B discard the record as out of order.
+            payload[f"{split}/{protocol}/{scope_name}/training_step"] = float(step)
+            mirror_step = None
         self._mirror(
             "log_evaluation",
-            {"kind": "log", "payload": payload, "step": step},
+            {"kind": "log", "payload": payload, "step": mirror_step},
             event,
         )
 

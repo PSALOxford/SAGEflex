@@ -27,14 +27,18 @@ Internal
 The following are the supported entry points in the current source tree:
 
 - The `sageflex train CONFIG [--resume RUN_DIR]` and
-  `sageflex evaluate RUN_DIR [--data-path DATASET]` commands. Training publishes
-  one versioned run bundle; evaluation resolves its selected inference policy
-  from `selection.json`. `--data-path` changes only the machine-local dataset
-  locator and still verifies the recorded portable content identity. The old
-  script wrappers have been removed; there is one command path.
+  `sageflex evaluate RUN_DIR [--data-path DATASET]` commands, plus
+  `sageflex plot-dispatch RUN_DIR [--seed SEED] [--episode INDEX]`. Training
+  publishes one versioned run bundle; evaluation resolves its selected
+  inference policy from `selection.json`; dispatch replays one episode already
+  bound by the latest independent evaluation. `--data-path` changes only the
+  machine-local dataset locator and still verifies the recorded portable
+  content identity. The old script wrappers have been removed; there is one
+  command path.
 - Top-level `sageflex.train(config, ...)` and
-  `sageflex.evaluate(run_dir, ...)`. Their side effects match the corresponding
-  commands; their rich result dataclasses remain provisional.
+  `sageflex.evaluate(run_dir, ...)`, plus `sageflex.plot_dispatch(run_dir, ...)`.
+  Their side effects match the corresponding commands; their rich result
+  dataclasses remain provisional.
 - `sageflex sweep SPEC [--output SWEEP_DIR]` and top-level
   `sageflex.sweep(...)` for validation-selected local sweeps, plus
   `sageflex sync RUN_OR_SWEEP_DIR --wandb` for pending offline segments or

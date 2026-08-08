@@ -63,6 +63,37 @@ def build_parser() -> argparse.ArgumentParser:
         help="Sample policy actions instead of using deterministic actions.",
     )
 
+    dispatch_parser = commands.add_parser(
+        "plot-dispatch",
+        help="Plot one episode from the latest test evaluation.",
+    )
+    dispatch_parser.add_argument("run_dir", help="Versioned training run directory.")
+    dispatch_parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Evaluated seed to plot; defaults to the report's first seed.",
+    )
+    dispatch_parser.add_argument(
+        "--episode",
+        type=int,
+        default=0,
+        help="Evaluated test episode index; defaults to 0.",
+    )
+    dispatch_parser.add_argument(
+        "--output",
+        default=None,
+        help="Output PNG path; defaults to a named file inside the run directory.",
+    )
+    dispatch_parser.add_argument(
+        "--data-path",
+        default=None,
+        help=(
+            "Dataset directory when the run's recorded machine-local path is "
+            "unavailable; content identity is still verified."
+        ),
+    )
+
     sweep_parser = commands.add_parser(
         "sweep",
         help="Run or resume a validation-selected local sweep.",
@@ -124,6 +155,18 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.spec,
             output_directory=args.output,
             final_evaluation=not args.no_final_evaluation,
+        )
+        return
+
+    if args.command == "plot-dispatch":
+        from sageflex.experiments.dispatch import plot_dispatch
+
+        plot_dispatch(
+            args.run_dir,
+            evaluation_seed=args.seed,
+            episode_index=args.episode,
+            output_path=args.output,
+            data_path=args.data_path,
         )
         return
 

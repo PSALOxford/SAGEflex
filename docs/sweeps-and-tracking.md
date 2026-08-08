@@ -256,6 +256,13 @@ stores an ordered `pending_mirrors` list containing only small W&B log calls
 (payload plus explicit step, or `null` when the call had no step) and finish
 calls that still require replay.
 
+Training and in-training validation use the training update as their W&B step.
+A test evaluation is appended after that training history with W&B's next
+available step, because a resumed W&B run rejects the already-completed
+training step as out of order. Every test summary also carries its original
+`training_step` scalar, while the authoritative step remains recorded in the
+local evaluation report and `tracking-events.jsonl`.
+
 At each established sink boundary, the authoritative local metric, checkpoint,
 or artifact publication occurs first. The intended mirror call is then written
 ahead to `pending_mirrors` before the optional tracking event and W&B call, and

@@ -73,18 +73,20 @@ uv run --locked --no-dev python docs/quickstart.py
 
 The script trains a real IPPO policy, selects checkpoints on held-out
 validation episodes, evaluates the selected policy on the untouched test split,
-and saves `learning.png` beside the run artifacts. The Python workflow is:
+and saves both `learning.png` and a physical dispatch figure beside the run
+artifacts. The Python workflow is:
 
 ```{literalinclude} quickstart.py
 :language: python
 ```
 
-The figure shows training cost, every validation candidate, the checkpoint
-selected without looking at test data, and that policy's validation/test
-constraint frequencies. Cost and constraint outcomes stay side by side so the
-example presents the trade-off rather than treating lower cost as sufficient.
-Training validates the configured dataset before JAX compilation and writes an
-authoritative versioned bundle under `runs/`.
+`learning.png` keeps the training curve, validation candidates, selected
+checkpoint, untouched test cost, and validation/test constraint frequencies
+together. The dispatch figure then shows that selected policy's test-time
+device power, battery state, agent meter exchange, network exchange, and
+tariffs in physical units. Training validates the configured dataset before
+JAX compilation and writes an authoritative versioned bundle under `runs/`;
+both figures use that local evidence.
 
 For the minimal cross-platform CI smoke rather than the learning demonstration:
 

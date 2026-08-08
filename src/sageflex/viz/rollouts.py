@@ -13,6 +13,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 
+from sageflex.algorithms.api import ControllerContext, Policy
 from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
 from sageflex.envs.tools.logic import TelemetryField, TransitionContext
 from sageflex.envs.networks.distribution import (
@@ -121,6 +122,14 @@ def _host_time_slice(tree: Any, num_steps: int) -> Any:
     return jax.tree.map(
         np.asarray,
         jax.device_get(sliced),
+    )
+
+
+def _select_active(active: jax.Array, candidate: Any, previous: Any) -> Any:
+    return jax.tree.map(
+        lambda new, old: jnp.where(active, new, old),
+        candidate,
+        previous,
     )
 
 
@@ -273,6 +282,194 @@ def collect_rollout(
         np.asarray(jax.device_get(raw_trace["active"]), dtype=np.int32).sum()
     )
     host_trace = _host_time_slice(raw_trace, valid_steps)
+    return RolloutTrace(
+        data_index=data_idx,
+        actions=host_trace["actions"],
+        states=host_trace["states"],
+        time_steps=host_trace["time_steps"],
+        telemetry=host_trace["telemetry"],
+    )
+
+
+def collect_policy_rollout(
+    env: Any,
+    policy: Policy,
+    *,
+    evaluation_seed: int,
+    data_idx: int,
+    deterministic: bool,
+) -> RolloutTrace:
+    """Reproduce one independent evaluator episode with full telemetry.
+
+    Earlier test episodes are replayed before ``data_idx`` so policy state and
+    the separate action/environment RNG streams match :func:`evaluate_policy`.
+    Only the requested episode is transferred to the host.
+    """
+    if env.mode != "test":
+        raise ValueError("collect_policy_rollout requires an evaluation environment.")
+    if isinstance(evaluation_seed, bool) or not isinstance(evaluation_seed, int):
+        raise TypeError("evaluation_seed must be an integer.")
+    if not 0 <= evaluation_seed <= np.iinfo(np.uint32).max:
+        raise ValueError("evaluation_seed must fit in uint32.")
+    if isinstance(data_idx, bool) or not isinstance(data_idx, int):
+        raise TypeError("data_idx must be an integer.")
+    split_size = env.episode_provider.get_split_episode_count("test")
+    if data_idx < 0 or data_idx >= split_size:
+        raise IndexError(
+            f"data_idx={data_idx} is outside 'test' split size {split_size}."
+        )
+    if type(deterministic) is not bool:
+        raise TypeError("deterministic must be a Boolean.")
+
+    def collect_episode(
+        current_policy: Policy,
+        state: Any,
+        time_step: Any,
+        policy_state: Any,
+        action_key: jax.Array,
+        environment_key: jax.Array,
+        episode: Any,
+    ) -> tuple[Any, jax.Array, jax.Array, dict[str, Any]]:
+        def step(carry, next_time_index):
+            (
+                current_state,
+                current_time_step,
+                current_policy_state,
+                current_action_key,
+                current_environment_key,
+                active,
+            ) = carry
+            candidate_action_key, policy_key = jax.random.split(current_action_key)
+            policy_time_step = current_time_step.replace(
+                observations=jax.tree.map(
+                    lambda values: jnp.where(active, values, jnp.zeros_like(values)),
+                    current_time_step.observations,
+                ),
+                global_observation=jnp.where(
+                    active,
+                    current_time_step.global_observation,
+                    jnp.zeros_like(current_time_step.global_observation),
+                ),
+            )
+            actions, candidate_policy_state, _ = current_policy.act(
+                current_policy_state,
+                policy_time_step,
+                policy_key,
+                deterministic=deterministic,
+            )
+            actions = jax.tree.map(
+                lambda values: jnp.where(active, values, jnp.zeros_like(values)),
+                actions,
+            )
+            candidate_environment_key, step_key = jax.random.split(
+                current_environment_key
+            )
+            candidate_state, candidate_time_step, telemetry = (
+                env.step_with_telemetry(
+                    step_key,
+                    current_state,
+                    actions,
+                    slice_episode_step(episode, next_time_index),
+                )
+            )
+            next_state = _select_active(active, candidate_state, current_state)
+            next_time_step = _select_active(
+                active, candidate_time_step, current_time_step
+            )
+            next_policy_state = _select_active(
+                active, candidate_policy_state, current_policy_state
+            )
+            next_action_key = jnp.where(
+                active, candidate_action_key, current_action_key
+            )
+            next_environment_key = jnp.where(
+                active, candidate_environment_key, current_environment_key
+            )
+            done = candidate_time_step.terminated | candidate_time_step.truncated
+            output = {
+                "active": active,
+                "actions": actions,
+                "states": next_state,
+                "time_steps": next_time_step,
+                "telemetry": telemetry,
+            }
+            return (
+                next_state,
+                next_time_step,
+                next_policy_state,
+                next_action_key,
+                next_environment_key,
+                active & ~done,
+            ), output
+
+        final_carry, trace = jax.lax.scan(
+            step,
+            (
+                state,
+                time_step,
+                policy_state,
+                action_key,
+                environment_key,
+                jnp.asarray(True, dtype=jnp.bool_),
+            ),
+            episode_next_time_indices(
+                num_steps=env.episode_length,
+                episode_length=env.episode_length,
+            ),
+        )
+        _, _, final_policy_state, action_key, environment_key, _ = final_carry
+        return final_policy_state, action_key, environment_key, trace
+
+    compiled_collect = jax.jit(collect_episode)
+    base_key = jax.random.PRNGKey(evaluation_seed)
+    environment_key = jax.random.fold_in(base_key, 0)
+    action_key = jax.random.fold_in(base_key, 1)
+    policy_state = policy.initial_state(())
+    requested_trace = None
+
+    for episode_index in range(data_idx + 1):
+        metadata = env.episode_provider.get_episode_metadata(
+            episode_index, split="test"
+        )
+        episode = jax.tree.map(
+            lambda values: jnp.asarray(values, dtype=jnp.float32),
+            env.episode_provider.get_episode(episode_index, split="test"),
+        )
+        policy_state = policy.prepare_episode(
+            policy_state,
+            ControllerContext(
+                episode_index=jnp.asarray(episode_index, dtype=jnp.int32),
+                source_episode_id=jnp.asarray(
+                    metadata.source_block_id, dtype=jnp.int32
+                ),
+            ),
+        )
+        policy_state = policy.reset(
+            policy_state, jnp.asarray(True, dtype=jnp.bool_)
+        )
+        environment_key, reset_key = jax.random.split(environment_key)
+        state, time_step = env.reset(
+            reset_key,
+            slice_episode_step(episode, 0),
+        )
+        policy_state, action_key, environment_key, trace = compiled_collect(
+            policy,
+            state,
+            time_step,
+            policy_state,
+            action_key,
+            environment_key,
+            episode,
+        )
+        if episode_index == data_idx:
+            requested_trace = trace
+
+    assert requested_trace is not None
+    active = np.asarray(
+        jax.device_get(requested_trace["active"]), dtype=np.bool_
+    )
+    valid_steps = int(np.count_nonzero(active))
+    host_trace = _host_time_slice(requested_trace, valid_steps)
     return RolloutTrace(
         data_index=data_idx,
         actions=host_trace["actions"],

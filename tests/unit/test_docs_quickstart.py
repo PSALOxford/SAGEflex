@@ -21,6 +21,7 @@ def test_python_quickstart_uses_the_public_training_api(monkeypatch):
         return config
 
     monkeypatch.setattr(sageflex, "load_config", load_config)
+
     def train(value):
         calls.append(value)
         return SimpleNamespace(run_dir="runs/example")
@@ -28,12 +29,14 @@ def test_python_quickstart_uses_the_public_training_api(monkeypatch):
     monkeypatch.setattr(sageflex, "train", train)
     monkeypatch.setattr(sageflex, "evaluate", calls.append)
     monkeypatch.setattr(sageflex.viz, "plot_run_costs", calls.append)
+    monkeypatch.setattr(sageflex, "plot_dispatch", calls.append)
 
     runpy.run_path(str(QUICKSTART), run_name="__main__")
 
     assert calls == [
         "conf/ippo_hems_quickstart.py",
         config,
+        "runs/example",
         "runs/example",
         "runs/example",
     ]

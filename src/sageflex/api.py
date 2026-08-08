@@ -74,6 +74,26 @@ def evaluate(
     )
 
 
+def plot_dispatch(
+    run_dir: str | PathLike[str],
+    *,
+    evaluation_seed: int | None = None,
+    episode_index: int = 0,
+    output_path: str | PathLike[str] | None = None,
+    data_path: str | PathLike[str] | None = None,
+) -> Any:
+    """Plot one selected-policy episode from the latest test evaluation."""
+    from sageflex.experiments.dispatch import plot_dispatch as _plot_dispatch
+
+    return _plot_dispatch(
+        run_dir,
+        evaluation_seed=evaluation_seed,
+        episode_index=episode_index,
+        output_path=output_path,
+        data_path=data_path,
+    )
+
+
 def sweep(
     spec_path: str | PathLike[str],
     *,
