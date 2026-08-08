@@ -56,6 +56,9 @@ class AlgorithmCapabilities:
     differentiability: DifferentiabilityRequirements = (
         DifferentiabilityRequirements()
     )
+    # An update that must cover exactly one episode cannot report partial
+    # returns, so the config resolver rejects a shorter rollout before build.
+    requires_full_episode_updates: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -195,6 +198,33 @@ class TrainResult:
 
 
 @dataclass(frozen=True, slots=True)
+class TrackingMetrics:
+    """Curated scalar names an algorithm mirrors to an optional tracking sink.
+
+    Leaving both tuples empty mirrors whatever the learner reports, which is
+    the right default for an algorithm whose metric set is still changing.
+    """
+
+    required: tuple[str, ...] = ()
+    optional: tuple[str, ...] = ()
+
+    def select(self, metrics: Mapping[str, float]) -> dict[str, float]:
+        """Return the declared subset, or every metric when nothing is declared."""
+        if not self.required and not self.optional:
+            return {name: float(value) for name, value in metrics.items()}
+        missing = tuple(name for name in self.required if name not in metrics)
+        if missing:
+            raise ValueError(
+                f"Training metrics are missing tracked fields: {missing}."
+            )
+        names = (
+            *self.required,
+            *(name for name in self.optional if name in metrics),
+        )
+        return {name: float(metrics[name]) for name in names}
+
+
+@dataclass(frozen=True, slots=True)
 class AlgorithmEntry:
     """One explicit learner construction and policy-loading boundary."""
 
@@ -204,6 +234,7 @@ class AlgorithmEntry:
     build: Callable[[Any, SAGEflexEnv], Learner]
     load_policy: Callable[[PolicyArtifact, EnvMetadata], Policy]
     decode_policy_config: Callable[[str, Mapping[str, Any]], Any]
+    tracking_metrics: TrackingMetrics = TrackingMetrics()
 
 
 def align_constraint_weights(

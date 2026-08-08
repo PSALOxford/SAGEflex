@@ -18,6 +18,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.algorithms.api import Learner, TrainResult
+from sageflex.algorithms.catalog import get_algorithm
 from sageflex.data.providers import ScenarioIterator
 from sageflex.utils.config_loader import load_config
 
@@ -1426,35 +1427,8 @@ def _tracking_metric_dict(
     algorithm: str,
     metrics: Mapping[str, float],
 ) -> dict[str, float]:
-    """Keep W&B training curves focused on outcomes and PPO diagnostics."""
-    ppo_diagnostics = (
-        "actor_loss",
-        "critic_loss",
-        "entropy",
-        "approx_kl",
-        "clip_fraction",
-    )
-    if algorithm == "ippo":
-        names = (
-            "episode_return_mean",
-            "cost",
-            "normalized_constraint_violation_mean",
-            *ppo_diagnostics,
-        )
-    elif algorithm == "primal_dual_marl":
-        names = (
-            "cost",
-            "normalized_constraint_violation_mean",
-            *ppo_diagnostics,
-        )
-    else:
-        return {name: float(value) for name, value in metrics.items()}
-    if "policy_std_mean" in metrics:
-        names = (*names, "policy_std_mean")
-    missing = tuple(name for name in names if name not in metrics)
-    if missing:
-        raise ValueError(f"Training metrics are missing W&B fields: {missing}.")
-    return {name: float(metrics[name]) for name in names}
+    """Select the tracking curves the named algorithm declares for itself."""
+    return get_algorithm(algorithm).tracking_metrics.select(metrics)
 
 
 def _unique_ids(values: tuple[int, ...]) -> tuple[int, ...]:

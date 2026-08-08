@@ -20,6 +20,7 @@ from sageflex.algorithms.api import (
     Learner,
     PolicyArtifact,
     PolicyInfo,
+    TrackingMetrics,
     TrainMetrics,
     align_constraint_weights,
     build_env_metadata,
@@ -29,6 +30,7 @@ from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.types import Transition
 
 from .util import (
+    PPO_DIAGNOSTIC_METRICS,
     actions_to_env_dict,
     episode_next_time_indices,
     gae,
@@ -51,6 +53,19 @@ IPPO_CAPABILITIES = AlgorithmCapabilities(
     homogeneous_observations=True,
     homogeneous_actions=True,
     constraint_regimes=("soft",),
+    # Each update fresh-resets its scenario, so a published episode return is
+    # only meaningful when the rollout spans the whole episode.
+    requires_full_episode_updates=True,
+)
+
+IPPO_TRACKING_METRICS = TrackingMetrics(
+    required=(
+        "episode_return_mean",
+        "cost",
+        "normalized_constraint_violation_mean",
+        *PPO_DIAGNOSTIC_METRICS,
+    ),
+    optional=("policy_std_mean",),
 )
 
 
@@ -1178,4 +1193,5 @@ IPPO_ENTRY = AlgorithmEntry(
     build=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
+    tracking_metrics=IPPO_TRACKING_METRICS,
 )

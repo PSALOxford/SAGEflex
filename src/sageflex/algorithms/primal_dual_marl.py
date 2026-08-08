@@ -20,6 +20,7 @@ from sageflex.algorithms.api import (
     Learner,
     PolicyArtifact,
     PolicyInfo,
+    TrackingMetrics,
     TrainMetrics,
     align_constraint_weights,
     build_env_metadata,
@@ -27,6 +28,7 @@ from sageflex.algorithms.api import (
 )
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.util import (
+    PPO_DIAGNOSTIC_METRICS,
     actions_to_env_dict,
     episode_next_time_indices,
     gaussian_entropy,
@@ -52,6 +54,15 @@ PRIMAL_DUAL_CAPABILITIES = AlgorithmCapabilities(
     uses_global_observation=True,
     max_discrete_action_components=1,
     constraint_regimes=("hard",),
+)
+
+PRIMAL_DUAL_TRACKING_METRICS = TrackingMetrics(
+    required=(
+        "cost",
+        "normalized_constraint_violation_mean",
+        *PPO_DIAGNOSTIC_METRICS,
+    ),
+    optional=("policy_std_mean",),
 )
 
 
@@ -1535,4 +1546,5 @@ PRIMAL_DUAL_ENTRY = AlgorithmEntry(
     build=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
+    tracking_metrics=PRIMAL_DUAL_TRACKING_METRICS,
 )

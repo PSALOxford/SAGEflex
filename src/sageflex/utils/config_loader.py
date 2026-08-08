@@ -112,13 +112,14 @@ def _populate_dataclass(
     if type(config.episode_length) is not int or config.episode_length < 1:
         raise ValueError("config.episode_length must be a positive integer.")
     if (
-        config.algorithm == "ippo"
+        entry.capabilities.requires_full_episode_updates
         and config.num_envstep_per_update != config.episode_length
     ):
         raise ValueError(
-            "IPPO run configs require num_envstep_per_update == episode_length: "
-            "each update fresh-resets its scenario, and published training metrics "
-            "represent complete episodes."
+            f"Algorithm {config.algorithm!r} requires "
+            "num_envstep_per_update == episode_length: each update fresh-resets "
+            "its scenario, and published training metrics represent complete "
+            "episodes."
         )
 
     if not isinstance(config.profile_data, dict) or not config.profile_data:

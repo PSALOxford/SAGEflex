@@ -6,6 +6,16 @@ import chex
 from optax import Schedule
 
 
+#: Update diagnostics shared by the clipped-surrogate learners.
+PPO_DIAGNOSTIC_METRICS = (
+    "actor_loss",
+    "critic_loss",
+    "entropy",
+    "approx_kl",
+    "clip_fraction",
+)
+
+
 def pad(z: jnp.ndarray, length: int) -> jnp.ndarray:
     return jnp.concatenate(
         [z, jnp.zeros(z.shape[:-1] + (length - z.shape[-1],))],  # type: ignore
