@@ -1,5 +1,8 @@
 """IPPO config for 5-agent discrete IEEE13 DistNet batteries."""
 
+from sageflex.envs.distnet_env import EnvParams
+
+
 _BATTERIES = [
     dict(capacity=8.0, max_power=3.5, end_soc_target=4.0, net_index=0),
     dict(capacity=9.0, max_power=4.0, end_soc_target=4.5, net_index=5),
@@ -55,6 +58,12 @@ config = dict(
     activation="tanh",
     hidden_dim=16,
     anneal_lr=False,
+    env_kwargs={
+        "env_params": EnvParams(
+            feeder_base_load_scale=0.2,
+            distribution_pf_mode="forward",
+        ),
+    },
     agent_configs=[
         dict(
             agent_name=f"bat_{idx}",

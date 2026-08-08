@@ -58,6 +58,8 @@ config = dict(
     init_log_std=0.0,
     env_kwargs={
         "env_params": EnvParams(
+            feeder_base_load_scale=0.2,
+            distribution_pf_mode="forward",
             transmission_v_min=0.94,
             transmission_v_max=1.06,
             transmission_line_mva_limit=158.0,

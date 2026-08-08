@@ -5,6 +5,7 @@ case. The budget calibrates the protocol and does not claim convergence.
 """
 
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
+from sageflex.envs.trans_distnet_env import EnvParams
 
 
 SCIENCE_INTENT = {
@@ -70,6 +71,11 @@ config = dict(
     vf_coef=0.25,
     max_grad_norm=0.5,
     init_log_std=0.0,
-    env_kwargs={},
+    env_kwargs={
+        "env_params": EnvParams(
+            feeder_base_load_scale=0.2,
+            distribution_pf_mode="forward",
+        ),
+    },
     agent_configs=heterogeneous_grid_agent_configs(),
 )

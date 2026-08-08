@@ -1,5 +1,8 @@
 """Config for MAPPO-het on IEEE13 network with 3 heterogeneous agents."""
 
+from sageflex.envs.distnet_env import EnvParams
+
+
 enable_voltage_penalty = False
 
 config = dict(
@@ -48,6 +51,12 @@ config = dict(
     vf_coef=0.25,
     max_grad_norm=0.5,
     init_log_std=0.0,
+    env_kwargs={
+        "env_params": EnvParams(
+            feeder_base_load_scale=0.2,
+            distribution_pf_mode="forward",
+        ),
+    },
     agent_configs=[
         dict(
             agent_name="agent_home_0",

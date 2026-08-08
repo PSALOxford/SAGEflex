@@ -60,6 +60,8 @@ config = dict(
     init_log_std=0.0,
     env_kwargs={
         "env_params": EnvParams(
+            feeder_base_load_scale=0.2,
+            distribution_pf_mode="forward",
             # Stress a controllable transmission operating margin for the
             # manual on/off comparison. The case14 base point has a tiny
             # fixed over-voltage that is mostly insensitive to feeder actions;

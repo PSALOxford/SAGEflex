@@ -18,6 +18,46 @@ the backend. The environment builds the device-to-agent and reverse mappings
 once, then sums device contributions before calling the backend. Do not add a
 device axis, zero padding, unit inference, or topology lookup inside `step`.
 
+## Built-in distribution experiment choices
+
+The built-in distribution environments keep case loading and the numerical
+path in their explicit `EnvParams`:
+
+```python
+from sageflex.envs.distnet_env import EnvParams
+
+env_params = EnvParams(
+    feeder_base_load_scale=0.2,
+    distribution_pf_mode="forward",
+)
+```
+
+`feeder_base_load_scale` is a finite non-negative multiplier on the feeder
+case's fixed base injections. It does not scale agent devices; the separate
+`capacity_scaler` does that. `distribution_pf_mode` is exactly `"forward"`,
+`"implicit_bicgstab"`, or `"unrolled"`. Training and evaluation use the same
+configured mode. The differentiable modes expose derivative implementations
+but do not give DistNet or TransDistNet a differentiability certificate.
+
+For `TransDistNetEnv`, `transmission_power_scale=None` keeps automatic
+calibration: the coupling gain is derived from the scaled feeder's zero-device
+baseline so that baseline replaces the selected transmission load. Changing
+`feeder_base_load_scale` therefore changes that derived gain. Set an explicit
+`transmission_power_scale` when the gain must stay fixed across feeder-scale
+experiments.
+
+`TransDistNetEnv` uses a one-way PV-bus embedding: the feeder's active
+substation power replaces the fixed active load at the selected transmission
+bus, that bus has fixed voltage magnitude, and transmission-side reactive
+power is solved by the NR system. There is no voltage feedback or repeated
+transmission-distribution iteration.
+
+The distribution backend returns physical `line_current_A` measurements and
+retains the configured current reference for plotting and custom logic. The
+standard environments intentionally do not declare a distribution-current
+constraint. A sibling `GridEnv` may convert those measurements into a custom
+constraint without changing the backend equations.
+
 ## Minimal lossy copper example
 
 This example adds a fixed fractional active-power loss while reusing the HEMS
