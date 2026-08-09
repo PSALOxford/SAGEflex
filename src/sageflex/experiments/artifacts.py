@@ -1185,16 +1185,32 @@ def _capture_callable_provenance(
     repository_path = Path(repository).resolve()
     module = getattr(value, "__module__", None)
     qualified_name = getattr(value, "__qualname__", None)
-    try:
-        source_file = inspect.getsourcefile(value)
-        source = inspect.getsource(value)
-    except (OSError, TypeError):
-        source_file = None
-        source = None
-
     resolved_config_path = (
         None if config_path is None else Path(config_path).resolve()
     )
+    source_file: str | None = None
+    source: str | None = None
+    if (
+        inspect.isclass(value)
+        and module is not None
+        and qualified_name is not None
+        and resolved_config_path is not None
+    ):
+        recovered = _config_local_definition_source(
+            module,
+            qualified_name,
+            config_path=resolved_config_path,
+        )
+        if recovered is not None:
+            source_file, source = recovered
+    if source_file is None or source is None:
+        try:
+            source_file = inspect.getsourcefile(value)
+            source = inspect.getsource(value)
+        except (OSError, TypeError):
+            source_file = None
+            source = None
+
     reason: str | None = None
     relative_source: str | None = None
     captured_source: tuple[str, bytes] | None = None
@@ -1302,6 +1318,61 @@ def _capture_callable_provenance(
     ), captured_source
 
 
+def _config_local_definition_source(
+    module: str,
+    qualified_name: str,
+    *,
+    config_path: Path,
+) -> tuple[str, str] | None:
+    """Recover a class definition after isolated config-module cleanup."""
+    if module == "cfg":
+        source_path = config_path
+    else:
+        bundled_source = config_path.parent / "local_source"
+        local_source = (
+            bundled_source if bundled_source.is_dir() else config_path.parent
+        )
+        source_path = _module_source_path(module, local_source=local_source)
+    if source_path is None or not _is_relative_to(
+        source_path, config_path.parent
+    ):
+        return None
+
+    source_text = source_path.read_text(encoding="utf-8")
+    tree = ast.parse(source_text, filename=str(source_path))
+    body: list[ast.stmt] = tree.body
+    definition: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | None = None
+    for part in qualified_name.split("."):
+        definition = next(
+            (
+                node
+                for node in body
+                if isinstance(
+                    node,
+                    (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef),
+                )
+                and node.name == part
+            ),
+            None,
+        )
+        if definition is None:
+            return None
+        body = definition.body
+
+    start_line = min(
+        (
+            decorator.lineno
+            for decorator in definition.decorator_list
+        ),
+        default=definition.lineno,
+    )
+    end_line = definition.end_lineno
+    if end_line is None:
+        return None
+    source_lines = source_text.splitlines(keepends=True)
+    return str(source_path), "".join(source_lines[start_line - 1 : end_line])
+
+
 def capture_source_provenance(
     repository: str | Path,
     callables: Mapping[str, Callable[..., Any]],
@@ -1395,6 +1466,9 @@ def _capture_config_local_modules(
     captured: dict[str, bytes] = {}
     package_root = Path(__file__).resolve().parents[1]
     bundled_source = config_file.parent / "local_source"
+    config_source_root = (
+        bundled_source if bundled_source.is_dir() else config_file.parent
+    )
 
     while pending:
         module_name = pending.pop()
@@ -1403,7 +1477,7 @@ def _capture_config_local_modules(
         visited.add(module_name)
         source_path = _module_source_path(
             module_name,
-            local_source=(bundled_source if bundled_source.is_dir() else None),
+            local_source=config_source_root,
         )
         if source_path is None:
             continue

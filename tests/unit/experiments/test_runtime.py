@@ -1,13 +1,18 @@
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, replace
 
 import pytest
 
 from sageflex.experiments.runtime import build_experiment
 from sageflex.experiments.provenance import shape_document
+from sageflex.envs import HEMS
 from sageflex.utils.config_loader import load_config
 
 
 CONFIG_PATH = "conf/hems/ippo_smoke_2node.py"
+
+
+class _ProjectHEMS(HEMS):
+    pass
 
 
 def test_loaded_config_is_immutable_experiment_intent() -> None:
@@ -45,6 +50,23 @@ def test_evaluation_runtime_does_not_build_a_learner() -> None:
         assert runtime.learner is None
         assert runtime.env.episode_provider is runtime.scenarios
         assert runtime.scenarios.allowed_splits == frozenset({"train", "test"})
+
+
+def test_runtime_resolves_profiles_and_constructs_the_selected_project_class():
+    config = replace(
+        load_config(CONFIG_PATH),
+        env_name="project_hems",
+        environment_type=_ProjectHEMS,
+    )
+
+    with build_experiment(config, purpose="evaluation") as runtime:
+        assert type(runtime.env) is _ProjectHEMS
+        assert runtime.scenarios.profile_shapes.keys() == {
+            "agent",
+            "demand",
+            "heat_pump",
+            "solar",
+        }
 
 
 def test_training_shape_identity_is_stable_for_evaluation_batches() -> None:

@@ -14,6 +14,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
+from ..data.profile_schema import ProfileRequirement
 from .tools.differentiability import hems_differentiability_signature
 from .tools.hems import copper_plate_constraint_scale, resolve_hems_params
 from .tools.logic import (
@@ -53,6 +54,14 @@ class HEMS(GridEnv):
     - ``env_params.substation_cap`` and ``substation_cap_reverse``
     - ``mode`` to choose the provider's train or test split
     """
+
+    @classmethod
+    def network_profile_requirements(
+        cls, config: Any
+    ) -> tuple[ProfileRequirement, ...]:
+        """HEMS has no network-owned exogenous profile group."""
+        del cls, config
+        return ()
 
     def _resolve_env_params(
         self,

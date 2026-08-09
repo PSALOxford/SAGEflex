@@ -159,9 +159,105 @@ built-in mapping. `network_name` then selects the topology used by that shell.
 Unknown environment names fail with the available names; they never fall back
 to `DistNetEnv`.
 
-Adding a named built-in or project-local environment requires an explicit entry
-in `sageflex.envs.tools.registry.BUILTIN_ENVS`; importing a module has no registration
-side effect. Do not add automatic discovery or a fallback environment.
+An official built-in still requires an explicit entry in
+`sageflex.envs.tools.registry.BUILTIN_ENVS`. A project-local environment does
+not modify that mapping. Put the class in one normal Python file and reference
+it directly from each experiment config that uses it:
+
+```text
+conf/myenv/
+├── env.py
+├── ippo.py
+└── mappo.py                 # optional; reuses the same env.py
+```
+
+```python
+# conf/myenv/env.py
+from sageflex.envs import HEMS
+
+
+class MyEnvironment(HEMS):
+    def rewards(
+        self,
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_output,
+        next_state,
+        costs,
+        constraints,
+    ):
+        rewards = super().rewards(
+            previous_state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_output,
+            next_state,
+            costs,
+            constraints,
+        )
+        return {
+            agent: reward + my_shaping_term(next_state, agent)
+            for agent, reward in rewards.items()
+        }
+```
+
+```python
+# conf/myenv/ippo.py
+from env import MyEnvironment
+
+
+config = dict(
+    env_name="my_environment",
+    environment_type=MyEnvironment,
+    algorithm="ippo",
+    # ordinary experiment fields...
+)
+```
+
+Run the config through the unchanged CLI:
+
+```bash
+sageflex train conf/myenv/ippo.py
+```
+
+`environment_type` must be a module-level `SAGEflexBase` subclass. Its
+`env_name` must match `[a-z][a-z0-9_]*` and must not replace `hems`, `distnet`,
+or `trans_distnet`. Selection is explicit: importing the module has no
+registration side effect, and SAGEflex does not scan the directory for
+subclasses.
+
+The class used to prepare data is exactly the class later instantiated by the
+factory. A subclass inherits its parent's `agent_spec`, `device_specs`, and
+`network_profile_requirements(config)`. Declaring a custom `agent_spec` or
+`device_specs` on the class automatically changes data authoring and provider
+requirements. A genuinely new network family must implement the build-time
+method explicitly:
+
+If this config is used as a sweep base, SAGEflex copies its imported
+config-local modules into the generated config directory. The generated child
+therefore resolves the same `env.py`; the user does not copy or register it a
+second time.
+
+```python
+class MyEnvironment(GridEnv):
+    @classmethod
+    def network_profile_requirements(cls, config):
+        del cls, config
+        return (MY_NETWORK_PROFILE_REQUIREMENT,)
+```
+
+This method may only return network-target `ProfileRequirement` values. It
+runs before environment construction and must not read episode rows. An
+explicit `NetworkBlock` continues to supply its own exact
+`profile_requirements` tuple.
+
+The config, environment class, source hash, and imported config-local Python
+modules are recorded in the run bundle. Evaluation therefore reconstructs the
+same class without a global registry or a separately maintained environment
+specification.
 
 ## Runtime construction and provider ownership
 
@@ -973,7 +1069,7 @@ Run:
 
 ```bash
 uv run pytest tests/unit/envs -q
-sageflex train conf/ippo_myenv.py
+sageflex train conf/myenv/ippo.py
 ```
 
 See the strict [Dataset Authoring Guide](tutorials/06_dataset_authoring.md).

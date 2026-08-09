@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, replace
 import hashlib
+import importlib
 import json
 from pathlib import Path
 import sys
@@ -38,7 +39,13 @@ from sageflex.experiments.artifacts import (
     truncate_metrics,
     write_json_document,
 )
+from sageflex.experiments.provenance import runtime_callables
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.utils.config_loader import _load_raw_config
+
+
+class _RuntimeCustomBlock:
+    pass
 
 
 def _normalization() -> NormalizationProvenance:
@@ -851,6 +858,114 @@ def test_source_capture_copies_an_untracked_config_local_callable(
 
     assert restored_source.to_document() == source.to_document()
     assert restored_files == local_sources
+
+
+def test_source_capture_reconstructs_an_isolated_config_local_class(
+    tmp_path, monkeypatch
+):
+    module_name = "project_environment"
+    previous_directory = tmp_path / "previous"
+    project_directory = tmp_path / "project"
+    previous_directory.mkdir()
+    project_directory.mkdir()
+    (previous_directory / f"{module_name}.py").write_text(
+        "from sageflex.envs.hems import HEMS\n\n"
+        "class ProjectHEMS(HEMS):\n"
+        "    previous_definition = True\n",
+        encoding="utf-8",
+    )
+    monkeypatch.syspath_prepend(str(previous_directory))
+    previous_module = importlib.import_module(module_name)
+    environment_source = project_directory / f"{module_name}.py"
+    environment_source.write_text(
+        "from sageflex.envs.hems import HEMS\n\n"
+        "class ProjectHEMS(HEMS):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    config_path = project_directory / "experiment.py"
+    config_path.write_text(
+        f"from {module_name} import ProjectHEMS\n"
+        "config = {'environment_type': ProjectHEMS}\n",
+        encoding="utf-8",
+    )
+    environment_type = _load_raw_config(str(config_path))["environment_type"]
+    assert sys.modules[module_name] is previous_module
+    assert environment_type is not previous_module.ProjectHEMS
+
+    source, patch, local_sources = capture_source_provenance(
+        Path.cwd(),
+        {"environment.type": environment_type},
+        config_path=config_path,
+    )
+
+    callable_record = source.callables[0]
+    assert source.reconstructable
+    assert callable_record.reconstructable
+    assert callable_record.source_path == f"local_source/{module_name}.py"
+    assert callable_record.source_sha256 == hashlib.sha256(
+        b"class ProjectHEMS(HEMS):\n    pass\n"
+    ).hexdigest()
+    bundle = RunBundle.create(
+        tmp_path / "run",
+        algorithm="ippo",
+        environment={},
+        shapes={},
+        normalization=_normalization(),
+        resolved_config={"algorithm": "ippo"},
+        dataset=_dataset(),
+        source=source,
+        seeds=_seeds(),
+        runtime={},
+        details={},
+        config_text=config_path.read_text(encoding="utf-8"),
+        tracked_source_patch=patch,
+        local_sources=local_sources,
+    )
+    environment_source.unlink()
+    sys.modules.pop(module_name, None)
+    restored_type = _load_raw_config(str(bundle.path / "config.py"))[
+        "environment_type"
+    ]
+    restored_source, _, restored_files = capture_source_provenance(
+        Path.cwd(),
+        {"environment.type": restored_type},
+        config_path=bundle.path / "config.py",
+    )
+
+    assert restored_source.to_document() == source.to_document()
+    assert restored_files == local_sources
+
+
+def test_runtime_callables_records_the_environment_resolved_device_specs():
+    environment = SimpleNamespace(
+        env_logic=DEFAULT_ENV_LOGIC,
+        network=SimpleNamespace(),
+        device_specs=(
+            SimpleNamespace(
+                type_name="project_device",
+                block_cls=_RuntimeCustomBlock,
+            ),
+        ),
+    )
+    algorithm = SimpleNamespace(
+        build=_RuntimeCustomBlock,
+        load_policy=_RuntimeCustomBlock,
+        decode_policy_config=_RuntimeCustomBlock,
+    )
+
+    callables = runtime_callables(
+        SimpleNamespace(
+            env=environment,
+            resolved=SimpleNamespace(algorithm=algorithm),
+        )
+    )
+
+    assert {
+        name: value
+        for name, value in callables.items()
+        if name.startswith("device.")
+    } == {"device.project_device": _RuntimeCustomBlock}
 
 
 def test_evaluation_metric_replacement_is_idempotent_and_seed_local(tmp_path):

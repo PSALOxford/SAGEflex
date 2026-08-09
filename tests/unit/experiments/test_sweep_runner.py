@@ -59,6 +59,92 @@ def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):
     assert config.run_root == str((tmp_path / "sweep" / "runs").resolve())
 
 
+def test_generated_config_copies_a_config_local_environment(tmp_path):
+    project_directory = tmp_path / "project"
+    project_directory.mkdir()
+    environment_source = project_directory / "env.py"
+    environment_source.write_text(
+        "from sageflex.envs.hems import HEMS\n\n"
+        "class ProjectHEMS(HEMS):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    base_config = project_directory / "ippo.py"
+    base_config.write_text(
+        BASE_CONFIG.read_text(encoding="utf-8").rstrip()
+        + "\n\nfrom env import ProjectHEMS\n"
+        + "config['env_name'] = 'project_hems'\n"
+        + "config['environment_type'] = ProjectHEMS\n",
+        encoding="utf-8",
+    )
+
+    generated_path = _write_generated_config(
+        tmp_path / "sweep",
+        base_config,
+        {},
+        13,
+        stage="selection",
+        candidate_id=None,
+    )
+
+    copied_source = generated_path.parent / "local_source" / "env.py"
+    assert copied_source.read_bytes() == environment_source.read_bytes()
+    generated_config = load_config(str(generated_path))
+    assert generated_config.env_name == "project_hems"
+    assert generated_config.environment_type.__name__ == "ProjectHEMS"
+
+
+@pytest.mark.parametrize("symlink_kind", ("parent", "file"))
+def test_generated_config_rejects_symlinked_local_source_targets(
+    tmp_path, symlink_kind
+):
+    project_directory = tmp_path / "project"
+    project_directory.mkdir()
+    environment_source = project_directory / "env.py"
+    environment_source.write_text(
+        "from sageflex.envs.hems import HEMS\n\n"
+        "class ProjectHEMS(HEMS):\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    base_config = project_directory / "ippo.py"
+    base_config.write_text(
+        BASE_CONFIG.read_text(encoding="utf-8").rstrip()
+        + "\n\nfrom env import ProjectHEMS\n"
+        + "config['env_name'] = 'project_hems'\n"
+        + "config['environment_type'] = ProjectHEMS\n",
+        encoding="utf-8",
+    )
+    config_directory = tmp_path / "sweep" / "configs"
+    config_directory.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    if symlink_kind == "parent":
+        (config_directory / "local_source").symlink_to(
+            outside,
+            target_is_directory=True,
+        )
+        outside_source = outside / "env.py"
+    else:
+        local_source = config_directory / "local_source"
+        local_source.mkdir()
+        outside_source = outside / "env.py"
+        outside_source.write_bytes(environment_source.read_bytes())
+        (local_source / "env.py").symlink_to(outside_source)
+
+    with pytest.raises(ValueError, match="symbolic link"):
+        _write_generated_config(
+            tmp_path / "sweep",
+            base_config,
+            {},
+            13,
+            stage="selection",
+            candidate_id=None,
+        )
+
+    assert outside_source.exists() is (symlink_kind == "file")
+
+
 @pytest.mark.parametrize(
     "field",
     (

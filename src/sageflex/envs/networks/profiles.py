@@ -82,46 +82,33 @@ def _network_requirement(
     )
 
 
-def build_network_profile_requirements(config: Any) -> tuple[ProfileRequirement, ...]:
-    """Describe fixed-demand inputs for the configured built-in network."""
+def build_network_profile_requirements(
+    config: Any,
+    environment_type: type[Any],
+) -> tuple[ProfileRequirement, ...]:
+    """Resolve network-owned inputs from the selected environment class."""
     explicit_network = config.env_kwargs.get("network")
     if explicit_network is not None:
         requirements = getattr(explicit_network, "profile_requirements", None)
-        if not isinstance(requirements, tuple):
-            raise TypeError(
-                "An explicit NetworkBlock must define profile_requirements "
-                "as a tuple."
-            )
-        if requirements:
-            validate_profile_requirements(requirements)
-        if any(
-            requirement.target_kind != "network"
-            for requirement in requirements
-        ):
-            raise ValueError(
-                "NetworkBlock.profile_requirements may contain only network "
-                "targets."
-            )
-        return requirements
-    if config.env_name == "hems":
-        return ()
-    distribution = _network_requirement(
-        DISTRIBUTION_DEMAND_SCHEMA,
-        distribution_fixed_demand_indices(config.network_name),
-        "phase",
-    )
-    if config.env_name == "distnet":
-        return (distribution,)
-    if config.env_name != "trans_distnet":
-        raise ValueError(f"Unknown built-in environment {config.env_name!r}.")
-    case_name = config.env_kwargs.get("transmission_case", "case14")
-    connection_bus = config.env_kwargs.get("transmission_connection_bus", 10)
-    transmission = _network_requirement(
-        TRANSMISSION_DEMAND_SCHEMA,
-        transmission_fixed_demand_indices(case_name, connection_bus),
-        "bus_row",
-    )
-    return distribution, transmission
+        requirement_owner = "NetworkBlock.profile_requirements"
+    else:
+        requirements = environment_type.network_profile_requirements(config)
+        requirement_owner = (
+            "Environment network_profile_requirements(config)"
+        )
+
+    if not isinstance(requirements, tuple):
+        raise TypeError(f"{requirement_owner} must be a tuple.")
+    if requirements:
+        validate_profile_requirements(requirements)
+    if any(
+        requirement.target_kind != "network"
+        for requirement in requirements
+    ):
+        raise ValueError(
+            f"{requirement_owner} may contain only network targets."
+        )
+    return requirements
 
 
 def distribution_profile_requirement(network_name: str) -> ProfileRequirement:

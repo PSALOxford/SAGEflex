@@ -12,7 +12,7 @@ from typing import Any, TypeVar
 
 from sageflex.algorithms.catalog import get_algorithm
 from sageflex.data.profile_manifest import require_data_subpath
-from sageflex.envs.tools.registry import BUILTIN_ENVS
+from sageflex.envs.tools.registry import resolve_environment_type
 
 ConfigT = TypeVar("ConfigT")
 
@@ -21,11 +21,7 @@ def _load_raw_config(config_path: str) -> dict[str, Any]:
     path = Path(config_path).resolve()
     local_source = path.parent / "local_source"
     import_root = local_source if local_source.is_dir() else path.parent
-    isolated_modules = (
-        _local_source_module_names(local_source)
-        if local_source.is_dir()
-        else ()
-    )
+    isolated_modules = _local_source_module_names(import_root)
     previous_modules = {
         name: sys.modules.pop(name)
         for name in isolated_modules
@@ -118,12 +114,7 @@ def _populate_dataclass(
     values["num_agents"] = len(agent_configs)
     config = config_cls(**values, source_path=source_path)
 
-    if not isinstance(config.env_name, str) or config.env_name not in BUILTIN_ENVS:
-        available = ", ".join(BUILTIN_ENVS)
-        raise ValueError(
-            f"Unknown config.env_name={config.env_name!r}. Available environments: "
-            f"{available}."
-        )
+    resolve_environment_type(config)
 
     if type(config.episodes_per_batch) is not int or config.episodes_per_batch < 1:
         if config.episodes_per_batch == 0:

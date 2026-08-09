@@ -23,7 +23,11 @@ from sageflex.data.setup import require_verified_data
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.networks.profiles import build_network_profile_requirements
 from sageflex.envs.tools.interface import SAGEflexEnv
-from sageflex.envs.tools.registry import make_env, resolve_env_specs
+from sageflex.envs.tools.registry import (
+    make_env,
+    resolve_environment_type,
+    resolve_env_specs,
+)
 
 
 RuntimePurpose = Literal["training", "evaluation"]
@@ -91,6 +95,7 @@ def build_experiment(
     )
     profile_data["path"] = str(configured_data_path)
     entry = get_algorithm(config.algorithm)
+    environment_type = resolve_environment_type(config)
     agent_spec, device_specs = resolve_env_specs(config)
     requirements = (
         *build_profile_requirements(
@@ -98,7 +103,7 @@ def build_experiment(
             device_specs,
             agent_spec,
         ),
-        *build_network_profile_requirements(config),
+        *build_network_profile_requirements(config, environment_type),
     )
     require_verified_data(
         configured_data_path,

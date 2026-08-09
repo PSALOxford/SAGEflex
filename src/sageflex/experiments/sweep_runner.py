@@ -11,7 +11,7 @@ import importlib.util
 import json
 import math
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from statistics import mean, pstdev
 import tempfile
 from typing import Any
@@ -20,6 +20,7 @@ import numpy as np
 
 from .artifacts import (
     RunBundle,
+    _capture_config_local_modules,
     _identity_config_document,
     canonical_json,
     capture_source_provenance,
@@ -657,13 +658,87 @@ def _write_generated_config(
         )
     )
     payload = "\n".join(lines)
-    config_directory.mkdir(parents=True, exist_ok=True)
+    _prepare_generated_config_directory(config_directory)
+    local_sources = _capture_config_local_modules(
+        base_config_path,
+        source_root=base_config_path.parent,
+        git_root=None,
+    )
+    _write_generated_local_sources(config_directory, local_sources)
+    if config_path.is_symlink():
+        raise ValueError(
+            f"Generated config path cannot be a symbolic link: {config_path}"
+        )
     if config_path.exists():
         if config_path.read_text(encoding="utf-8") != payload:
             raise ValueError(f"Generated child config changed: {config_path}")
         return config_path
     _atomic_write_text(config_path, payload)
     return config_path
+
+
+def _write_generated_local_sources(
+    config_directory: Path,
+    local_sources: Mapping[str, bytes],
+) -> None:
+    """Publish the config-local imports needed by generated sweep configs."""
+    for relative_path, payload in sorted(local_sources.items()):
+        relative = PurePosixPath(relative_path)
+        if (
+            relative.is_absolute()
+            or len(relative.parts) < 2
+            or relative.parts[0] != "local_source"
+            or ".." in relative.parts
+        ):
+            raise ValueError(
+                "Generated config-local source must be below local_source/: "
+                f"{relative_path}"
+            )
+        parent = config_directory
+        for part in relative.parts[:-1]:
+            parent /= part
+            if parent.is_symlink():
+                raise ValueError(
+                    "Generated config-local source parent cannot be a "
+                    f"symbolic link: {parent}"
+                )
+            if parent.exists() and not parent.is_dir():
+                raise ValueError(
+                    f"Generated config-local source parent is not a directory: "
+                    f"{parent}"
+                )
+            parent.mkdir(exist_ok=True)
+        destination = config_directory.joinpath(*relative.parts)
+        if destination.is_symlink():
+            raise ValueError(
+                "Generated config-local source cannot be a symbolic link: "
+                f"{destination}"
+            )
+        if destination.exists():
+            if not destination.is_file():
+                raise ValueError(
+                    f"Generated config-local source is not a file: {destination}"
+                )
+            if destination.read_bytes() != payload:
+                raise ValueError(
+                    f"Generated config-local source changed: {destination}"
+                )
+            continue
+        _atomic_write_bytes(destination, payload)
+
+
+def _prepare_generated_config_directory(config_directory: Path) -> None:
+    """Create one generated-config directory without following a leaf link."""
+    if config_directory.is_symlink():
+        raise ValueError(
+            f"Generated config directory cannot be a symbolic link: "
+            f"{config_directory}"
+        )
+    if config_directory.exists() and not config_directory.is_dir():
+        raise ValueError(
+            f"Generated config path is not a directory: {config_directory}"
+        )
+    config_directory.mkdir(parents=True, exist_ok=True)
 
 
 def _normalise_override_path(path: str) -> tuple[str, ...]:
@@ -1052,7 +1127,10 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
     from sageflex.data.providers import BaseEpisodeProvider
     from sageflex.envs.device_catalog import build_profile_requirements
     from sageflex.envs.networks.profiles import build_network_profile_requirements
-    from sageflex.envs.tools.registry import resolve_env_specs
+    from sageflex.envs.tools.registry import (
+        resolve_environment_type,
+        resolve_env_specs,
+    )
 
     profile_data = dict(config.profile_data)
     dataset_root = resolve_config_data_path(
@@ -1060,6 +1138,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         config_path=config_path,
     )
     profile_data["path"] = str(dataset_root)
+    environment_type = resolve_environment_type(config)
     agent_spec, device_specs = resolve_env_specs(config)
     requirements = (
         *build_profile_requirements(
@@ -1067,7 +1146,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
             device_specs,
             agent_spec,
         ),
-        *build_network_profile_requirements(config),
+        *build_network_profile_requirements(config, environment_type),
     )
     require_verified_data(
         dataset_root,
@@ -1195,6 +1274,22 @@ def _atomic_write_text(path: Path, payload: str) -> None:
     temporary = Path(temporary_name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def _atomic_write_bytes(path: Path, payload: bytes) -> None:
+    descriptor, temporary_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
             stream.write(payload)
             stream.flush()
             os.fsync(stream.fileno())

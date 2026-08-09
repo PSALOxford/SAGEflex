@@ -58,6 +58,8 @@ The following are the supported entry points in the current source tree:
   target-network, epsilon, and local joint-action limit fields, `data_path`,
   `profile_data`, top-level `hours` and `dt` (with resolved
   `episode_length = hours / dt`),
+  exact built-in `env_name` selection, and explicit project-local
+  `environment_type` class selection under a unique canonical `env_name`,
   split proportions,
   `data_storage`, and the explicit
   `selection_strategy`. Validation selection requires declared validation
@@ -71,7 +73,11 @@ The following are the supported entry points in the current source tree:
   the documented `reset`, `step`, and opt-in `step_with_telemetry` contracts.
   The builder resolves a purpose-restricted provider, environment, metadata,
   and (for training) learner without mutating config, and closes its provider
-  on context exit. Config `data_path` values resolve below repository `data/`;
+  on context exit. Built-ins come only from the immutable catalogue; a
+  project-local environment is one explicit module-level `SAGEflexBase`
+  subclass whose inherited class declarations are resolved before provider
+  construction. There is no decorator registration or subclass discovery.
+  Config `data_path` values resolve below repository `data/`;
   the evaluator's `data_path=` argument is an explicit non-identity relocation
   override. `reset` and `step`
   return `(EnvState, TimeStep)`; the core never auto-resets. `reset_from_state`
@@ -92,7 +98,8 @@ The following are the supported entry points in the current source tree:
 - `GridEnv` as the readable grid-control formulation over `SAGEflexBase`
   execution tools. Its public pre-1.0 authoring surface is `State`/
   `build_state`, `define_action_spaces`/`apply_actions`, `observe`, `costs`,
-  `constraints`, `rewards`, and `transition`. `HEMS`, `DistNetEnv`, and
+  `constraints`, `rewards`, `transition`, and the build-time class method
+  `network_profile_requirements`. `HEMS`, `DistNetEnv`, and
   `TransDistNetEnv` are sibling `GridEnv` subclasses that provide their own
   `build_network`/`interpret_network_step`; they inherit no physics from each
   other. See

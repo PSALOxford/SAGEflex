@@ -16,6 +16,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
+from ..data.profile_schema import ProfileRequirement
 from .tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
 from .tools.feeder import (
     require_distribution_network,
@@ -58,6 +59,16 @@ class DistNetEnv(GridEnv):
     ``GridEnv`` exposes the shared state, actions, observation, costs,
     constraints, rewards, and transition. This class defines feeder physics.
     """
+
+    @classmethod
+    def network_profile_requirements(
+        cls, config: Any
+    ) -> tuple[ProfileRequirement, ...]:
+        """Declare the configured feeder's fixed-demand profile group."""
+        from .networks.profiles import distribution_profile_requirement
+
+        del cls
+        return (distribution_profile_requirement(config.network_name),)
 
     def __init__(
         self,

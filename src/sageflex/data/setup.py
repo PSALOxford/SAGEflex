@@ -55,7 +55,10 @@ def _group_catalog(config: Any | None = None) -> dict[str, DataGroup]:
         TRANSMISSION_DEMAND_SCHEMA,
         build_network_profile_requirements,
     )
-    from sageflex.envs.tools.registry import resolve_env_specs
+    from sageflex.envs.tools.registry import (
+        resolve_environment_type,
+        resolve_env_specs,
+    )
 
     if config is None:
         agent_spec = AGENT_SPEC
@@ -65,10 +68,13 @@ def _group_catalog(config: Any | None = None) -> dict[str, DataGroup]:
             TRANSMISSION_DEMAND_SCHEMA,
         )
     else:
+        environment_type = resolve_environment_type(config)
         agent_spec, device_specs = resolve_env_specs(config)
         network_schemas = tuple(
             requirement.schema
-            for requirement in build_network_profile_requirements(config)
+            for requirement in build_network_profile_requirements(
+                config, environment_type
+            )
         )
 
     groups = {

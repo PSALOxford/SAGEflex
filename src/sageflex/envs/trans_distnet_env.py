@@ -19,6 +19,7 @@ import jax.numpy as jnp
 from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
+from ..data.profile_schema import ProfileRequirement
 from .tools.differentiability import TRANSDISTNET_V0_DIFFERENTIABILITY
 from .tools.feeder import (
     resolve_distribution_env_params,
@@ -73,6 +74,26 @@ class TransDistNetEnv(GridEnv):
     constraints, rewards, and transition. This class defines the feeder solve
     followed by the active-power-driven AC transmission solve.
     """
+
+    @classmethod
+    def network_profile_requirements(
+        cls, config: Any
+    ) -> tuple[ProfileRequirement, ...]:
+        """Declare distribution and transmission fixed-demand profiles."""
+        from .networks.profiles import (
+            distribution_profile_requirement,
+            transmission_profile_requirement,
+        )
+
+        del cls
+        case_name = config.env_kwargs.get("transmission_case", "case14")
+        connection_bus = config.env_kwargs.get(
+            "transmission_connection_bus", 10
+        )
+        return (
+            distribution_profile_requirement(config.network_name),
+            transmission_profile_requirement(case_name, connection_bus),
+        )
 
     def __init__(
         self,

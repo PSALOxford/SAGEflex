@@ -230,7 +230,7 @@ def runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
         value = getattr(logic, field.name)
         if callable(value):
             callables[f"env_logic.{field.name}"] = value
-    for spec in logic.device_specs:
+    for spec in runtime.env.device_specs:
         callables[f"device.{spec.type_name}"] = spec.block_cls
     return callables
 

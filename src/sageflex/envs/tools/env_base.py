@@ -11,7 +11,11 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from ...data.profile_schema import ProfileSchema, ResolvedProfilePlan
+from ...data.profile_schema import (
+    ProfileRequirement,
+    ProfileSchema,
+    ResolvedProfilePlan,
+)
 from .builder import EnvironmentBuilder
 from ..device_catalog import DeviceSpec
 from .layout import DeviceBatchPlan
@@ -95,6 +99,19 @@ class SAGEflexBase(EnvironmentBuilder):
     State = None
     agent_spec = None
     device_specs = None
+
+    @classmethod
+    def network_profile_requirements(
+        cls,
+        config: Any,
+    ) -> tuple[ProfileRequirement, ...]:
+        """Declare network-owned data needed before environment construction."""
+        del config
+        raise NotImplementedError(
+            f"Environment class {cls.__module__}:{cls.__qualname__} must "
+            "implement network_profile_requirements(config), or inherit it "
+            "from HEMS, DistNetEnv, or TransDistNetEnv."
+        )
 
     # Research-facing problem definition. Concrete environments define these
     # methods; the base only supplies validated numerical helpers.

@@ -1,7 +1,8 @@
-"""Strict construction of the built-in SAGEflex environments."""
+"""Strict construction of built-in and explicit project-local environments."""
 
 from __future__ import annotations
 
+import re
 from types import MappingProxyType
 from typing import Any, Final
 
@@ -9,6 +10,7 @@ from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.device_catalog import AgentSpec, DeviceSpec
 from sageflex.envs.distnet_env import DistNetEnv
 from sageflex.envs.hems import HEMS
+from sageflex.envs.tools.env_base import SAGEflexBase
 from sageflex.envs.tools.interface import validate_env
 from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC, EnvLogic
 from sageflex.envs.trans_distnet_env import TransDistNetEnv
@@ -43,24 +45,68 @@ _FACTORY_ARGUMENTS = {
     "mode",
     "network_name",
 }
+_CUSTOM_ENV_NAME = re.compile(r"[a-z][a-z0-9_]*")
+
+
+def resolve_environment_type(config: Any) -> type[SAGEflexBase]:
+    """Resolve one built-in or explicit project-local environment class."""
+    env_name = getattr(config, "env_name", None)
+    environment_type = getattr(config, "environment_type", None)
+    if environment_type is None:
+        if not isinstance(env_name, str) or env_name not in BUILTIN_ENVS:
+            available = ", ".join(BUILTIN_ENVS)
+            raise ValueError(
+                f"Unknown config.env_name={env_name!r}. Available environments: "
+                f"{available}."
+            )
+        return BUILTIN_ENVS[env_name]
+
+    if not isinstance(environment_type, type):
+        raise TypeError("config.environment_type must be an environment class.")
+    if not issubclass(environment_type, SAGEflexBase):
+        raise TypeError(
+            "config.environment_type must inherit sageflex.envs.SAGEflexBase."
+        )
+    qualified_name = getattr(environment_type, "__qualname__", "")
+    if not qualified_name or "<locals>" in qualified_name:
+        raise TypeError(
+            "config.environment_type must be a module-level class, not a "
+            "function-local class."
+        )
+    if (
+        not isinstance(env_name, str)
+        or _CUSTOM_ENV_NAME.fullmatch(env_name) is None
+    ):
+        raise ValueError(
+            "A project-local config.env_name must match "
+            "'[a-z][a-z0-9_]*'."
+        )
+    if env_name in BUILTIN_ENVS:
+        raise ValueError(
+            f"Project-local environment_type cannot replace built-in name "
+            f"{env_name!r}. Choose a unique config.env_name."
+        )
+    if environment_type in BUILTIN_ENVS.values():
+        builtin_name = next(
+            name for name, env_type in BUILTIN_ENVS.items()
+            if env_type is environment_type
+        )
+        raise ValueError(
+            f"Built-in {environment_type.__name__} must use "
+            f"config.env_name={builtin_name!r} without environment_type."
+        )
+    return environment_type
 
 
 def resolve_env_specs(config: Any) -> tuple[AgentSpec, tuple[DeviceSpec, ...]]:
     """Resolve the same class-level profile specs used by environment build."""
-    env_name = getattr(config, "env_name", None)
-    if not isinstance(env_name, str) or env_name not in BUILTIN_ENVS:
-        available = ", ".join(BUILTIN_ENVS)
-        raise ValueError(
-            f"Unknown config.env_name={env_name!r}. Available environments: "
-            f"{available}."
-        )
+    env_type = resolve_environment_type(config)
     env_kwargs = getattr(config, "env_kwargs", None)
     if not isinstance(env_kwargs, dict):
         raise TypeError("config.env_kwargs must be a dict.")
     env_logic = env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
     if not isinstance(env_logic, EnvLogic):
         raise TypeError("config.env_kwargs['env_logic'] must be an EnvLogic.")
-    env_type = BUILTIN_ENVS[env_name]
     agent_spec = (
         env_logic.agent_spec
         if env_type.agent_spec is None
@@ -80,7 +126,7 @@ def make_env(
     mode: str,
     episode_provider: BaseEpisodeProvider,
 ):
-    """Build the exact built-in environment named by ``config.env_name``."""
+    """Build the exact environment class selected by ``config``."""
     if mode not in ("train", "test"):
         raise ValueError("mode must be exactly 'train' or 'test'.")
 
@@ -92,13 +138,7 @@ def make_env(
     if missing_fields:
         raise ValueError(f"Environment config is missing fields: {missing_fields}")
 
-    env_name = config.env_name
-    if not isinstance(env_name, str) or env_name not in BUILTIN_ENVS:
-        available = ", ".join(BUILTIN_ENVS)
-        raise ValueError(
-            f"Unknown config.env_name={env_name!r}. Available environments: "
-            f"{available}."
-        )
+    env_type = resolve_environment_type(config)
 
     network_name = config.network_name
     if not isinstance(network_name, str) or not network_name.strip():
@@ -116,7 +156,6 @@ def make_env(
             f"{conflicting_kwargs}"
         )
 
-    env_type = BUILTIN_ENVS[env_name]
     env = env_type(
         agent_configs=config.agent_configs,
         hours=config.hours,

@@ -5,9 +5,16 @@ import pytest
 import sageflex.envs.tools.registry as registry
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs import DistNetEnv, HEMS, TransDistNetEnv
+from sageflex.envs.tools.env_base import SAGEflexBase
 
 
 PROVIDER = BaseEpisodeProvider()
+
+
+class _ProjectEnvironment(SAGEflexBase):
+    def __init__(self, **kwargs):
+        self.episode_length = 4
+        self.kwargs = kwargs
 
 
 def _config(**overrides):
@@ -39,6 +46,47 @@ def test_builtin_environment_mapping_is_exact_and_immutable():
 def test_registry_has_no_decorator_api():
     assert not hasattr(registry, "register_env")
     assert not hasattr(registry, "deprecated")
+
+
+def test_project_environment_selection_is_explicit_and_strict(monkeypatch):
+    monkeypatch.setattr(registry, "validate_env", lambda env: None)
+    config = _config(
+        env_name="project_environment",
+        environment_type=_ProjectEnvironment,
+    )
+
+    env = registry.make_env(
+        config,
+        mode="test",
+        episode_provider=PROVIDER,
+    )
+
+    assert type(env) is _ProjectEnvironment
+    assert env.kwargs["network_name"] == "hems"
+
+    with pytest.raises(ValueError, match="cannot replace built-in name"):
+        registry.resolve_environment_type(
+            _config(env_name="hems", environment_type=_ProjectEnvironment)
+        )
+    with pytest.raises(TypeError, match="must be an environment class"):
+        registry.resolve_environment_type(
+            _config(env_name="project_environment", environment_type=object())
+        )
+    with pytest.raises(TypeError, match="must inherit"):
+        registry.resolve_environment_type(
+            _config(env_name="project_environment", environment_type=object)
+        )
+
+    class FunctionLocalEnvironment(HEMS):
+        pass
+
+    with pytest.raises(TypeError, match="module-level class"):
+        registry.resolve_environment_type(
+            _config(
+                env_name="project_environment",
+                environment_type=FunctionLocalEnvironment,
+            )
+        )
 
 
 def test_make_env_requires_all_config_fields():

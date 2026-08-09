@@ -1,5 +1,6 @@
 import textwrap
 from pathlib import Path
+import sys
 
 import pytest
 
@@ -111,6 +112,42 @@ def test_load_raw_config_returns_config_dict(tmp_path):
     raw = _load_raw_config(str(cfg))
     assert raw["algorithm"] == "ippo"
     assert raw["seed"] == 7
+
+
+def test_load_config_selects_one_config_local_environment_file(tmp_path):
+    environment_module = tmp_path / "my_environment.py"
+    environment_module.write_text(
+        textwrap.dedent(
+            """
+            from sageflex.envs import HEMS
+
+
+            class MyEnvironment(HEMS):
+                pass
+            """
+        )
+    )
+    raw = _valid_raw_config()
+    raw["env_name"] = "my_environment"
+    raw.pop("environment_type", None)
+    config_path = _write_config(
+        tmp_path,
+        f"""
+        from my_environment import MyEnvironment
+
+        config = {raw!r}
+        config["environment_type"] = MyEnvironment
+        """,
+    )
+
+    config = load_config(str(config_path))
+    document = resolved_config_document(config)
+
+    assert config.environment_type.__name__ == "MyEnvironment"
+    assert document["environment_type"] == {
+        "callable": "my_environment:MyEnvironment"
+    }
+    assert "my_environment" not in sys.modules
 
 
 def test_load_raw_config_nonexistent_path_raises(tmp_path):

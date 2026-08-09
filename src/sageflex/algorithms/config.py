@@ -99,8 +99,15 @@ class BaseTrainingConfig:
     """Fraction of episodes held out for validation."""
 
     env_name: str | None = None
-    """Required exact built-in environment name: ``"distnet"``, ``"hems"``,
-    or ``"trans_distnet"``."""
+    """Exact built-in name or unique name for ``environment_type``."""
+
+    environment_type: type[Any] | None = None
+    """Optional module-level project environment class.
+
+    Built-in experiments leave this unset and resolve ``env_name`` from the
+    immutable built-in catalogue. Project-local experiments provide one
+    :class:`~sageflex.envs.SAGEflexBase` subclass without registering it.
+    """
 
     env_kwargs: dict = field(default_factory=dict)
     """Optional environment-specific arguments; ``hours`` and ``dt`` are top-level."""
