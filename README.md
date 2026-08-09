@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/brand/sageflex-logo-dark-hd.png">
-    <img src="docs/_static/brand/sageflex-logo-light-hd.png" alt="SAGEflex" width="440">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/_static/brand/sageflex-logo-dark-4x.png">
+    <img src="docs/_static/brand/sageflex-logo-light-4x.png" alt="SAGEflex" width="440">
   </picture>
 </p>
 
@@ -19,6 +19,10 @@ SAGEflex connects flexible devices, electricity networks, verified time-series
 data, and multi-agent learning in one reproducible experiment workflow. Its
 built-in environments cover home energy management, distribution networks,
 and coupled transmission-distribution studies.
+
+<p align="center">
+  <img src="docs/_static/brand/sageflex-grid-animation.svg" alt="Flexible homes coordinated through distribution feeders and a transmission network" width="680">
+</p>
 
 ## Prerequisites
 

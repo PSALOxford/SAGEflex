@@ -8,8 +8,8 @@ html_theme.sidebar_secondary.remove: true
 <section class="sf-hero" aria-labelledby="sf-hero-title">
   <div class="sf-hero-copy">
     <div class="sf-hero-brand" role="img" aria-label="SAGEflex">
-      <img class="sf-brand-light" src="_static/brand/sageflex-logo-light-hd.png" alt="">
-      <img class="sf-brand-dark" src="_static/brand/sageflex-logo-dark-hd.png" alt="">
+      <img class="sf-brand-light" src="_static/brand/sageflex-logo-light-4x.png" alt="">
+      <img class="sf-brand-dark" src="_static/brand/sageflex-logo-dark-4x.png" alt="">
     </div>
     <div class="sf-eyebrow"><span></span> Multi-agent energy systems in JAX</div>
     <h1 id="sf-hero-title">Control and coordination<br><em>from homes to grids.</em></h1>
