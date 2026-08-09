@@ -24,7 +24,8 @@ config = dict(
     seed=42,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
-    episode_length=96,
+    hours=24,
+    dt=0.25,  # hours per step = 15 minutes
     profile_data={
         # Agent/device/network groups each choose "shared", "unique", or
         # "sample_with_replacement" according to available source IDs.

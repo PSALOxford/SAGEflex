@@ -3,6 +3,8 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from sageflex.utils.time import resolve_regular_horizon
+
 
 @dataclass(frozen=True)
 class BaseTrainingConfig:
@@ -46,8 +48,14 @@ class BaseTrainingConfig:
     episodes_per_batch: int = 0
     """Number of episodes per batch for training and/or evaluation."""
 
-    episode_length: int = 0
-    """Number of timesteps in each episode. Must match the environment horizon."""
+    hours: float = 24.0
+    """Physical duration of one episode in hours."""
+
+    dt: float = 0.25
+    """Physical timestep in hours; ``0.25`` means 15 minutes."""
+
+    episode_length: int = field(init=False, metadata={"resolved": True})
+    """Resolved number of timesteps, derived exactly as ``hours / dt``."""
 
     num_minibatches: int = 1
     """Number of minibatches per PPO epoch."""
@@ -95,7 +103,7 @@ class BaseTrainingConfig:
     or ``"trans_distnet"``."""
 
     env_kwargs: dict = field(default_factory=dict)
-    """Optional keyword arguments passed through to the selected environment."""
+    """Optional environment-specific arguments; ``hours`` and ``dt`` are top-level."""
 
     constraint_coeffs: dict = field(default_factory=dict)
     """Fixed soft-constraint penalty coefficients keyed by constraint name."""
@@ -162,3 +170,9 @@ class BaseTrainingConfig:
     This is not experiment intent and is excluded from the resolved-config
     fingerprint. Config files cannot set it themselves.
     """
+
+    def __post_init__(self) -> None:
+        hours, dt, episode_length = resolve_regular_horizon(self.hours, self.dt)
+        object.__setattr__(self, "hours", hours)
+        object.__setattr__(self, "dt", dt)
+        object.__setattr__(self, "episode_length", episode_length)

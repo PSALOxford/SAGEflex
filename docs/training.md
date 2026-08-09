@@ -153,7 +153,8 @@ config = dict(
     seed=42,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
-    episode_length=96,
+    hours=24,
+    dt=0.25,  # 15 minutes; episode_length resolves to 96
     data_storage="auto",
     profile_data={
         "assignment": {
@@ -250,8 +251,10 @@ declares `controllable=True`; built-in examples are `battery`, `heat_pump`, and
 the host backing for cached compact arrays. Grain is the episode loader in all
 three modes.
 
-`episode_length` must divide the common CSV timeline exactly and equal the
-environment horizon. With the default `hours=24` and `dt=0.25`, it is 96.
+Config files declare only the physical `hours` and `dt`. SAGEflex requires
+`hours / dt` to be an exact positive integer and stores that derived value as
+the resolved `episode_length`. The derived value must divide the common CSV
+timeline exactly; for `hours=24` and `dt=0.25`, it is 96.
 The manifest also declares `time_axis.interval_seconds`; environment
 construction requires `interval_seconds / 3600 == dt`. The source-coordinate
 `time_axis.step` still controls continuity checks and does not replace this

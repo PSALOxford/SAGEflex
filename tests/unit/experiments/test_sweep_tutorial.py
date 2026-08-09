@@ -24,7 +24,9 @@ def test_full_tutorial_config_uses_real_episodes_and_local_tracking(monkeypatch)
 
     assert config.episode_length == 96
     assert config.num_envstep_per_update == 96
-    assert config.env_kwargs == {"hours": 24.0, "dt": 0.25}
+    assert config.hours == 24.0
+    assert config.dt == 0.25
+    assert config.env_kwargs == {}
     assert config.num_primal_steps == 8
     assert config.chunk_updates == 4
     assert config.validation_prop == 0.25
@@ -41,7 +43,9 @@ def test_ci_tutorial_config_reduces_only_the_training_workload(monkeypatch):
 
     assert config.episode_length == 8
     assert config.num_envstep_per_update == 8
-    assert config.env_kwargs == {"hours": 2.0, "dt": 0.25}
+    assert config.hours == 2.0
+    assert config.dt == 0.25
+    assert config.env_kwargs == {}
     assert config.num_primal_steps == 1
     assert config.ppo_epochs == 1
     assert config.validation_prop == 0.25

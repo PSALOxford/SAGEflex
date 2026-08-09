@@ -73,6 +73,8 @@ def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):
         "split_seed",
         "test_prop",
         "validation_prop",
+        "hours",
+        "dt",
         "episode_length",
         "profile_data.path",
         "evaluation_seed",

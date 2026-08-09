@@ -50,7 +50,9 @@ _RUNNER_OWNED_FIELDS = {
     "data_path",
 }
 _PARENT_DATA_FIELDS = {
+    "dt",
     "episode_length",
+    "hours",
     "split_seed",
     "test_prop",
     "validation_prop",
@@ -1086,7 +1088,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
     )
     require_matching_profile_interval(
         manifest["interval_seconds"],
-        config.env_kwargs.get("dt", 0.25),
+        config.dt,
     )
     cached = load_cached_profile_data(
         agent_configs=config.agent_configs,

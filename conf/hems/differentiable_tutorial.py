@@ -9,8 +9,8 @@ config = dict(
     seed=42,
     selection_strategy="final",
     validation_seeds=(),
-    episode_length=4,
-    env_kwargs={"hours": 4, "dt": 1.0},
+    hours=4,
+    dt=1.0,
     profile_data={
         # Required: create and verify this package before the tutorial.
         "assignment": {

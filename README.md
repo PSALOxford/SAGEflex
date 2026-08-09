@@ -148,7 +148,8 @@ All runtime data choices live in the Python experiment config. A config defines:
 - `data_path`: the initialized package's subpath below repository `data/`
 - `profile_data`: ownership-aware `shared`, `unique`, or
   `sample_with_replacement` assignments and a separate assignment seed
-- `episode_length`: the number of timesteps in every episode
+- `hours` and `dt`: the physical episode duration and timestep; SAGEflex
+  derives `episode_length = hours / dt` once for runtime arrays
 - `data_storage`: `auto`, `memory`, or `disk` for persistent compact `.npy`
   arrays built once from the manifest-backed CSV dataset
 

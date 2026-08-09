@@ -32,7 +32,8 @@ config = dict(
     seed=11,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
-    episode_length=96,
+    hours=24,
+    dt=0.25,  # hours per step = 15 minutes
     profile_data={
         # Network-owned demand is assigned separately from agent devices.
         # Every group accepts shared, unique, or sample_with_replacement.

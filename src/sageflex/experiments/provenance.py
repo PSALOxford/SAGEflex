@@ -62,7 +62,9 @@ def json_value(value: Any, *, path: str = "value") -> Any:
                 path=f"{path}.{field.name}",
             )
             for field in fields(value)
-            if field.init and field.metadata.get("artifact", True)
+            if (
+                field.init or field.metadata.get("resolved", False)
+            ) and field.metadata.get("artifact", True)
         }
     if callable(value):
         module = getattr(value, "__module__", None)

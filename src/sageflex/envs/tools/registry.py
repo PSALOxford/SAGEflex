@@ -26,16 +26,20 @@ _REQUIRED_CONFIG_FIELDS = (
     "action_nbins",
     "action_type",
     "agent_configs",
+    "dt",
     "env_kwargs",
     "env_name",
     "episode_length",
+    "hours",
     "network_name",
 )
 _FACTORY_ARGUMENTS = {
     "action_nbins",
     "action_type",
     "agent_configs",
+    "dt",
     "episode_provider",
+    "hours",
     "mode",
     "network_name",
 }
@@ -115,6 +119,8 @@ def make_env(
     env_type = BUILTIN_ENVS[env_name]
     env = env_type(
         agent_configs=config.agent_configs,
+        hours=config.hours,
+        dt=config.dt,
         mode=mode,
         network_name=network_name,
         action_type=config.action_type,
@@ -124,9 +130,9 @@ def make_env(
     )
     if int(env.episode_length) != int(config.episode_length):
         raise ValueError(
-            f"config.episode_length={config.episode_length} does not match the "
-            f"environment horizon {env.episode_length}. Set env_kwargs['hours'] "
-            "and env_kwargs['dt'] consistently."
+            f"Derived config.episode_length={config.episode_length} does not "
+            f"match the environment horizon {env.episode_length}. The "
+            "environment must preserve config.hours and config.dt."
         )
     validate_env(env)
     return env

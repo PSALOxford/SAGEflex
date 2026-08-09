@@ -56,7 +56,8 @@ The following are the supported entry points in the current source tree:
   including `agent_configs`, IPPO/MAPPO/QMIX's explicit
   `agent_parameter_groups`, MAPPO's `critic_input_mode`, QMIX's replay,
   target-network, epsilon, and local joint-action limit fields, `data_path`,
-  `profile_data`,
+  `profile_data`, top-level `hours` and `dt` (with resolved
+  `episode_length = hours / dt`),
   split proportions,
   `data_storage`, and the explicit
   `selection_strategy`. Validation selection requires declared validation

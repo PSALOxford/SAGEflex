@@ -18,7 +18,8 @@ config = dict(
     validation_seeds=(101, 202, 303),
     validation_prop=2 / 8,
     test_prop=2 / 8,
-    episode_length=96,
+    hours=24,
+    dt=0.25,
     profile_data={
         # Required: create and verify this package before training.
         "assignment": {

@@ -15,7 +15,8 @@ config = dict(
     tracking_project="sageflex",
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
-    episode_length=96,
+    hours=24,
+    dt=0.25,  # hours per step = 15 minutes; episode_length resolves to 96
     profile_data={
         # Assignment options are "shared", "unique", or
         # "sample_with_replacement". One assignment is fixed for the run.

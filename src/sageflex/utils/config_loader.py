@@ -73,8 +73,13 @@ def _populate_dataclass(
     field_names = {
         field.name
         for field in fields(config_cls)
-        if field.metadata.get("artifact", True)
+        if field.init and field.metadata.get("artifact", True)
     }
+    if "episode_length" in raw_config:
+        raise ValueError(
+            "config.episode_length is derived from config.hours / config.dt; "
+            "remove it from the config file."
+        )
     unknown_fields = sorted(set(raw_config) - field_names)
     if unknown_fields:
         raise ValueError(f"Unknown config fields: {unknown_fields}")
@@ -82,6 +87,14 @@ def _populate_dataclass(
         raise ValueError(
             "config.selection_strategy must be declared explicitly as "
             "'validation' or 'final'."
+        )
+    missing_horizon = [
+        name for name in ("hours", "dt") if name not in raw_config
+    ]
+    if missing_horizon:
+        raise ValueError(
+            "Config files must declare top-level hours and dt; missing="
+            f"{missing_horizon}. episode_length is derived as hours / dt."
         )
     entry = get_algorithm(raw_config.get("algorithm"))
     constraint_regime = entry.capabilities.constraint_regime
@@ -117,8 +130,14 @@ def _populate_dataclass(
             raise ValueError("config.episodes_per_batch must be set by the user.")
         raise ValueError("config.episodes_per_batch must be a positive integer.")
 
-    if type(config.episode_length) is not int or config.episode_length < 1:
-        raise ValueError("config.episode_length must be a positive integer.")
+    if not isinstance(config.env_kwargs, dict):
+        raise TypeError("config.env_kwargs must be a dict.")
+    horizon_overrides = sorted({"hours", "dt"}.intersection(config.env_kwargs))
+    if horizon_overrides:
+        raise ValueError(
+            "config hours and dt are top-level fields; remove these duplicate "
+            f"env_kwargs entries: {horizon_overrides}."
+        )
     if (
         entry.capabilities.requires_full_episode_updates
         and config.num_envstep_per_update != config.episode_length

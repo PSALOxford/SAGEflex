@@ -22,7 +22,8 @@ def _config(**overrides) -> TrainingConfig:
     values = {
         "episodes_per_batch": 1,
         "num_agents": 1,
-        "episode_length": 4,
+        "hours": 4,
+        "dt": 1.0,
         "num_primal_steps": 2,
         "learning_rate": 1e-3,
         "reward_coefficient": 0.0,
@@ -116,7 +117,7 @@ def test_exported_direct_gradient_policy_round_trips_without_a_learner() -> None
 
 def test_direct_gradient_entry_rejects_distnet_before_jit() -> None:
     env = _single_agent_env()
-    config = _config(episode_length=env.episode_length)
+    config = _config(hours=env.hours, dt=env.dt)
 
     with pytest.raises(ValueError) as error:
         DIFFERENTIABLE_HEMS_ENTRY.build(config, env)
@@ -133,7 +134,7 @@ def test_direct_gradient_entry_rejects_distnet_before_jit() -> None:
         ({"action_type": "discrete"}, "action_type must match"),
         ({"num_agents": 2}, "num_agents must match"),
         ({"num_agents": True}, "num_agents must match"),
-        ({"episode_length": 8}, "episode_length must match"),
+        ({"hours": 8, "dt": 1.0}, "episode_length must match"),
     ),
 )
 def test_direct_gradient_config_must_name_the_resolved_algorithm_and_action(

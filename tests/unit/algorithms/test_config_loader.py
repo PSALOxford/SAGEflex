@@ -12,6 +12,7 @@ from sageflex.algorithms.ippo import (
     PrimalDualTrainingConfig,
     TrainingConfig as IPPOTrainingConfig,
 )
+from sageflex.experiments.provenance import resolved_config_document
 
 
 def _write_config(tmp_path: Path, body: str) -> Path:
@@ -36,7 +37,8 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
                 ],
             }
         ],
-        "episode_length": 4,
+        "hours": 1,
+        "dt": 0.25,
         "episodes_per_batch": 1,
         "profile_data": {
             "assignment": {
@@ -150,7 +152,8 @@ def test_populate_dataclass_rejects_noncanonical_environment_name(env_name):
 def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
     raw = _valid_raw_config("prdl-ippo")
     raw["seed"] = 99
-    raw["episode_length"] = 96
+    raw["hours"] = 24
+    raw["dt"] = 0.25
     raw["num_envstep_per_update"] = 96
     raw["episodes_per_batch"] = 7
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
@@ -170,11 +173,34 @@ def test_populate_dataclass_requires_explicit_episodes_per_batch():
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_populate_dataclass_requires_explicit_episode_length():
+def test_populate_dataclass_derives_episode_length_from_required_hours_and_dt():
     raw = _valid_raw_config()
-    del raw["episode_length"]
+    config = _populate_dataclass(IPPOTrainingConfig, raw)
 
-    with pytest.raises(ValueError, match="episode_length must be a positive integer"):
+    assert config.hours == 1.0
+    assert config.dt == 0.25
+    assert config.episode_length == 4
+    assert resolved_config_document(config)["episode_length"] == 4
+
+    raw["episode_length"] = 4
+    with pytest.raises(ValueError, match="episode_length is derived"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    del raw["episode_length"]
+    del raw["dt"]
+    with pytest.raises(ValueError, match="top-level hours and dt"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    raw["dt"] = 0.3
+    with pytest.raises(ValueError, match="hours / dt must be a positive integer"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_rejects_duplicate_env_horizon_fields():
+    raw = _valid_raw_config()
+    raw["env_kwargs"] = {"dt": 0.25}
+
+    with pytest.raises(ValueError, match="top-level fields"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 

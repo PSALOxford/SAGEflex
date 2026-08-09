@@ -7,19 +7,23 @@ TUTORIAL_MODE = os.environ.get("SAGEFLEX_TUTORIAL_MODE", "full")
 TRACKING_MODE = os.environ.get("SAGEFLEX_TUTORIAL_TRACKING", "disabled")
 
 if TUTORIAL_MODE == "full":
-    episode_length = 96
+    hours = 24
+    dt = 0.25
     episodes_per_batch = 4
     num_updates = 8
     chunk_updates = 4
     ppo_epochs = 4
 elif TUTORIAL_MODE == "ci":
-    episode_length = 8
+    hours = 2
+    dt = 0.25
     episodes_per_batch = 1
     num_updates = 1
     chunk_updates = 1
     ppo_epochs = 1
 else:
     raise ValueError("SAGEFLEX_TUTORIAL_MODE must be exactly 'full' or 'ci'.")
+
+episode_steps = int(round(hours / dt))
 
 if TRACKING_MODE == "disabled":
     tracking_entity = None
@@ -43,8 +47,8 @@ config = dict(
     evaluation_seed=12345,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
-    episode_length=episode_length,
-    env_kwargs={"hours": episode_length * 0.25, "dt": 0.25},
+    hours=hours,
+    dt=dt,
     profile_data={
         # Required: create and verify this package before training.
         "assignment": {
@@ -56,7 +60,7 @@ config = dict(
     },
     learning_rate=3e-4,
     episodes_per_batch=episodes_per_batch,
-    num_envstep_per_update=episode_length,
+    num_envstep_per_update=episode_steps,
     num_primal_steps=num_updates,
     ppo_epochs=ppo_epochs,
     num_minibatches=1,

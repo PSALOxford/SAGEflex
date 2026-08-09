@@ -44,8 +44,9 @@ prefix is removed before applying an override; nested config dictionaries use
 paths such as `constraint_coeffs.soc_step`. Unknown paths fail. Alias collisions
 such as declaring both `learning_rate` and `algorithm.learning_rate` fail, as
 do runner-owned fields. The guard includes training/evaluation/data-order seeds,
-dataset and split protocol (`test_prop`, `validation_prop`, `episode_length`,
-and `data_path`), run/tracking/storage/debug controls, and checkpoint or
+dataset and split protocol (`test_prop`, `validation_prop`, `hours`, `dt`, the
+derived `episode_length`, and `data_path`), run/tracking/storage/debug controls,
+and checkpoint or
 validation cadence. `profile_data.assignment.<owner>.<group>` and
 `profile_data.assignment_seed` remain valid scientific parameters because they
 change static source assignment without changing the parent's portable source

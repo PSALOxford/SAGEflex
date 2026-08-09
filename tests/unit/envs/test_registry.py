@@ -15,9 +15,11 @@ def _config(**overrides):
         "action_nbins": 5,
         "action_type": "continuous",
         "agent_configs": [],
+        "dt": 0.25,
         "env_kwargs": {},
         "env_name": "hems",
         "episode_length": 4,
+        "hours": 1.0,
         "network_name": "hems",
     }
     values.update(overrides)
@@ -91,9 +93,19 @@ def test_make_env_requires_an_explicit_episode_provider():
 
 
 def test_make_env_rejects_factory_argument_overrides():
-    with pytest.raises(ValueError, match=r"\['mode', 'network_name'\]"):
+    with pytest.raises(
+        ValueError,
+        match=r"\['dt', 'hours', 'mode', 'network_name'\]",
+    ):
         registry.make_env(
-            _config(env_kwargs={"mode": "test", "network_name": "other"}),
+            _config(
+                env_kwargs={
+                    "dt": 1.0,
+                    "hours": 4.0,
+                    "mode": "test",
+                    "network_name": "other",
+                }
+            ),
             mode="train",
             episode_provider=PROVIDER,
         )
@@ -114,7 +126,6 @@ def test_make_env_passes_explicit_arguments(monkeypatch):
     provider = BaseEpisodeProvider()
     config = _config(
         agent_configs=[{"agent_name": "home_0"}],
-        env_kwargs={"hours": 1, "dt": 0.25},
     )
 
     env = registry.make_env(
