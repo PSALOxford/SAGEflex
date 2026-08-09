@@ -12,7 +12,7 @@ consume episode batches and must not open, resample, repair, or reinterpret
 CSV files.
 
 Start with
-[Tutorial 6: Customize a Research Environment](tutorials/06_training_tutorial_3.ipynb)
+[Tutorial 6: Customize a Research Environment](tutorials/06_training_tutorial_3.md)
 for a short example using direct class methods. `EnvLogic` remains supported
 for existing function-bundle configs, but it is not the preferred authoring
 surface for new work.
