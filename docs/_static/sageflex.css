@@ -27,6 +27,89 @@ html[data-theme="dark"] {
   object-fit: contain;
 }
 
+/* Documentation pages use a calmer reading measure than the visual homepage. */
+.bd-article-container:not(:has(.sf-hero)) {
+  max-width: 980px;
+}
+
+.bd-article:not(:has(.sf-hero)) {
+  color: var(--sf-ink);
+  font-size: 1.015rem;
+  line-height: 1.72;
+}
+
+.bd-article:not(:has(.sf-hero)) > h1 {
+  max-width: 24ch;
+  margin-bottom: 1.8rem;
+  color: var(--sf-ink);
+  font-size: clamp(2.25rem, 4vw, 3.15rem);
+  letter-spacing: -0.035em;
+  line-height: 1.08;
+}
+
+.bd-article:not(:has(.sf-hero)) > h1::after {
+  display: block;
+  width: 72px;
+  height: 3px;
+  margin-top: 1.1rem;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #22c55e, #00b2ff, #7c3aed);
+  content: "";
+}
+
+.bd-article:not(:has(.sf-hero)) h2 {
+  margin-top: 3.5rem;
+  margin-bottom: 1.15rem;
+  color: var(--sf-ink);
+  letter-spacing: -0.022em;
+}
+
+.bd-article:not(:has(.sf-hero)) h3 {
+  margin-top: 2.35rem;
+  margin-bottom: 0.85rem;
+  color: var(--sf-ink);
+}
+
+.bd-article:not(:has(.sf-hero)) p,
+.bd-article:not(:has(.sf-hero)) > ul,
+.bd-article:not(:has(.sf-hero)) > ol,
+.bd-article:not(:has(.sf-hero)) section > ul,
+.bd-article:not(:has(.sf-hero)) section > ol {
+  max-width: 76ch;
+}
+
+.bd-article:not(:has(.sf-hero)) p {
+  margin-bottom: 1.15rem;
+}
+
+.bd-article:not(:has(.sf-hero)) li {
+  margin-bottom: 0.42rem;
+  padding-left: 0.15rem;
+}
+
+.bd-article:not(:has(.sf-hero)) .highlight,
+.bd-article:not(:has(.sf-hero)) .admonition,
+.bd-article:not(:has(.sf-hero)) table,
+.bd-article:not(:has(.sf-hero)) div.cell {
+  margin-top: 1.5rem;
+  margin-bottom: 2rem;
+}
+
+.bd-article:not(:has(.sf-hero)) .admonition {
+  border-radius: 12px;
+  box-shadow: 0 10px 30px rgba(11, 29, 54, 0.06);
+}
+
+.bd-article:not(:has(.sf-hero)) table th,
+.bd-article:not(:has(.sf-hero)) table td {
+  padding: 0.7rem 0.85rem;
+  vertical-align: top;
+}
+
+.bd-article:not(:has(.sf-hero)) hr {
+  margin: 3rem 0;
+}
+
 .bd-article-container:has(.sf-hero) {
   max-width: 1200px;
 }
@@ -97,7 +180,7 @@ html[data-theme="dark"] .sf-hero {
 }
 
 .sf-hero-brand {
-  width: min(100%, 390px);
+  width: min(100%, 350px);
   margin-bottom: 1.35rem;
 }
 
@@ -231,50 +314,141 @@ html[data-theme="dark"] .sf-grid-visual {
   height: auto;
 }
 
-.sf-grid-visual .sf-node rect {
-  fill: rgba(255, 255, 255, 0.91);
-  stroke: rgba(11, 29, 54, 0.18);
+.sf-tier-labels text,
+.sf-feeder-node text,
+.sf-resource-legend text {
+  fill: var(--sf-muted);
+  font-family: var(--pst-font-family-monospace);
+}
+
+.sf-tier-labels text {
+  font-size: 8px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+
+.sf-transmission-mesh path,
+.sf-distribution-network > path,
+.sf-home-links path {
+  fill: none;
+  stroke: var(--sf-muted);
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  vector-effect: non-scaling-stroke;
+}
+
+.sf-transmission-mesh path {
+  opacity: 0.62;
+  stroke-width: 1.45;
+}
+
+.sf-transmission-mesh circle {
+  fill: var(--sf-surface-strong);
+  stroke: var(--sf-accent);
+  stroke-width: 1.7;
+}
+
+.sf-distribution-network > path {
+  opacity: 0.55;
   stroke-width: 1.5;
 }
 
-html[data-theme="dark"] .sf-grid-visual .sf-node rect {
-  fill: rgba(16, 41, 70, 0.96);
-  stroke: rgba(104, 206, 255, 0.24);
+.sf-distribution-network .sf-feeder-tie {
+  opacity: 0.3;
+  stroke-dasharray: 4 6;
 }
 
-.sf-grid-visual .sf-node text {
-  fill: var(--sf-ink);
-  font-family: var(--pst-font-family-base);
-  font-size: 14px;
-  font-weight: 700;
-}
-
-.sf-grid-visual .sf-node .sf-node-sub {
-  fill: var(--sf-muted);
-  font-size: 10px;
-  font-weight: 500;
-}
-
-.sf-grid-visual .sf-node path,
-.sf-grid-visual .sf-node circle {
-  fill: none;
+.sf-feeder-ring {
+  fill: var(--sf-surface-strong);
   stroke: var(--sf-accent);
-  stroke-linecap: round;
-  stroke-linejoin: round;
   stroke-width: 2;
 }
 
-.sf-grid-flow path {
-  stroke-dasharray: 3 19;
-  animation: sf-flow 2.4s linear infinite;
+.sf-feeder-core { fill: var(--sf-accent-bright); }
+
+.sf-distribution-buses circle {
+  fill: var(--sf-surface-strong);
+  stroke: var(--sf-accent);
+  stroke-width: 1.25;
 }
 
-.sf-grid-visual .sf-pulse {
+.sf-feeder-node text {
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.sf-home-links path {
+  opacity: 0.32;
+  stroke-width: 1.1;
+}
+
+.sf-home-field use {
+  fill: var(--sf-surface-strong);
+  stroke: var(--sf-muted);
+  stroke-linejoin: round;
+  stroke-width: 1.1;
+}
+
+.sf-home-field .sf-home-green { --sf-home-color: #22c55e; }
+.sf-home-field .sf-home-cyan { --sf-home-color: #00b2ff; }
+.sf-home-field .sf-home-violet { --sf-home-color: #7c3aed; }
+
+.sf-home-field .sf-home-green,
+.sf-home-field .sf-home-cyan,
+.sf-home-field .sf-home-violet {
+  stroke: var(--sf-home-color);
+  animation: sf-home-pulse 2.8s ease-in-out infinite;
+  animation-delay: var(--delay);
+}
+
+.sf-scale-flow path {
+  fill: none;
+  opacity: 0.86;
+  stroke: var(--sf-accent-bright);
+  stroke-dasharray: 1 22;
+  stroke-linecap: round;
+  stroke-width: 2.6;
+  vector-effect: non-scaling-stroke;
+  animation: sf-flow 3.2s linear infinite;
+  animation-delay: var(--delay);
+}
+
+.sf-scale-flow path:nth-child(3n + 1) { stroke: #22c55e; }
+.sf-scale-flow path:nth-child(3n + 2) { stroke: #00b2ff; }
+.sf-scale-flow path:nth-child(3n) { stroke: #7c3aed; }
+
+.sf-scale-flow .sf-local-coordination {
+  opacity: 0.7;
+  stroke-dasharray: 1 16;
+  stroke-width: 2.2;
+}
+
+.sf-resource-legend text {
+  font-size: 8.5px;
+}
+
+.sf-resource-legend circle:nth-child(1) { fill: #22c55e; }
+.sf-resource-legend circle:nth-child(2) { fill: #00b2ff; }
+.sf-resource-legend circle:nth-child(3) { fill: #7c3aed; }
+.sf-resource-legend circle:nth-child(4) { fill: var(--sf-muted); }
+
+.sf-network-core {
   fill: var(--sf-accent-bright);
+  animation: sf-core-pulse 2.4s ease-in-out infinite;
 }
 
 @keyframes sf-flow {
-  to { stroke-dashoffset: -44; }
+  to { stroke-dashoffset: -46; }
+}
+
+@keyframes sf-home-pulse {
+  0%, 100% { opacity: 0.58; stroke-width: 1.1; }
+  50% { opacity: 1; stroke-width: 2.1; }
+}
+
+@keyframes sf-core-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 
 .sf-section {
@@ -575,7 +749,9 @@ html[data-theme="dark"] .sf-grid-visual .sf-node rect {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sf-grid-flow path { animation: none; }
+  .sf-scale-flow path,
+  .sf-home-field use,
+  .sf-network-core { animation: none; }
   .sf-button,
   .sf-path-card { transition: none; }
 }
