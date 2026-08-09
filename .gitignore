@@ -215,6 +215,9 @@ outputs/
 models/
 outputs/
 
+# User profile-data packages created by sageflex init-data.
+/data/
+
 # Local agent workflow notes/templates
 PROGRESS.md
 README.zh-CN.md
