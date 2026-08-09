@@ -937,6 +937,32 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     assert restored_files == local_sources
 
 
+def test_config_source_capture_skips_checkout_local_site_packages(
+    tmp_path, monkeypatch
+):
+    site_packages = tmp_path / ".venv" / "lib" / "site-packages"
+    site_packages.mkdir(parents=True)
+    (site_packages / "third_party.py").write_text(
+        "VALUE = 1\n", encoding="utf-8"
+    )
+    monkeypatch.syspath_prepend(str(site_packages))
+    project = tmp_path / "project"
+    project.mkdir()
+    config_path = project / "experiment.py"
+    config_path.write_text(
+        "import third_party\n\nconfig = {'value': third_party.VALUE}\n",
+        encoding="utf-8",
+    )
+
+    captured = artifacts._capture_config_local_modules(
+        config_path,
+        source_root=tmp_path,
+        git_root=None,
+    )
+
+    assert captured == {}
+
+
 def test_runtime_callables_records_the_environment_resolved_device_specs():
     environment = SimpleNamespace(
         env_logic=DEFAULT_ENV_LOGIC,

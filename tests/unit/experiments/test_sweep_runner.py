@@ -94,6 +94,61 @@ def test_generated_config_copies_a_config_local_environment(tmp_path):
     assert generated_config.environment_type.__name__ == "ProjectHEMS"
 
 
+def test_generated_config_copies_a_project_local_algorithm(tmp_path):
+    project_directory = tmp_path / "project"
+    project_directory.mkdir()
+    algorithm_source = project_directory / "algorithm.py"
+    algorithm_source.write_text(
+        "from dataclasses import dataclass\n"
+        "from sageflex.algorithms import AlgorithmEntry\n"
+        "from sageflex.algorithms.ippo import (\n"
+        "    IPPO_CAPABILITIES, TrainingConfig as IPPOConfig,\n"
+        ")\n\n"
+        "@dataclass(frozen=True)\n"
+        "class ProjectConfig(IPPOConfig):\n"
+        "    algorithm: str = 'project_ippo'\n\n"
+        "def build(config, env):\n"
+        "    raise NotImplementedError\n\n"
+        "def load_policy(artifact, metadata):\n"
+        "    raise NotImplementedError\n\n"
+        "def decode_policy_config(type_name, fields):\n"
+        "    raise NotImplementedError\n\n"
+        "ENTRY = AlgorithmEntry(\n"
+        "    name='project_ippo',\n"
+        "    config_type=ProjectConfig,\n"
+        "    capabilities=IPPO_CAPABILITIES,\n"
+        "    build=build,\n"
+        "    load_policy=load_policy,\n"
+        "    decode_policy_config=decode_policy_config,\n"
+        ")\n",
+        encoding="utf-8",
+    )
+    base_config = project_directory / "experiment.py"
+    base_config.write_text(
+        "from algorithm import ENTRY\n\n"
+        "algorithm_entry = ENTRY\n\n"
+        + BASE_CONFIG.read_text(encoding="utf-8").replace(
+            'algorithm="ippo"', 'algorithm="project_ippo"', 1
+        ),
+        encoding="utf-8",
+    )
+
+    generated_path = _write_generated_config(
+        tmp_path / "sweep",
+        base_config,
+        {},
+        13,
+        stage="selection",
+        candidate_id=None,
+    )
+
+    copied_source = generated_path.parent / "local_source" / "algorithm.py"
+    assert copied_source.read_bytes() == algorithm_source.read_bytes()
+    generated_config = load_config(str(generated_path))
+    assert generated_config.algorithm == "project_ippo"
+    assert generated_config.algorithm_entry.name == "project_ippo"
+
+
 @pytest.mark.parametrize("symlink_kind", ("parent", "file"))
 def test_generated_config_rejects_symlinked_local_source_targets(
     tmp_path, symlink_kind

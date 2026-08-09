@@ -1475,11 +1475,27 @@ def _capture_config_local_modules(
         if module_name in visited:
             continue
         visited.add(module_name)
+        top_level_name = module_name.split(".", 1)[0]
+        local_top_level = any(
+            candidate.is_file()
+            for candidate in (
+                config_source_root / f"{top_level_name}.py",
+                config_source_root / top_level_name / "__init__.py",
+            )
+        )
         source_path = _module_source_path(
             module_name,
             local_source=config_source_root,
+            search_imports=not local_top_level,
         )
         if source_path is None:
+            continue
+
+        # Installed dependencies are represented by runtime and lock
+        # provenance. A checkout-local virtual environment may itself sit
+        # below ``source_root``; never copy or recursively inspect it as
+        # project source.
+        if {"site-packages", "dist-packages"}.intersection(source_path.parts):
             continue
 
         in_source_tree = _is_relative_to(source_path, source_root)
@@ -1559,6 +1575,7 @@ def _module_source_path(
     module_name: str,
     *,
     local_source: Path | None = None,
+    search_imports: bool = True,
 ) -> Path | None:
     """Resolve Python module source without treating built-ins as local files."""
     if local_source is not None:
@@ -1570,6 +1587,8 @@ def _module_source_path(
         for candidate in candidates:
             if candidate.is_file():
                 return candidate.resolve()
+    if not search_imports:
+        return None
     module = sys.modules.get(module_name)
     spec = getattr(module, "__spec__", None)
     if spec is None:

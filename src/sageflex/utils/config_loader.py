@@ -10,14 +10,17 @@ from pathlib import Path
 import sys
 from typing import Any, TypeVar
 
-from sageflex.algorithms.catalog import get_algorithm
+from sageflex.algorithms.catalog import resolve_algorithm_entry
+from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.data.profile_manifest import require_data_subpath
 from sageflex.envs.tools.registry import resolve_environment_type
 
 ConfigT = TypeVar("ConfigT")
 
 
-def _load_raw_config(config_path: str) -> dict[str, Any]:
+def _load_config_source(
+    config_path: str,
+) -> tuple[dict[str, Any], Any | None]:
     path = Path(config_path).resolve()
     local_source = path.parent / "local_source"
     import_root = local_source if local_source.is_dir() else path.parent
@@ -38,13 +41,19 @@ def _load_raw_config(config_path: str) -> dict[str, Any]:
             )
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
-        return dict(mod.config)
+        return dict(mod.config), getattr(mod, "algorithm_entry", None)
     finally:
         sys.path.pop(0)
         sys.dont_write_bytecode = previous_dont_write_bytecode
         for name in isolated_modules:
             sys.modules.pop(name, None)
         sys.modules.update(previous_modules)
+
+
+def _load_raw_config(config_path: str) -> dict[str, Any]:
+    """Load only the serializable config mapping for tooling and sweeps."""
+    raw_config, _ = _load_config_source(config_path)
+    return raw_config
 
 
 def _local_source_module_names(local_source: Path) -> tuple[str, ...]:
@@ -65,6 +74,7 @@ def _populate_dataclass(
     raw_config: dict[str, Any],
     *,
     source_path: str | None = None,
+    algorithm_entry: Any | None = None,
 ) -> ConfigT:
     field_names = {
         field.name
@@ -92,7 +102,18 @@ def _populate_dataclass(
             "Config files must declare top-level hours and dt; missing="
             f"{missing_horizon}. episode_length is derived as hours / dt."
         )
-    entry = get_algorithm(raw_config.get("algorithm"))
+    entry = resolve_algorithm_entry(
+        raw_config.get("algorithm"), algorithm_entry
+    )
+    if not issubclass(entry.config_type, BaseTrainingConfig):
+        raise TypeError(
+            "AlgorithmEntry.config_type must inherit BaseTrainingConfig."
+        )
+    if config_cls is not entry.config_type:
+        raise TypeError(
+            "Config loader selected a different AlgorithmEntry.config_type: "
+            f"{config_cls.__name__} != {entry.config_type.__name__}."
+        )
     constraint_regime = entry.capabilities.constraint_regime
     if "constraint_regime" in raw_config:
         raise ValueError(
@@ -112,7 +133,11 @@ def _populate_dataclass(
     if not isinstance(agent_configs, list) or not agent_configs:
         raise ValueError("config.agent_configs must be a non-empty list.")
     values["num_agents"] = len(agent_configs)
-    config = config_cls(**values, source_path=source_path)
+    config = config_cls(
+        **values,
+        source_path=source_path,
+        algorithm_entry=algorithm_entry,
+    )
 
     resolve_environment_type(config)
 
@@ -280,10 +305,11 @@ def _populate_dataclass(
 
 def load_config(config_path: str) -> Any:
     source_path = str(Path(config_path).resolve())
-    raw_config = _load_raw_config(source_path)
-    entry = get_algorithm(raw_config.get("algorithm"))
+    raw_config, project_entry = _load_config_source(source_path)
+    entry = resolve_algorithm_entry(raw_config.get("algorithm"), project_entry)
     return _populate_dataclass(
         entry.config_type,
         raw_config,
         source_path=source_path,
+        algorithm_entry=project_entry,
     )

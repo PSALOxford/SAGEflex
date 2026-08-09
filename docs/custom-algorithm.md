@@ -19,11 +19,14 @@ method reused by the explicit `prdl-ippo` and `prdl-mappo` catalog entries.
 
 ## 1. Start with the numerical update
 
-Create one module under `src/sageflex/algorithms/`. Give the algorithm one exact
-name and a configuration dataclass. Names are neither lowercased nor aliased.
+Create one importable module beside your experiment config. Give the algorithm
+one exact canonical name and a configuration dataclass. Names are neither
+lowercased nor aliased. Maintained built-ins live under
+`src/sageflex/algorithms/`, but a research project does not need to modify that
+package.
 
 ```python
-# src/sageflex/algorithms/my_algorithm.py
+# conf/my_study/my_algorithm.py
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -31,7 +34,7 @@ from flax import serialization, struct
 import jax
 import jax.numpy as jnp
 
-from sageflex.algorithms.api import (
+from sageflex.algorithms import (
     AlgorithmCapabilities,
     AlgorithmEntry,
     ControllerContext,
@@ -43,8 +46,8 @@ from sageflex.algorithms.api import (
     TrainMetrics,
     build_env_metadata,
     validate_capabilities,
+    BaseTrainingConfig,
 )
-from sageflex.algorithms.config import BaseTrainingConfig
 
 
 ALGORITHM_NAME = "my_algorithm"
@@ -319,39 +322,39 @@ whose `DifferentiabilitySignature` does not certify them before tracing. See
 environment transition and signed raw margins directly rather than passing
 through PPO.
 
-## 4. Add one explicit catalog entry
+## 4. Select the project-local entry explicitly
 
-Built-in CLI algorithms use the static mapping in
-`src/sageflex/algorithms/catalog.py`. Add one import and one item:
+Keep the entry in the algorithm module and import it from the ordinary Python
+config. The entry is a module variable outside the serializable `config`
+dictionary:
 
 ```python
-from .my_algorithm import MY_ALGORITHM_ENTRY
+# conf/my_study/experiment.py
+from my_algorithm import MY_ALGORITHM_ENTRY
 
-ALGORITHMS = MappingProxyType(
-    {
-        IPPO_ENTRY.name: IPPO_ENTRY,
-        PRIMAL_DUAL_ENTRY.name: PRIMAL_DUAL_ENTRY,
-        DIFFERENTIABLE_HEMS_ENTRY.name: DIFFERENTIABLE_HEMS_ENTRY,
-        MY_ALGORITHM_ENTRY.name: MY_ALGORITHM_ENTRY,
-    }
-)
+algorithm_entry = MY_ALGORITHM_ENTRY
 ```
 
-That is the only algorithm-specific edit outside the new module. The config
-loader reads `entry.config_type`; training calls `entry.build`; evaluation
-calls `entry.load_policy`. Do not add branches to any of those experiment
-modules, and do not add a decorator registry or fallback alias.
+The config loader reads `entry.config_type`; training calls `entry.build`;
+evaluation calls `entry.load_policy`. The imported algorithm file is captured
+under the run bundle's `local_source/` directory and participates in source
+identity. Resume and evaluation therefore reconstruct the same entry.
 
-For a one-off local script, importing `MY_ALGORITHM_ENTRY` and calling
-`entry.build(config, env)` directly is enough; catalog membership is required
-only for the standard config loader and CLI.
+Project-local entries cannot replace maintained built-in names. There is no
+decorator, mutable registry, directory scan, or entry-point discovery. Add an
+entry to `src/sageflex/algorithms/catalog.py` only when contributing a new
+maintained built-in to SAGEflex itself.
 
 ## 5. Write a config and run it
 
 Create a normal Python config. The exact `algorithm` value selects the entry:
 
 ```python
-# conf/hems/my_algorithm.py
+# conf/my_study/experiment.py
+from my_algorithm import MY_ALGORITHM_ENTRY
+
+algorithm_entry = MY_ALGORITHM_ENTRY
+
 config = dict(
     data_path="hems",
     algorithm="my_algorithm",
@@ -411,9 +414,9 @@ config = dict(
 Run the same commands as a bundled algorithm:
 
 ```bash
-sageflex init-data --config conf/hems/my_algorithm.py
-sageflex verify-data data/hems --config conf/hems/my_algorithm.py
-sageflex train conf/hems/my_algorithm.py
+sageflex init-data --config conf/my_study/experiment.py
+sageflex verify-data data/hems --config conf/my_study/experiment.py
+sageflex train conf/my_study/experiment.py
 sageflex evaluate runs/<run>
 ```
 
@@ -468,3 +471,8 @@ advantage estimator or constraint scalarization, choose the smallest case that
 can be calculated by hand and document the sign convention beside it. Use
 `TimeStep.discount` and a separate validity mask for fixed-shape filler after
 early termination.
+
+Tutorial 10 turns this workflow into a terminal exercise. You create a small
+MADDPG module and config in your own project directory, then explicitly run
+`init-data`, `verify-data`, `train`, `evaluate`, and `plot-dispatch` in lifecycle
+order.

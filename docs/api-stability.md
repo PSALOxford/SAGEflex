@@ -178,7 +178,9 @@ an environment-only test needs explicit lifecycle control.
 - `TimeStep.costs`, signed raw/normalised constraint margins, non-negative
   violations, and their applicability masks under `TimeStep.constraints`.
 - `AlgorithmEntry`, `Learner`, `Policy`, algorithm capability declarations,
-  and algorithm configuration dataclasses.
+  algorithm configuration dataclasses, explicit project-local
+  `algorithm_entry`, and the documented exact-shape/rollout/distribution
+  helpers under `sageflex.algorithms.tools`.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
 - `SweepSpec`, its distribution classes, parent sweep record details, and W&B
   tracking sink implementations. The CLI semantics and local-authority rule

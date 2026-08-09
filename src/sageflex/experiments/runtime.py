@@ -15,7 +15,7 @@ from sageflex.algorithms.api import (
     Learner,
     build_env_metadata,
 )
-from sageflex.algorithms.catalog import get_algorithm
+from sageflex.algorithms.catalog import resolve_algorithm_entry
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.profile_manifest import resolve_config_data_path
 from sageflex.data.runner_support import build_episode_provider
@@ -94,7 +94,10 @@ def build_experiment(
         )
     )
     profile_data["path"] = str(configured_data_path)
-    entry = get_algorithm(config.algorithm)
+    entry = resolve_algorithm_entry(
+        config.algorithm,
+        getattr(config, "algorithm_entry", None),
+    )
     environment_type = resolve_environment_type(config)
     agent_spec, device_specs = resolve_env_specs(config)
     requirements = (

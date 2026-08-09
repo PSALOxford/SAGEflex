@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Any
 
+from sageflex.algorithms.api import AlgorithmEntry
 from sageflex.utils.time import resolve_regular_horizon
 
 
@@ -107,6 +108,19 @@ class BaseTrainingConfig:
     Built-in experiments leave this unset and resolve ``env_name`` from the
     immutable built-in catalogue. Project-local experiments provide one
     :class:`~sageflex.envs.SAGEflexBase` subclass without registering it.
+    """
+
+    algorithm_entry: AlgorithmEntry | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+        metadata={"artifact": False},
+    )
+    """Loader-owned project-local algorithm entry.
+
+    Config modules expose this as a separate module variable named
+    ``algorithm_entry``. It is excluded from scientific config identity because
+    its exact imported source is recorded by callable provenance instead.
     """
 
     env_kwargs: dict = field(default_factory=dict)

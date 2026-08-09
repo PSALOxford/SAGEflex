@@ -17,8 +17,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.algorithms.api import Learner, TrainResult
-from sageflex.algorithms.catalog import get_algorithm
+from sageflex.algorithms.api import Learner, TrackingMetrics, TrainResult
 from sageflex.data.providers import ScenarioIterator
 from sageflex.utils.config_loader import load_config
 
@@ -298,7 +297,7 @@ def _run_training_with_verified_config(
                 tracking.log_chunk(
                     0,
                     _tracking_metric_dict(
-                        config.algorithm,
+                        runtime.resolved.algorithm.tracking_metrics,
                         initial_metric_summary,
                     ),
                 )
@@ -486,7 +485,7 @@ def _run_training_with_verified_config(
                 tracking.log_chunk(
                     completed_updates,
                     _tracking_metric_dict(
-                        config.algorithm,
+                        runtime.resolved.algorithm.tracking_metrics,
                         training_metric_summary,
                     ),
                 )
@@ -1424,11 +1423,11 @@ def _metric_dict(names: tuple[str, ...], values: np.ndarray) -> dict[str, float]
 
 
 def _tracking_metric_dict(
-    algorithm: str,
+    tracking_metrics: TrackingMetrics,
     metrics: Mapping[str, float],
 ) -> dict[str, float]:
-    """Select the tracking curves the named algorithm declares for itself."""
-    return get_algorithm(algorithm).tracking_metrics.select(metrics)
+    """Select the tracking curves declared by the resolved algorithm entry."""
+    return tracking_metrics.select(metrics)
 
 
 def _unique_ids(values: tuple[int, ...]) -> tuple[int, ...]:

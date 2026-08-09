@@ -378,6 +378,71 @@ def test_load_config_dispatches_to_ippo(tmp_path):
     assert config.source_path == str(cfg.resolve())
 
 
+def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
+    algorithm_module = tmp_path / "project_algorithm.py"
+    algorithm_module.write_text(
+        textwrap.dedent(
+            """
+            from dataclasses import dataclass
+
+            from sageflex.algorithms import (
+                AlgorithmCapabilities,
+                AlgorithmEntry,
+                BaseTrainingConfig,
+            )
+
+            ALGORITHM_NAME = "project_actor_critic"
+
+            @dataclass(frozen=True)
+            class ProjectConfig(BaseTrainingConfig):
+                algorithm: str = ALGORITHM_NAME
+                num_updates: int = 1
+
+            def build(config, env):
+                raise NotImplementedError
+
+            def load_policy(artifact, metadata):
+                raise NotImplementedError
+
+            def decode_policy_config(type_name, fields):
+                raise NotImplementedError
+
+            ENTRY = AlgorithmEntry(
+                name=ALGORITHM_NAME,
+                config_type=ProjectConfig,
+                capabilities=AlgorithmCapabilities(
+                    action_types=("continuous",),
+                    observation_rank=1,
+                    action_rank=1,
+                    homogeneous_observations=True,
+                    homogeneous_actions=True,
+                ),
+                build=build,
+                load_policy=load_policy,
+                decode_policy_config=decode_policy_config,
+            )
+            """
+        ),
+        encoding="utf-8",
+    )
+    raw = _valid_raw_config("project_actor_critic")
+    raw.pop("num_envstep_per_update", None)
+    config_path = _write_config(
+        tmp_path,
+        "from project_algorithm import ENTRY\n\n"
+        "algorithm_entry = ENTRY\n"
+        f"config = {raw!r}\n",
+    )
+
+    config = load_config(str(config_path))
+
+    assert type(config).__name__ == "ProjectConfig"
+    assert config.algorithm == "project_actor_critic"
+    assert config.algorithm_entry is not None
+    assert config.algorithm_entry.name == config.algorithm
+    assert "project_algorithm" not in sys.modules
+
+
 def test_source_path_is_loader_owned_and_not_a_config_field(tmp_path):
     raw = _valid_raw_config()
     raw["source_path"] = "/tmp/injected.py"

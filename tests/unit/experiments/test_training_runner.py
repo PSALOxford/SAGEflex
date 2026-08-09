@@ -12,7 +12,8 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from sageflex.algorithms.api import Learner, TrainMetrics
+from sageflex.algorithms.api import Learner, TrackingMetrics, TrainMetrics
+from sageflex.algorithms.catalog import get_algorithm
 from sageflex.data.scenario import (
     EpisodeMetadata,
     ScenarioBatch,
@@ -212,7 +213,10 @@ def _run_with_recording_shell(
         learner=_learner(num_updates=1),
         scenarios=_ToyScenarios(),
         metadata=object(),
-        resolved=SimpleNamespace(config=config),
+        resolved=SimpleNamespace(
+            config=config,
+            algorithm=SimpleNamespace(tracking_metrics=TrackingMetrics()),
+        ),
     )
     documents = SimpleNamespace(config={}, normalization=object())
     bundle = _RecordingBundle(tmp_path / "run")
@@ -392,18 +396,9 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "lam_soc_step": 5.0,
     }
 
-    assert training._tracking_metric_dict("ippo", metrics) == {
-        "episode_return_mean": 3.0,
-        "cost": 2.0,
-        "normalized_constraint_violation_mean": 0.1,
-        "actor_loss": 9.0,
-        "critic_loss": 8.0,
-        "entropy": 0.7,
-        "approx_kl": 0.02,
-        "clip_fraction": 0.15,
-        "policy_std_mean": 0.8,
-    }
-    assert training._tracking_metric_dict("prdl-mappo", metrics) == {
+    assert training._tracking_metric_dict(
+        get_algorithm("ippo").tracking_metrics, metrics
+    ) == {
         "episode_return_mean": 3.0,
         "cost": 2.0,
         "normalized_constraint_violation_mean": 0.1,
@@ -415,7 +410,20 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "policy_std_mean": 0.8,
     }
     assert training._tracking_metric_dict(
-        "differentiable_hems",
+        get_algorithm("prdl-mappo").tracking_metrics, metrics
+    ) == {
+        "episode_return_mean": 3.0,
+        "cost": 2.0,
+        "normalized_constraint_violation_mean": 0.1,
+        "actor_loss": 9.0,
+        "critic_loss": 8.0,
+        "entropy": 0.7,
+        "approx_kl": 0.02,
+        "clip_fraction": 0.15,
+        "policy_std_mean": 0.8,
+    }
+    assert training._tracking_metric_dict(
+        get_algorithm("differentiable_hems").tracking_metrics,
         {"loss": 4.0},
     ) == {"loss": 4.0}
 

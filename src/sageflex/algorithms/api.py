@@ -236,6 +236,23 @@ class AlgorithmEntry:
     decode_policy_config: Callable[[str, Mapping[str, Any]], Any]
     tracking_metrics: TrackingMetrics = TrackingMetrics()
 
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not self.name:
+            raise ValueError("AlgorithmEntry.name must be non-empty text.")
+        if not isinstance(self.config_type, type):
+            raise TypeError("AlgorithmEntry.config_type must be a class.")
+        if not isinstance(self.capabilities, AlgorithmCapabilities):
+            raise TypeError(
+                "AlgorithmEntry.capabilities must be AlgorithmCapabilities."
+            )
+        for field_name in ("build", "load_policy", "decode_policy_config"):
+            if not callable(getattr(self, field_name)):
+                raise TypeError(f"AlgorithmEntry.{field_name} must be callable.")
+        if not isinstance(self.tracking_metrics, TrackingMetrics):
+            raise TypeError(
+                "AlgorithmEntry.tracking_metrics must be TrackingMetrics."
+            )
+
 
 def align_constraint_weights(
     weights: Mapping[str, Any],
