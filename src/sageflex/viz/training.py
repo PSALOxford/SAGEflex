@@ -19,14 +19,20 @@ from sageflex.experiments.artifacts import (
 
 @dataclass(frozen=True, slots=True)
 class _EvaluationCostSeries:
-    """Host arrays for one validation-selected cost plot."""
+    """Host arrays for one validation-selected learning report."""
 
     validation_steps: np.ndarray
     validation_costs: np.ndarray
+    validation_returns: np.ndarray
+    validation_worst_violations: np.ndarray
     selected_step: int
     selected_cost: float
+    selected_return: float
+    selected_worst_violation: float
     test_steps: np.ndarray
     test_costs: np.ndarray
+    test_returns: np.ndarray
+    test_violations: np.ndarray
 
 
 def _evaluation_cost_series(
@@ -42,28 +48,75 @@ def _evaluation_cost_series(
         for record in records
         if record.kind == "evaluation" and record.split == "test"
     )
-    selected_records = tuple(
-        record for record in validation_records if record.step == selected_step
-    )
-    if len(selected_records) != 1:
+    records_by_step: dict[int, list[MetricRecord]] = {}
+    for record in validation_records:
+        step_records = records_by_step.setdefault(record.step, [])
+        if any(existing.seed == record.seed for existing in step_records):
+            raise ValueError(
+                "Run metrics contain duplicate validation records for "
+                f"step {record.step}, seed {record.seed}."
+            )
+        step_records.append(record)
+    if selected_step not in records_by_step:
         raise ValueError(
-            "Run metrics must contain exactly one validation record at the "
-            f"selected checkpoint step {selected_step}."
+            "Run metrics contain no validation records at the selected "
+            f"checkpoint step {selected_step}."
         )
     if not test_records:
         raise ValueError("Run metrics contain no untouched test evaluation.")
 
-    selected_record = selected_records[0]
-    # Host plotting arrays: steps int32 (N,), costs float32 (N,).
-    validation_steps = np.asarray(
-        [record.step for record in validation_records], dtype=np.int32
-    )
+    # One validation point is the equal-seed mean used by policy selection.
+    ordered_steps = tuple(sorted(records_by_step))
+    validation_steps = np.asarray(ordered_steps, dtype=np.int32)
     validation_costs = np.asarray(
-        [record.metrics["economic_cost_mean"] for record in validation_records],
+        [
+            np.mean(
+                [
+                    record.metrics["economic_cost_mean"]
+                    for record in records_by_step[step]
+                ]
+            )
+            for step in ordered_steps
+        ],
+        dtype=np.float32,
+    )
+    validation_returns = np.asarray(
+        [
+            np.mean(
+                [
+                    record.metrics["episode_return_mean"]
+                    for record in records_by_step[step]
+                ]
+            )
+            for step in ordered_steps
+        ],
+        dtype=np.float32,
+    )
+    validation_worst_violations = np.asarray(
+        [
+            np.max(
+                [
+                    record.metrics["normalized_constraint_violation_mean"]
+                    for record in records_by_step[step]
+                ]
+            )
+            for step in ordered_steps
+        ],
         dtype=np.float32,
     )
     test_costs = np.asarray(
         [record.metrics["economic_cost_mean"] for record in test_records],
+        dtype=np.float32,
+    )
+    test_returns = np.asarray(
+        [record.metrics["episode_return_mean"] for record in test_records],
+        dtype=np.float32,
+    )
+    test_violations = np.asarray(
+        [
+            record.metrics["normalized_constraint_violation_mean"]
+            for record in test_records
+        ],
         dtype=np.float32,
     )
     # Test records describe when evaluation ran. The policy itself came from
@@ -72,10 +125,37 @@ def _evaluation_cost_series(
     return _EvaluationCostSeries(
         validation_steps=validation_steps,
         validation_costs=validation_costs,
+        validation_returns=validation_returns,
+        validation_worst_violations=validation_worst_violations,
         selected_step=selected_step,
-        selected_cost=float(selected_record.metrics["economic_cost_mean"]),
+        selected_cost=float(
+            np.mean(
+                [
+                    record.metrics["economic_cost_mean"]
+                    for record in records_by_step[selected_step]
+                ]
+            )
+        ),
+        selected_return=float(
+            np.mean(
+                [
+                    record.metrics["episode_return_mean"]
+                    for record in records_by_step[selected_step]
+                ]
+            )
+        ),
+        selected_worst_violation=float(
+            np.max(
+                [
+                    record.metrics["normalized_constraint_violation_mean"]
+                    for record in records_by_step[selected_step]
+                ]
+            )
+        ),
         test_steps=test_steps,
         test_costs=test_costs,
+        test_returns=test_returns,
+        test_violations=test_violations,
     )
 
 
@@ -119,19 +199,44 @@ def plot_run_costs(
     )
     if (
         selection.get("split") != "validation"
-        or selection.get("metric") != "economic_cost_mean"
         or type(selection.get("step")) is not int
-        or type(selection.get("score")) not in {int, float}
+        or type(selection.get("economic_cost_mean")) not in {int, float}
         or not isinstance(selection.get("policy"), str)
         or not selection["policy"]
     ):
         raise ValueError(
-            "Cost plot requires a validation-selected economic_cost_mean policy."
+            "Cost plot requires a validation-selected policy with recorded "
+            "economic_cost_mean."
         )
     selected_step = selection["step"]
     evaluation = _evaluation_cost_series(records, selected_step)
-    if not np.isclose(selection["score"], evaluation.selected_cost):
-        raise ValueError("selection.json score does not match the selected metrics.")
+    if not np.isclose(
+        selection["economic_cost_mean"], evaluation.selected_cost
+    ):
+        raise ValueError(
+            "selection.json economic_cost_mean does not match the selected metrics."
+        )
+    constraint_regime = selection.get("constraint_regime")
+    if constraint_regime == "soft":
+        if (
+            selection.get("metric") != "episode_return_mean"
+            or type(selection.get("score")) not in {int, float}
+            or not np.isclose(selection["score"], evaluation.selected_return)
+        ):
+            raise ValueError(
+                "Soft selection score does not match the selected validation return."
+            )
+    elif constraint_regime == "hard":
+        if not np.isclose(
+            selection.get("normalized_constraint_violation", np.nan),
+            evaluation.selected_worst_violation,
+        ):
+            raise ValueError(
+                "Hard selection evidence does not match the selected worst-seed "
+                "constraint violation."
+            )
+    else:
+        raise ValueError("selection.json constraint_regime must be 'soft' or 'hard'.")
     selected_policy = resolve_run_artifact(
         run_path,
         selection["policy"],
@@ -143,7 +248,7 @@ def plot_run_costs(
         (run_path / "resolved_config.json").read_text(encoding="utf-8")
     )
     constraint_names = tuple(resolved["config"]["constraint_coeffs"])
-    selected_validation = next(
+    selected_validation = tuple(
         record
         for record in records
         if record.kind == "evaluation"
@@ -177,7 +282,12 @@ def plot_run_costs(
     # Host plotting arrays: frequencies float32 (C,), one per configured constraint.
     validation_frequencies = np.asarray(
         [
-            _constraint_frequency(selected_validation, name)
+            np.mean(
+                [
+                    _constraint_frequency(record, name)
+                    for record in selected_validation
+                ]
+            )
             for name in constraint_names
         ],
         dtype=np.float32,
@@ -193,8 +303,15 @@ def plot_run_costs(
     )
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    fig, axes = plt.subplots(1, 3, figsize=(15.5, 4.0))
-    axes[0].plot(train_steps, train_costs, alpha=0.35, label="recorded cost")
+    fig, axes = plt.subplots(2, 2, figsize=(14.5, 8.5))
+    training_axis = axes[0, 0]
+    selection_axis = axes[0, 1]
+    cost_axis = axes[1, 0]
+    constraint_axis = axes[1, 1]
+
+    training_axis.plot(
+        train_steps, train_costs, alpha=0.35, label="recorded cost"
+    )
     smoothing_window = min(5, train_costs.size)
     smoothing_kernel = np.full(
         smoothing_window,
@@ -204,40 +321,88 @@ def plot_run_costs(
     smoothed_costs = np.convolve(
         train_costs, smoothing_kernel, mode="valid"
     )  # float32 (N - W + 1,)
-    axes[0].plot(
+    training_axis.plot(
         train_steps[smoothing_window - 1 :],
         smoothed_costs,
         linewidth=2,
         label=f"{smoothing_window}-record mean",
     )
-    axes[0].set_title("Training convergence")
-    axes[0].set_xlabel("completed updates")
-    axes[0].set_ylabel("economic cost (GBP)")
-    axes[0].axvline(
+    training_axis.set_title("Training convergence")
+    training_axis.set_xlabel("completed updates")
+    training_axis.set_ylabel("economic cost (GBP)")
+    training_axis.axvline(
         selected_step,
         color="tab:green",
         linestyle="--",
         linewidth=1.5,
         label=f"selected checkpoint ({selected_step})",
     )
-    axes[0].legend()
+    training_axis.legend()
 
-    axes[1].scatter(
+    if constraint_regime == "soft":
+        validation_selection_values = evaluation.validation_returns
+        selected_value = evaluation.selected_return
+        test_selection_values = evaluation.test_returns
+        selection_title = "Validation selection — maximize episode return"
+        selection_ylabel = "mean episode return"
+    else:
+        validation_selection_values = evaluation.validation_worst_violations
+        selected_value = evaluation.selected_worst_violation
+        test_selection_values = evaluation.test_violations
+        selection_title = "Validation feasibility — minimize worst-seed violation"
+        selection_ylabel = "normalized constraint violation"
+        tolerance = selection.get("feasibility_tolerance")
+        if type(tolerance) in {int, float}:
+            selection_axis.axhline(
+                tolerance,
+                color="tab:red",
+                linestyle=":",
+                label=f"feasibility tolerance ({tolerance:g})",
+            )
+    selection_axis.scatter(
+        evaluation.validation_steps,
+        validation_selection_values,
+        facecolors="none",
+        edgecolors="tab:blue",
+        label="validation candidates",
+    )
+    selection_axis.scatter(
+        [evaluation.selected_step],
+        [selected_value],
+        color="tab:green",
+        marker="*",
+        s=130,
+        label="selected validation",
+    )
+    selection_axis.scatter(
+        evaluation.test_steps,
+        test_selection_values,
+        color="tab:orange",
+        marker="x",
+        s=60,
+        label="untouched test",
+    )
+    selection_axis.set_title(selection_title)
+    selection_axis.set_xlabel("checkpoint update")
+    selection_axis.set_ylabel(selection_ylabel)
+    selection_axis.legend()
+
+    cost_axis.scatter(
         evaluation.validation_steps,
         evaluation.validation_costs,
         facecolors="none",
         edgecolors="tab:blue",
         label="validation candidates",
     )
-    axes[1].scatter(
+    cost_axis.scatter(
         [evaluation.selected_step],
         [evaluation.selected_cost],
         color="tab:green",
         marker="*",
         s=130,
-        label="selected validation",
+        label="cost of selected policy",
     )
-    axes[1].scatter(
+    cost_axis.scatter(
         evaluation.test_steps,
         evaluation.test_costs,
         color="tab:orange",
@@ -245,32 +410,43 @@ def plot_run_costs(
         s=60,
         label="untouched test",
     )
-    axes[1].set_title("Held-out policy evaluation")
-    axes[1].set_xlabel("checkpoint update")
-    axes[1].set_ylabel("mean economic cost (GBP)")
-    axes[1].legend()
+    cost_axis.set_title("Held-out economic-cost trade-off")
+    cost_axis.set_xlabel("checkpoint update")
+    cost_axis.set_ylabel("mean economic cost (GBP)")
+    cost_axis.legend()
 
     constraint_positions = np.arange(len(constraint_names), dtype=np.float32)
     bar_width = np.float32(0.36)
-    axes[2].bar(
+    constraint_axis.bar(
         constraint_positions - bar_width / 2,
         validation_frequencies,
         width=bar_width,
         label="selected validation",
     )
-    axes[2].bar(
+    constraint_axis.bar(
         constraint_positions + bar_width / 2,
         test_frequencies,
         width=bar_width,
         label="untouched test",
     )
-    axes[2].set_xticks(constraint_positions, constraint_names, rotation=25)
-    axes[2].set_ylim(0.0, 1.0)
-    axes[2].set_title("Selected-policy constraint trade-off")
-    axes[2].set_ylabel("violation frequency")
-    axes[2].legend()
+    constraint_axis.set_xticks(
+        constraint_positions, constraint_names, rotation=25
+    )
+    largest_frequency = float(
+        max(
+            np.max(validation_frequencies, initial=0.0),
+            np.max(test_frequencies, initial=0.0),
+        )
+    )
+    frequency_limit = (
+        1.0 if largest_frequency >= 0.8 else max(0.01, 1.25 * largest_frequency)
+    )
+    constraint_axis.set_ylim(0.0, frequency_limit)
+    constraint_axis.set_title("Selected-policy constraint trade-off")
+    constraint_axis.set_ylabel("violation frequency")
+    constraint_axis.legend()
 
-    for axis in axes:
+    for axis in axes.flat:
         axis.grid(alpha=0.3)
     fig.tight_layout()
     fig.savefig(output_path, dpi=150)

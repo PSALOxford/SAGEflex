@@ -18,6 +18,9 @@ def _record(
     step: int,
     cost: float,
     *,
+    seed: int = 7,
+    episode_return: float = -0.25,
+    normalized_violation: float = 0.1,
     evaluation_id: str | None = None,
 ) -> MetricRecord:
     metric_name = "cost" if kind == "train" else "economic_cost_mean"
@@ -25,6 +28,8 @@ def _record(
     if kind == "evaluation":
         metrics.update(
             {
+                "episode_return_mean": episode_return,
+                "normalized_constraint_violation_mean": normalized_violation,
                 "agent/soc_step/frequency": 0.25,
                 "global/substation/frequency": 0.0,
             }
@@ -34,7 +39,7 @@ def _record(
         split=split,
         step=step,
         sample_count=1,
-        seed=7,
+        seed=seed,
         episode_ids=(0,),
         metrics=metrics,
         wall_time_seconds=0.1,
@@ -44,7 +49,22 @@ def _record(
 
 def test_evaluation_cost_series_uses_the_selected_policy_step_for_test() -> None:
     records = (
-        _record("evaluation", "validation", 50, 5.5),
+        _record(
+            "evaluation",
+            "validation",
+            50,
+            5.0,
+            seed=7,
+            episode_return=-0.2,
+        ),
+        _record(
+            "evaluation",
+            "validation",
+            50,
+            6.0,
+            seed=8,
+            episode_return=-0.3,
+        ),
         _record("evaluation", "validation", 200, 5.8),
         _record(
             "evaluation",
@@ -59,6 +79,7 @@ def test_evaluation_cost_series_uses_the_selected_policy_step_for_test() -> None
 
     np.testing.assert_array_equal(series.validation_steps, [50, 200])
     np.testing.assert_array_equal(series.test_steps, [50])
+    np.testing.assert_allclose(series.validation_returns, [-0.25, -0.25])
     assert series.selected_step == 50
     assert series.selected_cost == 5.5
 
@@ -67,14 +88,37 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
     metrics_path = tmp_path / "metrics.jsonl"
     append_metric(metrics_path, _record("train", "train", 0, 8.0))
     append_metric(metrics_path, _record("train", "train", 10, 6.0))
-    append_metric(metrics_path, _record("evaluation", "validation", 10, 5.5))
+    append_metric(
+        metrics_path,
+        _record(
+            "evaluation",
+            "validation",
+            10,
+            5.0,
+            seed=7,
+            episode_return=-0.2,
+        ),
+    )
+    append_metric(
+        metrics_path,
+        _record(
+            "evaluation",
+            "validation",
+            10,
+            6.0,
+            seed=8,
+            episode_return=-0.3,
+        ),
+    )
     (tmp_path / "selection.json").write_text(
         json.dumps(
             {
                 "split": "validation",
-                "metric": "economic_cost_mean",
+                "constraint_regime": "soft",
+                "metric": "episode_return_mean",
                 "step": 10,
-                "score": 5.5,
+                "score": -0.25,
+                "economic_cost_mean": 5.5,
                 "policy": "policies/validation_00000010.msgpack",
             }
         ),
@@ -159,9 +203,11 @@ def test_plot_run_costs_rejects_unbound_test_evidence(
         json.dumps(
             {
                 "split": "validation",
-                "metric": "economic_cost_mean",
+                "constraint_regime": "soft",
+                "metric": "episode_return_mean",
                 "step": 10,
-                "score": 5.5,
+                "score": -0.25,
+                "economic_cost_mean": 5.5,
                 "policy": "policies/validation_00000010.msgpack",
             }
         ),
