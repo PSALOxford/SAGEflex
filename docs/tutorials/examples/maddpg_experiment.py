@@ -15,47 +15,78 @@ config = dict(
     # uses five-bin discrete actions, so their scores are not a controlled
     # algorithm comparison even though the remaining protocol is aligned.
     action_type="continuous",
+    # Independent meanings: model/exploration RNG, training-data order, and
+    # evaluation action/environment RNG respectively.
     seed=42,
     split_seed=42,
     evaluation_seed=12345,
+    # Select the checkpoint with the highest mean deterministic validation
+    # return over these three fixed environment seeds.
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
     # Match conf/hems/ippo.py: 24 hours at 15-minute resolution.
     hours=24,
     dt=0.25,
-    # Match its environment interaction budget: 500 x 96 transitions per
-    # runner update, repeated for 500 updates.
-    episodes_per_batch=500,
+    # Environment-interaction budget. One learner update collects 64 complete
+    # episodes of 96 steps; 500 updates therefore collect 3,072,000 rows.
+    episodes_per_batch=64,
     num_updates=500,
     num_envstep_per_update=96,
-    # Off-policy optimisation intensity is separate from environment samples.
+    # Replay optimisation budget after each new collection. This is deliberately
+    # separate from the number of newly collected environment transitions.
     gradient_steps_per_update=80,
+    # Width of every hidden layer in each actor and centralized critic MLP.
     hidden_dim=64,
-    actor_learning_rate=1e-4,
+    # Separate Adam step sizes for deterministic actors and critics.
+    actor_learning_rate=3e-4,
     critic_learning_rate=1e-3,
-    replay_capacity=1_048_576,
-    replay_batch_size=1024,
-    exploration_std=0.10,
+    # The replay ring keeps this many transition rows and overwrites the oldest
+    # rows when full. Each gradient step samples replay_batch_size rows.
+    replay_capacity=262_144,
+    replay_batch_size=4096,
+    # Sum at most eight real rewards before bootstrapping the target critic.
+    # At dt=0.25 hours, n_step=8 exposes two hours of consequences directly.
+    # Set n_step=1 for the ordinary one-step Bellman target.
+    n_step=8,
+    # The first learner update uses independent Uniform[-1, 1] actions. Later
+    # updates add Gaussian noise to actor actions; its standard deviation falls
+    # linearly from 0.10 to 0.02 over 200 actor-guided updates.
+    uniform_warmup_updates=1,
+    exploration_initial_std=0.10,
+    exploration_final_std=0.02,
+    exploration_decay_updates=200,
+    # Polyak target update: 0.005 means targets move 0.5% toward online weights
+    # after every replay gradient step.
     target_tau=0.005,
+    # Per-15-minute reward discount. 0.9999 is intentionally near-undiscounted.
     gamma=0.9999,
+    # Clip each actor/critic gradient tree to this global L2 norm before Adam.
     max_grad_norm=0.5,
-    # Match the maintained IPPO chronological validation/test proportions.
+    # Chronological split membership is seed-independent: 50% train, then 25%
+    # validation, then 25% test.
     validation_prop=2 / 8,
     test_prop=2 / 8,
+    # Host-side cadence. Metrics/checkpoints occur every 10 learner updates;
+    # validation occurs every fifth such chunk, hence every 50 updates.
     chunk_updates=10,
     checkpoint_every_chunks=1,
     validation_every_chunks=5,
+    # Runtime/output choices; these do not change the MADDPG equations.
     data_storage="memory",
     tracking_mode="disabled",
     run_root="runs",
+    # Soft reward penalty: reward subtracts coefficient * normalized_violation
+    # / 1000. gen_ramp is inapplicable to this fleet and therefore remains zero.
     constraint_coeffs={
-        "soc_step": 50.0,
-        "soc_end": 50.0,
-        "temp_step": 50.0,
-        "temp_end": 50.0,
+        "soc_step": 100.0,
+        "soc_end": 100.0,
+        "temp_step": 100.0,
+        "temp_end": 100.0,
         "gen_ramp": 0.0,
-        "substation": 50.0,
+        "substation": 100.0,
     },
+    # Every home uses the same complete source trajectory for each listed data
+    # group. assignment_seed matters only for stochastic assignment modes.
     profile_data={
         "assignment": {
             "agents": "shared",

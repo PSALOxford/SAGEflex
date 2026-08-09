@@ -11,13 +11,14 @@ printed as a very long page:
 
 The default experiment is a formal 500-update run, not a smoke test. It
 matches the maintained HEMS IPPO experiment's fleet, physical horizon,
-environment batch, chronological split proportions, fixed constraint
-coefficients, and validation protocol wherever the algorithms permit.
+chronological split proportions, and validation protocol wherever the
+algorithms permit.
 
 MADDPG requires continuous actions, while `conf/hems/ippo.py` currently uses
 five-bin discrete actions. Their scores are therefore **not** a controlled
-algorithm comparison. The aligned protocol gives MADDPG a comparable training
-budget; it does not make the action spaces mathematically identical.
+algorithm comparison. The aligned physical protocol makes the resulting
+dispatches interpretable; it does not make the action spaces or sample budgets
+mathematically identical.
 
 ## 1. Problem and CTDE assumptions
 
@@ -60,20 +61,43 @@ The symbols below map directly to array axes in `maddpg.py`.
 | {math}`\mathbf{o}` | joint observation | {math}`(M,A,O)` |
 | {math}`\mathbf{a}` | joint action | {math}`(M,A,D)` |
 | {math}`\mathbf{r}` | per-agent reward | {math}`(M,A)` |
-| {math}`d` | environment continuation discount | {math}`(M,)` |
+| {math}`D^{(n)}` | n-step bootstrap discount | {math}`(M,)` |
 
 A rollout is collected as {math}`(T,B,\ldots)`, then flattened in
 chronological step-major order to {math}`TB` replay entries. Physical
 environment state remains exact-sized; replay batching adds no universal
 padding.
 
-## 3. Replay transition and one-step Bellman target
+## 3. Replay transition and n-step Bellman target
 
-The ring buffer stores
+The environment first produces one-step rewards and continuation discounts.
+For replay, the learner combines at most {math}`n` chronological transitions
+without crossing the end of the collected episode. Let
+{math}`h_t=\min(n,T-t)` for a full-length episode. It computes
 
 ```{math}
-(\mathbf{o}_t,\mathbf{a}_t,\mathbf{r}_t,d_t,
- \mathbf{o}_{t+1},m_t),
+R^{(n)}_{i,t}
+=
+\sum_{k=0}^{h_t-1}
+\gamma^k
+\left(\prod_{j=0}^{k-1}d_{t+j}\right)
+r_{i,t+k},
+```
+
+```{math}
+D^{(n)}_t
+=
+\gamma^{h_t}
+\prod_{j=0}^{h_t-1}d_{t+j}.
+```
+
+An environment discount of zero stops both later rewards and bootstrapping.
+Near a truncation boundary, the return uses the available steps and the final
+next observation; it never wraps into another episode. The ring buffer stores
+
+```{math}
+(\mathbf{o}_t,\mathbf{a}_t,\mathbf{R}^{(n)}_t,D^{(n)}_t,
+ \mathbf{o}_{t+h_t},m_t),
 ```
 
 where {math}`m_t` marks a real transition rather than fixed-shape filler after
@@ -98,28 +122,31 @@ r_{i,t}
 \right).
 ```
 
-The factor {math}`1/1000` and the ordered named coefficients are identical
-to the built-in soft IPPO formulation. Inapplicable constraints contribute
-zero. Omitting this equation would train a different, cost-only control
-problem and produce misleading SOC and comfort behavior.
+The factor {math}`1/1000` and the ordered named-coefficient mechanism are the
+same as in the built-in soft IPPO formulation. The formal MADDPG config uses
+100 for the applicable coefficient values because its deterministic off-policy
+critic needed a stronger cost/feasibility trade-off than the maintained IPPO
+config's 50. Inapplicable constraints contribute zero. Omitting this equation
+would train a different, cost-only control problem and produce misleading SOC
+and comfort behavior.
 
 The target actors and target critics then define
 
 ```{math}
-\mathbf{a}'_t
+\mathbf{a}'_{t+h_t}
 =
 \bigl(
-\mu_{\bar{\theta}_1}(o'_{1,t}),\ldots,
-\mu_{\bar{\theta}_A}(o'_{A,t})
+\mu_{\bar{\theta}_1}(o_{1,t+h_t}),\ldots,
+\mu_{\bar{\theta}_A}(o_{A,t+h_t})
 \bigr),
 ```
 
 ```{math}
 y_{i,t}
 =
-r_{i,t}
-+\gamma d_t
-Q_{\bar{\phi}_i}(\mathbf{o}_{t+1},\mathbf{a}'_t).
+R^{(n)}_{i,t}
++D^{(n)}_t
+Q_{\bar{\phi}_i}(\mathbf{o}_{t+h_t},\mathbf{a}'_{t+h_t}).
 ```
 
 The target is stopped before differentiating. The masked critic objective is
@@ -135,8 +162,10 @@ The target is stopped before differentiating. The masked critic objective is
 }.
 ```
 
-This is a **one-step Bellman target**. The tutorial has no `n_step`
-multi-step-return parameter.
+The formal config uses `n_step=8`. Setting `n_step=1` recovers the ordinary
+one-step Bellman target exactly. The longer target makes two hours of HEMS
+cost and constraint consequences directly visible to the critic while keeping
+the target network bootstrap.
 
 ## 4. Deterministic actor objective and gradient ownership
 
@@ -177,20 +206,45 @@ live differentiable action.
 
 ## 5. Exploration and target updates
 
-Training adds independent Gaussian exploration before clipping to the physical
-action interval:
+The first runner update ignores the untrained actors and fills replay with
+independent uniform actions:
+
+```{math}
+a^{\mathrm{env}}_{i,t}\sim\mathcal{U}[-1,1].
+```
+
+Later updates add independent Gaussian exploration before clipping to the
+physical action interval:
 
 ```{math}
 a^{\mathrm{env}}_{i,t}
 =
 \operatorname{clip}
 \left(
-\mu_{\theta_i}(o_{i,t})+\sigma\epsilon_{i,t},
+\mu_{\theta_i}(o_{i,t})+\sigma_u\epsilon_{i,t},
 -1,1
 \right),
 \qquad
 \epsilon_{i,t}\sim\mathcal{N}(0,I).
 ```
+
+For runner update {math}`u`, after {math}`K` uniform warm-up updates, the
+standard deviation follows the explicit linear schedule
+
+```{math}
+\sigma_u
+=
+\sigma_{\mathrm{initial}}
++
+\min\!\left(\frac{\max(u-K,0)}{D},1\right)
+\left(\sigma_{\mathrm{final}}-\sigma_{\mathrm{initial}}\right).
+```
+
+The formal config uses {math}`K=1`, {math}`D=200`,
+{math}`\sigma_{\mathrm{initial}}=0.10`, and
+{math}`\sigma_{\mathrm{final}}=0.02`. This gives the replay buffer broad action
+coverage before the deterministic actors have learned anything, then reduces
+exploration as the policy improves.
 
 Evaluation is deterministic unless `sageflex evaluate --stochastic` is
 requested.
@@ -222,19 +276,24 @@ One formal runner update does two things:
 The default values are
 
 ```{math}
-B=500,\quad T=96,\quad U=500,\quad G=80,\quad M=1024.
+B=64,\quad T=96,\quad U=500,\quad G=80,\quad M=1024.
 ```
 
 Therefore the declared experiment performs:
 
-- {math}`500\times96\times500=24{,}000{,}000` environment transitions;
+- {math}`64\times96\times500=3{,}072{,}000` environment transitions;
 - {math}`500\times80=40{,}000` replay optimizer steps;
+- {math}`40{,}000\times1024=40{,}960{,}000` sampled replay rows, about
+  {math}`13.3` samples per newly collected transition;
 - full 24-hour rollouts at 15-minute resolution;
 - validation checkpoint selection every five 10-update chunks (50 runner
   updates), matching `conf/hems/ippo.py`.
 
-The replay capacity is {math}`1{,}048{,}576`, which safely exceeds one
-{math}`500\times96=48{,}000`-transition collection.
+The replay capacity is {math}`262{,}144`, which safely exceeds one
+{math}`64\times96=6{,}144`-transition collection. The collection batch is
+deliberately smaller than IPPO's on-policy batch: MADDPG learns by repeatedly
+sampling earlier transitions, so environment collection and optimization are
+separate budgets rather than quantities that should be set equal.
 
 ## 7. Connect the algorithm to SAGEflex
 
@@ -275,33 +334,14 @@ small tensor helpers, not a hidden MADDPG framework.
 
 ## 9. Create the formal experiment config
 
-Open the config:
+Download {download}`maddpg_experiment.py <examples/maddpg_experiment.py>` and
+save it as `projects/maddpg/experiment.py`. The complete config is not printed
+on this page.
 
-```bash
-mkdir -p projects/maddpg
-nano projects/maddpg/experiment.py
-```
-
-Copy the config below. It is also available as
-{download}`maddpg_experiment.py <examples/maddpg_experiment.py>`.
-
-```{literalinclude} examples/maddpg_experiment.py
-:language: python
-:linenos:
-```
-
-The important selection boundary is:
-
-```python
-from maddpg import MADDPG_ENTRY
-
-algorithm_entry = MADDPG_ENTRY
-
-config = dict(
-    algorithm="tutorial_maddpg",
-    # formal environment and optimisation protocol
-)
-```
+The downloaded config imports `MADDPG_ENTRY`, exposes it as
+`algorithm_entry`, and names the algorithm `tutorial_maddpg`. It also contains
+the complete three-home fleet, data assignment, 500-update training protocol,
+and validation settings described above.
 
 Check both files before preparing data:
 
@@ -352,9 +392,9 @@ The default command launches the complete 500-update experiment:
 uv run sageflex train projects/maddpg/experiment.py
 ```
 
-In informal conversation, a training-step limit is sometimes called
-`n_step`. In this config the exact runner field is `num_updates`. Do not
-confuse it with the one-step Bellman target defined earlier.
+Use `num_updates` to shorten the training run. Here `n_step` has the narrower
+mathematical meaning defined above: it controls the Bellman return horizon,
+not how many runner updates execute.
 
 If you only want to check that your local implementation compiles and runs,
 manually reduce these fields in `experiment.py`:
@@ -365,11 +405,13 @@ episodes_per_batch=16,
 gradient_steps_per_update=4,
 replay_capacity=32_768,
 replay_batch_size=256,
+exploration_decay_updates=4,
 ```
 
 Keep `hours=24`, `dt=0.25`, and `num_envstep_per_update=96` unchanged so
-episode semantics remain valid. This quick configuration is an integration
-check, not a performance result.
+episode semantics remain valid, and keep `n_step=8` if you want the same
+learning equation. This quick configuration is an integration check, not a
+performance result.
 
 ## 12. Evaluate the selected policy and inspect dispatch
 
@@ -395,13 +437,14 @@ The supplied MADDPG and `conf/hems/ippo.py` configs align:
 
 - three-home device fleet and physical parameters;
 - 24-hour episodes and 15-minute timestep;
-- 500 parallel episodes and 500 runner updates;
+- 500 runner updates;
 - full 96-step collections;
 - training/validation/test proportions;
 - validation seeds and selection frequency;
-- fixed soft-constraint coefficients.
+- the same named soft-constraint equation.
 
 They differ by design in action representation, policy/critic architecture,
-on-policy versus replay optimization, and exploration. A publication-quality
-algorithm comparison must either give both methods the same continuous action
-space or explicitly treat action representation as part of the method.
+on-policy versus replay optimization, exploration, environment sample budget,
+and coefficient values (100 for MADDPG, 50 for maintained IPPO). A
+publication-quality algorithm comparison must control these differences or
+explicitly treat them as part of each method.

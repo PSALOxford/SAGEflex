@@ -66,14 +66,20 @@ class TrainingConfig(BaseTrainingConfig):
     network_name: str = "hems"
     num_updates: int = 500
     num_envstep_per_update: int = 96
+    episodes_per_batch: int = 64
     gradient_steps_per_update: int = 80
     hidden_dim: int = 64
-    actor_learning_rate: float = 1e-4
+    actor_learning_rate: float = 3e-4
     critic_learning_rate: float = 1e-3
-    replay_capacity: int = 1_048_576
+    replay_capacity: int = 262_144
     replay_batch_size: int = 1024
-    exploration_std: float = 0.10
+    n_step: int = 8
+    uniform_warmup_updates: int = 1
+    exploration_initial_std: float = 0.10
+    exploration_final_std: float = 0.02
+    exploration_decay_updates: int = 200
     target_tau: float = 0.005
+    gamma: float = 0.9999
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,7 +114,7 @@ class ReplayState:
     observations: jax.Array  # float32 (R, A, O)
     actions: jax.Array  # float32 (R, A, D)
     rewards: jax.Array  # float32 (R, A)
-    discounts: jax.Array  # float32 (R,)
+    bootstrap_discounts: jax.Array  # float32 (R,)
     next_observations: jax.Array  # float32 (R, A, O)
     valid: jax.Array  # bool (R,)
     position: jax.Array  # int32 scalar
@@ -259,6 +265,8 @@ class MADDPGLearner:
             "actor_loss",
             "critic_loss",
             "replay_size",
+            "exploration_std",
+            "uniform_warmup",
             *(f"vio_{name}" for name in self.all_constraint_names),
         )
         self.actor = Actor(self.action_dim, config.hidden_dim)
@@ -284,6 +292,8 @@ class MADDPGLearner:
             "hidden_dim",
             "replay_capacity",
             "replay_batch_size",
+            "n_step",
+            "exploration_decay_updates",
         )
         for name in positive_ints:
             value = getattr(self.config, name)
@@ -296,10 +306,18 @@ class MADDPGLearner:
             raise ValueError(
                 "replay_capacity must hold at least one complete rollout."
             )
+        if self.config.n_step > self.config.num_envstep_per_update:
+            raise ValueError("n_step cannot exceed num_envstep_per_update.")
+        if (
+            type(self.config.uniform_warmup_updates) is not int
+            or self.config.uniform_warmup_updates < 0
+        ):
+            raise ValueError(
+                "uniform_warmup_updates must be a non-negative integer."
+            )
         for name in (
             "actor_learning_rate",
             "critic_learning_rate",
-            "exploration_std",
             "target_tau",
             "max_grad_norm",
         ):
@@ -308,6 +326,36 @@ class MADDPGLearner:
                 raise ValueError(f"{name} must be finite and positive.")
         if float(self.config.target_tau) > 1.0:
             raise ValueError("target_tau must be no larger than one.")
+        for name in ("exploration_initial_std", "exploration_final_std"):
+            value = float(getattr(self.config, name))
+            if not np.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative.")
+        if (
+            self.config.exploration_initial_std
+            < self.config.exploration_final_std
+        ):
+            raise ValueError(
+                "exploration_initial_std must be at least exploration_final_std."
+            )
+
+    def _training_exploration_std(self, update_count):
+        decay_step = jnp.maximum(
+            update_count - self.config.uniform_warmup_updates,
+            jnp.asarray(0, dtype=jnp.int32),
+        )
+        decay_fraction = jnp.minimum(
+            decay_step.astype(jnp.float32)
+            / jnp.float32(self.config.exploration_decay_updates),
+            jnp.float32(1.0),
+        )
+        return (
+            jnp.float32(self.config.exploration_initial_std)
+            + decay_fraction
+            * (
+                jnp.float32(self.config.exploration_final_std)
+                - jnp.float32(self.config.exploration_initial_std)
+            )
+        )
 
     def _actor_actions(self, params, observations):
         agent_major_observations = jnp.swapaxes(observations, 0, 1)
@@ -364,7 +412,7 @@ class MADDPGLearner:
                 (capacity, self.num_agents, self.action_dim), dtype=jnp.float32
             ),
             rewards=jnp.zeros((capacity, self.num_agents), dtype=jnp.float32),
-            discounts=jnp.zeros((capacity,), dtype=jnp.float32),
+            bootstrap_discounts=jnp.zeros((capacity,), dtype=jnp.float32),
             next_observations=jnp.zeros(
                 (capacity, self.num_agents, self.observation_dim),
                 dtype=jnp.float32,
@@ -407,15 +455,47 @@ class MADDPGLearner:
             rng=next_key,
         )
 
-    def _collect(self, actor_params, rollout, episode_batch):
+    def _collect(self, actor_params, rollout, episode_batch, update_count):
+        exploration_std = self._training_exploration_std(update_count)
+        is_uniform_warmup = update_count < self.config.uniform_warmup_updates
+
         def step(carry, next_time_index):
-            next_key, noise_key, env_key = jax.random.split(carry.rng, 3)
-            actions = self._actor_actions(actor_params, carry.observations)
-            noise = jax.random.normal(noise_key, actions.shape, dtype=jnp.float32)
-            actions = jnp.clip(
-                actions + jnp.float32(self.config.exploration_std) * noise,
-                -1.0,
-                1.0,
+            next_key, exploration_key, env_key = jax.random.split(
+                carry.rng, 3
+            )
+            action_shape = (
+                self.config.episodes_per_batch,
+                self.num_agents,
+                self.action_dim,
+            )
+
+            def uniform_actions(_):
+                return jax.random.uniform(
+                    exploration_key,
+                    action_shape,
+                    dtype=jnp.float32,
+                    minval=-1.0,
+                    maxval=1.0,
+                )
+
+            def noisy_policy_actions(_):
+                policy_actions = self._actor_actions(
+                    actor_params, carry.observations
+                )
+                noise = jax.random.normal(
+                    exploration_key, action_shape, dtype=jnp.float32
+                )
+                return jnp.clip(
+                    policy_actions + exploration_std * noise,
+                    -1.0,
+                    1.0,
+                )
+
+            actions = jax.lax.cond(
+                is_uniform_warmup,
+                uniform_actions,
+                noisy_policy_actions,
+                operand=None,
             )
             actions = jnp.where(carry.active[:, None, None], actions, 0.0)
             action_dict = {
@@ -534,6 +614,57 @@ class MADDPGLearner:
         )
         return jax.lax.scan(step, rollout, indices)
 
+    def _n_step_targets(self, trajectory):
+        num_steps = self.config.num_envstep_per_update
+        rewards = jnp.zeros_like(trajectory.rewards)
+        bootstrap_discounts = jnp.ones_like(
+            trajectory.discounts, dtype=jnp.float32
+        )
+        next_observations = trajectory.next_observations
+
+        for offset in range(self.config.n_step):
+            available = (jnp.arange(num_steps) < num_steps - offset)[:, None]
+            if offset == 0:
+                shifted_rewards = trajectory.rewards
+                shifted_discounts = trajectory.discounts
+                shifted_next_observations = trajectory.next_observations
+            else:
+                shifted_rewards = jnp.concatenate(
+                    (
+                        trajectory.rewards[offset:],
+                        jnp.zeros_like(trajectory.rewards[:offset]),
+                    ),
+                    axis=0,
+                )
+                shifted_discounts = jnp.concatenate(
+                    (
+                        trajectory.discounts[offset:],
+                        jnp.zeros_like(trajectory.discounts[:offset]),
+                    ),
+                    axis=0,
+                )
+                shifted_next_observations = jnp.concatenate(
+                    (
+                        trajectory.next_observations[offset:],
+                        jnp.zeros_like(trajectory.next_observations[:offset]),
+                    ),
+                    axis=0,
+                )
+            rewards = rewards + bootstrap_discounts[..., None] * jnp.where(
+                available[..., None], shifted_rewards, jnp.float32(0.0)
+            )
+            next_observations = jnp.where(
+                available[..., None, None],
+                shifted_next_observations,
+                next_observations,
+            )
+            bootstrap_discounts = bootstrap_discounts * jnp.where(
+                available,
+                self.gamma * shifted_discounts,
+                jnp.float32(1.0),
+            )
+        return rewards, bootstrap_discounts, next_observations
+
     def _replay_add(self, replay, trajectory):
         count = (
             self.config.num_envstep_per_update
@@ -546,17 +677,21 @@ class MADDPGLearner:
         def flatten(values):
             return values.reshape((count, *values.shape[2:]))
 
+        rewards, bootstrap_discounts, next_observations = self._n_step_targets(
+            trajectory
+        )
+
         return replay.replace(
             observations=replay.observations.at[indices].set(
                 flatten(trajectory.observations)
             ),
             actions=replay.actions.at[indices].set(flatten(trajectory.actions)),
-            rewards=replay.rewards.at[indices].set(flatten(trajectory.rewards)),
-            discounts=replay.discounts.at[indices].set(
-                flatten(trajectory.discounts)
+            rewards=replay.rewards.at[indices].set(flatten(rewards)),
+            bootstrap_discounts=replay.bootstrap_discounts.at[indices].set(
+                flatten(bootstrap_discounts)
             ),
             next_observations=replay.next_observations.at[indices].set(
-                flatten(trajectory.next_observations)
+                flatten(next_observations)
             ),
             valid=replay.valid.at[indices].set(flatten(trajectory.valid)),
             position=(replay.position + count) % self.config.replay_capacity,
@@ -576,7 +711,7 @@ class MADDPGLearner:
             observations=replay.observations[indices],
             actions=replay.actions[indices],
             rewards=replay.rewards[indices],
-            discounts=replay.discounts[indices],
+            bootstrap_discounts=replay.bootstrap_discounts[indices],
             next_observations=replay.next_observations[indices],
             valid=replay.valid[indices],
             position=replay.position,
@@ -605,7 +740,7 @@ class MADDPGLearner:
         )
         targets = jax.lax.stop_gradient(
             batch.rewards
-            + self.gamma * batch.discounts[:, None] * next_q
+            + batch.bootstrap_discounts[:, None] * next_q
         )
         q_values = self._critic_values(
             critic_params, batch.observations, batch.actions
@@ -700,7 +835,10 @@ class MADDPGLearner:
         rollout_key, optimisation_key = jax.random.split(state.rng)
         rollout = self._initial_rollout(rollout_key, episode_batch)
         _, trajectory = self._collect(
-            state.actor_params, rollout, episode_batch
+            state.actor_params,
+            rollout,
+            episode_batch,
+            state.update_count,
         )
         replay = self._replay_add(state.replay, trajectory)
         optimised, losses = self._optimise_replay(
@@ -735,6 +873,10 @@ class MADDPGLearner:
                 actor_loss,
                 critic_loss,
                 replay.size.astype(jnp.float32),
+                self._training_exploration_std(state.update_count),
+                (state.update_count < self.config.uniform_warmup_updates).astype(
+                    jnp.float32
+                ),
                 *mean_violations,
             )
         ).astype(jnp.float32)
@@ -758,7 +900,7 @@ class MADDPGLearner:
             state.actor_params,
             self.metadata,
             self.config.hidden_dim,
-            self.config.exploration_std,
+            self.config.exploration_final_std,
         )
 
     def export_policy(self, state, metadata):
@@ -769,7 +911,7 @@ class MADDPGLearner:
             payload=serialization.to_bytes(state.actor_params),
             policy_config=PolicyConfig(
                 hidden_dim=self.config.hidden_dim,
-                exploration_std=self.config.exploration_std,
+                exploration_std=self.config.exploration_final_std,
             ),
         )
 
