@@ -1,6 +1,25 @@
 # Installation
 
-SAGEflex requires Python 3.12+ and uses [uv](https://docs.astral.sh/uv/) for dependency management.
+## Prerequisites
+
+- Python 3.12+
+- [uv](https://docs.astral.sh/uv/)
+
+Install uv if it is not already available.
+
+**Linux or macOS:**
+
+```shell
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+## Install SAGEflex
 
 Clone the repository and move into it:
 
@@ -9,37 +28,44 @@ git clone https://github.com/PSALOxford/SAGEflex
 cd SAGEflex
 ```
 
-Install the package and its dependencies:
+Choose the installation that matches your hardware.
+
+**CPU (Windows / macOS / Linux):**
 
 ```shell
-uv sync
+uv sync --dev
 ```
 
-The install provides the `sageflex` command. If the `uv` environment is not
-activated, invoke it as `uv run sageflex`. Verify the public entry point with:
+**NVIDIA GPU with CUDA 12 (Linux only):**
+
+```shell
+uv sync --dev --extra cuda12
+```
+
+**Google TPU (Linux only):**
+
+```shell
+uv sync --dev --extra tpu
+```
+
+```{note}
+JAX on Windows is experimental. GPU and TPU acceleration are available only
+on Linux.
+```
+
+The install provides the `sageflex` command. Run it through uv so it uses the
+repository environment:
 
 ```shell
 uv run sageflex --help
 ```
 
-For GPU support, install the appropriate JAX backend as an extra:
-
-```shell
-uv sync --extra cuda12   # NVIDIA GPU (CUDA 12)
-uv sync --extra tpu      # Google TPU
-```
-
-To include development dependencies (pytest, etc.):
-
-```shell
-uv sync --group dev
-```
-
 W&B mirroring is optional and is not imported by normal local runs. Install it
-only for `tracking_mode="offline"` or `"online"` and later sync:
+only for `tracking_mode="offline"` or `"online"` and later sync. Combine the
+tracking extra with the hardware extra when needed:
 
 ```shell
-uv sync --extra tracking
+uv sync --dev --extra tracking
 ```
 
 ## Testing

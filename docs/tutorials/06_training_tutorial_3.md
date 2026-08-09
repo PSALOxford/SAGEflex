@@ -160,6 +160,9 @@ mkdir -p projects/custom_env
 nano projects/custom_env/research_hems.py
 ```
 
+The repository ignores `projects/` so this research environment stays local.
+Completed runs still capture its exact imported source for reproducibility.
+
 Copy the complete source rendered below into the editor. It is also available
 as {download}`research_hems.py <examples/research_hems.py>`.
 

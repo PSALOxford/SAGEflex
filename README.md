@@ -11,7 +11,6 @@
 
 <p align="center">
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.12+-blue.svg" alt="Python 3.12+"></a>
-  <a href="https://github.com/PSALOxford/SAGEflex/actions/workflows/conda.yml"><img src="https://github.com/PSALOxford/SAGEflex/actions/workflows/conda.yml/badge.svg" alt="Conda build"></a>
   <a href="https://github.com/PSALOxford/SAGEflex/actions/workflows/tests.yml"><img src="https://github.com/PSALOxford/SAGEflex/actions/workflows/tests.yml/badge.svg" alt="Tests"></a>
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Windows, macOS, and Linux">
 </p>
@@ -21,19 +20,60 @@ data, and multi-agent learning in one reproducible experiment workflow. Its
 built-in environments cover home energy management, distribution networks,
 and coupled transmission-distribution studies.
 
-## Quick start
+## Prerequisites
 
-SAGEflex requires Python 3.12+. Clone the repository and install the CPU
-development environment with [uv](https://docs.astral.sh/uv/):
+- Python 3.12+
+- [uv](https://docs.astral.sh/uv/)
+
+## Installation
+
+Install uv if it is not already available.
+
+**Linux or macOS:**
+
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Clone the repository:
 
 ```bash
 git clone https://github.com/PSALOxford/SAGEflex
 cd SAGEflex
+```
+
+**CPU (Windows / macOS / Linux):**
+
+```bash
 uv sync --dev
 ```
 
-Linux users can select `--extra cuda12` or `--extra tpu`. Conda and platform
-details are in the [installation guide](docs/installation.md).
+**GPU — CUDA 12 (Linux only):**
+
+```bash
+uv sync --dev --extra cuda12
+```
+
+**TPU (Linux only):**
+
+```bash
+uv sync --dev --extra tpu
+```
+
+> [!NOTE]
+> JAX on Windows is experimental. GPU and TPU acceleration are available only
+> on Linux.
+
+See the [installation guide](docs/installation.md) for optional tracking and
+verification commands.
+
+## Quick start
 
 Every experiment uses an initialized and verified data package. The complete
 quickstart creates that package, trains IPPO, evaluates the selected policy,

@@ -7,7 +7,7 @@ This is a small CPU/Gymnasium mirror of the SAGEflex DistNet battery setup:
   - 5 discrete battery actions {-1, -0.5, 0, 0.5, 1.0} x max_power
   - Per-device power scales as 80 * 5 / N to keep total flexible load stable
 
-The NumPy power-flow module is imported by file path so the EPyMARL conda
+The NumPy power-flow module is imported by file path so the isolated EPyMARL
 environment does not need JAX or the full sageflex package import side effects.
 """
 from __future__ import annotations

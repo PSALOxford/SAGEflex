@@ -28,6 +28,10 @@ import numpy as np
 REPO_ROOT     = Path(__file__).resolve().parents[2]
 BENCHMARK_DIR = Path(__file__).parent
 EPYMARL_DIR   = BENCHMARK_DIR / "epymarl"
+EPYMARL_VENV  = BENCHMARK_DIR / ".venv"
+EPYMARL_PYTHON = EPYMARL_VENV / (
+    "Scripts/python.exe" if os.name == "nt" else "bin/python"
+)
 
 sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT / "conf"))
@@ -164,7 +168,7 @@ def build_epymarl_command(
     t_max = max(0, n_updates * N_ENVS * N_STEPS - 1)
     helper = str(BENCHMARK_DIR / "run_epymarl.py")
     return [
-        "conda", "run", "-n", "epymarl", "python", helper,
+        str(EPYMARL_PYTHON), helper,
         f"--config={epymarl_config}", "--env-config=gymma", "with",
         f"env_args.key={env_key}",
         f"env_args.time_limit={N_STEPS}",
@@ -195,6 +199,20 @@ def build_epymarl_command(
         "use_cuda=False",
         "checkpoint_path=''",
     ]
+
+
+def require_epymarl_environment() -> None:
+    """Fail before a benchmark run when its isolated Python is unavailable."""
+    if EPYMARL_PYTHON.is_file():
+        return
+    raise FileNotFoundError(
+        f"EPyMARL Python was not found at {EPYMARL_PYTHON}. "
+        "Create the benchmark environment with "
+        "`uv venv --python 3.10 benchmarks/epymarl/.venv`, then install "
+        "its requirements with `uv pip install --python "
+        "benchmarks/epymarl/.venv -r "
+        "benchmarks/epymarl/epymarl/requirements.txt`."
+    )
 
 
 def _needs_rerun(
@@ -254,6 +272,7 @@ def _run_epymarl(
     n_updates: int,
     epymarl_config: str = "ippo",
 ) -> dict:
+    require_epymarl_environment()
     # EPyMARL trains while runner.t_env <= t_max. Subtract one step so exactly
     # n_updates complete N_ENVS x N_STEPS batches are collected and trained.
     t_max  = max(0, n_updates * N_ENVS * N_STEPS - 1)

@@ -80,6 +80,7 @@ from run_benchmark import (
     _parse_sacred_metrics,
     _sacred_run_dirs,
     build_epymarl_command,
+    require_epymarl_environment,
 )
 
 ENV_STEPS_PER_UPDATE = N_ENVS * N_STEPS
@@ -346,6 +347,7 @@ def _run_epymarl_timeout(
     n_updates: int,
     timeout_sec: float,
 ) -> dict:
+    require_epymarl_environment()
     target_env_steps = n_updates * ENV_STEPS_PER_UPDATE
     env = dict(os.environ)
     env["PYTHONPATH"] = str(REPO_ROOT / "src") + os.pathsep + env.get("PYTHONPATH", "")

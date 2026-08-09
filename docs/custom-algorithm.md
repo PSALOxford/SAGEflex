@@ -26,7 +26,7 @@ lowercased nor aliased. Maintained built-ins live under
 package.
 
 ```python
-# conf/my_study/my_algorithm.py
+# projects/my_study/my_algorithm.py
 from dataclasses import dataclass
 from typing import Any, ClassVar
 
@@ -329,7 +329,7 @@ config. The entry is a module variable outside the serializable `config`
 dictionary:
 
 ```python
-# conf/my_study/experiment.py
+# projects/my_study/experiment.py
 from my_algorithm import MY_ALGORITHM_ENTRY
 
 algorithm_entry = MY_ALGORITHM_ENTRY
@@ -345,12 +345,16 @@ decorator, mutable registry, directory scan, or entry-point discovery. Add an
 entry to `src/sageflex/algorithms/catalog.py` only when contributing a new
 maintained built-in to SAGEflex itself.
 
+The repository ignores `projects/` intentionally. Your working algorithm and
+experiment config remain local, while every run captures the imported source
+under its authoritative `local_source/` bundle for reproducibility.
+
 ## 5. Write a config and run it
 
 Create a normal Python config. The exact `algorithm` value selects the entry:
 
 ```python
-# conf/my_study/experiment.py
+# projects/my_study/experiment.py
 from my_algorithm import MY_ALGORITHM_ENTRY
 
 algorithm_entry = MY_ALGORITHM_ENTRY
@@ -414,9 +418,9 @@ config = dict(
 Run the same commands as a bundled algorithm:
 
 ```bash
-sageflex init-data --config conf/my_study/experiment.py
-sageflex verify-data data/hems --config conf/my_study/experiment.py
-sageflex train conf/my_study/experiment.py
+sageflex init-data --config projects/my_study/experiment.py
+sageflex verify-data data/hems --config projects/my_study/experiment.py
+sageflex train projects/my_study/experiment.py
 sageflex evaluate runs/<run>
 ```
 

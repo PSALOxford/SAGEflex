@@ -320,6 +320,10 @@ unchanged.
 Use the `maddpg.py` download at the top of this page and save it as
 `projects/maddpg/maddpg.py`.
 
+`projects/` is a Git-ignored local workspace. The tutorial files do not become
+part of the SAGEflex source tree, but a training run still captures their exact
+contents in its `local_source/` bundle.
+
 Read that file in mathematical order:
 
 1. `Actor` and `CentralCritic`;

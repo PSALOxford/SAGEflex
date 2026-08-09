@@ -243,4 +243,3 @@ def sample_gaussian(mean: jax.Array, log_std: jax.Array, key: jax.Array):
     )
     action = mean + std * noise
     return action, gaussian_log_prob(action, mean, log_std)
-

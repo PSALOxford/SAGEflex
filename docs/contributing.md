@@ -75,7 +75,6 @@ sweeps/                        Local sweep parent artifacts and child runs (gene
 tests/                         pytest test suite
   unit/experiments/            Runner, resume, artifact, evaluator, sweep, tracking tests
 pyproject.toml                 Project and dependency specification
-environment.yml                Conda environment specification
 ```
 
 ## Experiment lifecycle invariants

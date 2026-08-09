@@ -35,24 +35,25 @@ submodule command is:
 git submodule update --init benchmarks/epymarl/epymarl
 ```
 
-Create the EPyMARL conda environment:
+Create an isolated Python 3.10 environment for the pinned EPyMARL benchmark:
 
 ```bash
-conda create -n epymarl python=3.10 -y
-conda activate epymarl
-python -m pip install -r benchmarks/epymarl/epymarl/requirements.txt
+uv venv --python 3.10 benchmarks/epymarl/.venv
+uv pip install --python benchmarks/epymarl/.venv \
+  -r benchmarks/epymarl/epymarl/requirements.txt
 ```
 
 Sanity-check both environments:
 
 ```bash
-conda run -n epymarl python -c "import torch, sacred, gymnasium; print(torch.__version__)"
+uv run --python benchmarks/epymarl/.venv python \
+  -c "import torch, sacred, gymnasium; print(torch.__version__)"
 uv run python -c "import jax; print(jax.__version__)"
 ```
 
 Use plain `python` for the benchmark wrapper commands below. The wrappers launch
-the real EPyMARL training through `conda run -n epymarl ...` and the SAGEflex
-training through `uv run python ...`.
+the real EPyMARL training through its isolated uv environment and SAGEflex
+training through the repository uv environment.
 
 Both frameworks use the canonical `example_device_data` contract: shared
 `profile_0`, six seed-42 training episodes, two disjoint test episodes,

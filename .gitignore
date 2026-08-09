@@ -218,6 +218,9 @@ outputs/
 # User profile-data packages created by sageflex init-data.
 /data/
 
+# Researcher-owned algorithms, environments, and experiment configs.
+/projects/
+
 # Local agent workflow notes/templates
 PROGRESS.md
 README.zh-CN.md

@@ -6,7 +6,7 @@ Recommended usage from repo root:
     python benchmarks/epymarl/compare.py --network ieee13 --n-agents 5 --n-updates 100
 
 This outer script should be run with plain Python. It launches EPyMARL through
-the `epymarl` conda env and SAGEflex through `uv`.
+`benchmarks/epymarl/.venv` and SAGEflex through the repository uv environment.
 """
 from __future__ import annotations
 
