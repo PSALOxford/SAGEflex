@@ -394,6 +394,11 @@ def _build_network(
     """Build one network for an exact execution signature."""
     hidden_dim, activation, init_log_std = _policy_hyperparameters(config)
     if action_type == "discrete":
+        if len(set(group.action_cardinalities)) != 1:
+            raise ValueError(
+                "IPPO requires one category count within each agent's "
+                f"factored discrete action; group has {group.action_cardinalities}."
+            )
         return IPPODiscretePolicy(
             action_dim=group.action_dim,
             action_nbins=group.action_cardinalities[0],

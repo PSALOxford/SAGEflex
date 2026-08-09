@@ -11,6 +11,8 @@ def test_catalog_keys_are_the_entry_names() -> None:
         "mappo",
         "prdl-ippo",
         "prdl-mappo",
+        "qmix",
+        "prdl-qmix",
         "differentiable_hems",
     )
     assert all(name == entry.name for name, entry in ALGORITHMS.items())

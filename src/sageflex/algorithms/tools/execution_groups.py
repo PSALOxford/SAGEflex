@@ -128,12 +128,6 @@ def build_execution_groups(
 
         first_index = indices[0]
         cardinalities = metadata.action_cardinalities[first_index]
-        if metadata.action_type == "discrete" and len(set(cardinalities)) > 1:
-            raise ValueError(
-                "Grouped PPO requires one category count within each agent's "
-                f"factored discrete action; {metadata.agent_names[first_index]!r} "
-                f"has {cardinalities}."
-            )
         groups.append(
             ExecutionGroup(
                 key=f"group_{group_number}",

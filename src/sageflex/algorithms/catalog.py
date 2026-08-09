@@ -6,6 +6,7 @@ from .api import AlgorithmEntry
 from .differentiable_hems import DIFFERENTIABLE_HEMS_ENTRY
 from .ippo import IPPO_ENTRY, PRDL_IPPO_ENTRY
 from .mappo import MAPPO_ENTRY, PRDL_MAPPO_ENTRY
+from .qmix import PRDL_QMIX_ENTRY, QMIX_ENTRY
 
 
 ALGORITHMS = MappingProxyType(
@@ -14,6 +15,8 @@ ALGORITHMS = MappingProxyType(
         MAPPO_ENTRY.name: MAPPO_ENTRY,
         PRDL_IPPO_ENTRY.name: PRDL_IPPO_ENTRY,
         PRDL_MAPPO_ENTRY.name: PRDL_MAPPO_ENTRY,
+        QMIX_ENTRY.name: QMIX_ENTRY,
+        PRDL_QMIX_ENTRY.name: PRDL_QMIX_ENTRY,
         DIFFERENTIABLE_HEMS_ENTRY.name: DIFFERENTIABLE_HEMS_ENTRY,
     }
 )
