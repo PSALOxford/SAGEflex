@@ -426,10 +426,10 @@ Installable project scripts should replace direct execution of files under
 `src/`:
 
 ```bash
-sageflex train conf/ippo_hems.py
+sageflex train conf/hems/ippo.py
 sageflex evaluate runs/2026-07-31_ippo_hems
 sageflex inspect-data src/sageflex/data/envs/example_device_data
-sageflex benchmark conf/ippo_hems_smoke_2node.py
+sageflex benchmark conf/hems/ippo_smoke_2node.py
 ```
 
 The first two commands are the stable core. `inspect-data` and `benchmark` are
@@ -442,7 +442,7 @@ The top-level package should expose a deliberately small surface:
 ```python
 import sageflex
 
-config = sageflex.load_config("conf/ippo_hems.py")
+config = sageflex.load_config("conf/hems/ippo.py")
 result = sageflex.train(config)
 report = sageflex.evaluate(result.run_dir)
 ```
@@ -453,7 +453,7 @@ Environment-only research should remain equally direct:
 import jax
 import sageflex
 
-config = sageflex.load_config("conf/ippo_hems.py")
+config = sageflex.load_config("conf/hems/ippo.py")
 with sageflex.build_experiment(config, purpose="evaluation") as runtime:
     episode = runtime.scenarios.get(split="test", index=0)
 
@@ -1122,7 +1122,7 @@ produces a normal self-contained run directory.
 
 ```python
 sweep = SweepSpec(
-    base="conf/ippo_hems.py",
+    base="conf/hems/ippo.py",
     parameters={
         "algorithm.learning_rate": LogUniform(1e-5, 1e-3),
         "algorithm.entropy_coefficient": Choice([0.0, 0.01, 0.03]),

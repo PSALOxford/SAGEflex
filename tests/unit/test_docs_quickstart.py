@@ -34,7 +34,7 @@ def test_python_quickstart_uses_the_public_training_api(monkeypatch):
     runpy.run_path(str(QUICKSTART), run_name="__main__")
 
     assert calls == [
-        "conf/ippo_hems_quickstart.py",
+        "conf/hems/ippo_quickstart.py",
         config,
         "runs/example",
         "runs/example",

@@ -43,7 +43,7 @@ EXPORT_BASELINE = SCIENCE_MODULE["export_baseline"]
 BASELINE_CASES = (
     (
         "hems-ippo-pilot-v1",
-        "hems_ippo_pilot.py",
+        "hems/ippo_pilot.py",
         "hems",
         "ippo",
         3e-4,
@@ -51,7 +51,7 @@ BASELINE_CASES = (
     ),
     (
         "distnet-prdl-mappo-pilot-v2",
-        "distnet_primal_dual_pilot.py",
+        "distnet/prdl_mappo_pilot.py",
         "distnet",
         "prdl-mappo",
         5e-4,
@@ -59,7 +59,7 @@ BASELINE_CASES = (
     ),
     (
         "trans-distnet-prdl-mappo-pilot-v2",
-        "trans_distnet_primal_dual_pilot.py",
+        "trans_distnet/prdl_mappo_pilot.py",
         "trans_distnet",
         "prdl-mappo",
         1e-3,
@@ -781,7 +781,7 @@ def test_exporter_preserves_raw_seed_rows_and_population_statistics(
             "cuda12",
             "sageflex",
             "sweep",
-            "conf/sweeps/baselines/hems_ippo_pilot.py",
+            "conf/sweeps/baselines/hems/ippo_pilot.py",
             "--output",
             "sweeps/science-fixture",
         ]

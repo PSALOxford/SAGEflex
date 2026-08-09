@@ -73,7 +73,7 @@ deliberately small:
 import sageflex
 from sageflex.viz import plot_run_costs
 
-config = sageflex.load_config("conf/ippo_hems_quickstart.py")
+config = sageflex.load_config("conf/hems/ippo_quickstart.py")
 result = sageflex.train(config)
 sageflex.evaluate(result.run_dir)
 plot_run_costs(result.run_dir)
@@ -87,22 +87,27 @@ sageflex evaluate runs/<run> --seeds 1001 1002 1003
 sageflex plot-dispatch runs/<run> --seed 1001 --episode 0
 ```
 
-The built-in PPO methods have explicit experiment names: `ippo`, `mappo`,
-`prdl-ippo`, and `prdl-mappo`. MAPPO keeps every actor local and centralizes
-only the value function. Complete comparable HEMS configs are included:
+Built-in policy-gradient and value-decomposition methods have explicit names:
+`ippo`, `mappo`, `qmix`, `prdl-ippo`, `prdl-mappo`, and `prdl-qmix`. MAPPO
+keeps every actor local and centralizes only the value function; QMIX mixes
+local discrete Q values during training. Complete HEMS configs are included:
 
 ```bash
-uv run sageflex train conf/ippo_hems_500.py
-uv run sageflex train conf/mappo_hems_500.py
-uv run sageflex train conf/prdl_ippo_hems_500.py
-uv run sageflex train conf/prdl_mappo_hems_500.py
+uv run sageflex train conf/hems/ippo_500.py
+uv run sageflex train conf/hems/mappo_500.py
+uv run sageflex train conf/hems/prdl_ippo_500.py
+uv run sageflex train conf/hems/prdl_mappo_500.py
+uv run sageflex train conf/hems/qmix.py
+uv run sageflex train conf/hems/prdl_qmix.py
 ```
 
-All four configs run 500 updates with remote tracking disabled. See
+All six configs run 500 updates with remote tracking disabled. See
 [Training](docs/training.md) for centralized critic inputs, exact-shape agent
-batches, explicit parameter sharing, and primal-dual configuration.
+batches, explicit parameter sharing, QMIX replay, and primal-dual
+configuration. See [Experiment configs](conf/README.md) for the directory
+layout.
 
-Use `sageflex train conf/ippo_hems_smoke_2node.py` for the one-update
+Use `sageflex train conf/hems/ippo_smoke_2node.py` for the one-update
 cross-platform smoke check rather than the learning demonstration.
 
 The run bundle contains the resolved config, portable dataset identity, source
@@ -111,7 +116,7 @@ and append-safe train/validation/test metrics. Resume an interrupted run with
 the original config and the same directory:
 
 ```bash
-sageflex train conf/ippo_hems_smoke_2node.py --resume runs/<run>
+sageflex train conf/hems/ippo_smoke_2node.py --resume runs/<run>
 ```
 
 Direct environment loops use SAGEflex's functional `EnvState + TimeStep`

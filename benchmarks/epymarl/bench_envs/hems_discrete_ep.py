@@ -42,7 +42,7 @@ from fleet_configs import (
 )
 
 # ---------------------------------------------------------------------------
-# Battery parameters (from conf/ippo_hems.py)
+# Battery parameters (from conf/hems/ippo.py)
 # ---------------------------------------------------------------------------
 _BAT = [dict(battery) for battery in HEMS_BATTERIES]
 MEAN_POWER_SCALE = float(np.mean([b["max_power"] for b in _BAT]))
@@ -63,7 +63,7 @@ SOLAR_PEAK_POWER_KW = np.float32(CANONICAL_SOLAR_PEAK_POWER_KW)
 # Action → power fraction mapping
 ACTION_MULTS = np.array([-1.0, -0.5, 0.0, 0.5, 1.0], dtype=np.float32)
 
-# Constraint penalty coefficients (from conf/ippo_hems.py)
+# Constraint penalty coefficients (from conf/hems/ippo.py)
 _CC = {
     "soc_step": BENCHMARK_CONSTRAINT_COEFF,
     "soc_end": BENCHMARK_CONSTRAINT_COEFF,

@@ -7,7 +7,7 @@ from sageflex.experiments.provenance import shape_document
 from sageflex.utils.config_loader import load_config
 
 
-CONFIG_PATH = "conf/ippo_hems_smoke_2node.py"
+CONFIG_PATH = "conf/hems/ippo_smoke_2node.py"
 
 
 def test_loaded_config_is_immutable_experiment_intent() -> None:

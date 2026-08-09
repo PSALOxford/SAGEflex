@@ -50,7 +50,7 @@ uv run --isolated --locked --extra cuda12 python \
   --profile-cache-state cold \
   --label "GPU HEMS, 500 updates" \
   --output benchmarks/architecture/baselines/phase7-gpu-hems.json \
-  conf/ippo_hems.py
+  conf/hems/ippo.py
 ```
 
 The runtime command forwards training output to stderr and writes only JSON to
@@ -83,7 +83,7 @@ uv run --isolated --locked python \
   --profile-cache-state cold \
   --label "CPU HEMS smoke" \
   --output benchmarks/architecture/baselines/phase7-cpu-hems.json \
-  conf/ippo_hems_smoke_2node.py
+  conf/hems/ippo_smoke_2node.py
 ```
 
 The runtime recorder fails before training unless the checkout is clean, the
@@ -297,5 +297,5 @@ Omit `--quick` for the acceptance-sized component workload. Its copper-plate
 scan reads the Phase 0 full HEMS update shape `(B=500, T=96, A=3)` from the
 checked-in runtime artifact rather than duplicating those dimensions. Component
 numbers explain where time and memory go, but they do not replace a clean-clone
-CPU smoke and GPU `conf/ippo_hems.py` run through `benchmark_runtime.py`. Output
+CPU smoke and GPU `conf/hems/ippo.py` run through `benchmark_runtime.py`. Output
 conforms to `phase3_components.schema.json`.

@@ -76,7 +76,7 @@ env \
   -u PJRT_NAMES_AND_LIBRARY_PATHS \
   CUDA_VISIBLE_DEVICES=0 \
   uv run --isolated --locked --extra cuda12 sageflex sweep \
-  conf/sweeps/baselines/hems_ippo_pilot.py \
+  conf/sweeps/baselines/hems/ippo_pilot.py \
   --output sweeps/science/hems-ippo-pilot-v1
 
 uv run --isolated --locked --extra cuda12 python \

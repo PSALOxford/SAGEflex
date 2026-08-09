@@ -11,12 +11,12 @@ selection; local run directories remain authoritative.
 A sweep file defines exactly one `SweepSpec` named `sweep`:
 
 ```python
-# conf/sweeps/my_ippo_sweep.py
+# conf/sweeps/hems/my_ippo_sweep.py
 from sageflex.experiments.sweeps import Grid, SweepSpec
 
 
 sweep = SweepSpec(
-    base_config_path="../ippo_hems_validation_tutorial.py",
+    base_config_path="../../hems/ippo_validation_tutorial.py",
     parameters={
         "algorithm.learning_rate": Grid((3e-4, 6e-4)),
     },
@@ -66,18 +66,18 @@ random distributions are not mixed in one spec. The recorded sampler seed and
 complete RNG state make candidate generation reproducible.
 
 The tracked reduced executable version is
-`conf/sweeps/ippo_hems_validation_tutorial.py`; {doc}`tutorials/08_validation_sweep`
+`conf/sweeps/hems/ippo_validation_tutorial.py`; {doc}`tutorials/08_validation_sweep`
 walks through every resulting artifact. Run its two candidates with:
 
 ```bash
-sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py
+sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py
 ```
 
 The final line prints the sweep directory. Supply an explicit path when the
 directory needs a stable name:
 
 ```bash
-sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py \
+sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
   --output sweeps/ippo-validation-tutorial
 ```
 
@@ -90,7 +90,7 @@ parent journal. A controller file lock prevents two processes from mutating one
 sweep concurrently:
 
 ```bash
-sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py \
+sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
   --output sweeps/ippo-validation-tutorial
 ```
 
@@ -142,7 +142,7 @@ are never reported as the final test result. To stop after locking validation
 selection, without final fitting or test access, use:
 
 ```bash
-sageflex sweep conf/sweeps/ippo_hems_validation_tutorial.py \
+sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
   --output sweeps/ippo-validation-selection-only \
   --no-final-evaluation
 ```

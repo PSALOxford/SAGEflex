@@ -519,7 +519,9 @@ def _sageflex_config(
 
     from sageflex import load_config
 
-    base_config = load_config(str(REPO_ROOT / "conf" / "ippo_ieee13_d5.py"))
+    base_config = load_config(
+        str(REPO_ROOT / "conf" / "distnet" / "ippo_ieee13_d5.py")
+    )
     agent_configs = build_distnet_agent_configs(n_agents)
     return replace(
         base_config,

@@ -40,7 +40,7 @@ from sageflex.envs.networks import CopperPlateNetwork
 ROOT = Path(__file__).parents[2]
 PHASE2_CONTRACT = ROOT / "benchmarks/architecture/contracts/phase2_shape_signatures.json"
 PHASE0_BASELINE = ROOT / "benchmarks/architecture/baselines/2026-07-31-current.json"
-HEMS_CONFIG = ROOT / "conf/ippo_hems.py"
+HEMS_CONFIG = ROOT / "conf/hems/ippo.py"
 
 FULL_SIZES = {
     "state_batch": 256,
@@ -565,7 +565,7 @@ def run(*, quick: bool, iterations: int) -> dict[str, Any]:
         "full_runtime_acceptance": {
             "measured_here": False,
             "required_command": (
-                "benchmark_runtime.py runtime conf/ippo_hems.py"
+                "benchmark_runtime.py runtime conf/hems/ippo.py"
             ),
         },
     }

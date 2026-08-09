@@ -351,7 +351,7 @@ only for the standard config loader and CLI.
 Create a normal Python config. The exact `algorithm` value selects the entry:
 
 ```python
-# conf/my_algorithm_hems.py
+# conf/hems/my_algorithm.py
 config = dict(
     algorithm="my_algorithm",
     constraint_regime="soft",
@@ -372,7 +372,7 @@ config = dict(
     checkpoint_every_chunks=1,
     validation_every_chunks=1,
     profile_data={
-        "path": "../src/sageflex/data/envs/example_device_data",
+        "path": "../../src/sageflex/data/envs/example_device_data",
         "shared": {
             "agent": True,
             "demand": True,
@@ -409,7 +409,7 @@ config = dict(
 Run the same commands as a bundled algorithm:
 
 ```bash
-sageflex train conf/my_algorithm_hems.py
+sageflex train conf/hems/my_algorithm.py
 sageflex evaluate runs/<run>
 ```
 

@@ -11,8 +11,8 @@ from sageflex.utils.config_loader import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE_CONFIG = ROOT / "conf" / "ippo_hems_validation_tutorial.py"
-SWEEP_CONFIG = ROOT / "conf" / "sweeps" / "ippo_hems_validation_tutorial.py"
+BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_validation_tutorial.py"
+SWEEP_CONFIG = ROOT / "conf" / "sweeps" / "hems" / "ippo_validation_tutorial.py"
 NOTEBOOK = ROOT / "docs" / "tutorials" / "08_validation_sweep.ipynb"
 
 

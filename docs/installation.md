@@ -60,7 +60,7 @@ the error message obtained.
 Run the CPU smoke experiment:
 
 ```shell
-uv run sageflex train conf/ippo_hems_smoke_2node.py
+uv run sageflex train conf/hems/ippo_smoke_2node.py
 ```
 
 The command prints a run directory. Evaluate it with

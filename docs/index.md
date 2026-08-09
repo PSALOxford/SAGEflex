@@ -95,7 +95,7 @@ both figures use that local evidence.
 For the minimal cross-platform CI smoke rather than the learning demonstration:
 
 ```bash
-sageflex train conf/ippo_hems_smoke_2node.py
+sageflex train conf/hems/ippo_smoke_2node.py
 ```
 
 The run bundle records the resolved experiment, source and dataset identities,

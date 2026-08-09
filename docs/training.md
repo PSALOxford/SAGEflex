@@ -5,7 +5,7 @@ experiment intent: algorithm, environment, physical devices, time-series data,
 seeds, split policy, and runner cadence all resolve before training starts.
 
 ```bash
-sageflex train conf/ippo_hems_smoke_2node.py
+sageflex train conf/hems/ippo_smoke_2node.py
 ```
 
 There is no training-time path override or automatic data generation. Relative
@@ -27,7 +27,7 @@ The same entry is available from Python:
 ```python
 import sageflex
 
-config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
+config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
 result = sageflex.train(config)
 print(result.run_dir)
 ```
@@ -81,13 +81,13 @@ require reconstructable source and portable data.
 Resume an interrupted run with the same config source and run directory:
 
 ```bash
-sageflex train conf/ippo_hems_smoke_2node.py --resume runs/<run>
+sageflex train conf/hems/ippo_smoke_2node.py --resume runs/<run>
 ```
 
 Python uses the same path:
 
 ```python
-config = sageflex.load_config("conf/ippo_hems_smoke_2node.py")
+config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
 result = sageflex.train(config, resume_from="runs/<run>")
 ```
 
@@ -411,18 +411,22 @@ method:
 | `mappo` | centralized input | fixed `constraint_coeffs` |
 | `prdl-ippo` | local observation | learned `constraint_lrs` |
 | `prdl-mappo` | centralized input | learned `constraint_lrs` |
+| `qmix` | monotonic global-state mixer | fixed `constraint_coeffs` |
+| `prdl-qmix` | monotonic global-state mixer | learned `constraint_lrs` |
 
 Configs still declare the matching `constraint_regime` explicitly: `soft` for
-the first two names and `hard` for the two `prdl-*` names. Hard runs also
+the non-`prdl` names and `hard` for the `prdl-*` names. Hard runs also
 declare a finite non-negative `feasibility_tolerance` and use
 feasibility-first cost selection. `selection.json` records the exact method,
 regime, evidence, seeds, update, and policy path.
 
-All four PPO entries require
+All PPO and QMIX entries require
 `num_envstep_per_update == episode_length`. Each update starts a fresh scenario,
-so a shorter rollout would repeatedly train on only a time-series prefix. They
-log shaped episode return, physical cost, normalized constraint violation,
-actor and critic loss, entropy, approximate KL, and clip fraction. The
+so a shorter rollout would repeatedly train on only a time-series prefix. PPO
+logs shaped episode return, physical cost, normalized constraint violation,
+actor and critic loss, entropy, approximate KL, and clip fraction. QMIX logs
+the same scientific outcomes plus TD loss, mixed Q value, epsilon, and replay
+size. The
 `prdl-*` entries also log one multiplier per named constraint.
 
 IPPO and MAPPO keep heterogeneous observations and actions exact-size. Agents
@@ -464,11 +468,43 @@ observation, so these two modes can contain the same numbers there. A custom
 environment may expose a more compact centralized state through that public
 boundary.
 
-Complete local comparison configs are provided as `conf/ippo_hems_500.py`,
-`conf/mappo_hems_500.py`, `conf/prdl_ippo_hems_500.py`, and
-`conf/prdl_mappo_hems_500.py`. All four disable remote tracking and retain the
+Complete local comparison configs are provided as `conf/hems/ippo_500.py`,
+`conf/hems/mappo_500.py`, `conf/hems/prdl_ippo_500.py`, and
+`conf/hems/prdl_mappo_500.py`. All four disable remote tracking and retain the
 full 500-update HEMS budget. The two `prdl-*` configs use 20 dual iterations
 with 25 policy updates between multiplier updates.
+
+For discrete cooperative control, `conf/hems/qmix.py` and
+`conf/hems/prdl_qmix.py` provide complete 500-update runs. Each home's
+multi-device categorical vector is represented internally as one bounded local
+joint action; it is decoded back to the environment's exact action shape before
+stepping. The mixer consumes the public global observation only during
+training, while evaluation acts from each local observation. These configs
+share local Q-network parameters across the three compatible homes explicitly.
+
+The learner applies `tanh` to local observations and the mixer state before
+the neural layers. This is important for grid observations: terminal urgency
+can grow near the episode boundary, and an unbounded value would otherwise be
+multiplied through both mixer hypernetworks. The Bellman update uses Huber
+loss and small output initialization to keep `Q_tot` on the same numerical
+scale as the team return.
+
+`n_step` controls temporal credit assignment in replay. The shipped HEMS
+configuration uses eight steps so battery dispatch and terminal urgency are
+not learned only through a chain of 96 separate one-step target updates. An
+episode boundary always stops both reward accumulation and bootstrapping.
+
+QMIX resume checkpoints include the replay buffer and are therefore much
+larger than policy-only artifacts. The complete HEMS configs log and validate
+every 50 updates but save resumable state every 100 updates. Reducing that
+checkpoint interval can spend more wall time copying and serializing replay
+than running the learner itself; policy selection artifacts remain small and
+are still written whenever validation improves.
+
+QMIX is currently feed-forward. Replay samples individual transitions; there
+is no recurrent hidden state, sequence replay, or burn-in. `max_joint_actions`
+is an explicit guard because a local action table grows as the product of its
+component cardinalities.
 
 With `selection_strategy="final"`, `validation_prop=0`, and empty
 `validation_seeds`, selection is explicitly the final training policy; the

@@ -263,7 +263,7 @@ When moving to a new minor version:
 
    ```shell
    bash ci/tests.sh
-   uv run sageflex train conf/ippo_hems_smoke.py
+   uv run sageflex train conf/hems/ippo_smoke.py
    ```
 
 ```{toctree}

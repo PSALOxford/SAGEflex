@@ -260,7 +260,7 @@ def _phase_seven_runtime_document():
             {
                 "kind": "runtime",
                 "label": "Phase 7 GPU HEMS",
-                "config_path": "conf/ippo_hems.py",
+                "config_path": "conf/hems/ippo.py",
                 "config_sha256": "c" * 64,
                 "run_identity": "d" * 64,
                 "dataset_content_digest": "e" * 64,
@@ -1183,7 +1183,7 @@ def test_benchmark_docs_loader_validates_recorded_source(tmp_path, monkeypatch):
     config_payload = b"config = {}\n"
     repository_payloads = {
         "uv.lock": lock_payload,
-        "conf/ippo_hems.py": config_payload,
+        "conf/hems/ippo.py": config_payload,
         **_dataset_payloads(),
     }
     load_records.__globals__["_git_file_at_commit"] = (
@@ -1279,7 +1279,7 @@ def test_benchmark_docs_loader_rejects_mixed_commits(tmp_path, monkeypatch):
     config_payload = b"config = {}\n"
     repository_payloads = {
         "uv.lock": lock_payload,
-        "conf/ippo_hems.py": config_payload,
+        "conf/hems/ippo.py": config_payload,
         **_dataset_payloads(),
     }
     load_records.__globals__["_git_file_at_commit"] = (
@@ -1433,7 +1433,7 @@ def test_runtime_benchmark_rejects_an_ambiguous_label_before_training():
                 " padded ",
                 "--output",
                 "benchmarks/architecture/baselines/test.json",
-                "conf/ippo_hems.py",
+                "conf/hems/ippo.py",
             ]
         )
 
@@ -1457,7 +1457,7 @@ def test_runtime_benchmark_rejects_structural_labels_before_training(label):
                 label,
                 "--output",
                 "benchmarks/architecture/baselines/test.json",
-                "conf/ippo_hems.py",
+                "conf/hems/ippo.py",
             ]
         )
 

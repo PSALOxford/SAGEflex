@@ -1,0 +1,88 @@
+"""IPPO config for 5-agent discrete IEEE13 DistNet batteries."""
+
+from sageflex.envs.distnet_env import EnvParams
+
+
+_BATTERIES = [
+    dict(capacity=8.0, max_power=3.5, end_soc_target=4.0, net_index=0),
+    dict(capacity=9.0, max_power=4.0, end_soc_target=4.5, net_index=5),
+    dict(capacity=7.5, max_power=3.2, end_soc_target=3.75, net_index=14),
+    dict(capacity=8.5, max_power=3.7, end_soc_target=4.25, net_index=23),
+    dict(capacity=10.0, max_power=4.4, end_soc_target=5.0, net_index=31),
+]
+
+
+config = dict(
+    algorithm="ippo",
+    constraint_regime="soft",
+    env_name="distnet",
+    network_name="ieee13",
+    action_type="discrete",
+    action_nbins=5,
+    seed=42,
+    selection_strategy="validation",
+    validation_seeds=(101, 202, 303),
+    episode_length=96,
+    profile_data={
+        "path": "../../src/sageflex/data/envs/example_device_data",
+        "shared": {
+            "agent": True,
+            "demand": True,
+            "solar": True,
+        },
+    },
+    learning_rate=3e-4,
+    episodes_per_batch=500,
+    num_envstep_per_update=96,
+    num_primal_steps=500,
+    ppo_epochs=80,
+    num_minibatches=1,
+    validation_every_chunks=5,
+    validation_prop=2 / 8,
+    test_prop=2 / 8,
+    constraint_coeffs={
+        "soc_step": 50.0,
+        "soc_end": 50.0,
+        "temp_step": 0.0,
+        "temp_end": 0.0,
+        "gen_ramp": 0.0,
+        "voltage": 50.0,
+    },
+    gamma=0.9999,
+    gae_lambda=0.95,
+    clip_eps=0.2,
+    ent_coef=0.002,
+    vf_coef=0.25,
+    max_grad_norm=0.5,
+    init_log_std=0.0,
+    activation="tanh",
+    hidden_dim=16,
+    anneal_lr=False,
+    env_kwargs={
+        "env_params": EnvParams(
+            feeder_base_load_scale=0.2,
+            distribution_pf_mode="forward",
+        ),
+    },
+    agent_configs=[
+        dict(
+            agent_name=f"bat_{idx}",
+            devices=[
+                dict(type="battery", device_name="battery_main", **bat),
+                dict(
+                    type="demand",
+                    device_name="demand_main",
+                    peak_power_kW=4.0,
+                    net_index=bat["net_index"],
+                ),
+                dict(
+                    type="solar",
+                    device_name="solar_main",
+                    peak_power_kW=3.0,
+                    net_index=bat["net_index"],
+                ),
+            ],
+        )
+        for idx, bat in enumerate(_BATTERIES)
+    ],
+)

@@ -44,8 +44,10 @@ The following are the supported entry points in the current source tree:
   `sageflex sync RUN_OR_SWEEP_DIR --wandb` for pending offline segments or
   failed online mirror calls.
 - Python experiment configuration loaded by top-level `sageflex.load_config`,
-  including `agent_configs`, IPPO/MAPPO's explicit `agent_parameter_groups`,
-  MAPPO's `critic_input_mode`, `profile_data`, split proportions,
+  including `agent_configs`, IPPO/MAPPO/QMIX's explicit
+  `agent_parameter_groups`, MAPPO's `critic_input_mode`, QMIX's replay,
+  target-network, epsilon, and local joint-action limit fields, `profile_data`,
+  split proportions,
   `data_storage`, and the explicit
   `selection_strategy`. Validation selection requires declared validation
   seeds; final-checkpoint selection is a separate intentional mode. Split
