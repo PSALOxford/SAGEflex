@@ -8,8 +8,10 @@ from sageflex.utils.config_loader import (
     _populate_dataclass,
     load_config,
 )
-from sageflex.algorithms.ippo import TrainingConfig as IPPOTrainingConfig
-from sageflex.algorithms.primal_dual_marl import TrainingConfig as PrimalDualTrainingConfig
+from sageflex.algorithms.ippo import (
+    PrimalDualTrainingConfig,
+    TrainingConfig as IPPOTrainingConfig,
+)
 
 
 def _write_config(tmp_path: Path, body: str) -> Path:
@@ -45,9 +47,9 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
             },
         },
     }
-    if algorithm == "ippo":
+    if algorithm in {"ippo", "prdl-ippo"}:
         config["num_envstep_per_update"] = 4
-    if algorithm == "primal_dual_marl":
+    if algorithm == "prdl-ippo":
         config["feasibility_tolerance"] = 1e-3
     return config
 
@@ -67,7 +69,7 @@ def test_constraint_regime_must_match_algorithm():
     with pytest.raises(ValueError, match="supports constraint_regime"):
         _populate_dataclass(IPPOTrainingConfig, soft)
 
-    hard = _valid_raw_config("primal_dual_marl")
+    hard = _valid_raw_config("prdl-ippo")
     hard["constraint_regime"] = "soft"
     hard["feasibility_tolerance"] = None
     with pytest.raises(ValueError, match="supports constraint_regime"):
@@ -75,7 +77,7 @@ def test_constraint_regime_must_match_algorithm():
 
 
 def test_hard_constraint_regime_rejects_fixed_penalties():
-    hard = _valid_raw_config("primal_dual_marl")
+    hard = _valid_raw_config("prdl-ippo")
     hard["constraint_coeffs"] = {"soc_step": 1.0}
 
     with pytest.raises(ValueError, match="does not use constraint_coeffs"):
@@ -117,7 +119,7 @@ def test_load_raw_config_nonexistent_path_raises(tmp_path):
 # ==============================================================================
 
 def test_populate_dataclass_missing_agent_configs_raises():
-    raw = _valid_raw_config("primal_dual_marl")
+    raw = _valid_raw_config("prdl-ippo")
     del raw["agent_configs"]
     with pytest.raises(ValueError, match="agent_configs must be provided"):
         _populate_dataclass(PrimalDualTrainingConfig, raw)
@@ -144,13 +146,14 @@ def test_populate_dataclass_rejects_noncanonical_environment_name(env_name):
 
 
 def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
-    raw = _valid_raw_config("primal_dual_marl")
+    raw = _valid_raw_config("prdl-ippo")
     raw["seed"] = 99
     raw["episode_length"] = 96
+    raw["num_envstep_per_update"] = 96
     raw["episodes_per_batch"] = 7
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
 
-    assert config.algorithm == "primal_dual_marl"
+    assert config.algorithm == "prdl-ippo"
     assert config.seed == 99
     assert config.episode_length == 96
     assert config.episodes_per_batch == 7
@@ -243,14 +246,6 @@ def test_populate_dataclass_rejects_non_dict_profile_data():
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_populate_dataclass_does_not_rewrite_policy_variant():
-    raw = _valid_raw_config("primal_dual_marl")
-    raw["policy_variant"] = "  MAPPO_HET  "
-    config = _populate_dataclass(PrimalDualTrainingConfig, raw)
-
-    assert config.policy_variant == "  MAPPO_HET  "
-
-
 def test_populate_dataclass_counts_agents_from_agent_configs():
     raw = _valid_raw_config()
     raw["agent_configs"] = [
@@ -306,8 +301,8 @@ def test_enabled_tracking_accepts_an_explicit_entity():
 # load_config
 # ==============================================================================
 
-def test_load_config_dispatches_to_primal_dual(tmp_path):
-    cfg = _write_config_dict(tmp_path, _valid_raw_config("primal_dual_marl"))
+def test_load_config_dispatches_to_primal_dual_ippo(tmp_path):
+    cfg = _write_config_dict(tmp_path, _valid_raw_config("prdl-ippo"))
     assert isinstance(load_config(str(cfg)), PrimalDualTrainingConfig)
 
 

@@ -69,10 +69,10 @@ BASELINES = {
             "this practical-pilot RL fleet does not extend that boundary."
         ),
     ),
-    "distnet-primal-dual-pilot-v1": BaselineDefinition(
-        baseline_id="distnet-primal-dual-pilot-v1",
+    "distnet-prdl-mappo-pilot-v2": BaselineDefinition(
+        baseline_id="distnet-prdl-mappo-pilot-v2",
         environment="distnet",
-        algorithm="primal_dual_marl",
+        algorithm="prdl-mappo",
         config_path="conf/baselines/distnet_primal_dual_pilot.py",
         sweep_path="conf/sweeps/baselines/distnet_primal_dual_pilot.py",
         learning_rate=5e-4,
@@ -80,10 +80,10 @@ BASELINES = {
         differentiability_certificate="DistNet-v0/pending",
         differentiability_note="DistNet differentiability has not been certified.",
     ),
-    "trans-distnet-primal-dual-pilot-v1": BaselineDefinition(
-        baseline_id="trans-distnet-primal-dual-pilot-v1",
+    "trans-distnet-prdl-mappo-pilot-v2": BaselineDefinition(
+        baseline_id="trans-distnet-prdl-mappo-pilot-v2",
         environment="trans_distnet",
-        algorithm="primal_dual_marl",
+        algorithm="prdl-mappo",
         config_path="conf/baselines/trans_distnet_primal_dual_pilot.py",
         sweep_path="conf/sweeps/baselines/trans_distnet_primal_dual_pilot.py",
         learning_rate=1e-3,

@@ -4,14 +4,16 @@ from types import MappingProxyType
 
 from .api import AlgorithmEntry
 from .differentiable_hems import DIFFERENTIABLE_HEMS_ENTRY
-from .ippo import IPPO_ENTRY
-from .primal_dual_marl import PRIMAL_DUAL_ENTRY
+from .ippo import IPPO_ENTRY, PRDL_IPPO_ENTRY
+from .mappo import MAPPO_ENTRY, PRDL_MAPPO_ENTRY
 
 
 ALGORITHMS = MappingProxyType(
     {
         IPPO_ENTRY.name: IPPO_ENTRY,
-        PRIMAL_DUAL_ENTRY.name: PRIMAL_DUAL_ENTRY,
+        MAPPO_ENTRY.name: MAPPO_ENTRY,
+        PRDL_IPPO_ENTRY.name: PRDL_IPPO_ENTRY,
+        PRDL_MAPPO_ENTRY.name: PRDL_MAPPO_ENTRY,
         DIFFERENTIABLE_HEMS_ENTRY.name: DIFFERENTIABLE_HEMS_ENTRY,
     }
 )

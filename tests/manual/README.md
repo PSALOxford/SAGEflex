@@ -99,7 +99,8 @@ Output:
 
 Notes:
 
-- The script starts from `conf/primal_dual_mappo_het_trans_distnet.py`.
+- The script starts from `conf/primal_dual_mappo_het_trans_distnet.py`, now
+  registered as `prdl-mappo`.
 - The `network_constraints_off` run only disables dual learning rates for
   `distribution_voltage`, `transmission_voltage`, and `transmission_lineflow`.
   Device constraint learning rates remain unchanged.

@@ -403,7 +403,8 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "clip_fraction": 0.15,
         "policy_std_mean": 0.8,
     }
-    assert training._tracking_metric_dict("primal_dual_marl", metrics) == {
+    assert training._tracking_metric_dict("prdl-mappo", metrics) == {
+        "episode_return_mean": 3.0,
         "cost": 2.0,
         "normalized_constraint_violation_mean": 0.1,
         "actor_loss": 9.0,

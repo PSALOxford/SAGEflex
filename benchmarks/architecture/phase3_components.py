@@ -29,7 +29,7 @@ from .benchmark_runtime import (
     _source_metadata,
 )
 from sageflex import build_experiment, load_config
-from sageflex.algorithms.util import slice_episode_step
+from sageflex.algorithms.tools.rollout import slice_episode_step
 from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.env_base import gather_profile_values

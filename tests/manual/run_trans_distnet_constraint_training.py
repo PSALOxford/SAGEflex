@@ -20,7 +20,10 @@ import numpy as np
 import pandas as pd
 
 from sageflex import make_env
-from sageflex.algorithms.primal_dual_marl import PRIMAL_DUAL_ENTRY, TrainingConfig
+from sageflex.algorithms.mappo import (
+    PRDL_MAPPO_ENTRY,
+    PrimalDualTrainingConfig as TrainingConfig,
+)
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.runner_support import build_episode_provider
 from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
@@ -171,7 +174,7 @@ def train_with_entry(
     """Run the algorithm boundary while keeping all update metrics on device."""
     provider.set_split("train")
     env = make_env(config, mode="train")
-    learner = PRIMAL_DUAL_ENTRY.build(config, env)
+    learner = PRDL_MAPPO_ENTRY.build(config, env)
     learner_state = learner.init(jax.random.PRNGKey(config.seed))
     episode_iterator = iter(provider)
 

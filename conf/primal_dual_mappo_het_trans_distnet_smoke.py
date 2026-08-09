@@ -1,4 +1,4 @@
-"""Minimal TransDistNet MAPPO-het smoke config for train.py/test.py."""
+"""Minimal TransDistNet prdl-mappo smoke config."""
 
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.trans_distnet_env import EnvParams
@@ -19,8 +19,8 @@ constraint_lrs = {
 }
 
 config = dict(
-    algorithm="primal_dual_marl",
-    policy_variant="mappo_het",
+    algorithm="prdl-mappo",
+    critic_input_mode="global_state_plus_local",
     constraint_regime="hard",
     feasibility_tolerance=1e-3,
     env_name="trans_distnet",

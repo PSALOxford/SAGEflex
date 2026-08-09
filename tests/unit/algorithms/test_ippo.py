@@ -19,7 +19,7 @@ from sageflex.algorithms.ippo import (
     _apply_policy,
 )
 from sageflex.algorithms.api import build_env_metadata
-from sageflex.algorithms.util import (
+from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
     sample_gaussian,
@@ -221,8 +221,7 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
     trainer.agent_names = ("agent",)
     trainer.agent_constraint_names = ("local",)
     trainer.global_constraint_names = ("global",)
-    trainer.agent_constraint_coeffs = jnp.ones((1,), dtype=jnp.float32)
-    trainer.global_constraint_coeffs = jnp.ones((1,), dtype=jnp.float32)
+    trainer.agent_constraint_count = 1
 
     rollout_state = IPPORolloutState(
         env_state=_EarlyStopState(
@@ -246,6 +245,7 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
         params={"group_0": jnp.zeros((1,), dtype=jnp.float32)},
         rollout_state=rollout_state,
         episode_batch=episode_batch,
+        constraint_penalties=jnp.ones((2,), dtype=jnp.float32),
     )
 
     expected_valid = np.asarray(
@@ -886,11 +886,19 @@ def test_ippo_learner_runs_multiple_updates():
     trainer = IPPOLearner(config, env)
     assert trainer.metric_names[0] == "rollout_return_mean"
     np.testing.assert_allclose(
-        np.asarray(trainer.agent_constraint_coeffs),
+        np.asarray(
+            trainer.constraint_schedule.fixed_penalties[
+                : trainer.agent_constraint_count
+            ]
+        ),
         np.array([1.5, 2.5, 3.5, 4.5, 0.0], dtype=np.float32),
     )
     np.testing.assert_allclose(
-        np.asarray(trainer.global_constraint_coeffs),
+        np.asarray(
+            trainer.constraint_schedule.fixed_penalties[
+                trainer.agent_constraint_count :
+            ]
+        ),
         np.array([5.5, 0.0], dtype=np.float32),
     )
     state = trainer.init(jax.random.PRNGKey(config.seed))
@@ -950,11 +958,13 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls():
         state.params,
         state_a,
         batch_a,
+        trainer.constraint_schedule.fixed_penalties,
     )
     _, traj_b, _ = collect(
         state.params,
         state_b,
         batch_b,
+        trainer.constraint_schedule.fixed_penalties,
     )
     assert not np.allclose(
         np.asarray(traj_a.info["cost"]),

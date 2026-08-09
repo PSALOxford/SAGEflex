@@ -50,18 +50,18 @@ BASELINE_CASES = (
         "certified_fixture_only",
     ),
     (
-        "distnet-primal-dual-pilot-v1",
+        "distnet-prdl-mappo-pilot-v2",
         "distnet_primal_dual_pilot.py",
         "distnet",
-        "primal_dual_marl",
+        "prdl-mappo",
         5e-4,
         "pending",
     ),
     (
-        "trans-distnet-primal-dual-pilot-v1",
+        "trans-distnet-prdl-mappo-pilot-v2",
         "trans_distnet_primal_dual_pilot.py",
         "trans_distnet",
-        "primal_dual_marl",
+        "prdl-mappo",
         1e-3,
         "pending",
     ),
@@ -694,7 +694,9 @@ def test_science_configs_declare_practical_pilot_intent(
     assert config.tracking_mode == "disabled"
     assert config.tracking_entity is None
     if environment == "trans_distnet":
-        assert config.env_kwargs == {}
+        env_params = config.env_kwargs["env_params"]
+        assert env_params.feeder_base_load_scale == 0.2
+        assert env_params.distribution_pf_mode == "forward"
 
 
 @pytest.mark.parametrize(("_baseline_id", "filename", "_env", "_algorithm", "learning_rate", "_diff"), BASELINE_CASES)

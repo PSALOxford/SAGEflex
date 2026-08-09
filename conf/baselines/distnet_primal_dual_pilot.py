@@ -1,4 +1,4 @@
-"""IEEE13/primal-dual MARL practical-pilot science baseline.
+"""IEEE13/prdl-mappo practical-pilot science baseline.
 
 The ordinary IEEE13 task is used without a synthetic stress modification.
 This budget calibrates the science protocol; it is not a convergence claim.
@@ -9,7 +9,7 @@ from sageflex.envs.distnet_env import EnvParams
 
 
 SCIENCE_INTENT = {
-    "baseline_id": "distnet-primal-dual-pilot-v1",
+    "baseline_id": "distnet-prdl-mappo-pilot-v2",
     "budget_tier": "practical_pilot",
     "claim": "protocol calibration; convergence is not claimed",
     "differentiability": "pending",
@@ -17,8 +17,8 @@ SCIENCE_INTENT = {
 
 
 config = dict(
-    algorithm="primal_dual_marl",
-    policy_variant="mappo_het",
+    algorithm="prdl-mappo",
+    critic_input_mode="global_state_plus_local",
     constraint_regime="hard",
     feasibility_tolerance=1e-3,
     env_name="distnet",

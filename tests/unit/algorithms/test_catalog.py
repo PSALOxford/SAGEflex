@@ -8,7 +8,9 @@ from sageflex.algorithms.catalog import ALGORITHMS, get_algorithm
 def test_catalog_keys_are_the_entry_names() -> None:
     assert tuple(ALGORITHMS) == (
         "ippo",
-        "primal_dual_marl",
+        "mappo",
+        "prdl-ippo",
+        "prdl-mappo",
         "differentiable_hems",
     )
     assert all(name == entry.name for name, entry in ALGORITHMS.items())

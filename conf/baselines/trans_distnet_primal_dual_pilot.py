@@ -1,4 +1,4 @@
-"""Case14 + IEEE13 primal-dual MARL practical-pilot science baseline.
+"""Case14 + IEEE13 prdl-mappo practical-pilot science baseline.
 
 This uses the default coupled-network task, not the manually stressed demo
 case. The budget calibrates the protocol and does not claim convergence.
@@ -9,7 +9,7 @@ from sageflex.envs.trans_distnet_env import EnvParams
 
 
 SCIENCE_INTENT = {
-    "baseline_id": "trans-distnet-primal-dual-pilot-v1",
+    "baseline_id": "trans-distnet-prdl-mappo-pilot-v2",
     "budget_tier": "practical_pilot",
     "claim": "protocol calibration; convergence is not claimed",
     "differentiability": "pending",
@@ -17,8 +17,8 @@ SCIENCE_INTENT = {
 
 
 config = dict(
-    algorithm="primal_dual_marl",
-    policy_variant="mappo_het",
+    algorithm="prdl-mappo",
+    critic_input_mode="global_state_plus_local",
     constraint_regime="hard",
     feasibility_tolerance=1e-3,
     env_name="trans_distnet",

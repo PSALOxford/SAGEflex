@@ -503,7 +503,7 @@ def test_resume_skips_completed_children_and_rejects_identity_changes(
             run_child=_successful_child(tmp_path / "unused", []),
         )
 
-    config.write_text("config = {'algorithm': 'primal_dual_marl'}\n")
+    config.write_text("config = {'algorithm': 'prdl-mappo'}\n")
     with pytest.raises(ValueError, match="identity changed"):
         run_sweep(
             tmp_path / "resume",

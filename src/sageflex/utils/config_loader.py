@@ -246,11 +246,6 @@ def _populate_dataclass(
             "W&B offline/online tracking requires an explicit tracking_entity."
         )
 
-    if hasattr(config, "policy_variant") and not isinstance(
-        config.policy_variant,
-        str,
-    ):
-        raise TypeError("config.policy_variant must be a string.")
     return config
 
 

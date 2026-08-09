@@ -1,8 +1,7 @@
 """Minimal mixed-device primal-dual smoke config for example_device_data."""
 
 config = dict(
-    algorithm="primal_dual_marl",
-    policy_variant="ippo",
+    algorithm="prdl-ippo",
     constraint_regime="hard",
     feasibility_tolerance=1e-3,
     env_name="hems",

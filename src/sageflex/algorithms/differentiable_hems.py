@@ -25,7 +25,7 @@ from sageflex.algorithms.api import (
     validate_capabilities,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
-from sageflex.algorithms.util import (
+from sageflex.algorithms.tools.rollout import (
     actions_to_env_dict,
     episode_next_time_indices,
     slice_episode_step,

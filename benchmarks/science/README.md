@@ -14,11 +14,16 @@ The three current intents are:
 - `hems-ippo-pilot-v1`: three-home copper-plate HEMS with IPPO. HEMS
   differentiability remains certified only on its dedicated fixture; this RL
   fleet does not expand that certification boundary.
-- `distnet-primal-dual-pilot-v1`: default IEEE13 distribution task with
-  primal-dual MARL. Differentiability certification is pending.
-- `trans-distnet-primal-dual-pilot-v1`: default case14 + IEEE13 coupled task,
+- `distnet-prdl-mappo-pilot-v2`: default IEEE13 distribution task with
+  `prdl-mappo`. Differentiability certification is pending.
+- `trans-distnet-prdl-mappo-pilot-v2`: default case14 + IEEE13 coupled task,
   without the manually stressed demo parameters. Differentiability
   certification is pending.
+
+The checked-in `*-primal-dual-pilot-v1` result JSON files remain immutable
+evidence from the removed `primal_dual_marl` implementation. They are accepted
+by the schema and renderer but are not relabelled as v2 results. A v2 table row
+requires a fresh sweep and export from the v2 config.
 
 Run and export locally from the repository root, for example:
 

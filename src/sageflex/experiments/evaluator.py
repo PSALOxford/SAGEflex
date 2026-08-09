@@ -18,7 +18,7 @@ from sageflex.algorithms.api import (
     Policy,
     align_constraint_weights,
 )
-from sageflex.algorithms.util import (
+from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
 )

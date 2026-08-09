@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 
-from conf.primal_dual_mappo_het_trans_distnet import config as constrained_config
+from primal_dual_mappo_het_trans_distnet import config as constrained_config
 
 
 network_constraint_names = (

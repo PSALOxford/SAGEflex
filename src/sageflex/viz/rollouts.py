@@ -14,7 +14,10 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from sageflex.algorithms.api import ControllerContext, Policy
-from sageflex.algorithms.util import episode_next_time_indices, slice_episode_step
+from sageflex.algorithms.tools.rollout import (
+    episode_next_time_indices,
+    slice_episode_step,
+)
 from sageflex.envs.tools.logic import TelemetryField, TransitionContext
 from sageflex.envs.networks.distribution import (
     DistributionNetwork,

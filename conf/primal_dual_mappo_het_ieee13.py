@@ -1,4 +1,4 @@
-"""Config for MAPPO-het on IEEE13 network with 3 heterogeneous agents."""
+"""Primal-dual MAPPO config for three heterogeneous IEEE13 agents."""
 
 from sageflex.envs.distnet_env import EnvParams
 
@@ -6,8 +6,8 @@ from sageflex.envs.distnet_env import EnvParams
 enable_voltage_penalty = False
 
 config = dict(
-    algorithm="primal_dual_marl",
-    policy_variant="mappo_het",
+    algorithm="prdl-mappo",
+    critic_input_mode="global_state_plus_local",
     constraint_regime="hard",
     feasibility_tolerance=1e-3,
     env_name="distnet",

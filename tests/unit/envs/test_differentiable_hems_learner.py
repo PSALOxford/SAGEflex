@@ -11,7 +11,7 @@ from sageflex.algorithms.differentiable_hems import (
     DifferentiableHEMSLearner,
     TrainingConfig,
 )
-from sageflex.algorithms.util import slice_episode_step
+from sageflex.algorithms.tools.rollout import slice_episode_step
 from sageflex.envs.tools.differentiability import HEMS_CERTIFIED_INITIAL_STATE
 
 from .test_distnet_env import _single_agent_env
