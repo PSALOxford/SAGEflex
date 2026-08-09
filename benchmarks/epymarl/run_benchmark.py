@@ -69,7 +69,7 @@ BENCHMARK_RETURN_CONTRACT = COMPARISON_RETURN_CONTRACT
 # n_updates chosen so JAX JIT overhead (~13s) is <20% of total JAX wall-clock time.
 # EPyMARL runtime ≈ n_updates × n_agents × 0.16s; JAX JIT ≈ 13s (one-time).
 SCALE_EXPERIMENTS = [
-    (3,    300, "HEMSBattery-v0",     "ippo_hems_d3",    "ippo_ns", "hems"),
+    (3,    300, "HEMSBattery-v0",     "ippo_d3",         "ippo_ns", "hems"),
     (9,    300, "DistNetBattery-v0",  "ippo_ieee13_d5",  "ippo",    "distnet"),
     (30,   100, "ScaledBat30-v0",    None,               "ippo",    "hems"),
     (100,  50,  "ScaledBat100-v0",   None,               "ippo",    "hems"),
@@ -394,8 +394,8 @@ def _sageflex_config(
 
     from sageflex import load_config
 
-    config_name = conf_module or "ippo_hems_d3"
-    config_path = REPO_ROOT / "conf" / f"{config_name}.py"
+    config_name = conf_module or "ippo_d3"
+    config_path = REPO_ROOT / "conf" / fleet / f"{config_name}.py"
     base_config = load_config(str(config_path))
     agent_configs = _build_agent_configs(n_agents, fleet)
     env_kwargs = (

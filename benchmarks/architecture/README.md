@@ -211,28 +211,13 @@ from explicit `device_put` calls. Compiler buffer sizes come from JAX memory
 analysis; allocator peaks are marked unavailable when the backend does not
 expose them.
 
-The `performance evidence` workflow runs the quick and acceptance component
-sizes on relevant pull requests and `main` updates, and once a week even when
-the source is unchanged. `continuous_performance.py` checks the paired JSON
-records, exact state-payload scaling, callback-free compiled paths, compact
-profile layout, and the full HEMS update shape. It retains compilation time,
-steady-state throughput, compiled-memory analysis, and a one-update CPU runtime
-record as CI artifacts for 30 days. The automatic CPU job also executes all six
-A/D/B scaling cases once, so changes to the scaling runner cannot rely only on
-the manually dispatched GPU job.
-
-Pull requests also measure the acceptance workload in interleaved
-base/head/head/base processes on one runner. `compare_performance.py` fails only
-when both paired measurements show throughput below 75% of base or effective
-compiled memory above 120% of base. A one-off threshold crossing is reported as
-inconclusive and does not block the pull request; JIT time is recorded but is
-not gated on a shared runner. Failed checks still upload their raw JSON.
-
-Shared CI runners are not stable reference machines, so the workflow rejects
-structurally invalid measurements but does not gate on one absolute wall-time
-threshold. Release or paper claims continue to use the clean, hardware-labelled
-reference procedure above; CI artifacts reveal trends that should trigger a
-controlled rerun on the same hardware.
+These Phase 3 scripts and JSON files are historical architecture evidence, not
+a current merge gate. Their automatic workflow was retired when verified data
+packages and the current environment ownership boundaries replaced the workload
+they measured. Reintroducing continuous performance gating requires a new,
+explicit benchmark contract on the current public data lifecycle. Release or
+paper claims continue to require a clean, hardware-labelled comparison rather
+than shared-runner wall time.
 
 The manual GPU job uses a self-hosted runner labelled `gpu` to measure six HEMS
 endpoints. Each pair changes exactly one dimension: agents `A=1→8` at

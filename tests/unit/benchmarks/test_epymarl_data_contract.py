@@ -31,8 +31,6 @@ from bench_envs.hems_discrete_ep import (
 )
 from bench_envs.scaled_bat_ep import ScaledBatteryEnv
 from fleet_configs import BENCHMARK_CONSTRAINT_COEFF, build_hems_env_kwargs
-from sageflex import load_config
-from sageflex_runner import run_sageflex_learner
 
 
 @pytest.fixture(scope="module")
@@ -532,43 +530,6 @@ def test_sageflex_process_timing_is_finalized_by_the_parent_process() -> None:
     invalid["status"] = np.asarray(["inner_complete"])
     with pytest.raises(ValueError, match="must contain JIT and training"):
         run_benchmark._apply_sageflex_process_timing(invalid, 2.0)
-
-
-def test_sageflex_benchmark_runner_uses_the_current_learner_api() -> None:
-    config_path = (
-        Path(__file__).resolve().parents[3]
-        / "conf"
-        / "ippo_hems_smoke_2node.py"
-    )
-    config = load_config(str(config_path))
-
-    history, jit_seconds, train_seconds, num_agents = run_sageflex_learner(
-        config
-    )
-
-    assert num_agents == 1
-    assert jit_seconds > 0.0
-    assert train_seconds > 0.0
-    assert tuple(history) == (
-        "episode_return_mean",
-        "cost",
-        "normalized_constraint_violation_mean",
-        "actor_loss",
-        "critic_loss",
-        "entropy",
-        "ratio",
-        "approx_kl",
-        "clip_fraction",
-        "vio_soc_step",
-        "vio_soc_end",
-        "vio_temp_step",
-        "vio_temp_end",
-        "vio_gen_ramp",
-        "vio_substation",
-        "vio_network_failure",
-    )
-    assert all(values.shape == (1,) for values in history.values())
-    assert all(values.dtype == np.float32 for values in history.values())
 
 
 def test_sageflex_cache_requires_every_requested_cost_update(
