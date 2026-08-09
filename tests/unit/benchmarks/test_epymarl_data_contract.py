@@ -1042,7 +1042,12 @@ def test_fresh_epymarl_timeout_uses_only_the_strict_return_prefix(
         "Popen",
         lambda *args, **kwargs: process,
     )
-    monkeypatch.setattr(scale_distnet.os, "killpg", lambda *args: None)
+    monkeypatch.setattr(
+        scale_distnet.os,
+        "killpg",
+        lambda *args: None,
+        raising=False,
+    )
     monkeypatch.setattr(
         scale_distnet,
         "_find_latest_sacred_run",

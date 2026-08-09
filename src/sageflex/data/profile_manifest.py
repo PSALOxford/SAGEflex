@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from numbers import Real
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypedDict
 
 from .profile_schema import ProfileRequirement, require_assignment_mode
@@ -86,28 +86,31 @@ def require_data_subpath(data_path: Any) -> Path:
         raise ValueError("config.data_path must not contain surrounding whitespace.")
     if "\\" in data_path:
         raise ValueError("config.data_path must use '/' as its path separator.")
-    subpath = Path(data_path)
-    if subpath.is_absolute():
+    portable_subpath = PurePosixPath(data_path)
+    windows_subpath = PureWindowsPath(data_path)
+    if portable_subpath.is_absolute() or windows_subpath.drive:
         raise ValueError(
             "config.data_path must be a subpath below repository data/, not an "
             "absolute path."
         )
-    if not subpath.parts or any(part in {".", ".."} for part in subpath.parts):
+    if not portable_subpath.parts or any(
+        part in {".", ".."} for part in portable_subpath.parts
+    ):
         raise ValueError(
             "config.data_path must be a direct subpath below repository data/ "
             "and cannot contain '.' or '..'."
         )
-    if subpath.parts[0] == "data":
+    if portable_subpath.parts[0] == "data":
         suggested = (
-            Path(*subpath.parts[1:]).as_posix()
-            if len(subpath.parts) > 1
+            PurePosixPath(*portable_subpath.parts[1:]).as_posix()
+            if len(portable_subpath.parts) > 1
             else "hems"
         )
         raise ValueError(
             "config.data_path is already relative to repository data/; write "
             f"{suggested!r} instead of {data_path!r}."
         )
-    return subpath
+    return Path(*portable_subpath.parts)
 
 
 def resolve_config_data_path(
