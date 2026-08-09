@@ -93,11 +93,14 @@ The run directory is the authoritative result. It contains the resolved
 configuration, dataset and source identity, resumable checkpoints,
 inference-only policies, metrics, and figures.
 
-For an existing run:
+Instead of using the end-to-end quickstart script, run training, evaluation,
+and dispatch plotting separately:
 
 ```bash
-uv run sageflex evaluate runs/<run> --seeds 1001 1002 1003
-uv run sageflex plot-dispatch runs/<run> --seed 1001 --episode 0
+uv run sageflex train conf/hems/ippo_quickstart.py
+# The command above prints: Run bundle: runs/<run-id>
+uv run sageflex evaluate runs/<run-id>
+uv run sageflex plot-dispatch runs/<run-id>
 ```
 
 The same workflow is available from Python:
