@@ -69,7 +69,7 @@ QMIX_CAPABILITIES = AlgorithmCapabilities(
     homogeneous_observations=False,
     homogeneous_actions=False,
     uses_global_observation=True,
-    constraint_regimes=("soft",),
+    constraint_regime="soft",
     requires_full_episode_updates=True,
 )
 
@@ -80,7 +80,7 @@ PRDL_QMIX_CAPABILITIES = AlgorithmCapabilities(
     homogeneous_observations=False,
     homogeneous_actions=False,
     uses_global_observation=True,
-    constraint_regimes=("hard",),
+    constraint_regime="hard",
     requires_full_episode_updates=True,
 )
 

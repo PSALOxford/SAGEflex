@@ -46,7 +46,8 @@ def test_ci_tutorial_config_reduces_only_the_training_workload(monkeypatch):
     assert config.ppo_epochs == 1
     assert config.validation_prop == 0.25
     assert config.test_prop == 0.25
-    assert config.profile_data["path"].endswith("example_device_data")
+    assert config.data_path == "hems"
+    assert set(config.profile_data) == {"assignment", "assignment_seed"}
 
 
 @pytest.mark.parametrize("mode", ("", "fast", "CI", " full"))

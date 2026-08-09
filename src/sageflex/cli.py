@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+import sys
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -13,6 +14,33 @@ def build_parser() -> argparse.ArgumentParser:
         description="Train and evaluate SAGEflex research experiments.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+
+    init_data_parser = commands.add_parser(
+        "init-data",
+        help="Interactively create a reusable profile-data package.",
+    )
+    init_data_parser.add_argument(
+        "--config",
+        default=None,
+        help=(
+            "Optional experiment config whose agent/device/network profile "
+            "schemas define the menus and templates."
+        ),
+    )
+
+    verify_data_parser = commands.add_parser(
+        "verify-data",
+        help="Validate a profile-data package and write its certificate.",
+    )
+    verify_data_parser.add_argument(
+        "path",
+        help="Profile-data package directory created by init-data.",
+    )
+    verify_data_parser.add_argument(
+        "--config",
+        default=None,
+        help="Config defining custom agent, device, or network profile schemas.",
+    )
 
     train_parser = commands.add_parser(
         "train",
@@ -130,6 +158,57 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> None:
     """Parse one command and import its numerical implementation lazily."""
     args = build_parser().parse_args(argv)
+    if args.command == "init-data":
+        from sageflex.tools.data_terminal import DataTerminalUI
+
+        terminal_ui = DataTerminalUI.for_current_terminal()
+        if terminal_ui is not None:
+            terminal_ui.show_header("Reusable Data Setup", cancellable=True)
+        from sageflex.data.setup import DataSetupCancelled, initialise_data_package
+        from sageflex.utils.config_loader import load_config
+
+        try:
+            config = None if args.config is None else load_config(args.config)
+            initialise_data_package(
+                config=config,
+                terminal_ui=terminal_ui,
+            )
+        except DataSetupCancelled as exc:
+            if terminal_ui is None:
+                print(str(exc))
+            else:
+                terminal_ui.print(str(exc))
+        except (FileNotFoundError, FileExistsError, TypeError, ValueError) as exc:
+            if terminal_ui is None:
+                raise
+            terminal_ui.error(str(exc))
+            raise SystemExit(2) from None
+        return
+
+    if args.command == "verify-data":
+        from sageflex.tools.data_terminal import DataTerminalUI
+
+        terminal_ui = DataTerminalUI.for_current_terminal()
+        if terminal_ui is not None:
+            terminal_ui.show_header("Verify Profile Data", cancellable=False)
+        from sageflex.data.setup import verify_data_package
+        from sageflex.utils.config_loader import load_config
+
+        try:
+            config = None if args.config is None else load_config(args.config)
+            verify_data_package(
+                args.path,
+                config=config,
+                terminal_ui=terminal_ui,
+            )
+        except (FileNotFoundError, TypeError, ValueError) as exc:
+            if terminal_ui is None:
+                print(f"✗ VERIFICATION FAILED: {exc}", file=sys.stderr)
+            else:
+                terminal_ui.verification_failed(str(exc))
+            raise SystemExit(2) from None
+        return
+
     if args.command == "train":
         from sageflex.utils.config_loader import load_config
         from sageflex.experiments.training import run_training

@@ -1,8 +1,8 @@
 """Compact IPPO config for the grouped-agent HEMS environment."""
 
 config = dict(
+    data_path="hems",
     algorithm="ippo",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="discrete",  # 'continuous' or 'discrete'
@@ -12,13 +12,13 @@ config = dict(
     validation_seeds=(101, 202, 303),
     episode_length=96,
     profile_data={
-        "path": "../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
-            "heat_pump": True,
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "shared",
+            "devices": {"demand": "shared", "solar": "shared", "heat_pump": "shared"},
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     learning_rate=3e-4,
     episodes_per_batch=5,

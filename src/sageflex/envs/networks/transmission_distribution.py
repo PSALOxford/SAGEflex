@@ -26,6 +26,11 @@ from .distribution import (
     _SUCCESSFUL_COMPONENT_ABS_LIMIT,
 )
 from .transmission_core import TransmissionNetworkCore
+from .profiles import (
+    TRANSMISSION_DEMAND_GROUP,
+    transmission_profile_requirement_from_indices,
+)
+from ..types import ProfileValues
 
 
 @struct.dataclass
@@ -63,6 +68,7 @@ class TransmissionDistributionNetwork:
     transmission: TransmissionNetworkCore
     transmission_iterations: int = struct.field(pytree_node=False)
     transmission_tolerance: float = struct.field(pytree_node=False)
+    profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @classmethod
     def create(
@@ -112,6 +118,10 @@ class TransmissionDistributionNetwork:
         )
         baseline = distribution.feeder.step(
             zeros.astype(jnp.complex64),
+            jnp.ones(
+                (int(distribution.feeder.fixed_demand_indices.shape[0]),),
+                dtype=jnp.float32,
+            ),
             distribution_pf_mode="forward",
         )
         # With no explicit transmission scale, this scaled feeder baseline
@@ -130,6 +140,17 @@ class TransmissionDistributionNetwork:
             transmission=transmission,
             transmission_iterations=transmission_iterations,
             transmission_tolerance=transmission_tolerance,
+            profile_requirements=(
+                *distribution.profile_requirements,
+                transmission_profile_requirement_from_indices(
+                    tuple(
+                        int(index)
+                        for index in np.asarray(
+                            transmission.fixed_demand_indices
+                        )
+                    )
+                ),
+            ),
         )
 
     def initial_state(self) -> TransmissionDistributionState:
@@ -173,12 +194,33 @@ class TransmissionDistributionNetwork:
         state: TransmissionDistributionState,
         p_kW: chex.Array,
         q_kVAr: chex.Array,
+        profile_values: ProfileValues | None = None,
     ) -> NetworkStep:
         distribution_step = self.distribution.step(
-            state.distribution, p_kW, q_kVAr
+            state.distribution,
+            p_kW,
+            q_kVAr,
+            profile_values,
         )
+        expected_shape = (
+            int(self.transmission.fixed_demand_indices.shape[0]),
+        )
+        transmission_demand = (
+            jnp.ones(expected_shape, dtype=jnp.float32)
+            if profile_values is None
+            else profile_values[TRANSMISSION_DEMAND_GROUP]["demand"]
+        )
+        if (
+            getattr(transmission_demand, "dtype", None) != jnp.float32
+            or getattr(transmission_demand, "shape", None) != expected_shape
+        ):
+            raise ValueError(
+                f"{TRANSMISSION_DEMAND_GROUP}.demand must be float32 with "
+                f"shape {expected_shape}."
+            )
         transmission_result = self.transmission.step(
             distribution_slack_p_kW=distribution_step.substation_p_kW,
+            fixed_demand_scale=transmission_demand,
             num_iterations=self.transmission_iterations,
         )
         transmission = TransmissionMeasurements(

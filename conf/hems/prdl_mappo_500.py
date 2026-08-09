@@ -4,10 +4,23 @@ from mappo_500 import config as mappo_config
 
 
 config = {
+    "data_path": "hems",
     **mappo_config,
     "algorithm": "prdl-mappo",
-    "constraint_regime": "hard",
     "feasibility_tolerance": 1e-3,
+    "profile_data": {
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "shared",
+            "devices": {
+                "demand": "shared",
+                "solar": "shared",
+                "heat_pump": "shared",
+            },
+            "network": {},
+        },
+        "assignment_seed": 42,
+    },
     "constraint_lrs": {
         "soc_step": 150.0,
         "soc_end": 150.0,

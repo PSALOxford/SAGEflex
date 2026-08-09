@@ -5,8 +5,8 @@ from ippo import config as hems_reference
 
 config = dict(
     # Experiment and data ---------------------------------------------------
+    data_path="hems",
     algorithm="qmix",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="discrete",
@@ -19,7 +19,19 @@ config = dict(
     validation_prop=2 / 8,
     test_prop=2 / 8,
     episode_length=96,
-    profile_data=hems_reference["profile_data"],
+    profile_data={
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "shared",
+            "devices": {
+                "demand": "shared",
+                "solar": "shared",
+                "heat_pump": "shared",
+            },
+            "network": {},
+        },
+        "assignment_seed": 42,
+    },
     agent_configs=hems_reference["agent_configs"],
     data_storage="auto",
     tracking_mode="disabled",

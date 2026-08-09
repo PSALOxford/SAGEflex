@@ -31,7 +31,7 @@ from sageflex.utils.config_loader import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE_CONFIG = ROOT / "conf" / "ippo_hems_quickstart.py"
+BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_quickstart.py"
 
 
 def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):
@@ -117,17 +117,17 @@ def test_generated_config_rejects_override_alias_collisions(tmp_path):
 
 
 @pytest.mark.parametrize("prefix", ("", "algorithm."))
-def test_generated_config_allows_profile_sharing_sweep_paths(tmp_path, prefix):
+def test_generated_config_allows_profile_assignment_sweep_paths(tmp_path, prefix):
     path = _write_generated_config(
         tmp_path / "sweep",
         BASE_CONFIG,
-        {f"{prefix}profile_data.shared.agent": True},
+        {f"{prefix}profile_data.assignment.agents": "unique"},
         3,
         stage="selection",
         candidate_id=None,
     )
 
-    assert load_config(str(path)).profile_data["shared"]["agent"] is True
+    assert load_config(str(path)).profile_data["assignment"]["agents"] == "unique"
 
 
 def test_deterministic_training_reuses_a_completed_orphan_run(
@@ -586,10 +586,29 @@ def _write_preflight_config(
     *,
     helper_module: str | None = None,
 ) -> Path:
+    from sageflex.data.setup import (
+        initialise_data_package,
+        verify_data_package,
+    )
+
+    del dataset
+    (root / "src" / "sageflex").mkdir(parents=True, exist_ok=True)
+    (root / "pyproject.toml").write_text(
+        "[project]\nname = 'sageflex-test'\n",
+        encoding="utf-8",
+    )
+    dataset = root / "data" / "profiles"
+    answers = iter(("24", "15", "8", "no"))
+    initialise_data_package(
+        dataset,
+        input_fn=lambda _: next(answers),
+        print_fn=lambda _: None,
+    )
+    verify_data_package(dataset, print_fn=lambda _: None)
     path = root / "sweep_base.py"
     lines = [
         BASE_CONFIG.read_text(encoding="utf-8").rstrip(),
-        f"config['profile_data']['path'] = {str(dataset)!r}",
+        "config['data_path'] = 'profiles'",
         "config['validation_prop'] = 0.25",
     ]
     if helper_module is not None:
@@ -812,11 +831,7 @@ def _initialize_failed_sweep(
 def test_parent_preflight_rejects_dataset_drift_before_resume_scheduling(
     tmp_path,
 ):
-    dataset = tmp_path / "dataset"
-    shutil.copytree(
-        ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data",
-        dataset,
-    )
+    dataset = tmp_path / "data" / "profiles"
     config = _write_preflight_config(tmp_path, dataset)
     spec = _preflight_spec(config)
     sweep = tmp_path / "sweep"
@@ -843,7 +858,7 @@ def test_parent_preflight_rejects_dataset_drift_before_resume_scheduling(
         encoding="utf-8",
     )
     calls = []
-    with pytest.raises(ValueError, match="Sweep identity changed"):
+    with pytest.raises(ValueError, match="changed after verification"):
         run_sweep(
             sweep,
             spec,

@@ -45,7 +45,10 @@ assert not loaded, loaded
     )
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
-    assert "{train,evaluate,plot-dispatch,sweep,sync}" in result.stdout
+    assert (
+        "{init-data,verify-data,train,evaluate,plot-dispatch,sweep,sync}"
+        in result.stdout
+    )
 
 
 def test_project_installs_the_sageflex_command():
@@ -53,6 +56,13 @@ def test_project_installs_the_sageflex_command():
         project = tomllib.load(file)["project"]
 
     assert project["scripts"] == {"sageflex": "sageflex.cli:main"}
+
+
+def test_init_data_rejects_removed_output_flag():
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["init-data", "--output", "unused"])
+
+    assert exc_info.value.code == 2
 
 
 def test_train_command_loads_config_and_calls_shared_runner(monkeypatch):

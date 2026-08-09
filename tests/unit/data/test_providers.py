@@ -143,9 +143,13 @@ def _make_config(tmp_path: Path, *, num_steps: int = 12) -> ProviderConfig:
         num_steps=num_steps,
     )
     manifest = {
-        "schema_version": "0.2.0",
+        "schema_version": "0.3.0",
         "dataset_id": "provider-test-data",
-        "time_axis": {"column": "time_idx", "step": 1},
+        "time_axis": {
+            "column": "time_idx",
+            "step": 1,
+            "interval_seconds": 900,
+        },
         "groups": {
             group_name: {
                 "file": f"{group_name}.csv",
@@ -161,16 +165,24 @@ def _make_config(tmp_path: Path, *, num_steps: int = 12) -> ProviderConfig:
         json.dumps(manifest),
         encoding="utf-8",
     )
+    (tmp_path / "data-plan.json").write_text(
+        json.dumps({"schema_version": "provider-test-fixture"}),
+        encoding="utf-8",
+    )
     return (
         _agents(),
         {
             "path": tmp_path,
-            "shared": {
-                "agent": False,
-                "demand": False,
-                "solar": True,
-                "heat_pump": True,
+            "assignment": {
+                "agents": "unique",
+                "devices": {
+                    "demand": "unique",
+                    "solar": "shared",
+                    "heat_pump": "shared",
+                },
+                "network": {},
             },
+            "assignment_seed": 7,
         },
     )
 
@@ -251,12 +263,16 @@ def _copy_dataset(source: Path, destination: Path) -> ProviderConfig:
         _agents(),
         {
             "path": destination,
-            "shared": {
-                "agent": False,
-                "demand": False,
-                "solar": True,
-                "heat_pump": True,
+            "assignment": {
+                "agents": "unique",
+                "devices": {
+                    "demand": "unique",
+                    "solar": "shared",
+                    "heat_pump": "shared",
+                },
+                "network": {},
             },
+            "assignment_seed": 7,
         },
     )
 
@@ -301,6 +317,7 @@ def test_compact_batches_are_nested_fixed_size_and_infinite(
 
         assert provider.num_agents == 2
         assert provider.num_devices == 9
+        assert provider.interval_seconds == 900
         assert provider.agent_signature == ("home_0", "home_1")
         assert provider.device_signature == (
             ("home_0", "battery", "battery", 1.0),
@@ -849,7 +866,14 @@ def test_dataset_identity_is_portable_while_cache_key_is_local(
 
 @pytest.mark.parametrize(
     "changed_file",
-    ("manifest.json", "agent.csv", "demand.csv", "solar.csv", "heat_pump.csv"),
+    (
+        "manifest.json",
+        "data-plan.json",
+        "agent.csv",
+        "demand.csv",
+        "solar.csv",
+        "heat_pump.csv",
+    ),
 )
 def test_dataset_content_hash_covers_manifest_and_every_required_csv(
     tmp_path: Path,
@@ -925,7 +949,7 @@ def test_profile_cache_identity_includes_target_scales(
             "peak_power_kW": 1.0,
         }
     )
-    profile_data["shared"]["demand"] = True
+    profile_data["assignment"]["devices"]["demand"] = "shared"
     demand_path = Path(profile_data["path"]) / "demand.csv"
     demand_frame = pd.read_csv(demand_path)
     demand_frame["demand__unitless"] = 1.0
@@ -1231,9 +1255,13 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
         }
     ).to_csv(tmp_path / "demand.csv", index=False)
     manifest = {
-        "schema_version": "0.2.0",
+        "schema_version": "0.3.0",
         "dataset_id": "heldout-passive-overflow",
-        "time_axis": {"column": "time_idx", "step": 1},
+        "time_axis": {
+            "column": "time_idx",
+            "step": 1,
+            "interval_seconds": 900,
+        },
         "groups": {
             "agent": {
                 "file": "agent.csv",
@@ -1249,6 +1277,10 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
     }
     (tmp_path / "manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
+    )
+    (tmp_path / "data-plan.json").write_text(
+        json.dumps({"schema_version": "provider-test-fixture"}),
+        encoding="utf-8",
     )
     agent_configs = [
         {
@@ -1274,7 +1306,12 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
             profile_requirements=build_profile_requirements(agent_configs),
             profile_data={
                 "path": tmp_path,
-                "shared": {"agent": True, "demand": True},
+                "assignment": {
+                    "agents": "shared",
+                    "devices": {"demand": "shared"},
+                    "network": {},
+                },
+                "assignment_seed": 7,
             },
             episode_length=episode_length,
             episodes_per_batch=1,

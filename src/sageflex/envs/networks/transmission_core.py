@@ -6,6 +6,7 @@ import chex
 from flax import struct
 import jax
 import jax.numpy as jnp
+import numpy as np
 
 from ...networks.transmission_nr_sparse import (
     TransmissionNRSparse,
@@ -50,6 +51,9 @@ class TransmissionNetworkCore:
     pv_idx: chex.Array | None = None
     pq_idx: chex.Array | None = None
     voltage_constraint_idx: chex.Array | None = None
+    fixed_demand_indices: chex.Array | None = None  # int32 (N_fixed,)
+    fixed_p_load_pu: chex.Array | None = None  # float64 (N_fixed,)
+    fixed_q_load_pu: chex.Array | None = None  # float64 (N_fixed,)
 
     @classmethod
     def create(
@@ -68,6 +72,25 @@ class TransmissionNetworkCore:
             case, connection_bus, case_name
         )
         fixed_load_mw = float(case.bus[connection_bus_idx, 2])
+        load = np.abs(case.bus[:, 2]) + np.abs(case.bus[:, 3])
+        fixed_demand_indices_np = np.asarray(
+            [
+                int(index)
+                for index in np.flatnonzero(load > 0.0)
+                if int(index) != connection_bus_idx
+            ],
+            dtype=np.int32,
+        )
+        fixed_p_load_pu = (
+            case.bus[fixed_demand_indices_np, 2] / case.base_mva
+        )
+        fixed_q_load_pu = (
+            case.bus[fixed_demand_indices_np, 3] / case.base_mva
+        )
+        p_inj_generation = np.asarray(case.p_inj).copy()
+        q_inj_generation = np.asarray(case.q_inj).copy()
+        p_inj_generation[fixed_demand_indices_np] += fixed_p_load_pu
+        q_inj_generation[fixed_demand_indices_np] += fixed_q_load_pu
         if distribution_power_scale is None:
             if distribution_base_p_mw <= 0.0:
                 raise ValueError(
@@ -119,15 +142,24 @@ class TransmissionNetworkCore:
                 jnp.asarray(case.branch_ytt, dtype=jnp.complex128)
             ),
             p_inj_base=jax.device_put(
-                jnp.asarray(case.p_inj, dtype=jnp.float64)
+                jnp.asarray(p_inj_generation, dtype=jnp.float64)
             ),
             q_inj_base=jax.device_put(
-                jnp.asarray(case.q_inj, dtype=jnp.float64)
+                jnp.asarray(q_inj_generation, dtype=jnp.float64)
             ),
             pv_idx=jax.device_put(jnp.asarray(case.pv_idx, dtype=jnp.int32)),
             pq_idx=jax.device_put(jnp.asarray(case.pq_idx, dtype=jnp.int32)),
             voltage_constraint_idx=jax.device_put(
                 jnp.asarray(case.pq_idx, dtype=jnp.int32)
+            ),
+            fixed_demand_indices=jax.device_put(
+                jnp.asarray(fixed_demand_indices_np, dtype=jnp.int32)
+            ),
+            fixed_p_load_pu=jax.device_put(
+                jnp.asarray(fixed_p_load_pu, dtype=jnp.float64)
+            ),
+            fixed_q_load_pu=jax.device_put(
+                jnp.asarray(fixed_q_load_pu, dtype=jnp.float64)
             ),
         )
 
@@ -154,6 +186,7 @@ class TransmissionNetworkCore:
     def step(
         self,
         distribution_slack_p_kW: chex.Array,
+        fixed_demand_scale: chex.Array | None = None,
         *,
         num_iterations: int = 10,
     ) -> TransmissionSolve:
@@ -162,7 +195,18 @@ class TransmissionNetworkCore:
             jnp.asarray(distribution_slack_p_kW, dtype=jnp.float64) / 1000.0
         )
         feeder_p_mw *= self.distribution_power_scale
-        p_inj = self.p_inj_base.at[self.connection_bus_idx].add(
+        if fixed_demand_scale is None:
+            fixed_demand_scale = jnp.ones(
+                (int(self.fixed_demand_indices.shape[0]),),
+                dtype=jnp.float64,
+            )
+        p_inj = self.p_inj_base.at[self.fixed_demand_indices].add(
+            -self.fixed_p_load_pu * fixed_demand_scale
+        )
+        q_inj = self.q_inj_base.at[self.fixed_demand_indices].add(
+            -self.fixed_q_load_pu * fixed_demand_scale
+        )
+        p_inj = p_inj.at[self.connection_bus_idx].add(
             self.fixed_load_mw / self.base_mva
         )
         p_inj = p_inj.at[self.connection_bus_idx].add(
@@ -170,7 +214,7 @@ class TransmissionNetworkCore:
         )
         voltage_batch, angle_batch, errors = self.solver.solve_batch(
             p_inj[jnp.newaxis, :],
-            self.q_inj_base[jnp.newaxis, :],
+            q_inj[jnp.newaxis, :],
             num_iterations=num_iterations,
             use_vmap=True,
         )

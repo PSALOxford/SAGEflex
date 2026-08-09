@@ -9,6 +9,9 @@ import chex
 from flax import struct
 import numpy as np
 
+from ...data.profile_schema import ProfileRequirement
+from ..types import ProfileValues
+
 
 @struct.dataclass
 class StatelessNetworkState:
@@ -52,6 +55,7 @@ class NetworkBlock(Protocol):
     meter_to_bus: chex.Array  # int32 (A,): meter row -> network bus/location
     # Largest finite absolute P/Q value supported at every meter and aggregate.
     injection_component_abs_limit: np.float32
+    profile_requirements: tuple[ProfileRequirement, ...]
 
     def initial_state(self) -> Any:
         """Return the network's fixed-shape initial dynamic state."""
@@ -68,5 +72,6 @@ class NetworkBlock(Protocol):
         state: Any,
         p_kW: chex.Array,
         q_kVAr: chex.Array,
+        profile_values: ProfileValues | None = None,
     ) -> NetworkStep:
-        """Solve import-positive float32 meter injections with shape ``(A,)``."""
+        """Solve meter injections and exact-size network-owned profiles."""

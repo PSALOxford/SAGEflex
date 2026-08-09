@@ -6,9 +6,11 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from sageflex.data.providers import BaseEpisodeProvider
+from sageflex.envs.device_catalog import AgentSpec, DeviceSpec
 from sageflex.envs.distnet_env import DistNetEnv
 from sageflex.envs.hems import HEMS
 from sageflex.envs.tools.interface import validate_env
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC, EnvLogic
 from sageflex.envs.trans_distnet_env import TransDistNetEnv
 
 
@@ -37,6 +39,35 @@ _FACTORY_ARGUMENTS = {
     "mode",
     "network_name",
 }
+
+
+def resolve_env_specs(config: Any) -> tuple[AgentSpec, tuple[DeviceSpec, ...]]:
+    """Resolve the same class-level profile specs used by environment build."""
+    env_name = getattr(config, "env_name", None)
+    if not isinstance(env_name, str) or env_name not in BUILTIN_ENVS:
+        available = ", ".join(BUILTIN_ENVS)
+        raise ValueError(
+            f"Unknown config.env_name={env_name!r}. Available environments: "
+            f"{available}."
+        )
+    env_kwargs = getattr(config, "env_kwargs", None)
+    if not isinstance(env_kwargs, dict):
+        raise TypeError("config.env_kwargs must be a dict.")
+    env_logic = env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
+    if not isinstance(env_logic, EnvLogic):
+        raise TypeError("config.env_kwargs['env_logic'] must be an EnvLogic.")
+    env_type = BUILTIN_ENVS[env_name]
+    agent_spec = (
+        env_logic.agent_spec
+        if env_type.agent_spec is None
+        else env_type.agent_spec
+    )
+    device_specs = (
+        env_logic.device_specs
+        if env_type.device_specs is None
+        else env_type.device_specs
+    )
+    return agent_spec, device_specs
 
 
 def make_env(

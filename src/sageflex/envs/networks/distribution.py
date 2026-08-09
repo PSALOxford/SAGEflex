@@ -22,6 +22,11 @@ from ..tools.network_validation import (
     validate_meter_injections,
 )
 from .distribution_core import DistributionNetworkCore
+from .profiles import (
+    DISTRIBUTION_DEMAND_GROUP,
+    distribution_profile_requirement_from_indices,
+)
+from ..types import ProfileValues
 
 
 _SUCCESSFUL_COMPONENT_ABS_LIMIT = np.nextafter(
@@ -68,6 +73,7 @@ class DistributionNetwork:
         pytree_node=False,
         default="forward",
     )
+    profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @classmethod
     def create(
@@ -117,6 +123,14 @@ class DistributionNetwork:
         return cls(
             feeder=feeder,
             distribution_pf_mode=distribution_pf_mode,
+            profile_requirements=(
+                distribution_profile_requirement_from_indices(
+                    tuple(
+                        int(index)
+                        for index in np.asarray(feeder.fixed_demand_indices)
+                    )
+                ),
+            ),
         )
 
     @staticmethod
@@ -158,6 +172,7 @@ class DistributionNetwork:
         state: StatelessNetworkState,
         p_kW: chex.Array,
         q_kVAr: chex.Array,
+        profile_values: ProfileValues | None = None,
     ) -> NetworkStep:
         """Solve import-positive float32 meter injections with shape ``(A,)``."""
         p_kW, q_kVAr = validate_meter_injections(
@@ -166,8 +181,23 @@ class DistributionNetwork:
             int(self.feeder.agent_net_indices.shape[0]),
         )
         loads_va = (p_kW + 1j * q_kVAr).astype(jnp.complex64) * 1000.0
+        expected_shape = (int(self.feeder.fixed_demand_indices.shape[0]),)
+        fixed_demand_scale = (
+            jnp.ones(expected_shape, dtype=jnp.float32)
+            if profile_values is None
+            else profile_values[DISTRIBUTION_DEMAND_GROUP]["demand"]
+        )
+        if (
+            getattr(fixed_demand_scale, "dtype", None) != jnp.float32
+            or getattr(fixed_demand_scale, "shape", None) != expected_shape
+        ):
+            raise ValueError(
+                f"{DISTRIBUTION_DEMAND_GROUP}.demand must be float32 with "
+                f"shape {expected_shape}."
+            )
         result = self.feeder.step(
             loads_va,
+            fixed_demand_scale,
             distribution_pf_mode=self.distribution_pf_mode,
         )
         measurements = DistributionMeasurements(

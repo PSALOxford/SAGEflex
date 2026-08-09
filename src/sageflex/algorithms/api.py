@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from numbers import Real
 from pathlib import Path
-from typing import Any, Protocol, TypeAlias
+from typing import Any, Literal, Protocol, TypeAlias
 
 import chex
 from flax import struct
@@ -52,7 +52,7 @@ class AlgorithmCapabilities:
     uses_global_observation: bool = False
     recurrent_policy: bool = False
     max_discrete_action_components: int | None = None
-    constraint_regimes: tuple[str, ...] = ()
+    constraint_regime: Literal["soft", "hard"] | None = None
     differentiability: DifferentiabilityRequirements = (
         DifferentiabilityRequirements()
     )

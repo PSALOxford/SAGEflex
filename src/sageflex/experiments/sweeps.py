@@ -184,8 +184,6 @@ class SweepSpec:
     base_config_path: str
     parameters: Mapping[str, ParameterDistribution]
     train_seeds: tuple[int, ...]
-    constraint_regime: ConstraintRegime
-    feasibility_tolerance: float | None
     seed_aggregation: Aggregation
     min_successful_seeds: int
     candidate_count: int
@@ -197,6 +195,8 @@ class SweepSpec:
     failed_seed_treatment: SeedTreatment = "exclude"
     pruned_seed_treatment: SeedTreatment = "exclude"
     tie_break: TieBreak = "candidate_id"
+    constraint_regime: ConstraintRegime | None = None
+    feasibility_tolerance: float | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -235,14 +235,17 @@ class SweepSpec:
         )
         if len(set(seeds)) != len(seeds):
             raise ValueError("train_seeds must be unique.")
-        if self.constraint_regime not in ("soft", "hard"):
-            raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
-        if self.constraint_regime == "soft":
+        if self.constraint_regime is None:
+            if self.feasibility_tolerance is not None:
+                raise ValueError(
+                    "An unresolved sweep cannot declare feasibility_tolerance."
+                )
+        elif self.constraint_regime == "soft":
             if self.feasibility_tolerance is not None:
                 raise ValueError(
                     "Soft sweeps do not accept feasibility_tolerance."
                 )
-        else:
+        elif self.constraint_regime == "hard":
             tolerance = _require_bound(
                 self.feasibility_tolerance,
                 "feasibility_tolerance",
@@ -250,6 +253,8 @@ class SweepSpec:
             if tolerance < 0.0:
                 raise ValueError("feasibility_tolerance must be non-negative.")
             object.__setattr__(self, "feasibility_tolerance", tolerance)
+        else:
+            raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
         if self.seed_aggregation not in ("mean", "median"):
             raise ValueError("seed_aggregation must be 'mean' or 'median'.")
         minimum = _require_non_negative_integer(
@@ -314,12 +319,16 @@ class SweepSpec:
 
     @property
     def validation_objective(self) -> str:
+        if self.constraint_regime is None:
+            raise ValueError("Sweep constraint protocol has not been resolved.")
         if self.constraint_regime == "soft":
             return "validation/episode_return_mean"
         return "validation/economic_cost_mean"
 
     @property
     def direction(self) -> Literal["minimize", "maximize"]:
+        if self.constraint_regime is None:
+            raise ValueError("Sweep constraint protocol has not been resolved.")
         return "maximize" if self.constraint_regime == "soft" else "minimize"
 
     def to_document(self) -> dict[str, Any]:

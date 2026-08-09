@@ -19,9 +19,11 @@ constraint_lrs = {
 }
 
 config = dict(
+    # Required subpath below repository data/. One verified package may be
+    # reused by compatible transmission-distribution experiments.
+    data_path="trans_distnet",
     algorithm="prdl-mappo",
     critic_input_mode="global_state_plus_local",
-    constraint_regime="hard",
     feasibility_tolerance=1e-3,
     env_name="trans_distnet",
     network_name="ieee13",
@@ -32,13 +34,14 @@ config = dict(
     validation_seeds=(101, 202, 303),
     episode_length=96,
     profile_data={
-        "path": "../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
-            "heat_pump": True,
+        # Network-owned demand is assigned separately from agent devices.
+        # Every group accepts shared, unique, or sample_with_replacement.
+        "assignment": {
+            "agents": "shared",
+            "devices": {"demand": "shared", "solar": "shared", "heat_pump": "shared"},
+            "network": {"distribution_demand": "shared", "transmission_demand": "shared"},
         },
+        "assignment_seed": 42,
     },
     learning_rate=1e-3,
     episodes_per_batch=parallel_envs,
@@ -77,3 +80,14 @@ config = dict(
     },
     agent_configs=heterogeneous_grid_agent_configs(),
 )
+
+# Quick editing guide -------------------------------------------------------
+# data_path is always below repository data/; e.g. "trans_distnet/case14".
+# assignment: "shared", "unique", or "sample_with_replacement" independently
+# for agents, devices, distribution demand, and transmission demand.
+# critic_input_mode: "joint_obs_plus_local" or "global_state_plus_local".
+# Set transmission voltage/line limits in EnvParams and coupling scale in
+# transmission_power_scale; these are visible scientific experiment choices.
+# Change heterogeneous_grid_agent_configs() to define a different fleet.
+# "prdl-mappo" automatically selects hard constraints; researchers choose the
+# feasibility_tolerance and the named dual learning rates above.

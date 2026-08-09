@@ -17,11 +17,13 @@ from sageflex.algorithms.api import (
 )
 from sageflex.algorithms.catalog import get_algorithm
 from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.profile_manifest import resolve_config_data_path
 from sageflex.data.runner_support import build_episode_provider
+from sageflex.data.setup import require_verified_data
 from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.envs.networks.profiles import build_network_profile_requirements
 from sageflex.envs.tools.interface import SAGEflexEnv
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
-from sageflex.envs.tools.registry import make_env
+from sageflex.envs.tools.registry import make_env, resolve_env_specs
 
 
 RuntimePurpose = Literal["training", "evaluation"]
@@ -79,31 +81,29 @@ def build_experiment(
         None if config_path is None else Path(config_path).resolve()
     )
     profile_data = deepcopy(config.profile_data)
-    profile_path_value = (
-        data_path if data_path is not None else profile_data.get("path")
+    configured_data_path = (
+        Path(data_path).expanduser().resolve()
+        if data_path is not None
+        else resolve_config_data_path(
+            config.data_path,
+            config_path=resolved_config_path,
+        )
     )
-    if not isinstance(profile_path_value, (str, Path)) or not str(
-        profile_path_value
-    ):
-        raise ValueError("profile_data.path must be a non-empty filesystem path.")
-    configured_data_path = Path(
-        profile_path_value
-    )
-    if not configured_data_path.is_absolute():
-        if resolved_config_path is None:
-            raise ValueError(
-                "A relative profile_data.path requires a file-backed config."
-            )
-        configured_data_path = (
-            resolved_config_path.parent / configured_data_path
-        ).resolve()
     profile_data["path"] = str(configured_data_path)
     entry = get_algorithm(config.algorithm)
-    env_logic = config.env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
-    requirements = build_profile_requirements(
-        config.agent_configs,
-        env_logic.device_specs,
-        env_logic.agent_spec,
+    agent_spec, device_specs = resolve_env_specs(config)
+    requirements = (
+        *build_profile_requirements(
+            config.agent_configs,
+            device_specs,
+            agent_spec,
+        ),
+        *build_network_profile_requirements(config),
+    )
+    require_verified_data(
+        configured_data_path,
+        requirements,
+        config_path=resolved_config_path,
     )
     provider = build_episode_provider(
         agent_configs=config.agent_configs,

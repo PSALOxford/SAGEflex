@@ -13,8 +13,10 @@ _BATTERIES = [
 
 
 config = dict(
+    # Required subpath below repository data/. Examples: "distnet" or
+    # "case-studies/ieee13". Absolute paths and ".." are rejected.
+    data_path="distnet",
     algorithm="ippo",
-    constraint_regime="soft",
     env_name="distnet",
     network_name="ieee13",
     action_type="discrete",
@@ -24,12 +26,14 @@ config = dict(
     validation_seeds=(101, 202, 303),
     episode_length=96,
     profile_data={
-        "path": "../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
+        # Agent/device/network groups each choose "shared", "unique", or
+        # "sample_with_replacement" according to available source IDs.
+        "assignment": {
+            "agents": "shared",
+            "devices": {"demand": "shared", "solar": "shared"},
+            "network": {"distribution_demand": "shared"},
         },
+        "assignment_seed": 42,
     },
     learning_rate=3e-4,
     episodes_per_batch=500,
@@ -86,3 +90,13 @@ config = dict(
         for idx, bat in enumerate(_BATTERIES)
     ],
 )
+
+# Quick editing guide -------------------------------------------------------
+# data_path is always below repository data/; e.g. "distnet/ieee13-study".
+# action_type: "continuous" or "discrete"; this example uses five bins.
+# assignment: "shared", "unique", or "sample_with_replacement" independently
+# for agents, agent-owned devices, and network-owned distribution demand.
+# EnvParams exposes experiment physics such as feeder_base_load_scale and
+# distribution_pf_mode ("forward" or "implicit_bicgstab").
+# Replace _BATTERIES to change agent count, placement, and device ratings.
+# The "ippo" algorithm automatically selects the soft-constraint protocol.

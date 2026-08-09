@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from sageflex.data.providers import BaseEpisodeProvider
-from sageflex.data.profile_schema import resolve_profile_plan
+from sageflex.data.profile_schema import ProfileRequirement, resolve_profile_plan
 from sageflex.envs.device_catalog import (
     DEVICE_SPECS,
     DeviceSpec,
@@ -168,6 +168,7 @@ def _provider_for(
     episode_length: int = 24,
     split_episode_count: int = 3,
     device_specs: tuple[DeviceSpec, ...] = DEVICE_SPECS,
+    network_requirements: tuple[ProfileRequirement, ...] = (),
 ) -> BaseEpisodeProvider:
     flat_devices = [
         (str(agent["agent_name"]), device)
@@ -202,7 +203,10 @@ def _provider_for(
             ],
             dtype=np.float32,
         )
-    requirements = build_profile_requirements(agent_configs, device_specs)
+    requirements = (
+        *build_profile_requirements(agent_configs, device_specs),
+        *network_requirements,
+    )
     source_ids = {"agent": provider.agent_layout["source_ids"]}
     source_ids.update(
         {
@@ -210,12 +214,25 @@ def _provider_for(
             for group_name, layout in provider.device_layouts.items()
         }
     )
+    for requirement in network_requirements:
+        group_name = requirement.schema.group
+        num_sources = len(requirement.targets)
+        source_ids[group_name] = tuple(
+            f"{group_name}_{index}" for index in range(num_sources)
+        )
+        provider._batch[group_name] = {
+            signal.name: jnp.ones(
+                (1, num_sources, episode_length), dtype=jnp.float32
+            )
+            for signal in requirement.schema.signals
+        }
     provider.profile_plan = resolve_profile_plan(
         requirements,
         source_ids_by_group=source_ids,
-        shared_by_group={
-            requirement.schema.group: False for requirement in requirements
+        assignment_by_group={
+            requirement.schema.group: "unique" for requirement in requirements
         },
+        assignment_seed=0,
     )
     return provider
 
@@ -325,7 +342,12 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
         agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider_for(configs),
+        episode_provider=_provider_for(
+            configs,
+            network_requirements=getattr(
+                kwargs.get("network"), "profile_requirements", ()
+            ),
+        ),
         **kwargs,
     )
     return env

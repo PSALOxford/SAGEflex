@@ -22,8 +22,8 @@ def _write_config(tmp_path: Path, body: str) -> Path:
 
 def _valid_raw_config(algorithm: str = "ippo") -> dict:
     config = {
+        "data_path": "test",
         "algorithm": algorithm,
-        "constraint_regime": "soft" if algorithm == "ippo" else "hard",
         "env_name": "hems",
         "selection_strategy": "final",
         "agent_configs": [
@@ -39,12 +39,12 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
         "episode_length": 4,
         "episodes_per_batch": 1,
         "profile_data": {
-            "path": "dataset",
-            "shared": {
-                "agent": False,
-                "demand": False,
-                "solar": False,
+            "assignment": {
+                "agents": "unique",
+                "devices": {"demand": "unique", "solar": "unique"},
+                "network": {},
             },
+            "assignment_seed": 42,
         },
     }
     if algorithm in {"ippo", "prdl-ippo"}:
@@ -54,26 +54,28 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
     return config
 
 
-def test_rl_config_requires_explicit_constraint_regime():
-    raw = _valid_raw_config()
-    del raw["constraint_regime"]
+def test_constraint_regime_is_derived_from_algorithm():
+    assert _populate_dataclass(
+        IPPOTrainingConfig, _valid_raw_config()
+    ).constraint_regime == "soft"
+    assert _populate_dataclass(
+        PrimalDualTrainingConfig, _valid_raw_config("prdl-ippo")
+    ).constraint_regime == "hard"
 
-    with pytest.raises(ValueError, match="constraint_regime explicitly"):
+
+def test_user_config_cannot_override_derived_constraint_regime():
+    raw = _valid_raw_config()
+    raw["constraint_regime"] = "hard"
+    with pytest.raises(ValueError, match="derived from config.algorithm"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_constraint_regime_must_match_algorithm():
-    soft = _valid_raw_config()
-    soft["constraint_regime"] = "hard"
-    soft["feasibility_tolerance"] = 1e-3
-    with pytest.raises(ValueError, match="supports constraint_regime"):
-        _populate_dataclass(IPPOTrainingConfig, soft)
-
-    hard = _valid_raw_config("prdl-ippo")
-    hard["constraint_regime"] = "soft"
-    hard["feasibility_tolerance"] = None
-    with pytest.raises(ValueError, match="supports constraint_regime"):
-        _populate_dataclass(PrimalDualTrainingConfig, hard)
+def test_data_path_is_only_a_repository_data_subpath():
+    for invalid in ("/tmp/profiles", "data/hems", "../hems"):
+        raw = _valid_raw_config()
+        raw["data_path"] = invalid
+        with pytest.raises((TypeError, ValueError), match="data_path"):
+            _populate_dataclass(IPPOTrainingConfig, raw)
 
 
 def test_hard_constraint_regime_rejects_fixed_penalties():
@@ -180,7 +182,7 @@ def test_populate_dataclass_requires_explicit_profile_data():
     raw = _valid_raw_config()
     del raw["profile_data"]
 
-    with pytest.raises(ValueError, match="profile_data must be a non-empty dict"):
+    with pytest.raises(ValueError, match="explicitly define profile assignments"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
@@ -242,7 +244,7 @@ def test_populate_dataclass_rejects_non_dict_profile_data():
     raw = _valid_raw_config()
     raw["profile_data"] = []
 
-    with pytest.raises(ValueError, match="profile_data must be a non-empty dict"):
+    with pytest.raises(ValueError, match="explicitly define profile assignments"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 

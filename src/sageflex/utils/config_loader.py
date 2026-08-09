@@ -11,6 +11,7 @@ import sys
 from typing import Any, TypeVar
 
 from sageflex.algorithms.catalog import get_algorithm
+from sageflex.data.profile_manifest import require_data_subpath
 from sageflex.envs.tools.registry import BUILTIN_ENVS
 
 ConfigT = TypeVar("ConfigT")
@@ -83,12 +84,19 @@ def _populate_dataclass(
             "'validation' or 'final'."
         )
     entry = get_algorithm(raw_config.get("algorithm"))
-    supported_regimes = entry.capabilities.constraint_regimes
-    if supported_regimes and "constraint_regime" not in raw_config:
+    constraint_regime = entry.capabilities.constraint_regime
+    if "constraint_regime" in raw_config:
         raise ValueError(
-            "RL configs must declare config.constraint_regime explicitly."
+            "config.constraint_regime is derived from config.algorithm; remove "
+            "it from the config file."
+        )
+    if constraint_regime not in (None, "soft", "hard"):
+        raise ValueError(
+            f"algorithm {entry.name!r} declares invalid constraint_regime="
+            f"{constraint_regime!r}."
         )
     values = deepcopy(raw_config)
+    values["constraint_regime"] = constraint_regime
     agent_configs = values.get("agent_configs")
     if agent_configs is None:
         raise ValueError("config.agent_configs must be provided in the config file.")
@@ -122,8 +130,20 @@ def _populate_dataclass(
             "episodes."
         )
 
+    require_data_subpath(config.data_path)
     if not isinstance(config.profile_data, dict) or not config.profile_data:
-        raise ValueError("config.profile_data must be a non-empty dict.")
+        raise ValueError(
+            "config.profile_data must explicitly define profile assignments."
+        )
+    expected_profile_keys = {"assignment", "assignment_seed"}
+    if set(config.profile_data) != expected_profile_keys:
+        missing = sorted(expected_profile_keys - set(config.profile_data))
+        unknown = sorted(set(config.profile_data) - expected_profile_keys)
+        raise ValueError(
+            "config.profile_data contains assignments only; "
+            f"missing={missing}, unknown={unknown}. Put the package subpath in "
+            "top-level config.data_path."
+        )
 
     if type(config.data_storage) is not str or config.data_storage not in {
         "auto",
@@ -188,12 +208,11 @@ def _populate_dataclass(
             "config.selection_strategy='final' requires empty "
             "config.validation_seeds."
         )
-    if supported_regimes:
-        if config.constraint_regime not in supported_regimes:
-            supported = ", ".join(supported_regimes)
+    if constraint_regime is not None:
+        if config.constraint_regime != constraint_regime:
             raise ValueError(
-                f"algorithm {config.algorithm!r} supports constraint_regime: "
-                f"{supported}."
+                f"algorithm {config.algorithm!r} requires constraint_regime="
+                f"{constraint_regime!r}."
             )
         if config.constraint_regime == "soft":
             if config.feasibility_tolerance is not None:

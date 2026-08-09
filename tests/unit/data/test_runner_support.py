@@ -105,9 +105,13 @@ def test_build_episode_provider_returns_compact_grain_provider(
     ]
 
     manifest = {
-        "schema_version": "0.2.0",
+        "schema_version": "0.3.0",
         "dataset_id": "runner-support-test-data",
-        "time_axis": {"column": "time_idx", "step": 1},
+        "time_axis": {
+            "column": "time_idx",
+            "step": 1,
+            "interval_seconds": 900,
+        },
         "groups": {
             group_name: {
                 "file": f"{group_name}.csv",
@@ -129,12 +133,16 @@ def test_build_episode_provider_returns_compact_grain_provider(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data={
             "path": tmp_path,
-            "shared": {
-                "agent": False,
-                "demand": False,
-                "solar": True,
-                "heat_pump": True,
+            "assignment": {
+                "agents": "unique",
+                "devices": {
+                    "demand": "unique",
+                    "solar": "shared",
+                    "heat_pump": "shared",
+                },
+                "network": {},
             },
+            "assignment_seed": 7,
         },
         episode_length=4,
         episodes_per_batch=1,

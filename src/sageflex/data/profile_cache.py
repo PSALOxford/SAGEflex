@@ -36,7 +36,7 @@ from .profile_source import (
 from .scenario import DatasetIdentity
 
 
-PROFILE_CACHE_FORMAT_VERSION = "4"
+PROFILE_CACHE_FORMAT_VERSION = "5"
 PROFILE_CACHE_MANIFEST = "cache.json"
 
 
@@ -50,6 +50,7 @@ class ProfileCacheResult(TypedDict):
     dataset_root: Path
     dataset_identity: DatasetIdentity
     manifest_step: int
+    interval_seconds: int
     passive_net_max_abs_by_agent: np.ndarray  # float32 (A,)
     tariff_max_abs_by_agent: np.ndarray  # float32 (A,)
 
@@ -72,7 +73,15 @@ def portable_dataset_identity(
     """Hash source bytes without including their local paths or timestamps."""
     digest = hashlib.sha256()
     digest.update(b"sageflex-profile-dataset-v1\0")
-    required_files = [("manifest", dataset_root / MANIFEST_FILENAME)]
+    plan_path = dataset_root / "data-plan.json"
+    if not plan_path.is_file():
+        raise FileNotFoundError(
+            f"Profile data was not created by init-data: missing {plan_path}."
+        )
+    required_files = [
+        ("manifest", dataset_root / MANIFEST_FILENAME),
+        ("data-plan", plan_path),
+    ]
     required_files.extend(
         (group_name, manifest["groups"][group_name]["path"])
         for group_name in sorted(
@@ -103,10 +112,16 @@ def _profile_cache_key(
     dataset_root: Path,
     manifest: DatasetManifest,
     profile_requirements: tuple[ProfileRequirement, ...],
-    shared: dict[str, bool],
+    assignment: dict[str, str],
+    assignment_seed: int,
 ) -> str:
     """Identify source files and assignment choices that affect compact arrays."""
     manifest_path = dataset_root / MANIFEST_FILENAME
+    plan_path = dataset_root / "data-plan.json"
+    if not plan_path.is_file():
+        raise FileNotFoundError(
+            f"Profile data was not created by init-data: missing {plan_path}."
+        )
     required_groups = tuple(
         requirement.schema.group for requirement in profile_requirements
     )
@@ -126,6 +141,7 @@ def _profile_cache_key(
     request = {
         "cache_format_version": PROFILE_CACHE_FORMAT_VERSION,
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
+        "data_plan_sha256": hashlib.sha256(plan_path.read_bytes()).hexdigest(),
         "source_files": source_files,
         "required_groups": required_groups,
         "profile_schemas": [
@@ -153,7 +169,10 @@ def _profile_cache_key(
             }
             for requirement in profile_requirements
         ],
-        "shared": {group_name: shared[group_name] for group_name in required_groups},
+        "assignment": {
+            group_name: assignment[group_name] for group_name in required_groups
+        },
+        "assignment_seed": assignment_seed,
     }
     encoded_request = json.dumps(
         request,
@@ -359,7 +378,8 @@ def _load_profile_cache(
     flat_devices: list[dict[str, str | int]],
     profile_requirements: tuple[ProfileRequirement, ...],
     manifest: DatasetManifest,
-    shared: dict[str, bool],
+    assignment: dict[str, str],
+    assignment_seed: int,
 ) -> tuple[LoadedProfileData, np.ndarray, np.ndarray, DatasetIdentity]:
     """Open int64 ``(L,)`` time and mmap-backed float32 ``(P_group, L)`` leaves."""
     cache_manifest_path = cache_path / PROFILE_CACHE_MANIFEST
@@ -530,13 +550,13 @@ def _load_profile_cache(
         profile_plan = resolve_profile_plan(
             profile_requirements,
             source_ids_by_group=source_ids_by_group,
-            shared_by_group=shared,
+            assignment_by_group=assignment,
+            assignment_seed=assignment_seed,
         )
         validate_scaled_profile_maxima(maxima_by_group, profile_plan)
         agent_layout, device_layouts, assignments = build_profile_layouts(
             profile_plan=profile_plan,
             manifest=manifest,
-            shared=shared,
         )
     except Exception:
         _close_compact_memmaps(compact_signals)
@@ -598,7 +618,8 @@ def load_cached_profile_data(
         flat_devices,
         requirements,
         dataset_root,
-        shared,
+        assignment,
+        assignment_seed,
         manifest,
     ) = prepare_profile_loading(
         agent_configs=agent_configs,
@@ -609,7 +630,8 @@ def load_cached_profile_data(
         dataset_root=dataset_root,
         manifest=manifest,
         profile_requirements=requirements,
-        shared=shared,
+        assignment=assignment,
+        assignment_seed=assignment_seed,
     )
     cache_path = profile_cache_root() / cache_key
     cache_hit = cache_path.is_dir()
@@ -628,7 +650,8 @@ def load_cached_profile_data(
             dataset_root=dataset_root,
             manifest=manifest,
             profile_requirements=requirements,
-            shared=shared,
+            assignment=assignment,
+            assignment_seed=assignment_seed,
         )
         if current_cache_key != cache_key:
             raise RuntimeError(
@@ -648,7 +671,8 @@ def load_cached_profile_data(
         flat_devices=flat_devices,
         profile_requirements=requirements,
         manifest=manifest,
-        shared=shared,
+        assignment=assignment,
+        assignment_seed=assignment_seed,
     )
     return {
         "data": data,
@@ -658,6 +682,7 @@ def load_cached_profile_data(
         "dataset_root": dataset_root,
         "dataset_identity": dataset_identity,
         "manifest_step": manifest["time_step"],
+        "interval_seconds": manifest["interval_seconds"],
         "passive_net_max_abs_by_agent": passive_maxima,
         "tariff_max_abs_by_agent": tariff_maxima,
     }

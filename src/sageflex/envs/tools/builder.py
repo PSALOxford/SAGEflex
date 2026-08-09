@@ -16,6 +16,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from ...data.profile_manifest import require_matching_profile_interval
 from ...data.profile_source import flatten_config_devices
 from ...data.profile_schema import require_exact_name
 from ...data.providers import BaseEpisodeProvider
@@ -322,6 +323,9 @@ class EnvironmentBuilder:
                 f"EpisodeProvider episode_length={episode_provider.episode_length} "
                 f"does not match the environment horizon {self.episode_length}."
             )
+        provider_interval_seconds = episode_provider.interval_seconds
+        if provider_interval_seconds is not None:
+            require_matching_profile_interval(provider_interval_seconds, self.dt)
 
         self._initialize_devices(self.device_configs, self.action_type)
         self._init_data_profiles()
@@ -703,7 +707,9 @@ class EnvironmentBuilder:
             agent_spec,
         )
         provider_requirements = tuple(
-            group.requirement for group in episode_provider.profile_plan.groups
+            group.requirement
+            for group in episode_provider.profile_plan.groups
+            if group.requirement.target_kind != "network"
         )
         if provider_requirements != profile_requirements:
             raise ValueError(
@@ -1473,6 +1479,21 @@ class EnvironmentBuilder:
     # A concrete RL problem sets its selected physics before any JIT trace.
     def set_network(self, network: NetworkBlock) -> None:
         """Set and validate the network built by ``build_network``."""
+        network_requirements = getattr(network, "profile_requirements", None)
+        if not isinstance(network_requirements, tuple):
+            raise TypeError(
+                "NetworkBlock.profile_requirements must be an explicit tuple."
+            )
+        provider_requirements = tuple(
+            group.requirement
+            for group in self.episode_provider.profile_plan.groups
+            if group.requirement.target_kind == "network"
+        )
+        if provider_requirements != network_requirements:
+            raise ValueError(
+                "EpisodeProvider network profile requirements do not match "
+                "the installed NetworkBlock."
+            )
         self.network = network
         self._validate_network_numeric_bounds()
 

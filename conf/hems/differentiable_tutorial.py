@@ -1,6 +1,7 @@
 """Certified four-step HEMS fixture for the differentiability tutorial."""
 
 config = dict(
+    data_path="hems_differentiable",
     algorithm="differentiable_hems",
     env_name="hems",
     network_name="hems",
@@ -11,13 +12,13 @@ config = dict(
     episode_length=4,
     env_kwargs={"hours": 4, "dt": 1.0},
     profile_data={
-        "path": "../../src/sageflex/data/envs/certified_hems_data",
-        "shared": {
-            "agent": False,
-            "demand": False,
-            "solar": False,
-            "heat_pump": False,
+        # Required: create and verify this package before the tutorial.
+        "assignment": {
+            "agents": "unique",
+            "devices": {"demand": "unique", "solar": "unique", "heat_pump": "unique"},
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     data_storage="memory",
     episodes_per_batch=1,

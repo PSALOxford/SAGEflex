@@ -3,12 +3,41 @@
 from __future__ import annotations
 
 import json
+import math
+from numbers import Real
 from pathlib import Path
 from typing import Any, TypedDict
 
+from .profile_schema import ProfileRequirement, require_assignment_mode
+
 
 MANIFEST_FILENAME = "manifest.json"
-MANIFEST_SCHEMA_VERSION = "0.2.0"
+MANIFEST_SCHEMA_VERSION = "0.3.0"
+
+
+def require_matching_profile_interval(
+    interval_seconds: int,
+    dt_hours: Any,
+) -> None:
+    """Require one profile row to represent one environment transition."""
+    if isinstance(dt_hours, bool) or not isinstance(dt_hours, Real):
+        raise TypeError("Environment dt must be a finite positive real scalar.")
+    dt = float(dt_hours)
+    if not math.isfinite(dt) or dt <= 0.0:
+        raise ValueError("Environment dt must be finite and positive.")
+    environment_interval_seconds = dt * 3600.0
+    tolerance = max(1.0e-9, 8.0 * math.ulp(environment_interval_seconds))
+    if not math.isclose(
+        float(interval_seconds),
+        environment_interval_seconds,
+        rel_tol=0.0,
+        abs_tol=tolerance,
+    ):
+        raise ValueError(
+            f"Profile data interval_seconds={interval_seconds} "
+            f"({interval_seconds / 3600.0:g} h) does not match environment "
+            f"dt={dt:g} h."
+        )
 
 
 class ManifestGroup(TypedDict):
@@ -25,7 +54,74 @@ class DatasetManifest(TypedDict):
     dataset_id: str
     time_column: str
     time_step: int
+    interval_seconds: int
     groups: dict[str, ManifestGroup]
+
+
+def _repository_root(config_path: str | Path | None) -> Path:
+    """Find the SAGEflex checkout that owns the repository data directory."""
+    anchors = []
+    if config_path is not None:
+        anchors.append(Path(config_path).expanduser().resolve())
+    anchors.append(Path(__file__).resolve())
+    for anchor in anchors:
+        start = anchor if anchor.is_dir() else anchor.parent
+        for candidate in (start, *start.parents):
+            if (
+                (candidate / "pyproject.toml").is_file()
+                and (candidate / "src" / "sageflex").is_dir()
+            ):
+                return candidate
+    raise ValueError(
+        "Could not find the SAGEflex repository root. Keep the config inside "
+        "the checkout, or run the command from that checkout."
+    )
+
+
+def require_data_subpath(data_path: Any) -> Path:
+    """Validate the config spelling of one path below repository ``data/``."""
+    if not isinstance(data_path, str) or not data_path.strip():
+        raise TypeError("config.data_path must be a non-empty string.")
+    if data_path != data_path.strip():
+        raise ValueError("config.data_path must not contain surrounding whitespace.")
+    if "\\" in data_path:
+        raise ValueError("config.data_path must use '/' as its path separator.")
+    subpath = Path(data_path)
+    if subpath.is_absolute():
+        raise ValueError(
+            "config.data_path must be a subpath below repository data/, not an "
+            "absolute path."
+        )
+    if not subpath.parts or any(part in {".", ".."} for part in subpath.parts):
+        raise ValueError(
+            "config.data_path must be a direct subpath below repository data/ "
+            "and cannot contain '.' or '..'."
+        )
+    if subpath.parts[0] == "data":
+        suggested = (
+            Path(*subpath.parts[1:]).as_posix()
+            if len(subpath.parts) > 1
+            else "hems"
+        )
+        raise ValueError(
+            "config.data_path is already relative to repository data/; write "
+            f"{suggested!r} instead of {data_path!r}."
+        )
+    return subpath
+
+
+def resolve_config_data_path(
+    data_path: Any,
+    *,
+    config_path: str | Path | None,
+) -> Path:
+    """Resolve a config subpath under the checkout's single ``data/`` root."""
+    subpath = require_data_subpath(data_path)
+    data_root = (_repository_root(config_path) / "data").resolve()
+    dataset_root = (data_root / subpath).resolve()
+    if not dataset_root.is_relative_to(data_root):
+        raise ValueError("config.data_path must remain inside repository data/.")
+    return dataset_root
 
 
 def require_exact_keys(
@@ -65,7 +161,7 @@ def reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
-    """Load and strictly validate one compact v0.2 profile manifest."""
+    """Load and strictly validate one compact v0.3 profile manifest."""
     manifest_path = dataset_root / MANIFEST_FILENAME
     if not manifest_path.is_file():
         raise FileNotFoundError(
@@ -100,7 +196,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
 
     time_axis = require_exact_keys(
         manifest["time_axis"],
-        {"column", "step"},
+        {"column", "step", "interval_seconds"},
         f"{manifest_path} time_axis",
     )
     time_column = require_non_empty_string(
@@ -110,6 +206,15 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
     time_step = time_axis["step"]
     if type(time_step) is not int or time_step <= 0:
         raise TypeError(f"{manifest_path} time_axis.step must be a positive integer.")
+    interval_seconds = time_axis["interval_seconds"]
+    if type(interval_seconds) is not int or interval_seconds <= 0:
+        raise TypeError(
+            f"{manifest_path} time_axis.interval_seconds must be a positive integer."
+        )
+    if interval_seconds > 2**63 - 1:
+        raise ValueError(
+            f"{manifest_path} time_axis.interval_seconds must fit in int64."
+        )
 
     raw_groups = manifest["groups"]
     if not isinstance(raw_groups, dict) or not raw_groups:
@@ -199,18 +304,19 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
         "dataset_id": dataset_id,
         "time_column": time_column,
         "time_step": time_step,
+        "interval_seconds": interval_seconds,
         "groups": groups,
     }
 
 
 def parse_profile_config(
     profile_data: dict[str, Any],
-    required_groups: tuple[str, ...],
-) -> tuple[Path, dict[str, bool]]:
-    """Validate the dataset path and exact per-group sharing choices."""
+    profile_requirements: tuple[ProfileRequirement, ...],
+) -> tuple[Path, dict[str, str], int]:
+    """Validate the dataset path and readable ownership-based assignments."""
     config = require_exact_keys(
         profile_data,
-        {"path", "shared"},
+        {"path", "assignment", "assignment_seed"},
         "config.profile_data",
     )
     configured_path = config["path"]
@@ -223,19 +329,67 @@ def parse_profile_config(
             f"{dataset_root}"
         )
 
-    shared = config["shared"]
-    if not isinstance(shared, dict):
-        raise TypeError("config.profile_data['shared'] must be a dict.")
-    if set(shared) != set(required_groups):
-        missing = sorted(set(required_groups) - set(shared))
-        unused = sorted(set(shared) - set(required_groups))
+    assignment = require_exact_keys(
+        config["assignment"],
+        {"agents", "devices", "network"},
+        "config.profile_data['assignment']",
+    )
+    required_by_owner = {
+        "agents": tuple(
+            requirement.schema.group
+            for requirement in profile_requirements
+            if requirement.target_kind == "agent"
+        ),
+        "devices": tuple(
+            requirement.schema.group
+            for requirement in profile_requirements
+            if requirement.target_kind == "device"
+        ),
+        "network": tuple(
+            requirement.schema.group
+            for requirement in profile_requirements
+            if requirement.target_kind == "network"
+        ),
+    }
+    agent_groups = required_by_owner["agents"]
+    if len(agent_groups) != 1:
         raise ValueError(
-            "config.profile_data['shared'] must match the configured data "
-            f"groups; missing={missing}, unused={unused}."
+            "Profile requirements must contain exactly one agent group."
         )
-    for group_name, is_shared in shared.items():
-        if type(is_shared) is not bool:
+    assignment_by_group = {
+        agent_groups[0]: require_assignment_mode(
+            assignment["agents"],
+            "config.profile_data['assignment']['agents']",
+        )
+    }
+    for owner_key in ("devices", "network"):
+        owner_assignment = assignment[owner_key]
+        if not isinstance(owner_assignment, dict):
             raise TypeError(
-                f"config.profile_data['shared'][{group_name!r}] must be bool."
+                f"config.profile_data['assignment'][{owner_key!r}] must be a dict."
             )
-    return dataset_root, shared
+        required_groups = required_by_owner[owner_key]
+        if set(owner_assignment) != set(required_groups):
+            missing = sorted(set(required_groups) - set(owner_assignment))
+            unused = sorted(set(owner_assignment) - set(required_groups))
+            raise ValueError(
+                f"config.profile_data['assignment'][{owner_key!r}] must match "
+                f"the configured groups; missing={missing}, unused={unused}."
+            )
+        assignment_by_group.update(
+            {
+                group_name: require_assignment_mode(
+                    mode,
+                    "config.profile_data['assignment']"
+                    f"[{owner_key!r}][{group_name!r}]",
+                )
+                for group_name, mode in owner_assignment.items()
+            }
+        )
+
+    assignment_seed = config["assignment_seed"]
+    if type(assignment_seed) is not int or assignment_seed < 0:
+        raise ValueError(
+            "config.profile_data['assignment_seed'] must be a non-negative int."
+        )
+    return dataset_root, assignment_by_group, assignment_seed

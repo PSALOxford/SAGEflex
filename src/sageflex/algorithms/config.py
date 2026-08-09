@@ -13,6 +13,13 @@ class BaseTrainingConfig:
     from this value.
     """
 
+    data_path: str | None = None
+    """Required package subpath below the repository ``data/`` directory.
+
+    For example, ``"hems"`` resolves to ``<repository>/data/hems``. Absolute
+    paths, ``data/`` prefixes, and parent traversal are not accepted.
+    """
+
     num_agents: int = 0
     """Number of agents. Derived automatically from the length of
     ``agent_configs`` by the config loader; does not need to be set explicitly."""
@@ -69,7 +76,7 @@ class BaseTrainingConfig:
     """Environment RNG seeds averaged on the same fixed validation timeline."""
 
     constraint_regime: str | None = None
-    """Explicit RL constraint protocol: ``"soft"`` or ``"hard"``."""
+    """RL constraint protocol derived from the selected algorithm."""
 
     feasibility_tolerance: float | None = None
     """Maximum validation violation accepted by hard-constrained RL."""
@@ -120,8 +127,11 @@ class BaseTrainingConfig:
     include an ``agent_name`` and a ``devices`` list. See :doc:`/training` for
     the full device schema."""
 
-    profile_data: dict = field(default_factory=dict)
-    """Dataset directory and per-group sharing policy for compact profile data."""
+    profile_data: dict | None = None
+    """Required profile assignments and their static assignment seed.
+
+    The initialized package location is the separate top-level ``data_path``.
+    """
 
     data_storage: str = "auto"
     """Compact data backing: ``"auto"``, ``"memory"``, or ``"disk"``."""

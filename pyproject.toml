@@ -19,6 +19,7 @@ dependencies = [
     "optax>=0.2.1",
     "pandas>=2.3.3",
     "platformdirs>=4.3",
+    "rich>=14.0",
     "scipy>=1.16.2",
     "grain>=0.2.16",
 ]

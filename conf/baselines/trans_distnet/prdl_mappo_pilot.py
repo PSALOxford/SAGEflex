@@ -17,9 +17,9 @@ SCIENCE_INTENT = {
 
 
 config = dict(
+    data_path="trans_distnet",
     algorithm="prdl-mappo",
     critic_input_mode="global_state_plus_local",
-    constraint_regime="hard",
     feasibility_tolerance=1e-3,
     env_name="trans_distnet",
     network_name="ieee13",
@@ -31,13 +31,13 @@ config = dict(
     validation_seeds=(271828, 161803, 577215),
     episode_length=96,
     profile_data={
-        "path": "../../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
-            "heat_pump": True,
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "shared",
+            "devices": {"demand": "shared", "solar": "shared", "heat_pump": "shared"},
+            "network": {"distribution_demand": "shared", "transmission_demand": "shared"},
         },
+        "assignment_seed": 42,
     },
     data_storage="auto",
     learning_rate=1e-3,

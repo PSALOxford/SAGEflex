@@ -13,6 +13,7 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pytest
 
 from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
 from sageflex.data.providers import GrainEpisodeProvider
@@ -212,9 +213,13 @@ def _write_dataset(
         }
     ).to_csv(root / "profiled_load.csv", index=False)
     manifest = {
-        "schema_version": "0.2.0",
+        "schema_version": "0.3.0",
         "dataset_id": "profiled-load-physics",
-        "time_axis": {"column": "time_idx", "step": 1},
+        "time_axis": {
+            "column": "time_idx",
+            "step": 1,
+            "interval_seconds": 3600,
+        },
         "groups": {
             "agent": {
                 "file": "agent.csv",
@@ -233,7 +238,12 @@ def _write_dataset(
     (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return {
         "path": root,
-        "shared": {"agent": True, "profiled_load": True},
+        "assignment": {
+            "agents": "shared",
+            "devices": {"profiled_load": "shared"},
+            "network": {},
+        },
+        "assignment_seed": 7,
     }
 
 
@@ -315,6 +325,45 @@ def test_profile_backed_device_changes_physics_without_core_edits(
         assert float(
             next_state.profile_values["profiled_load"]["availability"][0]
         ) == 0.5
+    finally:
+        provider.close()
+
+
+def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
+    agent_configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {
+                    "type": "profiled_load",
+                    "device_name": "flexible_load",
+                    "rated_power_kW": 4.0,
+                }
+            ],
+        }
+    ]
+    device_specs = (*DEFAULT_ENV_LOGIC.device_specs, PROFILED_LOAD_SPEC)
+    provider = GrainEpisodeProvider(
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(
+            agent_configs,
+            device_specs,
+        ),
+        profile_data=_write_dataset(tmp_path),
+        episode_length=2,
+        episodes_per_batch=1,
+        test_prop=0.0,
+        data_storage="memory",
+    )
+    try:
+        with pytest.raises(ValueError, match="interval_seconds=3600.*dt=0.5 h"):
+            HEMS(
+                agent_configs=agent_configs,
+                hours=1,
+                dt=0.5,
+                episode_provider=provider,
+                env_logic=replace(DEFAULT_ENV_LOGIC, device_specs=device_specs),
+            )
     finally:
         provider.close()
 

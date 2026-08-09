@@ -116,9 +116,13 @@ def _write_manifest(
 ) -> dict:
     group_columns = groups or GROUP_COLUMNS
     manifest = {
-        "schema_version": "0.2.0",
+        "schema_version": "0.3.0",
         "dataset_id": "test-profiles",
-        "time_axis": {"column": "time_idx", "step": time_step},
+        "time_axis": {
+            "column": "time_idx",
+            "step": time_step,
+            "interval_seconds": 900,
+        },
         "groups": {
             group_name: {
                 "file": f"{group_name}.csv",
@@ -153,12 +157,16 @@ def _write_dataset(tmp_path: Path) -> dict[str, object]:
     _write_manifest(tmp_path)
     return {
         "path": tmp_path,
-        "shared": {
-            "agent": False,
-            "demand": False,
-            "solar": True,
-            "heat_pump": True,
+        "assignment": {
+            "agents": "unique",
+            "devices": {
+                "demand": "unique",
+                "solar": "shared",
+                "heat_pump": "shared",
+            },
+            "network": {},
         },
+        "assignment_seed": 7,
     }
 
 
@@ -267,7 +275,7 @@ def test_load_profile_data_keeps_compact_groups_and_static_layouts(
 
 def test_shared_group_uses_one_compact_source(tmp_path: Path) -> None:
     profile_data = _write_dataset(tmp_path)
-    profile_data["shared"]["agent"] = True
+    profile_data["assignment"]["agents"] = "shared"
 
     _, signals, _, agent_layout, _, assignments, _ = load_profile_data(
         agent_configs=_agents(),
@@ -347,8 +355,8 @@ def test_manifest_rejects_duplicate_json_keys(tmp_path: Path) -> None:
     profile_data = _write_dataset(tmp_path)
     manifest_path = tmp_path / "manifest.json"
     manifest_text = manifest_path.read_text(encoding="utf-8").replace(
-        '"schema_version": "0.2.0",',
-        '"schema_version": "0.2.0", "schema_version": "0.2.0",',
+        '"schema_version": "0.3.0",',
+        '"schema_version": "0.3.0", "schema_version": "0.3.0",',
         1,
     )
     manifest_path.write_text(manifest_text, encoding="utf-8")
@@ -367,12 +375,16 @@ def test_manifest_is_required(tmp_path: Path) -> None:
             agent_configs=_agents(),
             profile_data={
                 "path": tmp_path,
-                "shared": {
-                    "agent": False,
-                    "demand": False,
-                    "solar": False,
-                    "heat_pump": False,
+                "assignment": {
+                    "agents": "unique",
+                    "devices": {
+                        "demand": "unique",
+                        "solar": "unique",
+                        "heat_pump": "unique",
+                    },
+                    "network": {},
                 },
+                "assignment_seed": 7,
             },
             profile_requirements=_requirements(),
         )
@@ -382,6 +394,7 @@ def test_manifest_is_required(tmp_path: Path) -> None:
     ("mutation", "message"),
     [
         ("schema_version", "schema_version must be"),
+        ("invalid_interval", "interval_seconds must be a positive integer"),
         ("unknown_key", "invalid keys"),
         ("absolute_file", "must be relative"),
         ("duplicate_column", "same CSV column"),
@@ -398,7 +411,9 @@ def test_manifest_contract_is_strict(
     manifest_path = tmp_path / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if mutation == "schema_version":
-        manifest["schema_version"] = "0.1.0"
+        manifest["schema_version"] = "0.2.0"
+    elif mutation == "invalid_interval":
+        manifest["time_axis"]["interval_seconds"] = 0
     elif mutation == "unknown_key":
         manifest["preprocessing"] = []
     elif mutation == "absolute_file":
@@ -654,7 +669,7 @@ def test_group_timeline_must_match_agent_timeline(tmp_path: Path) -> None:
         ("extra_key", ValueError, "invalid keys"),
         ("missing_group", ValueError, "missing=.*solar"),
         ("unused_group", ValueError, "unused=.*battery"),
-        ("non_bool", TypeError, "must be bool"),
+        ("invalid_mode", ValueError, "must be one of"),
     ],
 )
 def test_profile_config_is_strict(
@@ -667,11 +682,11 @@ def test_profile_config_is_strict(
     if mutation == "extra_key":
         profile_data["mode"] = "unused"
     elif mutation == "missing_group":
-        del profile_data["shared"]["solar"]
+        del profile_data["assignment"]["devices"]["solar"]
     elif mutation == "unused_group":
-        profile_data["shared"]["battery"] = False
+        profile_data["assignment"]["devices"]["battery"] = "shared"
     else:
-        profile_data["shared"]["demand"] = 1
+        profile_data["assignment"]["devices"]["demand"] = "sometimes"
 
     with pytest.raises(error_type, match=message):
         load_profile_data(

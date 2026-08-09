@@ -66,7 +66,7 @@ IPPO_CAPABILITIES = AlgorithmCapabilities(
     action_rank=1,
     homogeneous_observations=False,
     homogeneous_actions=False,
-    constraint_regimes=("soft",),
+    constraint_regime="soft",
     # Each update fresh-resets its scenario, so a published episode return is
     # only meaningful when the rollout spans the whole episode.
     requires_full_episode_updates=True,
@@ -78,7 +78,7 @@ PRDL_IPPO_CAPABILITIES = AlgorithmCapabilities(
     action_rank=1,
     homogeneous_observations=False,
     homogeneous_actions=False,
-    constraint_regimes=("hard",),
+    constraint_regime="hard",
     requires_full_episode_updates=True,
 )
 

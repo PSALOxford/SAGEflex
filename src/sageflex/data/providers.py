@@ -239,6 +239,8 @@ class BaseEpisodeProvider:
     profile_plan: ResolvedProfilePlan
     passive_net_max_abs_by_agent: chex.Array  # float32 (A,)
     tariff_max_abs_by_agent: chex.Array  # float32 (A,)
+    # ``None`` is reserved for synthetic/custom providers without a manifest.
+    interval_seconds: int | None = None
 
     def __init__(
         self,
@@ -439,6 +441,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             "dataset_identity"
         ]
         self.dataset_manifest_step = cached_profiles["manifest_step"]
+        self.interval_seconds = cached_profiles["interval_seconds"]
         self._signal_data = loaded_signal_data
         flat_devices = flatten_config_devices(agent_configs)
         self.agent_signature = tuple(

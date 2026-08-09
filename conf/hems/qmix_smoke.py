@@ -4,7 +4,21 @@ from qmix import config as full_config
 
 
 config = {
+    "data_path": "hems",
     **full_config,
+    "profile_data": {
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "shared",
+            "devices": {
+                "demand": "shared",
+                "solar": "shared",
+                "heat_pump": "shared",
+            },
+            "network": {},
+        },
+        "assignment_seed": 42,
+    },
     "selection_strategy": "final",
     "validation_seeds": (),
     "validation_prop": 0.0,

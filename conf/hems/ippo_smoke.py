@@ -1,8 +1,8 @@
 """Minimal IPPO smoke config for grouped-agent HEMS training in CI."""
 
 config = dict(
+    data_path="hems",
     algorithm="ippo",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="discrete",
@@ -13,13 +13,13 @@ config = dict(
     episode_length=4,
     env_kwargs={"hours": 1, "dt": 0.25},
     profile_data={
-        "path": "../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
-            "heat_pump": True,
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "shared",
+            "devices": {"demand": "shared", "solar": "shared", "heat_pump": "shared"},
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     learning_rate=3e-4,
     episodes_per_batch=1,

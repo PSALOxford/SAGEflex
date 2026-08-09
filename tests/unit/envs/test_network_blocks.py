@@ -54,6 +54,7 @@ class LossyCopperNetwork:
     substation_reverse_cap_kW: float = struct.field(
         pytree_node=False, default=8.0
     )
+    profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @property
     def injection_component_abs_limit(self) -> np.float32:
@@ -89,7 +90,8 @@ class LossyCopperNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(self, state, p_kW, q_kVAr) -> NetworkStep:
+    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
+        del profile_values
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
@@ -165,8 +167,8 @@ class PythonOutputBoundCopperNetwork(LossyCopperNetwork):
 class FailedCopperNetwork(LossyCopperNetwork):
     """Finite failed solve used to verify the declared failure policy."""
 
-    def step(self, state, p_kW, q_kVAr) -> NetworkStep:
-        step = super().step(state, p_kW, q_kVAr)
+    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
+        step = super().step(state, p_kW, q_kVAr, profile_values)
         return step.replace(
             status=SolverStatus(
                 converged=jnp.asarray(False, dtype=jnp.bool_),
@@ -182,8 +184,8 @@ class MalformedCopperNetwork(LossyCopperNetwork):
 
     fault: str = struct.field(pytree_node=False, default="return_type")
 
-    def step(self, state, p_kW, q_kVAr):
-        result = super().step(state, p_kW, q_kVAr)
+    def step(self, state, p_kW, q_kVAr, profile_values=None):
+        result = super().step(state, p_kW, q_kVAr, profile_values)
         if self.fault == "return_type":
             return (result,)
         if self.fault == "status_type":
@@ -225,8 +227,8 @@ class MalformedCopperNetwork(LossyCopperNetwork):
 class FixedMeasurementDistributionNetwork(DistributionNetwork):
     """Distribution subclass proving visualisation reuses the selected network."""
 
-    def step(self, state, p_kW, q_kVAr) -> NetworkStep:
-        step = super().step(state, p_kW, q_kVAr)
+    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
+        step = super().step(state, p_kW, q_kVAr, profile_values)
         measurements = step.measurements
         return step.replace(
             measurements=DistributionMeasurements(
@@ -247,8 +249,8 @@ class FixedMeasurementDistributionNetwork(DistributionNetwork):
 class OutOfDomainDistributionNetwork(DistributionNetwork):
     """Network block that lies about an out-of-domain measurement being successful."""
 
-    def step(self, state, p_kW, q_kVAr) -> NetworkStep:
-        step = super().step(state, p_kW, q_kVAr)
+    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
+        step = super().step(state, p_kW, q_kVAr, profile_values)
         maximum = jnp.asarray(np.finfo(np.float32).max, dtype=jnp.float32)
         measurements = step.measurements
         return step.replace(
@@ -302,6 +304,7 @@ class CounterDistributionNetwork:
     """Minimal stateful distribution network for coupled scan regression."""
 
     meter_to_bus: chex.Array  # int32 (A,)
+    profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @property
     def injection_component_abs_limit(self) -> np.float32:
@@ -324,7 +327,8 @@ class CounterDistributionNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(self, state, p_kW, q_kVAr) -> NetworkStep:
+    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
+        del profile_values
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
@@ -356,8 +360,18 @@ class FixedTransmissionCore:
     p_inj_base: chex.Array  # float32 (N_bus,)
     branch_from: chex.Array  # int32 (N_line,)
 
-    def step(self, distribution_slack_p_kW, *, num_iterations):
-        del distribution_slack_p_kW
+    fixed_demand_indices: chex.Array = struct.field(
+        default_factory=lambda: jnp.zeros((0,), dtype=jnp.int32)
+    )
+
+    def step(
+        self,
+        distribution_slack_p_kW,
+        fixed_demand_scale=None,
+        *,
+        num_iterations,
+    ):
+        del distribution_slack_p_kW, fixed_demand_scale
         return TransmissionSolve(
             bus_voltage_pu=jnp.ones_like(self.p_inj_base),
             bus_angle_rad=jnp.zeros_like(self.p_inj_base),
@@ -605,7 +619,11 @@ def _one_step_distribution_env(
             v_min=v_min,
             v_max=v_max,
         ),
-        episode_provider=_provider_for(configs, episode_length=1),
+        episode_provider=_provider_for(
+            configs,
+            episode_length=1,
+            network_requirements=network.profile_requirements,
+        ),
         network=network,
     )
 
@@ -989,7 +1007,10 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
         dt=1.0,
         network_name="ieee13",
         env_params=DistNetEnvParams(capacity_scaler=1.0),
-        episode_provider=_provider_for(configs),
+        episode_provider=_provider_for(
+            configs,
+            network_requirements=network.profile_requirements,
+        ),
         network=network,
     )
     def zero_action(time_step, state, key):

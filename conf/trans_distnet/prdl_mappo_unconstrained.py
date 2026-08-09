@@ -12,6 +12,23 @@ network_constraint_names = (
 )
 
 config = deepcopy(constrained_config)
+config["data_path"] = "trans_distnet"
+config["profile_data"] = {
+    # Required: create and verify this package before training.
+    "assignment": {
+        "agents": "shared",
+        "devices": {
+            "demand": "shared",
+            "solar": "shared",
+            "heat_pump": "shared",
+        },
+        "network": {
+            "distribution_demand": "shared",
+            "transmission_demand": "shared",
+        },
+    },
+    "assignment_seed": 42,
+}
 config["run_name"] = "network_unconstrained"
 config["constraint_lrs"] = dict(constrained_config["constraint_lrs"])
 for name in network_constraint_names:

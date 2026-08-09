@@ -30,7 +30,7 @@ AGENT_DATA_GROUP = "agent"
 
 # Every compact leaf is a float32 array with shape (P_group, L).
 CompactProfileData: TypeAlias = dict[str, dict[str, np.ndarray]]
-DataAssignment: TypeAlias = dict[str, str | int | bool | Path]
+DataAssignment: TypeAlias = dict[str, str | int | Path]
 LoadedProfileData: TypeAlias = tuple[
     np.ndarray,  # int64 (L,) shared timeline
     CompactProfileData,
@@ -126,7 +126,7 @@ def _load_profile_csv(
     time_column: str,
     time_step: int,
     num_targets: int,
-    shared: bool,
+    assignment_mode: str,
     signals: tuple[ProfileSignal, ...],
 ) -> tuple[
     np.ndarray,
@@ -253,15 +253,17 @@ def _load_profile_csv(
     frame[value_columns] = numeric_signals_f32
 
     dataset_ids = sorted(frame[id_column].unique().tolist())
-    if shared:
+    if assignment_mode == "shared":
         source_ids = (dataset_ids[0],)
-    else:
+    elif assignment_mode == "unique":
         if len(dataset_ids) < num_targets:
             raise ValueError(
                 f"{group_name} config requires {num_targets} IDs, but dataset "
                 f"{path} contains {len(dataset_ids)}."
             )
         source_ids = tuple(dataset_ids[:num_targets])
+    else:
+        source_ids = tuple(dataset_ids)
     selected_rows = frame[frame[id_column].isin(source_ids)]
     grouped_rows = {
         str(source_id): rows.sort_values(time_column)
@@ -313,7 +315,8 @@ def prepare_profile_loading(
     list[dict[str, str | int]],
     tuple[ProfileRequirement, ...],
     Path,
-    dict[str, bool],
+    dict[str, str],
+    int,
     DatasetManifest,
 ]:
     """Validate the config and manifest without reading profile CSV rows."""
@@ -336,7 +339,10 @@ def prepare_profile_loading(
     required_groups = tuple(
         requirement.schema.group for requirement in profile_requirements
     )
-    dataset_root, shared = parse_profile_config(profile_data, required_groups)
+    dataset_root, assignment, assignment_seed = parse_profile_config(
+        profile_data,
+        profile_requirements,
+    )
     manifest = load_profile_manifest(dataset_root)
 
     missing_groups = sorted(set(required_groups) - set(manifest["groups"]))
@@ -377,7 +383,8 @@ def prepare_profile_loading(
         flat_devices,
         profile_requirements,
         dataset_root,
-        shared,
+        assignment,
+        assignment_seed,
         manifest,
     )
 
@@ -386,7 +393,6 @@ def build_profile_layouts(
     *,
     profile_plan: ResolvedProfilePlan,
     manifest: DatasetManifest,
-    shared: dict[str, bool],
 ) -> tuple[
     AgentLayout,
     dict[str, DeviceLayout],
@@ -404,25 +410,44 @@ def build_profile_layouts(
     assignments: list[DataAssignment] = [
         {
             "target_kind": AGENT_DATA_GROUP,
+            "profile_group": AGENT_DATA_GROUP,
             "target_index": target.target_index,
             "agent_name": target.agent_name,
             "source_id": agent_plan.source_ids[
                 int(agent_plan.source_rows[target_position])
             ],
             "path": agent_group["path"],
-            "shared": shared[AGENT_DATA_GROUP],
+            "assignment_mode": agent_plan.assignment_mode,
         }
         for target_position, target in enumerate(agent_plan.requirement.targets)
     ]
 
     device_layouts: dict[str, DeviceLayout] = {}
     for group_plan in profile_plan.groups[1:]:
-        if group_plan.requirement.target_kind != "device":
-            raise ValueError(
-                f"Profile group {group_plan.group!r} after 'agent' must target devices."
-            )
         group_name = group_plan.group
         group = manifest["groups"][group_name]
+        if group_plan.requirement.target_kind == "network":
+            assignments.extend(
+                {
+                    "target_kind": "network",
+                    "profile_group": group_name,
+                    "target_index": target.target_index,
+                    "network_target_name": target.network_target_name or "",
+                    "source_id": group_plan.source_ids[
+                        int(group_plan.source_rows[target_position])
+                    ],
+                    "path": group["path"],
+                    "assignment_mode": group_plan.assignment_mode,
+                }
+                for target_position, target in enumerate(
+                    group_plan.requirement.targets
+                )
+            )
+            continue
+        if group_plan.requirement.target_kind != "device":
+            raise ValueError(
+                f"Profile group {group_name!r} must target devices or network loads."
+            )
         device_layouts[group_name] = {
             "device_indices": group_plan.target_indices,
             "agent_indices": group_plan.owner_indices,
@@ -433,6 +458,7 @@ def build_profile_layouts(
         assignments.extend(
             {
                 "target_kind": "device",
+                "profile_group": group_name,
                 "target_index": target.target_index,
                 "agent_name": target.agent_name,
                 "device_name": target.device_name,
@@ -441,7 +467,7 @@ def build_profile_layouts(
                     int(group_plan.source_rows[target_position])
                 ],
                 "path": group["path"],
-                "shared": shared[group_name],
+                "assignment_mode": group_plan.assignment_mode,
             }
             for target_position, target in enumerate(
                 group_plan.requirement.targets
@@ -467,7 +493,8 @@ def load_profile_data(
         flat_devices,
         requirements,
         _,
-        shared,
+        assignment,
+        assignment_seed,
         manifest,
     ) = prepare_profile_loading(
         agent_configs=agent_configs,
@@ -487,7 +514,7 @@ def load_profile_data(
             time_column=manifest["time_column"],
             time_step=manifest["time_step"],
             num_targets=len(requirement.targets),
-            shared=shared[group_name],
+            assignment_mode=assignment[group_name],
             signals=requirement.schema.signals,
         )
         if shared_timeline is None:
@@ -504,13 +531,13 @@ def load_profile_data(
     profile_plan = resolve_profile_plan(
         requirements,
         source_ids_by_group=source_ids_by_group,
-        shared_by_group=shared,
+        assignment_by_group=assignment,
+        assignment_seed=assignment_seed,
     )
     validate_scaled_profile_values(compact_signals, profile_plan)
     agent_layout, device_layouts, assignments = build_profile_layouts(
         profile_plan=profile_plan,
         manifest=manifest,
-        shared=shared,
     )
     return (
         shared_timeline,
@@ -558,7 +585,7 @@ def validate_scaled_profile_maxima(
 
 
 def format_data_assignments(assignments: list[DataAssignment]) -> str:
-    """Format agent and device source mappings for startup logs."""
+    """Format static agent, device, and network source mappings."""
     lines: list[str] = []
     agent_assignments = [
         assignment
@@ -566,8 +593,10 @@ def format_data_assignments(assignments: list[DataAssignment]) -> str:
         if assignment["target_kind"] == AGENT_DATA_GROUP
     ]
     first_agent = agent_assignments[0]
-    shared_suffix = " [shared]" if first_agent["shared"] else ""
-    lines.append(f"agent data: {first_agent['path']}{shared_suffix}")
+    lines.append(
+        f"agent data: {first_agent['path']} "
+        f"[{first_agent['assignment_mode']}]"
+    )
     for assignment in agent_assignments:
         lines.append(
             f"  {assignment['agent_name']} -> {assignment['source_id']}"
@@ -585,12 +614,36 @@ def format_data_assignments(assignments: list[DataAssignment]) -> str:
             if assignment.get("device_type") == group_name
         ]
         first = group_assignments[0]
-        shared_suffix = " [shared]" if first["shared"] else ""
-        lines.append(f"{group_name} data: {first['path']}{shared_suffix}")
+        lines.append(
+            f"{group_name} data: {first['path']} "
+            f"[{first['assignment_mode']}]"
+        )
         for assignment in group_assignments:
             lines.append(
                 f"  {assignment['agent_name']}/{assignment['device_name']} "
                 f"-> {assignment['source_id']}"
+            )
+
+    network_group_order = dict.fromkeys(
+        str(assignment["profile_group"])
+        for assignment in assignments
+        if assignment["target_kind"] == "network"
+    )
+    for group_name in network_group_order:
+        network_assignments = [
+            assignment
+            for assignment in assignments
+            if assignment.get("profile_group") == group_name
+        ]
+        first = network_assignments[0]
+        lines.append(
+            f"{group_name} data: {first['path']} "
+            f"[{first['assignment_mode']}]"
+        )
+        for assignment in network_assignments:
+            lines.append(
+                f"  {assignment['network_target_name']} -> "
+                f"{assignment['source_id']}"
             )
 
     return "\n".join(lines)

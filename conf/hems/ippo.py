@@ -1,8 +1,10 @@
 """Compact IPPO config for the grouped-agent HEMS environment."""
 
 config = dict(
+    # Required subpath below repository data/. Examples: "hems" or
+    # "case-studies/hems". Run `sageflex init-data --config <this file>`.
+    data_path="test",
     algorithm="ippo",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="discrete",  # 'continuous' or 'discrete'
@@ -15,13 +17,14 @@ config = dict(
     validation_seeds=(101, 202, 303),
     episode_length=96,
     profile_data={
-        "path": "../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
-            "heat_pump": True,
+        # Assignment options are "shared", "unique", or
+        # "sample_with_replacement". One assignment is fixed for the run.
+        "assignment": {
+            "agents": "shared",
+            "devices": {"demand": "shared", "solar": "shared", "heat_pump": "shared"},
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     learning_rate=3e-4,
     episodes_per_batch=500,
@@ -131,3 +134,14 @@ config = dict(
         ),
     ],
 )
+
+# Quick editing guide -------------------------------------------------------
+# data_path: "hems" -> <repository>/data/hems
+#            "case-studies/hems" -> <repository>/data/case-studies/hems
+# action_type: "continuous" or "discrete"; discrete also uses action_nbins.
+# assignment: "shared", "unique", or "sample_with_replacement" per group.
+# data_storage: "auto", "memory", or "disk".
+# selection_strategy: "validation" selects the best checkpoint; "final" uses
+# the last checkpoint and requires validation_prop=0 and validation_seeds=().
+# tracking_mode: "disabled", "offline", or "online". Offline/online also
+# require tracking_entity. The algorithm name automatically selects "soft".

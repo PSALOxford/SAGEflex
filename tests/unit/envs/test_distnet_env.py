@@ -177,7 +177,8 @@ class _TrackingNormalizationProvider(_ArrayEpisodeProvider):
         self.profile_plan = resolve_profile_plan(
             profile_requirements,
             source_ids_by_group={"agent": self.agent_layout["source_ids"]},
-            shared_by_group={"agent": False},
+            assignment_by_group={"agent": "unique"},
+            assignment_seed=0,
         )
         self.normalization_splits: list[str | None] = []
 
@@ -269,9 +270,10 @@ def _provider_for(
     provider.profile_plan = resolve_profile_plan(
         requirements,
         source_ids_by_group=source_ids,
-        shared_by_group={
-            requirement.schema.group: False for requirement in requirements
+        assignment_by_group={
+            requirement.schema.group: "unique" for requirement in requirements
         },
+        assignment_seed=0,
     )
     return provider
 

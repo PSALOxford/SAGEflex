@@ -13,6 +13,7 @@ from .api import (
     SolverStatus,
     StatelessNetworkState,
 )
+from ..types import ProfileValues
 from ..tools.network_validation import (
     require_non_negative_float,
     require_positive_integer,
@@ -32,6 +33,7 @@ class CopperPlateNetwork:
     num_meters: int = struct.field(pytree_node=False)
     substation_cap_kW: float = struct.field(pytree_node=False)
     substation_reverse_cap_kW: float = struct.field(pytree_node=False)
+    profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @classmethod
     def create(
@@ -90,8 +92,10 @@ class CopperPlateNetwork:
         state: StatelessNetworkState,
         p_kW: chex.Array,
         q_kVAr: chex.Array,
+        profile_values: ProfileValues | None = None,
     ) -> NetworkStep:
         """Aggregate float32 ``(A,)`` meter injections without padding."""
+        del profile_values
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, self.num_meters
         )

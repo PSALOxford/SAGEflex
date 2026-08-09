@@ -328,6 +328,7 @@ class SAGEflexBase(EnvironmentBuilder):
             state.network_state,
             agent_metrics.net_load.astype(jnp.float32),
             meter_q_kVAr,
+            state.profile_values,
         )
         self._validate_physical_network_step(state.network_state, network_step)
         output_domain_valid = jnp.logical_and(

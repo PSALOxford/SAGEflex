@@ -47,6 +47,7 @@ _RUNNER_OWNED_FIELDS = {
     "seed",
     "selection_strategy",
     "source_path",
+    "data_path",
 }
 _PARENT_DATA_FIELDS = {
     "episode_length",
@@ -69,7 +70,7 @@ _FAIRNESS_AND_OPERATIONAL_FIELDS = {
 
 
 def load_sweep_spec(path: str | Path) -> SweepSpec:
-    """Load one explicit ``sweep`` object from a Python source file."""
+    """Load a sweep and derive its selection protocol from the base algorithm."""
     source = Path(path).resolve()
     spec = importlib.util.spec_from_file_location("sageflex_sweep_spec", source)
     if spec is None or spec.loader is None:
@@ -79,10 +80,32 @@ def load_sweep_spec(path: str | Path) -> SweepSpec:
     sweep = getattr(module, "sweep", None)
     if type(sweep) is not SweepSpec:
         raise TypeError("Sweep files must define exactly one SweepSpec named 'sweep'.")
+    if (
+        sweep.constraint_regime is not None
+        or sweep.feasibility_tolerance is not None
+    ):
+        raise ValueError(
+            "SweepSpec constraint_regime and feasibility_tolerance are derived "
+            "from its base config; remove them from the sweep file."
+        )
     base = Path(sweep.base_config_path)
     if not base.is_absolute():
-        sweep = replace(sweep, base_config_path=str((source.parent / base).resolve()))
-    return sweep
+        base = (source.parent / base).resolve()
+    else:
+        base = base.resolve()
+    from sageflex.utils.config_loader import load_config
+
+    base_config = load_config(str(base))
+    if base_config.constraint_regime not in ("soft", "hard"):
+        raise ValueError(
+            f"Algorithm {base_config.algorithm!r} has no sweep constraint regime."
+        )
+    return replace(
+        sweep,
+        base_config_path=str(base),
+        constraint_regime=base_config.constraint_regime,
+        feasibility_tolerance=base_config.feasibility_tolerance,
+    )
 
 
 def run_sweep_file(
@@ -595,9 +618,6 @@ def _write_generated_config(
     for path, _ in assignments:
         _validate_override_path(path, raw_config, loaded)
 
-    base_data_path = Path(loaded.profile_data["path"])
-    if not base_data_path.is_absolute():
-        base_data_path = (base_config_path.parent / base_data_path).resolve()
     child_key = fingerprint_json(
         {"overrides": dict(overrides), "seed": seed}
     )[:16]
@@ -616,7 +636,6 @@ def _write_generated_config(
     lines.extend(_assignment_line(path, value) for path, value in assignments)
     lines.extend(
         (
-            f"config['profile_data']['path'] = {str(base_data_path)!r}",
             f"config['seed'] = {seed!r}",
             *(
                 (
@@ -1024,32 +1043,50 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         load_cached_profile_data,
         portable_dataset_identity,
     )
+    from sageflex.data.profile_manifest import require_matching_profile_interval
+    from sageflex.data.profile_manifest import resolve_config_data_path
     from sageflex.data.profile_source import prepare_profile_loading
+    from sageflex.data.setup import require_verified_data
     from sageflex.data.providers import BaseEpisodeProvider
     from sageflex.envs.device_catalog import build_profile_requirements
-    from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
+    from sageflex.envs.networks.profiles import build_network_profile_requirements
+    from sageflex.envs.tools.registry import resolve_env_specs
 
     profile_data = dict(config.profile_data)
-    dataset_root = Path(profile_data["path"])
-    if not dataset_root.is_absolute():
-        dataset_root = (config_path.parent / dataset_root).resolve()
+    dataset_root = resolve_config_data_path(
+        config.data_path,
+        config_path=config_path,
+    )
     profile_data["path"] = str(dataset_root)
-    env_logic = config.env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
-    requirements = build_profile_requirements(
-        config.agent_configs,
-        env_logic.device_specs,
-        env_logic.agent_spec,
+    agent_spec, device_specs = resolve_env_specs(config)
+    requirements = (
+        *build_profile_requirements(
+            config.agent_configs,
+            device_specs,
+            agent_spec,
+        ),
+        *build_network_profile_requirements(config),
+    )
+    require_verified_data(
+        dataset_root,
+        requirements,
+        config_path=config_path,
     )
     (
         _,
         requirements,
         dataset_root,
         _,
+        _,
         manifest,
     ) = prepare_profile_loading(
         agent_configs=config.agent_configs,
         profile_data=profile_data,
         profile_requirements=requirements,
+    )
+    require_matching_profile_interval(
+        manifest["interval_seconds"],
+        config.env_kwargs.get("dt", 0.25),
     )
     cached = load_cached_profile_data(
         agent_configs=config.agent_configs,

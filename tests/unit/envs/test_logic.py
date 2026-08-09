@@ -394,9 +394,10 @@ def _install_profile_plan(
     provider.profile_plan = resolve_profile_plan(
         requirements,
         source_ids_by_group=source_ids,
-        shared_by_group={
-            requirement.schema.group: False for requirement in requirements
+        assignment_by_group={
+            requirement.schema.group: "unique" for requirement in requirements
         },
+        assignment_seed=0,
     )
 
 

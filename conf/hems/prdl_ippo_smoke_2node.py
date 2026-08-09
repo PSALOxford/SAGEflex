@@ -1,8 +1,8 @@
-"""Minimal mixed-device primal-dual IPPO smoke config for example_device_data."""
+"""Minimal primal-dual IPPO smoke config for initialized HEMS data."""
 
 config = dict(
+    data_path="hems",
     algorithm="prdl-ippo",
-    constraint_regime="hard",
     feasibility_tolerance=1e-3,
     env_name="hems",
     network_name="hems",
@@ -14,13 +14,13 @@ config = dict(
     episode_length=96,
     data_storage="disk",
     profile_data={
-        "path": "../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": False,
-            "demand": False,
-            "solar": False,
-            "heat_pump": False,
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "unique",
+            "devices": {"demand": "unique", "solar": "unique", "heat_pump": "unique"},
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     learning_rate=3e-4,
     episodes_per_batch=1,

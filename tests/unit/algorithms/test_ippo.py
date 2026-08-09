@@ -74,24 +74,32 @@ def _agent_configs():
 def _profile_data():
     return {
         "path": EXAMPLE_DEVICE_DATA,
-        "shared": {
-            "agent": False,
-            "demand": False,
-            "solar": False,
-            "heat_pump": False,
+        "assignment": {
+            "agents": "unique",
+            "devices": {
+                "demand": "unique",
+                "solar": "unique",
+                "heat_pump": "unique",
+            },
+            "network": {},
         },
+        "assignment_seed": 42,
     }
 
 
 def _shared_profile_data():
     return {
         "path": EXAMPLE_DEVICE_DATA,
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
-            "heat_pump": True,
+        "assignment": {
+            "agents": "shared",
+            "devices": {
+                "demand": "shared",
+                "solar": "shared",
+                "heat_pump": "shared",
+            },
+            "network": {},
         },
+        "assignment_seed": 42,
     }
 
 

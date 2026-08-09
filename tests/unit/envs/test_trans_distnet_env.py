@@ -83,10 +83,11 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
                     for group_name, layout in self.device_layouts.items()
                 },
             },
-            shared_by_group={
-                requirement.schema.group: False
+            assignment_by_group={
+                requirement.schema.group: "unique"
                 for requirement in profile_requirements
             },
+            assignment_seed=0,
         )
         # Batch leaves are float32 (B, P_type, T).
         self._batch = {

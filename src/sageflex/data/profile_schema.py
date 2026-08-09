@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import math
 
 import numpy as np
@@ -87,7 +88,7 @@ class ProfileSignal:
 
 @dataclass(frozen=True, slots=True)
 class ProfileSchema:
-    """Immutable source-data contract owned by an agent or device spec."""
+    """Immutable source-data contract owned by an agent, device, or network."""
 
     group: str
     signals: tuple[ProfileSignal, ...]
@@ -129,13 +130,14 @@ class ProfileSchema:
 
 @dataclass(frozen=True, slots=True)
 class ProfileTarget:
-    """One configured agent or device that consumes a compact profile row."""
+    """One agent, device, or network load that consumes a profile row."""
 
     target_index: int
     owner_index: int
-    agent_name: str
+    agent_name: str | None
     device_name: str | None
     scale: float
+    network_target_name: str | None = None
 
     def __post_init__(self) -> None:
         if type(self.target_index) is not int or self.target_index < 0:
@@ -144,9 +146,21 @@ class ProfileTarget:
             )
         if type(self.owner_index) is not int or self.owner_index < 0:
             raise ValueError("ProfileTarget.owner_index must be a non-negative int.")
-        require_exact_name(self.agent_name, "ProfileTarget.agent_name")
+        if self.agent_name is not None:
+            require_exact_name(self.agent_name, "ProfileTarget.agent_name")
         if self.device_name is not None:
             require_exact_name(self.device_name, "ProfileTarget.device_name")
+        if self.network_target_name is not None:
+            require_exact_name(
+                self.network_target_name,
+                "ProfileTarget.network_target_name",
+            )
+        if (self.agent_name is None) != (self.network_target_name is not None):
+            raise ValueError(
+                "ProfileTarget must name either an agent or a network target."
+            )
+        if self.agent_name is None and self.device_name is not None:
+            raise ValueError("A network profile target cannot define device_name.")
         if (
             isinstance(self.scale, bool)
             or not isinstance(self.scale, (int, float))
@@ -167,9 +181,10 @@ class ProfileRequirement:
     def __post_init__(self) -> None:
         if not isinstance(self.schema, ProfileSchema):
             raise TypeError("ProfileRequirement.schema must be a ProfileSchema.")
-        if self.target_kind not in {"agent", "device"}:
+        if self.target_kind not in {"agent", "device", "network"}:
             raise ValueError(
-                "ProfileRequirement.target_kind must be 'agent' or 'device'."
+                "ProfileRequirement.target_kind must be 'agent', 'device', "
+                "or 'network'."
             )
         if not isinstance(self.targets, tuple) or not self.targets:
             raise TypeError("ProfileRequirement.targets must be a non-empty tuple.")
@@ -185,6 +200,22 @@ class ProfileRequirement:
             target.device_name is None for target in self.targets
         ):
             raise ValueError("Device profile targets must define device_name.")
+        if self.target_kind in {"agent", "device"} and any(
+            target.agent_name is None or target.network_target_name is not None
+            for target in self.targets
+        ):
+            raise ValueError(
+                f"{self.target_kind.title()} profile targets must name agents."
+            )
+        if self.target_kind == "network" and any(
+            target.agent_name is not None
+            or target.device_name is not None
+            or target.network_target_name is None
+            for target in self.targets
+        ):
+            raise ValueError(
+                "Network profile targets must define only network_target_name."
+            )
         target_indices = tuple(target.target_index for target in self.targets)
         if len(set(target_indices)) != len(target_indices):
             raise ValueError(
@@ -204,6 +235,7 @@ class ResolvedProfileGroup:
     """
 
     requirement: ProfileRequirement
+    assignment_mode: str
     source_ids: tuple[str, ...]
     target_indices: np.ndarray
     owner_indices: np.ndarray
@@ -215,6 +247,10 @@ class ResolvedProfileGroup:
             raise TypeError(
                 "ResolvedProfileGroup.requirement must be a ProfileRequirement."
             )
+        require_assignment_mode(
+            self.assignment_mode,
+            f"Resolved profile group {self.requirement.schema.group!r}",
+        )
         if (
             not isinstance(self.source_ids, tuple)
             or not self.source_ids
@@ -338,7 +374,8 @@ def resolve_profile_plan(
     requirements: tuple[ProfileRequirement, ...],
     *,
     source_ids_by_group: dict[str, tuple[str, ...]],
-    shared_by_group: dict[str, bool],
+    assignment_by_group: dict[str, str],
+    assignment_seed: int,
 ) -> ResolvedProfilePlan:
     """Compile source rows and scales without expanding compact profile data."""
     _validate_requirements(requirements)
@@ -350,36 +387,59 @@ def resolve_profile_plan(
             "source_ids_by_group must match profile requirements exactly; "
             f"required={required_groups}, received={tuple(source_ids_by_group)}."
         )
-    if set(shared_by_group) != set(required_groups):
+    if set(assignment_by_group) != set(required_groups):
         raise ValueError(
-            "shared_by_group must match profile requirements exactly; "
-            f"required={required_groups}, received={tuple(shared_by_group)}."
+            "assignment_by_group must match profile requirements exactly; "
+            f"required={required_groups}, received={tuple(assignment_by_group)}."
         )
+    if type(assignment_seed) is not int or assignment_seed < 0:
+        raise ValueError("assignment_seed must be a non-negative integer.")
 
     resolved_groups: list[ResolvedProfileGroup] = []
     for requirement in requirements:
         group_name = requirement.schema.group
-        shared = shared_by_group[group_name]
-        if type(shared) is not bool:
-            raise TypeError(f"shared_by_group[{group_name!r}] must be bool.")
+        assignment_mode = require_assignment_mode(
+            assignment_by_group[group_name],
+            f"assignment_by_group[{group_name!r}]",
+        )
         source_ids = source_ids_by_group[group_name]
         num_targets = len(requirement.targets)
-        expected_sources = 1 if shared else num_targets
-        if len(source_ids) != expected_sources:
+        if assignment_mode == "shared" and len(source_ids) != 1:
             raise ValueError(
                 f"Profile group {group_name!r} contains {len(source_ids)} "
-                f"source rows, expected {expected_sources}."
+                "source rows, expected exactly 1 for shared assignment."
+            )
+        if assignment_mode == "unique" and len(source_ids) != num_targets:
+            raise ValueError(
+                f"Profile group {group_name!r} contains {len(source_ids)} "
+                f"source rows, expected {num_targets} for unique assignment."
+            )
+        if not source_ids:
+            raise ValueError(
+                f"Profile group {group_name!r} must contain at least one source."
             )
 
-        # These static vectors map N_target concrete consumers to P_group rows.
-        source_rows = (
-            np.zeros((num_targets,), dtype=np.int32)
-            if shared
-            else np.arange(num_targets, dtype=np.int32)
-        )
+        if assignment_mode == "shared":
+            source_rows = np.zeros((num_targets,), dtype=np.int32)
+        elif assignment_mode == "unique":
+            source_rows = np.arange(num_targets, dtype=np.int32)
+        else:
+            # Hashing the group name gives every group an independent stable
+            # stream, so adding another group does not change existing maps.
+            digest = hashlib.sha256(
+                f"{assignment_seed}:{group_name}".encode("utf-8")
+            ).digest()
+            group_seed = int.from_bytes(digest[:8], "big", signed=False)
+            source_rows = np.random.default_rng(group_seed).integers(
+                0,
+                len(source_ids),
+                size=num_targets,
+                dtype=np.int32,
+            )
         resolved_groups.append(
             ResolvedProfileGroup(
                 requirement=requirement,
+                assignment_mode=assignment_mode,
                 source_ids=source_ids,
                 target_indices=np.asarray(
                     [target.target_index for target in requirement.targets],
@@ -397,6 +457,18 @@ def resolve_profile_plan(
             )
         )
     return ResolvedProfilePlan(groups=tuple(resolved_groups))
+
+
+ASSIGNMENT_MODES = ("shared", "unique", "sample_with_replacement")
+
+
+def require_assignment_mode(value: object, context: str) -> str:
+    """Require one public static profile assignment mode."""
+    if type(value) is not str or value not in ASSIGNMENT_MODES:
+        raise ValueError(
+            f"{context} must be one of {ASSIGNMENT_MODES}; received {value!r}."
+        )
+    return value
 
 
 def validate_profile_requirements(

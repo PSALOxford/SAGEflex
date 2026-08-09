@@ -14,8 +14,8 @@ SCIENCE_INTENT = {
 
 
 config = dict(
+    data_path="hems",
     algorithm="ippo",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="continuous",
@@ -26,13 +26,13 @@ config = dict(
     validation_seeds=(271828, 161803, 577215),
     episode_length=96,
     profile_data={
-        "path": "../../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
-            "heat_pump": True,
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "shared",
+            "devices": {"demand": "shared", "solar": "shared", "heat_pump": "shared"},
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     data_storage="auto",
     learning_rate=3e-4,

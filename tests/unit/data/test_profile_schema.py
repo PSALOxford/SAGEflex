@@ -158,9 +158,13 @@ def _write_example_dataset(root: Path) -> dict[str, object]:
     pd.DataFrame(tariff_rows).to_csv(root / "agent.csv", index=False)
     pd.DataFrame(load_rows).to_csv(root / "example.csv", index=False)
     manifest = {
-        "schema_version": "0.2.0",
+        "schema_version": "0.3.0",
         "dataset_id": "local-profile-schema-example",
-        "time_axis": {"column": "time_idx", "step": 1},
+        "time_axis": {
+            "column": "time_idx",
+            "step": 1,
+            "interval_seconds": 900,
+        },
         "groups": {
             "agent": {
                 "file": "agent.csv",
@@ -184,7 +188,12 @@ def _write_example_dataset(root: Path) -> dict[str, object]:
     (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return {
         "path": root,
-        "shared": {"agent": False, "example_profile_load": False},
+        "assignment": {
+            "agents": "unique",
+            "devices": {"example_profile_load": "unique"},
+            "network": {},
+        },
+        "assignment_seed": 7,
     }
 
 
@@ -199,7 +208,8 @@ def test_resolved_plan_uses_readonly_typed_target_vectors() -> None:
             "agent": ("agent_a",),
             "example_profile_load": ("load_a",),
         },
-        shared_by_group={"agent": True, "example_profile_load": True},
+        assignment_by_group={"agent": "shared", "example_profile_load": "shared"},
+        assignment_seed=0,
     )
 
     assert plan.group_names == ("agent", "example_profile_load")
@@ -413,9 +423,13 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
         }
     ).to_csv(tmp_path / "load.csv", index=False)
     manifest = {
-        "schema_version": "0.2.0",
+        "schema_version": "0.3.0",
         "dataset_id": "overflow-example",
-        "time_axis": {"column": "time_idx", "step": 1},
+        "time_axis": {
+            "column": "time_idx",
+            "step": 1,
+            "interval_seconds": 900,
+        },
         "groups": {
             "agent": {
                 "file": "agent.csv",
@@ -444,10 +458,12 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
             agent_configs=agent_configs,
             profile_data={
                 "path": tmp_path,
-                "shared": {
-                    "agent": True,
-                    "example_profile_load": True,
+                "assignment": {
+                    "agents": "shared",
+                    "devices": {"example_profile_load": "shared"},
+                    "network": {},
                 },
+                "assignment_seed": 7,
             },
             profile_requirements=build_profile_requirements(
                 agent_configs,
@@ -459,7 +475,12 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
     safe_configs = configs(1.0)
     profile_data = {
         "path": tmp_path,
-        "shared": {"agent": True, "example_profile_load": True},
+        "assignment": {
+            "agents": "shared",
+            "devices": {"example_profile_load": "shared"},
+            "network": {},
+        },
+        "assignment_seed": 7,
     }
     cached = load_cached_profile_data(
         agent_configs=safe_configs,
@@ -542,7 +563,8 @@ def test_gather_keeps_unscaled_multi_signal_values() -> None:
             "agent": ("agent_a", "agent_b"),
             "example_profile_load": ("load_a", "load_b"),
         },
-        shared_by_group={"agent": False, "example_profile_load": False},
+        assignment_by_group={"agent": "unique", "example_profile_load": "unique"},
+        assignment_seed=0,
     )
     gathered = gather_profile_values(
         {
@@ -580,7 +602,8 @@ def test_gather_rejects_non_float32_episode_step(invalid_dtype) -> None:
             "agent": ("agent_a", "agent_b"),
             "example_profile_load": ("load_a", "load_b"),
         },
-        shared_by_group={"agent": False, "example_profile_load": False},
+        assignment_by_group={"agent": "unique", "example_profile_load": "unique"},
+        assignment_seed=0,
     )
     episode_step = {
         "agent": {
@@ -632,6 +655,7 @@ def test_resolved_group_must_match_requirement_target_metadata() -> None:
     with pytest.raises(ValueError, match="target_indices must match"):
         ResolvedProfileGroup(
             requirement=requirement,
+            assignment_mode="shared",
             source_ids=("source",),
             target_indices=np.asarray([3], dtype=np.int32),
             owner_indices=np.asarray([1], dtype=np.int32),

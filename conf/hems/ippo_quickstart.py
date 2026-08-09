@@ -1,8 +1,8 @@
 """Small validation-selected IPPO experiment for the landing-page quickstart."""
 
 config = dict(
+    data_path="hems",
     algorithm="ippo",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="continuous",
@@ -13,8 +13,13 @@ config = dict(
     validation_seeds=(11, 23, 47),
     episode_length=96,
     profile_data={
-        "path": "../../src/sageflex/data/envs/example_device_data",
-        "shared": {"agent": False, "demand": False, "solar": False},
+        # Required: create and verify this package before training.
+        "assignment": {
+            "agents": "unique",
+            "devices": {"demand": "unique", "solar": "unique"},
+            "network": {},
+        },
+        "assignment_seed": 42,
     },
     data_storage="memory",
     episodes_per_batch=128,

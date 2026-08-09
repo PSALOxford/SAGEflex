@@ -51,6 +51,7 @@ class DistributionNetworkCore:
     agent_connection_type: chex.Array | None = None  # float32 (A,)
     agent_voltage_sensitivity: chex.Array | None = None  # float32 (A,)
     non_zero_idx: chex.Array | None = None  # int32 (N_energised,)
+    fixed_demand_indices: chex.Array | None = None  # int32 (N_fixed,)
 
     @classmethod
     def create(
@@ -166,6 +167,14 @@ class DistributionNetworkCore:
         non_zero_idx = jnp.flatnonzero(
             jnp.abs(jnp.diag(pf_model.Y)) >= 1.0e-6
         ).astype(jnp.int32)
+        fixed_demand_indices = jax.device_put(
+            jnp.asarray(
+                np.flatnonzero(
+                    np.abs(s_loads) + np.abs(s_wye) + np.abs(s_del) > 1.0e-6
+                ),
+                dtype=jnp.int32,
+            )
+        )
         return cls(
             network_name=network_name,
             feeder_base_load_scale=feeder_base_load_scale,
@@ -186,20 +195,34 @@ class DistributionNetworkCore:
                 jnp.asarray(sensitivity, dtype=jnp.float32)
             ),
             non_zero_idx=non_zero_idx,
+            fixed_demand_indices=fixed_demand_indices,
         )
 
     def step(
         self,
         meter_loads_va: chex.Array,
+        fixed_demand_scale: chex.Array | None = None,
         *,
         distribution_pf_mode: str,
     ) -> DistributionSolve:
         """Solve complex import-positive meter loads, shape ``complex64 (A,)``."""
-        total_load = self.base_sl.at[self.agent_net_indices].add(meter_loads_va)
-        wye_load = self.base_sw.at[self.agent_net_indices].add(
+        if fixed_demand_scale is None:
+            fixed_demand_scale = jnp.ones(
+                (int(self.fixed_demand_indices.shape[0]),),
+                dtype=jnp.float32,
+            )
+        base_multiplier = jnp.ones(self.base_sl.shape, dtype=jnp.float32).at[
+            self.fixed_demand_indices
+        ].set(fixed_demand_scale)
+        total_load = (self.base_sl * base_multiplier).at[
+            self.agent_net_indices
+        ].add(meter_loads_va)
+        wye_load = (self.base_sw * base_multiplier).at[self.agent_net_indices].add(
             meter_loads_va * self.agent_is_wye
         )
-        delta_load = self.base_sd.at[self.agent_net_indices].add(
+        delta_load = (self.base_sd * base_multiplier).at[
+            self.agent_net_indices
+        ].add(
             meter_loads_va * self.agent_is_del
         )
         if distribution_pf_mode == "forward":

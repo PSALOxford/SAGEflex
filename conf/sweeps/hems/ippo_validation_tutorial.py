@@ -9,8 +9,6 @@ sweep = SweepSpec(
         "algorithm.learning_rate": Grid((3e-4, 1e-3)),
     },
     train_seeds=(3,),
-    constraint_regime="soft",
-    feasibility_tolerance=None,
     seed_aggregation="mean",
     min_successful_seeds=1,
     candidate_count=2,
