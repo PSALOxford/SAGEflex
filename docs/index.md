@@ -7,33 +7,32 @@ html_theme.sidebar_secondary.remove: true
 ```{raw} html
 <section class="sf-hero" aria-labelledby="sf-hero-title">
   <div class="sf-hero-copy">
-    <div class="sf-eyebrow"><span></span> JAX-native multi-agent energy systems</div>
-    <h1 id="sf-hero-title">Grid-edge control,<br><em>without hidden equations.</em></h1>
+    <div class="sf-hero-brand" role="img" aria-label="SAGEflex">
+      <img class="sf-brand-light" src="_static/brand/sageflex-logo-light.png" alt="">
+      <img class="sf-brand-dark" src="_static/brand/sageflex-logo-dark.png" alt="">
+    </div>
+    <div class="sf-eyebrow"><span></span> Multi-agent energy systems in JAX</div>
+    <h1 id="sf-hero-title">Control and coordination<br><em>from homes to grids.</em></h1>
     <p class="sf-hero-lead">
-      Build reproducible multi-agent reinforcement-learning experiments across
-      homes, distribution feeders, and transmission systems—while keeping the
-      physical model, information flow, and learning update readable.
+      SAGEflex connects device models, grid environments, time-series data,
+      and multi-agent learning in one reproducible experiment workflow.
     </p>
     <div class="sf-actions">
       <a class="sf-button sf-button-primary" href="installation.html">Install SAGEflex <span>→</span></a>
       <a class="sf-button sf-button-secondary" href="tutorials/index.html">Explore tutorials</a>
     </div>
-    <div class="sf-hero-meta" aria-label="Project characteristics">
-      <span>Exact-shape JAX execution</span>
-      <span>Local-first artifacts</span>
-      <span>Researcher-owned equations</span>
-    </div>
   </div>
 
   <div class="sf-grid-visual" aria-label="Homes connected through distribution and transmission networks">
-    <div class="sf-visual-label">one explicit execution graph</div>
+    <div class="sf-visual-label">environment topology</div>
     <svg viewBox="0 0 560 430" role="img" aria-labelledby="sf-grid-title sf-grid-desc">
       <title id="sf-grid-title">SAGEflex grid hierarchy</title>
       <desc id="sf-grid-desc">Three homes connect to a distribution feeder, which is embedded in a transmission system.</desc>
       <defs>
         <linearGradient id="sf-line" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stop-color="#63e6be"/>
-          <stop offset="1" stop-color="#7c8cff"/>
+          <stop offset="0" stop-color="#22c55e"/>
+          <stop offset="0.52" stop-color="#00b2ff"/>
+          <stop offset="1" stop-color="#7c3aed"/>
         </linearGradient>
         <filter id="sf-glow" x="-100%" y="-100%" width="300%" height="300%">
           <feGaussianBlur stdDeviation="5" result="blur"/>
@@ -43,15 +42,15 @@ html_theme.sidebar_secondary.remove: true
 
       <g class="sf-grid-lines" fill="none" stroke="url(#sf-line)" stroke-width="3">
         <path d="M280 112 L280 188"/>
-        <path d="M280 252 L280 292 L105 292 L105 335"/>
         <path d="M280 252 L280 335"/>
+        <path d="M280 292 L105 292 L105 335"/>
         <path d="M280 292 L455 292 L455 335"/>
       </g>
-      <g class="sf-grid-flow" fill="none" stroke="#d7fff3" stroke-width="3" stroke-linecap="round">
+      <g class="sf-grid-flow" fill="none" stroke="#8bddff" stroke-width="3" stroke-linecap="round">
         <path d="M280 112 L280 188"/>
         <path d="M280 252 L280 292 L105 292 L105 335"/>
         <path d="M280 252 L280 335"/>
-        <path d="M280 292 L455 292 L455 335"/>
+        <path d="M280 252 L280 292 L455 292 L455 335"/>
       </g>
 
       <g class="sf-node sf-node-transmission">
@@ -88,23 +87,16 @@ html_theme.sidebar_secondary.remove: true
     </svg>
   </div>
 </section>
-
-<section class="sf-proof" aria-label="SAGEflex at a glance">
-  <div><strong>3</strong><span>grid environment shells</span></div>
-  <div><strong>7</strong><span>explicit built-in algorithms</span></div>
-  <div><strong>1</strong><span>reproducible run lifecycle</span></div>
-</section>
 ```
 
 ```{raw} html
 <section class="sf-section sf-quickstart" aria-labelledby="sf-quickstart-title">
   <div class="sf-section-copy">
-    <div class="sf-kicker">From config to physical dispatch</div>
-    <h2 id="sf-quickstart-title">Run a real experiment, not a toy API call.</h2>
+    <div class="sf-kicker">Quickstart</div>
+    <h2 id="sf-quickstart-title">One workflow from data to dispatch.</h2>
     <p>
-      Initialize a schema-checked dataset, train IPPO, select a checkpoint on
-      chronological validation data, evaluate on the untouched test split,
-      and inspect the resulting device dispatch.
+      Initialize and verify a dataset, train IPPO, evaluate the selected
+      policy, and inspect its physical dispatch.
     </p>
     <a class="sf-text-link" href="training.html">Understand the experiment lifecycle <span>→</span></a>
   </div>
@@ -121,41 +113,10 @@ html_theme.sidebar_secondary.remove: true
 ```
 
 ```{raw} html
-<section class="sf-section" aria-labelledby="sf-built-title">
-  <div class="sf-section-heading">
-    <div class="sf-kicker">Designed for research</div>
-    <h2 id="sf-built-title">Fast where it should be. Explicit where it matters.</h2>
-  </div>
-  <div class="sf-feature-grid">
-    <article class="sf-feature-card">
-      <div class="sf-card-icon">∇</div>
-      <h3>Readable mathematics</h3>
-      <p>Networks, rollout, advantages, losses, and updates remain visible in algorithm order—not buried behind a generic trainer.</p>
-    </article>
-    <article class="sf-feature-card">
-      <div class="sf-card-icon">⌁</div>
-      <h3>JAX-native execution</h3>
-      <p>Exact-size device groups, vectorized environments, explicit RNG keys, and compiled hot paths without runtime discovery or file I/O.</p>
-    </article>
-    <article class="sf-feature-card">
-      <div class="sf-card-icon">◇</div>
-      <h3>Grid models at three scales</h3>
-      <p>Move from copper-plate HEMS to three-phase distribution and coupled transmission–distribution without changing the agent contract.</p>
-    </article>
-    <article class="sf-feature-card">
-      <div class="sf-card-icon">✓</div>
-      <h3>Evidence you can replay</h3>
-      <p>Chronological splits, verified data, local source fingerprints, selected policies, evaluation reports, and physical dispatch plots live together.</p>
-    </article>
-  </div>
-</section>
-```
-
-```{raw} html
 <section class="sf-section sf-surface" aria-labelledby="sf-surface-title">
   <div class="sf-section-heading">
-    <div class="sf-kicker">A compact research surface</div>
-    <h2 id="sf-surface-title">Choose the model; keep ownership clear.</h2>
+    <div class="sf-kicker">Experiment structure</div>
+    <h2 id="sf-surface-title">Three parts you configure explicitly.</h2>
   </div>
   <div class="sf-surface-grid">
     <article>
@@ -183,8 +144,8 @@ html_theme.sidebar_secondary.remove: true
 ```{raw} html
 <section class="sf-section sf-paths" aria-labelledby="sf-paths-title">
   <div class="sf-section-heading">
-    <div class="sf-kicker">Start at your level</div>
-    <h2 id="sf-paths-title">Three ways into SAGEflex.</h2>
+    <div class="sf-kicker">Documentation</div>
+    <h2 id="sf-paths-title">Choose a starting point.</h2>
   </div>
   <div class="sf-path-grid">
     <a class="sf-path-card" href="tutorials/01_env_blocks_tutorial.html">
@@ -210,16 +171,9 @@ html_theme.sidebar_secondary.remove: true
 ```
 
 ```{raw} html
-<section class="sf-closing">
-  <div>
-    <div class="sf-kicker">Research software, still moving</div>
-    <h2>Build the experiment you can explain.</h2>
-    <p>SAGEflex is pre-1.0 and under active development. Public scientific boundaries are documented; exact signatures may still evolve.</p>
-  </div>
-  <div class="sf-actions">
-    <a class="sf-button sf-button-primary" href="tutorials/index.html">Open the tutorial map <span>→</span></a>
-    <a class="sf-button sf-button-secondary" href="https://github.com/PSALOxford/SAGEflex">View on GitHub</a>
-  </div>
+<section class="sf-status" aria-label="Project status">
+  <span>Pre-1.0</span>
+  <p>SAGEflex is under active development; public interfaces may still change. See the <a href="api-stability.html">API stability policy</a> before building long-lived integrations.</p>
 </section>
 ```
 
