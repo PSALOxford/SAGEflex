@@ -314,7 +314,7 @@ def test_new_data_backed_spec_loads_from_initialized_custom_package(
             "assignment_seed": 7,
         },
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.0,
         data_storage="memory",
     )

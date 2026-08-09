@@ -568,8 +568,8 @@ class MAPPOLearner:
                 "config.action_type must match the built environment: "
                 f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
-        if type(config.episodes_per_batch) is not int or config.episodes_per_batch <= 0:
-            raise ValueError("episodes_per_batch must be a positive integer.")
+        if type(config.num_parallel_envs) is not int or config.num_parallel_envs <= 0:
+            raise ValueError("num_parallel_envs must be a positive integer.")
         if (
             type(config.num_envstep_per_update) is not int
             or not 0 < config.num_envstep_per_update <= env.episode_length
@@ -580,7 +580,7 @@ class MAPPOLearner:
             )
         if type(config.ppo_epochs) is not int or config.ppo_epochs <= 0:
             raise ValueError("ppo_epochs must be a positive integer.")
-        rollout_size = config.num_envstep_per_update * config.episodes_per_batch
+        rollout_size = config.num_envstep_per_update * config.num_parallel_envs
         if (
             type(config.num_minibatches) is not int
             or config.num_minibatches <= 0
@@ -588,7 +588,7 @@ class MAPPOLearner:
         ):
             raise ValueError(
                 "num_minibatches must be a positive divisor of "
-                "num_envstep_per_update * episodes_per_batch."
+                "num_envstep_per_update * num_parallel_envs."
             )
 
         self.num_agents = len(self.metadata.agent_names)
@@ -731,7 +731,7 @@ class MAPPOLearner:
         episode_batch: dict[str, dict[str, jax.Array]],
     ) -> MAPPORolloutState:
         rng, reset_rng = jax.random.split(rng)
-        batch_size = int(self.config.episodes_per_batch)
+        batch_size = int(self.config.num_parallel_envs)
         reset_keys = jax.random.split(reset_rng, batch_size)
         initial_steps = slice_episode_step(episode_batch, 0)
         env_state, time_step = jax.vmap(self.env.reset)(
@@ -847,7 +847,7 @@ class MAPPOLearner:
                 self.execution_groups,
             )
 
-            step_keys = jax.random.split(step_rng, int(self.config.episodes_per_batch))
+            step_keys = jax.random.split(step_rng, int(self.config.num_parallel_envs))
             next_episode_steps = slice_episode_step(
                 episode_batch,
                 next_time_index,
@@ -974,7 +974,7 @@ class MAPPOLearner:
                 jnp.concatenate(all_vio_parts, axis=-1)
                 if all_vio_parts
                 else jnp.zeros(
-                    (int(self.config.episodes_per_batch), 0),
+                    (int(self.config.num_parallel_envs), 0),
                     dtype=jnp.float32,
                 )
             )

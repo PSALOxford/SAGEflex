@@ -685,12 +685,12 @@ class QMixLearner:
         ):
             _validate_positive_int(getattr(config, name), name)
         transitions_per_rollout = (
-            config.episodes_per_batch * config.num_envstep_per_update
+            config.num_parallel_envs * config.num_envstep_per_update
         )
         if transitions_per_rollout > config.replay_capacity:
             raise ValueError(
                 "replay_capacity must hold one complete rollout: "
-                "episodes_per_batch * num_envstep_per_update."
+                "num_parallel_envs * num_envstep_per_update."
             )
         if config.learning_starts > config.replay_capacity:
             raise ValueError("learning_starts must not exceed replay_capacity.")
@@ -815,7 +815,7 @@ class QMixLearner:
     ) -> QMixRolloutState:
         reset_key, next_key = jax.random.split(key)
         reset_keys = jax.random.split(
-            reset_key, int(self.config.episodes_per_batch)
+            reset_key, int(self.config.num_parallel_envs)
         )
         initial_steps = slice_episode_step(episode_batch, 0)
         env_state, time_step = jax.vmap(self.env.reset)(reset_keys, initial_steps)
@@ -829,7 +829,7 @@ class QMixLearner:
                 time_step.global_observation, dtype=jnp.float32
             ),
             active=jnp.ones(
-                (int(self.config.episodes_per_batch),), dtype=jnp.bool_
+                (int(self.config.num_parallel_envs),), dtype=jnp.bool_
             ),
             rng=next_key,
         )
@@ -838,7 +838,7 @@ class QMixLearner:
         self,
         time_step: Any,
     ) -> tuple[jax.Array, jax.Array]:
-        batch_size = int(self.config.episodes_per_batch)
+        batch_size = int(self.config.num_parallel_envs)
         penalty_parts: list[jax.Array] = []
         dual_parts: list[jax.Array] = []
         if self.agent_constraint_names:
@@ -929,7 +929,7 @@ class QMixLearner:
                 self.execution_groups,
             )
             step_keys = jax.random.split(
-                env_key, int(self.config.episodes_per_batch)
+                env_key, int(self.config.num_parallel_envs)
             )
             next_episode_step = slice_episode_step(
                 episode_batch, next_time_index

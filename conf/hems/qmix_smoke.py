@@ -24,7 +24,7 @@ config = {
     "validation_prop": 0.0,
     "hours": 1,
     "dt": 0.25,
-    "episodes_per_batch": 1,
+    "num_parallel_envs": 1,
     "num_envstep_per_update": 4,
     "num_primal_steps": 1,
     "replay_capacity": 4,

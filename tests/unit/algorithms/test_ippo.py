@@ -110,7 +110,7 @@ def _provider(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=_profile_data(dataset_path),
         episode_length=episode_length,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
     )
 
 
@@ -216,7 +216,7 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
     trainer = object.__new__(IPPOLearner)
     trainer.config = SimpleNamespace(
         action_type="continuous",
-        episodes_per_batch=2,
+        num_parallel_envs=2,
         num_envstep_per_update=4,
         gamma=0.99,
         gae_lambda=0.95,
@@ -525,7 +525,7 @@ def test_ippo_policy_builds_for_grouped_hems_env(verified_profile_data: Path):
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -597,12 +597,12 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=96,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
     )
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -703,13 +703,13 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=_profile_data(verified_profile_data),
         episode_length=96,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
     )
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
         action_type=action_type,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -758,7 +758,7 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact(
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -806,7 +806,7 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -841,7 +841,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         num_envstep_per_update=2,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -873,7 +873,7 @@ def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         num_envstep_per_update=2,
         num_primal_steps=3,
         ppo_epochs=1,
@@ -936,7 +936,7 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls(
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         num_envstep_per_update=4,
         num_primal_steps=1,
         ppo_epochs=1,
@@ -985,7 +985,7 @@ def test_ippo_episode_provider_samples_with_replacement_for_large_batches(
     verified_profile_data: Path,
 ):
     provider = _provider(verified_profile_data)
-    provider.episodes_per_batch = 999
+    provider.num_parallel_envs = 999
 
     batch = next(iter(provider))
 

@@ -368,7 +368,7 @@ def _verify_run_compatibility(
             runtime.metadata,
             runtime.env,
             runtime.scenarios,
-            runtime.resolved.config.episodes_per_batch,
+            runtime.resolved.config.num_parallel_envs,
         ),
         normalization_provenance(runtime.scenarios),
         resolved_config_document(runtime.resolved.config),

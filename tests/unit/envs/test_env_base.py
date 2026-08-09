@@ -46,7 +46,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         self.num_agents = num_agents
         self.num_devices = num_devices
         self.episode_length = episode_length
-        self.episodes_per_batch = 1
+        self.num_parallel_envs = 1
         self.split_episode_count = split_episode_count
         self.passive_net_max_abs_by_agent = np.full(
             (num_agents,), num_devices, dtype=np.float32

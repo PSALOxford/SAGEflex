@@ -29,7 +29,7 @@ config = dict(
         "assignment_seed": 42,
     },
     learning_rate=5e-4,
-    episodes_per_batch=10,
+    num_parallel_envs=10,
     num_dual_iterations=10,
     primal_steps_per_dual=10,
     ppo_epochs=80,

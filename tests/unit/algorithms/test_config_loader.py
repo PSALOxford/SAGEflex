@@ -40,7 +40,7 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
         ],
         "hours": 1,
         "dt": 0.25,
-        "episodes_per_batch": 1,
+        "num_parallel_envs": 1,
         "profile_data": {
             "assignment": {
                 "agents": "unique",
@@ -192,21 +192,28 @@ def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
     raw["hours"] = 24
     raw["dt"] = 0.25
     raw["num_envstep_per_update"] = 96
-    raw["episodes_per_batch"] = 7
+    raw["num_parallel_envs"] = 7
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
 
     assert config.algorithm == "prdl-ippo"
     assert config.seed == 99
     assert config.episode_length == 96
-    assert config.episodes_per_batch == 7
+    assert config.num_parallel_envs == 7
     assert config.profile_data == raw["profile_data"]
 
 
-def test_populate_dataclass_requires_explicit_episodes_per_batch():
+def test_populate_dataclass_requires_explicit_num_parallel_envs():
     raw = _valid_raw_config()
-    del raw["episodes_per_batch"]
+    del raw["num_parallel_envs"]
 
-    with pytest.raises(ValueError, match="episodes_per_batch must be set"):
+    with pytest.raises(ValueError, match="num_parallel_envs must be set"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    raw["episodes_per_batch"] = 1
+    with pytest.raises(
+        ValueError,
+        match="episodes_per_batch was renamed to config.num_parallel_envs",
+    ):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 

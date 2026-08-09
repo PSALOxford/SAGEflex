@@ -43,7 +43,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         num_agents: int,
         num_devices: int,
         episode_length: int,
-        episodes_per_batch: int,
+        num_parallel_envs: int,
         device_types: tuple[str, ...] | None = None,
         split_episode_count: int = 3,
     ) -> None:
@@ -51,7 +51,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         self.num_agents = num_agents
         self.num_devices = num_devices
         self.episode_length = episode_length
-        self.episodes_per_batch = episodes_per_batch
+        self.num_parallel_envs = num_parallel_envs
         self.split_episode_count = split_episode_count
         self.passive_net_max_abs_by_agent = np.full(
             (num_agents,), num_devices, dtype=np.float32
@@ -71,7 +71,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
                 f"agent_{source_index}" for source_index in range(num_agents)
             ),
         }
-        agent_shape = (episodes_per_batch, num_agents, episode_length)
+        agent_shape = (num_parallel_envs, num_agents, episode_length)
         self._batch = {
             "agent": {
                 "import_price": jnp.full(agent_shape, 0.2, dtype=jnp.float32),
@@ -93,7 +93,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
 
             num_sources = int(device_indices.size)
             # Batch leaves are float32 (B, P_type, T).
-            shape = (episodes_per_batch, num_sources, episode_length)
+            shape = (num_parallel_envs, num_sources, episode_length)
             signal_name = {
                 "demand": "demand",
                 "solar": "solar",
@@ -160,7 +160,7 @@ class _TrackingNormalizationProvider(_ArrayEpisodeProvider):
             num_agents=1,
             num_devices=1,
             episode_length=24,
-            episodes_per_batch=1,
+            num_parallel_envs=1,
         )
         self.agent_signature = ("home_0",)
         self.device_signature = (
@@ -226,7 +226,7 @@ def _provider(
     num_agents: int,
     num_devices: int,
     episode_length: int = 24,
-    episodes_per_batch: int = 1,
+    num_parallel_envs: int = 1,
     device_types: tuple[str, ...] | None = None,
     split_episode_count: int = 3,
 ) -> BaseEpisodeProvider:
@@ -234,7 +234,7 @@ def _provider(
         num_agents=num_agents,
         num_devices=num_devices,
         episode_length=episode_length,
-        episodes_per_batch=episodes_per_batch,
+        num_parallel_envs=num_parallel_envs,
         device_types=device_types,
         split_episode_count=split_episode_count,
     )
@@ -243,7 +243,7 @@ def _provider(
 def _provider_for(
     agent_configs: list[dict],
     episode_length: int = 24,
-    episodes_per_batch: int = 1,
+    num_parallel_envs: int = 1,
     split_episode_count: int = 3,
     network_requirements: tuple[
         ProfileRequirement, ...
@@ -258,7 +258,7 @@ def _provider_for(
         num_agents=len(agent_configs),
         num_devices=len(flat_devices),
         episode_length=episode_length,
-        episodes_per_batch=episodes_per_batch,
+        num_parallel_envs=num_parallel_envs,
         device_types=tuple(str(device["type"]) for _, device in flat_devices),
         split_episode_count=split_episode_count,
     )
@@ -302,7 +302,7 @@ def _provider_for(
         )
         provider._batch[group_name] = {
             signal.name: jnp.ones(
-                (episodes_per_batch, num_sources, episode_length),
+                (num_parallel_envs, num_sources, episode_length),
                 dtype=jnp.float32,
             )
             for signal in requirement.schema.signals

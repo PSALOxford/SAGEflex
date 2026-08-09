@@ -76,7 +76,7 @@ def parse_args():
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=BASE_CONFIG["episodes_per_batch"],
+        default=BASE_CONFIG["num_parallel_envs"],
         help="Number of parallel rollout episodes per primal update.",
     )
     parser.add_argument(
@@ -147,7 +147,7 @@ def make_config(args, constraint_lrs: dict[str, float]) -> TrainingConfig:
     raw_config.update(
         seed=args.seed,
         test_prop=args.test_prop,
-        episodes_per_batch=args.batch_size,
+        num_parallel_envs=args.batch_size,
         num_dual_iterations=args.num_dual_iterations,
         primal_steps_per_dual=args.primal_steps_per_dual,
         ppo_epochs=args.ppo_epochs,
@@ -232,7 +232,7 @@ def run_training(args) -> pd.DataFrame:
             ),
             profile_data=config.profile_data,
             episode_length=config.episode_length,
-            episodes_per_batch=config.episodes_per_batch,
+            num_parallel_envs=config.num_parallel_envs,
             test_prop=config.test_prop,
             validation_prop=config.validation_prop,
             seed=config.seed,

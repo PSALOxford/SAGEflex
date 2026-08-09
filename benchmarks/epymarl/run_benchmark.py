@@ -412,7 +412,7 @@ def _sageflex_config(
             base_config.constraint_coeffs,
             fleet,
         ),
-        episodes_per_batch=N_ENVS,
+        num_parallel_envs=N_ENVS,
         num_primal_steps=n_updates,
         num_envstep_per_update=N_STEPS,
         ppo_epochs=PPO_EPOCHS,

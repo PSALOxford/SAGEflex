@@ -42,7 +42,7 @@ config = dict(
     },
     data_storage="auto",
     learning_rate=1e-3,
-    episodes_per_batch=16,
+    num_parallel_envs=16,
     num_dual_iterations=6,
     primal_steps_per_dual=10,
     ppo_epochs=4,

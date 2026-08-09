@@ -378,7 +378,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         profile_requirements: tuple[ProfileRequirement, ...],
         profile_data: dict[str, Any],
         episode_length: int,
-        episodes_per_batch: int,
+        num_parallel_envs: int,
         test_prop: float = 0.2,
         validation_prop: float = 0.0,
         seed: int = 42,
@@ -389,8 +389,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         super().__init__(allowed_splits=allowed_splits)
         if type(episode_length) is not int or episode_length <= 0:
             raise ValueError("episode_length must be a positive integer.")
-        if type(episodes_per_batch) is not int or episodes_per_batch <= 0:
-            raise ValueError("episodes_per_batch must be a positive integer.")
+        if type(num_parallel_envs) is not int or num_parallel_envs <= 0:
+            raise ValueError("num_parallel_envs must be a positive integer.")
 
         if type(data_storage) is not str:
             raise TypeError("data_storage must be a string.")
@@ -408,7 +408,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         seed = _require_non_negative_integer(seed, "seed")
 
         self.episode_length = episode_length
-        self.episodes_per_batch = episodes_per_batch
+        self.num_parallel_envs = num_parallel_envs
         self.test_prop = test_prop
         self.validation_prop = validation_prop
         self.seed = seed
@@ -497,7 +497,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for values in group_signals.values()
         )
         self.episode_batch_bytes = sum(
-            self.episodes_per_batch
+            self.num_parallel_envs
             * self.episode_length
             * int(values.shape[0])
             * np.dtype(np.float32).itemsize
@@ -653,7 +653,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             order=tuple(int(block_id) for block_id in split_ids),
             cursor=0,
             repeat_count=0,
-            batch_size=self.episodes_per_batch,
+            batch_size=self.num_parallel_envs,
             seed=self.seed,
             shuffle=shuffle,
             repeat=True,

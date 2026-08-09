@@ -50,7 +50,7 @@ def test_build_episode_provider_returns_compact_grain_provider(
             "assignment_seed": 7,
         },
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.0,
         validation_prop=0.0,
         seed=7,

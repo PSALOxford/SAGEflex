@@ -164,7 +164,7 @@ def _run_training_with_verified_config(
         learner_state = learner.init(jax.random.PRNGKey(config.seed))
         iterator = runtime.scenarios.batches(
             split="train",
-            batch_size=config.episodes_per_batch,
+            batch_size=config.num_parallel_envs,
             seed=config.split_seed,
             shuffle=True,
             repeat=True,
@@ -418,7 +418,7 @@ def _run_training_with_verified_config(
                     sample_count += (
                         updates_completed_now
                         * learner.episode_steps_per_update
-                        * config.episodes_per_batch
+                        * config.num_parallel_envs
                     )
                     chunk_count += 1
                     chunk_mean = jnp.mean(
@@ -1247,7 +1247,7 @@ def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
             runtime.metadata,
             runtime.env,
             runtime.scenarios,
-            runtime.resolved.config.episodes_per_batch,
+            runtime.resolved.config.num_parallel_envs,
         ),
         config=resolved_config_document(runtime.resolved.config),
         dataset=dataset_provenance(runtime.scenarios),

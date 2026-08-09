@@ -527,7 +527,7 @@ def _sageflex_config(
         base_config,
         agent_configs=agent_configs,
         num_agents=len(agent_configs),
-        episodes_per_batch=n_envs,
+        num_parallel_envs=n_envs,
         num_primal_steps=n_updates,
         num_envstep_per_update=n_steps,
         ppo_epochs=PPO_EPOCHS,

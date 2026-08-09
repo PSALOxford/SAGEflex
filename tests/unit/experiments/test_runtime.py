@@ -74,26 +74,26 @@ def test_training_shape_identity_is_stable_for_evaluation_batches() -> None:
 
     with build_experiment(config, purpose="training") as training_runtime:
         assert (
-            training_runtime.scenarios.episodes_per_batch
-            == config.episodes_per_batch
+            training_runtime.scenarios.num_parallel_envs
+            == config.num_parallel_envs
         )
         training_shapes = shape_document(
             training_runtime.metadata,
             training_runtime.env,
             training_runtime.scenarios,
-            config.episodes_per_batch,
+            config.num_parallel_envs,
         )
         for group in training_shapes["episode_batch"].values():
             for signal in group.values():
-                assert signal["shape"][0] == config.episodes_per_batch
+                assert signal["shape"][0] == config.num_parallel_envs
     with build_experiment(config, purpose="evaluation") as evaluation_runtime:
         evaluation_shapes = shape_document(
             evaluation_runtime.metadata,
             evaluation_runtime.env,
             evaluation_runtime.scenarios,
-            config.episodes_per_batch,
+            config.num_parallel_envs,
         )
-        assert evaluation_runtime.scenarios.episodes_per_batch == 1
+        assert evaluation_runtime.scenarios.num_parallel_envs == 1
 
     assert evaluation_shapes == training_shapes
 

@@ -60,7 +60,7 @@ config = dict(
     max_grad_norm=0.5,
     # One-step TD needs a shorter effective horizon than trajectory-based PPO.
     gamma=0.99,
-    episodes_per_batch=128,
+    num_parallel_envs=128,
     num_envstep_per_update=96,
     num_primal_steps=1000,
     replay_capacity=196_608,

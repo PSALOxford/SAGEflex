@@ -23,7 +23,7 @@ config = dict(
         "assignment_seed": 42,
     },
     data_storage="memory",
-    episodes_per_batch=128,
+    num_parallel_envs=128,
     num_envstep_per_update=96,
     num_primal_steps=200,
     learning_rate=3e-4,

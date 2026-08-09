@@ -196,7 +196,7 @@ def _build_provider(
     mixed_config: ProviderConfig,
     *,
     data_storage: str = "memory",
-    episodes_per_batch: int = 2,
+    num_parallel_envs: int = 2,
 ) -> GrainEpisodeProvider:
     agent_configs, profile_data = mixed_config
     return GrainEpisodeProvider(
@@ -204,7 +204,7 @@ def _build_provider(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
-        episodes_per_batch=episodes_per_batch,
+        num_parallel_envs=num_parallel_envs,
         test_prop=0.0,
         validation_prop=0.0,
         seed=7,
@@ -277,14 +277,14 @@ def _copy_dataset(source: Path, destination: Path) -> ProviderConfig:
     )
 
 
-@pytest.mark.parametrize("episodes_per_batch", [2, 5])
+@pytest.mark.parametrize("num_parallel_envs", [2, 5])
 def test_compact_batches_are_nested_fixed_size_and_infinite(
     mixed_config: ProviderConfig,
-    episodes_per_batch: int,
+    num_parallel_envs: int,
 ) -> None:
     provider = _build_provider(
         mixed_config,
-        episodes_per_batch=episodes_per_batch,
+        num_parallel_envs=num_parallel_envs,
     )
     try:
         iterator = iter(provider)
@@ -300,12 +300,12 @@ def test_compact_batches_are_nested_fixed_size_and_infinite(
             assert set(batch["heat_pump"]) == {"outdoor_temp"}
 
             expected_shapes = {
-                ("agent", "import_price"): (episodes_per_batch, 2, 4),
-                ("agent", "export_price"): (episodes_per_batch, 2, 4),
-                ("demand", "demand"): (episodes_per_batch, 2, 4),
-                ("solar", "solar"): (episodes_per_batch, 1, 4),
+                ("agent", "import_price"): (num_parallel_envs, 2, 4),
+                ("agent", "export_price"): (num_parallel_envs, 2, 4),
+                ("demand", "demand"): (num_parallel_envs, 2, 4),
+                ("solar", "solar"): (num_parallel_envs, 1, 4),
                 ("heat_pump", "outdoor_temp"): (
-                    episodes_per_batch,
+                    num_parallel_envs,
                     1,
                     4,
                 ),
@@ -363,7 +363,7 @@ def test_compact_batches_are_nested_fixed_size_and_infinite(
 def test_batch_larger_than_split_reads_every_episode_before_repeating(
     mixed_config: ProviderConfig,
 ) -> None:
-    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    provider = _build_provider(mixed_config, num_parallel_envs=5)
     try:
         batch = next(iter(provider))
         # Three four-step episodes exist, so one five-row batch contains all
@@ -380,7 +380,7 @@ def test_batch_larger_than_split_reads_every_episode_before_repeating(
 def test_iterator_repeats_one_shuffled_split_cycle(
     mixed_config: ProviderConfig,
 ) -> None:
-    provider = _build_provider(mixed_config, episodes_per_batch=2)
+    provider = _build_provider(mixed_config, num_parallel_envs=2)
     try:
         iterator = iter(provider)
         first_cycle = [
@@ -405,7 +405,7 @@ def test_iterator_repeats_one_shuffled_split_cycle(
 def test_scenario_batch_metadata_matches_rows_across_repeats(
     mixed_config: ProviderConfig,
 ) -> None:
-    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    provider = _build_provider(mixed_config, num_parallel_envs=5)
     iterator = provider.batches(
         split="train",
         batch_size=5,
@@ -475,7 +475,7 @@ def test_episode_metadata_uses_real_timeline_values_and_manifest_step(
 def test_snapshot_restore_replays_exact_next_batch_after_warmup(
     mixed_config: ProviderConfig,
 ) -> None:
-    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    provider = _build_provider(mixed_config, num_parallel_envs=5)
     iterator = provider.batches(
         split="train",
         batch_size=5,
@@ -519,7 +519,7 @@ def _snapshot_after_batch(
 def test_default_iterator_snapshot_replays_the_warmup_batch(
     mixed_config: ProviderConfig,
 ) -> None:
-    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    provider = _build_provider(mixed_config, num_parallel_envs=5)
     try:
         iter(provider)
         snapshot = provider.snapshot()
@@ -612,7 +612,7 @@ def test_provider_batches_before_starting_grain_iteration(
         fail_slow_transform,
     )
 
-    provider = _build_provider(mixed_config, episodes_per_batch=5)
+    provider = _build_provider(mixed_config, num_parallel_envs=5)
     try:
         batch = next(iter(provider))
         assert batch["agent"]["import_price"].shape == (5, 2, 4)
@@ -960,7 +960,7 @@ def test_profile_cache_identity_includes_target_scales(
         profile_requirements=build_profile_requirements(safe_configs),
         profile_data=profile_data,
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.0,
         data_storage="memory",
     )
@@ -976,7 +976,7 @@ def test_profile_cache_identity_includes_target_scales(
         profile_requirements=build_profile_requirements(scaled_configs),
         profile_data=profile_data,
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.0,
         data_storage="memory",
     )
@@ -998,7 +998,7 @@ def test_profile_cache_identity_includes_target_scales(
             profile_requirements=build_profile_requirements(unsafe_configs),
             profile_data=profile_data,
             episode_length=4,
-            episodes_per_batch=1,
+            num_parallel_envs=1,
             test_prop=0.0,
             data_storage="memory",
         )
@@ -1074,7 +1074,7 @@ def test_auto_storage_uses_exact_compact_byte_formula(
     try:
         assert memory.compact_bytes == expected_bytes
         expected_batch_bytes = (
-            memory.episodes_per_batch
+            memory.num_parallel_envs
             * memory.episode_length
             * compact_values_per_step
             * np.dtype(np.float32).itemsize
@@ -1151,7 +1151,7 @@ def test_default_heldout_iteration_preserves_chronological_order(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=1 / 3,
         validation_prop=1 / 3,
         seed=19,
@@ -1177,7 +1177,7 @@ def test_training_normalization_uses_only_training_episode_ids(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=1 / 3,
         validation_prop=0.0,
         seed=19,
@@ -1314,7 +1314,7 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
                 "assignment_seed": 7,
             },
             episode_length=episode_length,
-            episodes_per_batch=1,
+            num_parallel_envs=1,
             test_prop=1 / 3,
             seed=seed,
         )
@@ -1329,7 +1329,7 @@ def test_training_provider_allows_validation_but_rejects_test(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=1 / 3,
         validation_prop=1 / 3,
         seed=23,
@@ -1365,7 +1365,7 @@ def test_explicit_split_ids_preserve_locked_membership(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=1 / 3,
         validation_prop=1 / 3,
         seed=23,
@@ -1391,7 +1391,7 @@ def test_explicit_split_ids_reject_nonchronological_membership(
             profile_requirements=build_profile_requirements(agent_configs),
             profile_data=profile_data,
             episode_length=4,
-            episodes_per_batch=1,
+            num_parallel_envs=1,
             test_prop=1 / 3,
             validation_prop=1 / 3,
             seed=23,
@@ -1423,7 +1423,7 @@ def test_explicit_split_ids_reject_overlap_count_or_range_errors(
             profile_requirements=build_profile_requirements(agent_configs),
             profile_data=profile_data,
             episode_length=4,
-            episodes_per_batch=1,
+            num_parallel_envs=1,
             test_prop=1 / 3,
             validation_prop=1 / 3,
             seed=23,
@@ -1452,7 +1452,7 @@ def test_nonzero_split_proportions_must_produce_an_episode(
             profile_requirements=build_profile_requirements(agent_configs),
             profile_data=profile_data,
             episode_length=4,
-            episodes_per_batch=1,
+            num_parallel_envs=1,
             test_prop=test_prop,
             validation_prop=validation_prop,
             seed=12,
@@ -1519,7 +1519,7 @@ def test_begin_epoch_revalidates_runtime_split_permissions(
         profile_requirements=build_profile_requirements(agent_configs),
         profile_data=profile_data,
         episode_length=4,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.0,
         allowed_splits=("train", "validation"),
     )
@@ -1575,22 +1575,22 @@ def test_provider_requires_dataset_length_divisible_by_episode_length(
             profile_requirements=build_profile_requirements(agent_configs),
             profile_data=profile_data,
             episode_length=2,
-            episodes_per_batch=1,
+            num_parallel_envs=1,
         )
 
 
 @pytest.mark.parametrize(
-    ("episode_length", "episodes_per_batch", "message"),
+    ("episode_length", "num_parallel_envs", "message"),
     [
         (0, 1, "episode_length"),
         (1.0, 1, "episode_length"),
-        (1, 0, "episodes_per_batch"),
-        (1, 1.0, "episodes_per_batch"),
+        (1, 0, "num_parallel_envs"),
+        (1, 1.0, "num_parallel_envs"),
     ],
 )
 def test_provider_requires_positive_integer_sizes(
     episode_length: int | float,
-    episodes_per_batch: int | float,
+    num_parallel_envs: int | float,
     message: str,
 ) -> None:
     with pytest.raises(ValueError, match=message):
@@ -1599,7 +1599,7 @@ def test_provider_requires_positive_integer_sizes(
             profile_requirements=(),
             profile_data={},
             episode_length=episode_length,
-            episodes_per_batch=episodes_per_batch,
+            num_parallel_envs=num_parallel_envs,
         )
 
 
@@ -1610,7 +1610,7 @@ def test_provider_rejects_unknown_storage_mode() -> None:
             profile_requirements=(),
             profile_data={},
             episode_length=1,
-            episodes_per_batch=1,
+            num_parallel_envs=1,
             data_storage="cache",
         )
 
@@ -1635,7 +1635,7 @@ def test_provider_rejects_ambiguous_static_values(
         "profile_requirements": (),
         "profile_data": {},
         "episode_length": 1,
-        "episodes_per_batch": 1,
+        "num_parallel_envs": 1,
     }
     kwargs[field] = value
 

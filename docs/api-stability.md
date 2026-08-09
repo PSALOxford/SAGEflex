@@ -57,7 +57,8 @@ The following are the supported entry points in the current source tree:
   `agent_parameter_groups`, MAPPO's `critic_input_mode`, QMIX's replay,
   target-network, epsilon, and local joint-action limit fields, `data_path`,
   `profile_data`, top-level `hours` and `dt` (with resolved
-  `episode_length = hours / dt`),
+  `episode_length = hours / dt`), and `num_parallel_envs`, the number of
+  vectorized environment instances executed simultaneously during training,
   exact built-in `env_name` selection, and explicit project-local
   `environment_type` class selection under a unique canonical `env_name`,
   split proportions,
@@ -66,6 +67,9 @@ The following are the supported entry points in the current source tree:
   seeds; final-checkpoint selection is a separate intentional mode. Split
   proportions always produce chronological train/validation/test membership;
   neither a seed nor a persisted artifact may reshuffle those boundaries.
+  The pre-1.0 field formerly named `episodes_per_batch` is now
+  `num_parallel_envs`; current configs accept only the latter so that the
+  vectorized execution meaning is explicit.
 - Strict environment construction through top-level
   `sageflex.make_env(config, mode="train" | "test",
   episode_provider=provider)` and context-managed

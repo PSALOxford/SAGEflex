@@ -118,8 +118,8 @@ def build_experiment(
         profile_requirements=requirements,
         profile_data=profile_data,
         episode_length=config.episode_length,
-        episodes_per_batch=(
-            config.episodes_per_batch if purpose == "training" else 1
+        num_parallel_envs=(
+            config.num_parallel_envs if purpose == "training" else 1
         ),
         test_prop=config.test_prop,
         validation_prop=config.validation_prop,

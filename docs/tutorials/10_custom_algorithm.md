@@ -401,7 +401,7 @@ manually reduce these fields in `experiment.py`:
 
 ```python
 num_updates=5,
-episodes_per_batch=16,
+num_parallel_envs=16,
 gradient_steps_per_update=4,
 replay_capacity=32_768,
 replay_batch_size=256,

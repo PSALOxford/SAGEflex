@@ -266,7 +266,7 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
         scenarios=object(),
         resolved=SimpleNamespace(
             algorithm=SimpleNamespace(name="toy", capabilities=object()),
-            config=SimpleNamespace(episodes_per_batch=8),
+            config=SimpleNamespace(num_parallel_envs=8),
             config_path=None,
         ),
     )

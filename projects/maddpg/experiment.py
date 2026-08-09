@@ -27,9 +27,9 @@ config = dict(
     # Match conf/hems/ippo.py: 24 hours at 15-minute resolution.
     hours=24,
     dt=0.25,
-    # Environment-interaction budget. One learner update collects 64 complete
-    # episodes of 96 steps; 500 updates therefore collect 3,072,000 rows.
-    episodes_per_batch=64,
+    # Vectorized environment width. One learner update runs 64 environments
+    # simultaneously for 96 steps; 500 updates collect 3,072,000 rows.
+    num_parallel_envs=64,
     num_updates=500,
     num_envstep_per_update=96,
     # Replay optimisation budget after each new collection. This is deliberately

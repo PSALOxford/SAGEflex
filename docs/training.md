@@ -168,7 +168,7 @@ config = dict(
         },
         "assignment_seed": 42,
     },
-    episodes_per_batch=8,
+    num_parallel_envs=8,  # eight environment instances step simultaneously
     test_prop=0.25,
     validation_prop=0.125,
     learning_rate=3e-4,
@@ -330,6 +330,11 @@ and tariff.
 
 ## Compact array contract
 
+`num_parallel_envs` is the vectorized execution width, not a transition-count
+threshold. One learner update runs all `B` environments for the configured
+rollout length `T`, collects exactly `B * T` transitions, and then enters that
+algorithm's update phase.
+
 Let:
 
 - `A` be the number of logical agents;
@@ -338,7 +343,7 @@ Let:
 - `P_group` be the number of selected source profiles retained for a group;
 - `L` be the aligned timeline length;
 - `T = episode_length`;
-- `B = episodes_per_batch`.
+- `B = num_parallel_envs`.
 
 The stored timeline is NumPy `int64 (L,)`. Every signal array is `float32
 (P_group, L)`. A Grain batch leaf is:

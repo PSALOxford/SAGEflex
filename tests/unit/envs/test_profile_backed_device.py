@@ -281,7 +281,7 @@ def test_profile_backed_device_changes_physics_without_core_edits(
         ),
         profile_data=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.0,
         data_storage="memory",
     )
@@ -346,7 +346,7 @@ def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
         ),
         profile_data=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.0,
         data_storage="memory",
     )
@@ -399,7 +399,7 @@ def test_env_logic_agent_schema_reaches_provider_state_and_observation(
             include_carbon=True,
         ),
         episode_length=2,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.0,
         data_storage="memory",
     )
@@ -463,7 +463,7 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
         ),
         profile_data=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         test_prop=0.5,
         data_storage="memory",
     )

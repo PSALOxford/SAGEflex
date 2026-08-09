@@ -193,7 +193,7 @@ def _run_with_recording_shell(
         algorithm="toy",
         seed=0,
         split_seed=1,
-        episodes_per_batch=1,
+        num_parallel_envs=1,
         chunk_updates=1,
         checkpoint_every_chunks=1,
         validation_prop=0.0,

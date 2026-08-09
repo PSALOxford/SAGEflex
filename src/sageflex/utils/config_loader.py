@@ -86,6 +86,11 @@ def _populate_dataclass(
             "config.episode_length is derived from config.hours / config.dt; "
             "remove it from the config file."
         )
+    if "episodes_per_batch" in raw_config:
+        raise ValueError(
+            "config.episodes_per_batch was renamed to "
+            "config.num_parallel_envs; use only num_parallel_envs."
+        )
     unknown_fields = sorted(set(raw_config) - field_names)
     if unknown_fields:
         raise ValueError(f"Unknown config fields: {unknown_fields}")
@@ -141,10 +146,10 @@ def _populate_dataclass(
 
     resolve_environment_type(config)
 
-    if type(config.episodes_per_batch) is not int or config.episodes_per_batch < 1:
-        if config.episodes_per_batch == 0:
-            raise ValueError("config.episodes_per_batch must be set by the user.")
-        raise ValueError("config.episodes_per_batch must be a positive integer.")
+    if type(config.num_parallel_envs) is not int or config.num_parallel_envs < 1:
+        if config.num_parallel_envs == 0:
+            raise ValueError("config.num_parallel_envs must be set by the user.")
+        raise ValueError("config.num_parallel_envs must be a positive integer.")
 
     if not isinstance(config.env_kwargs, dict):
         raise TypeError("config.env_kwargs must be a dict.")

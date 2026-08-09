@@ -20,7 +20,7 @@ from .test_hems_differentiability import _full_fleet_env
 
 def _config(**overrides) -> TrainingConfig:
     values = {
-        "episodes_per_batch": 1,
+        "num_parallel_envs": 1,
         "num_agents": 1,
         "hours": 4,
         "dt": 1.0,
@@ -149,7 +149,7 @@ def test_direct_gradient_config_must_name_the_resolved_algorithm_and_action(
     "overrides, expected_error",
     (
         ({"learning_rate": 0.0}, "learning_rate"),
-        ({"episodes_per_batch": True}, "episodes_per_batch"),
+        ({"num_parallel_envs": True}, "num_parallel_envs"),
         ({"learning_rate": np.inf}, "learning_rate"),
         ({"learning_rate": 1.0 + 2.0j}, "learning_rate"),
         ({"reward_coefficient": np.nan}, "reward_coefficient"),

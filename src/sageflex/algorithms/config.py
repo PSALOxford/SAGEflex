@@ -46,8 +46,12 @@ class BaseTrainingConfig:
     learning_rate: float = 3e-4
     """Adam optimiser learning rate."""
 
-    episodes_per_batch: int = 0
-    """Number of episodes per batch for training and/or evaluation."""
+    num_parallel_envs: int = 0
+    """Number of vectorized environment instances executed simultaneously.
+
+    Every training instance contributes one rollout of
+    ``num_envstep_per_update`` steps before the learner update begins.
+    """
 
     hours: float = 24.0
     """Physical duration of one episode in hours."""

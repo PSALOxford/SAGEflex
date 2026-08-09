@@ -124,7 +124,7 @@ config = dict(
         },
         "assignment_seed": 42,
     },
-    episodes_per_batch=8,
+    num_parallel_envs=8,
     test_prop=0.25,
     agent_configs=[
         dict(

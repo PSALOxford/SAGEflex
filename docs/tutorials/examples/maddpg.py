@@ -66,7 +66,7 @@ class TrainingConfig(BaseTrainingConfig):
     network_name: str = "hems"
     num_updates: int = 500
     num_envstep_per_update: int = 96
-    episodes_per_batch: int = 64
+    num_parallel_envs: int = 64
     gradient_steps_per_update: int = 80
     hidden_dim: int = 64
     actor_learning_rate: float = 3e-4
@@ -300,7 +300,7 @@ class MADDPGLearner:
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer.")
         transitions_per_rollout = (
-            self.config.num_envstep_per_update * self.config.episodes_per_batch
+            self.config.num_envstep_per_update * self.config.num_parallel_envs
         )
         if self.config.replay_capacity < transitions_per_rollout:
             raise ValueError(
@@ -436,7 +436,7 @@ class MADDPGLearner:
     def _initial_rollout(self, key, episode_batch):
         next_key, reset_key = jax.random.split(key)
         reset_keys = jax.random.split(
-            reset_key, self.config.episodes_per_batch
+            reset_key, self.config.num_parallel_envs
         )
         initial_profiles = slice_episode_step(episode_batch, 0)
         env_state, time_step = jax.vmap(self.env.reset)(
@@ -450,7 +450,7 @@ class MADDPGLearner:
             env_state=env_state,
             observations=observations,
             active=jnp.ones(
-                (self.config.episodes_per_batch,), dtype=jnp.bool_
+                (self.config.num_parallel_envs,), dtype=jnp.bool_
             ),
             rng=next_key,
         )
@@ -464,7 +464,7 @@ class MADDPGLearner:
                 carry.rng, 3
             )
             action_shape = (
-                self.config.episodes_per_batch,
+                self.config.num_parallel_envs,
                 self.num_agents,
                 self.action_dim,
             )
@@ -503,7 +503,7 @@ class MADDPGLearner:
                 for index, name in enumerate(self.agent_names)
             }
             step_keys = jax.random.split(
-                env_key, self.config.episodes_per_batch
+                env_key, self.config.num_parallel_envs
             )
             next_profiles = slice_episode_step(episode_batch, next_time_index)
             candidate_state, time_step = jax.vmap(self.env.step)(
@@ -668,7 +668,7 @@ class MADDPGLearner:
     def _replay_add(self, replay, trajectory):
         count = (
             self.config.num_envstep_per_update
-            * self.config.episodes_per_batch
+            * self.config.num_parallel_envs
         )
         indices = (
             replay.position + jnp.arange(count, dtype=jnp.int32)
@@ -858,10 +858,10 @@ class MADDPGLearner:
         valid = trajectory.valid.astype(jnp.float32)
         episode_return = jnp.sum(
             trajectory.rewards * valid[..., None], dtype=jnp.float32
-        ) / (self.config.episodes_per_batch * self.num_agents)
+        ) / (self.config.num_parallel_envs * self.num_agents)
         cost = jnp.sum(
             trajectory.cost * valid, dtype=jnp.float32
-        ) / self.config.episodes_per_batch
+        ) / self.config.num_parallel_envs
         mean_violations = jnp.mean(
             jnp.sum(trajectory.violations, axis=0), axis=0
         ) / self.constraint_denoms

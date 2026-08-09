@@ -49,7 +49,7 @@ def _home_devices():
 class _DummyEpisodeProvider(BaseEpisodeProvider):
     def __init__(self):
         super().__init__()
-        self.episodes_per_batch = 1
+        self.num_parallel_envs = 1
         self.num_agents = 1
         self.num_devices = 3
         self.episode_length = 1

@@ -37,7 +37,7 @@ config = dict(
     },
     data_storage="auto",
     learning_rate=3e-4,
-    episodes_per_batch=128,
+    num_parallel_envs=128,
     num_envstep_per_update=96,
     num_primal_steps=200,
     ppo_epochs=4,

@@ -9,14 +9,14 @@ TRACKING_MODE = os.environ.get("SAGEFLEX_TUTORIAL_TRACKING", "disabled")
 if TUTORIAL_MODE == "full":
     hours = 24
     dt = 0.25
-    episodes_per_batch = 4
+    num_parallel_envs = 4
     num_updates = 8
     chunk_updates = 4
     ppo_epochs = 4
 elif TUTORIAL_MODE == "ci":
     hours = 2
     dt = 0.25
-    episodes_per_batch = 1
+    num_parallel_envs = 1
     num_updates = 1
     chunk_updates = 1
     ppo_epochs = 1
@@ -59,7 +59,7 @@ config = dict(
         "assignment_seed": 42,
     },
     learning_rate=3e-4,
-    episodes_per_batch=episodes_per_batch,
+    num_parallel_envs=num_parallel_envs,
     num_envstep_per_update=episode_steps,
     num_primal_steps=num_updates,
     ppo_epochs=ppo_epochs,

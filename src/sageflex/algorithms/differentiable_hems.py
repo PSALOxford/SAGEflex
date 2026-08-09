@@ -215,10 +215,10 @@ class DifferentiableHEMSLearner:
                 "differentiable_hems requires one agent and a four-step episode."
             )
         if (
-            type(config.episodes_per_batch) is not int
-            or config.episodes_per_batch != 1
+            type(config.num_parallel_envs) is not int
+            or config.num_parallel_envs != 1
         ):
-            raise ValueError("differentiable_hems requires episodes_per_batch=1.")
+            raise ValueError("differentiable_hems requires num_parallel_envs=1.")
         if (
             type(config.episode_length) is not int
             or config.episode_length != env.episode_length
