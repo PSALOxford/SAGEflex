@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
-import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Mapping, Self
 
 from flax import struct
@@ -17,6 +17,7 @@ import pytest
 
 from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
 from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.setup import initialise_data_package, verify_data_package
 from sageflex.envs.device_catalog import (
     AgentSpec,
     DeviceSpec,
@@ -181,8 +182,30 @@ AGENT_SPEC_WITH_CARBON = AgentSpec(
 def _write_dataset(
     root: Path,
     *,
+    env_logic,
     include_carbon: bool = False,
 ) -> dict[str, object]:
+    (root / "src" / "sageflex").mkdir(parents=True)
+    (root / "pyproject.toml").write_text(
+        "[project]\nname = 'sageflex-profile-device-test'\n",
+        encoding="utf-8",
+    )
+    config = SimpleNamespace(
+        data_path="profiles",
+        source_path=str(root / "config.py"),
+        env_name="hems",
+        env_kwargs={"env_logic": env_logic},
+    )
+    answers = ["2", "60", "2", "yes"]
+    if not include_carbon:
+        answers.append("yes")  # Provide custom standard agent data.
+    answers.extend(("4", "1"))
+    answer_iter = iter(answers)
+    dataset = initialise_data_package(
+        config=config,
+        input_fn=lambda _: next(answer_iter),
+        print_fn=lambda _: None,
+    )
     time_idx = np.arange(4, dtype=np.int64)
     agent_columns = {
         "time_idx": time_idx,
@@ -190,54 +213,24 @@ def _write_dataset(
         "import_price__GBP_per_kWh": np.full(4, 0.2),
         "export_price__GBP_per_kWh": np.full(4, 0.1),
     }
-    agent_signals = {
-        "import_price": "import_price__GBP_per_kWh",
-        "export_price": "export_price__GBP_per_kWh",
-    }
     if include_carbon:
         agent_columns["carbon_intensity__kgCO2_per_kWh"] = np.asarray(
             [0.30, 0.35, 0.40, 0.45],
             dtype=np.float32,
         )
-        agent_signals["carbon_intensity"] = (
-            "carbon_intensity__kgCO2_per_kWh"
-        )
     pd.DataFrame(
         agent_columns
-    ).to_csv(root / "agent.csv", index=False)
+    ).to_csv(dataset / "agent.csv", index=False)
     pd.DataFrame(
         {
             "time_idx": time_idx,
             "device_id": "load_source",
             "availability__unitless": [0.25, 0.5, 0.25, 0.5],
         }
-    ).to_csv(root / "profiled_load.csv", index=False)
-    manifest = {
-        "schema_version": "0.3.0",
-        "dataset_id": "profiled-load-physics",
-        "time_axis": {
-            "column": "time_idx",
-            "step": 1,
-            "interval_seconds": 3600,
-        },
-        "groups": {
-            "agent": {
-                "file": "agent.csv",
-                "id_column": "agent_id",
-                "signals": agent_signals,
-            },
-            "profiled_load": {
-                "file": "profiled_load.csv",
-                "id_column": "device_id",
-                "signals": {
-                    "availability": "availability__unitless",
-                },
-            },
-        },
-    }
-    (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    ).to_csv(dataset / "profiled_load.csv", index=False)
+    verify_data_package(dataset, config=config, print_fn=lambda _: None)
     return {
-        "path": root,
+        "path": dataset,
         "assignment": {
             "agents": "shared",
             "devices": {"profiled_load": "shared"},
@@ -279,13 +272,14 @@ def test_profile_backed_device_changes_physics_without_core_edits(
         }
     ]
     device_specs = (*DEFAULT_ENV_LOGIC.device_specs, PROFILED_LOAD_SPEC)
+    env_logic = replace(DEFAULT_ENV_LOGIC, device_specs=device_specs)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(
             agent_configs,
             device_specs,
         ),
-        profile_data=_write_dataset(tmp_path),
+        profile_data=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
         episodes_per_batch=1,
         test_prop=0.0,
@@ -297,7 +291,7 @@ def test_profile_backed_device_changes_physics_without_core_edits(
             hours=2,
             dt=1.0,
             episode_provider=provider,
-            env_logic=replace(DEFAULT_ENV_LOGIC, device_specs=device_specs),
+            env_logic=env_logic,
         )
         episode = next(iter(provider))
         current_step = jax.tree.map(lambda values: values[0, :, 0], episode)
@@ -343,13 +337,14 @@ def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
         }
     ]
     device_specs = (*DEFAULT_ENV_LOGIC.device_specs, PROFILED_LOAD_SPEC)
+    env_logic = replace(DEFAULT_ENV_LOGIC, device_specs=device_specs)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(
             agent_configs,
             device_specs,
         ),
-        profile_data=_write_dataset(tmp_path),
+        profile_data=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
         episodes_per_batch=1,
         test_prop=0.0,
@@ -362,7 +357,7 @@ def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
                 hours=1,
                 dt=0.5,
                 episode_provider=provider,
-                env_logic=replace(DEFAULT_ENV_LOGIC, device_specs=device_specs),
+                env_logic=env_logic,
             )
     finally:
         provider.close()
@@ -398,7 +393,11 @@ def test_env_logic_agent_schema_reaches_provider_state_and_observation(
             env_logic.device_specs,
             env_logic.agent_spec,
         ),
-        profile_data=_write_dataset(tmp_path, include_carbon=True),
+        profile_data=_write_dataset(
+            tmp_path,
+            env_logic=env_logic,
+            include_carbon=True,
+        ),
         episode_length=2,
         episodes_per_batch=1,
         test_prop=0.0,
@@ -462,7 +461,7 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
             env_logic.device_specs,
             env_logic.agent_spec,
         ),
-        profile_data=_write_dataset(tmp_path),
+        profile_data=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
         episodes_per_batch=1,
         test_prop=0.5,

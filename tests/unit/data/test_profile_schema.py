@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -22,6 +23,7 @@ from sageflex.data.profile_schema import (
 )
 from sageflex.data.profile_source import load_profile_data
 from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.data.setup import initialise_data_package, verify_data_package
 from sageflex.envs.device_catalog import (
     AgentSpec,
     DEVICE_SPECS,
@@ -29,6 +31,7 @@ from sageflex.envs.device_catalog import (
     build_profile_requirements,
 )
 from sageflex.envs.tools.env_base import gather_profile_values
+from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 
 
 class _ExampleProfileBlock:
@@ -132,7 +135,7 @@ def test_agent_config_rejects_unknown_keys() -> None:
         )
 
 
-def _write_example_dataset(root: Path) -> dict[str, object]:
+def _example_rows() -> tuple[list[dict], list[dict]]:
     tariff_rows = []
     load_rows = []
     for source_index, source_id in enumerate(("source_b", "source_a")):
@@ -155,6 +158,11 @@ def _write_example_dataset(root: Path) -> dict[str, object]:
                     "availability__unitless": time_idx / 10 - 0.5,
                 }
             )
+    return tariff_rows, load_rows
+
+
+def _write_example_dataset(root: Path) -> dict[str, object]:
+    tariff_rows, load_rows = _example_rows()
     pd.DataFrame(tariff_rows).to_csv(root / "agent.csv", index=False)
     pd.DataFrame(load_rows).to_csv(root / "example.csv", index=False)
     manifest = {
@@ -197,6 +205,49 @@ def _write_example_dataset(root: Path) -> dict[str, object]:
     }
 
 
+def _initialise_custom_package(
+    root: Path,
+    spec: DeviceSpec,
+    *,
+    episode_count: int,
+    source_count: int,
+) -> tuple[Path, SimpleNamespace]:
+    """Create a custom-schema package through init-data and verify-data."""
+    (root / "src" / "sageflex").mkdir(parents=True)
+    (root / "pyproject.toml").write_text(
+        "[project]\nname = 'sageflex-custom-data-test'\n",
+        encoding="utf-8",
+    )
+    config = SimpleNamespace(
+        data_path="profiles",
+        source_path=str(root / "config.py"),
+        env_name="hems",
+        env_kwargs={
+            "env_logic": replace(
+                DEFAULT_ENV_LOGIC,
+                device_specs=(*DEVICE_SPECS, spec),
+            )
+        },
+    )
+    answers = iter(
+        (
+            "1",  # episode hours
+            "15",  # interval minutes
+            str(episode_count),
+            "yes",  # provide custom data
+            "no",  # keep bundled agent tariffs
+            "4",  # select only example_profile_load
+            str(source_count),
+        )
+    )
+    destination = initialise_data_package(
+        config=config,
+        input_fn=lambda _: next(answers),
+        print_fn=lambda _: None,
+    )
+    return destination, config
+
+
 def test_resolved_plan_uses_readonly_typed_target_vectors() -> None:
     requirements = build_profile_requirements(
         _example_agents(),
@@ -231,7 +282,7 @@ def test_resolved_plan_uses_readonly_typed_target_vectors() -> None:
         example.scales[0] = 10.0
 
 
-def test_new_data_backed_spec_loads_without_data_package_edits(
+def test_new_data_backed_spec_loads_from_initialized_custom_package(
     tmp_path: Path,
 ) -> None:
     agent_configs = _example_agents()
@@ -239,10 +290,29 @@ def test_new_data_backed_spec_loads_without_data_package_edits(
         agent_configs,
         (*DEVICE_SPECS, EXAMPLE_PROFILE_SPEC),
     )
+    dataset, config = _initialise_custom_package(
+        tmp_path,
+        EXAMPLE_PROFILE_SPEC,
+        episode_count=2,
+        source_count=2,
+    )
+    _, load_rows = _example_rows()
+    pd.DataFrame(load_rows).to_csv(
+        dataset / "example_profile_load.csv", index=False
+    )
+    verify_data_package(dataset, config=config, print_fn=lambda _: None)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=requirements,
-        profile_data=_write_example_dataset(tmp_path),
+        profile_data={
+            "path": dataset,
+            "assignment": {
+                "agents": "unique",
+                "devices": {"example_profile_load": "unique"},
+                "network": {},
+            },
+            "assignment_seed": 7,
+        },
         episode_length=4,
         episodes_per_batch=1,
         test_prop=0.0,
@@ -407,57 +477,26 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
             scale_parameter="rated_power_kW",
         ),
     )
-    pd.DataFrame(
-        {
-            "time_idx": range(4),
-            "agent_id": ["tariff"] * 4,
-            "import_price__GBP_per_kWh": [0.2] * 4,
-            "export_price__GBP_per_kWh": [0.1] * 4,
-        }
-    ).to_csv(tmp_path / "agent.csv", index=False)
+    dataset, config = _initialise_custom_package(
+        tmp_path,
+        scaled_spec,
+        episode_count=1,
+        source_count=1,
+    )
     pd.DataFrame(
         {
             "time_idx": range(4),
             "device_id": ["load"] * 4,
             "availability__unitless": [2.0e38] * 4,
         }
-    ).to_csv(tmp_path / "load.csv", index=False)
-    manifest = {
-        "schema_version": "0.3.0",
-        "dataset_id": "overflow-example",
-        "time_axis": {
-            "column": "time_idx",
-            "step": 1,
-            "interval_seconds": 900,
-        },
-        "groups": {
-            "agent": {
-                "file": "agent.csv",
-                "id_column": "agent_id",
-                "signals": {
-                    "import_price": "import_price__GBP_per_kWh",
-                    "export_price": "export_price__GBP_per_kWh",
-                },
-            },
-            "example_profile_load": {
-                "file": "load.csv",
-                "id_column": "device_id",
-                "signals": {
-                    "availability": "availability__unitless",
-                },
-            },
-        },
-    }
-    (tmp_path / "manifest.json").write_text(
-        json.dumps(manifest),
-        encoding="utf-8",
-    )
+    ).to_csv(dataset / "example_profile_load.csv", index=False)
+    verify_data_package(dataset, config=config, print_fn=lambda _: None)
 
     with pytest.raises(ValueError, match="non-finite float32 values"):
         load_profile_data(
             agent_configs=agent_configs,
             profile_data={
-                "path": tmp_path,
+                "path": dataset,
                 "assignment": {
                     "agents": "shared",
                     "devices": {"example_profile_load": "shared"},
@@ -474,7 +513,7 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
     # Cache hits validate from compact metadata without scanning the timeline.
     safe_configs = configs(1.0)
     profile_data = {
-        "path": tmp_path,
+        "path": dataset,
         "assignment": {
             "agents": "shared",
             "devices": {"example_profile_load": "shared"},

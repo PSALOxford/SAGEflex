@@ -14,12 +14,13 @@ import numpy as np
 import pytest
 
 from sageflex.data.providers import BaseEpisodeProvider
-from sageflex.data.profile_schema import resolve_profile_plan
+from sageflex.data.profile_schema import ProfileRequirement, resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.distnet_env import DistNetEnv, EnvParams
 from sageflex.envs.tools.feeder import AUTO_CAPACITY_SCALERS
 from sageflex.envs.tools.feeder import resolve_capacity_scaler
 from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC, TelemetryField
+from sageflex.envs.networks.profiles import distribution_profile_requirement
 from sageflex.envs.types import TimeStep
 from sageflex.viz.grid import animate_rollout_grid
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
@@ -30,6 +31,7 @@ from sageflex.viz.rollouts import collect_rollout, plot_rollout
 # ---------------------------------------------------------------------------
 
 OBS_DIM_PER_DEVICE = 8  # t, resource, net_demand, p_imp, p_exp, temp, urgency, voltage
+DEFAULT_NETWORK_REQUIREMENTS = (distribution_profile_requirement("ieee13"),)
 
 
 class _ArrayEpisodeProvider(BaseEpisodeProvider):
@@ -164,20 +166,39 @@ class _TrackingNormalizationProvider(_ArrayEpisodeProvider):
         self.device_signature = (
             ("home_0", "battery_main", "battery", 1.0),
         )
-        profile_requirements = build_profile_requirements(
-            [
-                {
-                    "agent_name": "home_0",
-                    "devices": [
-                        {"type": "battery", "device_name": "battery_main"}
-                    ],
-                }
-            ]
+        profile_requirements = (
+            *build_profile_requirements(
+                [
+                    {
+                        "agent_name": "home_0",
+                        "devices": [
+                            {"type": "battery", "device_name": "battery_main"}
+                        ],
+                    }
+                ]
+            ),
+            *DEFAULT_NETWORK_REQUIREMENTS,
         )
+        source_ids = {"agent": self.agent_layout["source_ids"]}
+        for requirement in DEFAULT_NETWORK_REQUIREMENTS:
+            group_name = requirement.schema.group
+            num_sources = len(requirement.targets)
+            source_ids[group_name] = tuple(
+                f"{group_name}_{index}" for index in range(num_sources)
+            )
+            self._batch[group_name] = {
+                signal.name: jnp.ones(
+                    (1, num_sources, self.episode_length), dtype=jnp.float32
+                )
+                for signal in requirement.schema.signals
+            }
         self.profile_plan = resolve_profile_plan(
             profile_requirements,
-            source_ids_by_group={"agent": self.agent_layout["source_ids"]},
-            assignment_by_group={"agent": "unique"},
+            source_ids_by_group=source_ids,
+            assignment_by_group={
+                requirement.schema.group: "unique"
+                for requirement in profile_requirements
+            },
             assignment_seed=0,
         )
         self.normalization_splits: list[str | None] = []
@@ -224,6 +245,9 @@ def _provider_for(
     episode_length: int = 24,
     episodes_per_batch: int = 1,
     split_episode_count: int = 3,
+    network_requirements: tuple[
+        ProfileRequirement, ...
+    ] = DEFAULT_NETWORK_REQUIREMENTS,
 ) -> BaseEpisodeProvider:
     flat_devices = [
         (str(agent["agent_name"]), device)
@@ -259,7 +283,10 @@ def _provider_for(
             ],
             dtype=np.float32,
         )
-    requirements = build_profile_requirements(agent_configs)
+    requirements = (
+        *build_profile_requirements(agent_configs),
+        *network_requirements,
+    )
     source_ids = {"agent": provider.agent_layout["source_ids"]}
     source_ids.update(
         {
@@ -267,6 +294,19 @@ def _provider_for(
             for group_name, layout in provider.device_layouts.items()
         }
     )
+    for requirement in network_requirements:
+        group_name = requirement.schema.group
+        num_sources = len(requirement.targets)
+        source_ids[group_name] = tuple(
+            f"{group_name}_{index}" for index in range(num_sources)
+        )
+        provider._batch[group_name] = {
+            signal.name: jnp.ones(
+                (episodes_per_batch, num_sources, episode_length),
+                dtype=jnp.float32,
+            )
+            for signal in requirement.schema.signals
+        }
     provider.profile_plan = resolve_profile_plan(
         requirements,
         source_ids_by_group=source_ids,
@@ -398,7 +438,14 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> DistNetEnv:
         agent_configs=configs,
         dt=1.0,
         env_params=_params(),
-        episode_provider=_provider_for(configs),
+        episode_provider=_provider_for(
+            configs,
+            network_requirements=getattr(
+                kwargs.get("network"),
+                "profile_requirements",
+                DEFAULT_NETWORK_REQUIREMENTS,
+            ),
+        ),
         **kwargs,
     )
     return env

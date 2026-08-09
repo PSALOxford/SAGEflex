@@ -32,9 +32,6 @@ from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
 from sageflex.types import Transition
 
 
-EXAMPLE_DEVICE_DATA = Path("src/sageflex/data/envs/example_device_data")
-
-
 def _agent_configs():
     return [
         {
@@ -71,9 +68,9 @@ def _agent_configs():
     ]
 
 
-def _profile_data():
+def _profile_data(dataset_path: Path):
     return {
-        "path": EXAMPLE_DEVICE_DATA,
+        "path": dataset_path,
         "assignment": {
             "agents": "unique",
             "devices": {
@@ -87,9 +84,9 @@ def _profile_data():
     }
 
 
-def _shared_profile_data():
+def _shared_profile_data(dataset_path: Path):
     return {
-        "path": EXAMPLE_DEVICE_DATA,
+        "path": dataset_path,
         "assignment": {
             "agents": "shared",
             "devices": {
@@ -103,12 +100,15 @@ def _shared_profile_data():
     }
 
 
-def _provider(episode_length: int = 96) -> GrainEpisodeProvider:
+def _provider(
+    dataset_path: Path,
+    episode_length: int = 96,
+) -> GrainEpisodeProvider:
     agent_configs = _agent_configs()
     return GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data=_profile_data(),
+        profile_data=_profile_data(dataset_path),
         episode_length=episode_length,
         episodes_per_batch=1,
     )
@@ -520,8 +520,8 @@ def test_ippo_discrete_sampling_stays_int32_with_x64_enabled() -> None:
     assert log_probs.dtype == jnp.float32
 
 
-def test_ippo_policy_builds_for_grouped_hems_env():
-    provider = _provider()
+def test_ippo_policy_builds_for_grouped_hems_env(verified_profile_data: Path):
+    provider = _provider(verified_profile_data)
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
@@ -531,7 +531,7 @@ def test_ippo_policy_builds_for_grouped_hems_env():
         ppo_epochs=1,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        profile_data=_profile_data(),
+        profile_data=_profile_data(verified_profile_data),
     )
     env = make_env(config, mode="test", episode_provider=provider)
     learner = IPPOLearner(config, env)
@@ -564,7 +564,9 @@ def test_ippo_policy_builds_for_grouped_hems_env():
     provider.close()
 
 
-def test_ippo_exact_shape_groups_support_explicit_parameter_sharing():
+def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
+    verified_profile_data: Path,
+):
     full_home = _agent_configs()[0]
     battery_devices = [
         dict(device)
@@ -589,7 +591,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing():
             "devices": [dict(device) for device in full_home["devices"]],
         },
     ]
-    profile_data = _shared_profile_data()
+    profile_data = _shared_profile_data(verified_profile_data)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
@@ -685,6 +687,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing():
 def test_ippo_inference_policy_accepts_batched_time_steps(
     action_type: str,
     deterministic: bool,
+    verified_profile_data: Path,
 ) -> None:
     base_agent = _agent_configs()[0]
     agent_configs = [
@@ -698,7 +701,7 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data=_profile_data(),
+        profile_data=_profile_data(verified_profile_data),
         episode_length=96,
         episodes_per_batch=1,
     )
@@ -712,7 +715,7 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         ppo_epochs=1,
         test_prop=1 / 5,
         agent_configs=agent_configs,
-        profile_data=_profile_data(),
+        profile_data=_profile_data(verified_profile_data),
     )
     try:
         env = make_env(config, mode="test", episode_provider=provider)
@@ -748,8 +751,10 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         provider.close()
 
 
-def test_ippo_rejects_unknown_activation_in_config_and_artifact() -> None:
-    provider = _provider()
+def test_ippo_rejects_unknown_activation_in_config_and_artifact(
+    verified_profile_data: Path,
+) -> None:
+    provider = _provider(verified_profile_data)
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
@@ -759,7 +764,7 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact() -> None:
         ppo_epochs=1,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        profile_data=_profile_data(),
+        profile_data=_profile_data(verified_profile_data),
     )
     try:
         env = make_env(config, mode="test", episode_provider=provider)
@@ -795,8 +800,9 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
     field: str,
     value,
     expected_error: str,
+    verified_profile_data: Path,
 ) -> None:
-    provider = _provider()
+    provider = _provider(verified_profile_data)
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
@@ -806,7 +812,7 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
         ppo_epochs=1,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        profile_data=_profile_data(),
+        profile_data=_profile_data(verified_profile_data),
     )
     invalid_config = replace(config, **{field: value})
     try:
@@ -829,8 +835,9 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
 def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
     field: str,
     value,
+    verified_profile_data: Path,
 ) -> None:
-    provider = _provider()
+    provider = _provider(verified_profile_data)
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
@@ -840,7 +847,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
         ppo_epochs=1,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        profile_data=_profile_data(),
+        profile_data=_profile_data(verified_profile_data),
     )
     try:
         env = make_env(config, mode="test", episode_provider=provider)
@@ -861,8 +868,8 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
         provider.close()
 
 
-def test_ippo_learner_runs_multiple_updates():
-    provider = _provider()
+def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
+    provider = _provider(verified_profile_data)
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
@@ -880,7 +887,7 @@ def test_ippo_learner_runs_multiple_updates():
             "substation": 5.5,
         },
         agent_configs=_agent_configs(),
-        profile_data=_profile_data(),
+        profile_data=_profile_data(verified_profile_data),
     )
     provider.set_split("train")
     env = make_env(config, mode="train", episode_provider=provider)
@@ -922,8 +929,10 @@ def test_ippo_learner_runs_multiple_updates():
     provider.close()
 
 
-def test_ippo_compact_batch_is_dynamic_across_jit_calls():
-    provider = _provider()
+def test_ippo_compact_batch_is_dynamic_across_jit_calls(
+    verified_profile_data: Path,
+):
+    provider = _provider(verified_profile_data)
     config = TrainingConfig(
         env_name="hems",
         network_name="hems",
@@ -934,7 +943,7 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls():
         num_minibatches=1,
         test_prop=1 / 5,
         agent_configs=_agent_configs(),
-        profile_data=_profile_data(),
+        profile_data=_profile_data(verified_profile_data),
     )
     provider.set_split("train")
     env = make_env(config, mode="train", episode_provider=provider)
@@ -972,8 +981,10 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls():
     )
 
 
-def test_ippo_episode_provider_samples_with_replacement_for_large_batches():
-    provider = _provider()
+def test_ippo_episode_provider_samples_with_replacement_for_large_batches(
+    verified_profile_data: Path,
+):
+    provider = _provider(verified_profile_data)
     provider.episodes_per_batch = 999
 
     batch = next(iter(provider))

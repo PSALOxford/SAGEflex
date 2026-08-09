@@ -60,8 +60,9 @@ def test_public_import_has_no_discovery_or_heavy_dependencies(tmp_path):
         "exports": [
             "build_experiment",
             "evaluate",
-            "load_config",
+                "load_config",
                 "make_env",
+                "plot_dispatch",
                 "sweep",
                 "train",
         ],

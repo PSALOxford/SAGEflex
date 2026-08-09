@@ -686,27 +686,12 @@ def test_agent_and_global_constraint_names_must_be_disjoint(
         raw_margin_result_field="raw_soc_margin",
         normalised_margin_result_field="normalised_soc_margin",
     )
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=tuple(
-            replace(
-                spec,
-                constraints=(*spec.constraints, conflicting_constraint),
-            )
-            if spec.type_name == "battery"
-            else spec
-            for spec in DEFAULT_ENV_LOGIC.device_specs
-        ),
-    )
-    configs = [
-        {
-            "agent_name": "home",
-            "devices": [_battery("battery")],
-        }
-    ]
-
+    env = object.__new__(HEMS)
+    env.agent_constraint_specs = (conflicting_constraint,)
+    env.global_constraint_names = ["substation"]
+    env.global_constraint_original_names = {"substation": "substation_kW"}
     with pytest.raises(ValueError, match=message):
-        _hems(configs, env_logic=logic)
+        env._validate_constraint_interface()
 
 
 def test_catalog_requires_an_explicit_device_spec_tuple():
@@ -1669,6 +1654,7 @@ class ReactiveProbeNetwork:
         pytree_node=False, default=100.0
     )
     episode_length: int = struct.field(pytree_node=False, default=24)
+    profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @property
     def injection_component_abs_limit(self) -> np.float32:
@@ -1699,7 +1685,9 @@ class ReactiveProbeNetwork:
         state: StatelessNetworkState,
         p_kW: jax.Array,
         q_kVAr: jax.Array,
+        profile_values=None,
     ) -> NetworkStep:
+        del profile_values
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )

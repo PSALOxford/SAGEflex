@@ -14,11 +14,15 @@ from sageflex.utils.config_loader import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
-BASE_CONFIG = ROOT / "conf" / "ippo_hems_smoke_2node.py"
-PROFILE_DATA = (ROOT / "src/sageflex/data/envs/example_device_data").resolve()
+BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_smoke_2node.py"
 
 
-def _config_file(tmp_path: Path) -> Path:
+def _config_file(tmp_path: Path, create_verified_data_package) -> Path:
+    (tmp_path / "src" / "sageflex").mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'sageflex-resume-test'\n",
+        encoding="utf-8",
+    )
     path = tmp_path / "resume_config.py"
     path.write_text(
         BASE_CONFIG.read_text(encoding="utf-8")
@@ -26,15 +30,20 @@ def _config_file(tmp_path: Path) -> Path:
         + "config['chunk_updates'] = 2\n"
         + "config['checkpoint_every_chunks'] = 1\n"
         + "config['validation_prop'] = 0.0\n"
-        + f"config['profile_data']['path'] = {str(PROFILE_DATA)!r}\n"
+        + "config['data_path'] = 'profiles'\n"
         + f"config['run_root'] = {str(tmp_path / 'runs')!r}\n",
         encoding="utf-8",
+    )
+    create_verified_data_package(
+        tmp_path / "data" / "profiles",
+        config=load_config(str(path)),
+        episode_hours=1,
     )
     return path
 
 
-def _validation_config_file(tmp_path: Path) -> Path:
-    path = _config_file(tmp_path)
+def _validation_config_file(tmp_path: Path, create_verified_data_package) -> Path:
+    path = _config_file(tmp_path, create_verified_data_package)
     with path.open("a", encoding="utf-8") as stream:
         stream.write(
             "config['selection_strategy'] = 'validation'\n"
@@ -68,8 +77,12 @@ def _bundle_bytes(run_directory: Path) -> dict[str, bytes]:
     }
 
 
-def test_interrupted_resume_matches_uninterrupted_run(tmp_path, monkeypatch):
-    config_path = _config_file(tmp_path)
+def test_interrupted_resume_matches_uninterrupted_run(
+    tmp_path,
+    monkeypatch,
+    create_verified_data_package,
+):
+    config_path = _config_file(tmp_path, create_verified_data_package)
     config = load_config(str(config_path))
     uninterrupted = training.run_training(config)
 
@@ -132,9 +145,11 @@ def test_interrupted_resume_matches_uninterrupted_run(tmp_path, monkeypatch):
 
 
 def test_checkpoint_failure_becomes_history_after_successful_resume(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
+    create_verified_data_package,
 ) -> None:
-    config_path = _config_file(tmp_path)
+    config_path = _config_file(tmp_path, create_verified_data_package)
     config = load_config(str(config_path))
     failed_run = tmp_path / "checkpoint_failure"
     original_save = training._save_resume_checkpoint
@@ -198,9 +213,13 @@ def test_checkpoint_failure_becomes_history_after_successful_resume(
 
 
 def test_validation_publication_failure_resumes_without_repeating_update_zero(
-    tmp_path, monkeypatch
+    tmp_path,
+    monkeypatch,
+    create_verified_data_package,
 ) -> None:
-    config = load_config(str(_validation_config_file(tmp_path)))
+    config = load_config(
+        str(_validation_config_file(tmp_path, create_verified_data_package))
+    )
     uninterrupted = training.run_training(config)
     failed_run = tmp_path / "validation_tracking_failure"
     original_log = training._log_validation_tracking

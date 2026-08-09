@@ -13,15 +13,34 @@ from sageflex.viz.rollouts import collect_policy_rollout
 
 
 ROOT = Path(__file__).resolve().parents[3]
-CONFIG = ROOT / "conf" / "ippo_hems_smoke_2node.py"
+CONFIG = ROOT / "conf" / "hems" / "ippo_smoke_2node.py"
 
 
-def test_dispatch_replays_a_later_evaluation_episode_and_plots(tmp_path: Path):
-    config = load_config(CONFIG)
+def test_dispatch_replays_a_later_evaluation_episode_and_plots(
+    tmp_path: Path,
+    create_verified_data_package,
+):
+    (tmp_path / "src" / "sageflex").mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\nname = 'sageflex-dispatch-test'\n",
+        encoding="utf-8",
+    )
+    config_path = tmp_path / "dispatch_config.py"
+    config_path.write_text(
+        CONFIG.read_text(encoding="utf-8")
+        + "\nconfig['data_path'] = 'profiles'\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    create_verified_data_package(
+        tmp_path / "data" / "profiles",
+        config=config,
+        episode_hours=1,
+    )
     with build_experiment(
         config,
         purpose="evaluation",
-        config_path=CONFIG,
+        config_path=config_path,
     ) as runtime:
         learner = runtime.resolved.algorithm.build(config, runtime.env)
         policy = learner.make_policy(learner.init(jax.random.PRNGKey(5)))

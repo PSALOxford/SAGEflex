@@ -14,8 +14,18 @@ from sageflex.envs.networks import (
     SolverStatus,
     TransmissionDistributionNetwork,
 )
+from sageflex.envs.networks.profiles import (
+    distribution_profile_requirement,
+    transmission_profile_requirement,
+)
 from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
+
+
+NETWORK_REQUIREMENTS = (
+    distribution_profile_requirement("ieee13"),
+    transmission_profile_requirement("case14", 10),
+)
 
 
 def _battery_cfg():
@@ -71,18 +81,35 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
                 "source_ids": ("solar_0",),
             },
         }
-        profile_requirements = build_profile_requirements(
-            [{"agent_name": "home_0", "devices": _home_devices()}]
+        profile_requirements = (
+            *build_profile_requirements(
+                [{"agent_name": "home_0", "devices": _home_devices()}]
+            ),
+            *NETWORK_REQUIREMENTS,
         )
+        source_ids_by_group = {
+            "agent": self.agent_layout["source_ids"],
+            **{
+                group_name: layout["source_ids"]
+                for group_name, layout in self.device_layouts.items()
+            },
+        }
+        network_batches = {}
+        for requirement in NETWORK_REQUIREMENTS:
+            group_name = requirement.schema.group
+            num_sources = len(requirement.targets)
+            source_ids_by_group[group_name] = tuple(
+                f"{group_name}_{index}" for index in range(num_sources)
+            )
+            network_batches[group_name] = {
+                signal.name: jnp.ones(
+                    (1, num_sources, 1), dtype=jnp.float32
+                )
+                for signal in requirement.schema.signals
+            }
         self.profile_plan = resolve_profile_plan(
             profile_requirements,
-            source_ids_by_group={
-                "agent": self.agent_layout["source_ids"],
-                **{
-                    group_name: layout["source_ids"]
-                    for group_name, layout in self.device_layouts.items()
-                },
-            },
+            source_ids_by_group=source_ids_by_group,
             assignment_by_group={
                 requirement.schema.group: "unique"
                 for requirement in profile_requirements
@@ -101,6 +128,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
             "solar": {
                 "solar": jnp.array([[[0.0]]], dtype=jnp.float32),
             },
+            **network_batches,
         }
 
     def __iter__(self):
@@ -218,8 +246,8 @@ class _ForcedStatusTransDistNetwork(TransmissionDistributionNetwork):
     transmission_converged: bool = struct.field(pytree_node=False, default=True)
     nonfinite_transmission: bool = struct.field(pytree_node=False, default=False)
 
-    def step(self, state, p_kW, q_kVAr):
-        result = super().step(state, p_kW, q_kVAr)
+    def step(self, state, p_kW, q_kVAr, profile_values=None):
+        result = super().step(state, p_kW, q_kVAr, profile_values)
         distribution_status = SolverStatus(
             converged=jnp.asarray(self.distribution_converged, dtype=jnp.bool_),
             residual=jnp.asarray(
@@ -592,9 +620,11 @@ def test_make_env_can_select_trans_distnet_without_renaming_feeder():
         agent_configs = [{"agent_name": "home_0", "devices": _home_devices()}]
         action_type = "continuous"
         action_nbins = 5
+        hours = 1
+        dt = 1.0
         episode_length = 1
         episode_provider = _DummyEpisodeProvider()
-        env_kwargs = {"hours": 1, "dt": 1.0}
+        env_kwargs = {}
 
     config = Config()
     env = make_env(
