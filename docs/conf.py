@@ -24,8 +24,8 @@ html_theme_options = {
     "github_url": "https://github.com/PSALOxford/SAGEflex",
     "navigation_with_keys": False,
     "logo": {
-        "image_light": "_static/brand/sageflex-logo-light-4x.png",
-        "image_dark": "_static/brand/sageflex-logo-dark-4x.png",
+        "image_light": "_static/brand/sageflex-logo-light.svg",
+        "image_dark": "_static/brand/sageflex-logo-dark.svg",
         "alt_text": "SAGEflex",
     },
 }

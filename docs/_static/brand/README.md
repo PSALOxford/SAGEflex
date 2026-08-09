@@ -1,16 +1,18 @@
 # SAGEflex brand assets
 
 The base PNG assets are exact crops of the SAGEflex brand board supplied by the
-project owner. The `-hd` variants are deterministic 3x Lanczos resizes; the
-`-4x` variants increase each HD dimension by another factor of four for
-high-density displays. They do not redraw the wordmark or change its palette.
-The light logo preserves the original navy/cyan/green/violet palette. The dark
-logo is the board's monochrome mark rendered in white so the same geometry
-remains legible on dark surfaces.
+project owner. The light and dark SVG wordmarks are the canonical display
+assets. They preserve the signal geometry, palette, and outlined letterforms as
+resolution-independent vectors, then animate small particles from the four
+agent inputs into the coordinated system response. Animation is disabled when
+the viewer requests reduced motion.
 
-Use the horizontal logos for page branding, `sageflex-icon.png` for larger
-standalone marks, and `sageflex-favicon.png` for browser metadata. Do not
-redraw or generatively recreate the wordmark when resizing is sufficient.
+The `-4x` PNG files are 4200 x 800 transparent static exports generated from
+those same SVG paths. The older base and `-hd` PNG files are retained as
+historical raster crops and resizes.
+
+Use the SVG horizontal logos for page branding, `sageflex-icon.png` for larger
+standalone marks, and `sageflex-favicon.png` for browser metadata.
 `sageflex-grid-animation.svg` is the self-contained, reduced-motion-aware
 counterpart of the documentation homepage animation used in the repository
 README.
