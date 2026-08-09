@@ -21,8 +21,6 @@ sweep = SweepSpec(
         "algorithm.learning_rate": Grid((3e-4, 6e-4)),
     },
     train_seeds=(3, 7, 11),
-    constraint_regime="soft",
-    feasibility_tolerance=None,
     seed_aggregation="mean",
     min_successful_seeds=3,
     candidate_count=2,
@@ -35,10 +33,11 @@ sweep = SweepSpec(
 )
 ```
 
-The sweep selection rule is derived from `constraint_regime` and must match
-the base config. Soft sweeps maximize validation return. Hard sweeps declare a
-`feasibility_tolerance`, require all successful seed runs to be feasible, and
-then minimize cost; when none is feasible they minimize worst violation first.
+The sweep selection rule and feasibility tolerance are derived from the base
+config's algorithm. Soft algorithms maximize validation return. Hard
+primal-dual algorithms use the base config's `feasibility_tolerance`, require
+all successful seed runs to be feasible, and then minimize cost; when none is
+feasible they minimize worst violation first.
 
 Parameter names are exact dotted config paths. The optional `algorithm.`
 prefix is removed before applying an override; nested config dictionaries use
@@ -46,10 +45,11 @@ paths such as `constraint_coeffs.soc_step`. Unknown paths fail. Alias collisions
 such as declaring both `learning_rate` and `algorithm.learning_rate` fail, as
 do runner-owned fields. The guard includes training/evaluation/data-order seeds,
 dataset and split protocol (`test_prop`, `validation_prop`, `episode_length`,
-and `profile_data.path`), run/tracking/storage/debug controls, and checkpoint or
-validation cadence. `profile_data.shared.<group>` remains a valid scientific
-parameter because it changes assignment without changing the parent's portable
-source data or split IDs. Every value in a grid spec is `Grid`, and
+and `data_path`), run/tracking/storage/debug controls, and checkpoint or
+validation cadence. `profile_data.assignment.<owner>.<group>` and
+`profile_data.assignment_seed` remain valid scientific parameters because they
+change static source assignment without changing the parent's portable source
+data or split IDs. Every value in a grid spec is `Grid`, and
 `candidate_count` must equal the Cartesian product size.
 
 The base config fixes the dataset, chronological split proportions, and a positive

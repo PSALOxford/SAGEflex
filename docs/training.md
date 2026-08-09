@@ -5,12 +5,17 @@ experiment intent: algorithm, environment, physical devices, time-series data,
 seeds, split policy, and runner cadence all resolve before training starts.
 
 ```bash
+sageflex init-data --config conf/hems/ippo_smoke_2node.py
+sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
 sageflex train conf/hems/ippo_smoke_2node.py
 ```
 
-There is no training-time path override or automatic data generation. Relative
-`profile_data.path` values are resolved from the Python config file's directory,
-so changing the shell's working directory does not change experiment intent.
+The first command creates the exact directory declared by
+`config.data_path`; the second binds its contents to a passed
+certificate. There is no training-time path override, automatic generation, or
+implicit default dataset. The value is only a subpath below the repository
+`data/` directory, so `data_path="hems"` always resolves to `data/hems`.
+Absolute paths, a repeated `data/` prefix, and parent traversal are rejected.
 
 The final console line identifies the authoritative run bundle:
 
@@ -138,8 +143,9 @@ The important data and device fields look like this:
 
 ```python
 config = dict(
+    # Required initialized package: repository data/my_experiment.
+    data_path="my_experiment",
     algorithm="ippo",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="discrete",
@@ -150,14 +156,16 @@ config = dict(
     episode_length=96,
     data_storage="auto",
     profile_data={
-        # Relative paths are resolved from this Python config's directory.
-        "path": "../data/my_experiment",
-        "shared": {
-            "agent": False,
-            "demand": False,
-            "solar": False,
-            "heat_pump": True,
+        "assignment": {
+            "agents": "unique",
+            "devices": {
+                "demand": "unique",
+                "solar": "unique",
+                "heat_pump": "shared",
+            },
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     episodes_per_batch=8,
     test_prop=0.25,
@@ -209,14 +217,18 @@ config = dict(
 )
 ```
 
-`profile_data` contains exactly the dataset directory `path` and a `shared`
-dictionary. That dictionary contains `agent` plus exactly the configured
-device types that require time-series data:
+`data_path` identifies the verified package. `profile_data` contains three
+ownership-aware `assignment` sections and an `assignment_seed`. The device section contains
+exactly the configured device types that require time-series data:
 
 - `demand` loads `demand`;
 - `solar` loads `solar`;
 - `heat_pump` loads `outdoor_temp`;
 - `battery` and `gen` load no time-series data.
+
+The agent section is one mode string. The network section is empty for HEMS,
+contains `distribution_demand` for DistNet, and contains both distribution and
+transmission demand for TransDistNet.
 
 These are the built-in schemas, not a provider-side whitelist. The build layer
 collects the immutable `ProfileSchema` from `AgentSpec` and each selected
@@ -240,18 +252,24 @@ three modes.
 
 `episode_length` must divide the common CSV timeline exactly and equal the
 environment horizon. With the default `hours=24` and `dt=0.25`, it is 96.
+The manifest also declares `time_axis.interval_seconds`; environment
+construction requires `interval_seconds / 3600 == dt`. The source-coordinate
+`time_axis.step` still controls continuity checks and does not replace this
+physical duration.
 
 ## Agent and device assignment
 
 Agents and devices are assigned in config order. Source IDs are sorted
 lexicographically within each CSV.
 
-- `shared=False` assigns the first `N` source IDs to the `N` configured
-  targets. The CSV must contain at least `N` unique IDs.
-- `shared=True` assigns the first source ID to every configured target for
-  that data group.
+- `unique` assigns the first `N` source IDs to the `N` configured targets. The
+  CSV must contain at least `N` unique IDs.
+- `shared` assigns the first source ID to every configured target.
+- `sample_with_replacement` samples one source row per target from the whole
+  verified pool, once for the complete run.
 
-Each profile group's sharing choice is independent. `manifest.json` selects
+Each profile group's assignment is independent. `assignment_seed` fixes only
+replacement mappings; it never remaps targets per episode. `manifest.json` selects
 the CSV, ID column, time column, and physical column for every canonical
 signal. The runner prints the resolved mapping:
 
@@ -337,8 +355,8 @@ solar/solar
 heat_pump/outdoor_temp    # only when heat pumps are configured
 ```
 
-Mappings from agents or devices to compact source rows are static metadata
-outside the batch. `shared=True` therefore keeps one history rather than
+Mappings from agents, devices, or network loads to compact source rows are
+static metadata outside the batch. `shared` therefore keeps one history rather than
 broadcasting it to all targets. At a step, only current values are gathered
 into immutable exact-size leaves: tariffs are `float32 (A,)`, while each
 device profile group is `float32 (N_target,)`. No profile is padded to `D`.
@@ -414,9 +432,10 @@ method:
 | `qmix` | monotonic global-state mixer | fixed `constraint_coeffs` |
 | `prdl-qmix` | monotonic global-state mixer | learned `constraint_lrs` |
 
-Configs still declare the matching `constraint_regime` explicitly: `soft` for
-the non-`prdl` names and `hard` for the `prdl-*` names. Hard runs also
-declare a finite non-negative `feasibility_tolerance` and use
+The algorithm registry derives `constraint_regime`: non-`prdl` names are
+`soft`, while `prdl-*` names are `hard`. Config files must not repeat or
+override it. Hard runs still declare a finite non-negative
+`feasibility_tolerance` and use
 feasibility-first cost selection. `selection.json` records the exact method,
 regime, evidence, seeds, update, and policy path.
 
@@ -544,6 +563,6 @@ contract.
 ## Legacy datasets
 
 The v0.1 `artifacts.manifest.json` validator and training-store converter were
-removed. Convert legacy datasets before upgrading; `sageflex train` and
-`sageflex evaluate` accept only the compact v0.2 `manifest.json` contract and
-do not translate old artifacts automatically.
+removed. Compact v0.2 manifests are also rejected because they lack a physical
+sampling interval. `sageflex train` and `sageflex evaluate` accept only the
+compact v0.3 `manifest.json` contract and do not guess or translate older data.

@@ -69,9 +69,12 @@ SAGEflex is under active development. APIs, environments, and experiment configu
 
 ## Quickstart
 
-After {doc}`installation`, run the bundled CPU quickstart:
+After {doc}`installation`, initialize and verify the package explicitly named
+by the quickstart config, then run the CPU workflow:
 
 ```bash
+uv run sageflex init-data --config conf/hems/ippo_quickstart.py
+uv run sageflex verify-data data/hems --config conf/hems/ippo_quickstart.py
 uv run --locked --no-dev python docs/quickstart.py
 ```
 
@@ -95,6 +98,8 @@ both figures use that local evidence.
 For the minimal cross-platform CI smoke rather than the learning demonstration:
 
 ```bash
+sageflex init-data --config conf/hems/ippo_smoke_2node.py
+sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
 sageflex train conf/hems/ippo_smoke_2node.py
 ```
 
@@ -102,8 +107,10 @@ The run bundle records the resolved experiment, source and dataset identities,
 exact resume state, selected inference policy, and append-safe metrics. See
 {doc}`training`, {doc}`evaluation`, and {doc}`sweeps-and-tracking`.
 
-To create training data, follow the strict
-[Dataset Authoring Guide](tutorials/06_dataset_authoring.md).
+To connect your own CSV profiles, run
+[Tutorial 5: Bring Your Own Data](tutorials/05_training_tutorial_2.ipynb).
+Use the strict [Dataset Authoring Guide](tutorials/06_dataset_authoring.md) as
+the field-by-field reference.
 
 ```{toctree}
 :maxdepth: 1

@@ -30,13 +30,13 @@ src/
       tools/                   Exact execution groups and rollout support
     data/
       profile_schema.py        Stable ProfileSchema and ResolvedProfilePlan contracts
-      profile_manifest.py      Strict v0.2 manifest parsing and path validation
+      profile_manifest.py      Strict v0.3 manifest parsing and path validation
       profile_source.py        CSV validation and compact float32 source arrays
       profile_cache.py         OS user-cache persistence and portable data identity
       providers.py             Grain provider plus purpose-restricted split access
       scenario.py              Exact scenario metadata, snapshots, and iterators
       grain_sources.py         Compact exact-size Grain source
-      envs/example_device_data Canonical manifest-backed example dataset
+      envs/example_device_data Bundled source profiles consumed by init-data
     envs/
       grid_env.py              Research-facing grid RL formulation
       hems.py                  HEMS copper-plate network definition

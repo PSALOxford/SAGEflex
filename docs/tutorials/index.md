@@ -20,7 +20,7 @@ After that, choose the path that matches your goal:
 | I want to… | Read |
 | --- | --- |
 | train, resume, evaluate, and reproduce one run | Tutorial 4 |
-| use my own CSV time series | Tutorial 5 and the [Dataset Authoring Guide](06_dataset_authoring.md) |
+| use my own CSV time series | **Tutorial 5: Bring Your Own Data** and the [Dataset Authoring Guide](06_dataset_authoring.md) |
 | change devices, observations, rewards, constraints, or transitions | Tutorial 6 |
 | differentiate through a certified HEMS rollout | Tutorial 7 |
 | compare policies without looking at test data too early | Tutorial 8 |
@@ -35,12 +35,12 @@ After that, choose the path that matches your goal:
 | 2 | The HEMS reset/step loop | Tutorial 1 |
 | 3 | A detailed distribution feeder | Tutorial 2 |
 | 4 | Train, resume, evaluate, and reproduce | Tutorial 2 |
-| 5 | Dataset manifests and compact batches | Tutorial 4 |
+| 5 | Bring your own CSV profiles: manifest, mapping, and compact batches | Tutorial 2 |
 | 6 | Direct environment customization with a small subclass | Tutorials 1–2 |
 | 7 | Reward and constraint gradients | Tutorial 2 |
 | 8 | Validation-based model selection | Tutorial 4 |
 | 9 | A custom network block | Tutorial 3 |
-| 10 | A custom algorithm | Tutorial 5 |
+| 10 | A custom algorithm | Tutorial 4 |
 
 The examples run on CPU unless a tutorial says otherwise. Tutorials that offer
 `SAGEFLEX_TUTORIAL_MODE=ci` use it only to shorten execution; CI success proves

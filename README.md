@@ -55,9 +55,12 @@ Linux.
 
 ## Train, evaluate, and inspect learning and dispatch
 
-Run the complete CPU quickstart from the repository root:
+Initialize and verify the package named by the quickstart config, then run the
+CPU workflow from the repository root:
 
 ```bash
+uv run sageflex init-data --config conf/hems/ippo_quickstart.py
+uv run sageflex verify-data data/hems --config conf/hems/ippo_quickstart.py
 uv run --locked --no-dev python docs/quickstart.py
 ```
 
@@ -90,7 +93,9 @@ sageflex plot-dispatch runs/<run> --seed 1001 --episode 0
 Built-in policy-gradient and value-decomposition methods have explicit names:
 `ippo`, `mappo`, `qmix`, `prdl-ippo`, `prdl-mappo`, and `prdl-qmix`. MAPPO
 keeps every actor local and centralizes only the value function; QMIX mixes
-local discrete Q values during training. Complete HEMS configs are included:
+local discrete Q values during training. Complete HEMS configs are included.
+They all name the same reusable `data/hems` package, so initialization and
+verification happen once rather than once per algorithm:
 
 ```bash
 uv run sageflex train conf/hems/ippo_500.py
@@ -108,7 +113,8 @@ configuration. See [Experiment configs](conf/README.md) for the directory
 layout.
 
 Use `sageflex train conf/hems/ippo_smoke_2node.py` for the one-update
-cross-platform smoke check rather than the learning demonstration.
+cross-platform smoke check rather than the learning demonstration, after
+initializing and verifying its explicitly named package as shown above.
 
 The run bundle contains the resolved config, portable dataset identity, source
 and callable provenance, exact resumable checkpoints, inference-only policies,
@@ -139,15 +145,30 @@ When the `uv` environment is not activated, prefix CLI commands with
 All runtime data choices live in the Python experiment config. A config defines:
 
 - `agent_configs`: the logical agents and their ordered concrete devices
-- `profile_data`: one dataset directory containing `manifest.json`, plus a
-  `shared` flag for every configured profile group
+- `data_path`: the initialized package's subpath below repository `data/`
+- `profile_data`: ownership-aware `shared`, `unique`, or
+  `sample_with_replacement` assignments and a separate assignment seed
 - `episode_length`: the number of timesteps in every episode
 - `data_storage`: `auto`, `memory`, or `disk` for persistent compact `.npy`
   arrays built once from the manifest-backed CSV dataset
 
-Training intentionally has no data-generation, validation-mode, or
-provider-selection fallback. A relative `profile_data.path` is resolved from
-the Python config's directory, never from the shell's working directory.
+Prepare reusable data interactively with `sageflex init-data`, then run
+`sageflex verify-data <directory>` after filling any custom CSV templates.
+Interactive terminals show the SAGEflex logo, guided sections, inline input
+errors, warning panels, and package/verification summary tables; redirected
+commands retain stable plain-text output.
+Every prompt includes a copyable example, finite questions list every option,
+and verification finishes with an explicit passed/failed status banner.
+Answering `no` to the first custom-data question selects all compatible
+bundled defaults and skips the detailed agent/device/network menus.
+With `--config`, `init-data` creates the directory explicitly named by that
+config's top-level `data_path`; there is no implicit runtime dataset. Bundled CSV
+directories are source material only and cannot be verified or trained on
+directly.
+Training requires the resulting content-bound certificate and rejects stale,
+schema-incompatible, timestep-incompatible, or capacity-incompatible data
+before JAX compilation. `data_path="hems"` always means the repository's
+`data/hems`; absolute paths, a repeated `data/` prefix, and `..` are rejected.
 Evaluation accepts `--data-path` only as a machine-local relocation of the
 recorded dataset: its portable content identity must still match. CSVs are
 checked strictly when the provider is built, and Grain is the single episode
@@ -155,8 +176,10 @@ iterator for every storage mode.
 
 Episode batches remain compact by profile group. Their signal leaves have
 shape `(B, P_group, T)`, where `P_group` is the number of selected source
-profiles retained for that group. With `shared=True`, one source profile is
-stored once and mapped to all configured targets. Battery and generator
+profiles retained for that group. With `shared`, one source profile is stored
+once and mapped to all configured targets. With replacement sampling, each
+target receives one source ID once for the whole run, not once per episode.
+Battery and generator
 parameters stay entirely in `agent_configs`; they do not load time-series
 data. Demand and solar are explicit non-controllable devices, while import and
 export prices apply once at each logical agent's meter. Their datasets contain
@@ -189,11 +212,15 @@ See the [training guide](docs/training.md), [evaluation
 guide](docs/evaluation.md), [sweeps and tracking
 guide](docs/sweeps-and-tracking.md), and [dataset authoring
 guide](docs/tutorials/06_dataset_authoring.md). The bundled files in
-`src/sageflex/data/envs/example_device_data/` are a complete example.
+`src/sageflex/data/envs/example_device_data/` are source material consumed by
+`init-data`, not a training-ready default.
+For an executable walkthrough using your own CSV profiles, start with
+[Tutorial 5: Bring Your Own Data](docs/tutorials/05_training_tutorial_2.ipynb).
 
 The v0.1 artifact validator and preprocessing pipeline were removed. Current
-runs accept only the compact v0.2 profile manifest and do not translate legacy
-artifacts automatically.
+runs accept only the compact v0.3 profile manifest; v0.2 data must add a
+physical `time_axis.interval_seconds` and update `schema_version` to `0.3.0`
+before use.
 
 ## Development
 

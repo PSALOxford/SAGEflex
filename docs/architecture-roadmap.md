@@ -275,7 +275,7 @@ should be split only along those real responsibilities.
 
 ### 10. Current and legacy data systems remain adjacent
 
-The compact v0.2 runtime and the v0.1 preprocessing/validation/artifact system
+The compact v0.3 runtime and the v0.1 preprocessing/validation/artifact system
 coexist under the same data package, with duplicated example/data locations.
 The normal runtime should have one obvious path. Legacy tooling should either
 be moved to an explicitly named migration tool with a removal date or deleted.

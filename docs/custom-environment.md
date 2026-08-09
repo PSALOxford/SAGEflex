@@ -105,8 +105,8 @@ Built-in environments are selected with `env_name`:
 
 ```python
 config = dict(
+    data_path="myenv",
     algorithm="ippo",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="continuous",
@@ -117,13 +117,12 @@ config = dict(
     data_storage="auto",
     env_kwargs={"hours": 24, "dt": 0.25},
     profile_data={
-        # This config lives in conf/, so ../data is repository-local data.
-        "path": "../data/myenv",
-        "shared": {
-            "agent": False,
-            "demand": False,
-            "solar": False,
+        "assignment": {
+            "agents": "unique",
+            "devices": {"demand": "unique", "solar": "unique"},
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     episodes_per_batch=8,
     test_prop=0.25,
@@ -591,7 +590,7 @@ episode_batch["heat_pump"]["outdoor_temp"]  # when used
 ```
 
 Agent and device layouts map configured targets to compact source rows. These
-layouts are static provider metadata, not batch leaves. With `shared=True`,
+layouts are static provider metadata, not batch leaves. With `shared`,
 `P_group` remains one even when several targets use the profile.
 
 Environment state contains current values only, in an immutable schema-named
@@ -848,36 +847,66 @@ task choices to device equations. Legacy device-level penalty keys are rejected
 as unknown config fields.
 
 Similarly, a static block needs no dataset change. A new profile-backed type
-adds one immutable `ProfileSchema` to its `DeviceSpec`, which makes that group a
-provider requirement. The dataset must also declare the matching manifest
-group and columns, `profile_data.shared` must contain the same group key, and
-the source IDs must satisfy its configured target count. The resolved plan can
+**must** add one immutable `ProfileSchema` to its `DeviceSpec`; this schema is
+the source of truth read by `sageflex init-data --config ...` and
+`sageflex verify-data --config ...`. It defines the generated CSV signals,
+units, bounds, and optional static scale. The dataset must declare the matching
+manifest group and columns, `profile_data.assignment["devices"]` must contain
+the same group key, and the source IDs must satisfy the selected assignment
+mode. The resolved plan can
 then contain its static source rows and scales. Its block reads the named values
 passed explicitly to `step_batch`, `step`, or `observe`. No new `EnvState` field
 or central current-step switch is required. The loader will not guess a column,
 alias, unit, conversion, or missing signal.
 
+If a new device consumes external time series but its `DeviceSpec` omits
+`profile_schema`, `init-data` deliberately does not create a template for it
+and the runtime cannot inject those values. Do not add its columns to the CLI
+or loader directly; declare the scientific data boundary beside the device.
+The config selected by `init-data --config ...` resolves the same class-level
+`device_specs` tuple as environment construction, so the CLI does not maintain
+a second custom-device catalog.
+
 Bounds are optional per signal, not inferred from the unit. For example, a
-normalized availability profile can state its semantics directly. The schema
+normalized load profile can state its semantics directly. The schema
 `group` must exactly equal its owning `DeviceSpec.type_name`; this keeps the
 manifest, resolved plan, and typed device batch on one canonical key.
 
 ```python
-from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
+from sageflex.data import ProfileSchema, ProfileSignal
+from sageflex.envs import DeviceSpec
 
 
-ProfileSchema(
-    group="flexible_load",
+PROFILED_LOAD_SCHEMA = ProfileSchema(
+    group="profiled_load",
     signals=(
         ProfileSignal(
-            "availability",
+            "demand",
             "unitless",
             minimum=0.0,
             maximum=1.0,
         ),
     ),
+    # The loader multiplies the normalized profile by this device config field.
+    scale_parameter="peak_power_kW",
+)
+
+PROFILED_LOAD_SPEC = DeviceSpec(
+    type_name="profiled_load",
+    block_cls=BlockProfiledLoad,
+    controllable=False,
+    state_field=None,
+    constraints=(),
+    type_code=6,
+    q_over_p=0.2,
+    profile_schema=PROFILED_LOAD_SCHEMA,
 )
 ```
+
+`BlockProfiledLoad.step_batch(...)` then reads
+`profile_values["demand"]`. Those values already have shape `(N_batch,)` and
+already include each configured device's `peak_power_kW`; the block must not
+read the CSV or multiply the scale a second time.
 
 A signed or otherwise unbounded `unitless` custom signal omits those bounds;
 it is still checked for numeric finite values.
@@ -917,7 +946,7 @@ A focused custom-environment suite should cover:
 1. factory construction with the selected environment class;
 2. provider count and episode-length mismatches;
 3. exact compact batch groups, shapes, and dtypes;
-4. `shared=True` retaining one profile for several targets;
+4. `shared` retaining one profile for several targets;
 5. passive blocks contributing power but no action/observation rows;
 6. agent-level net metering and tariff application;
 7. a jitted, vmapped reset and complete `lax.scan`;

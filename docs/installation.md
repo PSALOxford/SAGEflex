@@ -60,6 +60,8 @@ the error message obtained.
 Run the CPU smoke experiment:
 
 ```shell
+uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
+uv run sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
 uv run sageflex train conf/hems/ippo_smoke_2node.py
 ```
 

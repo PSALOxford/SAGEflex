@@ -35,6 +35,15 @@ The following are the supported entry points in the current source tree:
   machine-local dataset locator and still verifies the recorded portable
   content identity. The old script wrappers have been removed; there is one
   command path.
+- `sageflex init-data [--config CONFIG]` creates a reusable profile-data
+  package from schemas declared by the configured `AgentSpec`, `DeviceSpec`,
+  and network requirements. With a config, its top-level `data_path` is a
+  subpath below repository `data/` and fixes the output location.
+  `sageflex verify-data DIRECTORY [--config CONFIG]`
+  accepts only packages containing the `data-plan.json` written by init-data
+  and writes a content-bound certificate. Bundled source directories are never
+  runtime defaults. Experiment construction rejects missing, stale, or
+  definition-incompatible certificates before JAX compilation.
 - Top-level `sageflex.train(config, ...)` and
   `sageflex.evaluate(run_dir, ...)`, plus `sageflex.plot_dispatch(run_dir, ...)`.
   Their side effects match the corresponding commands; their rich result
@@ -46,7 +55,8 @@ The following are the supported entry points in the current source tree:
 - Python experiment configuration loaded by top-level `sageflex.load_config`,
   including `agent_configs`, IPPO/MAPPO/QMIX's explicit
   `agent_parameter_groups`, MAPPO's `critic_input_mode`, QMIX's replay,
-  target-network, epsilon, and local joint-action limit fields, `profile_data`,
+  target-network, epsilon, and local joint-action limit fields, `data_path`,
+  `profile_data`,
   split proportions,
   `data_storage`, and the explicit
   `selection_strategy`. Validation selection requires declared validation
@@ -60,8 +70,9 @@ The following are the supported entry points in the current source tree:
   the documented `reset`, `step`, and opt-in `step_with_telemetry` contracts.
   The builder resolves a purpose-restricted provider, environment, metadata,
   and (for training) learner without mutating config, and closes its provider
-  on context exit. Relative profile paths resolve from a file-backed config;
-  `data_path=` is an explicit non-identity locator override. `reset` and `step`
+  on context exit. Config `data_path` values resolve below repository `data/`;
+  the evaluator's `data_path=` argument is an explicit non-identity relocation
+  override. `reset` and `step`
   return `(EnvState, TimeStep)`; the core never auto-resets. `reset_from_state`
   is the eager host boundary for an explicit physical initial state: leaves
   follow `physical_state_fields` order and must be exact finite `float32 (D,)`
@@ -72,7 +83,11 @@ The following are the supported entry points in the current source tree:
   checkpoint.
 - The compact profile-data manifest version documented in the
   [Dataset Authoring Guide](tutorials/06_dataset_authoring.md). Dataset arrays
-  are `float32`; provider leaves have shape `(B, P_group, T)`.
+  are `float32`; provider leaves have shape `(B, P_group, T)`. Its fixed
+  `time_axis.interval_seconds / 3600` must equal the environment `dt` in
+  hours. Assignment is declared separately for agent, device, and network
+  owners as `shared`, `unique`, or `sample_with_replacement`; the latter maps
+  each target to one source ID once for the complete run.
 - `GridEnv` as the readable grid-control formulation over `SAGEflexBase`
   execution tools. Its public pre-1.0 authoring surface is `State`/
   `build_state`, `define_action_spaces`/`apply_actions`, `observe`, `costs`,

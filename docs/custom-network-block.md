@@ -1,9 +1,10 @@
 # Add a custom network block
 
 A network block receives the active and reactive power already aggregated at
-each logical agent's meter. It does not inspect devices, profiles, policies, or
-learner state. This keeps a custom electrical model independent of the MARL
-algorithm.
+each logical agent's meter. It does not inspect agent/device-owned profiles,
+policies, or learner state. A network may separately declare and consume its
+own fixed-demand profiles. This keeps a custom electrical model independent of
+the MARL algorithm.
 
 ## The numerical boundary
 
@@ -88,6 +89,7 @@ class LossyMeasurements(CopperPlateMeasurements):
 @struct.dataclass
 class LossyCopperNetwork:
     meter_to_bus: jnp.ndarray  # int32 (A,)
+    profile_requirements: tuple = struct.field(pytree_node=False, default=())
     loss_fraction: float = struct.field(pytree_node=False, default=0.05)
     substation_cap_kW: float = struct.field(pytree_node=False, default=10.0)
     substation_reverse_cap_kW: float = struct.field(
@@ -129,7 +131,8 @@ class LossyCopperNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(self, state, p_kW, q_kVAr) -> NetworkStep:
+    def step(self, state, p_kW, q_kVAr, profile_values) -> NetworkStep:
+        del profile_values  # this network has no network-owned time series
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, self.meter_to_bus.shape[0]
         )
@@ -172,6 +175,60 @@ env = HEMS(..., network=network)
 
 HEMS accepts this network because `LossyMeasurements` refines the copper-plate
 measurement type and the network declares the capacity parameters HEMS uses.
+
+## Declare network-owned time series beside the network
+
+A network with time-varying fixed demand publishes explicit
+`profile_requirements`. Each requirement owns a `ProfileSchema` plus the exact
+network load targets. `sageflex init-data --config ...` reads that schema to
+generate its CSV template; the runtime checks that the provider and installed
+network name exactly the same targets.
+
+When a config passes a custom block as `env_kwargs["network"]`, data setup,
+verification, sweep preflight, and runtime construction all read that exact
+instance's `profile_requirements`. They do not infer its columns from
+`env_name` or require a CLI registration entry.
+
+```python
+from sageflex.data import (
+    ProfileRequirement,
+    ProfileSchema,
+    ProfileSignal,
+    ProfileTarget,
+)
+
+
+fixed_demand_schema = ProfileSchema(
+    group="campus_network_demand",
+    signals=(
+        ProfileSignal("demand", "unitless", minimum=0.0, maximum=1.0),
+    ),
+)
+
+profile_requirements = (
+    ProfileRequirement(
+        schema=fixed_demand_schema,
+        target_kind="network",
+        targets=tuple(
+            ProfileTarget(
+                target_index=index,
+                owner_index=index,
+                agent_name=None,
+                device_name=None,
+                network_target_name=f"bus_{bus}",
+                scale=1.0,
+            )
+            for index, bus in enumerate(fixed_load_buses)
+        ),
+    ),
+)
+```
+
+Inside `step`, read
+`profile_values["campus_network_demand"]["demand"]`. Its shape is exactly the
+number of declared fixed-load targets. File I/O and source-ID assignment happen
+before tracing; the network receives only fixed-shape JAX arrays. Do not model
+these loads as fake agents or add their data columns to the CLI.
 
 A network with genuinely different measurements or constraints needs a sibling
 environment class that inherits `GridEnv` (imported from `sageflex.envs`) and

@@ -55,7 +55,7 @@ MY_CAPABILITIES = AlgorithmCapabilities(
     action_rank=1,
     homogeneous_observations=True,
     homogeneous_actions=True,
-    constraint_regimes=("soft",),
+    constraint_regime="soft",
 )
 
 
@@ -353,8 +353,8 @@ Create a normal Python config. The exact `algorithm` value selects the entry:
 ```python
 # conf/hems/my_algorithm.py
 config = dict(
+    data_path="hems",
     algorithm="my_algorithm",
-    constraint_regime="soft",
     env_name="hems",
     network_name="hems",
     action_type="continuous",
@@ -372,12 +372,13 @@ config = dict(
     checkpoint_every_chunks=1,
     validation_every_chunks=1,
     profile_data={
-        "path": "../../src/sageflex/data/envs/example_device_data",
-        "shared": {
-            "agent": True,
-            "demand": True,
-            "solar": True,
+        # Create data/hems before training with init-data and verify-data.
+        "assignment": {
+            "agents": "shared",
+            "devices": {"demand": "shared", "solar": "shared"},
+            "network": {},
         },
+        "assignment_seed": 42,
     },
     agent_configs=[
         dict(
@@ -409,6 +410,8 @@ config = dict(
 Run the same commands as a bundled algorithm:
 
 ```bash
+sageflex init-data --config conf/hems/my_algorithm.py
+sageflex verify-data data/hems --config conf/hems/my_algorithm.py
 sageflex train conf/hems/my_algorithm.py
 sageflex evaluate runs/<run>
 ```

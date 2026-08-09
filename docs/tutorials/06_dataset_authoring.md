@@ -1,414 +1,333 @@
 # Dataset authoring guide
 
-SAGEflex keeps experiment structure in Python and data format in the dataset:
+SAGEflex separates two questions:
 
-```text
-agent_configs + profile_data + episode_length
-                    |
-                    v
-       manifest.json + strict CSV validation
-                    |
-                    v
-          compact profile-group arrays
-                    |
-                    v
-           Grain episode batches
+1. **What data exists?** A reusable directory of time-series profiles.
+2. **Who uses each profile?** An experiment config that maps profile IDs to
+   agents, devices, and network loads.
+
+This separation means that one verified dataset can be reused with different
+agent counts, device layouts, distribution feeders, and transmission cases.
+
+## Start with the guided command
+
+Start from the experiment config that you intend to run. Every config names one
+initialized package explicitly; SAGEflex never falls back to a bundled runtime
+dataset. For example, `conf/hems/ippo.py` points to `data/hems`, so run:
+
+```console
+sageflex init-data --config conf/hems/ippo.py
 ```
 
-The v0.2 manifest is declarative. It contains no preprocessing steps, Python
-entry points, variants, defaults, or fallback paths.
+The command resolves top-level `data_path` below repository `data/` and shows
+the resulting absolute package location before asking about the timeline. You
+do not type or pass a second, potentially inconsistent path.
 
-## 1. Create the required files
+You may run `sageflex init-data` without a config when authoring a reusable
+pool before any experiment exists. It then asks for a subpath below repository
+`data/` (for example, `oxford-homes`), but
+every later experiment config must still point to that initialized and verified
+directory explicitly.
 
-A typical directory is:
+In an interactive terminal, SAGEflex opens a compact sequential UI with its
+logo, numbered sections, inline guidance, retryable input errors, transformation
+warnings, and a final package table. Redirected or scripted invocations retain
+plain text so logs and automation remain stable.
+
+Every free-form question includes an `Example answer:` line. Every finite-choice
+question lists all accepted `Options:` and then shows an example. Verification
+ends with an explicit green `✓ VERIFICATION PASSED` banner or a red
+`✗ VERIFICATION FAILED` banner and a concise reason.
+
+Every prompt explains its accepted answer. You may enter lists such as `1,2,5`,
+ranges such as `1-5` or `1--5`, and indexed counts such as `1:100,2:50`. Press
+Esc and then Enter to cancel before files are written.
+
+The conversation looks like this:
 
 ```text
-my_profiles/
-  manifest.json
+  _____    _    ____ _____ ____ _
+ / ___/   / \  / ___| ____|  _| | _____  __
+ \___ \  / _ \| |  _|  _| | |_| |/ _ \ \/ /
+  ___) |/ ___ \ |_| | |___|  _| |  __/>  <
+ /____//_/   \_\____|_____|_| |_|\___/_/\_\
+
+Reusable Data Setup
+
+1  Package location
+Using config.data_path: /project/data/hems
+
+2  Experiment timeline
+How many hours are in one episode? Example: 24
+> 24
+
+What is your data time resolution in minutes? Example: 15
+> 15
+
+How many chronological episodes should this package contain?
+> 30
+
+3  Data sources
+Do you want to provide any custom agent, device, or network data? [y/N]
+Answer no to use all compatible bundled defaults and skip the detailed data menus.
+> yes
+
+Provide your own agent-level price data? [y/N]
+> no
+
+Which data-backed devices may appear in future experiments?
+  0. None
+  1. demand
+  2. solar
+  3. heat_pump
+> 1-3
+
+Use bundled default data for all selected device profiles?
+Answer yes, no (all custom), or mix.
+> mix
+
+Which network-owned fixed-demand profiles should be included?
+  0. None
+  1. distribution_demand
+  2. transmission_demand
+> 1,2
+```
+
+If you answer `no` to the first data question, SAGEflex selects every
+compatible bundled-default group and skips all three detailed menus. If a
+configured custom schema has no matching default, it tells you which group
+requires user data instead of creating an unusable package.
+
+For the config above, the command creates:
+
+```text
+data/hems/
+  manifest.json       # machine-readable columns and time resolution
+  data-plan.json      # origins, requested duration, and transformations
+  README.md           # exact rows, columns, units, bounds, and next command
   agent.csv
   demand.csv
   solar.csv
   heat_pump.csv
+  distribution_demand.csv
+  transmission_demand.csv
 ```
 
-`manifest.json` is always required. It declares the common time axis and every
-available profile group. Battery and generator devices use static config and
-do not have profile groups.
+Default groups are filled in. User groups contain a header-only template that
+you replace with your processed data.
 
-The table below documents the built-in `AgentSpec`/`DeviceSpec` schemas. A
-custom data-backed device owns its own immutable `ProfileSchema`; the data
-loader receives the selected schema tuple and has no built-in device whitelist.
-Its schema `group` must exactly equal `DeviceSpec.type_name`.
+## Schemas come from the model
 
-### Manifest contract
+`init-data` does not maintain a second list of allowed columns. It reads:
 
-```json
-{
-  "schema_version": "0.2.0",
-  "dataset_id": "my-profiles",
-  "time_axis": {
-    "column": "time_idx",
-    "step": 1
-  },
-  "groups": {
-    "agent": {
-      "file": "agent.csv",
-      "id_column": "agent_id",
-      "signals": {
-        "import_price": "import_price__GBP_per_kWh",
-        "export_price": "export_price__GBP_per_kWh"
-      }
-    },
-    "demand": {
-      "file": "demand.csv",
-      "id_column": "device_id",
-      "signals": {
-        "demand": "demand__unitless"
-      }
-    },
-    "solar": {
-      "file": "solar.csv",
-      "id_column": "device_id",
-      "signals": {
-        "solar": "solar__unitless"
-      }
-    },
-    "heat_pump": {
-      "file": "heat_pump.csv",
-      "id_column": "device_id",
-      "signals": {
-        "outdoor_temp": "outdoor_temp__degC"
-      }
-    }
-  }
-}
+- the agent `ProfileSchema` from `AgentSpec`;
+- each device `ProfileSchema` from `DeviceSpec.profile_schema`;
+- each configured network `ProfileSchema` from the same profile requirement
+  definition installed on the network block.
+
+Therefore, a new time-series-backed device must define its schema next to the
+device definition. The schema states the group name, signal names, units,
+numeric bounds, and optional static scale parameter.
+
+```python
+from sageflex.data import ProfileSchema, ProfileSignal
+from sageflex.envs import DeviceSpec
+
+
+FLEXIBLE_LOAD_SCHEMA = ProfileSchema(
+    group="flexible_load",
+    signals=(
+        ProfileSignal(
+            "availability",
+            "unitless",
+            minimum=0.0,
+            maximum=1.0,
+        ),
+    ),
+)
+
+FLEXIBLE_LOAD_SPEC = DeviceSpec(
+    type_name="flexible_load",
+    # block_cls, state, constraints, and other physical fields omitted here
+    profile_schema=FLEXIBLE_LOAD_SCHEMA,
+    ...,
+)
 ```
 
-Group names and signal keys are the runtime semantics. File, ID, time, and
-signal-column names describe this particular dataset. They are case-sensitive;
-every signal column must use `<feature>__<unit>`. CSV/source units are
-`GBP_per_kWh` for prices, `unitless` for normalized demand/solar shapes, and
-`degC` for outdoor temperature. The feature portion may vary, but the unit
-suffix must match. Extra CSV columns are ignored. The runtime does not infer
-aliases or convert units.
+For a custom environment or device catalog, register the environment class
+explicitly and put its immutable `agent_spec` / `device_specs` on the class.
+Then use a config selecting that environment as the schema source:
 
-`ProfileSignal.unit` applies to this stored value. If a single-signal schema
-declares a static scale parameter, its block API and documentation state the
-post-scale device-input unit; built-in normalized demand and solar reach their
-blocks as kW after multiplication by `peak_power_kW`. Multi-signal schemas
-cannot apply one shared scale to signals with different meanings.
+```console
+sageflex init-data --config conf/my_custom_env.py
+sageflex verify-data data/my-study --config conf/my_custom_env.py
+```
 
-A two-agent tariff file begins:
+The commands resolve the same class-level specs that environment construction
+uses. `EnvLogic` remains only the compatibility fallback for older configs; do
+not duplicate a new device's schema inside the CLI.
+
+A static device such as a battery does not need a profile schema. A device that
+needs external time-series data but omits `profile_schema` is not scaffolded and
+cannot receive profile values at runtime. See {doc}`../custom-environment` for
+the complete custom-device boundary.
+
+## Agent, device, and network data are different owners
+
+The three owners remain visible:
 
 ```text
-time_idx,agent_id,import_price__GBP_per_kWh,export_price__GBP_per_kWh
-0,tariff_0,0.20,0.05
-1,tariff_0,0.18,0.05
-0,tariff_1,0.22,0.06
-1,tariff_1,0.19,0.06
+agent
+  import/export prices used at the agent meter
+
+device
+  demand shape, solar shape, outdoor temperature, or a custom device signal
+
+network
+  fixed feeder or transmission demand that belongs to no agent
 ```
 
-A two-device demand file begins:
+Network demand is not represented as a fake home or fake device. The exact-size
+network profile vector scales the fixed loads in the network power-flow model.
+It does not enter an agent observation unless a researcher explicitly adds it.
+
+## Prepare each CSV
+
+Every source ID is one continuous trajectory. For example:
 
 ```text
 time_idx,device_id,demand__unitless
 0,demand_0,0.70
 1,demand_0,0.60
+2,demand_0,0.55
 0,demand_1,0.84
 1,demand_1,0.76
+2,demand_1,0.71
 ```
 
-Rows may be interleaved. The loader sorts each selected profile by
-`time_idx`.
+For every ID:
 
-## 2. Prepare one aligned timeline
+- `time_idx` is integer, chronological, and has no gaps;
+- every signal is numeric, finite, and inside its schema bounds;
+- all IDs and all CSV groups use the same complete timeline;
+- one row is one environment transition;
+- the physical interval is declared by `time_axis.interval_seconds`.
 
-Every CSV row must have a non-empty ID, integer time, numeric finite signals,
-and satisfy the selected `ProfileSignal` bounds. Unused malformed rows are not
-ignored. For every selected source ID, the loader additionally requires:
+Do not create a new source ID for every episode. Do not shuffle rows inside a
+trajectory. SAGEflex splits complete episodes chronologically later.
 
-- there is exactly one row per ID and timestep;
-- sorted timesteps are contiguous with the manifest-declared positive step;
-- all selected sources share the same complete timeline;
+The filename and column mapping live in `manifest.json`. Signal columns use
+`<signal>__<unit>`, for example `outdoor_temp__degC`. SAGEflex does not guess
+aliases, units, missing values, or bounds.
 
-Bounds are attached to signal semantics, not inferred from the unit string.
-The built-in demand and solar schemas declare `[0, 1]`. A custom `unitless`
-signal may be signed or unbounded; declare `minimum` and/or `maximum` only when
-those limits are part of its data contract. Each endpoint is rounded outward to
-a finite float32 value, matching the compact arrays used at runtime; source and
-stored values are both checked against that canonical endpoint.
+## Understand bundled defaults
 
-All configured CSVs must share that timeline. If its length is `L`:
+Bundled data is convenient for learning the software, but it has finite real
+diversity. `init-data` measures the files instead of assuming a fixed number:
+
+- unique-ID capacity comes from the IDs actually present;
+- unique episode count is
+  `floor(total_duration / requested_episode_duration)`;
+- a resolution mismatch is transformed by deterministic linear interpolation;
+- a longer requested horizon repeats the continuous default trajectory in
+  sequential order.
+
+Interpolation does not create new measurements. Repetition does not create new
+independent episodes and can leak temporal patterns between train, validation,
+and test. The command prints a prominent warning and asks for confirmation.
+These transformations apply only to bundled defaults. User data is never
+silently interpolated or repeated.
+
+Default and user groups may be mixed. This is useful for testing one new data
+source while retaining bundled prices or weather, but scientific conclusions
+then inherit the limitations of every default group.
+
+## Verify before training
+
+After filling the templates, run:
+
+```console
+sageflex verify-data data/hems --config conf/hems/ippo.py
+```
+
+On success, SAGEflex writes `verification.json`. The certificate is bound to
+the manifest, preparation plan, every CSV byte, and the schemas used for
+verification. The report states, per group:
 
 ```text
-L >= episode_length
-L % episode_length == 0
+shared                    target count is not limited by source count
+sample_with_replacement   target count is not limited by source count
+unique                    at most N targets for N verified source IDs
 ```
 
-Resample, align, clean, and convert units before writing the files.
+If any covered file changes, the certificate becomes stale. Training,
+evaluation, resume, sweep, and dispatch replay reject missing, stale,
+schema-incompatible, resolution-incompatible, or capacity-incompatible data
+before JAX compilation. Run `verify-data` again after an intentional edit.
 
-## 3. Define physical devices
+`data-plan.json` is the proof that the directory came through `init-data`.
+`verify-data` deliberately rejects a directory without it, including the
+bundled CSV source directories under `src/sageflex/data/envs/`. Those files are
+starter material consumed by `init-data`, not training-ready packages.
 
-Model uncontrollable demand and solar as explicit passive devices:
+## Map the verified pool in an experiment
 
-```python
-agent_configs = [
-    dict(
-        agent_name="home_0",
-        devices=[
-            dict(
-                type="battery",
-                device_name="battery_main",
-                capacity=8.0,
-                max_power=3.5,
-                end_soc_target=4.0,
-            ),
-            dict(
-                type="heat_pump",
-                device_name="heat_pump_main",
-                p_rated=3.8,
-                p_rated_ref=3.8,
-                c_th=2.0,
-                r_th=5.0,
-                cop=2.25,
-                theta_r=20.0,
-                end_temp_target=20.0,
-                deadband=1.0,
-            ),
-            dict(
-                type="demand",
-                device_name="demand_main",
-                peak_power_kW=4.0,
-            ),
-            dict(
-                type="solar",
-                device_name="solar_main",
-                peak_power_kW=3.0,
-            ),
-        ],
-    ),
-]
-```
-
-`battery`, `heat_pump`, and `gen` are controllable. `demand` and `solar` do
-not accept action fields. Every logical agent must own at least one
-controllable device.
-
-Static physical parameters remain in `agent_configs`. CSVs contain only the
-time-varying signals declared in the manifest. Every demand and solar block
-must declare a finite positive `peak_power_kW`.
-
-## 4. Configure the dataset and sharing
+The data package does not decide agent count. The experiment does:
 
 ```python
-config = dict(
-    episode_length=96,
-    data_storage="auto",
-    profile_data={
-        # This example config lives in conf/.
-        "path": "../data/my_profiles",
-        "shared": {
-            "agent": False,
-            "demand": False,
-            "solar": False,
-            "heat_pump": True,
+data_path = "oxford-homes"  # repository data/oxford-homes
+profile_data = {
+    "assignment": {
+        "agents": "sample_with_replacement",
+        "devices": {
+            "demand": "sample_with_replacement",
+            "solar": "shared",
+            "heat_pump": "unique",
+        },
+        "network": {
+            "distribution_demand": "sample_with_replacement",
         },
     },
-    agent_configs=agent_configs,
-)
+    "assignment_seed": 1001,
+}
 ```
 
-`profile_data` contains exactly one dataset-directory `path` and one `shared`
-dictionary. Its keys must be `agent` plus the configured data-backed device
-types exactly. Every value is a Boolean. Do not add battery or generator keys.
-Relative dataset paths are resolved from the Python config file's directory,
-not from the process working directory. A programmatically constructed config
-therefore needs either an absolute path or a `source_path` identifying its
-config file.
+The modes mean:
 
-The manifest may contain additional valid groups not used by one experiment.
-This lets the same dataset bundle support several device configurations.
+- `shared`: every target uses the first sorted source ID;
+- `unique`: sorted source IDs map once to targets in config/network order;
+- `sample_with_replacement`: one source ID is sampled for every target once
+  when the experiment is built.
 
-`data_storage` is `"auto"`, `"memory"`, or `"disk"`. Grain is used in every
-mode. The first load builds persistent compact `.npy` files in the operating
-system's SAGEflex user cache; later unchanged runs reuse them. Dataset files and
-installed package files are never used as cache directories.
+`sample_with_replacement` does **not** resample at the start of each episode.
+The target-to-source mapping stays fixed across the entire dataset timeline and
+every episode in the run. `assignment_seed` is separate from learner, split,
+validation, and evaluation seeds; exact resume recreates the same mapping.
 
-## 5. Understand assignment
+The three ownership sections must exactly match the schemas required by the
+configured agents, devices, and network. A HEMS config uses an empty `network`
+dictionary. A transmission-distribution config normally has both distribution
+and transmission demand groups.
 
-Targets follow config order; IDs within each CSV are sorted lexicographically.
+## Compact runtime shapes
 
-With `shared=False`, the first `N` source IDs map sequentially to the `N`
-targets:
-
-```text
-home_0/demand_main -> demand_0
-home_1/demand_main -> demand_1
-```
-
-Fewer than `N` IDs is an error. Extra IDs are not selected.
-
-With `shared=True`, every target in that group uses the first source:
-
-```text
-home_0/heat_pump_main -> hp_0
-home_1/heat_pump_main -> hp_0
-```
-
-The selected trajectory is stored once. A static mapping outside the Grain
-batch points both heat pumps to compact source row zero.
-
-Sharing is independent for agent tariffs, demand, solar, and heat-pump
-temperature. It is an experiment choice, so it stays in Python rather than the
-dataset manifest. The runner prints every resolved mapping before training.
-
-The provider also stores the exact ordered structure of `agent_configs`:
-agent names and each device's owner, name, type, and canonical float32 profile
-scale. Each scaled single-signal schema names the target config parameter used
-to resolve that value; an unscaled schema target uses `1.0`. The built-in demand
-and solar schemas use `peak_power_kW`. The environment rejects a same-sized but
-differently ordered config, or one with different resolved scales, instead of
-silently remapping or rescaling data. Construct a new provider after changing
-that structure.
-
-## 6. Understand the physical model
-
-Each passive device contributes its own power series:
-
-```text
-demand device: +(demand__unitless * peak_power_kW)
-solar device:  -(solar__unitless * peak_power_kW)
-```
-
-Battery, heat-pump, and generator blocks contribute only their controlled
-physical power. The environment sums all contributions owned by one logical
-agent, then applies that agent's tariff once to the net meter flow.
-
-Scaling happens after the current compact source value is gathered. A shared
-profile can therefore drive devices with different peaks without duplicating
-its full history.
-
-For a conventional home, use one demand device and one solar device. Multiple
-passive devices are valid when the study intentionally models separate loads
-or solar installations; their contributions add.
-
-Passive devices do not add policy action dimensions or observation rows.
-Their aggregate net demand is included in each controllable device's
-observation for the same logical agent.
-
-## 7. Know the compact array contract
-
-Let `L` be total timesteps, `T = episode_length`, `B =
-episodes_per_batch`, and `P_group` the number of selected compact profiles in
-one group.
+The verified CSV data becomes compact arrays:
 
 | stage | shape | dtype |
 |---|---|---|
-| common timeline | `(L,)` | NumPy `int64` |
-| stored group/signal profiles | `(P_group, L)` | NumPy or memory-mapped `float32` |
-| one group/signal episode | `(P_group, T)` | NumPy `float32` |
-| one Grain batch leaf | `(B, P_group, T)` | `float32` |
+| one stored signal | `(P_group, L)` | `float32` |
+| one episode | `(P_group, T)` | `float32` |
+| one Grain batch | `(B, P_group, T)` | `float32` |
+| current values after static mapping | `(N_target,)` | `float32` |
 
-The batch tree contains:
+Profiles are not padded to the total number of devices. Assignment rows stay
+outside episode batches, and the compiled step performs only fixed-shape array
+gathers. File I/O, schema lookup, certificate checks, and source-ID sampling
+remain host-side build work.
 
-```text
-agent/import_price
-agent/export_price
-demand/demand
-solar/solar
-heat_pump/outdoor_temp    # only when used
-```
+## Migration
 
-There is no rectangular device-by-feature tensor. Agent/device-to-source
-mappings are not repeated along `B`, and `shared=True` does not broadcast a
-history to every target.
-
-The accelerator data payload is:
-
-```text
-4 * B * T
-  * (2 * P_agent + P_demand + P_solar + P_heat_pump)
-```
-
-bytes. The environment gathers only current values into immutable schema-named
-leaves. Agent tariffs are `float32 (A,)`; each device group is exactly
-`float32 (N_target,)` for that group. Profiles are never padded to `D`.
-Actions and policy-observation rows remain sized by the controllable-device
-count `C`.
-
-## 8. Choose storage and splits
-
-- `memory` loads persistent compact `.npy` arrays into host RAM;
-- `disk` reads the persistent arrays through read-only mmap;
-- `auto` uses memory at or below 512 MiB and mmap above it.
-
-The compact host byte count is:
-
-```text
-4 * L
-  * (2 * P_agent + P_demand + P_solar + P_heat_pump)
-```
-
-The CSVs and manifest remain the source of truth. Their first strict validation
-builds a fingerprinted cache entry; unchanged runs skip CSV-row parsing. A
-manifest change, required CSV filesystem-identity change, different target
-count, different `shared` setting, or runtime schema change builds a new entry.
-Every yielded compact batch is still transferred to the accelerator. Cache
-hits do not hash entire large files, so close the provider and delete its
-`profile_cache_path` if source metadata was deliberately preserved or cache
-corruption is suspected. The next load rebuilds the required entry.
-
-The local cache key and the portable dataset identity are separate. Every run
-stores the dataset release ID, SHA-256 identity of the manifest plus required
-source CSV bytes, exact train/validation/test source episode IDs, and the local
-cache key in `dataset.json`. Evaluation accepts a cache rebuilt at another
-location when its portable content identity matches; a convenient same-path
-cache hit is never used as scientific identity.
-
-Complete episode blocks are split according to `test_prop` and
-`validation_prop`. Training-split data alone determines normalization
-statistics.
-
-## 9. Run and diagnose
-
-```bash
-sageflex train conf/my_experiment.py
-```
-
-Evaluation starts from the authoritative run bundle:
-
-```bash
-sageflex evaluate runs/<run>
-```
-
-The run bundle includes a copy of the config and the exact dataset/split
-identity. Evaluation rebuilds a purpose-restricted provider and rejects changed
-content before policy application. If the data moved to another machine-local
-path, relocate it explicitly without changing its scientific identity:
-
-```bash
-sageflex evaluate runs/<run> --data-path /datasets/my_profiles
-```
-
-The Python equivalent is
-`sageflex.evaluate("runs/<run>", data_path="/datasets/my_profiles")`. Both forms
-still require the manifest and portable content fingerprint recorded in
-`dataset.json`. See {doc}`../evaluation`.
-
-Common intentional failures include an invalid manifest version or key,
-missing group, a `shared` key that does not match configured groups, a missing
-declared CSV column, empty IDs, duplicate or non-contiguous timesteps,
-misaligned timelines, non-finite values, insufficient IDs, and invalid episode
-or split sizes.
-
-There is no default-value substitution, unit conversion, interpolation,
-alternate-path lookup, or legacy-data fallback.
-
-The bundled runnable example is documented in
-`src/sageflex/data/envs/example_device_data/README.md`.
-
-## Legacy datasets
-
-The v0.1 validator and training-store reader were removed. Convert legacy
-datasets before upgrading; the Grain workflow accepts only the compact v0.2
-manifest above and does not translate old artifacts automatically.
+The current manifest version is `0.3.0`. A v0.2 dataset must add the correct
+positive integer `time_axis.interval_seconds` and update `schema_version` to
+`0.3.0`. Old Boolean `profile_data.shared` configs must be replaced by the
+three ownership-aware `assignment` sections and an explicit `assignment_seed`.
