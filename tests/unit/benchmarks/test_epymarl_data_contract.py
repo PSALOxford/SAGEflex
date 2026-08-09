@@ -45,6 +45,21 @@ def canonical_data_dir() -> Path:
     )
 
 
+@pytest.fixture(autouse=True)
+def isolated_epymarl_environment_preflight(monkeypatch) -> None:
+    """Unit tests mock EPyMARL processes rather than installing its venv."""
+    monkeypatch.setattr(
+        run_benchmark,
+        "require_epymarl_environment",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        scale_distnet,
+        "require_epymarl_environment",
+        lambda: None,
+    )
+
+
 def _profile_0_signal(path: Path, id_column: str, value_column: str) -> np.ndarray:
     frame = pd.read_csv(path)
     values = (

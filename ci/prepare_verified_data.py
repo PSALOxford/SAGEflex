@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import shutil
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,26 @@ from typing import Any
 from sageflex.data.profile_manifest import resolve_config_data_path
 from sageflex.data.setup import initialise_data_package, verify_data_package
 from sageflex.utils.config_loader import load_config
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+DIFFERENTIABLE_TUTORIAL_CONFIG = (
+    REPOSITORY_ROOT / "conf" / "hems" / "differentiable_tutorial.py"
+)
+CERTIFIED_HEMS_SOURCE = (
+    REPOSITORY_ROOT
+    / "src"
+    / "sageflex"
+    / "data"
+    / "envs"
+    / "certified_hems_data"
+)
+CERTIFIED_HEMS_FILES = (
+    "agent.csv",
+    "demand.csv",
+    "solar.csv",
+    "heat_pump.csv",
+)
 
 
 def _arguments() -> argparse.Namespace:
@@ -46,21 +67,50 @@ def main() -> None:
             raise ValueError(
                 f"Configs sharing {destination} must use the same dt in CI."
             )
-        if not destination.exists() or not any(destination.iterdir()):
-            answers = iter(
-                (
-                    str(int(episode_hours)),
-                    str(int(interval_minutes)),
-                    "8",
-                    "no",
-                    "yes",
-                )
+        uses_certified_hems_fixture = any(
+            Path(config.source_path).resolve() == DIFFERENTIABLE_TUTORIAL_CONFIG
+            for config in configs
+        )
+        if uses_certified_hems_fixture and len(configs) != 1:
+            raise ValueError(
+                "The differentiability tutorial must own its certified data "
+                "package without sharing that destination with another config."
             )
+        if not destination.exists() or not any(destination.iterdir()):
+            if uses_certified_hems_fixture:
+                answers = iter(
+                    (
+                        str(int(episode_hours)),
+                        str(int(interval_minutes)),
+                        "1",  # The certificate covers exactly one episode.
+                        "yes",  # Use the retained certification source.
+                        "yes",  # Agent tariffs are custom.
+                        "1-3",  # Demand, solar, and heat-pump groups.
+                        "no",  # All selected device profiles are custom.
+                        "1",  # One retained trajectory for every group.
+                    )
+                )
+            else:
+                answers = iter(
+                    (
+                        str(int(episode_hours)),
+                        str(int(interval_minutes)),
+                        "8",
+                        "no",
+                        "yes",
+                    )
+                )
             initialise_data_package(
                 config=configs[0],
                 input_fn=lambda _: next(answers),
                 print_fn=lambda _: None,
             )
+            if uses_certified_hems_fixture:
+                for filename in CERTIFIED_HEMS_FILES:
+                    shutil.copyfile(
+                        CERTIFIED_HEMS_SOURCE / filename,
+                        destination / filename,
+                    )
         for config in configs:
             verify_data_package(
                 destination,
