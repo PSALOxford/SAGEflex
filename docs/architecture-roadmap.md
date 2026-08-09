@@ -875,17 +875,20 @@ A small explicit mapping is sufficient:
 ```python
 ALGORITHMS = {
     "ippo": IPPO,
-    "primal_dual_marl": PRIMAL_DUAL_MARL,
+    "mappo": MAPPO,
+    "prdl-ippo": PRDL_IPPO,
+    "prdl-mappo": PRDL_MAPPO,
 }
 ```
 
 This is not a third-party plugin system. Local research code can pass an
 `AlgorithmEntry` directly without registration.
 
-Shared utilities should be limited to mathematically shared components such as
-GAE, distributions, minibatch indexing, policy networks, checkpoint encoding,
-and standard metric types. Some duplication between research algorithms is
-acceptable when it makes the update equation easier to inspect and modify.
+Shared utilities should be limited to exact execution layouts, masking,
+time-indexing, distributions, checkpoint encoding, and standard metric types.
+Networks, rollout, advantages, losses, and updates remain visible in each
+research algorithm. Some duplication is acceptable when it makes the update
+equation easier to inspect and modify.
 
 ### 7. Differentiable environment and learning contract
 
@@ -1089,7 +1092,7 @@ At minimum, metadata records:
 - portable dataset release ID/content digest and the separate local cache key;
 - normalization parameters and the training episode IDs used to fit them;
 - agent/device/layout signature and array shape summary;
-- algorithm name and policy variant;
+- exact algorithm name and algorithm-specific policy configuration;
 - environment differentiability certification ID, requested derivative
   directions, and whether the run used certified or experimental mode;
 - compilation and steady-state training time separately;

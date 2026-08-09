@@ -12,9 +12,10 @@ The boundary has five parts:
 - `Policy` owns inference parameters and action selection;
 - `AlgorithmEntry` connects those objects to the explicit algorithm catalog.
 
-IPPO and primal-dual MARL share this boundary, but not an inheritance
-hierarchy. Their update equations remain ordinary top-to-bottom research code
-in their own modules.
+IPPO and MAPPO share this boundary, but not an inheritance hierarchy. Their
+networks, rollout, advantages, losses, and updates remain ordinary top-to-bottom
+research code in their own modules. `primal_dual.py` is a smaller constraint
+method reused by the explicit `prdl-ippo` and `prdl-mappo` catalog entries.
 
 ## 1. Start with the numerical update
 

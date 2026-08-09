@@ -29,25 +29,29 @@ extension contracts.
 
 ## Algorithms
 
-SAGEflex is currently focused on a small, well-defined set of algorithms to ensure clarity and reproducibility.
+SAGEflex exposes the exact method in every run name:
 
-1. **Independent Proximal Policy Optimisation (IPPO)**: the self-contained
-   unconstrained learner vectorises independent actor/critic updates in JAX.
+| `algorithm` | Actor input | Critic input | Constraint weights |
+|---|---|---|---|
+| `ippo` | local observation | local observation | fixed penalties |
+| `mappo` | local observation | centralized information | fixed penalties |
+| `prdl-ippo` | local observation | local observation | learned multipliers |
+| `prdl-mappo` | local observation | centralized information | learned multipliers |
 
-2. **Primal-Dual MARL** (`primal_dual_marl`): the constrained learner selects
-   `ippo`, `mappo_homo`, or `mappo_het` through `policy_variant` and adds
-   Lagrangian constraint handling. MAPPO is currently a policy variant here,
-   not a separate algorithm entry. The learner supports:
-   - Per-agent constraints (e.g. device operating limits) with per-type dual variables.
-   - Global constraints (e.g. network-level voltage or power limits) with a single dual variable per constraint.
-   - A `dual` mode where multipliers are learned online, and a `fixed` mode where penalty coefficients are held constant throughout training.
-   - Configurable learning rates per constraint, allowing selective enforcement of individual constraints.
+IPPO and MAPPO are separate, readable algorithm modules. Primal-dual is the
+shared constraint framework used by the two `prdl-*` entries; it is not a
+third policy architecture. Learned multipliers follow the visible projected
+update `lambda = max(0, lambda + learning_rate * violation)`.
 
-3. **Differentiable HEMS** (`differentiable_hems`): a deliberately small
-   direct-gradient example differentiates through the certified HEMS transition
-   and consumes signed raw constraint margins without a PPO rollout.
+MAPPO keeps execution decentralized: each actor sees only its own observation.
+Its value network may use either all local observations plus the current local
+observation, or environment global state plus the current local observation.
 
-All three expose the same small `AlgorithmEntry`/`Learner`/`Policy` experiment
+**Differentiable HEMS** (`differentiable_hems`) is a deliberately small
+direct-gradient example. It differentiates through the certified HEMS
+transition and consumes signed raw constraint margins without a PPO rollout.
+
+All entries expose the same small `AlgorithmEntry`/`Learner`/`Policy` experiment
 boundary. Their mathematical updates do not share an artificial base class.
 
 ## Project Goals

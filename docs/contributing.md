@@ -23,10 +23,11 @@ src/
       api.py                   AlgorithmEntry, Learner, and Policy contracts
       catalog.py               Exact built-in algorithm mapping
       ippo.py                  Independent PPO learner and inference policy
-      primal_dual_marl.py      Primal-Dual learner and inference policy
+      mappo.py                 Centralized-critic PPO learner and policy
+      primal_dual.py           Fixed penalties and projected dual ascent
       differentiable_hems.py   Direct-gradient HEMS example
       config.py                BaseTrainingConfig and shared fields
-      util.py                  Shared JAX utilities (GAE, Gaussian helpers, etc.)
+      tools/                   Exact execution groups and rollout support
     data/
       profile_schema.py        Stable ProfileSchema and ResolvedProfilePlan contracts
       profile_manifest.py      Strict v0.2 manifest parsing and path validation

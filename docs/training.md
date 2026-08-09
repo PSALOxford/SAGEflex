@@ -402,35 +402,36 @@ same chronological split-ID lists from `dataset.json`.
 
 With `selection_strategy="validation"`, the runner evaluates update zero and
 then every `validation_every_chunks` chunks using all declared
-`validation_seeds`. An RL config must explicitly declare
-`constraint_regime="soft"` or `"hard"`; each algorithm declares which regimes
-it supports. Soft runs select maximum episode return. Hard runs also declare a
-finite non-negative `feasibility_tolerance` and use feasibility-first cost
-selection as described above. `selection.json` records the regime, evidence,
-seeds, update, and policy path. The test split is not opened during training or
-model selection.
+`validation_seeds`. The algorithm name identifies both policy and constraint
+method:
 
-Formal IPPO run configs require `num_envstep_per_update == episode_length`:
-each update starts a fresh scenario, so a shorter rollout would repeatedly
-train on only a time-series prefix. IPPO logs shaped `episode_return_mean`,
-economic cost, and accumulated normalized constraint violation. The return has
-no companion standard deviation metric; use W&B's line smoothing to view its
-rolling-window mean. This return statistic is distinct from the continuous
-policy's `policy_std_mean`, which diagnoses exploration. Training W&B curves
-also include actor and critic loss, entropy, approximate KL, and PPO clip
-fraction. Validation reports additionally retain each episode's return. Direct
-low-level learner calls with a shorter rollout label the first metric
-`rollout_return_mean`. Hard learners log cost and normalized violation plus the
-same compact PPO diagnostics; detailed per-constraint and dual values stay in
-local artifacts.
+| `algorithm` | critic | constraints |
+|---|---|---|
+| `ippo` | local observation | fixed `constraint_coeffs` |
+| `mappo` | centralized input | fixed `constraint_coeffs` |
+| `prdl-ippo` | local observation | learned `constraint_lrs` |
+| `prdl-mappo` | centralized input | learned `constraint_lrs` |
 
-IPPO keeps heterogeneous local observations and actions exact-size. At build
-time it groups agents only when their observation shape, action specification,
-and configured MLP architecture match. Physical device type does not decide
-this execution layout, and one group is never padded to the size of another.
+Configs still declare the matching `constraint_regime` explicitly: `soft` for
+the first two names and `hard` for the two `prdl-*` names. Hard runs also
+declare a finite non-negative `feasibility_tolerance` and use
+feasibility-first cost selection. `selection.json` records the exact method,
+regime, evidence, seeds, update, and policy path.
 
-Parameters remain independent by default. To share one policy explicitly, map
-the participating agent names to the same researcher-chosen label:
+All four PPO entries require
+`num_envstep_per_update == episode_length`. Each update starts a fresh scenario,
+so a shorter rollout would repeatedly train on only a time-series prefix. They
+log shaped episode return, physical cost, normalized constraint violation,
+actor and critic loss, entropy, approximate KL, and clip fraction. The
+`prdl-*` entries also log one multiplier per named constraint.
+
+IPPO and MAPPO keep heterogeneous observations and actions exact-size. Agents
+enter one execution batch only when observation shape, action specification,
+and MLP architecture match. Physical device type does not decide this layout,
+and one group is never padded to another size.
+
+Parameters remain independent by default. To share compatible neural
+parameters explicitly, map the participating agent names to the same label:
 
 ```python
 agent_parameter_groups={
@@ -444,6 +445,30 @@ shapes match another agent. One label cannot span incompatible execution
 signatures. SAGEflex can verify tensor compatibility but cannot infer that two
 equally shaped observation or action positions have the same scientific
 meaning; that claim belongs to the experiment configuration.
+
+MAPPO actors still receive only local observations. Choose the value-function
+information set explicitly:
+
+```python
+critic_input_mode="joint_obs_plus_local"
+# c_i = concat(o_1, ..., o_A, o_i)
+
+critic_input_mode="global_state_plus_local"
+# c_i = concat(global_state, o_i)
+```
+
+Repeating `o_i` makes the first input agent-specific; it is not a guaranteed
+unique agent ID unless `o_i` contains identifying information. Built-in grid
+environments currently expose concatenated local observations as their global
+observation, so these two modes can contain the same numbers there. A custom
+environment may expose a more compact centralized state through that public
+boundary.
+
+Complete local comparison configs are provided as `conf/ippo_hems_500.py`,
+`conf/mappo_hems_500.py`, `conf/prdl_ippo_hems_500.py`, and
+`conf/prdl_mappo_hems_500.py`. All four disable remote tracking and retain the
+full 500-update HEMS budget. The two `prdl-*` configs use 20 dual iterations
+with 25 policy updates between multiplier updates.
 
 With `selection_strategy="final"`, `validation_prop=0`, and empty
 `validation_seeds`, selection is explicitly the final training policy; the
