@@ -76,5 +76,24 @@ jobs:
         uv run python ci/prepare_verified_data.py
         conf/hems/differentiable_tutorial.py
         conf/hems/ippo_validation_tutorial.py
+        conf/hems/ippo_quickstart.py
     - name: Run tutorial notebooks
       run: bash ci/run_notebooks.sh
+
+  docs:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Check out code
+      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+    - name: Set up Python 3.12
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: "3.12"
+    - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+    - name: Install documentation dependencies
+      run: uv sync --group docs
+    - name: Run documented CPU golden path
+      run: bash ci/check_docs_quickstart.sh
+    - name: Build documentation with warnings as errors
+      run: bash ci/build_docs.sh

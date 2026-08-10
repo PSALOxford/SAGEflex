@@ -61,7 +61,7 @@ def evaluate(
     max_episodes: int | None = None,
     data_path: str | PathLike[str] | None = None,
 ) -> Any:
-    """Evaluate the validation-selected policy in one run directory."""
+    """Evaluate the selected policy in one run directory."""
     from sageflex.experiments.evaluation import run_evaluation
 
     return run_evaluation(

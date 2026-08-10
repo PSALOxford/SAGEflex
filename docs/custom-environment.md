@@ -1,3 +1,7 @@
+---
+orphan: true
+---
+
 # Custom environments
 
 This guide describes the research-facing contract for custom SAGEflex

@@ -1,3 +1,5 @@
+"""Train, evaluate, and plot the maintained three-home CUDA tutorial."""
+
 import sageflex
 from sageflex.viz import plot_run_costs
 

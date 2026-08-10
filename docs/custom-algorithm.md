@@ -1,3 +1,7 @@
+---
+orphan: true
+---
+
 # Custom Algorithms
 
 SAGEflex keeps an algorithm in one readable module. The experiment shell knows

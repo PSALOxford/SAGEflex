@@ -7,44 +7,25 @@ flow before starting.
 
 ## Choose a path
 
-If this is your first visit, read Tutorials 1–3 in order:
-
-1. **Tutorial 1** explains the pieces and the direction in which information
-   moves.
-2. **Tutorial 2** runs one complete home-energy environment.
-3. **Tutorial 3** replaces the simple network with a detailed distribution
-   feeder.
-
-After that, choose the path that matches your goal:
-
-| I want to… | Read |
-| --- | --- |
-| train, resume, evaluate, and reproduce one run | Tutorial 4 |
-| use my own CSV time series | **Tutorial 5: Bring Your Own Data** and the [Dataset Authoring Guide](06_dataset_authoring.md) |
-| change devices, observations, rewards, constraints, or transitions | Tutorial 6 |
-| differentiate through a certified HEMS rollout | Tutorial 7 |
-| compare policies without looking at test data too early | Tutorial 8 |
-| replace the electrical network model | Tutorial 9 |
-| write and run a project-local MADDPG algorithm | Tutorial 10 |
-
-## Tutorial map
-
-| Tutorial | Main idea | Suggested prerequisite |
+| Tutorial | Concrete result | Prerequisite |
 | --- | --- | --- |
-| 1 | Devices, meters, network blocks, and environment rules | none |
-| 2 | The HEMS reset/step loop | Tutorial 1 |
-| 3 | A detailed distribution feeder | Tutorial 2 |
-| 4 | Train, resume, evaluate, and reproduce | Tutorial 2 |
-| 5 | Bring your own CSV profiles: manifest, mapping, and compact batches | Tutorial 2 |
-| 6 | Direct environment customization with a small subclass | Tutorials 1–2 |
-| 7 | Reward and constraint gradients | Tutorial 2 |
-| 8 | Validation-based model selection | Tutorial 4 |
-| 9 | A custom network block | Tutorial 3 |
-| 10 | A project-local MADDPG algorithm | Tutorial 4 |
+| 1 | Trace devices → meters → network → RL signals | none |
+| 2 | Step one complete HEMS episode | Tutorial 1 |
+| 3 | Inspect a three-phase feeder rollout and animation | Tutorial 2 |
+| 4 | Train, select, evaluate, and plot one policy | Tutorial 2 |
+| 5 | Convert a raw time series into a verified package | Tutorial 2 |
+| 6 | Run a readable project-local environment subclass | Tutorials 1–2 |
+| 7 | Differentiate certified HEMS reward and margins | Tutorial 2 |
+| 8 | Compare candidates without test leakage | Tutorial 4 |
+| 9 | Replace the electrical network block | Tutorial 3 |
+| 10 | Download and run a project-local MADDPG algorithm | Tutorial 4 |
 
-The examples run on CPU unless a tutorial says otherwise. Tutorials that offer
-`SAGEFLEX_TUTORIAL_MODE=ci` use it only to shorten execution; CI success proves
-that the code path runs, not that a learning algorithm has converged.
+New readers should follow 1–3 in order, then choose the row matching their
+research task. The tutorial track assumes a Linux CUDA GPU is available;
+Tutorial 4's retained output uses its full 300-update GPU configuration. The
+separate {doc}`../quickstart` is the cross-platform CPU installation check.
+`SAGEFLEX_TUTORIAL_MODE=ci` shortens expensive examples for automated CPU
+execution and proves only that a code path runs—not that a policy converged.
 
 ```{toctree}
 :maxdepth: 1

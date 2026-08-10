@@ -1,0 +1,111 @@
+# Environment protocol
+
+The reset/step protocol is **public**. Concrete state fields and telemetry
+dictionaries are **provisional**.
+
+## Reset and step
+
+```python
+state, time_step = env.reset(reset_key, episode_step)
+next_state, next_time_step = env.step(
+    step_key,
+    state,
+    actions,
+    next_episode_step,
+)
+```
+
+Both functions are pure with respect to their inputs and compose with
+`jax.jit`; randomness arrives only through explicit PRNG keys. `episode_step`
+is a fixed-schema tree of current profile values. The core step never
+auto-resets.
+
+The transition order is:
+
+1. decode exact per-agent action vectors;
+2. step exact-size homogeneous device batches;
+3. aggregate device contributions at each agent meter;
+4. solve the selected network;
+5. derive the next physical and user state;
+6. compute costs, constraints, reward, and accounting;
+7. compute termination from that accounting;
+8. observe the completed next state;
+9. construct one `TimeStep`, then apply horizon truncation and discount in the
+   outer environment step.
+
+## State
+
+State is a fixed-structure JAX PyTree. Algorithms should carry it opaquely.
+The common dynamic leaves use `int32` for completed-step index `t` and
+`float32` for physical arrays. Profile leaves are exact-size `float32` vectors.
+Network-specific state may extend the tree without changing the protocol.
+
+`reset_from_state` is the eager host boundary for explicit physical initial
+arrays. Those arrays must be finite `float32 (D,)` leaves in the declared
+physical domain and ordered by `physical_state_fields`.
+
+## TimeStep
+
+| Field | Shape/dtype | Meaning |
+| --- | --- | --- |
+| `observations[agent]` | `float32 (O_agent,)` | Decentralized local input; lengths may differ |
+| `global_observation` | `float32 (S,)` | One CTDE input, stored once |
+| `rewards[agent]` | float32 scalar | Optimization signal |
+| `costs.normalised_agent` | `float32 (A,)` | Training-scale operating cost |
+| `costs.original_agent` | `float32 (A,)` | Physical/economic cost |
+| constraint agent leaves | `float32 (A,)` | Named violations or signed margins |
+| constraint global leaves | float32 scalar | Network/global constraints |
+| applicability leaves | matching bool | Whether the physical result makes the constraint meaningful |
+| `first`, `terminated`, `truncated` | bool scalar | Boundary flags |
+| `discount` | float32 scalar | `0` after termination or truncation, else `1` |
+
+A reset timestep has `first=True`, zero reward/cost/constraint values, and
+`discount=1`. Termination is task-defined; truncation is a finite horizon or
+data boundary. They are not aliases.
+
+Signed margins are positive when violated and non-positive when feasible.
+Violations are non-negative. A solver-failure constraint stays applicable even
+when voltage or line constraints are not meaningful.
+
+## Actions
+
+`env.action_spec()` is authoritative. Standard continuous leaves are flat
+`float32 (U_agent,)` arrays in `[-1, 1]`. Standard discrete leaves are flat
+`int32 (U_agent,)` categorical indices in `[0, action_nbins)`. Components are
+concatenated in configured device order. Device execution uses exact
+`(N_group, action_dim)` batches; built-in controllable devices currently have
+`action_dim=1`, while the public layout supports fixed multidimensional device
+actions.
+
+## Observation features
+
+Each built-in controllable device contributes eight float32 features in this
+order: normalized time, normalized resource, owner passive net demand, import
+price, export price, outdoor temperature, terminal urgency, and local voltage.
+An agent observation concatenates the rows for its controllable devices.
+No presence mask or universal padding is added.
+
+For episode length $L$, completed-step index $t$, and
+$t_s=\min(t,L-1)$, the common features are
+
+$$
+\tau=\frac{t_s}{L},\qquad
+\widehat x=\frac{x-x_{\min}^{train}}
+{x_{\max}^{train}-x_{\min}^{train}+10^{-5}},\qquad
+\widehat v=\frac{v-1}{\max((v_{max}-v_{min})/2,10^{-6})}.
+$$
+
+The min--max expression is used independently for owner passive net demand,
+import price, export price, and heat-pump outdoor temperature. Its extrema are
+fitted on the training split only. Non-heat-pump rows receive outdoor feature
+zero. The device resource and urgency terms are:
+
+| Device | normalized resource | terminal urgency |
+| --- | --- | --- |
+| battery | $E/C$ | $(E_{target}-E)/(rC/2)$ |
+| heat pump | $(T-T_{set})/\delta$ | $(T_{target}-T)/(r\delta)$ |
+| generator | $P_{previous}/P_{max}$ | $0$ |
+
+Here $r=\max(1,L-t_s)/L$ is the remaining-horizon fraction and $\delta$ is
+the heat-pump comfort deadband. Observations returned by `step` use the
+completed next state and the network voltage observation from that transition.

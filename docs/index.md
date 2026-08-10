@@ -12,15 +12,22 @@ html_theme.sidebar_secondary.remove: true
       <img class="sf-brand-dark" src="_static/brand/sageflex-logo-dark.svg" alt="">
     </div>
     <div class="sf-eyebrow"><span></span> Multi-agent energy systems in JAX</div>
+    <a class="sf-maturity" href="api-stability.html">Pre-1.0 · research software</a>
     <h1 id="sf-hero-title">Control and coordination<br><em>from homes to grids.</em></h1>
     <p class="sf-hero-lead">
-      SAGEflex connects device models, grid environments, time-series data,
-      and multi-agent learning in one reproducible experiment workflow.
+      A research-first, JAX-native platform for researchers studying how
+      multi-agent learning coordinates grid-edge flexibility.
     </p>
     <div class="sf-actions">
-      <a class="sf-button sf-button-primary" href="installation.html">Install SAGEflex <span>→</span></a>
-      <a class="sf-button sf-button-secondary" href="tutorials/index.html">Explore tutorials</a>
+      <a class="sf-button sf-button-primary" href="quickstart.html">Run the CPU quickstart <span>→</span></a>
+      <a class="sf-button sf-button-secondary" href="tutorials/04_training_tutorial_1.html">See a trained GPU run</a>
     </div>
+    <nav class="sf-hero-links" aria-label="Research documentation">
+      <a href="installation.html">Installation</a>
+      <a href="concepts/index.html">Concepts</a>
+      <a href="reference/index.html">Reference</a>
+      <a href="reproducibility/index.html">Benchmarks</a>
+    </nav>
   </div>
 
   <div class="sf-grid-visual" aria-label="Many homes coordinated through distribution feeders and a transmission network">
@@ -136,7 +143,7 @@ html_theme.sidebar_secondary.remove: true
       <g class="sf-resource-legend">
         <circle cx="163" cy="451" r="3"/><circle cx="185" cy="451" r="3"/>
         <circle cx="207" cy="451" r="3"/><circle cx="229" cy="451" r="3"/>
-        <text x="245" y="455">batteries · heat pumps · EVs · solar</text>
+        <text x="245" y="455">batteries · heat pumps · demand · solar</text>
       </g>
       <circle class="sf-network-core" cx="270" cy="104" r="6" filter="url(#sf-glow)"/>
     </svg>
@@ -147,22 +154,25 @@ html_theme.sidebar_secondary.remove: true
 ```{raw} html
 <section class="sf-section sf-quickstart" aria-labelledby="sf-quickstart-title">
   <div class="sf-section-copy">
-    <div class="sf-kicker">Quickstart</div>
-    <h2 id="sf-quickstart-title">One workflow from data to dispatch.</h2>
+    <div class="sf-kicker">Verified first run</div>
+    <h2 id="sf-quickstart-title">Prove the complete workflow on CPU.</h2>
     <p>
-      Initialize and verify a dataset, train IPPO, evaluate the selected
-      policy, and inspect its physical dispatch.
+      Initialize and verify bundled profiles, run one small IPPO update,
+      evaluate the saved policy, and create a dispatch figure. This smoke run
+      checks the interface; it is not evidence that the policy has converged.
     </p>
-    <a class="sf-text-link" href="training.html">Understand the experiment lifecycle <span>→</span></a>
+    <a class="sf-text-link" href="quickstart.html">Follow the measured quickstart <span>→</span></a>
+    <a class="sf-text-link" href="tutorials/04_training_tutorial_1.html">Inspect the full GPU training run <span>→</span></a>
   </div>
   <div class="sf-terminal" role="region" aria-label="Quickstart commands">
     <div class="sf-terminal-bar"><i></i><i></i><i></i><span>terminal</span></div>
     <pre><code><b>$</b> uv run sageflex init-data \
-    --config conf/hems/ippo_quickstart.py
+    --config conf/hems/ippo_smoke_2node.py
 <b>$</b> uv run sageflex verify-data data/hems \
-    --config conf/hems/ippo_quickstart.py
-<b>$</b> uv run --locked --no-dev python docs/quickstart.py</code></pre>
-    <div class="sf-terminal-output"><span>✓</span> policy + evaluation + dispatch artifacts</div>
+    --config conf/hems/ippo_smoke_2node.py
+<b>$</b> uv run sageflex train \
+    conf/hems/ippo_smoke_2node.py</code></pre>
+    <div class="sf-terminal-output"><span>✓</span> versioned run bundle ready for evaluation</div>
   </div>
 </section>
 ```
@@ -178,19 +188,19 @@ html_theme.sidebar_secondary.remove: true
       <span class="sf-number">01</span>
       <h3>Environment</h3>
       <p><code>hems</code> · <code>distnet</code> · <code>trans_distnet</code></p>
-      <a href="custom-environment.html">Customize observations and rewards →</a>
+      <a href="how-to/add-environment.html">Customize observations and rewards →</a>
     </article>
     <article>
       <span class="sf-number">02</span>
       <h3>Algorithm</h3>
       <p><code>ippo</code> · <code>mappo</code> · <code>qmix</code> · <code>prdl-*</code></p>
-      <a href="custom-algorithm.html">Bring a project-local algorithm →</a>
+      <a href="how-to/add-algorithm.html">Bring a project-local algorithm →</a>
     </article>
     <article>
       <span class="sf-number">03</span>
       <h3>Data</h3>
       <p>Default profiles · verified CSV · shared, sampled, or unique assignment</p>
-      <a href="tutorials/06_dataset_authoring.html">Author a reusable dataset →</a>
+      <a href="how-to/manage-data.html">Author a reusable dataset →</a>
     </article>
   </div>
 </section>
@@ -225,26 +235,16 @@ html_theme.sidebar_secondary.remove: true
 </section>
 ```
 
-```{raw} html
-<section class="sf-status" aria-label="Project status">
-  <span>Pre-1.0</span>
-  <p>SAGEflex is under active development; public interfaces may still change. See the <a href="api-stability.html">API stability policy</a> before building long-lived integrations.</p>
-</section>
-```
-
 ```{toctree}
-:maxdepth: 1
-:caption: Getting Started
+:maxdepth: 2
+:caption: Start Here
 :hidden:
 
-installation
-training
-evaluation
-sweeps-and-tracking
+start-here/index
 ```
 
 ```{toctree}
-:maxdepth: 1
+:maxdepth: 2
 :caption: Tutorials
 :hidden:
 
@@ -252,33 +252,49 @@ tutorials/index
 ```
 
 ```{toctree}
-:maxdepth: 1
-:caption: Developer Guide
+:maxdepth: 2
+:caption: How-to Guides
 :hidden:
 
-contributing
-releasing
-benchmarks
-science-baselines
-architecture-roadmap
-api-stability
-custom-environment
-custom-algorithm
-custom-network-block
-newcomer-issue-drafts
-architecture/adr/001-environment-transition-protocol
-architecture/adr/002-device-state-layout
-architecture/adr/003-network-block-contract
-architecture/adr/004-sibling-network-environments
-architecture/adr/template
-architecture/certifications/hems-v0-action-v1
-architecture/certifications/hems-copper-plate-action-v2
+how-to/index
 ```
 
 ```{toctree}
-:maxdepth: 1
-:caption: API Reference
+:maxdepth: 2
+:caption: Concepts
 :hidden:
 
-autoapi/index
+concepts/index
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Reference
+:hidden:
+
+reference/index
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Benchmarks and Reproducibility
+:hidden:
+
+reproducibility/index
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Contributing
+:hidden:
+
+contributing
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: About
+:hidden:
+
+about/index
 ```

@@ -1,0 +1,59 @@
+# Add an environment or change RL signals
+
+For a research experiment, keep the environment class in the project module
+and select it explicitly with `environment_type`. Do not modify a global
+registry.
+
+## Start from `GridEnv`
+
+Override only the scientific method that changes:
+
+| Research change | Method |
+| --- | --- |
+| extra fixed-shape state | `State`, `build_state`, `initial_user_state`, `update_user_state` |
+| action leaf or mapping | `define_action_spaces`, `apply_actions` |
+| information available to agents | `observe` |
+| physical/network cost | `costs` |
+| named violation or margin | `constraints` |
+| learning objective | `rewards` |
+| task end condition | `termination` |
+| genuinely different ordering | `transition` |
+| network physics | `build_network`, `interpret_network_step` |
+
+Preserve exact tree, shape, and dtype across reset and step. Research equations
+must run eagerly and under the JAX transforms claimed by the experiment.
+
+## Select it in the config
+
+```python
+from research_hems import ResearchHEMS
+
+config = dict(
+    env_name="research_hems_v1",
+    environment_type=ResearchHEMS,
+    # the remaining ordinary experiment fields
+)
+```
+
+The name must be unique and the class must be defined at module scope so the
+run bundle can record and reconstruct its source.
+
+## Complete example and invocation
+
+Download {download}`research_hems.py <../tutorials/examples/research_hems.py>`
+and {download}`research_hems_experiment.py <../tutorials/examples/research_hems_experiment.py>`,
+copy them into one local project directory, then run:
+
+```shell
+mkdir -p projects/research_hems
+cp docs/tutorials/examples/research_hems.py projects/research_hems/research_hems.py
+cp docs/tutorials/examples/research_hems_experiment.py projects/research_hems/experiment.py
+uv run sageflex init-data --config projects/research_hems/experiment.py
+uv run sageflex verify-data data/tutorial_custom_env \
+  --config projects/research_hems/experiment.py
+uv run sageflex train projects/research_hems/experiment.py
+```
+
+The repository ignores `projects/`; the downloaded documentation examples are
+the maintained, tested copies. Detailed method contracts are in
+{doc}`../custom-environment` and {doc}`../reference/environment-contract`.

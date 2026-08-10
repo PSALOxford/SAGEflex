@@ -1,0 +1,36 @@
+Public Python API
+=================
+
+The supported import surface is deliberately small:
+
+.. code-block:: python
+
+   import sageflex
+
+The functions below are dependency-light wrappers. Training and evaluation
+have the same filesystem side effects as the CLI. Rich return dataclasses are
+provisional; the run directory is the durable interface.
+
+.. autofunction:: sageflex.load_config
+
+.. autofunction:: sageflex.build_experiment
+
+``build_experiment`` is a context manager. Use purpose ``"training"`` or
+``"evaluation"``; closing the context closes its episode provider.
+
+.. autofunction:: sageflex.make_env
+
+Direct construction does not create or own an episode provider. Prefer
+``build_experiment`` outside focused environment tests.
+
+.. autofunction:: sageflex.train
+
+.. autofunction:: sageflex.evaluate
+
+.. autofunction:: sageflex.plot_dispatch
+
+.. autofunction:: sageflex.sweep
+
+Only names exported from ``sageflex.__all__`` are part of this top-level public
+surface. Internal learner buffers, factories, cache objects, and solver states
+are intentionally absent.

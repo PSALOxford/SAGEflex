@@ -1,81 +1,22 @@
 # Developer guide
 
-## Project Structure
+## Project structure
 
-```
-conf/                          Python config files
-src/
-  sageflex/
-    cli.py                     Installable `sageflex` command parser
-    api.py                     Dependency-light public Python functions
-    experiments/
-      runtime.py               Context-managed config/data/env/learner construction
-      training.py              Chunked training and exact resume lifecycle
-      evaluation.py            Run-directory evaluation entry point
-      evaluator.py             Policy-native independent/chronological evaluator
-      artifacts.py             Versioned run/checkpoint/policy/metric schemas
-      provenance.py            Config, source, runtime, dataset, and shape records
-      sweeps.py                Deterministic local sweep controller
-      sweep_runner.py          Sweep-to-ordinary-run adapter
-      tracking.py              Optional local-first W&B mirrors and sync
-      schemas/                 Versioned JSON schemas
-    algorithms/
-      api.py                   AlgorithmEntry, Learner, and Policy contracts
-      catalog.py               Exact built-in algorithm mapping
-      ippo.py                  Independent PPO learner and inference policy
-      mappo.py                 Centralized-critic PPO learner and policy
-      primal_dual.py           Fixed penalties and projected dual ascent
-      differentiable_hems.py   Direct-gradient HEMS example
-      config.py                BaseTrainingConfig and shared fields
-      tools/                   Exact execution groups and rollout support
-    data/
-      profile_schema.py        Stable ProfileSchema and ResolvedProfilePlan contracts
-      profile_manifest.py      Strict v0.3 manifest parsing and path validation
-      profile_source.py        CSV validation and compact float32 source arrays
-      profile_cache.py         OS user-cache persistence and portable data identity
-      providers.py             Grain provider plus purpose-restricted split access
-      scenario.py              Exact scenario metadata, snapshots, and iterators
-      grain_sources.py         Compact exact-size Grain source
-      envs/example_device_data Bundled source profiles consumed by init-data
-    envs/
-      grid_env.py              Research-facing grid RL formulation
-      hems.py                  HEMS copper-plate network definition
-      distnet_env.py           Distribution-feeder network definition
-      trans_distnet_env.py     Coupled transmission/distribution definition
-      types.py                 Environment buffers and transition types
-      device_catalog.py        Explicit device protocol and constraint metadata
-      env_blocks.py            Passive and controllable physical blocks
-      networks/
-        api.py                 Stable NetworkBlock and NetworkStep boundary
-        copper_plate.py        HEMS aggregate network
-        distribution.py        Three-phase distribution adapter
-        distribution_core.py   Three-phase numerical core
-        transmission_distribution.py Coupled typed network
-        transmission_core.py   Transmission numerical core
-      tools/
-        env_base.py            Validated reset/step execution
-        builder.py             Config, layout, batches, and numeric bounds
-        device_builders.py     Device config parsing and domain checks
-        grid_runtime.py        Aggregation, telemetry, and compatibility execution
-        feeder.py              Shared feeder construction and validation
-        trans_distnet.py       Coupled construction and validation
-        layout.py              Static agent/device mappings and batch plans
-        numerics.py            Conservative float32 construction bounds
-        logic.py               Transition records and legacy callbacks
-        registry.py            Explicit built-in environment factory
-        interface.py           Environment protocol validation
-    utils/
-      config_loader.py         Python config file loader
-    viz/
-      rollouts.py              Standard rollout telemetry and plots
-      grid.py                  Network-grid telemetry visualisation
-      training.py              Training metric visualisation
-runs/                          Authoritative versioned run bundles (generated)
-sweeps/                        Local sweep parent artifacts and child runs (generated)
-tests/                         pytest test suite
-  unit/experiments/            Runner, resume, artifact, evaluator, sweep, tracking tests
-pyproject.toml                 Project and dependency specification
-```
+| Location | Responsibility |
+| --- | --- |
+| `conf/` | Maintained executable experiment configs. |
+| `src/sageflex/envs/` | Research-facing environment equations, devices, and network blocks; construction machinery stays under `envs/tools/`. |
+| `src/sageflex/algorithms/` | One self-contained module per learner plus genuinely shared execution tools. |
+| `src/sageflex/data/` | Profile schemas, strict manifests, verified sources, Grain providers, and scenarios. |
+| `src/sageflex/experiments/` | Build, train, evaluate, sweep, tracking, provenance, and versioned artifact shells. |
+| `src/sageflex/viz/` | Standard rollout, learning, dispatch, and grid visualizations. |
+| `docs/`, `ci/`, `tests/` | Public contracts and tutorials, reproducible automation, and focused executable evidence. |
+| `runs/`, `sweeps/` | Generated authoritative experiment artifacts; never implementation source. |
+
+`src/sageflex/api.py` and the CLI are the small public entry surfaces. Use the
+extension table below to choose an owner before opening internal construction
+files; the detailed ownership map remains canonical in
+`.agent/architecture.toml`.
 
 ## Experiment lifecycle invariants
 
@@ -169,8 +110,22 @@ These scripts are not part of the default CI test suite.
 
 Executes every tutorial notebook under `docs/tutorials/` using
 [nbmake](https://github.com/treebeardtech/nbmake) and fails if any cell raises
-an error. Timeout is 30 minutes per notebook. Requires the `nbmake` package
-(installed automatically via `uv run --with nbmake`).
+an error. Expensive GPU tutorials use an explicit reduced CPU budget in CI;
+that mode checks the public lifecycle, not scientific performance. The script
+also verifies that curated source-controlled outputs have not been stripped.
+Timeout is 30 minutes per notebook. Requires the `nbmake` package (installed
+automatically via `uv run --with nbmake`).
+
+To refresh published output after deliberately executing the full notebooks,
+write the executed copies to a separate directory and run:
+
+```shell
+uv run python ci/check_notebook_outputs.py --update-from PATH
+```
+
+Only declared cells are retained. The updater removes ANSI escapes, local
+paths, compiler warnings, and long training logs; CI rejects uncurated output
+or notebooks that lose their expected figures.
 
 ### Build docs
 
@@ -178,9 +133,9 @@ an error. Timeout is 30 minutes per notebook. Requires the `nbmake` package
 ./ci/build_docs.sh
 ```
 
-Runs a full Sphinx build (`sphinx-build -E`) and writes HTML output to
-`docs/_build/html/`. The `-E` flag forces a clean rebuild of the environment,
-so cached autoapi output is always regenerated.
+Runs a clean Sphinx build with warnings treated as errors and writes HTML to
+`docs/_build/html/`. Public API pages use explicit autodoc targets; internal
+module trees are not published as reference.
 
 Requires the `docs` dependency group:
 
@@ -262,14 +217,11 @@ When moving to a new minor version:
 
    ```shell
    bash ci/tests.sh
-   uv run sageflex train conf/hems/ippo_smoke.py
+   uv run sageflex train conf/hems/ippo_smoke_2node.py
    ```
 
 ```{toctree}
-:maxdepth: 1
 :hidden:
 
-custom-environment
-custom-algorithm
 newcomer-issue-drafts
 ```

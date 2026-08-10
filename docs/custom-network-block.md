@@ -1,3 +1,7 @@
+---
+orphan: true
+---
+
 # Add a custom network block
 
 A network block receives the active and reactive power already aggregated at

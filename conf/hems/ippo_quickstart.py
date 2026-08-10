@@ -37,9 +37,11 @@ config = dict(
     validation_prop=2 / 8,
     test_prop=2 / 8,
     constraint_coeffs={
-        "soc_step": 30.0,
-        "soc_end": 30.0,
-        "substation": 30.0,
+        # The soft penalty is large enough for validation to distinguish
+        # economically cheap policies that repeatedly request infeasible SOC.
+        "soc_step": 200.0,
+        "soc_end": 200.0,
+        "substation": 200.0,
     },
     agent_configs=[
         dict(

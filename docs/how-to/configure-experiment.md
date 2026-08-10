@@ -1,0 +1,46 @@
+# Configure an experiment
+
+Start by copying the commented reference config for the intended environment:
+
+| Environment | Reference config |
+| --- | --- |
+| HEMS | `conf/hems/ippo.py` |
+| Distribution | `conf/distnet/ippo_ieee13_d5.py` |
+| Transmission--distribution | `conf/trans_distnet/prdl_mappo.py` |
+
+Keep the config as a module-level Python dictionary named `config`. A
+project-local environment additionally exposes `environment_type`; a
+project-local algorithm exposes `algorithm_entry` as a separate module-level
+value.
+
+## Change one scientific choice at a time
+
+1. Set `data_path` first. It is a subdirectory below repository `data/`.
+2. Choose `algorithm`, `env_name`, `network_name`, and `action_type`.
+3. Set physical `hours` and `dt`; do not set derived `episode_length`.
+4. Define agents and their ordered devices in `agent_configs`.
+5. Map agent-, device-, and network-owned profiles in `profile_data`.
+6. Set `num_parallel_envs`, rollout/update budget, and selection protocol.
+
+`constraint_regime` is derived from the algorithm and must not be chosen in a
+normal config.
+
+Validate the file without starting training:
+
+```shell
+uv run python -c \
+  "import sageflex; print(sageflex.load_config('conf/hems/ippo.py'))"
+```
+
+If a layout or profile requirement changed, rerun `init-data` into a new data
+subdirectory or verify that the existing package supports the new config.
+
+## Parameter sharing
+
+`agent_parameter_groups` maps agent names to explicit labels. Agents with the
+same compatible observation/action/network signature and the same label share
+one parameter set. Agents without a label remain independent. Execution
+batching and parameter sharing are different choices.
+
+See {doc}`../reference/configuration` for field definitions and `conf/README.md`
+in the repository for maintained config names.

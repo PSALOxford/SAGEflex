@@ -75,53 +75,68 @@ uv sync --dev --extra tpu
 > on Linux.
 
 See the [installation guide](docs/installation.md) for optional tracking and
-verification commands.
+verification commands, or use the verified
+[one-update CPU smoke quickstart](docs/quickstart.md).
 
-## Quick start
+## CPU smoke quickstart
 
-Every experiment uses an initialized and verified data package. The complete
-quickstart creates that package, trains IPPO, evaluates the selected policy,
-and plots learning and physical dispatch:
+Every experiment uses an initialized and verified data package. This first run
+checks installation, artifacts, evaluation, and plotting on any supported CPU;
+one learner update is deliberately not evidence of policy quality:
 
 ```bash
-uv run sageflex init-data --config conf/hems/ippo_quickstart.py
-uv run sageflex verify-data data/hems --config conf/hems/ippo_quickstart.py
-uv run --locked --no-dev python docs/quickstart.py
+uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
+uv run sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
+JAX_PLATFORMS=cpu uv run sageflex train conf/hems/ippo_smoke_2node.py
+# Training prints: Run bundle: runs/<run-id>
+JAX_PLATFORMS=cpu uv run sageflex evaluate runs/<run-id> --seeds 1001 --max-episodes 1
+JAX_PLATFORMS=cpu uv run sageflex plot-dispatch runs/<run-id> --seed 1001 --episode 0
 ```
+
+For `init-data`, answer `24` hours, `15` minutes, `8` chronological episodes,
+and `no` custom data. The interactive UI explains each answer before writing
+anything. The smoke config requests the reusable superset of agent, demand,
+solar, and heat-pump profiles; the three-home GPU example then consumes only
+the groups it needs.
 
 The run directory is the authoritative result. It contains the resolved
 configuration, dataset and source identity, resumable checkpoints,
 inference-only policies, metrics, and figures.
 
-Instead of using the end-to-end quickstart script, run training, evaluation,
-and dispatch plotting separately:
+## Train an interpretable policy on GPU
+
+The [GPU training tutorial](docs/tutorials/04_training_tutorial_1.ipynb)
+contains retained output from a real three-home, 300-update run: learning and
+validation selection, untouched test evaluation, and physical battery
+dispatch. After installing the CUDA 12 extra and preparing the same `data/hems`
+package, run its compact [Python implementation](docs/quickstart.py):
+
+```bash
+uv sync --dev --extra cuda12
+uv run --locked --no-dev python docs/quickstart.py
+```
+
+Or run the three lifecycle commands separately:
 
 ```bash
 uv run sageflex train conf/hems/ippo_quickstart.py
-# The command above prints: Run bundle: runs/<run-id>
-uv run sageflex evaluate runs/<run-id>
-uv run sageflex plot-dispatch runs/<run-id>
+# Training prints: Run bundle: runs/<run-id>
+uv run sageflex evaluate runs/<run-id> --seeds 101
+uv run sageflex plot-dispatch runs/<run-id> --seed 101 --episode 0
 ```
 
-The same workflow is available from Python:
-
-```python
-import sageflex
-
-config = sageflex.load_config("conf/hems/ippo_quickstart.py")
-training = sageflex.train(config)
-sageflex.evaluate(training.run_dir)
-sageflex.plot_dispatch(training.run_dir)
-```
+This maintained example is a tutorial, not a benchmark or safety guarantee.
+Soft constraint penalties influence learning, but they do not enforce hard
+feasibility.
 
 ## What an experiment specifies
 
 | Part | Explicit choice | Start here |
 | --- | --- | --- |
-| Environment | Agents, devices, network, episode duration, timestep | [Custom environments](docs/custom-environment.md) |
-| Data | Package path and shared, sampled, or unique profile assignment | [Dataset authoring](docs/tutorials/06_dataset_authoring.md) |
-| Algorithm | Learner, model sizes, parameter sharing, and update budget | [Training](docs/training.md) |
-| Evaluation | Held-out seeds, episodes, metrics, and dispatch view | [Evaluation](docs/evaluation.md) |
+| Environment | Agents, devices, network, episode duration, timestep | [Mental model](docs/concepts/mental-model.md) |
+| Data | Package path and shared, sampled, or unique profile assignment | [Data reference](docs/reference/data.md) |
+| Algorithm | Learner, model sizes, parameter sharing, and update budget | [Configuration reference](docs/reference/configuration.rst) |
+| Evaluation | Held-out seeds, episodes, metrics, and dispatch view | [Run lifecycle](docs/how-to/lifecycle.md) |
 
 `GridEnv` keeps researcher-authored state, observation, cost, constraint,
 reward, and transition equations readable. Device batching, validation, and
@@ -152,16 +167,19 @@ algorithm combinations.
 - Prepare reusable profiles with [Bring Your Own Data](docs/tutorials/05_training_tutorial_2.ipynb).
 
 The [tutorial map](docs/tutorials/index.md) provides a gentler path through
-devices, networks, training, data, and research extensions.
+devices, networks, training, data, and research extensions. Tutorial 3 includes
+an executable [feeder rollout animation](docs/tutorials/03_distnet_tutorial.ipynb)
+showing homes coupled at different distribution buses.
 
 ## Reproducibility note
 
 > [!WARNING]
 > Identical source, data, and seeds do not guarantee identical GPU training
 > curves. XLA GPU autotuning and parallel reductions can change float32
-> accumulation order. For strict repeatability, reproduce on CPU with
+> accumulation order. For a lower-variance diagnostic reference, reproduce on CPU with
 > `JAX_PLATFORMS=cpu uv run ...`. Enabling x64 alone is not a determinism
-> switch. See [OpenXLA GPU determinism](https://openxla.org/xla/determinism).
+> switch, and CPU execution is not a cross-platform bitwise guarantee. See
+> [OpenXLA GPU determinism](https://openxla.org/xla/determinism).
 
 SAGEflex keeps training-data order, validation selection, and held-out test
 evaluation separate. Evaluation also checks the recorded source and portable

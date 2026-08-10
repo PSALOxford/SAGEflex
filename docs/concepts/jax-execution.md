@@ -1,0 +1,103 @@
+# JAX execution model
+
+SAGEflex resolves Python objects once, then executes fixed-shape array programs.
+This boundary explains most compilation, performance, and tracing behaviour.
+
+## Compilation versus execution
+
+The first learner call traces Python control flow, lowers JAX programs, and
+compiles them for the selected backend. The printed `JIT compilation` duration
+is separate from the later learner-update duration. A short smoke experiment
+can therefore spend most of its wall time compiling.
+
+Starting a new Python process normally incurs compilation again unless the
+installed JAX compilation-cache settings provide a compatible cache entry.
+
+## Shapes are part of an experiment
+
+Agent count, device layout, observation/action dimensions, episode length,
+network topology, `num_parallel_envs`, and many learner batch sizes affect
+compiled shapes. Changing one can cause recompilation. Changing only array
+values such as a PRNG key or current profile row does not.
+
+Physical device execution uses exact-size homogeneous batches. SAGEflex does
+not add universal padding to make unrelated device states fit one array.
+
+## PyTrees and static structure
+
+State, `TimeStep`, learner state, network state, and profile values are PyTrees.
+Across `jit`, `vmap`, and `scan`, the tree definition, each leaf shape, and each
+leaf dtype must stay fixed. A custom transition may update values but cannot
+conditionally add a dictionary key or resize a state leaf.
+
+Build-time strings and Python classes select implementations before tracing.
+The compiled hot path contains no config loading, registry lookup, file I/O,
+host callback, or per-step object discovery.
+
+## Randomness
+
+JAX randomness is explicit. Training, data order, validation, and evaluation
+seeds have different meanings and are recorded separately. A custom stochastic
+function must accept and split a PRNG key; global NumPy/Python random state must
+not control compiled scientific behaviour.
+
+Seeds do not change chronological train/validation/test membership. They may
+change training episode iteration, physical reset samples, policy sampling, or
+evaluation randomness according to the declared protocol.
+
+## `jit`, `vmap`, and `scan`
+
+- `jit` compiles the environment and learner entry points.
+- `vmap` executes compatible environment, agent-network, and device batches.
+- `scan` carries fixed-shape state through rollout timesteps and repeated
+  update structure.
+
+Python loops over build-time device plans are traced and unrolled; they are not
+runtime dynamic dispatch.
+
+## Host and device boundaries
+
+Profile CSV parsing, certificate checks, config loading, checkpoint I/O,
+logging, plotting, and artifact hashing are host work. Training chunks reduce
+metrics on device and transfer them at explicit logging boundaries.
+`debug_per_update=True` deliberately adds synchronization and is not a normal
+performance setting.
+
+## Debugging
+
+For a shape or tracing failure:
+
+1. reproduce the smallest environment eagerly;
+2. inspect `env.action_spec()` and the reset `TimeStep` shapes;
+3. verify custom state and output dtypes are exact, usually float32/int32/bool;
+4. run one transition under `jax.jit`;
+5. only then add `vmap` or a learner rollout.
+
+Do not catch a tracer error and coerce values on the host. Fix the static
+contract that produced it.
+
+## Slow startup, OOM, and recompilation
+
+Slow first call
+: Compare the printed compilation time with training time. Reusing one process
+  avoids compiling the same shape for every tiny experiment.
+
+Unexpected recompilation
+: Check for changing agent/device counts, horizon, action cardinalities,
+  `num_parallel_envs`, minibatch shapes, or Python values marked static.
+
+Out of memory
+: Reduce `num_parallel_envs`, rollout length, replay capacity, network/problem
+  size, or model width. `data_storage="disk"` reduces host profile storage; it
+  does not shrink accelerator rollout or learner arrays.
+
+GPU variation
+: XLA autotuning and parallel reductions may change float32 accumulation order
+  and amplify optimization differences. CPU is a useful lower-variance
+  diagnostic reference, not a cross-platform bitwise guarantee. x64 alone
+  does not make GPU kernels deterministic.
+
+## Installation choice
+
+Use `uv sync --dev` for CPU, `--extra cuda12` for NVIDIA CUDA 12 on Linux, and
+`--extra tpu` for TPU on Linux. See {doc}`../installation` for the exact commands.

@@ -4,16 +4,16 @@ author = "Yihong Zhou, Dylan Cope, Hongtai Zeng, James Briant, Abhishek Dasgupta
 release = "0.1.0"
 
 extensions = [
-    "autoapi.extension",
     "myst_nb",
     "sphinxcontrib.mermaid",
-    "sphinx.ext.intersphinx",
+    "sphinx.ext.autodoc",
+    "sphinx.ext.autosummary",
     "sphinx.ext.mathjax",
     "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
 ]
 
-exclude_patterns = ["_build", "**.ipynb_checkpoints"]
+exclude_patterns = ["_build", "**.ipynb_checkpoints", "_static/**/*.md"]
 
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
@@ -30,30 +30,15 @@ html_theme_options = {
     },
 }
 
-# sphinx-autoapi: generate API docs from source without importing the package
-autoapi_dirs = ["../src"]
-autoapi_type = "python"
-autoapi_options = [
-    "members",
-    "undoc-members",
-    "show-inheritance",
-    "show-module-summary",
-]
-autoapi_own_page_level = "module"
-autoapi_ignore = [
-    "*/sageflex/networks/*",  # legacy numerical kernels, not envs/networks API
-]
-
-# myst-nb: notebooks already have output, skip re-execution
+# CI executes every notebook with nbmake. The website renders only curated,
+# source-controlled results so local paths and compiler logs are not published.
 nb_execution_mode = "off"
 
 myst_enable_extensions = ["colon_fence", "dollarmath", "amsmath"]
+myst_heading_anchors = 3
+autodoc_typehints = "description"
+autosummary_generate = False
 
 # Keep mathematical documentation reproducible and available offline.  The SVG
 # component contains the TeX input processor, renderer, and default font paths.
 mathjax_path = "vendor/mathjax/tex-svg.js"
-
-intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
-    "jax": ("https://jax.readthedocs.io/en/latest/", None),
-}

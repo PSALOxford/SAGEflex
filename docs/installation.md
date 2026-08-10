@@ -68,29 +68,8 @@ tracking extra with the hardware extra when needed:
 uv sync --dev --extra tracking
 ```
 
-## Testing
-
-Run the test suite with:
-
-```shell
-uv run pytest -vv
-```
-
-The test suite should pass without any errors -- if you encounter any errors, have a look at
-https://github.com/PSALOxford/SAGEflex/issues to see if this is a known issue. Otherwise,
-report a new issue with your OS, Python version, and the configuration files used along with
-the error message obtained.
-
 ## Next steps
 
-Run the CPU smoke experiment:
-
-```shell
-uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
-uv run sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
-uv run sageflex train conf/hems/ippo_smoke_2node.py
-```
-
-The command prints a run directory. Evaluate it with
-`uv run sageflex evaluate runs/<run>`. See {doc}`training`, {doc}`evaluation`,
-and {doc}`sweeps-and-tracking` for the full lifecycle.
+Follow the {doc}`quickstart` for the measured CPU
+data→train→evaluate→plot workflow. Contributors should use
+{doc}`contributing` for targeted tests and documentation builds.
