@@ -12,4 +12,4 @@ trap 'rm -rf -- "$NOTEBOOK_OUTPUT_ROOT"' EXIT
 export SAGEFLEX_TUTORIAL_OUTPUT_ROOT="$NOTEBOOK_OUTPUT_ROOT"
 
 uv run --with nbmake pytest --nbmake "$REPO_ROOT/docs/tutorials/" -v --nbmake-timeout=1800
-uv run python "$REPO_ROOT/ci/check_notebook_outputs.py"
+uv run --group docs python "$REPO_ROOT/ci/check_notebook_outputs.py"
