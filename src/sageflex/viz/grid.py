@@ -14,6 +14,7 @@ from matplotlib.cm import ScalarMappable
 from matplotlib.collections import LineCollection
 from matplotlib.colors import Normalize
 from matplotlib.lines import Line2D
+from PIL import Image
 
 from sageflex.envs.networks.distribution import DistributionNetwork
 from sageflex.envs.networks.transmission_distribution import (
@@ -57,6 +58,32 @@ class RolloutNetworkTrace:
     device_voltages: np.ndarray
     line_currents: np.ndarray
     max_line_current: np.ndarray
+
+
+class _FixedPalettePillowWriter(PillowWriter):
+    """Encode every GIF frame with one palette so fixed legends do not flicker."""
+
+    def finish(self) -> None:
+        palette = self._frames[0].convert("RGB").quantize(
+            colors=256,
+            method=Image.Quantize.MEDIANCUT,
+            dither=Image.Dither.NONE,
+        )
+        frames = [
+            frame.convert("RGB").quantize(
+                palette=palette,
+                dither=Image.Dither.NONE,
+            )
+            for frame in self._frames
+        ]
+        frames[0].save(
+            self.outfile,
+            save_all=True,
+            append_images=frames[1:],
+            duration=int(1000 / self.fps),
+            loop=0,
+            optimize=False,
+        )
 
 
 def _distribution_network(env) -> DistributionNetwork:
@@ -340,7 +367,7 @@ def _device_marker(device_type: str) -> str:
 def _save_animation(anim: FuncAnimation, save_path: Path, fps: int, dpi: int) -> None:
     suffix = save_path.suffix.lower()
     if suffix == ".gif":
-        writer = PillowWriter(fps=fps)
+        writer = _FixedPalettePillowWriter(fps=fps)
     elif suffix in {".mp4", ".m4v"}:
         writer = FFMpegWriter(fps=fps)
     else:
