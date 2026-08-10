@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 200" role="img" aria-labelledby="title desc">
   <title id="title">SAGEflex</title>
-  <desc id="desc">Four animated agent signals converge into one coordinated system response beside the SAGEflex wordmark.</desc>
+  <desc id="desc">Four quiet grid-edge flexibility signals converge into one blue coordinated response beside the SAGEflex wordmark.</desc>
   <style>
     .signal,
     .response,
@@ -9,28 +9,30 @@
       stroke-linecap: round;
       stroke-linejoin: round;
     }
-    .signal { opacity: 0.68; stroke-width: 5; }
-    .response { stroke: #00b2ff; stroke-width: 6; }
-    .navy { stroke: #0b1d36; }
-    .cyan { stroke: #00b2ff; }
-    .green { stroke: #22c55e; }
-    .violet { stroke: #7c3aed; }
+    .signal { opacity: 0.5; stroke-width: 5; }
+    .individual { stroke: #94a3b8; }
+    .response {
+      stroke: #00a8ef;
+      stroke-width: 6;
+    }
     .source {
       fill: #ffffff;
       stroke-width: 5;
       animation: source-pulse 2.8s ease-in-out infinite;
     }
     .particle {
-      opacity: 0.95;
       stroke-dasharray: 1 32;
       stroke-width: 7;
-      filter: url(#particle-glow);
       animation: particle-flow 3s linear infinite;
     }
-    .particle.cyan { animation-delay: -0.7s; }
-    .particle.green { animation-delay: -1.4s; }
-    .particle.violet { animation-delay: -2.1s; }
-    .response-particle { animation-duration: 2.25s; animation-delay: -0.4s; }
+    .individual-particle { opacity: 0.42; }
+    .response-particle {
+      opacity: 0.98;
+      stroke: #00a8ef;
+      filter: url(#particle-glow);
+      animation-duration: 2.25s;
+      animation-delay: -0.4s;
+    }
     @keyframes particle-flow { to { stroke-dashoffset: -66; } }
     @keyframes source-pulse {
       0%, 100% { opacity: 0.58; }
@@ -56,22 +58,22 @@
   </defs>
 
   <g aria-hidden="true">
-    <path class="signal navy" fill="none" stroke="#0b1d36" d="M24 28H79C129 28 126 94 205 94"/>
-    <path class="signal cyan" fill="none" stroke="#00b2ff" d="M24 72H86C134 72 137 94 205 94"/>
-    <path class="signal green" fill="none" stroke="#22c55e" d="M24 116H84C132 116 139 94 205 94"/>
-    <path class="signal violet" fill="none" stroke="#7c3aed" d="M24 160H78C128 160 125 94 205 94"/>
-    <path class="response" fill="none" stroke="#00b2ff" d="M205 94H233C247 94 247 57 261 57s14 75 29 75 14-38 29-38h43"/>
+    <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 28H79C129 28 126 94 205 94"/>
+    <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 72H86C134 72 137 94 205 94"/>
+    <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 116H84C132 116 139 94 205 94"/>
+    <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 160H78C128 160 125 94 205 94"/>
+    <path class="response" fill="none" stroke="#00a8ef" d="M205 94H233C247 94 247 57 261 57s14 75 29 75 14-38 29-38h43"/>
 
-    <circle class="source navy" cx="24" cy="28" r="10" fill="#ffffff" stroke="#0b1d36"/>
-    <circle class="source cyan" cx="24" cy="72" r="10" fill="#ffffff" stroke="#00b2ff" style="animation-delay:-0.7s"/>
-    <circle class="source green" cx="24" cy="116" r="10" fill="#ffffff" stroke="#22c55e" style="animation-delay:-1.4s"/>
-    <circle class="source violet" cx="24" cy="160" r="10" fill="#ffffff" stroke="#7c3aed" style="animation-delay:-2.1s"/>
+    <circle class="source individual" cx="24" cy="28" r="10" fill="#ffffff" stroke="#94a3b8"/>
+    <circle class="source individual" cx="24" cy="72" r="10" fill="#ffffff" stroke="#94a3b8" style="animation-delay:-0.7s"/>
+    <circle class="source individual" cx="24" cy="116" r="10" fill="#ffffff" stroke="#94a3b8" style="animation-delay:-1.4s"/>
+    <circle class="source individual" cx="24" cy="160" r="10" fill="#ffffff" stroke="#94a3b8" style="animation-delay:-2.1s"/>
 
-    <path class="particle navy" fill="none" stroke="#0b1d36" stroke-dasharray="1 32" d="M24 28H79C129 28 126 94 205 94"/>
-    <path class="particle cyan" fill="none" stroke="#00b2ff" stroke-dasharray="1 32" d="M24 72H86C134 72 137 94 205 94"/>
-    <path class="particle green" fill="none" stroke="#22c55e" stroke-dasharray="1 32" d="M24 116H84C132 116 139 94 205 94"/>
-    <path class="particle violet" fill="none" stroke="#7c3aed" stroke-dasharray="1 32" d="M24 160H78C128 160 125 94 205 94"/>
-    <path class="particle cyan response-particle" fill="none" stroke="#00b2ff" stroke-dasharray="1 32" d="M205 94H233C247 94 247 57 261 57s14 75 29 75 14-38 29-38h43"/>
+    <path class="particle individual individual-particle" fill="none" stroke="#94a3b8" stroke-dasharray="1 32" d="M24 28H79C129 28 126 94 205 94"/>
+    <path class="particle individual individual-particle" fill="none" stroke="#94a3b8" stroke-dasharray="1 32" style="animation-delay:-0.7s" d="M24 72H86C134 72 137 94 205 94"/>
+    <path class="particle individual individual-particle" fill="none" stroke="#94a3b8" stroke-dasharray="1 32" style="animation-delay:-1.4s" d="M24 116H84C132 116 139 94 205 94"/>
+    <path class="particle individual individual-particle" fill="none" stroke="#94a3b8" stroke-dasharray="1 32" style="animation-delay:-2.1s" d="M24 160H78C128 160 125 94 205 94"/>
+    <path class="particle response-particle" fill="none" stroke="#00a8ef" stroke-dasharray="1 32" d="M205 94H233C247 94 247 57 261 57s14 75 29 75 14-38 29-38h43"/>
   </g>
 
   <g transform="translate(0 139) scale(1 -1)">

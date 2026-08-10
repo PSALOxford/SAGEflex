@@ -2,7 +2,7 @@
 html_theme.sidebar_secondary.remove: true
 ---
 
-# SAGEflex
+<!-- # SAGEflex -->
 
 ```{raw} html
 <section class="sf-hero" aria-labelledby="sf-hero-title">
