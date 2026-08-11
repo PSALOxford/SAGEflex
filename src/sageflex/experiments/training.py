@@ -159,6 +159,7 @@ def _run_training_with_verified_config(
             "batch="
             f"{runtime.scenarios.episode_batch_bytes / (1024**2):.2f} MiB"
         )
+        _print_numerical_precision(runtime.env.network)
 
         documents = _build_run_documents(runtime)
         learner_state = learner.init(jax.random.PRNGKey(config.seed))
@@ -1432,6 +1433,25 @@ def _tracking_metric_dict(
 
 def _unique_ids(values: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(dict.fromkeys(values))
+
+
+def _print_numerical_precision(network: Any) -> None:
+    """Show the declared solver boundary and the effective JAX x64 state."""
+    precision = getattr(network, "numeric_precision", None)
+    if precision is None:
+        network_text = "unreported"
+    else:
+        solver_dtypes = precision.solver_real_dtype
+        if precision.solver_complex_dtype is not None:
+            solver_dtypes += f"/{precision.solver_complex_dtype}"
+        network_text = (
+            f"{precision.boundary_input_dtype}->{solver_dtypes}->"
+            f"{precision.boundary_output_dtype}"
+        )
+    print(
+        "Numerics: "
+        f"network={network_text} | jax_x64={bool(jax.config.jax_enable_x64)}"
+    )
 
 
 def _print_metrics(

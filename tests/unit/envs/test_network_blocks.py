@@ -9,6 +9,8 @@ import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+import subprocess
+import sys
 
 from sageflex.envs.networks import (
     CopperPlateNetwork,
@@ -35,6 +37,28 @@ from .test_env_base import (
     _params,
     _single_agent_env,
 )
+
+
+def test_power_flow_module_import_does_not_change_global_precision_or_warnings(
+) -> None:
+    script = """
+import warnings
+import jax
+from jax.experimental import sparse
+import matplotlib.pyplot
+import numpy
+import pandas
+import scipy
+
+before_x64 = bool(jax.config.jax_enable_x64)
+before_filters = list(warnings.filters)
+import sageflex.networks.Network_3ph_pf
+import sageflex.networks.Network_3ph_pf_jax
+import sageflex.networks.transmission_nr_sparse
+assert bool(jax.config.jax_enable_x64) == before_x64
+assert warnings.filters == before_filters
+"""
+    subprocess.run([sys.executable, "-c", script], check=True)
 
 
 @struct.dataclass
@@ -578,6 +602,10 @@ def test_feeder_base_load_scale_changes_only_base_injections() -> None:
     )
 
     assert lower.meter_to_bus.tolist() == upper.meter_to_bus.tolist()
+    assert lower.numeric_precision.requires_jax_x64
+    assert lower.numeric_precision.solver_real_dtype == "float64"
+    assert lower.numeric_precision.solver_complex_dtype == "complex128"
+    assert bool(jax.config.jax_enable_x64)
     assert lower.feeder.feeder_base_load_scale == pytest.approx(0.2)
     assert upper.feeder.feeder_base_load_scale == pytest.approx(0.4)
     np.testing.assert_allclose(upper.feeder.base_sl, lower.feeder.base_sl * 2.0)

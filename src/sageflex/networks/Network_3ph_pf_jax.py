@@ -1,7 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
 import os
-import warnings
 from functools import partial  # Essential for performance
 
 import jax
@@ -10,18 +9,16 @@ from jax import custom_vjp
 from jax.scipy.sparse.linalg import bicgstab
 
 from .Network_3ph_pf import Network_3ph
-
-HIGH_PRECISION = True
-jax.config.update("jax_enable_x64", HIGH_PRECISION)
-DTYPE = jnp.complex128 if HIGH_PRECISION else jnp.complex64
-DTYPE_np = np.complex128 if HIGH_PRECISION else np.complex64
+from .precision import (
+    POWER_FLOW_COMPLEX_DTYPE,
+    POWER_FLOW_COMPLEX_NUMPY_DTYPE,
+    require_power_flow_x64,
+)
 
 try:
     from jaxopt import AndersonAcceleration
 except ImportError:
     AndersonAcceleration = None
-
-warnings.simplefilter(action='ignore', category=FutureWarning)
 
 def _safe_div(num, den):
     mask = jnp.abs(den) > 1e-6
@@ -478,6 +475,7 @@ def _zbus_pf_imp_core(
 # ==============================================================================
 class Network_3ph_jax(Network_3ph):
     def __init__(self, network_name='ieee13'):
+        require_power_flow_x64()
         # Default construction
         self.Vslack = 4.16e3
         self.Vslack_ph = self.Vslack/np.sqrt(3)
@@ -514,9 +512,13 @@ class Network_3ph_jax(Network_3ph):
         
         aaa = np.exp(1j*np.pi*2/3)
         self.vs_pattern_jax = jax.device_put(
-            jnp.array([1, aaa**2, aaa], dtype=DTYPE_np) * self.Vslack_ph
+            jnp.array(
+                [1, aaa**2, aaa], dtype=POWER_FLOW_COMPLEX_DTYPE
+            ) * self.Vslack_ph
         )
-        self.vs = np.array([1, aaa**2, aaa], dtype=DTYPE_np) * self.Vslack_ph
+        self.vs = np.array(
+            [1, aaa**2, aaa], dtype=POWER_FLOW_COMPLEX_NUMPY_DTYPE
+        ) * self.Vslack_ph
         
         # Placeholder for the compiled function
         self.fast_pf = None
@@ -693,7 +695,9 @@ class Network_3ph_jax(Network_3ph):
         qb = self.bus_df['Qb'].iloc[1:].values.astype(float) * 1e3
         qc = self.bus_df['Qc'].iloc[1:].values.astype(float) * 1e3
         
-        S_loads = np.zeros(len(pa)*3, dtype=DTYPE_np)
+        S_loads = np.zeros(
+            len(pa) * 3, dtype=POWER_FLOW_COMPLEX_NUMPY_DTYPE
+        )
         S_loads[0::3] = pa + 1j * qa
         S_loads[1::3] = pb + 1j * qb
         S_loads[2::3] = pc + 1j * qc

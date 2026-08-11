@@ -12,9 +12,7 @@ import numpy as np
 import scipy.sparse as sp
 from jax.experimental import sparse as jsparse
 
-
-USE_X64 = os.getenv("PF_JAX_ENABLE_X64", "1").lower() not in {"0", "false", "no"}
-jax.config.update("jax_enable_x64", USE_X64)
+from .precision import POWER_FLOW_REAL_DTYPE, require_power_flow_x64
 
 _SPARSE_DOT_DIMS = (((1,), (0,)), ((), ()))
 
@@ -124,9 +122,9 @@ class TransmissionNRSparse:
         V_mag_init=None,
         Theta_init=None,
     ):
+        require_power_flow_x64()
         self.n_buses = int(Ybus.shape[0])
-        x64_enabled = bool(jax.config.read("jax_enable_x64"))
-        self.real_dtype = jnp.float64 if x64_enabled else jnp.float32
+        self.real_dtype = POWER_FLOW_REAL_DTYPE
 
         self.newton_damping = float(os.getenv("PF_NR_DAMPING", "1.0"))
         self.gmres_tol = float(os.getenv("PF_NR_GMRES_TOL", "1e-8"))
@@ -167,8 +165,8 @@ class TransmissionNRSparse:
         )
 
         ybus_dense = np.asarray(Ybus.toarray() if hasattr(Ybus, "toarray") else Ybus)
-        y_imag = np.asarray(np.imag(ybus_dense), dtype=np.float64 if x64_enabled else np.float32)
-        y_real = np.asarray(np.real(ybus_dense), dtype=np.float64 if x64_enabled else np.float32)
+        y_imag = np.asarray(np.imag(ybus_dense), dtype=np.float64)
+        y_real = np.asarray(np.real(ybus_dense), dtype=np.float64)
         g_block = -y_real[np.ix_(q_idx_np, p_idx_np)]
 
         b_prime = -y_imag[np.ix_(p_idx_np, p_idx_np)]

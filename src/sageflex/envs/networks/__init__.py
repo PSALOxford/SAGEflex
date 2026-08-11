@@ -9,6 +9,7 @@ from typing import Any
 _EXPORT_MODULES = {
     "NetworkBlock": ".api",
     "NetworkNumericBounds": ".api",
+    "NetworkNumericPrecision": ".api",
     "NetworkStep": ".api",
     "SolverStatus": ".api",
     "StatelessNetworkState": ".api",

@@ -23,7 +23,6 @@ import copy
 import warnings
 from importlib.resources import files
 from pathlib import Path
-warnings.simplefilter(action='ignore', category=FutureWarning)
 
 __version__ = "1.0.0"
 

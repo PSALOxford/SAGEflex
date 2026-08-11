@@ -49,6 +49,17 @@ class NetworkNumericBounds:
     line_flow_abs_MVA: np.float32  # scalar, every transmission line flow
 
 
+@dataclass(frozen=True, slots=True)
+class NetworkNumericPrecision:
+    """Declared dtypes at one network block's public and solver boundaries."""
+
+    boundary_input_dtype: str
+    solver_real_dtype: str
+    solver_complex_dtype: str | None
+    boundary_output_dtype: str
+    requires_jax_x64: bool
+
+
 class NetworkBlock(Protocol):
     """Build-time-selected pure network model used inside compiled steps."""
 

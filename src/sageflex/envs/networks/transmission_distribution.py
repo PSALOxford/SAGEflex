@@ -11,6 +11,7 @@ import numpy as np
 
 from .api import (
     NetworkNumericBounds,
+    NetworkNumericPrecision,
     NetworkStep,
     SolverStatus,
     StatelessNetworkState,
@@ -31,6 +32,15 @@ from .profiles import (
     transmission_profile_requirement_from_indices,
 )
 from ..types import ProfileValues
+
+
+_COUPLED_NUMERIC_PRECISION = NetworkNumericPrecision(
+    boundary_input_dtype="float32",
+    solver_real_dtype="float64",
+    solver_complex_dtype="complex128",
+    boundary_output_dtype="float32",
+    requires_jax_x64=True,
+)
 
 
 @struct.dataclass
@@ -69,6 +79,11 @@ class TransmissionDistributionNetwork:
     transmission_iterations: int = struct.field(pytree_node=False)
     transmission_tolerance: float = struct.field(pytree_node=False)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
+
+    @property
+    def numeric_precision(self) -> NetworkNumericPrecision:
+        """Declare x64 coupled solvers and the float32 public boundary."""
+        return _COUPLED_NUMERIC_PRECISION
 
     @classmethod
     def create(

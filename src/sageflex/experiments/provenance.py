@@ -94,11 +94,27 @@ def environment_document(
     signature = metadata.differentiability
     requirements = algorithm_capabilities.differentiability
     mapping = env.mapping
+    network_precision = getattr(env.network, "numeric_precision", None)
+    precision_document = (
+        {"declared": False}
+        if network_precision is None
+        else {
+            "declared": True,
+            **json_value(
+                network_precision,
+                path="environment.network_numeric_precision",
+            ),
+        }
+    )
     return {
         "environment_name": metadata.environment_name,
         "network_name": metadata.network_name,
         "environment_type": _type_name(type(env)),
         "network_type": _type_name(type(env.network)),
+        "numerical_precision": {
+            "physical_float_dtype": "float32",
+            "network": precision_document,
+        },
         "environment_parameters": json_value(
             env.env_params,
             path="environment.parameters",

@@ -9,6 +9,7 @@ import numpy as np
 
 from .api import (
     NetworkNumericBounds,
+    NetworkNumericPrecision,
     NetworkStep,
     SolverStatus,
     StatelessNetworkState,
@@ -18,6 +19,15 @@ from ..tools.network_validation import (
     require_non_negative_float,
     require_positive_integer,
     validate_meter_injections,
+)
+
+
+_COPPER_PLATE_NUMERIC_PRECISION = NetworkNumericPrecision(
+    boundary_input_dtype="float32",
+    solver_real_dtype="float32",
+    solver_complex_dtype=None,
+    boundary_output_dtype="float32",
+    requires_jax_x64=False,
 )
 
 
@@ -34,6 +44,11 @@ class CopperPlateNetwork:
     substation_cap_kW: float = struct.field(pytree_node=False)
     substation_reverse_cap_kW: float = struct.field(pytree_node=False)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
+
+    @property
+    def numeric_precision(self) -> NetworkNumericPrecision:
+        """Declare float32 arithmetic without adding a dynamic PyTree field."""
+        return _COPPER_PLATE_NUMERIC_PRECISION
 
     @classmethod
     def create(

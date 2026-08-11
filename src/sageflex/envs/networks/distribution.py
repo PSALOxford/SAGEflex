@@ -9,6 +9,7 @@ import numpy as np
 
 from .api import (
     NetworkNumericBounds,
+    NetworkNumericPrecision,
     NetworkStep,
     SolverStatus,
     StatelessNetworkState,
@@ -27,6 +28,7 @@ from .profiles import (
     distribution_profile_requirement_from_indices,
 )
 from ..types import ProfileValues
+from ...networks.precision import require_power_flow_x64
 
 
 _SUCCESSFUL_COMPONENT_ABS_LIMIT = np.nextafter(
@@ -39,6 +41,14 @@ DISTRIBUTION_PF_MODES = (
     "forward",
     "implicit_bicgstab",
     "unrolled",
+)
+
+_DISTRIBUTION_NUMERIC_PRECISION = NetworkNumericPrecision(
+    boundary_input_dtype="float32",
+    solver_real_dtype="float64",
+    solver_complex_dtype="complex128",
+    boundary_output_dtype="float32",
+    requires_jax_x64=True,
 )
 
 
@@ -75,6 +85,11 @@ class DistributionNetwork:
     )
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
+    @property
+    def numeric_precision(self) -> NetworkNumericPrecision:
+        """Declare x64 solver internals and the float32 public boundary."""
+        return _DISTRIBUTION_NUMERIC_PRECISION
+
     @classmethod
     def create(
         cls,
@@ -90,6 +105,7 @@ class DistributionNetwork:
         meter_to_bus: list[int | None],
         distribution_pf_mode: str,
     ) -> "DistributionNetwork":
+        require_power_flow_x64()
         distribution_pf_mode = require_distribution_pf_mode(
             distribution_pf_mode
         )

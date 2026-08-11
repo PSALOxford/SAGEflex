@@ -212,6 +212,7 @@ def _run_with_recording_shell(
     runtime = SimpleNamespace(
         learner=_learner(num_updates=1),
         scenarios=_ToyScenarios(),
+        env=SimpleNamespace(network=SimpleNamespace()),
         metadata=object(),
         resolved=SimpleNamespace(
             config=config,
