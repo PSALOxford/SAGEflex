@@ -886,27 +886,6 @@ def test_virtual_heatpump_violation_bounds_cover_compiled_recurrence() -> None:
     )
 
 
-def test_heatpump_rejects_back_calculated_local_cost_overflow() -> None:
-    with pytest.raises(ValueError, match="maximum local cost"):
-        BlockHeatPump.from_config(
-            {
-                "theta_r": 0.0,
-                "end_temp_target": 0.0,
-                "deadband": 1.0,
-                "r_th": 4.0e-37,
-                "c_th": 8.0e37,
-                "p_rated": 1.0,
-                "p_rated_ref": 1.0,
-                "cop": 1.0,
-                "deg_cost_coeff": 2.5,
-            },
-            dt=1.0,
-            episode_length=1,
-            capacity_scaler=1.0,
-            default_action_type="continuous",
-        )
-
-
 def test_heatpump_rejects_terminal_temperature_overflow() -> None:
     with pytest.raises(
         ValueError,
@@ -979,48 +958,53 @@ def test_heatpump_accepted_modes_have_finite_outputs(sim_real: str) -> None:
     _assert_tree_finite(result)
 
 
-def test_real_heatpump_rejects_float32_cancellation_cost_overflow() -> None:
-    with pytest.raises(ValueError, match="maximum local cost"):
-        BlockHeatPump.from_config(
-            {
-                "theta_r": -3.495416842871219e37,
-                "end_temp_target": -3.495416842871219e37,
-                "deadband": 1.0931134796393968e16,
-                "r_th": 6060.720534304143,
-                "c_th": 0.4976706176847093,
-                "p_rated": 65443322710190.12,
-                "p_rated_ref": 65443322710190.12,
-                "cop": 0.0003815916371216954,
-                "deg_cost_coeff": 22.514387,
-                "sim_real": "real",
-            },
-            dt=1.0,
-            episode_length=24,
-            capacity_scaler=1.0,
-            default_action_type="continuous",
-        )
+def test_real_heatpump_never_turns_passive_overheating_into_cooling() -> None:
+    heat_pump = BlockHeatPump.from_config(
+        {"sim_real": "real", "deadband": 2.0},
+        dt=1.0,
+        episode_length=24,
+        capacity_scaler=1.0,
+        default_action_type="continuous",
+    )
+    outdoor_temperatures = jnp.asarray([-100.0, 100.0], dtype=jnp.float32)
+    actions = jnp.asarray([[1.0], [-1.0]], dtype=jnp.float32)
 
+    def rollout(outdoor_temperature, action):
+        def transition(indoor_temperature, step):
+            block_step = heat_pump.step_temperature(
+                indoor_temp=indoor_temperature,
+                raw_action=action,
+                outdoor_temp=outdoor_temperature,
+                done=step == 23,
+            )
+            return block_step.next_phys_state, block_step
 
-def test_real_heatpump_bound_covers_batched_xla_power_recovery() -> None:
-    with pytest.raises(ValueError, match="maximum local cost"):
-        BlockHeatPump.from_config(
-            {
-                "theta_r": -978.5437622070312,
-                "end_temp_target": -978.5437622070312,
-                "deadband": 0.007407770957797766,
-                "p_rated": 2606.647216796875,
-                "p_rated_ref": 0.040753837674856186,
-                "c_th": 0.027676140889525414,
-                "r_th": 238.73507690429688,
-                "cop": 0.06857192516326904,
-                "deg_cost_coeff": float(np.float32(8.0752057e31)),
-                "sim_real": "real",
-            },
-            dt=1.0,
-            episode_length=24,
-            capacity_scaler=1.0,
-            default_action_type="continuous",
-        )
+        return jax.lax.scan(
+            transition,
+            jnp.asarray(20.0, dtype=jnp.float32),
+            jnp.arange(24),
+        )[1]
+
+    results = jax.jit(jax.vmap(rollout))(outdoor_temperatures, actions)
+    step_bounds, terminal_bounds = heat_pump.numeric_bounds().constraints
+
+    assert bool(jnp.all(results.actual_power >= 0.0))
+    assert bool(jnp.all(results.actual_power <= heat_pump.p_rated))
+    assert bool(jnp.all(results.net_load_contrib >= 0.0))
+    assert float(results.next_phys_state[0, -1]) < heat_pump.theta_r - 2.0
+    assert float(results.next_phys_state[1, -1]) > heat_pump.theta_r + 2.0
+    assert float(jnp.max(jax.nn.relu(results.raw_temp_margin))) <= float(
+        step_bounds.raw_violation_max
+    )
+    assert float(
+        jnp.max(jax.nn.relu(results.normalised_temp_margin))
+    ) <= float(step_bounds.normalised_violation_max)
+    assert float(jnp.max(jax.nn.relu(results.raw_end_temp_margin))) <= float(
+        terminal_bounds.raw_violation_max
+    )
+    assert float(
+        jnp.max(jax.nn.relu(results.normalised_end_temp_margin))
+    ) <= float(terminal_bounds.normalised_violation_max)
 
 
 def test_real_heatpump_rejects_distinct_comfort_endpoint_underbound() -> None:

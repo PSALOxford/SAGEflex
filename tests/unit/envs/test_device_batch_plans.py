@@ -1387,8 +1387,13 @@ def test_heat_pumps_with_different_rc_parameters_share_one_batch_plan() -> None:
     np.testing.assert_array_equal(plans[0].device_indices, [0, 1])
     assert plans[0].batched_blocks.max_actual_power.shape == (2,)
     assert plans[0].batched_blocks.max_actual_power.dtype == jnp.float32
+    np.testing.assert_allclose(
+        plans[0].batched_blocks.max_actual_power,
+        np.asarray([4.0, 4.0], dtype=np.float32),
+        rtol=1e-6,
+    )
     assert not np.isclose(
-        *np.asarray(plans[0].batched_blocks.max_actual_power)
+        *np.asarray(plans[0].batched_blocks.power_to_temperature)
     )
 
 

@@ -869,23 +869,32 @@ class BlockHeatPump:
         comfort_lo = self.theta_r - self.deadband
         comfort_hi = self.theta_r + self.deadband
         if self.sim_real == "real":
-            next_temp = jnp.clip(next_temp_unclipped, comfort_lo, comfort_hi)
-            # Clip the small commanded delta before division. Subtracting two
-            # large temperatures after clipping can amplify float32 rounding.
+            # A heating-only actuator can raise temperature but cannot provide
+            # implicit cooling when passive thermal dynamics exceed comfort.
+            minimum_heating_delta = jnp.maximum(
+                comfort_lo - ambient_temperature,
+                0.0,
+            )
+            maximum_heating_delta = jnp.maximum(
+                comfort_hi - ambient_temperature,
+                0.0,
+            )
             realised_temperature_delta = jnp.clip(
                 commanded_temperature_delta,
-                comfort_lo - ambient_temperature,
-                comfort_hi - ambient_temperature,
+                minimum_heating_delta,
+                maximum_heating_delta,
             )
             actual_power = (
                 realised_temperature_delta / self.power_to_temperature
             )
-            # The construction-time error envelope covers XLA association and
-            # this final clamp makes that declared numerical domain explicit.
             actual_power = jnp.clip(
                 actual_power,
-                -self.max_actual_power,
-                self.max_actual_power,
+                0.0,
+                self.p_rated,
+            )
+            next_temp = (
+                ambient_temperature
+                + self.power_to_temperature * actual_power
             )
         else:
             next_temp = next_temp_unclipped

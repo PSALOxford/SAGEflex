@@ -505,7 +505,7 @@ def test_energy_cost_bound_covers_provider_wide_tariff_and_load() -> None:
         )
 
 
-def test_energy_cost_bound_uses_real_heat_pump_recovery_power() -> None:
+def test_normalised_cost_bound_uses_rated_heat_pump_power() -> None:
     configs = [
         {
             "agent_name": "home_0",
@@ -529,7 +529,7 @@ def test_energy_cost_bound_uses_real_heat_pump_recovery_power() -> None:
         [1.0e37], dtype=np.float32
     )
 
-    with pytest.raises(ValueError, match="local plus energy cost"):
+    with pytest.raises(ValueError, match="normalised agent cost"):
         HEMS(
             agent_configs=configs,
             dt=1.0,

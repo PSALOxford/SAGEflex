@@ -918,16 +918,13 @@ def build_heat_pump(
     ):
         _finite_float32(value, name)
 
-    if sim_real == "real":
-        raw_step_min = (
-            beta * indoor_min + minimum_additive_temperature
-        )
-        raw_step_max = (
-            beta * indoor_max + maximum_additive_temperature
-        )
-    else:
-        raw_step_min = minimum_reachable_temperature
-        raw_step_max = maximum_reachable_temperature
+    # Heating-only real dynamics remain between the no-heating and full-heating
+    # affine recurrences. Unlike the former two-sided comfort clamp, passive
+    # weather can carry the state outside the comfort band across the horizon.
+    # The virtual recurrence extrema are therefore a conservative envelope for
+    # both modes, including each real-mode unclipped constraint proposal.
+    raw_step_min = minimum_reachable_temperature
+    raw_step_max = maximum_reachable_temperature
     maximum_step_margin = float(max(
         deadband,
         max(0.0, indoor_min - raw_step_min),
@@ -937,40 +934,36 @@ def build_heat_pump(
     # separately. Bound either association with a gamma_n guard over the
     # absolute operands; this matters when large temperatures nearly
     # cancel at a narrow comfort boundary.
-    rounding_terms = (
-        16
-        if sim_real == "real"
-        else 12 * runtime_episode_length + 4
-    )
+    rounding_terms = 16 if sim_real == "real" else 12
     rounding_fraction = (
         rounding_terms * np.finfo(np.float32).eps / 2.0
     )
     if rounding_fraction >= 1.0:
         raise ValueError(
-            "heat_pump virtual horizon is too long for a finite "
+            "heat_pump horizon is too long for a finite "
             "float32 recurrence error bound."
         )
     gamma = (
         rounding_fraction / (1.0 - rounding_fraction)
     )
-    recurrence_steps = 1 if sim_real == "real" else runtime_episode_length
     state_magnitude = max(
         abs(float(indoor_min)),
         abs(float(indoor_max)),
         abs(float(minimum_reachable_temperature)),
         abs(float(maximum_reachable_temperature)),
     )
-    rounding_scale = (
+    one_step_rounding_scale = (
         abs(float(beta)) * state_magnitude
-        + recurrence_steps
-        * (
-            abs(float(alpha))
-            * max(abs(OUTDOOR_TEMP_MIN_C), abs(OUTDOOR_TEMP_MAX_C))
-            + abs(float(maximum_heating_delta))
-        )
+        + abs(float(alpha))
+        * max(abs(OUTDOOR_TEMP_MIN_C), abs(OUTDOOR_TEMP_MAX_C))
+        + abs(float(maximum_heating_delta))
         + max(abs(float(indoor_min)), abs(float(indoor_max)))
     )
-    recurrence_error = float(gamma) * float(rounding_scale)
+    recurrence_error = (
+        float(gamma)
+        * float(one_step_rounding_scale)
+        * max(1.0, float(geometric_sum))
+    )
     maximum_step_margin += recurrence_error
     maximum_step_margin_f32 = _float32_upper_bound(
         maximum_step_margin,
@@ -982,12 +975,8 @@ def build_heat_pump(
         deadband,
         episode_length_f32,
     )
-    if sim_real == "real":
-        physical_min = indoor_min
-        physical_max = indoor_max
-    else:
-        physical_min = minimum_reachable_temperature - recurrence_error
-        physical_max = maximum_reachable_temperature + recurrence_error
+    physical_min = minimum_reachable_temperature - recurrence_error
+    physical_max = maximum_reachable_temperature + recurrence_error
     maximum_terminal_difference = max(
         abs(float(end_temp_target) - float(physical_min)),
         abs(float(end_temp_target) - float(physical_max)),
@@ -1017,76 +1006,7 @@ def build_heat_pump(
         deadband,
     )
 
-    if sim_real == "real":
-        # Match runtime float32 association at the four interval corners.
-        # Rows are ambient extrema; columns are zero/full commands.
-        with np.errstate(
-            over="ignore", divide="ignore", invalid="ignore"
-        ):
-            minimum_ambient_temperature = np.float32(
-                np.float32(beta) * np.float32(indoor_min)
-                + np.float32(alpha) * np.float32(OUTDOOR_TEMP_MIN_C)
-            )
-            maximum_ambient_temperature = np.float32(
-                np.float32(beta) * np.float32(indoor_max)
-                + np.float32(alpha) * np.float32(OUTDOOR_TEMP_MAX_C)
-            )
-            ambient_extrema = np.asarray(
-                [
-                    minimum_ambient_temperature,
-                    maximum_ambient_temperature,
-                ],
-                dtype=np.float32,
-            )[:, None]
-            command_extrema = np.asarray(
-                [0.0, maximum_heating_delta], dtype=np.float32
-            )[None, :]
-            minimum_realised_delta = (
-                np.float32(indoor_min) - ambient_extrema
-            )
-            maximum_realised_delta = (
-                np.float32(indoor_max) - ambient_extrema
-            )
-            realised_delta_extrema = np.clip(
-                command_extrema,
-                minimum_realised_delta,
-                maximum_realised_delta,
-            )
-            actual_power_extrema = (
-                realised_delta_extrema / power_to_temperature
-            )
-            maximum_realised_delta = float(
-                np.max(np.abs(realised_delta_extrema))
-            )
-            realised_delta_bound = _float32_upper_bound(
-                maximum_realised_delta + recurrence_error,
-                "heat-pump maximum reachable temperature delta",
-            )
-            maximum_actual_power = _float32_division_upper_bound(
-                float(realised_delta_bound),
-                float(power_to_temperature),
-                "heat-pump maximum reachable actual power",
-            )
-        for name, values in (
-            (
-                "heat-pump ambient temperature extrema",
-                ambient_extrema,
-            ),
-            (
-                "heat-pump realised temperature-delta extrema",
-                realised_delta_extrema,
-            ),
-            (
-                "heat-pump actual-power extrema",
-                actual_power_extrema,
-            ),
-        ):
-            if not np.isfinite(values).all():
-                raise ValueError(
-                    f"{name} must remain finite in float32."
-                )
-    else:
-        maximum_actual_power = p_rated
+    maximum_actual_power = p_rated
     maximum_actual_power = _float32_upper_bound(
         float(maximum_actual_power),
         "heat-pump maximum reachable actual power",
