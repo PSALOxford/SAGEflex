@@ -1,8 +1,10 @@
 [project]
 name = "sageflex"
 version = "0.1.0"
-description = "Multi-agent reinforcement learning tool to manage elecric grid flexibility"
+description = "JAX-native multi-agent reinforcement learning for electric grid flexibility"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     { name = "Yihong Zhou", email = "yihong.zhou@eng.ox.ac.uk" },
     { name = "Dylan Cope", email = "dylan.cope@eng.ox.ac.uk"},

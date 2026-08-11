@@ -17,4 +17,4 @@ authors:
     given-names: Thomas
     email: thomas.morstyn@eng.ox.ac.uk
 repository-code: https://github.com/PSALOxford/SAGEflex
-license: MIT
+license: Apache-2.0

@@ -3,15 +3,15 @@
 config = dict(
     # Required subpath below repository data/. Examples: "hems" or
     # "case-studies/hems". Run `sageflex init-data --config <this file>`.
-    data_path="test",
+    data_path="hems",
     algorithm="ippo",
     env_name="hems",
     network_name="hems",
     action_type="discrete",  # 'continuous' or 'discrete'
     action_nbins=5,
     seed=42,
-    tracking_mode="online", # 'disabled' or 'offline' or 'online'
-    tracking_entity="local", # W&B username or team
+    tracking_mode="disabled",  # 'disabled', 'offline', or 'online'
+    tracking_entity=None,  # Required only for offline/online W&B tracking.
     tracking_project="sageflex",
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
