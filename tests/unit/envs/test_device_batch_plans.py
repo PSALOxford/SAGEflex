@@ -33,7 +33,7 @@ def _battery(
     capacity: float = 20.0,
     end_soc_target: float = 5.0,
     nonlinear_eff_mode: bool = False,
-    sim_real: str = "real",
+    device_safe_clipping: bool = True,
 ) -> dict[str, Any]:
     return {
         "type": "battery",
@@ -42,7 +42,7 @@ def _battery(
         "end_soc_target": end_soc_target,
         "max_power": 5.0,
         "nonlinear_eff_mode": nonlinear_eff_mode,
-        "sim_real": sim_real,
+        "device_safe_clipping": device_safe_clipping,
     }
 
 
@@ -180,12 +180,12 @@ def test_batch_plan_uses_catalog_protocol_not_config_order():
             np.asarray([9.75, 9.75, 9.5], dtype=np.float32),
         ),
         (
-            {"sim_real": "virtual"},
+            {"device_safe_clipping": False},
             9.0,
             np.asarray([10.0, 10.0, 13.75], dtype=np.float32),
         ),
     ],
-    ids=("nonlinear-efficiency", "simulation-mode"),
+    ids=("nonlinear-efficiency", "safe-clipping-disabled"),
 )
 def test_static_battery_variants_split_without_overwriting_state(
     variant: dict[str, Any],

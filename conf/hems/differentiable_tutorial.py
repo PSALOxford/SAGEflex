@@ -49,7 +49,7 @@ config = dict(
                     max_power=5.0,
                     end_soc_target=5.0,
                     nonlinear_eff_mode=False,
-                    sim_real="real",
+                    device_safe_clipping=True,
                 ),
                 dict(
                     type="heat_pump",

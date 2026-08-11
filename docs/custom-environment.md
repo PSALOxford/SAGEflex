@@ -776,8 +776,9 @@ The Python plan loop is expanded while `step` is traced because the
 environment is a static JIT argument. It is not a per-step Python loop. There
 is no heterogeneous padded tensor, runtime type switch, or implicit subclass
 registry. Devices of the same type with different genuinely static execution
-options, such as `sim_real` or `nonlinear_eff_mode`, become separate exact-size
-plans. Numeric physical parameters remain batched JAX leaves. A passive type
+options, such as `device_safe_clipping` or `nonlinear_eff_mode`, become
+separate exact-size plans. Numeric physical parameters remain batched JAX
+leaves. A passive type
 listed later in the catalog still runs in the passive phase; catalog order is
 preserved within the passive and controllable phases separately.
 

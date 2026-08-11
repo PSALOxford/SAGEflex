@@ -577,7 +577,7 @@ def test_owner_aggregation_rejects_sum_of_finite_generator_costs() -> None:
         "ramp_down": 0.01,
         "cost_coeff_linear": 2.0e18,
         "cost_coeff_quad": 0.0,
-        "sim_real": "virtual",
+        "device_safe_clipping": False,
     }
     configs = [
         {
@@ -614,7 +614,7 @@ def test_owner_reduction_rejects_float32_rounding_overflow() -> None:
             "ramp_down": 0.01,
             "cost_coeff_linear": 0.0,
             "cost_coeff_quad": 0.0,
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         }
         for index in range(10)
     ]
@@ -648,7 +648,7 @@ def test_network_reduction_rejects_float32_rounding_overflow() -> None:
                     "ramp_down": 0.01,
                     "cost_coeff_linear": 0.0,
                     "cost_coeff_quad": 0.0,
-                    "sim_real": "virtual",
+                    "device_safe_clipping": False,
                 }
             ],
         }
@@ -678,7 +678,7 @@ def test_owner_reduction_rejects_constraint_violation_overflow() -> None:
             "charge_eff": 1.0,
             "discharge_eff": 1.0e-37,
             "deg_cost_coeff": 0.0,
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         }
         for index in range(40)
     ]
@@ -741,7 +741,7 @@ def test_initial_state_perturbation_rejects_float32_span_overflow() -> None:
                     "theta_r": 0.0,
                     "end_temp_target": 0.0,
                     "deadband": 1.8e38,
-                    "sim_real": "virtual",
+                    "device_safe_clipping": False,
                     "deg_cost_coeff": 0.0,
                 }
             ],
@@ -871,7 +871,7 @@ def test_failure_adjusted_reward_bound_rejects_float32_add_overflow() -> None:
                     "p_max": 1.0,
                     "cost_coeff_linear": 1.0e32,
                     "cost_coeff_quad": 0.0,
-                    "sim_real": "virtual",
+                    "device_safe_clipping": False,
                 }
             ],
         }
@@ -900,7 +900,7 @@ def test_normalised_cost_bound_rejects_small_power_scale_overflow() -> None:
                     "p_max": 1.0e-6,
                     "cost_coeff_linear": 3.0e38,
                     "cost_coeff_quad": 0.0,
-                    "sim_real": "virtual",
+                    "device_safe_clipping": False,
                 }
             ],
         }
@@ -926,7 +926,7 @@ def test_large_but_valid_normalised_cost_remains_finite_at_runtime() -> None:
                     "p_max": 1.0e-6,
                     "cost_coeff_linear": 1.0e30,
                     "cost_coeff_quad": 0.0,
-                    "sim_real": "virtual",
+                    "device_safe_clipping": False,
                 }
             ],
         }

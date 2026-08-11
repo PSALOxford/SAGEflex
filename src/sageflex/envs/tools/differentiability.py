@@ -44,9 +44,9 @@ HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
     environment_logic="DEFAULT_ENV_LOGIC",
     supported_device_types=("demand", "solar", "battery", "heat_pump", "gen"),
     device_modes=(
-        "battery:sim_real=real,nonlinear_eff_mode=False",
-        "heat_pump:sim_real=real",
-        "gen:sim_real=real",
+        "battery:device_safe_clipping=True,nonlinear_eff_mode=False",
+        "heat_pump:device_safe_clipping=True",
+        "gen:device_safe_clipping=True",
     ),
     derivative_inputs=("continuous_actions",),
     derivative_outputs=(
@@ -136,10 +136,10 @@ _CERTIFIED_HEMS_DEVICE_CONFIGS = (
         ("action_type", "continuous"),
         ("capacity", 20.0),
         ("device_name", "battery"),
+        ("device_safe_clipping", True),
         ("end_soc_target", 5.0),
         ("max_power", 5.0),
         ("nonlinear_eff_mode", False),
-        ("sim_real", "real"),
         ("type", "battery"),
     ),
     (
@@ -307,11 +307,16 @@ def hems_differentiability_signature(
         ):
             reasons.append("device action_type is not continuous")
         if isinstance(block, BlockBattery) and (
-            block.sim_real != "real" or block.nonlinear_eff_mode
+            not block.device_safe_clipping or block.nonlinear_eff_mode
         ):
             reasons.append("battery mode is outside the certified scope")
-        elif isinstance(block, (BlockHeatPump, BlockGen)) and block.sim_real != "real":
-            reasons.append("controllable device mode is outside the certified scope")
+        elif (
+            isinstance(block, (BlockHeatPump, BlockGen))
+            and not block.device_safe_clipping
+        ):
+            reasons.append(
+                "controllable device mode is outside the certified scope"
+            )
         if isinstance(block, BlockBattery):
             positive_fields = (
                 "battery_capacity",

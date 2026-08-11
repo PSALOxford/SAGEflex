@@ -237,8 +237,8 @@ def _control_config(
     config: Mapping[str, Any],
     default_action_type: str,
     device_type: str,
-) -> tuple[int, int, str, str]:
-    """Validate the static action and real/virtual mode shared by controls."""
+) -> tuple[int, int, str, bool]:
+    """Validate static action fields and device-local clipping."""
     action_dim = config.get("action_dim", 1)
     if type(action_dim) is not int or action_dim != 1:
         raise ValueError(f"{device_type}.action_dim must be exactly integer 1.")
@@ -255,15 +255,15 @@ def _control_config(
         raise ValueError(
             f"{device_type}.action_type must be 'continuous' or 'discrete'."
         )
-    sim_real = config.get("sim_real", "real")
-    if not isinstance(sim_real, str) or sim_real not in {"real", "virtual"}:
-        raise ValueError(f"{device_type}.sim_real must be 'real' or 'virtual'.")
-    return action_dim, action_nbins, action_type, sim_real
+    device_safe_clipping = config.get("device_safe_clipping", True)
+    if type(device_safe_clipping) is not bool:
+        raise TypeError(f"{device_type}.device_safe_clipping must be bool.")
+    return action_dim, action_nbins, action_type, device_safe_clipping
 
 
 _DEVICE_IDENTITY_KEYS = frozenset({"type", "device_name", "net_index"})
 _CONTROL_KEYS = frozenset(
-    {"action_dim", "action_nbins", "action_type", "sim_real"}
+    {"action_dim", "action_nbins", "action_type", "device_safe_clipping"}
 )
 _PASSIVE_PROFILE_KEYS = _DEVICE_IDENTITY_KEYS | {"peak_power_kW"}
 _BATTERY_CONFIG_KEYS = _DEVICE_IDENTITY_KEYS | _CONTROL_KEYS | {
@@ -395,7 +395,7 @@ def build_battery(
     nonlinear_eff_mode = config.get("nonlinear_eff_mode", False)
     if type(nonlinear_eff_mode) is not bool:
         raise TypeError("battery.nonlinear_eff_mode must be bool.")
-    action_dim, action_nbins, action_type, sim_real = _control_config(
+    action_dim, action_nbins, action_type, device_safe_clipping = _control_config(
         config,
         default_action_type,
         "battery",
@@ -489,7 +489,7 @@ def build_battery(
     )
     with np.errstate(over="ignore", invalid="ignore"):
         reachable_step_count = (
-            runtime_episode_length if sim_real == "virtual" else 1
+            1 if device_safe_clipping else runtime_episode_length
         )
         reachable_steps = np.float32(reachable_step_count)
         minimum_reachable_soc_ideal = -(
@@ -505,7 +505,7 @@ def build_battery(
     )
     if rounding_fraction >= 1.0:
         raise ValueError(
-            "battery virtual horizon is too long for a finite float32 "
+            "battery unclipped horizon is too long for a finite float32 "
             "recurrence error bound."
         )
     recurrence_scale = (
@@ -550,7 +550,7 @@ def build_battery(
         max_power,
         episode_length_f32,
     )
-    if sim_real == "real":
+    if device_safe_clipping:
         physical_minimum_soc = 0.0
         physical_maximum_soc = capacity
     else:
@@ -630,7 +630,7 @@ def build_battery(
         action_dim=action_dim,
         action_nbins=action_nbins,
         action_type=action_type,
-        sim_real=sim_real,
+        device_safe_clipping=device_safe_clipping,
     )
 
 def build_generator(
@@ -673,7 +673,7 @@ def build_generator(
     )
     if ramp_up + ramp_down <= 0.0:
         raise ValueError("gen.ramp_up and gen.ramp_down cannot both be zero.")
-    action_dim, action_nbins, action_type, sim_real = _control_config(
+    action_dim, action_nbins, action_type, device_safe_clipping = _control_config(
         config,
         default_action_type,
         "gen",
@@ -729,11 +729,11 @@ def build_generator(
             ramp_denominator, dtype=jnp.float32
         ),
         raw_violation_bounds=jnp.asarray(
-            [p_max if sim_real == "real" else 0.0],
+            [p_max],
             dtype=jnp.float32,
         ),
         normalised_violation_bounds=jnp.asarray(
-            [maximum_normalised_ramp if sim_real == "real" else 0.0],
+            [maximum_normalised_ramp],
             dtype=jnp.float32,
         ),
         cost_coeff_linear=cost_coeff_linear,
@@ -743,7 +743,7 @@ def build_generator(
         action_dim=action_dim,
         action_nbins=action_nbins,
         action_type=action_type,
-        sim_real=sim_real,
+        device_safe_clipping=device_safe_clipping,
     )
 
 def build_heat_pump(
@@ -780,7 +780,7 @@ def build_heat_pump(
         config.get("end_temp_target", theta_r),
         "heat_pump.end_temp_target",
     )
-    action_dim, action_nbins, action_type, sim_real = _control_config(
+    action_dim, action_nbins, action_type, device_safe_clipping = _control_config(
         config,
         default_action_type,
         "heat_pump",
@@ -918,11 +918,11 @@ def build_heat_pump(
     ):
         _finite_float32(value, name)
 
-    # Heating-only real dynamics remain between the no-heating and full-heating
+    # Heating-only clipped dynamics remain between the no-heating and full-heating
     # affine recurrences. Unlike the former two-sided comfort clamp, passive
     # weather can carry the state outside the comfort band across the horizon.
-    # The virtual recurrence extrema are therefore a conservative envelope for
-    # both modes, including each real-mode unclipped constraint proposal.
+    # The unclipped recurrence extrema are therefore a conservative envelope
+    # for both modes, including each attempted constraint proposal.
     raw_step_min = minimum_reachable_temperature
     raw_step_max = maximum_reachable_temperature
     maximum_step_margin = float(max(
@@ -934,7 +934,7 @@ def build_heat_pump(
     # separately. Bound either association with a gamma_n guard over the
     # absolute operands; this matters when large temperatures nearly
     # cancel at a narrow comfort boundary.
-    rounding_terms = 16 if sim_real == "real" else 12
+    rounding_terms = 16 if device_safe_clipping else 12
     rounding_fraction = (
         rounding_terms * np.finfo(np.float32).eps / 2.0
     )
@@ -1055,5 +1055,5 @@ def build_heat_pump(
         action_dim=action_dim,
         action_nbins=action_nbins,
         action_type=action_type,
-        sim_real=sim_real,
+        device_safe_clipping=device_safe_clipping,
     )

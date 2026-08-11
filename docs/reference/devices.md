@@ -22,7 +22,7 @@ are rejected at build time.
 | `action_dim` | `1` | exactly integer `1` | Number of control components for this built-in device instance. |
 | `action_type` | environment default | `continuous`, `discrete` | Continuous uses float32 `[-1,1]`; discrete uses integer bins. |
 | `action_nbins` | `5` | integer ≥ 2 | Number of evenly spaced discrete commands; ignored by continuous policies. |
-| `sim_real` | `"real"` | `real`, `virtual` | `real` clips physical state/action feasibility while preserving attempted-violation signals; `virtual` leaves the modeled state unconstrained. |
+| `device_safe_clipping` | `True` | Boolean | If true, adjust a valid device command for local SOC, ramp, or achievable thermal limits; if false, apply that command directly to the corresponding idealised transition. Action decoding, nameplate bounds, and local constraint reporting apply in both cases. This does not enforce network constraints or provide a system-level safety guarantee. |
 
 `device_name` is required and unique within its agent. `net_index` is optional
 placement metadata. Environment-level `capacity_scaler` multiplies battery
@@ -39,7 +39,7 @@ E_{t+1}^{*}=E_t+P_t\,\eta(P_t)\,\Delta t,
 \eta(P)=\begin{cases}\eta_c & P\ge0\\1/\eta_d&P<0.\end{cases}
 $$
 
-`sim_real="real"` clips accepted energy to `[0, capacity]` and reports the
+`device_safe_clipping=True` clips accepted energy to `[0, capacity]` and reports the
 corresponding achievable meter power. The step margin is nevertheless computed
 from the unclipped proposal so learning still sees the attempted violation.
 `soc_end` applies only on the final transition. Local cost is absolute energy
@@ -67,15 +67,15 @@ T_{t+1}^{*}=T_t+\frac{\Delta t}{C}
 \left(\frac{T_{out,t}-T_t}{R}+COP\,P_t\right).
 $$
 
-Real mode represents a heating-only actuator. It may increase power to avoid
-falling below the comfort band and may reduce commanded heating to avoid
-crossing its upper edge, but electrical power always remains in
+With `device_safe_clipping=True`, the heating-only actuator may increase power
+to avoid falling below the comfort band and may reduce commanded heating to
+avoid crossing its upper edge, but electrical power always remains in
 `[0, p_rated]`. Passive thermal dynamics can still carry the room above the
 comfort band; the implementation does not invent negative power or implicit
 cooling to clamp it back. The constraint signal retains the commanded,
-unclipped temperature proposal. The terminal target is checked only on the
-final transition. This is a first-order thermal approximation, not a building
-certification model.
+unclipped temperature proposal under either clipping setting. The terminal
+target is checked only on the final transition. This is a first-order thermal
+approximation, not a building certification model.
 
 | Heat-pump field | Default | Unit/valid domain |
 | --- | ---: | --- |
@@ -95,10 +95,11 @@ RC update would leave its documented stable convex domain.
 
 ## Generator
 
-Actions map to `[p_min,p_max]`. Real mode clips the requested change by
-`ramp_up × p_max × dt` and `ramp_down × p_max × dt`; virtual mode disables the
-physical ramp constraint. Fuel cost is a linear-plus-normalized-quadratic
-function of generated energy. Generation reduces meter net load.
+Actions map to `[p_min,p_max]`. With `device_safe_clipping=True`, the requested
+change is clipped by `ramp_up × p_max × dt` and `ramp_down × p_max × dt`;
+false applies the target directly. Both modes report the attempted ramp
+violation. Fuel cost is a linear-plus-normalized-quadratic function of
+generated energy. Generation reduces meter net load.
 
 | Generator field | Default | Unit/valid domain |
 | --- | ---: | --- |
@@ -135,10 +136,11 @@ $L$ and a final-transition indicator $I_T$, built-in device margins are:
 | `temp_end` | $(T_{target}-T_{next})I_T$ °C | $m/\delta$ |
 | `gen_ramp` | $M(\Delta P-r_{up}P_{max}\Delta t,-\Delta P-r_{down}P_{max}\Delta t)$ kW | $m/[\tfrac12(r_{up}+r_{down})P_{max}L]$ |
 
-$E^*$ and $T^*$ are the unclipped proposed next states, so real-mode clipping
-does not hide attempted violations. `gen_ramp` is identically zero in virtual
-mode. A violation is `relu(margin)`; aggregation across devices is specified
-in {doc}`../concepts/scientific-semantics`.
+$E^*$ and $T^*$ are the unclipped proposed next states, so device-local
+clipping does not hide attempted violations. Generator ramp margins likewise
+use the requested output change whether clipping is enabled or disabled. A
+violation is `relu(margin)`; aggregation across devices is specified in
+{doc}`../concepts/scientific-semantics`.
 
 These normalizations are optimization choices, not conversions to a shared
 dimensionless physical unit. For example, `soc_step` divides kWh by kW and

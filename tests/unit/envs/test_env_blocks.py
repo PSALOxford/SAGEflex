@@ -195,7 +195,7 @@ def test_nonlinear_efficiency_avoids_endpoint_cancellation() -> None:
             "eta_1_chg": 90.0,
             "k_chg": 5.0,
             "deg_cost_coeff": 0.0,
-            "sim_real": "real",
+            "device_safe_clipping": True,
         },
         dt=1.0,
         episode_length=24,
@@ -322,7 +322,7 @@ def test_battery_rejects_one_step_state_overflow() -> None:
         )
 
 
-def test_virtual_battery_rejects_horizon_state_overflow() -> None:
+def test_unclipped_battery_rejects_horizon_state_overflow() -> None:
     with pytest.raises(ValueError, match="reachable SoC"):
         BlockBattery.from_config(
             {
@@ -330,7 +330,7 @@ def test_virtual_battery_rejects_horizon_state_overflow() -> None:
                 "max_power": 2.0e37,
                 "charge_eff": 1.0,
                 "discharge_eff": 1.0,
-                "sim_real": "virtual",
+                "device_safe_clipping": False,
             },
             dt=1.0,
             episode_length=24,
@@ -354,9 +354,9 @@ def test_battery_rejects_unstable_terminal_normalisation() -> None:
         )
 
 
-@pytest.mark.parametrize("sim_real", ("real", "virtual"))
+@pytest.mark.parametrize("device_safe_clipping", (True, False))
 def test_battery_accepted_numeric_boundary_has_finite_outputs(
-    sim_real: str,
+    device_safe_clipping: bool,
 ) -> None:
     battery = BlockBattery.from_config(
         {
@@ -364,7 +364,7 @@ def test_battery_accepted_numeric_boundary_has_finite_outputs(
             "max_power": 1.0e30,
             "end_soc_target": 1.0e30,
             "deg_cost_coeff": 1.0e-30,
-            "sim_real": sim_real,
+            "device_safe_clipping": device_safe_clipping,
         },
         dt=0.25,
         episode_length=2,
@@ -381,7 +381,7 @@ def test_battery_accepted_numeric_boundary_has_finite_outputs(
     _assert_tree_finite(result)
 
 
-def test_real_battery_power_avoids_large_soc_cancellation() -> None:
+def test_clipped_battery_power_avoids_large_soc_cancellation() -> None:
     battery = BlockBattery.from_config(
         {
             "capacity": 1.0e8,
@@ -390,7 +390,7 @@ def test_real_battery_power_avoids_large_soc_cancellation() -> None:
             "charge_eff": 1.0,
             "discharge_eff": 1.0,
             "deg_cost_coeff": 6.0e37,
-            "sim_real": "real",
+            "device_safe_clipping": True,
         },
         dt=1.0,
         episode_length=24,
@@ -409,7 +409,7 @@ def test_real_battery_power_avoids_large_soc_cancellation() -> None:
     np.testing.assert_allclose(result.raw_cost, 3.0e38, rtol=1e-6)
 
 
-def test_virtual_battery_power_avoids_state_difference_cancellation() -> None:
+def test_unclipped_battery_power_avoids_state_difference_cancellation() -> None:
     battery = BlockBattery.from_config(
         {
             "capacity": 1.0e30,
@@ -417,7 +417,7 @@ def test_virtual_battery_power_avoids_state_difference_cancellation() -> None:
             "end_soc_target": 5.0e29,
             "charge_eff": 1.0,
             "discharge_eff": 1.0,
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         },
         dt=1.0,
         episode_length=24,
@@ -435,7 +435,7 @@ def test_virtual_battery_power_avoids_state_difference_cancellation() -> None:
     np.testing.assert_allclose(result.actual_power, 1.0)
 
 
-def test_real_battery_recovered_power_never_exceeds_command() -> None:
+def test_clipped_battery_recovered_power_never_exceeds_command() -> None:
     max_power = float(np.float32(1_660_807_600.0))
     battery = BlockBattery.from_config(
         {
@@ -445,7 +445,7 @@ def test_real_battery_recovered_power_never_exceeds_command() -> None:
             "charge_eff": float(np.float32(4.362437e-13)),
             "discharge_eff": 1.0,
             "deg_cost_coeff": float(np.float32(1.0e16)),
-            "sim_real": "real",
+            "device_safe_clipping": True,
         },
         dt=float(np.float32(13_944_580_000_000.0)),
         episode_length=24,
@@ -565,7 +565,7 @@ def test_battery_discharging_decreases_soc():
 
 
 def test_battery_soc_clamped_within_bounds():
-    """SoC should never exceed capacity or go below 0 in real simulation mode."""
+    """Device-safe clipping keeps SoC inside the physical capacity."""
     bat = make_battery(capacity=10.0, max_power=5.0, dt=1.0)
 
     # Try to overcharge from near-full
@@ -766,9 +766,9 @@ def test_heatpump_rejects_unstable_discrete_rc_coefficient() -> None:
         )
 
 
-def test_virtual_heatpump_horizon_remains_finite_at_profile_extremes() -> None:
+def test_unclipped_heatpump_horizon_remains_finite_at_profile_extremes() -> None:
     heat_pump = BlockHeatPump.from_config(
-        {"sim_real": "virtual", "deadband": 2.0},
+        {"device_safe_clipping": False, "deadband": 2.0},
         dt=1.0,
         episode_length=24,
         capacity_scaler=1.0,
@@ -803,7 +803,7 @@ def test_virtual_heatpump_horizon_remains_finite_at_profile_extremes() -> None:
     _assert_tree_finite(results)
 
 
-def test_real_heatpump_violation_bounds_cover_float32_cancellation() -> None:
+def test_clipped_heatpump_violation_bounds_cover_float32_cancellation() -> None:
     heat_pump = BlockHeatPump.from_config(
         {
             "theta_r": 202781328.0,
@@ -815,7 +815,7 @@ def test_real_heatpump_violation_bounds_cover_float32_cancellation() -> None:
             "r_th": 0.0018445253372192383,
             "cop": 0.028349092230200768,
             "deg_cost_coeff": 0.0,
-            "sim_real": "real",
+            "device_safe_clipping": True,
         },
         dt=1.0,
         episode_length=91,
@@ -838,7 +838,7 @@ def test_real_heatpump_violation_bounds_cover_float32_cancellation() -> None:
     )
 
 
-def test_virtual_heatpump_violation_bounds_cover_compiled_recurrence() -> None:
+def test_unclipped_heatpump_violation_bounds_cover_compiled_recurrence() -> None:
     heat_pump = BlockHeatPump.from_config(
         {
             "theta_r": -742.8904418945312,
@@ -850,7 +850,7 @@ def test_virtual_heatpump_violation_bounds_cover_compiled_recurrence() -> None:
             "r_th": 1.8444732427597046,
             "cop": 28.41431427001953,
             "deg_cost_coeff": 0.0,
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         },
         dt=1.0,
         episode_length=24,
@@ -896,7 +896,7 @@ def test_heatpump_rejects_terminal_temperature_overflow() -> None:
                 "theta_r": -3.0e38,
                 "end_temp_target": 3.0e38,
                 "deadband": 1.0,
-                "sim_real": "virtual",
+                "device_safe_clipping": False,
             },
             dt=1.0,
             episode_length=1,
@@ -911,7 +911,7 @@ def test_heatpump_local_cost_is_linear_in_power() -> None:
             "p_rated": 1.0e20,
             "p_rated_ref": 1.0e20,
             "deg_cost_coeff": 1.0e-20,
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         },
         dt=1.0,
         episode_length=1,
@@ -939,10 +939,12 @@ def test_heatpump_rejects_unstable_step_margin_normalisation() -> None:
         )
 
 
-@pytest.mark.parametrize("sim_real", ("real", "virtual"))
-def test_heatpump_accepted_modes_have_finite_outputs(sim_real: str) -> None:
+@pytest.mark.parametrize("device_safe_clipping", (True, False))
+def test_heatpump_accepted_modes_have_finite_outputs(
+    device_safe_clipping: bool,
+) -> None:
     heat_pump = BlockHeatPump.from_config(
-        {"sim_real": sim_real, "deadband": 2.0},
+        {"device_safe_clipping": device_safe_clipping, "deadband": 2.0},
         dt=1.0,
         episode_length=24,
         capacity_scaler=1.0,
@@ -958,9 +960,9 @@ def test_heatpump_accepted_modes_have_finite_outputs(sim_real: str) -> None:
     _assert_tree_finite(result)
 
 
-def test_real_heatpump_never_turns_passive_overheating_into_cooling() -> None:
+def test_clipped_heatpump_never_turns_passive_overheating_into_cooling() -> None:
     heat_pump = BlockHeatPump.from_config(
-        {"sim_real": "real", "deadband": 2.0},
+        {"device_safe_clipping": True, "deadband": 2.0},
         dt=1.0,
         episode_length=24,
         capacity_scaler=1.0,
@@ -1007,7 +1009,7 @@ def test_real_heatpump_never_turns_passive_overheating_into_cooling() -> None:
     ) <= float(terminal_bounds.normalised_violation_max)
 
 
-def test_real_heatpump_rejects_distinct_comfort_endpoint_underbound() -> None:
+def test_clipped_heatpump_rejects_distinct_comfort_endpoint_underbound() -> None:
     with pytest.raises(ValueError, match="maximum local cost"):
         BlockHeatPump.from_config(
             {
@@ -1020,7 +1022,7 @@ def test_real_heatpump_rejects_distinct_comfort_endpoint_underbound() -> None:
                 "p_rated_ref": 1.2287713287530968e7,
                 "cop": 0.006230820015261373,
                 "deg_cost_coeff": float(np.float32(8.659752e37)),
-                "sim_real": "real",
+                "device_safe_clipping": True,
             },
             dt=1.0,
             episode_length=24,
@@ -1080,6 +1082,17 @@ def test_builtin_device_parsers_reject_unknown_keys(
         )
 
 
+def test_device_safe_clipping_requires_a_boolean() -> None:
+    with pytest.raises(TypeError, match="device_safe_clipping must be bool"):
+        BlockBattery.from_config(
+            {"device_safe_clipping": "real"},
+            dt=1.0,
+            episode_length=24,
+            capacity_scaler=1.0,
+            default_action_type="continuous",
+        )
+
+
 def test_heatpump_heating_raises_temperature():
     """Full heating action from a cold start should raise indoor temperature."""
     hp = make_heat_pump(theta_r=20.0, p_rated=5.6, cop=2.5, deadband=2.0, dt=1.0)
@@ -1103,7 +1116,7 @@ def test_heatpump_no_action_cools_toward_outdoor():
     warm_temp = 22.0
     outdoor = 0.0
 
-    # Use step_temperature directly so we can pass a very cold outdoor and no clipping interference
+    # Exercise the thermal equation directly with a cold outdoor temperature.
     result = hp.step_temperature(
         indoor_temp=jnp.array(warm_temp),
         raw_action=jnp.array([-1.0]),  # minimum action → zero power
@@ -1204,7 +1217,7 @@ def test_generator_precomputed_ramp_normalisation_avoids_xla_underflow() -> None
             "ramp_down": float(np.float32(1.7988461e-20)),
             "cost_coeff_linear": 0.0,
             "cost_coeff_quad": 0.0,
-            "sim_real": "real",
+            "device_safe_clipping": True,
         },
         dt=float(np.float32(648.19617)),
         episode_length=65801,
@@ -1247,7 +1260,7 @@ def test_generator_ramp_bound_covers_gpu_fast_division() -> None:
             "ramp_down": float(np.float32(0.24339135)),
             "cost_coeff_linear": 0.0,
             "cost_coeff_quad": 0.0,
-            "sim_real": "real",
+            "device_safe_clipping": True,
         },
         dt=float(np.float32(0.0010481871)),
         episode_length=10703,
@@ -1319,7 +1332,7 @@ def test_generator_stable_cost_scales_large_coefficients_before_adding() -> None
             "ramp_down": 1.0,
             "cost_coeff_linear": 3.0e38,
             "cost_coeff_quad": 3.0e38,
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         },
         dt=1.0,
         episode_length=24,
@@ -1347,7 +1360,7 @@ def test_generator_decode_preserves_float32_power_endpoint() -> None:
             "ramp_down": 1.0,
             "cost_coeff_linear": float(np.float32(3.947935e35)),
             "cost_coeff_quad": 0.0,
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         },
         dt=1.0,
         episode_length=24,
@@ -1374,7 +1387,7 @@ def test_generator_cost_bound_covers_batched_xla_rounding() -> None:
             "ramp_down": float(np.float32(0.14515797793865204)),
             "cost_coeff_linear": float(np.float32(0.31208503246307373)),
             "cost_coeff_quad": float(np.float32(0.0005945224547758698)),
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         },
         dt=1.0,
         episode_length=24,
@@ -1413,7 +1426,7 @@ def test_generator_cost_bound_covers_gpu_fast_division_endpoint() -> None:
             "ramp_down": 1.0,
             "cost_coeff_linear": float(np.float32(836573.7)),
             "cost_coeff_quad": float(np.float32(1.0514668e6)),
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         },
         dt=float(np.float32(0.35889065)),
         episode_length=24,
@@ -1444,7 +1457,7 @@ def test_generator_scales_cost_terms_by_timestep_before_adding() -> None:
             "ramp_down": 1.0,
             "cost_coeff_linear": 2.0e38,
             "cost_coeff_quad": 2.0e38,
-            "sim_real": "virtual",
+            "device_safe_clipping": False,
         },
         dt=0.1,
         episode_length=1,
@@ -1668,14 +1681,25 @@ def test_signed_margins_preserve_block_physics_costs_and_constraints():
     )
     np.testing.assert_allclose(generator_result.raw_cost, old_fuel_cost)
 
-    virtual_generator = generator.replace(sim_real="virtual")
-    virtual_result = virtual_generator.step(
+    unclipped_generator = generator.replace(device_safe_clipping=False)
+    unclipped_result = unclipped_generator.step(
         generator_state,
         jnp.asarray([1.0], dtype=jnp.float32),
         gen_idx=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
-    np.testing.assert_allclose(virtual_result.raw_ramp_margin, 0.0)
+    np.testing.assert_allclose(unclipped_result.next_phys_state, target_power)
+    assert float(unclipped_result.next_phys_state) > float(
+        generator_result.next_phys_state
+    )
+    np.testing.assert_allclose(
+        unclipped_result.raw_ramp_margin,
+        generator_result.raw_ramp_margin,
+    )
+    np.testing.assert_allclose(
+        unclipped_result.normalised_ramp_margin,
+        generator_result.normalised_ramp_margin,
+    )
 
 def test_combined_margin_preserves_simultaneous_violation_magnitude():
     margin = _combine_two_sided_margin(

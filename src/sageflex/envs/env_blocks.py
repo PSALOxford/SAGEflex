@@ -260,7 +260,8 @@ class BlockBattery:
     action_dim: int = struct.field(pytree_node=False, default=1)
     action_nbins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
-    sim_real: str = struct.field(pytree_node=False, default="real")
+    # Adjust only the realised device transition; margins keep the request.
+    device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
 
     @classmethod
     def from_config(
@@ -397,7 +398,7 @@ class BlockBattery:
 
         new_soc_unclipped = soc + energy_delta
 
-        if self.sim_real == "real":
+        if self.device_safe_clipping:
             # Clip the small energy delta before adding it to a potentially
             # large SoC. Recovering power from two rounded state values can
             # otherwise amplify float32 cancellation beyond ``max_power``.
@@ -418,8 +419,8 @@ class BlockBattery:
                 jnp.maximum(target_power, 0.0),
             )
         else:
-            # Virtual state is intentionally unconstrained; commanded power is
-            # already the exact physical meter contribution.
+            # With device-local clipping disabled, the requested transition
+            # and commanded meter power are applied directly.
             new_soc = new_soc_unclipped
             actual_power = target_power
 
@@ -495,7 +496,8 @@ class BlockGen:
     action_dim: int = struct.field(pytree_node=False, default=1)
     action_nbins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
-    sim_real: str = struct.field(pytree_node=False, default="real")
+    # Adjust only the realised device transition; margins keep the request.
+    device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
 
     @classmethod
     def from_config(
@@ -611,7 +613,7 @@ class BlockGen:
 
         delta_req = target_p - current_power
 
-        if self.sim_real == "real":
+        if self.device_safe_clipping:
             delta_clipped = jnp.clip(
                 delta_req,
                 -self.ramp_down * self.p_max * self.dt,
@@ -651,14 +653,12 @@ class BlockGen:
         fuel_cost = linear_cost + quadratic_cost
 
         # Positive margin means the requested change exceeds either ramp limit.
-        if self.sim_real == "real":
-            ramp_margin = _combine_two_sided_margin(
-                delta_req - self.ramp_up * self.p_max * self.dt,
-                -delta_req - self.ramp_down * self.p_max * self.dt,
-            )
-        else:
-            # Virtual dynamics intentionally disable the physical ramp constraint.
-            ramp_margin = jnp.zeros_like(delta_req, dtype=jnp.float32)
+        # Monitoring is independent of device-local clipping: researchers can
+        # compare the requested ramp violation under either transition model.
+        ramp_margin = _combine_two_sided_margin(
+            delta_req - self.ramp_up * self.p_max * self.dt,
+            -delta_req - self.ramp_down * self.p_max * self.dt,
+        )
         phys_ramp_margin = ramp_margin.mean().astype(jnp.float32)
         norm_ramp_margin = (
             ramp_margin / self.ramp_normalisation
@@ -690,7 +690,7 @@ class BlockHeatPump:
     deadband: float = 1   # [degC]
     # Degradation cost per unit of energy throughput (based on OPLEM).
     deg_cost_coeff: float = 0.005
-    # Reachable electrical power after real-mode comfort clipping. This is a
+    # Reachable electrical power after device-local clipping. This is a
     # dynamic scalar because it varies with each device's RC parameters and
     # must not split otherwise batch-compatible heat pumps.
     max_actual_power: float = 5.6
@@ -719,7 +719,8 @@ class BlockHeatPump:
     action_dim: int = struct.field(pytree_node=False, default=1)
     action_nbins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
-    sim_real: str = struct.field(pytree_node=False, default="real")
+    # Adjust only the realised device transition; margins keep the request.
+    device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
 
     @classmethod
     def from_config(
@@ -868,7 +869,7 @@ class BlockHeatPump:
 
         comfort_lo = self.theta_r - self.deadband
         comfort_hi = self.theta_r + self.deadband
-        if self.sim_real == "real":
+        if self.device_safe_clipping:
             # A heating-only actuator can raise temperature but cannot provide
             # implicit cooling when passive thermal dynamics exceed comfort.
             minimum_heating_delta = jnp.maximum(

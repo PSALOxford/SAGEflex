@@ -1110,7 +1110,7 @@ def test_hems_rejects_normalised_substation_overflow_before_tracing():
                     "ramp_down": 1.0,
                     "cost_coeff_linear": 0.0,
                     "cost_coeff_quad": 0.0,
-                    "sim_real": "virtual",
+                    "device_safe_clipping": False,
                 }
             ],
         }
