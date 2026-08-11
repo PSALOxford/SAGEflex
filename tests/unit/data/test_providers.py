@@ -1164,6 +1164,27 @@ def test_default_heldout_iteration_preserves_chronological_order(
             snapshot = provider.snapshot()
             assert snapshot.order == provider.get_split_episode_ids(split)
             assert snapshot.shuffle is False
+            assert snapshot.repeat is False
+            with pytest.raises(ValueError, match="shuffle=False"):
+                provider.batches(
+                    split=split,
+                    batch_size=1,
+                    seed=0,
+                    shuffle=True,
+                    repeat=False,
+                )
+            with pytest.raises(ValueError, match="repeat=False"):
+                provider.batches(
+                    split=split,
+                    batch_size=1,
+                    seed=0,
+                    shuffle=False,
+                    repeat=True,
+                )
+            with pytest.raises(ValueError, match="canonical chronological"):
+                provider.restore_batches(
+                    replace(snapshot, order=tuple(reversed(snapshot.order)))
+                )
     finally:
         provider.close()
 

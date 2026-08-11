@@ -122,6 +122,20 @@ class ScenarioIterator:
             for block_id in snapshot.order
         )
         split_ids = self._provider.get_split_episode_ids(self.split)
+        if self.split != "train":
+            if self.shuffle:
+                raise ValueError(
+                    "Validation and test snapshots must set shuffle=False."
+                )
+            if self.repeat:
+                raise ValueError(
+                    "Validation and test snapshots must set repeat=False."
+                )
+            if order != split_ids:
+                raise ValueError(
+                    "Validation and test snapshot.order must preserve the "
+                    "canonical chronological episode IDs."
+                )
         if len(order) != len(set(order)) or set(order) != set(split_ids):
             raise ValueError(
                 "snapshot.order must be a permutation of the selected split IDs."
@@ -656,7 +670,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             batch_size=self.num_parallel_envs,
             seed=self.seed,
             shuffle=shuffle,
-            repeat=True,
+            repeat=split_name == "train",
         )
         self._iterator = ScenarioIterator(self, snapshot)
 
@@ -682,6 +696,14 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         seed = _require_non_negative_integer(seed, "seed")
         shuffle = _require_bool(shuffle, "shuffle")
         repeat = _require_bool(repeat, "repeat")
+        if split_name != "train" and shuffle:
+            raise ValueError(
+                "Validation and test batches must set shuffle=False."
+            )
+        if split_name != "train" and repeat:
+            raise ValueError(
+                "Validation and test batches must set repeat=False."
+            )
         order = np.asarray(
             self.get_split_episode_ids(split_name), dtype=np.int32
         )
