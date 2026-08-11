@@ -98,11 +98,14 @@ $$
 
 after replacing inapplicable entries by zero. Here $N_k$ is the total number
 of configured devices that expose agent constraint $k$, and each
-$\widetilde v$ is already normalized. An episode records $\sum_t V_t$;
+$\widetilde v$ is already scaled for learning. An episode records $\sum_t V_t$;
 `normalized_constraint_violation_mean` is the arithmetic mean of that episode
-total over evaluated episodes. It is therefore a dimensionless learner
-diagnostic, not an event frequency or a physical safety certificate. Raw
-constraint KPIs remain available for physical interpretation.
+total over evaluated episodes. It is therefore a unit-mixed optimization
+diagnostic, not a dimensionless physical quantity, event frequency, or safety
+certificate. In particular, the current `soc_step` scale divides kWh by kW
+and episode length, so its numerical value retains an hours factor and changes
+with temporal resolution. Raw constraint KPIs remain the quantities for
+physical interpretation.
 
 The maintained device constraints are battery state-of-charge step/end,
 heat-pump temperature step/end, and generator ramp. HEMS adds substation
@@ -138,11 +141,19 @@ interval and end-of-step state at the interval boundary.
 
 ## Precision and validity domain
 
-Runtime physical arrays are normally float32; discrete actions and integer
-indices are int32. Enabling x64 changes numerical precision but is not a GPU
-determinism switch. Build-time validation rejects non-finite parameters,
-incompatible shapes, unsupported action domains, and conservative numerical
-bounds that cannot remain finite in float32.
+Environment/device runtime arrays and public network inputs/outputs are
+float32; discrete actions and integer indices are int32. The copper-plate
+calculation is float32. Built-in distribution and transmission power-flow
+solvers explicitly require float64/complex128 internally and therefore enable
+JAX x64 when the solver is constructed. Solver modules do not change process
+precision merely by being imported. Training prints the resolved network
+precision, and the run artifact records both the declared solver boundary and
+the effective process-level `jax_enable_x64` state.
+
+Enabling x64 changes numerical precision and cost but is not a GPU determinism
+switch. Build-time validation rejects non-finite parameters, incompatible
+shapes, unsupported action domains, and conservative numerical bounds that
+cannot remain finite at the public float32 boundary.
 
 The supplied device and network models are research approximations. Use their
 documented parameter domains and validate a custom model against an independent

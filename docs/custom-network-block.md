@@ -23,6 +23,12 @@ the network. The environment builds the device-to-agent and reverse mappings
 once, then sums device contributions before calling the network. Do not add a
 device axis, zero padding, unit inference, or topology lookup inside `step`.
 
+A custom block may expose static `numeric_precision` metadata using
+`NetworkNumericPrecision`. This is not required for execution, but it lets the
+run artifact distinguish public boundary dtypes from internal solver dtypes.
+Without it, provenance reports solver precision as undeclared rather than
+inferring from implementation details.
+
 ## Built-in distribution experiment choices
 
 The built-in distribution environments keep case loading and the numerical

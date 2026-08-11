@@ -30,7 +30,9 @@ combine with reset perturbations and policy sampling.
 Enabling x64 changes precision and cost but is **not** a determinism switch.
 Forcing deterministic GPU implementations can be dramatically slower and is
 not SAGEflex's default. Record any compiler flags in the run rather than hiding
-them in a shell profile.
+them in a shell profile. Built-in distribution and transmission power flow use
+float64/complex128 internally; training prints this declared solver precision,
+while `metadata.json` also records the effective process-level JAX x64 state.
 
 ## Interpreting a discrepancy
 

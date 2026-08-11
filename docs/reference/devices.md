@@ -67,10 +67,15 @@ T_{t+1}^{*}=T_t+\frac{\Delta t}{C}
 \left(\frac{T_{out,t}-T_t}{R}+COP\,P_t\right).
 $$
 
-Real mode clips temperature to `theta_r ± deadband` and reconstructs achievable
-electrical power. Constraint signal uses the unclipped temperature. The
-terminal target is checked only on the final transition. This is a first-order
-thermal approximation, not a building certification model.
+Real mode represents a heating-only actuator. It may increase power to avoid
+falling below the comfort band and may reduce commanded heating to avoid
+crossing its upper edge, but electrical power always remains in
+`[0, p_rated]`. Passive thermal dynamics can still carry the room above the
+comfort band; the implementation does not invent negative power or implicit
+cooling to clamp it back. The constraint signal retains the commanded,
+unclipped temperature proposal. The terminal target is checked only on the
+final transition. This is a first-order thermal approximation, not a building
+certification model.
 
 | Heat-pump field | Default | Unit/valid domain |
 | --- | ---: | --- |
@@ -135,9 +140,11 @@ does not hide attempted violations. `gen_ramp` is identically zero in virtual
 mode. A violation is `relu(margin)`; aggregation across devices is specified
 in {doc}`../concepts/scientific-semantics`.
 
-These normalizations are optimization choices, not conversions to physical
-units. Raw margins and violations remain the quantities to report for physical
-interpretation.
+These normalizations are optimization choices, not conversions to a shared
+dimensionless physical unit. For example, `soc_step` divides kWh by kW and
+episode length, so it retains an hours factor and depends on timestep/horizon
+choices. Raw margins and violations remain the quantities to report for
+physical interpretation.
 
 ## Model provenance
 

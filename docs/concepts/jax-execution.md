@@ -34,6 +34,12 @@ Build-time strings and Python classes select implementations before tracing.
 The compiled hot path contains no config loading, registry lookup, file I/O,
 host callback, or per-step object discovery.
 
+Importing a numerical solver module does not change JAX precision. Constructing
+a built-in distribution or transmission power-flow network explicitly enables
+the process-wide x64 mode before its float64/complex128 solver arrays are
+created. Copper-plate and public environment boundaries remain float32. The
+training header and run metadata expose the resolved choice.
+
 ## Randomness
 
 JAX randomness is explicit. Training, data order, validation, and evaluation

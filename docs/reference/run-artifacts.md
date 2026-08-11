@@ -4,6 +4,12 @@ A run directory is the authoritative record of one experiment. Remote tracking
 is optional and never replaces it. Current bundle, metric, checkpoint, and
 policy formats are version `1.0.0`.
 
+:::{warning}
+Evaluate or resume only a trusted run directory. Its copied `config.py` and
+captured project-local source are executable Python, not inert metadata.
+Inspect their origin before running a SAGEflex command against the bundle.
+:::
+
 ## Layout
 
 ```text
@@ -36,8 +42,9 @@ source tree may make `source.patch` non-empty; this is evidence, not an error.
 
 `metadata.json`
 : Run identity; environment shapes; seeds; normalization; Python, JAX, backend,
-  package and hardware details; numerical runtime variables; format versions;
-  and timing/lifecycle details.
+  package and hardware details; declared network boundary/solver dtypes; the
+  effective process-level JAX x64 state; numerical runtime variables; format
+  versions; and timing/lifecycle details.
 
 `dataset.json`
 : Portable dataset identity, split membership, manifest and profile-plan

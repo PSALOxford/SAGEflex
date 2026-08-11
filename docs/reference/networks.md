@@ -28,6 +28,17 @@ never replaced by stale successful physics.
 | Distribution | stateless public wrapper | fixed feeder demand | phase/bus voltage pu, line current A, meter voltage pu | named feeder and selected PF mode |
 | Transmission-distribution | feeder + transmission state | both fixed-demand groups | feeder measurements plus transmission voltage, angle rad, line flow MVA | one-way active-P coupling |
 
+The public P/Q and measurement boundary is float32 for all three blocks.
+Copper-plate arithmetic is float32 throughout. Distribution and
+transmission-distribution declare float64/complex128 internal solver precision
+and require process-wide JAX x64 when constructed; importing their solver
+modules alone does not change precision. The training header and run artifact
+record this distinction.
+
+`NetworkNumericPrecision` is optional metadata for a custom block. When it is
+absent, the run artifact records the solver precision as undeclared instead of
+guessing it.
+
 The copper plate's capacity constraint belongs to `HEMS`, not to the block.
 Likewise, voltage and line-flow limits are interpreted by the environment. A
 network reports physics and status; the research task decides which outputs

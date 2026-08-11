@@ -13,6 +13,12 @@ project-local environment additionally exposes `environment_type`; a
 project-local algorithm exposes `algorithm_entry` as a separate module-level
 value.
 
+:::{warning}
+Configuration files are trusted Python code, not passive data. `load_config`
+executes the file and its project-local imports. Do not load a config obtained
+from an untrusted issue, run directory, archive, or repository.
+:::
+
 ## Change one scientific choice at a time
 
 1. Set `data_path` first. It is a subdirectory below repository `data/`.
