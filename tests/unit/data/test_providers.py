@@ -18,6 +18,7 @@ import sageflex.data.providers as providers_module
 from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
 from sageflex.data.scenario import DatasetIdentity, ScenarioSnapshot
 from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.errors import DatasetSplitAccessError
 
 
 GROUP_SCHEMAS = {
@@ -1364,9 +1365,12 @@ def test_training_provider_allows_validation_but_rejects_test(
         validation_episode = provider.get_episode(0, split="validation")
         assert validation_episode["agent"]["import_price"].dtype == np.float32
 
-        with pytest.raises(PermissionError, match="runtime purpose"):
+        with pytest.raises(DatasetSplitAccessError, match="runtime purpose"):
             provider.get_split_episode_ids("test")
-        with pytest.raises(PermissionError, match="training split only"):
+        with pytest.raises(
+            DatasetSplitAccessError,
+            match="training split only",
+        ):
             provider.get_normalization_stats("validation")
     finally:
         provider.close()
@@ -1546,7 +1550,7 @@ def test_begin_epoch_revalidates_runtime_split_permissions(
     )
     try:
         provider.split = "test"
-        with pytest.raises(PermissionError, match="runtime purpose"):
+        with pytest.raises(DatasetSplitAccessError, match="runtime purpose"):
             provider.begin_epoch()
     finally:
         provider.close()

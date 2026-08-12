@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import csv
 from pathlib import Path
 from typing import Any, TypeAlias, TypedDict
@@ -151,7 +152,7 @@ def _load_profile_csv(
     if not header:
         raise ValueError(f"{group_name} dataset {path} has no CSV header.")
     duplicate_headers = sorted(
-        {column for column in header if header.count(column) > 1}
+        column for column, count in Counter(header).items() if count > 1
     )
     if duplicate_headers:
         raise ValueError(

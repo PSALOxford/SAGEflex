@@ -15,6 +15,8 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from sageflex.errors import DatasetSplitAccessError
+
 from .grain_sources import CompactEpisode, GrainEpisodeDataSource
 from .profile_cache import load_cached_profile_data
 from .profile_source import (
@@ -361,7 +363,7 @@ class BaseEpisodeProvider:
             allowed = ", ".join(
                 name for name in SPLIT_NAMES if name in self.allowed_splits
             )
-            raise PermissionError(
+            raise DatasetSplitAccessError(
                 f"Split {split!r} is unavailable for this runtime purpose; "
                 f"allowed splits: {allowed}."
             )
@@ -1045,7 +1047,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             self.split if split is None else split
         )
         if split_name != "train":
-            raise PermissionError(
+            raise DatasetSplitAccessError(
                 "Normalization statistics are fitted on the training split only."
             )
         if split_name not in self._normalization_stats:

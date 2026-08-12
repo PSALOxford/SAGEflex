@@ -8,7 +8,11 @@ from numbers import Real
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, TypedDict
 
-from .profile_schema import ProfileRequirement, require_assignment_mode
+from .profile_schema import (
+    ProfileRequirement,
+    require_assignment_mode,
+    require_exact_name,
+)
 
 
 MANIFEST_FILENAME = "manifest.json"
@@ -144,15 +148,6 @@ def require_exact_keys(
     return value
 
 
-def require_non_empty_string(value: Any, context: str) -> str:
-    """Require a non-empty string without hidden surrounding whitespace."""
-    if not isinstance(value, str) or not value.strip():
-        raise TypeError(f"{context} must be a non-empty string.")
-    if value != value.strip():
-        raise ValueError(f"{context} must not contain surrounding whitespace.")
-    return value
-
-
 def reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Build a JSON object while rejecting ambiguous duplicate fields."""
     value: dict[str, Any] = {}
@@ -183,7 +178,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
         {"schema_version", "dataset_id", "time_axis", "groups"},
         str(manifest_path),
     )
-    schema_version = require_non_empty_string(
+    schema_version = require_exact_name(
         manifest["schema_version"],
         f"{manifest_path} schema_version",
     )
@@ -192,7 +187,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
             f"{manifest_path} schema_version must be "
             f"{MANIFEST_SCHEMA_VERSION!r}, got {schema_version!r}."
         )
-    dataset_id = require_non_empty_string(
+    dataset_id = require_exact_name(
         manifest["dataset_id"],
         f"{manifest_path} dataset_id",
     )
@@ -202,7 +197,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
         {"column", "step", "interval_seconds"},
         f"{manifest_path} time_axis",
     )
-    time_column = require_non_empty_string(
+    time_column = require_exact_name(
         time_axis["column"],
         f"{manifest_path} time_axis.column",
     )
@@ -226,7 +221,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
     dataset_root_resolved = dataset_root.resolve()
     groups: dict[str, ManifestGroup] = {}
     for raw_group_name, raw_group in raw_groups.items():
-        group_name = require_non_empty_string(
+        group_name = require_exact_name(
             raw_group_name,
             f"{manifest_path} group name",
         )
@@ -235,7 +230,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
             {"file", "id_column", "signals"},
             f"{manifest_path} groups[{group_name!r}]",
         )
-        filename = require_non_empty_string(
+        filename = require_exact_name(
             group["file"],
             f"{manifest_path} groups[{group_name!r}].file",
         )
@@ -255,7 +250,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
                 f"existing CSV: {csv_path}"
             )
 
-        id_column = require_non_empty_string(
+        id_column = require_exact_name(
             group["id_column"],
             f"{manifest_path} groups[{group_name!r}].id_column",
         )
@@ -266,10 +261,10 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
                 "a non-empty dict."
             )
         signals = {
-            require_non_empty_string(
+            require_exact_name(
                 signal_name,
                 f"{manifest_path} groups[{group_name!r}] signal name",
-            ): require_non_empty_string(
+            ): require_exact_name(
                 column,
                 f"{manifest_path} groups[{group_name!r}].signals[{signal_name!r}]",
             )

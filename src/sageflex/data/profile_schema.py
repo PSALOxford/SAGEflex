@@ -511,8 +511,10 @@ def _readonly_vector(
 
 def require_exact_name(value: object, context: str) -> str:
     """Require a non-empty string without implicit trimming or coercion."""
-    if not isinstance(value, str) or not value:
+    if not isinstance(value, str):
         raise TypeError(f"{context} must be a non-empty string.")
+    if not value:
+        raise ValueError(f"{context} must be a non-empty string.")
     if value != value.strip():
         raise ValueError(f"{context} must not contain surrounding whitespace.")
     return value

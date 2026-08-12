@@ -217,7 +217,7 @@ def _has_certified_profiles(env: Any) -> bool:
             continue
         try:
             episode_count = provider.get_split_episode_count(split)
-        except (AttributeError, KeyError, PermissionError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):
             return False
         # This certificate deliberately covers one fixed episode, not a value
         # range inferred from one sample of a larger dataset.
@@ -226,7 +226,7 @@ def _has_certified_profiles(env: Any) -> bool:
         for episode_index in range(episode_count):
             try:
                 episode = provider.get_episode(episode_index, split=split)
-            except (IndexError, KeyError, PermissionError, TypeError, ValueError):
+            except (IndexError, KeyError, TypeError, ValueError):
                 return False
             checked_episode = True
             if set(episode) != set(_CERTIFIED_HEMS_PROFILES):

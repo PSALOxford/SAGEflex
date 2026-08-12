@@ -17,11 +17,11 @@ from .profile_manifest import (
     DatasetManifest,
     reject_duplicate_json_keys,
     require_exact_keys,
-    require_non_empty_string,
 )
 from .profile_schema import (
     ProfileRequirement,
     ResolvedProfilePlan,
+    require_exact_name,
     resolve_profile_plan,
 )
 from .profile_source import (
@@ -334,7 +334,7 @@ def _load_cache_array(
         {"file", "dtype", "shape"},
         f"{cache_path / PROFILE_CACHE_MANIFEST} array",
     )
-    filename = require_non_empty_string(
+    filename = require_exact_name(
         spec_dict["file"],
         f"{cache_path / PROFILE_CACHE_MANIFEST} array.file",
     )
@@ -413,7 +413,7 @@ def _load_profile_cache(
         {"dataset_id", "content_sha256", "portable"},
         f"{cache_manifest_path} dataset_identity",
     )
-    dataset_id = require_non_empty_string(
+    dataset_id = require_exact_name(
         raw_identity["dataset_id"],
         f"{cache_manifest_path} dataset_identity.dataset_id",
     )

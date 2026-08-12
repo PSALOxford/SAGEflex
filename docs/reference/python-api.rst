@@ -34,3 +34,14 @@ Direct construction does not create or own an episode provider. Prefer
 Only names exported from ``sageflex.__all__`` are part of this top-level public
 surface. Internal learner buffers, factories, cache objects, and solver states
 are intentionally absent.
+
+Domain errors
+-------------
+
+Errors raised for SAGEflex-specific workflow restrictions live in the
+``sageflex.errors`` namespace rather than reusing operating-system exception
+types.
+
+.. autoclass:: sageflex.errors.SAGEflexError
+
+.. autoclass:: sageflex.errors.DatasetSplitAccessError
