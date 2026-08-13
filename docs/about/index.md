@@ -1,9 +1,10 @@
 # About SAGEflex
 
-SAGEflex is pre-1.0 research software for JAX-native multi-agent coordination
-of grid-edge flexibility. It prioritizes legible physical equations,
-exact-shape heterogeneous execution, chronological data boundaries, and
-self-describing local experiments.
+SAGEflex stands for **Scaling-up Agents-based Grid-Edge Flexibility**. It is
+pre-1.0 research software for JAX-native multi-agent coordination of grid-edge
+flexibility. It prioritizes legible physical equations, exact-shape
+heterogeneous execution, chronological data boundaries, and self-describing
+local experiments.
 
 ## Scope
 

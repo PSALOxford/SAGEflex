@@ -11,11 +11,12 @@ html_theme.sidebar_secondary.remove: true
       <img class="sf-brand-light" src="_static/brand/sageflex-logo-light.svg" alt="">
       <img class="sf-brand-dark" src="_static/brand/sageflex-logo-dark.svg" alt="">
     </div>
-    <div class="sf-eyebrow"><span></span> Multi-agent energy systems in JAX</div>
+    <div class="sf-eyebrow"><span></span> JAX-native multi-agent research</div>
     <a class="sf-maturity" href="api-stability.html">Pre-1.0 · research software</a>
     <h1 id="sf-hero-title">Control and coordination<br><em>from homes to grids.</em></h1>
     <p class="sf-hero-lead">
-      A research-first, JAX-native platform for researchers studying how
+      <strong>SAGEflex</strong> — Scaling-up Agents-based Grid-Edge
+      Flexibility — is a research-first, JAX-native platform for studying how
       multi-agent learning coordinates grid-edge flexibility.
     </p>
     <div class="sf-actions">

@@ -1,9 +1,9 @@
 # Start here
 
-SAGEflex is a pre-1.0 research platform for studying multi-agent control of
-grid-edge flexibility with JAX. It connects physical device models, electrical
-network models, verified time-series profiles, learning algorithms, and
-self-describing run artifacts.
+SAGEflex (Scaling-up Agents-based Grid-Edge Flexibility) is a pre-1.0 research
+platform for studying multi-agent control of grid-edge flexibility with JAX.
+It connects physical device models, electrical network models, verified
+time-series profiles, learning algorithms, and self-describing run artifacts.
 
 ## What SAGEflex is for
 

@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  Multi-agent reinforcement learning for grid-edge flexibility, built in JAX.
+  <strong>Scaling-up Agents-based Grid-Edge Flexibility</strong>
 </p>
 
 <p align="center">
