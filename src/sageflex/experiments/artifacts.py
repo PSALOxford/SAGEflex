@@ -26,7 +26,7 @@ import subprocess
 import shutil
 import sys
 import tempfile
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from jsonschema import Draft202012Validator
 import numpy as np
@@ -263,11 +263,6 @@ def fingerprint_environment_metadata(metadata: Any) -> str:
 
 def environment_metadata_document(metadata: EnvMetadata) -> dict[str, Any]:
     """Convert the complete public environment contract to canonical JSON data."""
-    from ..algorithms.api import EnvMetadata
-
-    if not isinstance(metadata, EnvMetadata):
-        raise TypeError("metadata must be EnvMetadata.")
-
     def spec_document(spec: Any) -> dict[str, Any]:
         return {"shape": list(spec.shape), "dtype": np.dtype(spec.dtype).name}
 
@@ -984,7 +979,10 @@ def load_policy_artifact(
     expected_env_fingerprint = fingerprint_environment_metadata(
         expected_environment_metadata
     )
-    stored_env_fingerprint = header.get("environment_metadata_fingerprint")
+    stored_env_fingerprint = cast(
+        str,
+        header["environment_metadata_fingerprint"],
+    )
     if stored_env_fingerprint != expected_env_fingerprint:
         raise ValueError("Policy environment metadata fingerprint is incompatible.")
     if hashlib.sha256(payload).hexdigest() != header.get("payload_sha256"):
@@ -1358,6 +1356,8 @@ def _config_local_definition_source(
         if definition is None:
             return None
         body = definition.body
+    if definition is None:
+        return None
 
     start_line = min(
         (
@@ -1597,7 +1597,7 @@ def _module_source_path(
         except (ImportError, ModuleNotFoundError, ValueError):
             return None
     origin = getattr(spec, "origin", None)
-    if origin in {None, "built-in", "frozen"}:
+    if not isinstance(origin, str) or origin in {"built-in", "frozen"}:
         return None
     path = Path(origin).resolve()
     return path if path.suffix in {".py", ".pyw"} and path.is_file() else None
@@ -1653,7 +1653,11 @@ def _tracked_package_git_root(repository: Path) -> Path | None:
     package_root = Path(__file__).resolve().parents[1]
     requested_root = _find_git_root(repository)
     package_git_root = _find_git_root(package_root)
-    if requested_root is None or package_git_root != requested_root:
+    if (
+        requested_root is None
+        or package_git_root is None
+        or package_git_root != requested_root
+    ):
         return None
     package_marker = package_root / "__init__.py"
     try:

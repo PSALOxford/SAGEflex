@@ -66,7 +66,7 @@ exact contract before framework-level changes are needed.
 Install the package with all development dependencies:
 
 ```shell
-uv sync --group dev --group docs
+uv sync --group dev --group docs --group typing
 ```
 
 Install the pre-commit hooks (runs automatically on every `git commit`):
@@ -101,6 +101,24 @@ Optional manual checks and longer benchmark experiments are documented in the
 repository's
 [`tests/manual/README.md`](https://github.com/PSALOxford/SAGEflex/blob/main/tests/manual/README.md).
 These scripts are not part of the default CI test suite.
+
+### Static type checking
+
+```shell
+uv run --no-sync basedpyright
+```
+
+The checked files are listed under `[tool.basedpyright]` in `pyproject.toml`.
+The checked boundary covers the currently clean host-side contracts and
+runtime-support modules listed in that configuration. It grows by adding a
+module only when that module passes the configured basic-mode policy without a
+generated baseline or source-code ignores. JAX-, Flax-, Pandas-, and
+Matplotlib-heavy modules remain an explicit typing migration rather than being
+listed as checked. Static analysis complements runtime validation: it does not
+replace checks on user configuration, serialized data, researcher-authored
+components, array shapes and dtypes, or numerical domains. In particular, an
+``isinstance`` that looks redundant from an annotation may still protect a
+public Python constructor from callers that do not run a type checker.
 
 ### Notebook tests
 

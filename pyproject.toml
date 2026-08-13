@@ -47,6 +47,9 @@ dev = [
     "pytest-cov>=6.0",
     "scipy-stubs>=1.17.1.2",
 ]
+typing = [
+    "basedpyright>=1.39.9,<2",
+]
 docs = [
     "myst-nb>=1.1",
     "pydata-sphinx-theme>=0.16",
@@ -72,6 +75,41 @@ exclude_lines = [
 ]
 
 [tool.basedpyright]
+include = [
+    "src/sageflex/algorithms/catalog.py",
+    "src/sageflex/algorithms/config.py",
+    "src/sageflex/algorithms/primal_dual.py",
+    "src/sageflex/algorithms/tools/rollout.py",
+    "src/sageflex/cli.py",
+    "src/sageflex/data/grain_sources.py",
+    "src/sageflex/data/profile_manifest.py",
+    "src/sageflex/data/profile_schema.py",
+    "src/sageflex/data/runner_support.py",
+    "src/sageflex/envs/device_catalog.py",
+    "src/sageflex/envs/networks/copper_plate.py",
+    "src/sageflex/envs/networks/profiles.py",
+    "src/sageflex/envs/tools/grid_runtime.py",
+    "src/sageflex/envs/tools/grid_validation.py",
+    "src/sageflex/envs/tools/hems.py",
+    "src/sageflex/envs/tools/interface.py",
+    "src/sageflex/envs/tools/logic.py",
+    "src/sageflex/envs/tools/numerics.py",
+    "src/sageflex/envs/tools/registry.py",
+    "src/sageflex/envs/types.py",
+    "src/sageflex/errors.py",
+    "src/sageflex/experiments/artifacts.py",
+    "src/sageflex/experiments/example_fleets.py",
+    "src/sageflex/experiments/provenance.py",
+    "src/sageflex/jaxmarl_util/spaces.py",
+    "src/sageflex/networks/precision.py",
+    "src/sageflex/tools/data_terminal.py",
+    "src/sageflex/utils/time.py",
+    "src/sageflex/viz/dispatch.py",
+]
+pythonVersion = "3.12"
+typeCheckingMode = "basic"
+venvPath = "."
+venv = ".venv"
 reportUnannotatedClassAttribute = "none"
 reportUnknownArgumentType = "none"
 reportUnknownVariableType = "none"

@@ -286,11 +286,6 @@ def build_env_metadata(env: SAGEflexEnv) -> EnvMetadata:
     """Freeze ordered public specs without resetting or sampling the env."""
     validate_env(env)
     signature = env.differentiability_signature
-    if not isinstance(signature, DifferentiabilitySignature):
-        raise TypeError(
-            "env.differentiability_signature must be a "
-            "DifferentiabilitySignature."
-        )
 
     agent_names = tuple(env.agents)
     observation_by_name = env.observation_spec()

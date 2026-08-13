@@ -1020,12 +1020,12 @@ class SAGEflexBase(EnvironmentBuilder):
                     f"array; received {dtype} {shape}."
                 )
 
-    def _validate_transition(
+    def _validate_researcher_transition(
         self,
         previous_state: EnvState,
         transition: CoreTransition,
     ) -> None:
-        """Validate the boundary returned by statically selected logic."""
+        """Validate one transition returned by researcher-selectable logic."""
         if not isinstance(transition, CoreTransition):
             raise TypeError("transition() must return CoreTransition.")
         previous_state_signature = self._tree_signature(
@@ -1138,37 +1138,6 @@ class SAGEflexBase(EnvironmentBuilder):
         return jnp.concatenate(
             tuple(observations[agent] for agent in self.agents), axis=0
         )
-
-    def _validate_time_step(self, time_step: TimeStep) -> None:
-        """Validate the complete public reset/step output contract."""
-        if not isinstance(time_step, TimeStep):
-            raise TypeError("reset/step output must be TimeStep.")
-        self._validate_observations(time_step.observations)
-        global_observation = time_step.global_observation
-        dtype, shape = self._array_metadata(
-            global_observation, "global_observation"
-        )
-        expected_size = sum(
-            time_step.observations[agent].shape[0] for agent in self.agents
-        )
-        if (
-            dtype != jnp.float32
-            or shape != (expected_size,)
-        ):
-            raise ValueError(
-                "global_observation must be one concatenated float32 vector "
-                f"with shape ({expected_size},); received "
-                f"{dtype} {shape}."
-            )
-        if set(time_step.rewards) != set(self.agents):
-            raise ValueError("TimeStep rewards must match configured agents.")
-        for agent, reward in time_step.rewards.items():
-            self._require_float32_shape(reward, f"reward[{agent!r}]", ())
-        for name in ("first", "terminated", "truncated"):
-            self._require_bool_shape(getattr(time_step, name), name, ())
-        self._require_float32_shape(time_step.discount, "discount", ())
-        self._validate_costs(time_step.costs)
-        self._validate_constraints(time_step.constraints)
 
     def _accounting_from_signals(
         self,
@@ -1339,16 +1308,14 @@ class SAGEflexBase(EnvironmentBuilder):
         previous_state: EnvState,
         transition: CoreTransition,
     ) -> CoreTransition:
-        """Apply core-owned time progression before validating public output."""
-        if not isinstance(transition, CoreTransition):
-            raise TypeError("transition() must return CoreTransition.")
+        """Validate researcher output, then apply core-owned time progression."""
+        self._validate_researcher_transition(previous_state, transition)
         self._require_int32_shape(previous_state.t, "state.t", ())
         next_t = previous_state.t + jnp.asarray(1, dtype=jnp.int32)
         # Time is an environment-boundary value, not a custom logic output.
         transition = transition._replace(
             next_state=transition.next_state.replace(t=next_t)
         )
-        self._validate_transition(previous_state, transition)
         return transition
 
     def _time_step_from_transition(
@@ -1375,7 +1342,6 @@ class SAGEflexBase(EnvironmentBuilder):
             costs=transition.costs,
             constraints=transition.constraints,
         )
-        self._validate_time_step(time_step)
         return time_step
 
     def _run_transition(
@@ -1633,7 +1599,6 @@ class SAGEflexBase(EnvironmentBuilder):
             ),
             constraints=self._zero_constraint_values(),
         )
-        self._validate_time_step(time_step)
         return state, time_step
 
     def _validate_initial_state_arrays(
