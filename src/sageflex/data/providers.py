@@ -400,7 +400,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         seed: int = 42,
         data_storage: str = "auto",
         allowed_splits: tuple[str, ...] = SPLIT_NAMES,
-        split_episode_ids: Mapping[str, Sequence[int]] | None = None,
+        saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
     ) -> None:
         super().__init__(allowed_splits=allowed_splits)
         if type(episode_length) is not int or episode_length <= 0:
@@ -544,15 +544,17 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                     values.setflags(write=False)
 
         self.rng = np.random.default_rng(self.seed)
-        if split_episode_ids is None:
+        if saved_split_episode_ids is None:
             self._split_epoch_blocks = self.build_split_epoch_blocks(
                 num_episode_blocks=self.num_episode_blocks,
                 test_prop=self.test_prop,
                 validation_prop=self.validation_prop,
             )
         else:
-            self._split_epoch_blocks = self._validate_explicit_splits(
-                split_episode_ids
+            self._split_epoch_blocks = (
+                self._validate_saved_split_matches_current_dataset(
+                    saved_split_episode_ids
+                )
             )
         if self.test_prop > 0.0 and not self._split_epoch_blocks["test"].size:
             raise ValueError(
@@ -577,16 +579,23 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         }
         self._normalization_stats = self._build_normalization_stats()
 
-    def _validate_explicit_splits(
+    def _validate_saved_split_matches_current_dataset(
         self,
-        split_episode_ids: Mapping[str, Sequence[int]],
+        saved_split_episode_ids: Mapping[str, Sequence[int]],
     ) -> dict[str, np.ndarray]:
-        """Validate one exact split assignment against this dataset/config."""
-        if not isinstance(split_episode_ids, Mapping) or set(
-            split_episode_ids
+        """Verify that a saved run still uses this dataset's canonical split.
+
+        Resume, evaluation, and dispatch restore episode membership recorded in
+        the original run artifact. This is a reproducibility check, not a split
+        customisation hook: the saved membership must exactly match the split
+        implied by the current dataset size and split proportions.
+        """
+        if not isinstance(saved_split_episode_ids, Mapping) or set(
+            saved_split_episode_ids
         ) != set(SPLIT_NAMES):
             raise ValueError(
-                f"split_episode_ids must contain exactly {SPLIT_NAMES}."
+                "saved_split_episode_ids must contain exactly "
+                f"{SPLIT_NAMES}."
             )
         expected_counts = {
             "test": int(np.floor(self.num_episode_blocks * self.test_prop)),
@@ -599,15 +608,17 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         )
         splits: dict[str, np.ndarray] = {}
         for split in SPLIT_NAMES:
-            values = tuple(split_episode_ids[split])
+            values = tuple(saved_split_episode_ids[split])
             if any(type(value) is not int for value in values):
                 raise TypeError(
-                    f"split_episode_ids[{split!r}] must contain integers."
+                    "saved_split_episode_ids"
+                    f"[{split!r}] must contain integers."
                 )
             if len(values) != expected_counts[split]:
                 raise ValueError(
-                    f"split_episode_ids[{split!r}] has {len(values)} episodes; "
-                    f"expected {expected_counts[split]}."
+                    "saved_split_episode_ids"
+                    f"[{split!r}] has {len(values)} episodes; expected "
+                    f"{expected_counts[split]}."
                 )
             splits[split] = np.asarray(values, dtype=np.int32)
 
@@ -618,8 +629,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         )
         if sorted(all_ids) != list(range(self.num_episode_blocks)):
             raise ValueError(
-                "split_episode_ids must assign every episode exactly once."
+                "saved_split_episode_ids must assign every episode exactly once."
             )
+        # Saved artifacts may restore the original membership, but they may not
+        # redefine the chronological split protocol for the current dataset.
         expected = self.build_split_epoch_blocks(
             num_episode_blocks=self.num_episode_blocks,
             test_prop=self.test_prop,
@@ -630,7 +643,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for split in SPLIT_NAMES
         ):
             raise ValueError(
-                "split_episode_ids must preserve chronological "
+                "saved_split_episode_ids must preserve chronological "
                 "train/validation/test boundaries."
             )
         return splits

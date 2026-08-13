@@ -510,7 +510,7 @@ class SAGEflexSweepFinal:
                 config_path=config_path,
                 run_directory=run_directory,
                 sweep_id=selection["sweep_id"],
-                split_episode_ids=final_splits,
+                saved_split_episode_ids=final_splits,
             )
             final_dataset = _read_json(run_directory / "dataset.json")["dataset"]
             if (
@@ -567,7 +567,7 @@ def _run_deterministic_training(
     config_path: Path,
     run_directory: Path,
     sweep_id: str,
-    split_episode_ids: Mapping[str, Sequence[int]] | None = None,
+    saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> RunBundle:
     """Create or resume the one run owned by a sweep task."""
     from .training import run_training
@@ -586,7 +586,7 @@ def _run_deterministic_training(
         resume_from=resume_from,
         sweep_id=sweep_id,
         output_directory=run_directory,
-        split_episode_ids=split_episode_ids,
+        saved_split_episode_ids=saved_split_episode_ids,
     )
     if result.interrupted:
         raise RuntimeError("Interrupted training cannot complete a sweep task.")

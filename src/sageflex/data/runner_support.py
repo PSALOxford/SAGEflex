@@ -21,7 +21,7 @@ def build_episode_provider(
     seed: int,
     purpose: Literal["training", "evaluation"],
     data_storage: str = "auto",
-    split_episode_ids: Mapping[str, Sequence[int]] | None = None,
+    saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> GrainEpisodeProvider:
     """Build the unified compact Grain episode provider."""
     if purpose == "training":
@@ -42,5 +42,5 @@ def build_episode_provider(
         seed=seed,
         data_storage=data_storage,
         allowed_splits=allowed_splits,
-        split_episode_ids=split_episode_ids,
+        saved_split_episode_ids=saved_split_episode_ids,
     )

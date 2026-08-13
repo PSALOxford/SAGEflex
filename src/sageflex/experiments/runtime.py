@@ -75,7 +75,7 @@ def build_experiment(
     purpose: RuntimePurpose,
     config_path: str | Path | None = None,
     data_path: str | Path | None = None,
-    split_episode_ids: Mapping[str, Sequence[int]] | None = None,
+    saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> ExperimentRuntime:
     """Resolve data, environment, and algorithm once on the Python host."""
     if purpose not in ("training", "evaluation"):
@@ -126,7 +126,7 @@ def build_experiment(
         seed=config.split_seed,
         purpose=purpose,
         data_storage=config.data_storage,
-        split_episode_ids=split_episode_ids,
+        saved_split_episode_ids=saved_split_episode_ids,
     )
     try:
         env = make_env(

@@ -1376,11 +1376,11 @@ def test_training_provider_allows_validation_but_rejects_test(
         provider.close()
 
 
-def test_explicit_split_ids_preserve_locked_membership(
+def test_saved_split_ids_restore_consistent_membership(
     mixed_config: ProviderConfig,
 ) -> None:
     agent_configs, profile_data = mixed_config
-    locked_splits = {
+    saved_splits = {
         "train": [0],
         "validation": [1],
         "test": [2],
@@ -1395,18 +1395,18 @@ def test_explicit_split_ids_preserve_locked_membership(
         validation_prop=1 / 3,
         seed=23,
         data_storage="memory",
-        split_episode_ids=locked_splits,
+        saved_split_episode_ids=saved_splits,
     )
     try:
         assert provider.splits == {
             name: tuple(block_ids)
-            for name, block_ids in locked_splits.items()
+            for name, block_ids in saved_splits.items()
         }
     finally:
         provider.close()
 
 
-def test_explicit_split_ids_reject_nonchronological_membership(
+def test_saved_split_ids_reject_nonchronological_membership(
     mixed_config: ProviderConfig,
 ) -> None:
     agent_configs, profile_data = mixed_config
@@ -1421,7 +1421,7 @@ def test_explicit_split_ids_reject_nonchronological_membership(
             validation_prop=1 / 3,
             seed=23,
             data_storage="memory",
-            split_episode_ids={
+            saved_split_episode_ids={
                 "train": [2],
                 "validation": [0],
                 "test": [1],
@@ -1430,16 +1430,16 @@ def test_explicit_split_ids_reject_nonchronological_membership(
 
 
 @pytest.mark.parametrize(
-    "locked_splits",
+    "saved_splits",
     [
         {"train": [0], "validation": [1], "test": [1]},
         {"train": [0], "validation": [], "test": [1, 2]},
         {"train": [0], "validation": [1], "test": [3]},
     ],
 )
-def test_explicit_split_ids_reject_overlap_count_or_range_errors(
+def test_saved_split_ids_reject_overlap_count_or_range_errors(
     mixed_config: ProviderConfig,
-    locked_splits: dict[str, list[int]],
+    saved_splits: dict[str, list[int]],
 ) -> None:
     agent_configs, profile_data = mixed_config
     with pytest.raises(ValueError, match="episodes|exactly once"):
@@ -1453,7 +1453,7 @@ def test_explicit_split_ids_reject_overlap_count_or_range_errors(
             validation_prop=1 / 3,
             seed=23,
             data_storage="memory",
-            split_episode_ids=locked_splits,
+            saved_split_episode_ids=saved_splits,
         )
 
 

@@ -173,7 +173,7 @@ def plot_dispatch(
         purpose="evaluation",
         config_path=config_path,
         data_path=resolved_data_path,
-        split_episode_ids=dataset_document["split_episode_ids"],
+        saved_split_episode_ids=dataset_document["split_episode_ids"],
     ) as runtime:
         _verify_run_compatibility(bundle, runtime)
         policy_path = _selected_policy_path(bundle.path)

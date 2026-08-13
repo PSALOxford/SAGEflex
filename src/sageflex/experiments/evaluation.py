@@ -72,7 +72,7 @@ def run_evaluation(
             purpose="evaluation",
             config_path=config_path,
             data_path=resolved_data_path,
-            split_episode_ids=dataset_document["split_episode_ids"],
+            saved_split_episode_ids=dataset_document["split_episode_ids"],
         ) as runtime:
             failure_stage = "compatibility"
             _verify_run_compatibility(bundle, runtime)

@@ -1225,18 +1225,18 @@ def test_final_adapter_opens_test_only_after_locked_selection(
         config,
         *,
         run_directory,
-        split_episode_ids,
+        saved_split_episode_ids,
         **_kwargs,
     ):
         final_configs.append(config)
-        final_split_calls.append(split_episode_ids)
+        final_split_calls.append(saved_split_episode_ids)
         run_directory.mkdir(parents=True, exist_ok=True)
         (run_directory / "dataset.json").write_text(
             json.dumps(
                 {
                     "dataset": {
                         "content_digest": "c" * 64,
-                        "split_episode_ids": split_episode_ids,
+                        "split_episode_ids": saved_split_episode_ids,
                     }
                 }
             ),

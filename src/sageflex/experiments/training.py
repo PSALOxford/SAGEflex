@@ -98,7 +98,7 @@ def run_training(
     resume_from: str | Path | None = None,
     sweep_id: str | None = None,
     output_directory: str | Path | None = None,
-    split_episode_ids: Mapping[str, Sequence[int]] | None = None,
+    saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> TrainResult:
     """Train one experiment into a versioned run directory, without globals."""
     config_path = _verified_config_path(config, config_path)
@@ -108,7 +108,7 @@ def run_training(
         resume_from=resume_from,
         sweep_id=sweep_id,
         output_directory=output_directory,
-        split_episode_ids=split_episode_ids,
+        saved_split_episode_ids=saved_split_episode_ids,
     )
 
 
@@ -119,7 +119,7 @@ def _run_training_with_verified_config(
     resume_from: str | Path | None = None,
     sweep_id: str | None = None,
     output_directory: str | Path | None = None,
-    split_episode_ids: Mapping[str, Sequence[int]] | None = None,
+    saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> TrainResult:
     """Train a config whose source has already been verified by the caller."""
     if resume_from is not None and output_directory is not None:
@@ -137,16 +137,16 @@ def _run_training_with_verified_config(
             raise ValueError(
                 f"Run is already completed; nothing to resume: {resume_bundle.path}"
             )
-        if split_episode_ids is None:
+        if saved_split_episode_ids is None:
             dataset = json.loads(
                 (resume_bundle.path / "dataset.json").read_text(encoding="utf-8")
             )["dataset"]
-            split_episode_ids = dataset["split_episode_ids"]
+            saved_split_episode_ids = dataset["split_episode_ids"]
     with build_experiment(
         config,
         purpose="training",
         config_path=config_path,
-        split_episode_ids=split_episode_ids,
+        saved_split_episode_ids=saved_split_episode_ids,
     ) as runtime:
         learner = runtime.learner
         assert learner is not None
