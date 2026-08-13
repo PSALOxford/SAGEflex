@@ -55,8 +55,7 @@ def test_evaluation_runtime_does_not_build_a_learner() -> None:
 def test_runtime_resolves_profiles_and_constructs_the_selected_project_class():
     config = replace(
         load_config(CONFIG_PATH),
-        env_name="project_hems",
-        environment_type=_ProjectHEMS,
+        environment=_ProjectHEMS,
     )
 
     with build_experiment(config, purpose="evaluation") as runtime:

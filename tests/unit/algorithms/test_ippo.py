@@ -26,7 +26,7 @@ from sageflex.algorithms.tools.rollout import (
     stack_agent_obs,
 )
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.envs import make_env
+from sageflex.envs import HEMS, make_env
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
 from sageflex.types import Transition
@@ -523,7 +523,7 @@ def test_ippo_discrete_sampling_stays_int32_with_x64_enabled() -> None:
 def test_ippo_policy_builds_for_grouped_hems_env(verified_profile_data: Path):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        env_name="hems",
+        environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
         num_envstep_per_update=2,
@@ -600,7 +600,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
         num_parallel_envs=1,
     )
     config = TrainingConfig(
-        env_name="hems",
+        environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
         num_envstep_per_update=2,
@@ -706,7 +706,7 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         num_parallel_envs=1,
     )
     config = TrainingConfig(
-        env_name="hems",
+        environment=HEMS,
         network_name="hems",
         action_type=action_type,
         num_parallel_envs=1,
@@ -756,7 +756,7 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        env_name="hems",
+        environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
         num_envstep_per_update=2,
@@ -804,7 +804,7 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        env_name="hems",
+        environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
         num_envstep_per_update=2,
@@ -839,7 +839,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        env_name="hems",
+        environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
         num_envstep_per_update=2,
@@ -871,7 +871,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
 def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        env_name="hems",
+        environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
         num_envstep_per_update=2,
@@ -934,7 +934,7 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls(
 ):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        env_name="hems",
+        environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
         num_envstep_per_update=4,

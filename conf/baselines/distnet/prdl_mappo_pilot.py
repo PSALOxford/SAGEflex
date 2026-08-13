@@ -4,6 +4,7 @@ The ordinary IEEE13 task is used without a synthetic stress modification.
 This budget calibrates the science protocol; it is not a convergence claim.
 """
 
+from sageflex.envs import DistNetEnv
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.distnet_env import EnvParams
 
@@ -21,7 +22,7 @@ config = dict(
     algorithm="prdl-mappo",
     critic_input_mode="global_state_plus_local",
     feasibility_tolerance=1e-3,
-    env_name="distnet",
+    environment=DistNetEnv,
     network_name="ieee13",
     action_type="continuous",
     seed=3,

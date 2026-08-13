@@ -360,13 +360,14 @@ Create a normal Python config. The exact `algorithm` value selects the entry:
 ```python
 # projects/my_study/experiment.py
 from my_algorithm import MY_ALGORITHM_ENTRY
+from sageflex.envs import HEMS
 
 algorithm_entry = MY_ALGORITHM_ENTRY
 
 config = dict(
     data_path="hems",
     algorithm="my_algorithm",
-    env_name="hems",
+    environment=HEMS,
     network_name="hems",
     action_type="continuous",
     seed=42,

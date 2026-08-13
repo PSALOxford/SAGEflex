@@ -20,6 +20,7 @@ contributors; it is not the first-run path.
 ../architecture/adr/009-verified-reusable-profile-data
 ../architecture/adr/010-project-local-environment-classes
 ../architecture/adr/011-project-local-algorithm-entries
+../architecture/adr/012-direct-environment-class-selection
 ../architecture/adr/template
 ```
 

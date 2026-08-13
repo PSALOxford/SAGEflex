@@ -2,6 +2,8 @@
 
 import os
 
+from sageflex.envs import HEMS
+
 
 TUTORIAL_MODE = os.environ.get("SAGEFLEX_TUTORIAL_MODE", "full")
 TRACKING_MODE = os.environ.get("SAGEFLEX_TUTORIAL_TRACKING", "disabled")
@@ -38,7 +40,7 @@ else:
 config = dict(
     data_path="hems",
     algorithm="ippo",
-    env_name="hems",
+    environment=HEMS,
     network_name="hems",
     action_type="discrete",
     action_nbins=5,

@@ -1,5 +1,7 @@
 """Formal 500-update HEMS experiment for the MADDPG tutorial."""
 
+from sageflex.envs import HEMS
+
 from maddpg import MADDPG_ENTRY
 
 
@@ -9,7 +11,7 @@ config = dict(
     # Prepare this package with init-data and verify-data before training.
     data_path="tutorial_maddpg_24h",
     algorithm="tutorial_maddpg",
-    env_name="hems",
+    environment=HEMS,
     network_name="hems",
     # MADDPG requires continuous actions. The maintained IPPO config currently
     # uses five-bin discrete actions, so their scores are not a controlled

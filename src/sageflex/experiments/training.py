@@ -1275,7 +1275,9 @@ def _create_bundle(
     """Atomically publish a bundle that is resumable from update zero."""
     config = runtime.resolved.config
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    label = config.run_name or f"{config.algorithm}_{config.env_name}"
+    label = config.run_name or (
+        f"{config.algorithm}_{config.environment.__name__}"
+    )
     path = (
         Path(config.run_root) / f"{timestamp}_{label}"
         if output_directory is None

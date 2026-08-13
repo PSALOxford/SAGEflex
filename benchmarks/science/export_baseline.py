@@ -37,6 +37,11 @@ KPI_DENOMINATOR_POLICY = (
 )
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 SCHEMA_PATH = Path(__file__).with_name("science_baseline.schema.json")
+ENVIRONMENT_CLASS_IDENTITIES = {
+    "hems": "sageflex.envs.hems:HEMS",
+    "distnet": "sageflex.envs.distnet_env:DistNetEnv",
+    "trans_distnet": "sageflex.envs.trans_distnet_env:TransDistNetEnv",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,7 +49,7 @@ class BaselineDefinition:
     """Static intent that a completed sweep bundle must match exactly."""
 
     baseline_id: str
-    environment: str
+    environment_id: str
     algorithm: str
     config_path: str
     sweep_path: str
@@ -57,7 +62,7 @@ class BaselineDefinition:
 BASELINES = {
     "hems-ippo-pilot-v1": BaselineDefinition(
         baseline_id="hems-ippo-pilot-v1",
-        environment="hems",
+        environment_id="hems",
         algorithm="ippo",
         config_path="conf/baselines/hems/ippo_pilot.py",
         sweep_path="conf/sweeps/baselines/hems/ippo_pilot.py",
@@ -71,7 +76,7 @@ BASELINES = {
     ),
     "distnet-prdl-mappo-pilot-v2": BaselineDefinition(
         baseline_id="distnet-prdl-mappo-pilot-v2",
-        environment="distnet",
+        environment_id="distnet",
         algorithm="prdl-mappo",
         config_path="conf/baselines/distnet/prdl_mappo_pilot.py",
         sweep_path="conf/sweeps/baselines/distnet/prdl_mappo_pilot.py",
@@ -82,7 +87,7 @@ BASELINES = {
     ),
     "trans-distnet-prdl-mappo-pilot-v2": BaselineDefinition(
         baseline_id="trans-distnet-prdl-mappo-pilot-v2",
-        environment="trans_distnet",
+        environment_id="trans_distnet",
         algorithm="prdl-mappo",
         config_path="conf/baselines/trans_distnet/prdl_mappo_pilot.py",
         sweep_path="conf/sweeps/baselines/trans_distnet/prdl_mappo_pilot.py",
@@ -329,14 +334,17 @@ def _validate_sweep_intent(
         "base scientific config fingerprint",
     )
     for name, expected in {
-        "environment": definition.environment,
         "algorithm": definition.algorithm,
         "split_seed": 20260801,
         "validation_prop": 0.25,
         "test_prop": 0.25,
     }.items():
-        field = "env_name" if name == "environment" else name
-        _require_equal(base_config.get(field), expected, f"base config {field}")
+        _require_equal(base_config.get(name), expected, f"base config {name}")
+    _require_equal(
+        base_config.get("environment"),
+        {"callable": ENVIRONMENT_CLASS_IDENTITIES[definition.environment_id]},
+        "base config environment",
+    )
     source = context.get("source")
     if not isinstance(source, dict):
         raise ValueError("Sweep context has no source provenance.")
@@ -990,7 +998,6 @@ def _validate_run(
     if not isinstance(config, dict):
         raise ValueError("Final run has no resolved config.")
     for name, expected in {
-        "env_name": definition.environment,
         "algorithm": definition.algorithm,
         "seed": seed,
         "split_seed": 20260801,
@@ -999,6 +1006,11 @@ def _validate_run(
         "test_prop": 0.25,
     }.items():
         _require_equal(config.get(name), expected, f"final config {name}")
+    _require_equal(
+        config.get("environment"),
+        {"callable": ENVIRONMENT_CLASS_IDENTITIES[definition.environment_id]},
+        "final config environment",
+    )
     _require_tracking_disabled(config, "final config")
     candidate_fingerprint, base_fingerprint = _config_fingerprints(
         config,
@@ -1283,7 +1295,7 @@ def export_baseline(
             "id": definition.baseline_id,
             "budget_tier": "practical_pilot",
             "claim": "protocol calibration; convergence is not claimed",
-            "environment": definition.environment,
+            "environment": definition.environment_id,
             "algorithm": definition.algorithm,
             "differentiability": {
                 "status": definition.differentiability_status,

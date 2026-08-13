@@ -1,9 +1,12 @@
 """Minimal IPPO smoke config for grouped-agent HEMS training in CI."""
 
+from sageflex.envs import HEMS
+
+
 config = dict(
     data_path="hems",
     algorithm="ippo",
-    env_name="hems",
+    environment=HEMS,
     network_name="hems",
     action_type="discrete",
     action_nbins=5,

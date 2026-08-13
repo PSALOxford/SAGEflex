@@ -94,7 +94,7 @@ include = [
     "src/sageflex/envs/tools/interface.py",
     "src/sageflex/envs/tools/logic.py",
     "src/sageflex/envs/tools/numerics.py",
-    "src/sageflex/envs/tools/registry.py",
+    "src/sageflex/envs/tools/construction.py",
     "src/sageflex/envs/types.py",
     "src/sageflex/errors.py",
     "src/sageflex/experiments/artifacts.py",

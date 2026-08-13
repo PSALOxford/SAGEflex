@@ -59,8 +59,8 @@ The following are the supported entry points in the current source tree:
   `profile_data`, top-level `hours` and `dt` (with resolved
   `episode_length = hours / dt`), and `num_parallel_envs`, the number of
   vectorized environment instances executed simultaneously during training,
-  exact built-in `env_name` selection, and explicit project-local
-  `environment_type` class selection under a unique canonical `env_name`,
+  explicit module-level `environment` class selection for both built-in
+  and project-local environments,
   split proportions,
   `data_storage`, and the explicit
   `selection_strategy`. Validation selection requires declared validation
@@ -77,10 +77,10 @@ The following are the supported entry points in the current source tree:
   the documented `reset`, `step`, and opt-in `step_with_telemetry` contracts.
   The builder resolves a purpose-restricted provider, environment, metadata,
   and (for training) learner without mutating config, and closes its provider
-  on context exit. Built-ins come only from the immutable catalogue; a
-  project-local environment is one explicit module-level `SAGEflexBase`
-  subclass whose inherited class declarations are resolved before provider
-  construction. There is no decorator registration or subclass discovery.
+  on context exit. Built-in and project-local environments are both selected
+  by an explicit module-level `SAGEflexBase` class reference. Its inherited
+  class declarations are resolved before provider construction. There is no
+  name registry, decorator registration, or subclass discovery.
   Config `data_path` values resolve below repository `data/`;
   the evaluator's `data_path=` argument is an explicit non-identity relocation
   override. `reset` and `step`

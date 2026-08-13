@@ -886,16 +886,16 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     config_path = project_directory / "experiment.py"
     config_path.write_text(
         f"from {module_name} import ProjectHEMS\n"
-        "config = {'environment_type': ProjectHEMS}\n",
+        "config = {'environment': ProjectHEMS}\n",
         encoding="utf-8",
     )
-    environment_type = _load_raw_config(str(config_path))["environment_type"]
+    environment_class = _load_raw_config(str(config_path))["environment"]
     assert sys.modules[module_name] is previous_module
-    assert environment_type is not previous_module.ProjectHEMS
+    assert environment_class is not previous_module.ProjectHEMS
 
     source, patch, local_sources = capture_source_provenance(
         Path.cwd(),
-        {"environment.type": environment_type},
+        {"environment.type": environment_class},
         config_path=config_path,
     )
 
@@ -924,12 +924,12 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     )
     environment_source.unlink()
     sys.modules.pop(module_name, None)
-    restored_type = _load_raw_config(str(bundle.path / "config.py"))[
-        "environment_type"
+    restored_environment_class = _load_raw_config(str(bundle.path / "config.py"))[
+        "environment"
     ]
     restored_source, _, restored_files = capture_source_provenance(
         Path.cwd(),
-        {"environment.type": restored_type},
+        {"environment.type": restored_environment_class},
         config_path=bundle.path / "config.py",
     )
 

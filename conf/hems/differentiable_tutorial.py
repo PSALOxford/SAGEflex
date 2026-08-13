@@ -1,9 +1,12 @@
 """Certified four-step HEMS fixture for the differentiability tutorial."""
 
+from sageflex.envs import HEMS
+
+
 config = dict(
     data_path="hems_differentiable",
     algorithm="differentiable_hems",
-    env_name="hems",
+    environment=HEMS,
     network_name="hems",
     action_type="continuous",
     seed=42,

@@ -6,8 +6,7 @@ from research_hems import StartupLockoutHEMS
 config = dict(
     data_path="tutorial_custom_env",
     algorithm="ippo",
-    env_name="research_hems",
-    environment_type=StartupLockoutHEMS,
+    environment=StartupLockoutHEMS,
     network_name="hems",
     action_type="continuous",
     seed=7,

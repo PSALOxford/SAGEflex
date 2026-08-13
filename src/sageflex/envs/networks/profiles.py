@@ -84,7 +84,7 @@ def _network_requirement(
 
 def build_network_profile_requirements(
     config: Any,
-    environment_type: type[Any],
+    environment_class: type[Any],
 ) -> tuple[ProfileRequirement, ...]:
     """Resolve network-owned inputs from the selected environment class."""
     explicit_network = config.env_kwargs.get("network")
@@ -92,7 +92,7 @@ def build_network_profile_requirements(
         requirements = getattr(explicit_network, "profile_requirements", None)
         requirement_owner = "NetworkBlock.profile_requirements"
     else:
-        requirements = environment_type.network_profile_requirements(config)
+        requirements = environment_class.network_profile_requirements(config)
         requirement_owner = (
             "Environment network_profile_requirements(config)"
         )

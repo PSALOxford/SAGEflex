@@ -13,7 +13,7 @@ from typing import Any, TypeVar
 from sageflex.algorithms.catalog import resolve_algorithm_entry
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.data.profile_manifest import require_data_subpath
-from sageflex.envs.tools.registry import resolve_environment_type
+from sageflex.envs.tools.construction import require_environment_class
 
 ConfigT = TypeVar("ConfigT")
 
@@ -144,7 +144,7 @@ def _populate_dataclass(
         algorithm_entry=algorithm_entry,
     )
 
-    resolve_environment_type(config)
+    require_environment_class(config)
 
     if type(config.num_parallel_envs) is not int or config.num_parallel_envs < 1:
         if config.num_parallel_envs == 0:

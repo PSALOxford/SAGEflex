@@ -1,9 +1,12 @@
 """Small validation-selected IPPO experiment for the landing-page quickstart."""
 
+from sageflex.envs import HEMS
+
+
 config = dict(
     data_path="hems",
     algorithm="ippo",
-    env_name="hems",
+    environment=HEMS,
     network_name="hems",
     action_type="continuous",
     seed=7,

@@ -27,6 +27,25 @@ surface. Such changes must explain the affected semantics and evidence. No
 current learner provides a formal safety guarantee; constraint metrics report
 empirical behavior under the recorded protocol.
 
+## Current pre-1.0 config migration
+
+Environment selection no longer uses built-in `env_name` lookup or the former
+project-local `environment_type` field. Import the class and assign it through
+the single `environment` field:
+
+```python
+from sageflex.envs import HEMS
+
+config = dict(
+    environment=HEMS,
+    # ordinary experiment fields...
+)
+```
+
+This applies equally to built-in and project-local environments. Existing run
+bundles remain bound to the exact source revision that created them; use that
+recorded source to evaluate or resume a pre-migration run.
+
 For citation, use the repository `CITATION.cff` and record the exact release or
 commit from `source.json`. A package version alone does not identify a dirty or
 locally extended experiment.

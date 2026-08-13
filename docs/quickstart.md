@@ -79,7 +79,7 @@ Episode data: Grain | cache=... | storage=memory | ...
 JIT compilation: ...s
 Initial policy | step=0 | episode_return_mean=... | cost=...
 Training completed: 1/1 updates in ...s
-Run bundle: runs/<timestamp>_ippo_hems
+Run bundle: runs/<timestamp>_ippo_HEMS
 ```
 
 Copy the printed run directory. The first call includes profile-cache creation

@@ -615,7 +615,7 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
 
 def test_make_env_can_select_trans_distnet_without_renaming_feeder():
     class Config:
-        env_name = "trans_distnet"
+        environment = TransDistNetEnv
         network_name = "ieee13"
         agent_configs = [{"agent_name": "home_0", "devices": _home_devices()}]
         action_type = "continuous"

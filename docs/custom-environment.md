@@ -105,13 +105,16 @@ truncation, discount, shape checks, and `TimeStep` construction stay in
 
 ## Select the environment in a config
 
-Built-in environments are selected with `env_name`:
+Python configs import the exact environment class they use:
 
 ```python
+from sageflex.envs import HEMS
+
+
 config = dict(
     data_path="myenv",
     algorithm="ippo",
-    env_name="hems",
+    environment=HEMS,
     network_name="hems",
     action_type="continuous",
     seed=42,
@@ -158,15 +161,13 @@ config = dict(
 ```
 
 Top-level `sageflex.make_env(config, mode="train" | "test",
-episode_provider=provider)` selects `config.env_name` from the explicit
-built-in mapping. `network_name` then selects the topology used by that shell.
-Unknown environment names fail with the available names; they never fall back
-to `DistNetEnv`.
+episode_provider=provider)` constructs `config.environment` directly.
+`network_name` then selects the topology used by that environment. There is no
+environment name lookup or fallback.
 
-An official built-in still requires an explicit entry in
-`sageflex.envs.tools.registry.BUILTIN_ENVS`. A project-local environment does
-not modify that mapping. Put the class in one normal Python file and reference
-it directly from each experiment config that uses it:
+A project-local environment uses the same path as a built-in. Put the class in
+one normal Python file and reference it directly from each experiment config
+that uses it:
 
 ```text
 conf/myenv/
@@ -214,8 +215,7 @@ from env import MyEnvironment
 
 
 config = dict(
-    env_name="my_environment",
-    environment_type=MyEnvironment,
+    environment=MyEnvironment,
     algorithm="ippo",
     # ordinary experiment fields...
 )
@@ -227,11 +227,11 @@ Run the config through the unchanged CLI:
 sageflex train conf/myenv/ippo.py
 ```
 
-`environment_type` must be a module-level `SAGEflexBase` subclass. Its
-`env_name` must match `[a-z][a-z0-9_]*` and must not replace `hems`, `distnet`,
-or `trans_distnet`. Selection is explicit: importing the module has no
-registration side effect, and SAGEflex does not scan the directory for
-subclasses.
+`environment` must be a module-level `SAGEflexBase` subclass. Selection
+is explicit: importing the module has no registration side effect, and
+SAGEflex does not scan the directory for subclasses. Run artifacts identify
+the class by `module:qualname` and bind project-local source by hash; the short
+class name is only a display label.
 
 The class used to prepare data is exactly the class later instantiated by the
 factory. A subclass inherits its parent's `agent_spec`, `device_specs`, and

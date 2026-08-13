@@ -1,7 +1,7 @@
 # Add an environment or change RL signals
 
 For a research experiment, keep the environment class in the project module
-and select it explicitly with `environment_type`. Do not modify a global
+and select it explicitly with `environment`. Do not modify a global
 registry.
 
 ## Start from `GridEnv`
@@ -29,14 +29,13 @@ must run eagerly and under the JAX transforms claimed by the experiment.
 from research_hems import ResearchHEMS
 
 config = dict(
-    env_name="research_hems_v1",
-    environment_type=ResearchHEMS,
+    environment=ResearchHEMS,
     # the remaining ordinary experiment fields
 )
 ```
 
-The name must be unique and the class must be defined at module scope so the
-run bundle can record and reconstruct its source.
+The class must be defined at module scope so the run bundle can record its
+module-qualified identity and reconstruct its source.
 
 ## Complete example and invocation
 

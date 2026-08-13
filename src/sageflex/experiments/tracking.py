@@ -342,9 +342,9 @@ def create_tracking_sink(
         return DisabledTrackingSink()
 
     wandb = _require_wandb(wandb_module)
-    environment = os.environ if environ is None else environ
+    environment_variables = os.environ if environ is None else environ
     if mode == "online":
-        _require_online_credentials(wandb, environment)
+        _require_online_credentials(wandb, environment_variables)
 
     mirror_config = {
         "sageflex": {
@@ -427,8 +427,8 @@ def sync_wandb(
         raise ValueError("Only a pending W&B run can be synchronized.")
 
     wandb = _require_wandb(wandb_module)
-    environment = os.environ if environ is None else environ
-    _require_online_credentials(wandb, environment)
+    environment_variables = os.environ if environ is None else environ
+    _require_online_credentials(wandb, environment_variables)
     if state["mode"] == "offline":
         command = _default_sync_command if sync_command is None else sync_command
         pending_segments = tuple(

@@ -11,7 +11,6 @@ _EXPORT_MODULES = {
     "AgentSpec": ".device_catalog",
     "AgentDeviceMapping": ".tools.layout",
     "ArraySpec": ".types",
-    "BUILTIN_ENVS": ".tools.registry",
     "ConstraintSpec": ".device_catalog",
     "ConstraintNumericBounds": ".env_blocks",
     "ConstraintValues": ".types",
@@ -49,7 +48,7 @@ _EXPORT_MODULES = {
     "array_spec": ".types",
     "build_profile_requirements": ".device_catalog",
     "gather_profile_values": ".tools.env_base",
-    "make_env": ".tools.registry",
+    "make_env": ".tools.construction",
     "tree_specs": ".types",
     "validate_env": ".tools.interface",
 }

@@ -30,6 +30,7 @@ from sageflex.envs.device_catalog import (
     DeviceSpec,
     build_profile_requirements,
 )
+from sageflex.envs import HEMS
 from sageflex.envs.tools.env_base import gather_profile_values
 from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 
@@ -221,7 +222,7 @@ def _initialise_custom_package(
     config = SimpleNamespace(
         data_path="profiles",
         source_path=str(root / "config.py"),
-        env_name="hems",
+        environment=HEMS,
         env_kwargs={
             "env_logic": replace(
                 DEFAULT_ENV_LOGIC,

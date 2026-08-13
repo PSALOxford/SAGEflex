@@ -13,6 +13,7 @@ from sageflex.algorithms.ippo import (
     PrimalDualTrainingConfig,
     TrainingConfig as IPPOTrainingConfig,
 )
+from sageflex.envs import HEMS
 from sageflex.experiments.provenance import resolved_config_document
 
 
@@ -26,7 +27,7 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
     config = {
         "data_path": "test",
         "algorithm": algorithm,
-        "env_name": "hems",
+        "environment": HEMS,
         "selection_strategy": "final",
         "agent_configs": [
             {
@@ -98,7 +99,16 @@ def test_ippo_run_config_requires_complete_episode_rollouts():
 
 
 def _write_config_dict(tmp_path: Path, config: dict) -> Path:
-    return _write_config(tmp_path, f"config = {config!r}")
+    serializable = dict(config)
+    environment_class = serializable.pop("environment", None)
+    if environment_class is not HEMS:
+        raise ValueError("This config fixture supports only the built-in HEMS class.")
+    return _write_config(
+        tmp_path,
+        "from sageflex.envs import HEMS\n\n"
+        f"config = {serializable!r}\n"
+        "config['environment'] = HEMS\n",
+    )
 
 
 # ==============================================================================
@@ -128,23 +138,22 @@ def test_load_config_selects_one_config_local_environment_file(tmp_path):
         )
     )
     raw = _valid_raw_config()
-    raw["env_name"] = "my_environment"
-    raw.pop("environment_type", None)
+    raw.pop("environment")
     config_path = _write_config(
         tmp_path,
         f"""
         from my_environment import MyEnvironment
 
         config = {raw!r}
-        config["environment_type"] = MyEnvironment
+        config["environment"] = MyEnvironment
         """,
     )
 
     config = load_config(str(config_path))
     document = resolved_config_document(config)
 
-    assert config.environment_type.__name__ == "MyEnvironment"
-    assert document["environment_type"] == {
+    assert config.environment.__name__ == "MyEnvironment"
+    assert document["environment"] == {
         "callable": "my_environment:MyEnvironment"
     }
     assert "my_environment" not in sys.modules
@@ -166,23 +175,19 @@ def test_populate_dataclass_missing_agent_configs_raises():
         _populate_dataclass(PrimalDualTrainingConfig, raw)
 
 
-def test_populate_dataclass_requires_explicit_environment_name():
+def test_populate_dataclass_requires_explicit_environment():
     raw = _valid_raw_config()
-    del raw["env_name"]
+    del raw["environment"]
 
-    with pytest.raises(ValueError, match="Unknown config.env_name=None"):
+    with pytest.raises(TypeError, match="config.environment"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-@pytest.mark.parametrize("env_name", ["", "HEMS", " hems", "unknown"])
-def test_populate_dataclass_rejects_noncanonical_environment_name(env_name):
+def test_populate_dataclass_rejects_non_environment_class():
     raw = _valid_raw_config()
-    raw["env_name"] = env_name
+    raw["environment"] = object
 
-    with pytest.raises(
-        ValueError,
-        match="Available environments: distnet, hems, trans_distnet",
-    ):
+    with pytest.raises(TypeError, match="must inherit"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
@@ -334,11 +339,11 @@ def test_populate_dataclass_counts_agents_from_agent_configs():
     assert config.num_agents == 3
 
 
-def test_populate_dataclass_rejects_unknown_keys():
+def test_populate_dataclass_rejects_removed_environment_type_alias():
     raw = _valid_raw_config()
-    raw["nonexistent_field"] = "invalid"
+    raw["environment_type"] = raw.pop("environment")
 
-    with pytest.raises(ValueError, match="Unknown config fields.*nonexistent_field"):
+    with pytest.raises(ValueError, match="Unknown config fields.*environment_type"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
@@ -434,11 +439,14 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
     )
     raw = _valid_raw_config("project_actor_critic")
     raw.pop("num_envstep_per_update", None)
+    raw.pop("environment")
     config_path = _write_config(
         tmp_path,
-        "from project_algorithm import ENTRY\n\n"
+        "from project_algorithm import ENTRY\n"
+        "from sageflex.envs import HEMS\n\n"
         "algorithm_entry = ENTRY\n"
-        f"config = {raw!r}\n",
+        f"config = {raw!r}\n"
+        "config['environment'] = HEMS\n",
     )
 
     config = load_config(str(config_path))

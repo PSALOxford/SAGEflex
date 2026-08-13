@@ -1,5 +1,6 @@
 """Primal-dual MAPPO config for hierarchical case14 + IEEE13 TransDistNet."""
 
+from sageflex.envs import TransDistNetEnv
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.trans_distnet_env import EnvParams
 
@@ -25,7 +26,7 @@ config = dict(
     algorithm="prdl-mappo",
     critic_input_mode="global_state_plus_local",
     feasibility_tolerance=1e-3,
-    env_name="trans_distnet",
+    environment=TransDistNetEnv,
     network_name="ieee13",
     action_type="continuous",
     action_nbins=5,

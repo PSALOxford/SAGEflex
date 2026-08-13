@@ -8,8 +8,8 @@ Start by copying the commented reference config for the intended environment:
 | Distribution | `conf/distnet/ippo_ieee13_d5.py` |
 | Transmission--distribution | `conf/trans_distnet/prdl_mappo.py` |
 
-Keep the config as a module-level Python dictionary named `config`. A
-project-local environment additionally exposes `environment_type`; a
+Keep the config as a module-level Python dictionary named `config`. Every
+config imports its environment class and assigns `environment`; a
 project-local algorithm exposes `algorithm_entry` as a separate module-level
 value.
 
@@ -22,7 +22,7 @@ from an untrusted issue, run directory, archive, or repository.
 ## Change one scientific choice at a time
 
 1. Set `data_path` first. It is a subdirectory below repository `data/`.
-2. Choose `algorithm`, `env_name`, `network_name`, and `action_type`.
+2. Choose `algorithm`, `environment`, `network_name`, and `action_type`.
 3. Set physical `hours` and `dt`; do not set derived `episode_length`.
 4. Define agents and their ordered devices in `agent_configs`.
 5. Map agent-, device-, and network-owned profiles in `profile_data`.

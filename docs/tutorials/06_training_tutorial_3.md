@@ -203,27 +203,26 @@ The two environment-specific fields are deliberately explicit:
 from research_hems import StartupLockoutHEMS
 
 config = dict(
-    env_name="research_hems",
-    environment_type=StartupLockoutHEMS,
+    environment=StartupLockoutHEMS,
     # ordinary data, fleet, algorithm, and training fields follow
 )
 ```
 
-`env_name` is the experiment label. `environment_type` is the exact class used
-for data-schema resolution, environment construction, provenance, resume, and
-evaluation. Another IPPO or MAPPO config in the same directory may import the
-same continuous-action environment class.
+`environment` is the exact class used for data-schema resolution,
+environment construction, provenance, resume, and evaluation. Another IPPO or
+MAPPO config in the same directory may import the same continuous-action
+environment class.
 
 Check the files with the normal loader:
 
 ```bash
-uv run python -c "from sageflex import load_config; c = load_config('projects/custom_env/experiment.py'); print(c.env_name, c.environment_type.__name__, c.episode_length)"
+uv run python -c "from sageflex import load_config; c = load_config('projects/custom_env/experiment.py'); print(c.environment.__name__, c.episode_length)"
 ```
 
 Expected output ends with:
 
 ```text
-research_hems StartupLockoutHEMS 8
+StartupLockoutHEMS 8
 ```
 
 ## 8. Initialize the data package

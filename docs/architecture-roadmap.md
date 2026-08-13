@@ -2058,7 +2058,7 @@ The exact commit may change, but the roadmap should converge on these outcomes:
 | Current item | Target outcome |
 | --- | --- |
 | root glob-import loop | delete; explicit lazy public exports |
-| decorator environment registration | replace with a static built-in mapping |
+| decorator registration and static environment mapping | delete; configs reference the environment class directly |
 | legacy uppercase `make_env` | delete after call-site migration |
 | fallback from unknown environment to `DistNetEnv` | delete; fail explicitly |
 | copied incompatible `MultiAgentEnv` inheritance | delete from the core; optional adapter only |

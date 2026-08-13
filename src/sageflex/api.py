@@ -15,7 +15,7 @@ def load_config(config_path: str | PathLike[str]) -> Any:
 
 def make_env(config: Any, *, mode: str, episode_provider: Any) -> Any:
     """Build one configured environment for training or evaluation."""
-    from sageflex.envs.tools.registry import make_env as _make_env
+    from sageflex.envs.tools.construction import make_env as _make_env
 
     return _make_env(
         config,

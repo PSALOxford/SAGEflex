@@ -193,7 +193,7 @@ def _write_dataset(
     config = SimpleNamespace(
         data_path="profiles",
         source_path=str(root / "config.py"),
-        env_name="hems",
+        environment=HEMS,
         env_kwargs={"env_logic": env_logic},
     )
     answers = ["2", "60", "2", "yes"]

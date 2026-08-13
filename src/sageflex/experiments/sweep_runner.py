@@ -1127,9 +1127,9 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
     from sageflex.data.providers import BaseEpisodeProvider
     from sageflex.envs.device_catalog import build_profile_requirements
     from sageflex.envs.networks.profiles import build_network_profile_requirements
-    from sageflex.envs.tools.registry import (
-        resolve_environment_type,
-        resolve_env_specs,
+    from sageflex.envs.tools.construction import (
+        require_environment_class,
+        resolve_environment_profile_specs,
     )
 
     profile_data = dict(config.profile_data)
@@ -1138,15 +1138,18 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         config_path=config_path,
     )
     profile_data["path"] = str(dataset_root)
-    environment_type = resolve_environment_type(config)
-    agent_spec, device_specs = resolve_env_specs(config)
+    environment_class = require_environment_class(config)
+    agent_spec, device_specs = resolve_environment_profile_specs(
+        config,
+        environment_class,
+    )
     requirements = (
         *build_profile_requirements(
             config.agent_configs,
             device_specs,
             agent_spec,
         ),
-        *build_network_profile_requirements(config, environment_type),
+        *build_network_profile_requirements(config, environment_class),
     )
     require_verified_data(
         dataset_root,

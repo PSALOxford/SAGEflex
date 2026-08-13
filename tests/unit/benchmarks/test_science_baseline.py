@@ -30,6 +30,7 @@ from sageflex.experiments.sweep_runner import (
     load_sweep_spec,
 )
 from sageflex.experiments.sweeps import Grid
+from sageflex.envs import DistNetEnv, HEMS, TransDistNetEnv
 from sageflex.utils.config_loader import load_config
 
 
@@ -66,6 +67,11 @@ BASELINE_CASES = (
         "pending",
     ),
 )
+ENVIRONMENT_CLASSES = {
+    "hems": HEMS,
+    "distnet": DistNetEnv,
+    "trans_distnet": TransDistNetEnv,
+}
 
 
 @pytest.fixture(autouse=True)
@@ -659,7 +665,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
     (
         "baseline_id",
         "filename",
-        "environment",
+        "environment_id",
         "algorithm",
         "learning_rate",
         "differentiability",
@@ -669,7 +675,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
 def test_science_configs_declare_practical_pilot_intent(
     baseline_id: str,
     filename: str,
-    environment: str,
+    environment_id: str,
     algorithm: str,
     learning_rate: float,
     differentiability: str,
@@ -685,7 +691,7 @@ def test_science_configs_declare_practical_pilot_intent(
         "claim": "protocol calibration; convergence is not claimed",
         "differentiability": differentiability,
     }
-    assert config.env_name == environment
+    assert config.environment is ENVIRONMENT_CLASSES[environment_id]
     assert config.algorithm == algorithm
     assert config.learning_rate == learning_rate
     assert config.split_seed == 20260801
@@ -693,7 +699,7 @@ def test_science_configs_declare_practical_pilot_intent(
     assert config.test_prop == 0.25
     assert config.tracking_mode == "disabled"
     assert config.tracking_entity is None
-    if environment == "trans_distnet":
+    if environment_id == "trans_distnet":
         env_params = config.env_kwargs["env_params"]
         assert env_params.feeder_base_load_scale == 0.2
         assert env_params.distribution_pf_mode == "forward"

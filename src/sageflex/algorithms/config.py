@@ -103,15 +103,14 @@ class BaseTrainingConfig:
     validation_prop: float = 0.0
     """Fraction of episodes held out for validation."""
 
-    env_name: str | None = None
-    """Exact built-in name or unique name for ``environment_type``."""
+    environment: type[Any] | None = None
+    """Required module-level environment class imported by the Python config.
 
-    environment_type: type[Any] | None = None
-    """Optional module-level project environment class.
-
-    Built-in experiments leave this unset and resolve ``env_name`` from the
-    immutable built-in catalogue. Project-local experiments provide one
-    :class:`~sageflex.envs.SAGEflexBase` subclass without registering it.
+    Built-in and project-local experiments both provide one
+    :class:`~sageflex.envs.SAGEflexBase` subclass directly. The artifact layer
+    records its module-qualified identity and source provenance. The ``None``
+    dataclass default supports inherited config schemas only; ``load_config``
+    rejects it for every executable experiment.
     """
 
     algorithm_entry: AlgorithmEntry | None = field(

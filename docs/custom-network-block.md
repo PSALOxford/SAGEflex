@@ -197,7 +197,7 @@ network name exactly the same targets.
 When a config passes a custom block as `env_kwargs["network"]`, data setup,
 verification, sweep preflight, and runtime construction all read that exact
 instance's `profile_requirements`. They do not infer its columns from
-`env_name` or require a CLI registration entry.
+an environment label or require a CLI registration entry.
 
 ```python
 from sageflex.data import (

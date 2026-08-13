@@ -73,8 +73,7 @@ def test_generated_config_copies_a_config_local_environment(tmp_path):
     base_config.write_text(
         BASE_CONFIG.read_text(encoding="utf-8").rstrip()
         + "\n\nfrom env import ProjectHEMS\n"
-        + "config['env_name'] = 'project_hems'\n"
-        + "config['environment_type'] = ProjectHEMS\n",
+        + "config['environment'] = ProjectHEMS\n",
         encoding="utf-8",
     )
 
@@ -90,8 +89,7 @@ def test_generated_config_copies_a_config_local_environment(tmp_path):
     copied_source = generated_path.parent / "local_source" / "env.py"
     assert copied_source.read_bytes() == environment_source.read_bytes()
     generated_config = load_config(str(generated_path))
-    assert generated_config.env_name == "project_hems"
-    assert generated_config.environment_type.__name__ == "ProjectHEMS"
+    assert generated_config.environment.__name__ == "ProjectHEMS"
 
 
 def test_generated_config_copies_a_project_local_algorithm(tmp_path):
@@ -166,8 +164,7 @@ def test_generated_config_rejects_symlinked_local_source_targets(
     base_config.write_text(
         BASE_CONFIG.read_text(encoding="utf-8").rstrip()
         + "\n\nfrom env import ProjectHEMS\n"
-        + "config['env_name'] = 'project_hems'\n"
-        + "config['environment_type'] = ProjectHEMS\n",
+        + "config['environment'] = ProjectHEMS\n",
         encoding="utf-8",
     )
     config_directory = tmp_path / "sweep" / "configs"

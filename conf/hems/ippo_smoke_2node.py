@@ -1,9 +1,12 @@
 """Minimal mixed-device IPPO smoke config for initialized HEMS data."""
 
+from sageflex.envs import HEMS
+
+
 config = dict(
     data_path="hems",
     algorithm="ippo",
-    env_name="hems",
+    environment=HEMS,
     network_name="hems",
     action_type="discrete",
     action_nbins=5,
