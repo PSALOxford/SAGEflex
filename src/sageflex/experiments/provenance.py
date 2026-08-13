@@ -14,7 +14,7 @@ from typing import Any
 import jax
 import numpy as np
 
-from sageflex.algorithms.api import AlgorithmCapabilities, EnvMetadata
+from sageflex.algorithms.api import AlgorithmCapabilities, EnvironmentMetadata
 from sageflex.data.providers import GrainEpisodeProvider
 
 from .artifacts import (
@@ -25,7 +25,7 @@ from .artifacts import (
 )
 
 
-def json_value(value: Any, *, path: str = "value") -> Any:
+def to_json_value(value: Any, *, path: str = "value") -> Any:
     """Convert supported research config values to finite canonical JSON data.
 
     This is deliberately strict. New config-domain objects must define a clear
@@ -38,7 +38,7 @@ def json_value(value: Any, *, path: str = "value") -> Any:
             raise ValueError(f"{path} must be finite.")
         return value
     if isinstance(value, np.generic):
-        return json_value(value.item(), path=path)
+        return to_json_value(value.item(), path=path)
     if isinstance(value, np.dtype):
         return str(value)
     if isinstance(value, Path):
@@ -48,16 +48,16 @@ def json_value(value: Any, *, path: str = "value") -> Any:
         for key, item in value.items():
             if not isinstance(key, str) or not key:
                 raise TypeError(f"{path} mapping keys must be non-empty strings.")
-            document[key] = json_value(item, path=f"{path}.{key}")
+            document[key] = to_json_value(item, path=f"{path}.{key}")
         return document
     if isinstance(value, (list, tuple)):
         return [
-            json_value(item, path=f"{path}[{index}]")
+            to_json_value(item, path=f"{path}[{index}]")
             for index, item in enumerate(value)
         ]
     if is_dataclass(value) and not isinstance(value, type):
         return {
-            field.name: json_value(
+            field.name: to_json_value(
                 getattr(value, field.name),
                 path=f"{path}.{field.name}",
             )
@@ -79,14 +79,14 @@ def json_value(value: Any, *, path: str = "value") -> Any:
 
 def resolved_config_document(config: Any) -> dict[str, Any]:
     """Describe one immutable algorithm config without runtime objects."""
-    document = json_value(config, path="config")
+    document = to_json_value(config, path="config")
     if not isinstance(document, dict):
         raise TypeError("The resolved experiment config must be a dataclass object.")
     return document
 
 
 def environment_document(
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
     env: Any,
     algorithm_capabilities: AlgorithmCapabilities,
 ) -> dict[str, Any]:
@@ -100,7 +100,7 @@ def environment_document(
         if network_precision is None
         else {
             "declared": True,
-            **json_value(
+            **to_json_value(
                 network_precision,
                 path="environment.network_numeric_precision",
             ),
@@ -115,8 +115,8 @@ def environment_document(
             "physical_float_dtype": "float32",
             "network": precision_document,
         },
-        "environment_parameters": json_value(
-            env.env_params,
+        "environment_parameters": to_json_value(
+            env.environment_parameters,
             path="environment.parameters",
         ),
         "agent_names": list(metadata.agent_names),
@@ -135,28 +135,28 @@ def environment_document(
             "controllable_device_indices": np.asarray(
                 mapping.controllable_device_indices
             ).tolist(),
-            "device_types": json_value(
+            "device_types": to_json_value(
                 env.agent_device_types, path="environment.device_types"
             ),
-            "device_names": json_value(
+            "device_names": to_json_value(
                 env.agent_device_names, path="environment.device_names"
             ),
         },
         "agent_constraint_names": list(metadata.agent_constraint_names),
         "global_constraint_names": list(metadata.global_constraint_names),
-        "differentiability": json_value(signature, path="differentiability"),
-        "algorithm_derivative_requirements": json_value(
+        "differentiability": to_json_value(signature, path="differentiability"),
+        "algorithm_derivative_requirements": to_json_value(
             requirements,
             path="algorithm_derivative_requirements",
         ),
         "differentiability_mode": (
-            "certified" if requirements.required else "not_required"
+            "certified" if requirements.is_required else "not_required"
         ),
     }
 
 
 def shape_document(
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
     env: Any,
     provider: GrainEpisodeProvider,
     learner_batch_size: int,
@@ -190,10 +190,10 @@ def shape_document(
             "controllable_device_indices": np.asarray(
                 mapping.controllable_device_indices
             ).tolist(),
-            "device_types": json_value(
+            "device_types": to_json_value(
                 env.agent_device_types, path="shapes.device_types"
             ),
-            "device_names": json_value(
+            "device_names": to_json_value(
                 env.agent_device_names, path="shapes.device_names"
             ),
         },
@@ -230,24 +230,24 @@ def normalization_provenance(
     )
 
 
-def runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
+def collect_runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
     """Collect every Python callable that changes compiled experiment logic."""
-    logic = runtime.env.env_logic
+    logic = runtime.environment.env_logic
     callables: dict[str, Callable[..., Any]] = {
-        "algorithm.build": runtime.resolved.algorithm.build,
-        "algorithm.load_policy": runtime.resolved.algorithm.load_policy,
+        "algorithm.build_learner": runtime.resolved.algorithm_definition.build_learner,
+        "algorithm.load_policy": runtime.resolved.algorithm_definition.load_policy,
         "algorithm.decode_policy_config": (
-            runtime.resolved.algorithm.decode_policy_config
+            runtime.resolved.algorithm_definition.decode_policy_config
         ),
-        "environment.type": type(runtime.env),
-        "network.type": type(runtime.env.network),
+        "environment.type": type(runtime.environment),
+        "network.type": type(runtime.environment.network),
     }
     for field in fields(logic):
         value = getattr(logic, field.name)
         if callable(value):
             callables[f"env_logic.{field.name}"] = value
-    for spec in runtime.env.device_specs:
-        callables[f"device.{spec.type_name}"] = spec.block_cls
+    for spec in runtime.environment.device_specs:
+        callables[f"device.{spec.type_name}"] = spec.block_class
     return callables
 
 

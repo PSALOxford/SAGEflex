@@ -46,7 +46,7 @@ def main() -> None:
         config = load_config(str(config_path))
         destination = resolve_config_data_path(
             config.data_path,
-            config_path=config.source_path,
+            config_path=config.config_source_path,
         )
         grouped[destination].append(config)
 
@@ -68,7 +68,8 @@ def main() -> None:
                 f"Configs sharing {destination} must use the same dt in CI."
             )
         uses_certified_hems_fixture = any(
-            Path(config.source_path).resolve() == DIFFERENTIABLE_TUTORIAL_CONFIG
+            Path(config.config_source_path).resolve()
+            == DIFFERENTIABLE_TUTORIAL_CONFIG
             for config in configs
         )
         if uses_certified_hems_fixture and len(configs) != 1:

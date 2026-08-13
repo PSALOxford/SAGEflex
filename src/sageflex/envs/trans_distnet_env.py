@@ -22,7 +22,7 @@ from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
 from .tools.differentiability import TRANSDISTNET_V0_DIFFERENTIABILITY
 from .tools.feeder import (
-    resolve_distribution_env_params,
+    resolve_distribution_parameters,
     voltage_constraint_scale,
 )
 from .grid_env import GridEnv, State
@@ -45,11 +45,11 @@ from .tools.trans_distnet import (
 )
 
 
-__all__ = ("TransDistNetEnv", "EnvParams", "State")
+__all__ = ("TransDistNetEnv", "EnvironmentParameters", "State")
 
 
 @struct.dataclass
-class EnvParams:
+class EnvironmentParameters:
     """Hierarchical network knobs."""
 
     line_amp_limit: float = 300.0  # A; available to custom logic, not constrained
@@ -60,7 +60,7 @@ class EnvParams:
         pytree_node=False,
         default="forward",
     )
-    capacity_scaler: float | None = None  # multiplier on controllable devices
+    capacity_scale: float | None = None  # multiplier on controllable devices
     solver_failure_penalty: float = 1.0
     transmission_v_min: float = 0.94  # pu; PQ-bus lower voltage bound
     transmission_v_max: float = 1.06  # pu; PQ-bus upper voltage bound
@@ -86,8 +86,8 @@ class TransDistNetEnv(GridEnv):
         )
 
         del cls
-        case_name = config.env_kwargs.get("transmission_case", "case14")
-        connection_bus = config.env_kwargs.get(
+        case_name = config.environment_options.get("transmission_case", "case14")
+        connection_bus = config.environment_options.get(
             "transmission_connection_bus", 10
         )
         return (
@@ -100,12 +100,12 @@ class TransDistNetEnv(GridEnv):
         agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
-        mode: str = "train",
+        data_split: str = "train",
         network_seed: int = 42,
         network_name: str = "ieee13",
-        env_params: EnvParams = EnvParams(),
+        environment_parameters: EnvironmentParameters = EnvironmentParameters(),
         action_type: str = "continuous",
-        action_nbins: int = 5,
+        discrete_action_bins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
         transmission_case: str = "case14",
         transmission_connection_bus: int = 10,
@@ -117,7 +117,7 @@ class TransDistNetEnv(GridEnv):
     ):
         """Build the grouped device layout and one-way coupled network."""
         transmission_setup = resolve_transmission_setup(
-            env_params,
+            environment_parameters,
             connection_bus=transmission_connection_bus,
             num_iterations=transmission_num_iterations,
             power_scale=transmission_power_scale,
@@ -140,12 +140,12 @@ class TransDistNetEnv(GridEnv):
             agent_configs=agent_configs,
             hours=hours,
             dt=dt,
-            mode=mode,
+            data_split=data_split,
             network_seed=network_seed,
             network_name=network_name,
-            env_params=transmission_setup.env_params,
+            environment_parameters=transmission_setup.environment_parameters,
             action_type=action_type,
-            action_nbins=action_nbins,
+            discrete_action_bins=discrete_action_bins,
             episode_provider=episode_provider,
             env_logic=env_logic,
             network=network,
@@ -156,13 +156,13 @@ class TransDistNetEnv(GridEnv):
         self.transmission_tolerance = network.transmission_tolerance
         self.differentiability_signature = TRANSDISTNET_V0_DIFFERENTIABILITY
 
-    def _resolve_env_params(
+    def _resolve_environment_parameters(
         self,
-        env_params: EnvParams,
+        environment_parameters: EnvironmentParameters,
         network_name: str,
-    ) -> EnvParams:
+    ) -> EnvironmentParameters:
         """Resolve static feeder parameters before device construction."""
-        return resolve_distribution_env_params(self, env_params, network_name)
+        return resolve_distribution_parameters(self, environment_parameters, network_name)
 
     # Network construction -------------------------------------------------
     def build_network(
@@ -172,7 +172,7 @@ class TransDistNetEnv(GridEnv):
         network_seed: int,
         hours: int,
         dt: float,
-        env_params: EnvParams,
+        environment_parameters: EnvironmentParameters,
         network: NetworkBlock | None,
     ) -> None:
         """Build the coupled grid and its four global constraints."""
@@ -186,7 +186,7 @@ class TransDistNetEnv(GridEnv):
             "transmission_lineflow",
             "network_failure",
         ]
-        self.global_constraint_original_names = {
+        self.global_constraint_raw_names = {
             "distribution_voltage": "distribution_voltage_pu",
             "transmission_voltage": "transmission_voltage_pu",
             "transmission_lineflow": "transmission_lineflow_mva",
@@ -198,30 +198,30 @@ class TransDistNetEnv(GridEnv):
                     "network_name": network_name,
                     "num_meters": self.num_agents,
                     "seed": network_seed,
-                    "v_min": env_params.v_min,
-                    "v_max": env_params.v_max,
-                    "i_limit": env_params.line_amp_limit,
+                    "v_min": environment_parameters.v_min,
+                    "v_max": environment_parameters.v_max,
+                    "i_limit": environment_parameters.line_amp_limit,
                     "episode_length": int(round(hours / dt)),
                     "feeder_base_load_scale": (
-                        env_params.feeder_base_load_scale
+                        environment_parameters.feeder_base_load_scale
                     ),
                     "meter_to_bus": self._meter_bus_assignments(),
-                    "distribution_pf_mode": env_params.distribution_pf_mode,
+                    "distribution_pf_mode": environment_parameters.distribution_pf_mode,
                 },
                 transmission_case=self.transmission_case,
                 transmission_connection_bus=self.transmission_connection_bus,
                 transmission_iterations=self.transmission_num_iterations,
                 transmission_power_scale=self.transmission_power_scale,
-                transmission_v_min=env_params.transmission_v_min,
-                transmission_v_max=env_params.transmission_v_max,
+                transmission_v_min=environment_parameters.transmission_v_min,
+                transmission_v_max=environment_parameters.transmission_v_max,
                 transmission_line_mva_limit=(
-                    env_params.transmission_line_mva_limit
+                    environment_parameters.transmission_line_mva_limit
                 ),
                 transmission_tolerance=self.transmission_tolerance,
             )
         coupled_grid = require_transmission_distribution_network(
             network,
-            env_params,
+            environment_parameters,
         )
         self.set_network(coupled_grid)
         distribution = coupled_grid.distribution
@@ -298,7 +298,7 @@ class TransDistNetEnv(GridEnv):
         transmission = self.network.transmission
         transmission_measurements = coupled_step.transmission_measurements
         constraint_voltage = transmission_measurements.bus_voltage_pu[
-            transmission.voltage_constraint_idx
+            transmission.voltage_constraint_indices
         ]
         transmission_lower_margin = jnp.max(
             transmission.v_min - constraint_voltage

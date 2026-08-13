@@ -23,14 +23,14 @@ def test_full_tutorial_config_uses_real_episodes_and_local_tracking(monkeypatch)
     config = load_config(str(BASE_CONFIG))
 
     assert config.episode_length == 96
-    assert config.num_envstep_per_update == 96
+    assert config.rollout_steps == 96
     assert config.hours == 24.0
     assert config.dt == 0.25
-    assert config.env_kwargs == {}
-    assert config.num_primal_steps == 8
-    assert config.chunk_updates == 4
-    assert config.validation_prop == 0.25
-    assert config.test_prop == 0.25
+    assert config.environment_options == {}
+    assert config.training_updates == 8
+    assert config.updates_per_chunk == 4
+    assert config.validation_fraction == 0.25
+    assert config.test_fraction == 0.25
     assert config.tracking_mode == "disabled"
     assert config.tracking_entity is None
 
@@ -42,16 +42,16 @@ def test_ci_tutorial_config_reduces_only_the_training_workload(monkeypatch):
     config = load_config(str(BASE_CONFIG))
 
     assert config.episode_length == 8
-    assert config.num_envstep_per_update == 8
+    assert config.rollout_steps == 8
     assert config.hours == 2.0
     assert config.dt == 0.25
-    assert config.env_kwargs == {}
-    assert config.num_primal_steps == 1
+    assert config.environment_options == {}
+    assert config.training_updates == 1
     assert config.ppo_epochs == 1
-    assert config.validation_prop == 0.25
-    assert config.test_prop == 0.25
+    assert config.validation_fraction == 0.25
+    assert config.test_fraction == 0.25
     assert config.data_path == "hems"
-    assert set(config.profile_data) == {"assignment", "assignment_seed"}
+    assert set(config.profile_assignments) == {"assignment", "assignment_seed"}
 
 
 @pytest.mark.parametrize("mode", ("", "fast", "CI", " full"))
@@ -83,7 +83,7 @@ def test_tutorial_sweep_changes_only_learning_rate():
     assert tuple(spec.parameters) == ("algorithm.learning_rate",)
     assert spec.parameters["algorithm.learning_rate"] == Grid((3e-4, 1e-3))
     assert spec.validation_objective == "validation/episode_return_mean"
-    assert spec.constraint_regime == "soft"
+    assert spec.constraint_mode == "soft"
     assert spec.candidate_count == 2
     assert spec.final_fit_data == "train_only"
     assert spec.execution == "sequential"

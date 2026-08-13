@@ -25,7 +25,7 @@ def test_env_base_is_the_public_implementation() -> None:
     assert STANDARD_PHYSICAL_STATE_FIELDS == (
         "soc",
         "indoor_temp",
-        "gen_p_prev",
+        "previous_generator_power",
     )
 
 

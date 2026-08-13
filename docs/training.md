@@ -33,7 +33,7 @@ training = sageflex.train(
     config,
     config_path="conf/hems/ippo_smoke_2node.py",
 )
-print(training.run_dir)
+print(training.run_directory)
 ```
 
 The return dataclass is provisional. The versioned run format is documented in
@@ -42,19 +42,19 @@ The return dataclass is provisional. The versioned run format is documented in
 ## What one update means
 
 `num_parallel_envs=B` environment instances run simultaneously. Each collects
-`num_envstep_per_update=T` steps, so an update sees `B×T` transitions before
+`rollout_steps=T` steps, so an update sees `B×T` transitions before
 its algorithm-specific optimization. Increasing `B` increases work per update
 and may improve accelerator utilization; it does not make the same update
 budget scientifically equivalent.
 
-Current PPO and QMIX entries require `T == episode_length` because every update
+Current PPO and QMIX definitions require `T == episode_length` because every update
 fresh-resets its scenario. `hours` and `dt` define that horizon exactly. Static
 shapes, profile assignments, device batches, and neural execution groups are
 resolved before compilation.
 
-`chunk_updates` controls how many learner updates run before normal host
+`updates_per_chunk` controls how many learner updates run before normal host
 logging, validation, and checkpoint boundaries. Keep
-`debug_per_update=False` for performance; enabling it deliberately adds host
+`log_each_update=False` for performance; enabling it deliberately adds host
 synchronization.
 
 ## Select a policy without test leakage

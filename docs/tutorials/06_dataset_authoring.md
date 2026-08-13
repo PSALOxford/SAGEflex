@@ -148,7 +148,7 @@ FLEXIBLE_LOAD_SCHEMA = ProfileSchema(
 
 FLEXIBLE_LOAD_SPEC = DeviceSpec(
     type_name="flexible_load",
-    # block_cls, state, constraints, and other physical fields omitted here
+    # block_class, state, constraints, and other physical fields omitted here
     profile_schema=FLEXIBLE_LOAD_SCHEMA,
     ...,
 )
@@ -276,7 +276,7 @@ The data package does not decide agent count. The experiment does:
 
 ```python
 data_path = "oxford-homes"  # repository data/oxford-homes
-profile_data = {
+profile_assignments = {
     "assignment": {
         "agents": "sample_with_replacement",
         "devices": {
@@ -329,5 +329,5 @@ remain host-side build work.
 
 The current manifest version is `0.3.0`. A v0.2 dataset must add the correct
 positive integer `time_axis.interval_seconds` and update `schema_version` to
-`0.3.0`. Old Boolean `profile_data.shared` configs must be replaced by the
+`0.3.0`. Old Boolean `profile_assignments.shared` configs must be replaced by the
 three ownership-aware `assignment` sections and an explicit `assignment_seed`.

@@ -192,9 +192,9 @@ research question specifically requires physical state continuity.
 ## Selection and data separation
 
 Training selects a policy from validation records only when the config declares
-`selection_strategy="validation"`, a positive `validation_prop`, and non-empty
+`selection_strategy="validation"`, a positive `validation_fraction`, and non-empty
 `validation_seeds`. `selection.json` records the explicit soft/hard constraint
-regime and its evidence. Soft RL maximizes equal-seed-mean episode return. Hard
+mode and its evidence. Soft RL maximizes equal-seed-mean episode return. Hard
 RL first applies the declared feasibility tolerance to the worst seed, then
 minimizes mean cost; if infeasible, it minimizes violation first. The separate
 `selection_strategy="final"` mode requires no validation split or seeds and

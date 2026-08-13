@@ -10,7 +10,7 @@ import numpy as np
 
 from ...networks.transmission_nr_sparse import (
     TransmissionNRSparse,
-    _resolve_case_bus_idx,
+    _resolve_case_bus_index,
     make_pv_connection_case,
 )
 
@@ -32,7 +32,7 @@ class TransmissionNetworkCore:
 
     case_name: str = struct.field(pytree_node=False, default="case14")
     connection_bus: int = struct.field(pytree_node=False, default=10)
-    connection_bus_idx: int = struct.field(pytree_node=False, default=9)
+    connection_bus_index: int = struct.field(pytree_node=False, default=9)
     base_mva: float = struct.field(pytree_node=False, default=100.0)
     fixed_load_mw: float = struct.field(pytree_node=False, default=0.0)
     distribution_power_scale: float = struct.field(pytree_node=False, default=1.0)
@@ -50,7 +50,7 @@ class TransmissionNetworkCore:
     q_inj_base: chex.Array | None = None
     pv_idx: chex.Array | None = None
     pq_idx: chex.Array | None = None
-    voltage_constraint_idx: chex.Array | None = None
+    voltage_constraint_indices: chex.Array | None = None
     fixed_demand_indices: chex.Array | None = None  # int32 (N_fixed,)
     fixed_p_load_pu: chex.Array | None = None  # float64 (N_fixed,)
     fixed_q_load_pu: chex.Array | None = None  # float64 (N_fixed,)
@@ -68,29 +68,29 @@ class TransmissionNetworkCore:
         line_mva_limit: float | None = None,
     ) -> "TransmissionNetworkCore":
         case = make_pv_connection_case(case_name, connection_bus)
-        connection_bus_idx = _resolve_case_bus_idx(
+        connection_bus_index = _resolve_case_bus_index(
             case, connection_bus, case_name
         )
-        fixed_load_mw = float(case.bus[connection_bus_idx, 2])
+        fixed_load_mw = float(case.bus[connection_bus_index, 2])
         load = np.abs(case.bus[:, 2]) + np.abs(case.bus[:, 3])
-        fixed_demand_indices_np = np.asarray(
+        fixed_demand_indices_host = np.asarray(
             [
                 int(index)
                 for index in np.flatnonzero(load > 0.0)
-                if int(index) != connection_bus_idx
+                if int(index) != connection_bus_index
             ],
             dtype=np.int32,
         )
         fixed_p_load_pu = (
-            case.bus[fixed_demand_indices_np, 2] / case.base_mva
+            case.bus[fixed_demand_indices_host, 2] / case.base_mva
         )
         fixed_q_load_pu = (
-            case.bus[fixed_demand_indices_np, 3] / case.base_mva
+            case.bus[fixed_demand_indices_host, 3] / case.base_mva
         )
         p_inj_generation = np.asarray(case.p_inj).copy()
         q_inj_generation = np.asarray(case.q_inj).copy()
-        p_inj_generation[fixed_demand_indices_np] += fixed_p_load_pu
-        q_inj_generation[fixed_demand_indices_np] += fixed_q_load_pu
+        p_inj_generation[fixed_demand_indices_host] += fixed_p_load_pu
+        q_inj_generation[fixed_demand_indices_host] += fixed_q_load_pu
         if distribution_power_scale is None:
             if distribution_base_p_mw <= 0.0:
                 raise ValueError(
@@ -113,7 +113,7 @@ class TransmissionNetworkCore:
         return cls(
             case_name=case_name,
             connection_bus=connection_bus,
-            connection_bus_idx=connection_bus_idx,
+            connection_bus_index=connection_bus_index,
             base_mva=float(case.base_mva),
             fixed_load_mw=fixed_load_mw,
             distribution_power_scale=float(distribution_power_scale),
@@ -149,11 +149,11 @@ class TransmissionNetworkCore:
             ),
             pv_idx=jax.device_put(jnp.asarray(case.pv_idx, dtype=jnp.int32)),
             pq_idx=jax.device_put(jnp.asarray(case.pq_idx, dtype=jnp.int32)),
-            voltage_constraint_idx=jax.device_put(
+            voltage_constraint_indices=jax.device_put(
                 jnp.asarray(case.pq_idx, dtype=jnp.int32)
             ),
             fixed_demand_indices=jax.device_put(
-                jnp.asarray(fixed_demand_indices_np, dtype=jnp.int32)
+                jnp.asarray(fixed_demand_indices_host, dtype=jnp.int32)
             ),
             fixed_p_load_pu=jax.device_put(
                 jnp.asarray(fixed_p_load_pu, dtype=jnp.float64)
@@ -206,13 +206,13 @@ class TransmissionNetworkCore:
         q_inj = self.q_inj_base.at[self.fixed_demand_indices].add(
             -self.fixed_q_load_pu * fixed_demand_scale
         )
-        p_inj = p_inj.at[self.connection_bus_idx].add(
+        p_inj = p_inj.at[self.connection_bus_index].add(
             self.fixed_load_mw / self.base_mva
         )
-        p_inj = p_inj.at[self.connection_bus_idx].add(
+        p_inj = p_inj.at[self.connection_bus_index].add(
             -feeder_p_mw / self.base_mva
         )
-        voltage_batch, angle_batch, errors = self.solver.solve_batch(
+        voltage_batch, angle_batch, residual_history = self.solver.solve_batch(
             p_inj[jnp.newaxis, :],
             q_inj[jnp.newaxis, :],
             num_iterations=num_iterations,
@@ -224,6 +224,6 @@ class TransmissionNetworkCore:
             bus_voltage_pu=voltage.astype(jnp.float32),
             bus_angle_rad=angle.astype(jnp.float32),
             line_flow_MVA=self._branch_mva(voltage, angle),
-            residual=jnp.asarray(errors[0, -1], dtype=jnp.float32),
+            residual=jnp.asarray(residual_history[0, -1], dtype=jnp.float32),
             iterations=jnp.asarray(num_iterations, dtype=jnp.int32),
         )

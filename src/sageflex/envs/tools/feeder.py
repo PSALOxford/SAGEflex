@@ -44,61 +44,61 @@ AUTO_CAPACITY_SCALERS = {
 }
 
 
-def resolve_capacity_scaler(
-    env_params: Any,
+def resolve_capacity_scale(
+    environment_parameters: Any,
     network_name: str,
     num_controllable_devices: int,
 ) -> Any:
     """Select a tested feeder scale unless the config provides one."""
-    capacity_scaler = env_params.capacity_scaler
-    if capacity_scaler is None:
-        voltage_key = round(float(env_params.v_min), 2)
+    capacity_scale = environment_parameters.capacity_scale
+    if capacity_scale is None:
+        voltage_key = round(float(environment_parameters.v_min), 2)
         device_group = (
             "1000_plus" if num_controllable_devices >= 1000 else "default"
         )
-        capacity_scaler = AUTO_CAPACITY_SCALERS.get(
+        capacity_scale = AUTO_CAPACITY_SCALERS.get(
             (network_name, voltage_key, device_group)
         )
-        if capacity_scaler is None:
-            capacity_scaler = AUTO_CAPACITY_SCALERS.get(
+        if capacity_scale is None:
+            capacity_scale = AUTO_CAPACITY_SCALERS.get(
                 (network_name, voltage_key, "default")
             )
-        if capacity_scaler is None:
+        if capacity_scale is None:
             raise ValueError(
-                "No automatic capacity_scaler for "
+                "No automatic capacity_scale for "
                 f"network_name={network_name!r}, "
-                f"v_min={float(env_params.v_min):.3f}, "
+                f"v_min={float(environment_parameters.v_min):.3f}, "
                 f"num_devices={num_controllable_devices}. Set "
-                "EnvParams(capacity_scaler=...) explicitly."
+                "EnvironmentParameters(capacity_scale=...) explicitly."
             )
-    return env_params.replace(
-        capacity_scaler=require_positive_float(
-            capacity_scaler,
-            "capacity_scaler",
+    return environment_parameters.replace(
+        capacity_scale=require_positive_float(
+            capacity_scale,
+            "capacity_scale",
         )
     )
 
 
-def resolve_distribution_env_params(
+def resolve_distribution_parameters(
     env: GridEnv,
-    env_params: Any,
+    environment_parameters: Any,
     network_name: str,
 ) -> Any:
     """Validate and resolve distribution parameters before device build."""
     from ..networks.distribution import require_distribution_pf_mode
 
-    env_params = env._validate_grid_params(env_params)
-    env_params = env_params.replace(
+    environment_parameters = env._validate_grid_parameters(environment_parameters)
+    environment_parameters = environment_parameters.replace(
         feeder_base_load_scale=require_non_negative_float(
-            env_params.feeder_base_load_scale,
+            environment_parameters.feeder_base_load_scale,
             "feeder_base_load_scale",
         ),
         distribution_pf_mode=require_distribution_pf_mode(
-            env_params.distribution_pf_mode
+            environment_parameters.distribution_pf_mode
         ),
     )
-    return resolve_capacity_scaler(
-        env_params,
+    return resolve_capacity_scale(
+        environment_parameters,
         network_name,
         env.num_controllable_devices,
     )
@@ -106,7 +106,7 @@ def resolve_distribution_env_params(
 
 def require_distribution_network(
     network: Any,
-    env_params: Any,
+    environment_parameters: Any,
 ) -> DistributionNetwork:
     """Require an injected feeder to match recorded experiment parameters."""
     from ..networks.distribution import DistributionNetwork
@@ -117,13 +117,13 @@ def require_distribution_network(
         )
     if (
         network.feeder.feeder_base_load_scale
-        != env_params.feeder_base_load_scale
+        != environment_parameters.feeder_base_load_scale
     ):
         raise ValueError(
             "Injected DistributionNetwork feeder_base_load_scale must match "
             "the environment parameters."
         )
-    if network.distribution_pf_mode != env_params.distribution_pf_mode:
+    if network.distribution_pf_mode != environment_parameters.distribution_pf_mode:
         raise ValueError(
             "Injected DistributionNetwork distribution_pf_mode must match "
             "the environment parameters."
@@ -158,7 +158,7 @@ def voltage_constraint_scale(
             "Maximum two-sided distribution voltage violation",
         )
         observation_denominator = require_normal_float32(
-            max((env.env_params.v_max - env.env_params.v_min) / 2.0, 1.0e-6),
+            max((env.environment_parameters.v_max - env.environment_parameters.v_min) / 2.0, 1.0e-6),
             "distribution voltage observation normalisation",
         )
         observation_numerator = _float32_reduction_bound(
@@ -254,19 +254,19 @@ def validate_feeder_step(
     bus_voltage = measurements.bus_voltage_pu
     # Restrict summaries to valid phases; absent phases are ignored by NaN
     # reductions exactly as in the original feeder implementation.
-    valid_bus_voltage = bus_voltage[network.non_zero_idx]
+    valid_bus_voltage = bus_voltage[network.energised_phase_indices]
     phase_a_voltage = jnp.where(
-        network.non_zero_idx % 3 == 0,
+        network.energised_phase_indices % 3 == 0,
         valid_bus_voltage,
         jnp.nan,
     )
     phase_b_voltage = jnp.where(
-        network.non_zero_idx % 3 == 1,
+        network.energised_phase_indices % 3 == 1,
         valid_bus_voltage,
         jnp.nan,
     )
     phase_c_voltage = jnp.where(
-        network.non_zero_idx % 3 == 2,
+        network.energised_phase_indices % 3 == 2,
         valid_bus_voltage,
         jnp.nan,
     )

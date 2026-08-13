@@ -26,12 +26,12 @@ def _config_file(tmp_path: Path, create_verified_data_package) -> Path:
     path = tmp_path / "resume_config.py"
     path.write_text(
         BASE_CONFIG.read_text(encoding="utf-8")
-        + "\nconfig['num_primal_steps'] = 4\n"
-        + "config['chunk_updates'] = 2\n"
-        + "config['checkpoint_every_chunks'] = 1\n"
-        + "config['validation_prop'] = 0.0\n"
+        + "\nconfig['training_updates'] = 4\n"
+        + "config['updates_per_chunk'] = 2\n"
+        + "config['checkpoint_interval_chunks'] = 1\n"
+        + "config['validation_fraction'] = 0.0\n"
         + "config['data_path'] = 'profiles'\n"
-        + f"config['run_root'] = {str(tmp_path / 'runs')!r}\n",
+        + f"config['runs_directory'] = {str(tmp_path / 'runs')!r}\n",
         encoding="utf-8",
     )
     create_verified_data_package(
@@ -47,9 +47,9 @@ def _validation_config_file(tmp_path: Path, create_verified_data_package) -> Pat
     with path.open("a", encoding="utf-8") as stream:
         stream.write(
             "config['selection_strategy'] = 'validation'\n"
-            "config['validation_prop'] = 0.25\n"
+            "config['validation_fraction'] = 0.25\n"
             "config['validation_seeds'] = (3, 7)\n"
-            "config['validation_every_chunks'] = 1\n"
+            "config['validation_interval_chunks'] = 1\n"
         )
     return path
 
@@ -86,12 +86,12 @@ def test_interrupted_resume_matches_uninterrupted_run(
     config = load_config(str(config_path))
     uninterrupted = training.run_training(config)
 
-    completed_bytes = _bundle_bytes(uninterrupted.run_dir)
+    completed_bytes = _bundle_bytes(uninterrupted.run_directory)
     with pytest.raises(ValueError, match="already completed; nothing to resume"):
-        training.run_training(config, resume_from=uninterrupted.run_dir)
-    assert _bundle_bytes(uninterrupted.run_dir) == completed_bytes
+        training.run_training(config, resume_from=uninterrupted.run_directory)
+    assert _bundle_bytes(uninterrupted.run_directory) == completed_bytes
 
-    original = training._learn_updates
+    original = training._run_training_updates
     chunk_calls = 0
 
     def interrupt_second_chunk(*args, **kwargs):
@@ -103,41 +103,43 @@ def test_interrupted_resume_matches_uninterrupted_run(
             return learner_state, iterator, [], (), True
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(training, "_learn_updates", interrupt_second_chunk)
+    monkeypatch.setattr(
+        training, "_run_training_updates", interrupt_second_chunk
+    )
     interrupted = training.run_training(config)
     assert interrupted.interrupted
     assert interrupted.completed_updates == 2
 
-    monkeypatch.setattr(training, "_learn_updates", original)
+    monkeypatch.setattr(training, "_run_training_updates", original)
     resumed = training.run_training(
         config,
-        resume_from=interrupted.run_dir,
+        resume_from=interrupted.run_directory,
     )
 
     assert not resumed.interrupted
     assert resumed.completed_updates == uninterrupted.completed_updates == 4
     assert (
-        RunBundle.open(resumed.run_dir).identity
-        == RunBundle.open(uninterrupted.run_dir).identity
+        RunBundle.open(resumed.run_directory).identity
+        == RunBundle.open(uninterrupted.run_directory).identity
     )
-    assert _scientific_metrics(resumed.run_dir) == _scientific_metrics(
-        uninterrupted.run_dir
+    assert _scientific_metrics(resumed.run_directory) == _scientific_metrics(
+        uninterrupted.run_directory
     )
-    assert (resumed.run_dir / "policies" / "final.msgpack").read_bytes() == (
-        uninterrupted.run_dir / "policies" / "final.msgpack"
+    assert (resumed.run_directory / "policies" / "final.msgpack").read_bytes() == (
+        uninterrupted.run_directory / "policies" / "final.msgpack"
     ).read_bytes()
     assert (
-        resumed.run_dir / "checkpoints" / "resume_00000004.msgpack"
+        resumed.run_directory / "checkpoints" / "resume_00000004.msgpack"
     ).read_bytes() == (
-        uninterrupted.run_dir / "checkpoints" / "resume_00000004.msgpack"
+        uninterrupted.run_directory / "checkpoints" / "resume_00000004.msgpack"
     ).read_bytes()
-    assert json.loads((resumed.run_dir / "selection.json").read_text()) == (
-        json.loads((uninterrupted.run_dir / "selection.json").read_text())
+    assert json.loads((resumed.run_directory / "selection.json").read_text()) == (
+        json.loads((uninterrupted.run_directory / "selection.json").read_text())
     )
 
     config_path.unlink()
     evaluation = run_evaluation(
-        uninterrupted.run_dir,
+        uninterrupted.run_directory,
         evaluation_seeds=(5,),
         max_episodes=1,
     )
@@ -186,7 +188,7 @@ def test_checkpoint_failure_becomes_history_after_successful_resume(
     monkeypatch.setattr(training, "_save_resume_checkpoint", original_save)
     resumed = training.run_training(config, resume_from=failed_run)
     completed_details = json.loads(
-        (resumed.run_dir / "metadata.json").read_text(encoding="utf-8")
+        (resumed.run_directory / "metadata.json").read_text(encoding="utf-8")
     )["details"]
 
     assert completed_details["status"] == "completed"
@@ -269,13 +271,13 @@ def test_validation_publication_failure_resumes_without_repeating_update_zero(
     assert resumed_evaluations == 2
     resumed_update_zero = tuple(
         record
-        for record in read_metrics(resumed.run_dir / "metrics.jsonl")
+        for record in read_metrics(resumed.run_directory / "metrics.jsonl")
         if record.split == "validation" and record.step == 0
     )
     assert resumed_update_zero == tuple(failed_validation)
 
-    resumed_metrics = _scientific_metrics(resumed.run_dir)
-    uninterrupted_metrics = _scientific_metrics(uninterrupted.run_dir)
+    resumed_metrics = _scientific_metrics(resumed.run_directory)
+    uninterrupted_metrics = _scientific_metrics(uninterrupted.run_directory)
     assert len(resumed_metrics) == len(uninterrupted_metrics)
     for resumed_record, uninterrupted_record in zip(
         resumed_metrics,
@@ -292,10 +294,10 @@ def test_validation_publication_failure_resumes_without_repeating_update_zero(
         )
 
     resumed_selection = json.loads(
-        (resumed.run_dir / "selection.json").read_text()
+        (resumed.run_directory / "selection.json").read_text()
     )
     uninterrupted_selection = json.loads(
-        (uninterrupted.run_dir / "selection.json").read_text()
+        (uninterrupted.run_directory / "selection.json").read_text()
     )
     resumed_score = resumed_selection.pop("score")
     uninterrupted_score = uninterrupted_selection.pop("score")

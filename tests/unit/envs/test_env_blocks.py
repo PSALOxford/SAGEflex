@@ -77,7 +77,7 @@ def make_state(
         t=jnp.asarray(t, dtype=jnp.int32),
         soc=soc,
         indoor_temp=indoor_temp,
-        gen_p_prev=gen_p,
+        previous_generator_power=gen_p,
         profile_values=freeze(
             {
                 "agent": {
@@ -133,7 +133,7 @@ def make_battery(
         },
         dt=dt,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
 
@@ -150,7 +150,7 @@ def make_heat_pump(
         },
         dt=dt,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
 
@@ -165,7 +165,7 @@ def make_gen(p_min=0.0, p_max=10.0, ramp_up=0.1, ramp_down=0.1, dt=1.0) -> Block
         },
         dt=dt,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
 
@@ -187,7 +187,7 @@ def test_nonlinear_efficiency_avoids_endpoint_cancellation() -> None:
             "capacity": 1.0,
             "max_power": 1.0e-12,
             "end_soc_target": 0.5,
-            "nonlinear_eff_mode": True,
+            "use_nonlinear_efficiency": True,
             "eta_0_dis": 7.457653,
             "eta_1_dis": 2.9992456e-10,
             "k_dis": 2.3435726e-37,
@@ -199,7 +199,7 @@ def test_nonlinear_efficiency_avoids_endpoint_cancellation() -> None:
         },
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = jax.jit(battery.step)(
@@ -257,13 +257,13 @@ def test_battery_rejects_numerically_unstable_efficiencies(
 ) -> None:
     config = {field: value}
     if field.startswith("eta_"):
-        config["nonlinear_eff_mode"] = True
+        config["use_nonlinear_efficiency"] = True
     with pytest.raises(ValueError, match="normal .*float32"):
         BlockBattery.from_config(
             config,
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -272,14 +272,14 @@ def test_battery_rejects_numerically_unstable_efficiencies(
     "config",
     (
         {
-            "nonlinear_eff_mode": False,
+            "use_nonlinear_efficiency": False,
             "eta_0_chg": 1.0e-37,
             "eta_1_chg": 1.0e-37,
             "eta_0_dis": 1.0e-37,
             "eta_1_dis": 1.0e-37,
         },
         {
-            "nonlinear_eff_mode": True,
+            "use_nonlinear_efficiency": True,
             "charge_eff": 2.0e-38,
             "discharge_eff": 2.0e-38,
         },
@@ -292,13 +292,13 @@ def test_battery_validates_only_the_active_efficiency_model(
         config,
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = battery.step(
         make_state(soc=[5.0]),
         jnp.asarray([-1.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -317,7 +317,7 @@ def test_battery_rejects_one_step_state_overflow() -> None:
             },
             dt=1.0,
             episode_length=1,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -334,7 +334,7 @@ def test_unclipped_battery_rejects_horizon_state_overflow() -> None:
             },
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -349,7 +349,7 @@ def test_battery_rejects_unstable_terminal_normalisation() -> None:
             },
             dt=1.0,
             episode_length=1,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -368,13 +368,13 @@ def test_battery_accepted_numeric_boundary_has_finite_outputs(
         },
         dt=0.25,
         episode_length=2,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = battery.step(
         make_state(t=1, soc=[1.0e30]),
         jnp.asarray([1.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -394,13 +394,13 @@ def test_clipped_battery_power_avoids_large_soc_cancellation() -> None:
         },
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = battery.step(
         make_state(soc=[99_999_992.0]),
         jnp.asarray([1.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -421,13 +421,13 @@ def test_unclipped_battery_power_avoids_state_difference_cancellation() -> None:
         },
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = battery.step(
         make_state(soc=[5.0e29]),
         jnp.asarray([1.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -449,13 +449,13 @@ def test_clipped_battery_recovered_power_never_exceeds_command() -> None:
         },
         dt=float(np.float32(13_944_580_000_000.0)),
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = battery.step(
         make_state(soc=[0.0]),
         jnp.asarray([1.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -470,7 +470,7 @@ def test_battery_full_charge_and_discharge_remain_finite(
     config = {
         "charge_eff": 1.0e-4,
         "discharge_eff": 1.0e-4,
-        "nonlinear_eff_mode": nonlinear,
+        "use_nonlinear_efficiency": nonlinear,
         "eta_0_chg": 10.0,
         "eta_1_chg": 10.0,
         "eta_0_dis": 10.0,
@@ -482,7 +482,7 @@ def test_battery_full_charge_and_discharge_remain_finite(
         config,
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     state = make_state(soc=[5.0])
@@ -491,7 +491,7 @@ def test_battery_full_charge_and_discharge_remain_finite(
         result = battery.step(
             state,
             jnp.asarray([action], dtype=jnp.float32),
-            bat_idx=0,
+            device_index=0,
             profile_values=EMPTY_PROFILE_VALUES,
         )
         assert all(
@@ -544,7 +544,7 @@ def test_battery_charging_increases_soc():
     state = make_state(soc=[init_soc])
     action = jnp.array([1.0])  # full charge
 
-    result = bat.step(state, action, bat_idx=0, profile_values=EMPTY_PROFILE_VALUES)
+    result = bat.step(state, action, device_index=0, profile_values=EMPTY_PROFILE_VALUES)
 
     expected_soc = init_soc + max_power * 0.95 * dt
     np.testing.assert_allclose(float(result.next_phys_state), expected_soc, atol=1e-4)
@@ -558,7 +558,7 @@ def test_battery_discharging_decreases_soc():
     state = make_state(soc=[init_soc])
     action = jnp.array([-1.0])  # full discharge
 
-    result = bat.step(state, action, bat_idx=0, profile_values=EMPTY_PROFILE_VALUES)
+    result = bat.step(state, action, device_index=0, profile_values=EMPTY_PROFILE_VALUES)
 
     assert float(result.next_phys_state) < init_soc
     assert float(result.net_load_contrib) < 0.0
@@ -573,7 +573,7 @@ def test_battery_soc_clamped_within_bounds():
     result_over = bat.step(
         state_full,
         jnp.array([1.0]),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     assert float(result_over.next_phys_state) <= 10.0 + 1e-5
@@ -583,7 +583,7 @@ def test_battery_soc_clamped_within_bounds():
     result_under = bat.step(
         state_empty,
         jnp.array([-1.0]),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     assert float(result_under.next_phys_state) >= -1e-5
@@ -601,13 +601,13 @@ def test_battery_terminal_constraint_fires_only_on_done():
     result_mid = bat.step(
         state_mid,
         action,
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     result_done = bat.step(
         state_done,
         action,
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -629,21 +629,21 @@ def test_device_horizon_remains_an_exact_static_integer() -> None:
         {},
         dt=1.0,
         episode_length=horizon,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     heat_pump = BlockHeatPump.from_config(
         {},
         dt=1.0,
         episode_length=horizon,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     generator = BlockGen.from_config(
         {},
         dt=1.0,
         episode_length=horizon,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
 
@@ -654,13 +654,13 @@ def test_device_horizon_remains_an_exact_static_integer() -> None:
     before_terminal = battery.step(
         make_state(t=horizon - 2, soc=[0.0]),
         jnp.asarray([0.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     terminal = battery.step(
         make_state(t=horizon - 1, soc=[0.0]),
         jnp.asarray([0.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     assert float(before_terminal.raw_end_soc_margin) == 0.0
@@ -678,13 +678,13 @@ def test_battery_discharge_produces_negative_net_load_contrib():
     result_idle = bat.step(
         state,
         jnp.array([0.0]),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     result_discharge = bat.step(
         state,
         jnp.array([-1.0]),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -702,7 +702,7 @@ def test_battery_contribution_excludes_household_baseline():
     result = bat.step(
         state,
         jnp.asarray([0.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -729,7 +729,7 @@ def test_heatpump_from_config_rejects_obsolete_penalty_keys(legacy_key):
             {legacy_key: 2.0},
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -750,7 +750,7 @@ def test_heatpump_rejects_unstable_derived_rc_scaling(
             {"p_rated": p_rated, "p_rated_ref": p_rated_ref},
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -761,7 +761,7 @@ def test_heatpump_rejects_unstable_discrete_rc_coefficient() -> None:
             {"r_th": 1.2e-38},
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -771,7 +771,7 @@ def test_unclipped_heatpump_horizon_remains_finite_at_profile_extremes() -> None
         {"device_safe_clipping": False, "deadband": 2.0},
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     actions = jnp.where(
@@ -819,7 +819,7 @@ def test_clipped_heatpump_violation_bounds_cover_float32_cancellation() -> None:
         },
         dt=1.0,
         episode_length=91,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     _, lower, _, _ = heat_pump.initial_state_bounds()
@@ -854,7 +854,7 @@ def test_unclipped_heatpump_violation_bounds_cover_compiled_recurrence() -> None
         },
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     _, lower, _, _ = heat_pump.initial_state_bounds()
@@ -900,7 +900,7 @@ def test_heatpump_rejects_terminal_temperature_overflow() -> None:
             },
             dt=1.0,
             episode_length=1,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -915,7 +915,7 @@ def test_heatpump_local_cost_is_linear_in_power() -> None:
         },
         dt=1.0,
         episode_length=1,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = heat_pump.step_temperature(
@@ -934,7 +934,7 @@ def test_heatpump_rejects_unstable_step_margin_normalisation() -> None:
             {"deadband": np.finfo(np.float32).tiny},
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -947,7 +947,7 @@ def test_heatpump_accepted_modes_have_finite_outputs(
         {"device_safe_clipping": device_safe_clipping, "deadband": 2.0},
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = heat_pump.step_temperature(
@@ -965,7 +965,7 @@ def test_clipped_heatpump_never_turns_passive_overheating_into_cooling() -> None
         {"device_safe_clipping": True, "deadband": 2.0},
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     outdoor_temperatures = jnp.asarray([-100.0, 100.0], dtype=jnp.float32)
@@ -1026,7 +1026,7 @@ def test_clipped_heatpump_rejects_distinct_comfort_endpoint_underbound() -> None
             },
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -1047,13 +1047,13 @@ def test_heatpump_rejects_unclipped_temperature_overflow() -> None:
             },
             dt=1.0,
             episode_length=1,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
 
 @pytest.mark.parametrize(
-    ("block_cls", "config"),
+    ("block_class", "config"),
     (
         (
             BlockNonControllableDemand,
@@ -1069,15 +1069,15 @@ def test_heatpump_rejects_unclipped_temperature_overflow() -> None:
     ),
 )
 def test_builtin_device_parsers_reject_unknown_keys(
-    block_cls: type,
+    block_class: type,
     config: dict[str, object],
 ) -> None:
     with pytest.raises(ValueError, match="unknown keys"):
-        block_cls.from_config(
+        block_class.from_config(
             config,
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -1088,7 +1088,7 @@ def test_device_safe_clipping_requires_a_boolean() -> None:
             {"device_safe_clipping": "real"},
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -1103,7 +1103,7 @@ def test_heatpump_heating_raises_temperature():
     result = hp.step(
         state,
         action,
-        hp_idx=0,
+        device_index=0,
         profile_values=_heat_pump_profile(state),
     )
 
@@ -1158,7 +1158,7 @@ def test_heatpump_actual_power_nonnegative():
         result = hp.step(
             state,
             jnp.array([action_val]),
-            hp_idx=0,
+            device_index=0,
             profile_values=_heat_pump_profile(state),
         )
         assert float(result.actual_power) >= -1e-5, (
@@ -1179,7 +1179,7 @@ def test_heatpump_contribution_excludes_household_baseline():
     result = hp.step(
         state,
         jnp.asarray([-1.0], dtype=jnp.float32),
-        hp_idx=0,
+        device_index=0,
         profile_values=_heat_pump_profile(state),
     )
 
@@ -1203,7 +1203,7 @@ def test_generator_rejects_unstable_ramp_normalisation() -> None:
             },
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -1221,7 +1221,7 @@ def test_generator_precomputed_ramp_normalisation_avoids_xla_underflow() -> None
         },
         dt=float(np.float32(648.19617)),
         episode_length=65801,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     state = make_state(gen_p=[0.0])
@@ -1230,14 +1230,14 @@ def test_generator_precomputed_ramp_normalisation_avoids_xla_underflow() -> None
     eager = generator.step(
         state,
         action,
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     compiled = jax.jit(
         lambda: generator.step(
             state,
             action,
-            gen_idx=0,
+            device_index=0,
             profile_values=EMPTY_PROFILE_VALUES,
         )
     )()
@@ -1264,7 +1264,7 @@ def test_generator_ramp_bound_covers_gpu_fast_division() -> None:
         },
         dt=float(np.float32(0.0010481871)),
         episode_length=10703,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     state = make_state(gen_p=[0.0])
@@ -1274,7 +1274,7 @@ def test_generator_ramp_bound_covers_gpu_fast_division() -> None:
         lambda: generator.step(
             state,
             action,
-            gen_idx=0,
+            device_index=0,
             profile_values=EMPTY_PROFILE_VALUES,
         )
     )()
@@ -1297,13 +1297,13 @@ def test_generator_stable_cost_avoids_irrelevant_square_overflow() -> None:
         },
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = generator.step(
         make_state(gen_p=[0.0]),
         jnp.asarray([1.0], dtype=jnp.float32),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -1319,7 +1319,7 @@ def test_generator_rejects_overflowing_maximum_fuel_cost() -> None:
             {"p_max": 1.0e20, "cost_coeff_linear": 1.0e20},
             dt=1.0,
             episode_length=24,
-            capacity_scaler=1.0,
+            capacity_scale=1.0,
             default_action_type="continuous",
         )
 
@@ -1336,13 +1336,13 @@ def test_generator_stable_cost_scales_large_coefficients_before_adding() -> None
         },
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = generator.step(
         make_state(gen_p=[0.0]),
         jnp.asarray([1.0], dtype=jnp.float32),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -1364,13 +1364,13 @@ def test_generator_decode_preserves_float32_power_endpoint() -> None:
         },
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = generator.step(
         make_state(gen_p=[p_min]),
         jnp.asarray([1.0], dtype=jnp.float32),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -1391,7 +1391,7 @@ def test_generator_cost_bound_covers_batched_xla_rounding() -> None:
         },
         dt=1.0,
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     batched_generators = jax.tree.map(
@@ -1407,7 +1407,7 @@ def test_generator_cost_bound_covers_batched_xla_rounding() -> None:
             lambda block: block.step(
                 state,
                 action,
-                gen_idx=0,
+                device_index=0,
                 profile_values=EMPTY_PROFILE_VALUES,
             ).raw_cost
         )
@@ -1430,7 +1430,7 @@ def test_generator_cost_bound_covers_gpu_fast_division_endpoint() -> None:
         },
         dt=float(np.float32(0.35889065)),
         episode_length=24,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     state = make_state(gen_p=[0.0])
@@ -1440,7 +1440,7 @@ def test_generator_cost_bound_covers_gpu_fast_division_endpoint() -> None:
         lambda: generator.step(
             state,
             action,
-            gen_idx=0,
+            device_index=0,
             profile_values=EMPTY_PROFILE_VALUES,
         ).raw_cost
     )()
@@ -1461,13 +1461,13 @@ def test_generator_scales_cost_terms_by_timestep_before_adding() -> None:
         },
         dt=0.1,
         episode_length=1,
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
         default_action_type="continuous",
     )
     result = generator.step(
         make_state(gen_p=[0.0]),
         jnp.asarray([1.0], dtype=jnp.float32),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -1487,7 +1487,7 @@ def test_gen_ramp_limits_output_change():
     result = gen.step(
         state,
         action,
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -1506,13 +1506,13 @@ def test_gen_ramp_violation_penalizes_reward():
     result_limited = gen_limited.step(
         state,
         action,
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     result_free = gen_free.step(
         state,
         action,
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -1531,13 +1531,13 @@ def test_gen_output_clipped_to_pmin_pmax():
     result_max = gen.step(
         state,
         jnp.array([1.0]),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     result_min = gen.step(
         state,
         jnp.array([-1.0]),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -1553,7 +1553,7 @@ def test_gen_contribution_excludes_household_baseline():
     result = gen.step(
         state,
         jnp.asarray([-1.0], dtype=jnp.float32),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
 
@@ -1567,7 +1567,7 @@ def test_signed_margins_preserve_block_physics_costs_and_constraints():
     battery_result = battery.step(
         battery_state,
         jnp.asarray([1.0], dtype=jnp.float32),
-        bat_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     battery_unclipped_soc = 9.5 + 5.0 * battery.charge_eff * battery.dt
@@ -1654,7 +1654,7 @@ def test_signed_margins_preserve_block_physics_costs_and_constraints():
     generator_result = generator.step(
         generator_state,
         jnp.asarray([1.0], dtype=jnp.float32),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     target_power = generator.decode_action(jnp.asarray([1.0], dtype=jnp.float32))
@@ -1685,7 +1685,7 @@ def test_signed_margins_preserve_block_physics_costs_and_constraints():
     unclipped_result = unclipped_generator.step(
         generator_state,
         jnp.asarray([1.0], dtype=jnp.float32),
-        gen_idx=0,
+        device_index=0,
         profile_values=EMPTY_PROFILE_VALUES,
     )
     np.testing.assert_allclose(unclipped_result.next_phys_state, target_power)

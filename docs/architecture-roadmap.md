@@ -40,7 +40,7 @@ flowchart LR
     G --> X
     X --> A[Training Learner]
     R --> P[Load evaluation Policy]
-    X -->|EnvMetadata| P
+    X -->|EnvironmentMetadata| P
     X --> K[EnvState + TimeStep kernel]
     B --> E[Concrete GridEnv environment]
     E --> K
@@ -264,7 +264,7 @@ Approximate current sizes include:
 
 - `env_base.py`: 1,950 lines;
 - `env_blocks.py`: 1,350 lines;
-- `profile_data.py`: 1,250 lines;
+- `profile_assignments.py`: 1,250 lines;
 - `rollout_viz_tools.py`: 1,040 lines;
 - IPPO and primal-dual trainers: roughly 840 and 960 lines.
 
@@ -443,8 +443,8 @@ The top-level package should expose a deliberately small surface:
 import sageflex
 
 config = sageflex.load_config("conf/hems/ippo.py")
-result = sageflex.train(config)
-report = sageflex.evaluate(result.run_dir)
+training_result = sageflex.train(config)
+evaluation_report = sageflex.evaluate(training_result.run_directory)
 ```
 
 Environment-only research should remain equally direct:
@@ -455,18 +455,18 @@ import sageflex
 
 config = sageflex.load_config("conf/hems/ippo.py")
 with sageflex.build_experiment(config, purpose="evaluation") as runtime:
-    episode = runtime.scenarios.get(split="test", index=0)
+    episode = runtime.episode_provider.get_episode(split="test", index=0)
 
-    state, timestep = runtime.env.reset(
+    state, timestep = runtime.environment.reset(
         jax.random.PRNGKey(0),
-        runtime.env_params,
+        runtime.environment_parameters,
         episode.step(0),
     )
     # timestep.observations: dict[str, float32[O_agent]]
 
-    next_state, next_timestep = runtime.env.step(
+    next_state, next_timestep = runtime.environment.step(
         jax.random.PRNGKey(1),
-        runtime.env_params,
+        runtime.environment_parameters,
         state,
         actions,
         episode.step(1),
@@ -789,33 +789,33 @@ dispatch inside each compiled step.
 Keep algorithm implementations self-contained and readable. Do not force IPPO,
 MAPPO, and primal-dual learning into a deep class hierarchy.
 
-Each algorithm module or small package should expose one static entry and one
+Each algorithm module or small package should expose one static definition and one
 compiled learner bundle:
 
 ```python
 @dataclass(frozen=True)
-class AlgorithmEntry:
+class AlgorithmDefinition:
     name: str
-    config_type: type
+    config_class: type
     capabilities: AlgorithmCapabilities
-    build: Callable[[ResolvedExperiment, Env], Learner]
-    load_policy: Callable[[PolicyArtifact, EnvMetadata], Policy]
+    build_learner: Callable[[TrainingConfig, SAGEflexEnv], Learner]
+    load_policy: Callable[[PolicyArtifact, EnvironmentMetadata], Policy]
 
 @dataclass(frozen=True)
 class Learner:
-    init: Callable[[PRNGKey], LearnerState]
-    learn_chunk: Callable[
+    initialize: Callable[[PRNGKey], LearnerState]
+    update: Callable[
         [LearnerState, EpisodeBatch],
-        tuple[LearnerState, TrainMetrics],
+        tuple[LearnerState, TrainingMetrics],
     ]
-    make_policy: Callable[[LearnerState], Policy]
+    build_policy: Callable[[LearnerState], Policy]
 
 class Policy(Protocol):
     def initial_state(self, batch_shape: tuple[int, ...]) -> PolicyState: ...
     def prepare_episode(
         self,
         policy_state,
-        context: ControllerContext,
+        context: PolicyEpisodeContext,
     ) -> PolicyState: ...
     def reset(
         self,
@@ -829,16 +829,16 @@ class Policy(Protocol):
         key,
         *,
         deterministic: bool,
-    ) -> tuple[AgentActions, PolicyState, PolicyInfo]: ...
+    ) -> tuple[AgentActions, PolicyState, PolicyDiagnostics]: ...
 ```
 
-`learn_chunk` is JIT-compiled and uses `scan`/`vmap` internally for rollout,
+`update` is JIT-compiled and uses `scan`/`vmap` internally for rollout,
 advantage calculation, minibatches, and updates. The Python runner stays
 between chunks so it can checkpoint, evaluate, report progress, and stop
 cleanly without compiling an entire long experiment as one opaque call.
 
 A loaded `Policy` owns its parameters and is built against saved
-`EnvMetadata`, including deterministic agent order and heterogeneous action
+`EnvironmentMetadata`, including deterministic agent order and heterogeneous action
 specs. `initial_state` returns an empty pytree for feed-forward actors and the
 real recurrent carry otherwise. `prepare_episode` is a no-op for ordinary
 reactive policies; rule, day-ahead, or MPC controllers may consume only the
@@ -846,7 +846,7 @@ information set declared by the benchmark, such as a fixed forecast horizon.
 `reset` applies an explicit vectorized episode start mask before action
 selection. `AgentActions` matches the environment's
 public name-keyed action contract; a static adapter stacks it before compiled
-environment execution. `PolicyInfo` is a declared small pytree, not an arbitrary
+environment execution. `PolicyDiagnostics` is a declared small pytree, not an arbitrary
 logging dictionary.
 
 The evaluator owns RNG progression and passes one consumed key per `act` call;
@@ -854,18 +854,18 @@ the policy has no hidden RNG state. Deterministic versus stochastic action
 selection is explicit. The timestep exposes the single global observation for
 algorithms that declare a centralized actor input, while ordinary decentralized
 actors consume only their local observation. Evaluation therefore loads the
-policy through the saved algorithm entry instead of reconstructing
+policy through the saved algorithm definition instead of reconstructing
 algorithm-specific networks in `test.py`.
 
 `PolicyArtifact` is the inference-only schema under `policies/`; it is not the
 resumable learner checkpoint schema. Restoring a resume checkpoint first
-rebuilds the algorithm's `LearnerState`, after which `Learner.make_policy`
+rebuilds the algorithm's `LearnerState`, after which `Learner.build_policy`
 creates or exports the policy. The evaluator never guesses which checkpoint
 kind it was given.
 
 `AlgorithmCapabilities` declares supported observation/action shape families,
-centralized inputs, recurrence, and discrete/continuous control. `build` checks
-those claims against `EnvMetadata` before JIT compilation and reports every
+centralized inputs, recurrence, and discrete/continuous control. `build_learner` checks
+those claims against `EnvironmentMetadata` before JIT compilation and reports every
 offending agent and exact shape. Bundled algorithms that currently require
 homogeneous agent observation/action dimensions must say so explicitly rather
 than failing later during stacking or tracing.
@@ -882,7 +882,7 @@ ALGORITHMS = {
 ```
 
 This is not a third-party plugin system. Local research code can pass an
-`AlgorithmEntry` directly without registration.
+`AlgorithmDefinition` directly without registration.
 
 Shared utilities should be limited to exact execution layouts, masking,
 time-indexing, distributions, checkpoint encoding, and standard metric types.
@@ -1041,7 +1041,8 @@ seed discipline; the runner merely uses that contract:
 - test episodes are used only for the final report, never for checkpoint or
   hyperparameter selection;
 - independently trained policy seeds, environment/action-sampling evaluation
-  seeds, data-split seeds, and concrete episode IDs are separate named fields.
+  seeds, training-episode order seeds, and concrete episode IDs are separate
+  named fields.
 
 When no validation split is configured, the runner reports the final training
 checkpoint or a training-only selection rule; it must not substitute the test
@@ -1115,7 +1116,7 @@ are authoritative and training must work without a network account.
 A sweep is a thin orchestration layer over ordinary experiments, not a second
 trainer or config system. `SweepSpec` references one base `ExperimentConfig`,
 declares a small search space of explicit config paths, training seeds, a
-search strategy, resource limits, the explicit soft/hard constraint regime,
+search strategy, resource limits, the explicit soft/hard constraint mode,
 its cross-seed aggregation rule, and the minimum successful seed count. Every child
 run resolves through `build_experiment`, runs through the common runner, and
 produces a normal self-contained run directory.
@@ -1128,7 +1129,7 @@ sweep = SweepSpec(
         "algorithm.entropy_coefficient": Choice([0.0, 0.01, 0.03]),
     },
     train_seeds=[0, 1, 2],
-    constraint_regime="soft",
+    constraint_mode="soft",
     feasibility_tolerance=None,
     seed_aggregation="mean",
 )
@@ -1189,7 +1190,7 @@ reason, and failures. Resuming a sweep must not silently rerun completed child
 runs or change the search sequence. An identity change rejects resume and
 requires a new sweep.
 
-Weights & Biases is an optional logging sink, never the authoritative run
+Weights & Biases is an optional tracker, never the authoritative run
 store. The supported modes are explicit: `disabled`, `online`, and `offline`.
 Online/offline logging mirrors run and sweep IDs, resolved config, chunk-level
 metrics, validation summaries, and selected small artifacts. It does not upload
@@ -1237,7 +1238,7 @@ The standard report should include:
 
 Every controller result records its information access: current observation
 only, a specified forecast horizon/provenance, or full-episode oracle. The
-evaluator constructs a filtered `ControllerContext` at episode start and never
+evaluator constructs a filtered `PolicyEpisodeContext` at episode start and never
 hands a causal learned policy hidden future data. Oracle results are labelled as
 bounds and are not presented as information-matched policy comparisons.
 
@@ -1264,7 +1265,7 @@ cache_key                         cheap local cache-reuse identity
 splits                            named train/validation/test episode IDs
 get(split, index)                 -> Episode with source/time metadata
 batches(split, batch_size, seed, shuffle, repeat)
-                                  -> ScenarioIterator[EpisodeBatch]
+                                  -> EpisodeBatchIterator[EpisodeBatch]
 contiguous(split, start, count)   -> EpisodeBatch or explicit error
 close()                           -> release mmap/iterator resources
 ```
@@ -1285,7 +1286,7 @@ grouping until a new iterator is created. Each yielded object is one complete
 `float32 (B, P_group, T)` compact batch, and `close` deterministically releases
 provider resources.
 
-`ScenarioIterator.snapshot()` returns the frozen episode order, cursor, repeat
+`EpisodeBatchIterator.snapshot()` returns the frozen episode order, cursor, repeat
 count, and RNG metadata required for exact training resume; restoring that
 snapshot must yield the same next batch. This state lives in the lightweight ID
 schedule wrapper rather than attempting to serialize Grain worker threads.
@@ -1394,12 +1395,12 @@ reason or a boundary fix.
 | New scalar-action controllable device | one device module/catalog entry, action/constraint metadata, tests/docs | runner, each network environment, each trainer |
 | First new action shape (for example inverter P/Q) | action-layout ADR/prototype plus affected policy contract and tests | no claim of zero core changes until the new contract is accepted |
 | New network block | one network module, one explicit mapping entry, contract tests | devices, algorithms, data loader |
-| New algorithm | one algorithm module/package, one mapping entry, tests/docs | train CLI, evaluator, artifact naming |
+| New algorithm | one algorithm module/package, one definition in the built-in mapping, tests/docs | train CLI, evaluator, artifact naming |
 | New differentiable algorithm | one algorithm module/package plus declared derivative requirements and tests | environment core when an existing certified capability suffices |
 | Certify an additional environment/network | capability report plus gradient/numerical/failure tests | unrelated algorithms, data loader, runner |
 | New dataset | manifest plus CSV source files; NPY remains generated cache | Python runtime code when existing signals suffice |
 | New visualization | one visualization module consuming standard telemetry | environment hot path, algorithms |
-| New sweep strategy or tracking sink | one orchestration/logging adapter plus artifact tests | learners, environment hot path, evaluation semantics |
+| New sweep strategy or tracker | one orchestration/logging adapter plus artifact tests | learners, environment hot path, evaluation semantics |
 
 ## Proposed package shape
 
@@ -1439,7 +1440,7 @@ src/sageflex/
     types.py
 
   algorithms/
-    api.py                    AlgorithmEntry, Policy, TrainResult
+    api.py                    AlgorithmDefinition, Policy, TrainingResult
     registry.py               explicit static mapping
     common.py                 only truly shared math/utilities
     ippo.py
@@ -1549,7 +1550,7 @@ reference machine; the forbidden-dependency test remains the hard gate.
 Deliverables:
 
 1. Replace root filesystem scanning with explicit, minimal exports.
-2. Consolidate the two environment factories into `make_env` and one static
+2. Consolidate the two environment factories into `build_environment` and one static
    mapping.
 3. Remove decorator side effects from built-in environment registration.
 4. Add the installable `sageflex train` and `sageflex evaluate` commands while
@@ -1626,7 +1627,7 @@ the separate Phase 2 incremental comparison.
 
 Deliverables:
 
-1. Stabilize the catalog entry contract around existing exact-size batches.
+1. Stabilize the catalog definition contract around existing exact-size batches.
 2. Run a separate state-layout ADR/spike with real novel-state devices. Keep the
    current `(D,)` arrays unless the prototype justifies and benchmarks a
    replacement; this is not a prerequisite for the remaining Phase 3 work.
@@ -1669,7 +1670,7 @@ Acceptance:
 
 **Status:** complete and independently reviewed on 2026-08-01. IPPO,
 primal-dual MARL, and the certified direct-gradient HEMS example now implement
-one static `AlgorithmEntry`/`Learner`/`Policy` boundary; config loading,
+one static `AlgorithmDefinition`/`Learner`/`Policy` boundary; config loading,
 training, and evaluation contain no algorithm-name branches. Two-update A/B
 comparisons against the Phase 3 implementation were exactly equal for every
 parameter, optimiser, RNG, multiplier, and metric leaf. Final verification
@@ -1680,10 +1681,10 @@ bytes peak JAX allocation, passing the Phase 0 five-percent gate.
 
 Deliverables:
 
-1. Define `AlgorithmEntry`, `Learner`, `LearnerState`, `Policy`, and
-   `TrainResult`.
+1. Define `AlgorithmDefinition`, `Learner`, `LearnerState`, `Policy`, and
+   `TrainingResult`.
 2. Adapt IPPO and primal-dual MARL without forcing shared inheritance.
-3. Implement MAPPO only when it has tests and a complete entry; otherwise
+3. Implement MAPPO only when it has tests and a complete definition; otherwise
    remove the empty module until the implementation exists.
 4. Replace algorithm branches in config loading, training, and evaluation with
    one explicit mapping lookup.
@@ -1701,7 +1702,7 @@ Deliverables:
 
 Acceptance:
 
-- adding a toy algorithm requires one implementation and one mapping entry;
+- adding a toy algorithm requires one implementation and one mapping definition;
 - the training CLI and evaluator contain no `if algorithm == ...` branches;
 - evaluation loads a saved `Policy` without reconstructing trainer internals;
 - IPPO and primal-dual numerical smoke tests remain within documented
@@ -1736,7 +1737,7 @@ Deliverables:
 1. Introduce the common runner, versioned run directory, checkpoint schema, and
    metadata schema together.
 2. Move shared lifecycle work out of trainers while leaving JIT-compiled
-   `learn_chunk` equations in each algorithm. Define chunk cadence in updates,
+   `update` equations in each algorithm. Define chunk cadence in updates,
    aggregate metrics on device, and transfer once per chunk;
    checkpoint/evaluation/logging boundaries are integer chunks, with per-update
    host synchronization only in explicit debug mode.
@@ -1772,7 +1773,7 @@ Acceptance:
 - two runs with identical config, portable data identity, and seed record matching
   identities and reproducible metrics within documented hardware tolerances;
 - interrupted metric files remain readable up to the last complete line;
-- metadata distinguishes training seeds, evaluation seeds, split seeds, and
+- metadata distinguishes training seeds, evaluation seeds, episode-order seeds, and
   episode IDs, and records training-only normalization provenance;
 - chronological reports prove from real time ranges and manifest step size that
   every carried episode starts exactly one step after the previous episode ends;
@@ -1815,7 +1816,7 @@ Deliverables:
 1. Move the v0.1 data converter to a clearly named one-shot migration tool or
    delete it after the documented transition window.
 2. Remove duplicate data/example locations and update every config/tutorial.
-3. Split `profile_data.py` into manifest, cache, and provider responsibilities
+3. Split `profile_assignments.py` into manifest, cache, and provider responsibilities
    without changing the batch contract.
 4. Split environment responsibilities into host construction, validated
    execution, typed values, and callback compatibility.
@@ -1958,7 +1959,7 @@ be deliberately small:
    adapter has an active user.
 6. **Extract `NetworkBlock`.** Copper plate first, then distribution, then
    transmission-distribution.
-7. **Introduce algorithm entries and policies.** IPPO first; use it to simplify
+7. **Introduce algorithm definitions and policies.** IPPO first; use them to simplify
    evaluation before adapting primal-dual MARL.
 8. **Create the unified runner and run bundle.** Retire duplicate lifecycle code.
 9. **Add local sweeps and optional W&B mirroring.** Reuse ordinary runs and
@@ -1981,7 +1982,7 @@ known.
 - passive and controllable device ordering is deterministic;
 - device-to-agent accounting preserves power sign and units;
 - network blocks return the same named result fields;
-- algorithm entries can train, checkpoint, load a policy, and evaluate;
+- algorithm definitions can train, checkpoint, load a policy, and evaluate;
 - differentiable algorithms declare required derivative directions, and the
   builder accepts certified HEMS combinations while rejecting pending ones;
 - sweep child runs resolve through the ordinary experiment builder and cannot read
@@ -2059,7 +2060,7 @@ The exact commit may change, but the roadmap should converge on these outcomes:
 | --- | --- |
 | root glob-import loop | delete; explicit lazy public exports |
 | decorator registration and static environment mapping | delete; configs reference the environment class directly |
-| legacy uppercase `make_env` | delete after call-site migration |
+| legacy uppercase `build_environment` | delete after call-site migration |
 | fallback from unknown environment to `DistNetEnv` | delete; fail explicitly |
 | copied incompatible `MultiAgentEnv` inheritance | delete from the core; optional adapter only |
 | old algorithm ABC/callback system | delete if no live algorithm uses it |
@@ -2067,7 +2068,7 @@ The exact commit may change, but the roadmap should converge on these outcomes:
 | empty `mappo.py` placeholder | implement completely or delete until needed |
 | unreferenced `models/actor_critic.py` and old `types/*` models | delete after a final import/reference audit |
 | duplicate unreferenced three-phase JAX power-flow implementation | retain one authoritative numerical kernel |
-| algorithm-specific branches in train/test/config loader | replace with `AlgorithmEntry` lookup |
+| algorithm-specific branches in train/test/config loader | replace with `AlgorithmDefinition` lookup |
 | evaluator reconstruction of trainer networks | replace with saved policy loading contract |
 | network-specific environment shells | reduce to network selection where transition structure is shared |
 | mutable config fields holding providers/derived dimensions | move to resolved/runtime types |

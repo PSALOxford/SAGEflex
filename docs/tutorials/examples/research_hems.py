@@ -30,10 +30,10 @@ class BlockFixedLoad:
         *,
         dt: float,
         episode_length: int,
-        capacity_scaler: float,
+        capacity_scale: float,
         default_action_type: str,
     ) -> Self:
-        del dt, episode_length, capacity_scaler, default_action_type
+        del dt, episode_length, capacity_scale, default_action_type
         value = config.get("power_kW")
         if isinstance(value, bool) or not isinstance(value, Real):
             raise TypeError("fixed_load power_kW must be a real scalar.")
@@ -68,7 +68,7 @@ class BlockFixedLoad:
 
 FIXED_LOAD_SPEC = DeviceSpec(
     type_name="fixed_load",
-    block_cls=BlockFixedLoad,
+    block_class=BlockFixedLoad,
     controllable=False,
     state_field=None,
     constraints=(),

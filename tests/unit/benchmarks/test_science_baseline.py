@@ -278,7 +278,7 @@ def _create_run(
         source=source,
         seeds=SeedRecord(
             training=seed,
-            data_split=20260801,
+            training_episode_order=20260801,
             evaluation_action=314159,
             evaluation_environment=314159,
             independent_run=seed,
@@ -330,7 +330,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             }
         },
         "train_seeds": [3, 7, 11],
-        "constraint_regime": "soft",
+        "constraint_mode": "soft",
         "feasibility_tolerance": None,
         "validation_objective": "validation/episode_return_mean",
         "seed_aggregation": "mean",
@@ -401,7 +401,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             {
                 "schema_version": "1.0.0",
                 "strategy": "validation",
-                "constraint_regime": "soft",
+                "constraint_mode": "soft",
                 "rule": "maximize_episode_return",
                 "split": "validation",
                 "metric": "episode_return_mean",
@@ -452,7 +452,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
                 "overrides": {
                     "algorithm.learning_rate": definition.learning_rate
                 },
-                "constraint_regime": "soft",
+                "constraint_mode": "soft",
                 "feasibility_tolerance": None,
                 "status": "completed",
                 "run_directory": str(run),
@@ -493,7 +493,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             "final_error": None,
             "successful_seeds": [3, 7, 11],
             "dataset_fingerprint": dataset_fingerprint,
-            "constraint_regime": "soft",
+            "constraint_mode": "soft",
             "feasibility_tolerance": None,
             "validation_objective": "validation/episode_return_mean",
             "direction": "maximize",
@@ -557,7 +557,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
         protocol = {
             "schema_version": "1.0.0",
             "mode": "independent",
-            "constraint_regime": "soft",
+            "constraint_mode": "soft",
             "deterministic": True,
             "information_set": "current_observation",
             "requested_max_episodes": None,
@@ -593,7 +593,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             "run_identity": opened.identity.to_document(),
             "deterministic": True,
             "mode": "independent",
-            "constraint_regime": "soft",
+            "constraint_mode": "soft",
             "information_set": "current_observation",
             "kpi_denominator_policy": SCIENCE_MODULE["KPI_DENOMINATOR_POLICY"],
             "evaluation_seeds": [314159],
@@ -647,7 +647,7 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
             "final_fit": {
                 "training_seeds": [3, 7, 11],
                 "data_policy": "train_only",
-                "validation_prop": 0.25,
+                "validation_fraction": 0.25,
                 "split_episode_ids": splits,
             },
             "aggregate": {
@@ -694,15 +694,15 @@ def test_science_configs_declare_practical_pilot_intent(
     assert config.environment is ENVIRONMENT_CLASSES[environment_id]
     assert config.algorithm == algorithm
     assert config.learning_rate == learning_rate
-    assert config.split_seed == 20260801
-    assert config.validation_prop == 0.25
-    assert config.test_prop == 0.25
+    assert config.training_episode_order_seed == 20260801
+    assert config.validation_fraction == 0.25
+    assert config.test_fraction == 0.25
     assert config.tracking_mode == "disabled"
     assert config.tracking_entity is None
     if environment_id == "trans_distnet":
-        env_params = config.env_kwargs["env_params"]
-        assert env_params.feeder_base_load_scale == 0.2
-        assert env_params.distribution_pf_mode == "forward"
+        environment_parameters = config.environment_options["environment_parameters"]
+        assert environment_parameters.feeder_base_load_scale == 0.2
+        assert environment_parameters.distribution_pf_mode == "forward"
 
 
 @pytest.mark.parametrize(("_baseline_id", "filename", "_env", "_algorithm", "learning_rate", "_diff"), BASELINE_CASES)
@@ -726,7 +726,7 @@ def test_science_sweeps_use_three_fresh_final_fits(
         else "validation/economic_cost_mean"
     )
     assert spec.validation_objective == expected_objective
-    assert spec.constraint_regime == (
+    assert spec.constraint_mode == (
         "soft" if _algorithm == "ippo" else "hard"
     )
     assert spec.final_fit_data == "train_only"

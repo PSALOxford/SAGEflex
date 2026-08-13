@@ -11,7 +11,7 @@ Inference policy
 : Minimal parameters and architecture metadata needed for action selection. It
   exists for evaluation and dispatch and cannot resume optimization.
 
-Both use a versioned header, a content hash, and an opaque algorithm payload.
+Both use a versioned header, a content hash, and opaque algorithm-owned bytes.
 Writers publish atomically so an interruption leaves either the previous
 complete artifact or the next complete artifact, not a half-written file.
 
@@ -22,8 +22,8 @@ uv run sageflex train path/to/original_config.py --resume runs/<run>
 ```
 
 Resume validates run identity, current source fingerprint, resolved scientific
-configuration, dataset identity, algorithm entry/callables, checkpoint format,
-and payload hash. Operational fields that are explicitly allowed to change are
+configuration, dataset identity, algorithm definition/callables, checkpoint format,
+and content hash. Operational fields that are explicitly allowed to change are
 handled separately from scientific identity. If validation fails, fix the
 source/data mismatch or use the recorded source; do not rename arbitrary files
 to bypass it.

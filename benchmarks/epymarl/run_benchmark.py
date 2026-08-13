@@ -40,10 +40,10 @@ sys.path.insert(0, str(BENCHMARK_DIR))
 from fleet_configs import (
     COMPARISON_FLEET_CONTRACT,
     COMPARISON_RETURN_CONTRACT,
-    build_benchmark_constraint_coeffs,
+    build_benchmark_constraint_penalties,
     build_distnet_agent_configs,
     build_hems_agent_configs,
-    build_hems_env_kwargs,
+    build_hems_environment_options,
 )
 from result_contracts import (
     BENCHMARK_CONFIG_CONTRACT,
@@ -417,23 +417,23 @@ def _sageflex_config(
     config_path = REPO_ROOT / "conf" / fleet / f"{config_name}.py"
     base_config = load_config(str(config_path))
     agent_configs = _build_agent_configs(n_agents, fleet)
-    env_kwargs = (
-        build_hems_env_kwargs(n_agents)
+    environment_options = (
+        build_hems_environment_options(n_agents)
         if fleet == "hems"
-        else base_config.env_kwargs
+        else base_config.environment_options
     )
     return replace(
         base_config,
         agent_configs=agent_configs,
         num_agents=len(agent_configs),
-        env_kwargs=env_kwargs,
-        constraint_coeffs=build_benchmark_constraint_coeffs(
-            base_config.constraint_coeffs,
+        environment_options=environment_options,
+        constraint_penalties=build_benchmark_constraint_penalties(
+            base_config.constraint_penalties,
             fleet,
         ),
         num_parallel_envs=N_ENVS,
-        num_primal_steps=n_updates,
-        num_envstep_per_update=N_STEPS,
+        training_updates=n_updates,
+        rollout_steps=N_STEPS,
         ppo_epochs=PPO_EPOCHS,
         seed=SEED,
         hidden_dim=HIDDEN_DIM,

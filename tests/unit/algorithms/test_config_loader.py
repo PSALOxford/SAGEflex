@@ -42,7 +42,7 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
         "hours": 1,
         "dt": 0.25,
         "num_parallel_envs": 1,
-        "profile_data": {
+        "profile_assignments": {
             "assignment": {
                 "agents": "unique",
                 "devices": {"demand": "unique", "solar": "unique"},
@@ -52,24 +52,24 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
         },
     }
     if algorithm in {"ippo", "prdl-ippo"}:
-        config["num_envstep_per_update"] = 4
+        config["rollout_steps"] = 4
     if algorithm == "prdl-ippo":
         config["feasibility_tolerance"] = 1e-3
     return config
 
 
-def test_constraint_regime_is_derived_from_algorithm():
+def test_constraint_mode_is_derived_from_algorithm():
     assert _populate_dataclass(
         IPPOTrainingConfig, _valid_raw_config()
-    ).constraint_regime == "soft"
+    ).constraint_mode == "soft"
     assert _populate_dataclass(
         PrimalDualTrainingConfig, _valid_raw_config("prdl-ippo")
-    ).constraint_regime == "hard"
+    ).constraint_mode == "hard"
 
 
-def test_user_config_cannot_override_derived_constraint_regime():
+def test_user_config_cannot_override_derived_constraint_mode():
     raw = _valid_raw_config()
-    raw["constraint_regime"] = "hard"
+    raw["constraint_mode"] = "hard"
     with pytest.raises(ValueError, match="derived from config.algorithm"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
@@ -82,17 +82,17 @@ def test_data_path_is_only_a_repository_data_subpath():
             _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_hard_constraint_regime_rejects_fixed_penalties():
+def test_hard_constraint_mode_rejects_fixed_penalties():
     hard = _valid_raw_config("prdl-ippo")
-    hard["constraint_coeffs"] = {"soc_step": 1.0}
+    hard["constraint_penalties"] = {"soc_step": 1.0}
 
-    with pytest.raises(ValueError, match="does not use constraint_coeffs"):
+    with pytest.raises(ValueError, match="does not use constraint_penalties"):
         _populate_dataclass(PrimalDualTrainingConfig, hard)
 
 
 def test_ippo_run_config_requires_complete_episode_rollouts():
     soft = _valid_raw_config()
-    soft["num_envstep_per_update"] = 2
+    soft["rollout_steps"] = 2
 
     with pytest.raises(ValueError, match="complete episodes"):
         _populate_dataclass(IPPOTrainingConfig, soft)
@@ -196,7 +196,7 @@ def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
     raw["seed"] = 99
     raw["hours"] = 24
     raw["dt"] = 0.25
-    raw["num_envstep_per_update"] = 96
+    raw["rollout_steps"] = 96
     raw["num_parallel_envs"] = 7
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
 
@@ -204,7 +204,7 @@ def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
     assert config.seed == 99
     assert config.episode_length == 96
     assert config.num_parallel_envs == 7
-    assert config.profile_data == raw["profile_data"]
+    assert config.profile_assignments == raw["profile_assignments"]
 
 
 def test_populate_dataclass_requires_explicit_num_parallel_envs():
@@ -247,7 +247,7 @@ def test_populate_dataclass_derives_episode_length_from_required_hours_and_dt():
 
 def test_populate_dataclass_rejects_duplicate_env_horizon_fields():
     raw = _valid_raw_config()
-    raw["env_kwargs"] = {"dt": 0.25}
+    raw["environment_options"] = {"dt": 0.25}
 
     with pytest.raises(ValueError, match="top-level fields"):
         _populate_dataclass(IPPOTrainingConfig, raw)
@@ -255,7 +255,7 @@ def test_populate_dataclass_rejects_duplicate_env_horizon_fields():
 
 def test_populate_dataclass_requires_explicit_profile_data():
     raw = _valid_raw_config()
-    del raw["profile_data"]
+    del raw["profile_assignments"]
 
     with pytest.raises(ValueError, match="explicitly define profile assignments"):
         _populate_dataclass(IPPOTrainingConfig, raw)
@@ -273,10 +273,10 @@ def test_validation_selection_requires_split_and_seeds():
     raw = _valid_raw_config()
     raw["selection_strategy"] = "validation"
 
-    with pytest.raises(ValueError, match="validation_prop > 0"):
+    with pytest.raises(ValueError, match="validation_fraction > 0"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
-    raw["validation_prop"] = 0.25
+    raw["validation_fraction"] = 0.25
     with pytest.raises(ValueError, match="validation_seeds"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
@@ -285,7 +285,7 @@ def test_validation_selection_accepts_multiple_unique_seeds():
     raw = _valid_raw_config()
     raw.update(
         selection_strategy="validation",
-        validation_prop=0.25,
+        validation_fraction=0.25,
         validation_seeds=(3, 7, 11),
     )
 
@@ -299,7 +299,7 @@ def test_validation_selection_rejects_invalid_seeds(validation_seeds):
     raw = _valid_raw_config()
     raw.update(
         selection_strategy="validation",
-        validation_prop=0.25,
+        validation_fraction=0.25,
         validation_seeds=validation_seeds,
     )
 
@@ -309,15 +309,15 @@ def test_validation_selection_rejects_invalid_seeds(validation_seeds):
 
 def test_final_selection_rejects_reserved_validation_data():
     raw = _valid_raw_config()
-    raw["validation_prop"] = 0.25
+    raw["validation_fraction"] = 0.25
 
-    with pytest.raises(ValueError, match="requires config.validation_prop=0"):
+    with pytest.raises(ValueError, match="requires config.validation_fraction=0"):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
 
 def test_populate_dataclass_rejects_non_dict_profile_data():
     raw = _valid_raw_config()
-    raw["profile_data"] = []
+    raw["profile_assignments"] = []
 
     with pytest.raises(ValueError, match="explicitly define profile assignments"):
         _populate_dataclass(IPPOTrainingConfig, raw)
@@ -387,7 +387,7 @@ def test_load_config_dispatches_to_ippo(tmp_path):
     cfg = _write_config_dict(tmp_path, _valid_raw_config())
     config = load_config(str(cfg))
     assert isinstance(config, IPPOTrainingConfig)
-    assert config.source_path == str(cfg.resolve())
+    assert config.config_source_path == str(cfg.resolve())
 
 
 def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
@@ -399,7 +399,7 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
 
             from sageflex.algorithms import (
                 AlgorithmCapabilities,
-                AlgorithmEntry,
+                AlgorithmDefinition,
                 BaseTrainingConfig,
             )
 
@@ -408,7 +408,7 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
             @dataclass(frozen=True)
             class ProjectConfig(BaseTrainingConfig):
                 algorithm: str = ALGORITHM_NAME
-                num_updates: int = 1
+                total_updates: int = 1
 
             def build(config, env):
                 raise NotImplementedError
@@ -419,17 +419,17 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
             def decode_policy_config(type_name, fields):
                 raise NotImplementedError
 
-            ENTRY = AlgorithmEntry(
+            DEFINITION = AlgorithmDefinition(
                 name=ALGORITHM_NAME,
-                config_type=ProjectConfig,
+                config_class=ProjectConfig,
                 capabilities=AlgorithmCapabilities(
                     action_types=("continuous",),
                     observation_rank=1,
                     action_rank=1,
-                    homogeneous_observations=True,
-                    homogeneous_actions=True,
+                    requires_homogeneous_observations=True,
+                    requires_homogeneous_actions=True,
                 ),
-                build=build,
+                build_learner=build,
                 load_policy=load_policy,
                 decode_policy_config=decode_policy_config,
             )
@@ -438,13 +438,13 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
         encoding="utf-8",
     )
     raw = _valid_raw_config("project_actor_critic")
-    raw.pop("num_envstep_per_update", None)
+    raw.pop("rollout_steps", None)
     raw.pop("environment")
     config_path = _write_config(
         tmp_path,
-        "from project_algorithm import ENTRY\n"
+        "from project_algorithm import DEFINITION\n"
         "from sageflex.envs import HEMS\n\n"
-        "algorithm_entry = ENTRY\n"
+        "algorithm_definition = DEFINITION\n"
         f"config = {raw!r}\n"
         "config['environment'] = HEMS\n",
     )
@@ -453,17 +453,17 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
 
     assert type(config).__name__ == "ProjectConfig"
     assert config.algorithm == "project_actor_critic"
-    assert config.algorithm_entry is not None
-    assert config.algorithm_entry.name == config.algorithm
+    assert config.algorithm_definition is not None
+    assert config.algorithm_definition.name == config.algorithm
     assert "project_algorithm" not in sys.modules
 
 
 def test_source_path_is_loader_owned_and_not_a_config_field(tmp_path):
     raw = _valid_raw_config()
-    raw["source_path"] = "/tmp/injected.py"
+    raw["config_source_path"] = "/tmp/injected.py"
     cfg = _write_config_dict(tmp_path, raw)
 
-    with pytest.raises(ValueError, match="Unknown config fields.*source_path"):
+    with pytest.raises(ValueError, match="Unknown config fields.*config_source_path"):
         load_config(str(cfg))
 
 

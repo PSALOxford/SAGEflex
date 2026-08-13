@@ -25,7 +25,7 @@ class _RecordingBundle:
         self.details.update(details)
 
 
-class _RecordingSink:
+class _RecordingTracker:
     def __init__(self) -> None:
         self.finished = False
         self.evaluations = []
@@ -83,7 +83,7 @@ def _result(
     )
     return SimpleNamespace(
         mode=mode,
-        constraint_regime="soft",
+        constraint_mode="soft",
         deterministic=deterministic,
         information_set="current_observation",
         evaluation_seeds=(3,),
@@ -99,12 +99,12 @@ def _result(
 def _prepare_evaluation_shell(
     tmp_path: Path,
     monkeypatch,
-) -> tuple[Path, _RecordingBundle, _RecordingSink, list[SimpleNamespace]]:
-    run_dir = tmp_path / "run"
-    run_dir.mkdir()
-    (run_dir / "policy").write_bytes(b"fixture-policy-v1")
-    (run_dir / "config.py").write_text("config = {}\n", encoding="utf-8")
-    (run_dir / "dataset.json").write_text(
+) -> tuple[Path, _RecordingBundle, _RecordingTracker, list[SimpleNamespace]]:
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    (run_directory / "policy").write_bytes(b"fixture-policy-v1")
+    (run_directory / "config.py").write_text("config = {}\n", encoding="utf-8")
+    (run_directory / "dataset.json").write_text(
         json.dumps(
             {
                 "dataset": {
@@ -119,7 +119,7 @@ def _prepare_evaluation_shell(
         ),
         encoding="utf-8",
     )
-    (run_dir / "tracking.json").write_text(
+    (run_directory / "tracking.json").write_text(
         json.dumps(
             {
                 "mode": "disabled",
@@ -130,14 +130,14 @@ def _prepare_evaluation_shell(
         ),
         encoding="utf-8",
     )
-    bundle = _RecordingBundle(run_dir)
-    sink = _RecordingSink()
+    bundle = _RecordingBundle(run_directory)
+    tracker = _RecordingTracker()
     current_result = [_result()]
     config = SimpleNamespace(
         evaluation_seed=0,
-        split_seed=1,
-        constraint_regime="soft",
-        constraint_coeffs={},
+        training_episode_order_seed=1,
+        constraint_mode="soft",
+        constraint_penalties={},
     )
     algorithm = SimpleNamespace(
         name="toy",
@@ -145,10 +145,10 @@ def _prepare_evaluation_shell(
         load_policy=lambda policy, metadata: object(),
     )
     runtime = SimpleNamespace(
-        resolved=SimpleNamespace(algorithm=algorithm),
-        metadata=object(),
-        env=object(),
-        scenarios=object(),
+        resolved=SimpleNamespace(algorithm_definition=algorithm),
+        environment_metadata=object(),
+        environment=object(),
+        episode_provider=object(),
     )
 
     @contextmanager
@@ -182,7 +182,7 @@ def _prepare_evaluation_shell(
     )
     monkeypatch.setattr(evaluation, "_completed_updates", lambda path: 4)
     monkeypatch.setattr(
-        evaluation, "create_tracking_sink", lambda *args, **kwargs: sink
+        evaluation, "create_experiment_tracker", lambda *args, **kwargs: tracker
     )
     monkeypatch.setattr(evaluation, "resolved_config_document", lambda config: {})
     monkeypatch.setattr(
@@ -190,7 +190,7 @@ def _prepare_evaluation_shell(
     )
     monkeypatch.setattr(
         evaluation,
-        "json_value",
+        "to_json_value",
         lambda value, path: {
             "mode": value.mode,
             "deterministic": value.deterministic,
@@ -198,13 +198,13 @@ def _prepare_evaluation_shell(
             "wall_time_seconds": value.wall_time_seconds,
         },
     )
-    return run_dir, bundle, sink, current_result
+    return run_directory, bundle, tracker, current_result
 
 
 def test_metric_publication_failure_is_recorded_and_finishes_tracking(
     tmp_path, monkeypatch
 ) -> None:
-    run_dir, bundle, sink, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    run_directory, bundle, tracker, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
 
     def fail_metric_publication(*args, **kwargs):
         del args, kwargs
@@ -215,20 +215,20 @@ def test_metric_publication_failure_is_recorded_and_finishes_tracking(
     )
 
     with pytest.raises(RuntimeError, match="metric publication failed"):
-        evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
 
     failure = bundle.details["last_evaluation"]
     assert failure["status"] == "failed"
     assert failure["failure_stage"] == "metric_publication"
     assert failure["error_type"] == "RuntimeError"
     assert len(failure["evaluation_id"]) == 64
-    assert sink.finished
+    assert tracker.finished
 
 
 def test_rollout_failure_is_recorded_before_tracking_exists(
     tmp_path, monkeypatch
 ) -> None:
-    run_dir, bundle, sink, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    run_directory, bundle, tracker, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
 
     def fail_rollout(*args, **kwargs):
         del args, kwargs
@@ -237,14 +237,14 @@ def test_rollout_failure_is_recorded_before_tracking_exists(
     monkeypatch.setattr(evaluation, "evaluate_policy", fail_rollout)
 
     with pytest.raises(RuntimeError, match="rollout failed"):
-        evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
 
     assert bundle.details["last_evaluation"] == {
         "status": "failed",
         "failure_stage": "rollout",
         "error_type": "RuntimeError",
     }
-    assert not sink.finished
+    assert not tracker.finished
 
 
 def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
@@ -261,16 +261,20 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
 
     bundle = SimpleNamespace(identity=identity("stored-shape"))
     runtime = SimpleNamespace(
-        metadata=object(),
-        env=object(),
-        scenarios=object(),
+        environment_metadata=object(),
+        environment=object(),
+        episode_provider=object(),
         resolved=SimpleNamespace(
-            algorithm=SimpleNamespace(name="toy", capabilities=object()),
+            algorithm_definition=SimpleNamespace(
+                name="toy", capabilities=object()
+            ),
             config=SimpleNamespace(num_parallel_envs=8),
             config_path=None,
         ),
     )
-    monkeypatch.setattr(evaluation, "runtime_callables", lambda runtime: {})
+    monkeypatch.setattr(
+        evaluation, "collect_runtime_callables", lambda runtime: {}
+    )
     monkeypatch.setattr(
         evaluation,
         "capture_source_provenance",
@@ -296,7 +300,7 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
 def test_metric_records_preserve_each_seed_operation_duration(
     tmp_path, monkeypatch
 ) -> None:
-    run_dir, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    run_directory, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
     episodes = (_episode(1, 0),)
     seed_results = (
         SimpleNamespace(
@@ -314,7 +318,7 @@ def test_metric_records_preserve_each_seed_operation_duration(
     )
     current_result[0] = SimpleNamespace(
         mode="independent",
-        constraint_regime="soft",
+        constraint_mode="soft",
         deterministic=True,
         information_set="current_observation",
         evaluation_seeds=(3, 7),
@@ -326,9 +330,9 @@ def test_metric_records_preserve_each_seed_operation_duration(
         wall_time_seconds=1.5,
     )
 
-    evaluation.run_evaluation(run_dir, evaluation_seeds=(3, 7))
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3, 7))
 
-    records = read_metrics(run_dir / "metrics.jsonl")
+    records = read_metrics(run_directory / "metrics.jsonl")
     assert {record.seed: record.wall_time_seconds for record in records} == {
         3: 0.2,
         7: 0.7,
@@ -338,7 +342,7 @@ def test_metric_records_preserve_each_seed_operation_duration(
 def test_distinct_protocols_coexist_and_same_protocol_is_idempotent(
     tmp_path, monkeypatch
 ) -> None:
-    run_dir, bundle, sink, current_result = _prepare_evaluation_shell(
+    run_directory, bundle, tracker, current_result = _prepare_evaluation_shell(
         tmp_path, monkeypatch
     )
     requests = (
@@ -356,89 +360,89 @@ def test_distinct_protocols_coexist_and_same_protocol_is_idempotent(
     evaluation_ids = []
     for result, options in requests:
         current_result[0] = result
-        evaluation.run_evaluation(run_dir, evaluation_seeds=(3,), **options)
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,), **options)
         evaluation_ids.append(bundle.details["last_evaluation"]["evaluation_id"])
 
     assert len(set(evaluation_ids)) == 4
-    reports = tuple((run_dir / "evaluations").glob("*.json"))
+    reports = tuple((run_directory / "evaluations").glob("*.json"))
     assert len(reports) == 4
     assert {path.stem for path in reports} == set(evaluation_ids)
-    records = read_metrics(run_dir / "metrics.jsonl")
+    records = read_metrics(run_directory / "metrics.jsonl")
     assert {record.evaluation_id for record in records} == set(evaluation_ids)
     assert len(records) == 4
 
-    immutable_report = run_dir / "evaluations" / f"{evaluation_ids[0]}.json"
+    immutable_report = run_directory / "evaluations" / f"{evaluation_ids[0]}.json"
     immutable_bytes = immutable_report.read_bytes()
     current_result[0] = requests[0][0]
     current_result[0].wall_time_seconds = 9.0
-    evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
-    assert len(tuple((run_dir / "evaluations").glob("*.json"))) == 4
-    assert len(read_metrics(run_dir / "metrics.jsonl")) == 4
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    assert len(tuple((run_directory / "evaluations").glob("*.json"))) == 4
+    assert len(read_metrics(run_directory / "metrics.jsonl")) == 4
     assert immutable_report.read_bytes() == immutable_bytes
 
     scopes_by_id = {
         evaluation_id: {
             scope
-            for _, _, _, _, tracked_id, scope in sink.evaluations
+            for _, _, _, _, tracked_id, scope in tracker.evaluations
             if tracked_id == evaluation_id
         }
         for evaluation_id in evaluation_ids
     }
     assert all(scopes == {"seed", "aggregate"} for scopes in scopes_by_id.values())
     assert bundle.details["last_evaluation"]["status"] == "completed"
-    assert sink.finished
+    assert tracker.finished
 
 
 def test_policy_bytes_are_part_of_evaluation_identity(tmp_path, monkeypatch) -> None:
-    run_dir, bundle, _, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
-    policy = run_dir / "policy"
+    run_directory, bundle, _, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    policy = run_directory / "policy"
 
-    evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
     first_id = bundle.details["last_evaluation"]["evaluation_id"]
-    first_report = json.loads((run_dir / "evaluation.json").read_text())
+    first_report = json.loads((run_directory / "evaluation.json").read_text())
     assert first_report["protocol"]["selected_policy_sha256"] == hashlib.sha256(
         b"fixture-policy-v1"
     ).hexdigest()
 
     policy.write_bytes(b"fixture-policy-v2")
-    evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
     second_id = bundle.details["last_evaluation"]["evaluation_id"]
 
     assert second_id != first_id
-    assert len(tuple((run_dir / "evaluations").glob("*.json"))) == 2
+    assert len(tuple((run_directory / "evaluations").glob("*.json"))) == 2
 
 
 def test_policy_change_during_rollout_prevents_publication(
     tmp_path,
     monkeypatch,
 ) -> None:
-    run_dir, bundle, sink, current_result = _prepare_evaluation_shell(
+    run_directory, bundle, tracker, current_result = _prepare_evaluation_shell(
         tmp_path, monkeypatch
     )
 
     def mutate_policy_during_rollout(*args, **kwargs):
         del args, kwargs
-        (run_dir / "policy").write_bytes(b"mutated-during-rollout")
+        (run_directory / "policy").write_bytes(b"mutated-during-rollout")
         return current_result[0]
 
     monkeypatch.setattr(evaluation, "evaluate_policy", mutate_policy_during_rollout)
 
     with pytest.raises(ValueError, match="changed while evaluation was running"):
-        evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
 
     assert bundle.details["last_evaluation"]["failure_stage"] == "protocol_identity"
-    assert not (run_dir / "evaluation.json").exists()
-    assert not (run_dir / "metrics.jsonl").exists()
-    assert not sink.finished
+    assert not (run_directory / "evaluation.json").exists()
+    assert not (run_directory / "metrics.jsonl").exists()
+    assert not tracker.finished
 
 
 def test_immutable_report_rejects_changed_result_for_same_protocol(
     tmp_path,
     monkeypatch,
 ) -> None:
-    run_dir, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
-    evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+    run_directory, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
     current_result[0].aggregate.economic_cost_mean = 2.0
 
     with pytest.raises(ValueError, match="immutable evaluation report differs"):
-        evaluation.run_evaluation(run_dir, evaluation_seeds=(3,))
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))

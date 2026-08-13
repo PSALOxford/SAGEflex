@@ -8,7 +8,7 @@ config = {
     **qmix_config,
     "algorithm": "prdl-qmix",
     "feasibility_tolerance": 1e-3,
-    "profile_data": {
+    "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "shared",
@@ -21,7 +21,7 @@ config = {
         },
         "assignment_seed": 42,
     },
-    "constraint_lrs": {
+    "dual_learning_rates": {
         "soc_step": 150.0,
         "soc_end": 150.0,
         "temp_step": 150.0,
@@ -31,10 +31,10 @@ config = {
         "network_failure": 0.0,
     },
     # 20 dual updates x 50 QMIX updates = 1000 policy updates.
-    "num_dual_iterations": 20,
-    "primal_steps_per_dual": 50,
+    "dual_updates": 20,
+    "policy_updates_per_dual_update": 50,
     "run_name": "prdl_qmix_hems",
 }
 
-del config["constraint_coeffs"]
-del config["num_primal_steps"]
+del config["constraint_penalties"]
+del config["training_updates"]

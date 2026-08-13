@@ -50,7 +50,7 @@ class DistributionNetworkCore:
     agent_is_del: chex.Array | None = None  # float32 (A,)
     agent_connection_type: chex.Array | None = None  # float32 (A,)
     agent_voltage_sensitivity: chex.Array | None = None  # float32 (A,)
-    non_zero_idx: chex.Array | None = None  # int32 (N_energised,)
+    energised_phase_indices: chex.Array | None = None  # int32 (N_energised,)
     fixed_demand_indices: chex.Array | None = None  # int32 (N_fixed,)
 
     @classmethod
@@ -164,7 +164,7 @@ class DistributionNetworkCore:
         k_del = np.diag(pf_model.K_del[:, : pf_model.K_del.shape[0]])
         sensitivity = np.where(is_wye_np, k_wye[chosen], k_del[chosen])
 
-        non_zero_idx = jnp.flatnonzero(
+        energised_phase_indices = jnp.flatnonzero(
             jnp.abs(jnp.diag(pf_model.Y)) >= 1.0e-6
         ).astype(jnp.int32)
         fixed_demand_indices = jax.device_put(
@@ -194,7 +194,7 @@ class DistributionNetworkCore:
             agent_voltage_sensitivity=jax.device_put(
                 jnp.asarray(sensitivity, dtype=jnp.float32)
             ),
-            non_zero_idx=non_zero_idx,
+            energised_phase_indices=energised_phase_indices,
             fixed_demand_indices=fixed_demand_indices,
         )
 

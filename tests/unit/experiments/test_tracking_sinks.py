@@ -10,9 +10,9 @@ import pytest
 
 from sageflex.experiments import tracking
 from sageflex.experiments.tracking import (
-    DisabledTrackingSink,
-    WandbTrackingSink,
-    create_tracking_sink,
+    DisabledExperimentTracker,
+    WandbExperimentTracker,
+    create_experiment_tracker,
     sync_wandb,
 )
 
@@ -96,7 +96,7 @@ def _create(
     wandb_module=None,
     environ=None,
 ):
-    return create_tracking_sink(
+    return create_experiment_tracker(
         directory,
         mode=mode,
         local_run_id="sageflex-run-1",
@@ -125,19 +125,19 @@ def test_disabled_mode_never_imports_wandb(tmp_path, monkeypatch):
         raise AssertionError("disabled tracking imported wandb")
 
     monkeypatch.setattr(tracking.importlib, "import_module", forbidden_import)
-    sink = _create(directory, mode="disabled")
-    sink.log_chunk(0, {"cost": 1.0})
-    sink.log_evaluation(
+    tracker = _create(directory, mode="disabled")
+    tracker.log_chunk(0, {"cost": 1.0})
+    tracker.log_evaluation(
         0,
         "test",
         {"cost": 1.0},
         seed=1,
         evaluation_id="a" * 64,
     )
-    sink.log_artifact_metadata("policy", {"bytes": 16})
-    sink.finish()
+    tracker.log_artifact_metadata("policy", {"bytes": 16})
+    tracker.finish()
 
-    assert isinstance(sink, DisabledTrackingSink)
+    assert isinstance(tracker, DisabledExperimentTracker)
     assert _state(directory)["mode"] == "disabled"
     assert not (directory / "tracking-events.jsonl").exists()
 
@@ -147,9 +147,9 @@ def test_reopening_tracking_preserves_and_checks_local_identity(tmp_path):
     _create(directory, mode="disabled")
 
     reopened = _create(directory, mode="disabled")
-    assert isinstance(reopened, DisabledTrackingSink)
+    assert isinstance(reopened, DisabledExperimentTracker)
     with pytest.raises(ValueError, match="identity"):
-        create_tracking_sink(
+        create_experiment_tracker(
             directory,
             mode="disabled",
             local_run_id="different-run",
@@ -164,18 +164,18 @@ def test_offline_mode_needs_dependency_but_no_credentials(tmp_path):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key=None)
 
-    sink = _create(directory, mode="offline", wandb_module=wandb, environ={})
-    sink.log_chunk(3, {"economic_cost": 4.5})
-    sink.log_evaluation(
+    tracker = _create(directory, mode="offline", wandb_module=wandb, environ={})
+    tracker.log_chunk(3, {"economic_cost": 4.5})
+    tracker.log_evaluation(
         3,
         "validation",
         {"economic_cost": 4.0},
         seed=7,
     )
-    sink.log_artifact_metadata("final_policy", {"format": "msgpack", "bytes": 32})
-    sink.finish()
+    tracker.log_artifact_metadata("final_policy", {"format": "msgpack", "bytes": 32})
+    tracker.finish()
 
-    assert isinstance(sink, WandbTrackingSink)
+    assert isinstance(tracker, WandbExperimentTracker)
     assert wandb.init_calls[0]["mode"] == "offline"
     assert wandb.init_calls[0]["config"]["resolved_config"]["seed"] == 7
     assert wandb.init_calls[0]["id"] == "sageflex-run-1"
@@ -197,7 +197,7 @@ def test_offline_mode_needs_dependency_but_no_credentials(tmp_path):
 def test_enabled_tracking_requires_an_explicit_entity(tmp_path):
     directory = _run_directory(tmp_path)
     with pytest.raises(ValueError, match="requires an entity"):
-        create_tracking_sink(
+        create_experiment_tracker(
             directory,
             mode="offline",
             local_run_id="sageflex-run-1",
@@ -240,14 +240,14 @@ def test_online_mode_accepts_environment_or_existing_login(
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key=api_key)
 
-    sink = _create(
+    tracker = _create(
         directory,
         mode="online",
         wandb_module=wandb,
         environ=environ,
     )
 
-    assert isinstance(sink, WandbTrackingSink)
+    assert isinstance(tracker, WandbExperimentTracker)
     state = _state(directory)
     assert state["remote_run_id"] == "sageflex-run-1"
     assert state["remote_sweep_id"] == "remote-sweep"
@@ -260,7 +260,7 @@ def test_fresh_runs_get_distinct_ids_and_reopen_their_recorded_run(tmp_path):
     directories = (tmp_path / "run-a", tmp_path / "run-b")
     for directory in directories:
         directory.mkdir()
-        create_tracking_sink(
+        create_experiment_tracker(
             directory,
             mode="online",
             local_run_id=None,
@@ -277,7 +277,7 @@ def test_fresh_runs_get_distinct_ids_and_reopen_their_recorded_run(tmp_path):
     assert first_id != second_id
     assert [call["id"] for call in wandb.init_calls] == [first_id, second_id]
 
-    create_tracking_sink(
+    create_experiment_tracker(
         directories[0],
         mode="online",
         local_run_id=None,
@@ -303,7 +303,7 @@ def test_wandb_init_must_return_the_requested_stable_run_id(tmp_path):
 def test_failed_remote_log_preserves_training_semantics_and_local_event(tmp_path):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key="saved", fail_log=True)
-    sink = _create(
+    tracker = _create(
         directory,
         mode="online",
         wandb_module=wandb,
@@ -311,7 +311,7 @@ def test_failed_remote_log_preserves_training_semantics_and_local_event(tmp_path
     )
 
     with pytest.warns(RuntimeWarning, match="local artifacts remain authoritative"):
-        sink.log_chunk(8, {"loss": 2.0})
+        tracker.log_chunk(8, {"loss": 2.0})
 
     assert _events(directory) == [
         {
@@ -344,7 +344,7 @@ def test_retry_after_pending_state_write_does_not_duplicate_remote_call(
 ):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key="saved")
-    sink = _create(
+    tracker = _create(
         directory,
         mode="online",
         wandb_module=wandb,
@@ -357,7 +357,7 @@ def test_retry_after_pending_state_write_does_not_duplicate_remote_call(
 
     monkeypatch.setattr(tracking, "_append_local_event", interrupt_before_event)
     with pytest.raises(KeyboardInterrupt):
-        sink.log_chunk(8, {"loss": 2.0})
+        tracker.log_chunk(8, {"loss": 2.0})
 
     pending_call = {
         "kind": "log",
@@ -368,7 +368,7 @@ def test_retry_after_pending_state_write_does_not_duplicate_remote_call(
     assert not (directory / "tracking-events.jsonl").exists()
 
     monkeypatch.setattr(tracking, "_append_local_event", original_append)
-    sink.log_chunk(8, {"loss": 2.0})
+    tracker.log_chunk(8, {"loss": 2.0})
 
     assert _state(directory)["pending_mirrors"] == [pending_call]
     assert [event["kind"] for event in _events(directory)] == ["chunk"]
@@ -388,7 +388,7 @@ def test_online_failure_queues_later_calls_and_replays_the_same_run(tmp_path):
         fail_log=True,
         remote_run_id="sageflex-run-1",
     )
-    sink = _create(
+    tracker = _create(
         directory,
         mode="online",
         wandb_module=wandb,
@@ -396,13 +396,13 @@ def test_online_failure_queues_later_calls_and_replays_the_same_run(tmp_path):
     )
 
     with pytest.warns(RuntimeWarning, match="local artifacts remain authoritative"):
-        sink.log_chunk(8, {"loss": 2.0})
+        tracker.log_chunk(8, {"loss": 2.0})
     assert wandb.run is not None
     original_run = wandb.run
     original_run.fail_log = False
-    sink.log_evaluation(9, "validation", {"cost": 3.0}, seed=7)
-    sink.log_artifact_metadata("policy", {"bytes": 16})
-    sink.finish()
+    tracker.log_evaluation(9, "validation", {"cost": 3.0}, seed=7)
+    tracker.log_artifact_metadata("policy", {"bytes": 16})
+    tracker.finish()
 
     assert original_run.logs == []
     assert not original_run.finished
@@ -448,7 +448,7 @@ def test_failed_finish_is_persisted_and_replayed(tmp_path):
         fail_finish=True,
         remote_run_id="sageflex-run-1",
     )
-    sink = _create(
+    tracker = _create(
         directory,
         mode="online",
         wandb_module=wandb,
@@ -456,7 +456,7 @@ def test_failed_finish_is_persisted_and_replayed(tmp_path):
     )
 
     with pytest.warns(RuntimeWarning, match="local artifacts remain authoritative"):
-        sink.finish()
+        tracker.finish()
 
     state = _state(directory)
     assert state["pending_sync"]
@@ -475,7 +475,7 @@ def test_failed_finish_is_persisted_and_replayed(tmp_path):
 def test_evaluation_tracking_keeps_each_seed_and_aggregate_distinct(tmp_path):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key="saved")
-    sink = _create(
+    tracker = _create(
         directory,
         mode="online",
         wandb_module=wandb,
@@ -483,21 +483,21 @@ def test_evaluation_tracking_keeps_each_seed_and_aggregate_distinct(tmp_path):
     )
     evaluation_id = "b" * 64
 
-    sink.log_evaluation(
+    tracker.log_evaluation(
         12,
         "test",
         {"economic_cost": 2.0},
         seed=3,
         evaluation_id=evaluation_id,
     )
-    sink.log_evaluation(
+    tracker.log_evaluation(
         12,
         "test",
         {"economic_cost": 4.0},
         seed=7,
         evaluation_id=evaluation_id,
     )
-    sink.log_evaluation(
+    tracker.log_evaluation(
         12,
         "test",
         {"economic_cost_mean": 3.0},
@@ -653,8 +653,8 @@ def test_resume_and_evaluation_sync_every_offline_segment_once(tmp_path):
 def test_reopening_tracking_validates_complete_event_history(tmp_path):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key="saved")
-    sink = _create(directory, mode="offline", wandb_module=wandb, environ={})
-    sink.log_chunk(1, {"loss": 1.0})
+    tracker = _create(directory, mode="offline", wandb_module=wandb, environ={})
+    tracker.log_chunk(1, {"loss": 1.0})
     events = directory / "tracking-events.jsonl"
     events.write_bytes(b"not-json\n" + events.read_bytes())
 
@@ -686,10 +686,10 @@ def test_sync_failure_does_not_publish_a_remote_id(tmp_path):
 def test_offline_replay_failure_does_not_resync_completed_segments(tmp_path):
     directory = _run_directory(tmp_path)
     wandb = _FakeWandb(api_key="saved", fail_log=True)
-    sink = _create(directory, mode="offline", wandb_module=wandb, environ={})
+    tracker = _create(directory, mode="offline", wandb_module=wandb, environ={})
     with pytest.warns(RuntimeWarning, match="local artifacts remain authoritative"):
-        sink.log_chunk(4, {"loss": 1.5})
-    sink.finish()
+        tracker.log_chunk(4, {"loss": 1.5})
+    tracker.finish()
 
     synced_segments: list[Path] = []
     wandb.remote_run_id = "sageflex-run-1"
@@ -741,7 +741,7 @@ def test_sweep_sync_visits_each_completed_child_and_final_fit_once(tmp_path):
     for index in range(2):
         child = tmp_path / f"child-{index}"
         child.mkdir()
-        create_tracking_sink(
+        create_experiment_tracker(
             child,
             mode="offline",
             local_run_id=f"run-{index}",
@@ -762,7 +762,7 @@ def test_sweep_sync_visits_each_completed_child_and_final_fit_once(tmp_path):
         )
     final_run = tmp_path / "final-run"
     final_run.mkdir()
-    create_tracking_sink(
+    create_experiment_tracker(
         final_run,
         mode="offline",
         local_run_id="final-run",

@@ -94,7 +94,7 @@ class BlockNonControllableDemand:
         *,
         dt: float,
         episode_length: int,
-        capacity_scaler: float,
+        capacity_scale: float,
         default_action_type: str,
     ) -> Self:
         """Build one validated device from researcher configuration."""
@@ -103,7 +103,7 @@ class BlockNonControllableDemand:
             config,
             dt=dt,
             episode_length=episode_length,
-            capacity_scaler=capacity_scaler,
+            capacity_scale=capacity_scale,
             default_action_type=default_action_type,
         )
 
@@ -145,7 +145,7 @@ class BlockNonControllableSolar:
         *,
         dt: float,
         episode_length: int,
-        capacity_scaler: float,
+        capacity_scale: float,
         default_action_type: str,
     ) -> Self:
         """Build one validated device from researcher configuration."""
@@ -154,7 +154,7 @@ class BlockNonControllableSolar:
             config,
             dt=dt,
             episode_length=episode_length,
-            capacity_scaler=capacity_scaler,
+            capacity_scale=capacity_scale,
             default_action_type=default_action_type,
         )
 
@@ -246,7 +246,9 @@ class BlockBattery:
     deg_cost_coeff: float = 0.005
 
     # --- Nonlinear Efficiency Mode ---
-    nonlinear_eff_mode: bool = struct.field(pytree_node=False, default=False)
+    use_nonlinear_efficiency: bool = struct.field(
+        pytree_node=False, default=False
+    )
     eta_1_chg: float = 90.0
     eta_0_chg: float = 30.0
     k_chg: float = 5.0
@@ -258,7 +260,7 @@ class BlockBattery:
     dt: float = struct.field(pytree_node=False, default=0.5)
     episode_length: int = struct.field(pytree_node=False, default=48)
     action_dim: int = struct.field(pytree_node=False, default=1)
-    action_nbins: int = struct.field(pytree_node=False, default=5)
+    discrete_action_bins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
     # Adjust only the realised device transition; margins keep the request.
     device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
@@ -270,7 +272,7 @@ class BlockBattery:
         *,
         dt: float,
         episode_length: int,
-        capacity_scaler: float,
+        capacity_scale: float,
         default_action_type: str,
     ) -> Self:
         """Build one validated device from researcher configuration."""
@@ -279,7 +281,7 @@ class BlockBattery:
             config,
             dt=dt,
             episode_length=episode_length,
-            capacity_scaler=capacity_scaler,
+            capacity_scale=capacity_scale,
             default_action_type=default_action_type,
         )
 
@@ -296,13 +298,13 @@ class BlockBattery:
     def observe(
         self,
         global_state: EnvState,
-        device_idx: int,
+        device_index: int,
         remaining_steps: chex.Numeric,
         profile_values: Mapping[str, chex.Array],
     ) -> tuple[chex.Array, chex.Array]:
         """Return float32 scalar normalized resource and terminal urgency."""
         del profile_values
-        soc = jnp.asarray(global_state.soc[device_idx], dtype=jnp.float32)
+        soc = jnp.asarray(global_state.soc[device_index], dtype=jnp.float32)
         capacity = jnp.asarray(self.battery_capacity, dtype=jnp.float32)
         target = jnp.asarray(self.end_soc_target, dtype=jnp.float32)
         remaining = jnp.asarray(remaining_steps, dtype=jnp.float32)
@@ -343,7 +345,7 @@ class BlockBattery:
 
     def get_action_space(self):
         if self.action_type == "discrete":
-            return Discrete(self.action_nbins)
+            return Discrete(self.discrete_action_bins)
         if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
         raise ValueError(f"Unsupported battery action_type={self.action_type!r}.")
@@ -353,7 +355,7 @@ class BlockBattery:
             control_signal = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
             act_float = raw_action.astype(jnp.float32)
-            control_signal = (act_float / (self.action_nbins - 1)) * 2.0 - 1.0
+            control_signal = (act_float / (self.discrete_action_bins - 1)) * 2.0 - 1.0
             control_signal = jnp.clip(control_signal, -1.0, 1.0)
         else:
             raise ValueError(
@@ -365,19 +367,19 @@ class BlockBattery:
         self,
         global_state: EnvState,
         raw_action: jnp.ndarray,
-        bat_idx: int,
+        device_index: int,
         profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
         """Return physical state, meter contribution, cost, and margins."""
         del profile_values
         # 1. Physics: Calculate Next SoC
-        soc = global_state.soc[bat_idx]
+        soc = global_state.soc[device_index]
 
         done = global_state.t >= self.episode_length - 1
 
         target_power = self.decode_action(raw_action)
 
-        if self.nonlinear_eff_mode:
+        if self.use_nonlinear_efficiency:
             x_normalized = target_power / self.max_power
             chg_eff = interpretable_efficiency_curve(
                 x_normalized,
@@ -494,7 +496,7 @@ class BlockGen:
     dt: float = struct.field(pytree_node=False, default=0.5)
     episode_length: int = struct.field(pytree_node=False, default=48)
     action_dim: int = struct.field(pytree_node=False, default=1)
-    action_nbins: int = struct.field(pytree_node=False, default=5)
+    discrete_action_bins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
     # Adjust only the realised device transition; margins keep the request.
     device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
@@ -506,7 +508,7 @@ class BlockGen:
         *,
         dt: float,
         episode_length: int,
-        capacity_scaler: float,
+        capacity_scale: float,
         default_action_type: str,
     ) -> Self:
         """Build one validated device from researcher configuration."""
@@ -515,7 +517,7 @@ class BlockGen:
             config,
             dt=dt,
             episode_length=episode_length,
-            capacity_scaler=capacity_scaler,
+            capacity_scale=capacity_scale,
             default_action_type=default_action_type,
         )
 
@@ -531,14 +533,14 @@ class BlockGen:
     def observe(
         self,
         global_state: EnvState,
-        device_idx: int,
+        device_index: int,
         remaining_steps: chex.Numeric,
         profile_values: Mapping[str, chex.Array],
     ) -> tuple[chex.Array, chex.Array]:
         """Return float32 scalar normalized output and zero urgency."""
         del remaining_steps, profile_values
         current_power = jnp.asarray(
-            global_state.gen_p_prev[device_idx],
+            global_state.previous_generator_power[device_index],
             dtype=jnp.float32,
         )
         p_max = jnp.asarray(self.p_max, dtype=jnp.float32)
@@ -574,7 +576,7 @@ class BlockGen:
 
     def get_action_space(self):
         if self.action_type == "discrete":
-            return Discrete(self.action_nbins)
+            return Discrete(self.discrete_action_bins)
         if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
         raise ValueError(
@@ -586,7 +588,7 @@ class BlockGen:
             sig = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
             sig = (
-                raw_action.astype(jnp.float32) / (self.action_nbins - 1)
+                raw_action.astype(jnp.float32) / (self.discrete_action_bins - 1)
             ) * 2.0 - 1.0
         else:
             raise ValueError(
@@ -602,12 +604,12 @@ class BlockGen:
         self,
         global_state: EnvState,
         raw_action: jnp.ndarray,
-        gen_idx: int,
+        device_index: int,
         profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
         del profile_values
         # 1. Physics: Calculate Next Power
-        current_power = global_state.gen_p_prev[gen_idx]
+        current_power = global_state.previous_generator_power[device_index]
 
         target_p = self.decode_action(raw_action)
 
@@ -717,7 +719,7 @@ class BlockHeatPump:
     dt: float = struct.field(pytree_node=False, default=0.5)
     episode_length: int = struct.field(pytree_node=False, default=48)
     action_dim: int = struct.field(pytree_node=False, default=1)
-    action_nbins: int = struct.field(pytree_node=False, default=5)
+    discrete_action_bins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
     # Adjust only the realised device transition; margins keep the request.
     device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
@@ -729,7 +731,7 @@ class BlockHeatPump:
         *,
         dt: float,
         episode_length: int,
-        capacity_scaler: float,
+        capacity_scale: float,
         default_action_type: str,
     ) -> Self:
         """Build one validated device from researcher configuration."""
@@ -738,7 +740,7 @@ class BlockHeatPump:
             config,
             dt=dt,
             episode_length=episode_length,
-            capacity_scaler=capacity_scaler,
+            capacity_scale=capacity_scale,
             default_action_type=default_action_type,
         )
 
@@ -759,14 +761,14 @@ class BlockHeatPump:
     def observe(
         self,
         global_state: EnvState,
-        device_idx: int,
+        device_index: int,
         remaining_steps: chex.Numeric,
         profile_values: Mapping[str, chex.Array],
     ) -> tuple[chex.Array, chex.Array]:
         """Return float32 scalar normalized temperature and terminal urgency."""
         del profile_values
         indoor_temp = jnp.asarray(
-            global_state.indoor_temp[device_idx],
+            global_state.indoor_temp[device_index],
             dtype=jnp.float32,
         )
         setpoint = jnp.asarray(self.theta_r, dtype=jnp.float32)
@@ -811,7 +813,7 @@ class BlockHeatPump:
 
     def get_action_space(self):
         if self.action_type == "discrete":
-            return Discrete(self.action_nbins)
+            return Discrete(self.discrete_action_bins)
         if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
         raise ValueError(
@@ -822,13 +824,13 @@ class BlockHeatPump:
         """
         Maps raw action to electrical heat-pump power in [0, p_rated].
         Continuous: raw in [-1, 1] -> duty in [0, 1]
-        Discrete:   bin in {0 ... action_nbins-1} -> duty in [0, 1]
+        Discrete:   bin in {0 ... discrete_action_bins-1} -> duty in [0, 1]
         """
         if self.action_type == "continuous":
             sig = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
             sig = (
-                raw_action.astype(jnp.float32) / (self.action_nbins - 1)
+                raw_action.astype(jnp.float32) / (self.discrete_action_bins - 1)
             ) * 2.0 - 1.0
             sig = jnp.clip(sig, -1.0, 1.0)
         else:
@@ -936,7 +938,7 @@ class BlockHeatPump:
         self,
         global_state: EnvState,
         raw_action: jnp.ndarray,
-        hp_idx: int,
+        device_index: int,
         profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
         """
@@ -945,7 +947,7 @@ class BlockHeatPump:
         Household demand, solar, and tariff accounting belong to their own
         blocks and the logical-agent meter.
         """
-        indoor_temp = global_state.indoor_temp[hp_idx]
+        indoor_temp = global_state.indoor_temp[device_index]
         outdoor_temp = profile_values["outdoor_temp"]
         done = global_state.t >= self.episode_length - 1
 

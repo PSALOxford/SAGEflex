@@ -19,7 +19,7 @@ Use SAGEflex when an experiment needs to make all of these choices explicit:
 
 The maintained built-ins are HEMS, three-phase distribution, and one-way
 coupled transmission--distribution environments; IPPO, MAPPO, QMIX, and their
-primal-dual variants are the maintained learner entries.
+primal-dual variants are the maintained learner definitions.
 
 ## What SAGEflex does not claim
 

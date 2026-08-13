@@ -211,17 +211,17 @@ class DistributionNetwork:
                 f"{DISTRIBUTION_DEMAND_GROUP}.demand must be float32 with "
                 f"shape {expected_shape}."
             )
-        result = self.feeder.step(
+        feeder_step = self.feeder.step(
             loads_va,
             fixed_demand_scale,
             distribution_pf_mode=self.distribution_pf_mode,
         )
         measurements = DistributionMeasurements(
-            bus_voltage_pu=result.bus_voltage_pu,
-            line_current_A=result.line_current_A,
-            meter_voltage_pu=result.meter_voltage_pu,
+            bus_voltage_pu=feeder_step.bus_voltage_pu,
+            line_current_A=feeder_step.line_current_A,
+            meter_voltage_pu=feeder_step.meter_voltage_pu,
         )
-        residual = result.residual
+        residual = feeder_step.residual
         finite = jnp.all(
             jnp.stack(
                 (
@@ -242,8 +242,8 @@ class DistributionNetwork:
                         jnp.abs(measurements.meter_voltage_pu)
                         <= _SUCCESSFUL_COMPONENT_ABS_LIMIT
                     ),
-                    jnp.isfinite(result.slack_p_kW),
-                    jnp.isfinite(result.slack_q_kVAr),
+                    jnp.isfinite(feeder_step.slack_p_kW),
+                    jnp.isfinite(feeder_step.slack_q_kVAr),
                     jnp.isfinite(residual),
                 )
             )
@@ -254,12 +254,12 @@ class DistributionNetwork:
         )
         return NetworkStep(
             state=state,
-            substation_p_kW=result.slack_p_kW,
-            substation_q_kVAr=result.slack_q_kVAr,
+            substation_p_kW=feeder_step.slack_p_kW,
+            substation_q_kVAr=feeder_step.slack_q_kVAr,
             status=SolverStatus(
                 converged=jnp.logical_and(finite, residual <= tolerance),
                 residual=residual,
-                iterations=result.iterations,
+                iterations=feeder_step.iterations,
             ),
             measurements=measurements,
         )

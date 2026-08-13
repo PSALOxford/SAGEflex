@@ -44,7 +44,7 @@ HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
     environment_logic="DEFAULT_ENV_LOGIC",
     supported_device_types=("demand", "solar", "battery", "heat_pump", "gen"),
     device_modes=(
-        "battery:device_safe_clipping=True,nonlinear_eff_mode=False",
+        "battery:device_safe_clipping=True,use_nonlinear_efficiency=False",
         "heat_pump:device_safe_clipping=True",
         "gen:device_safe_clipping=True",
     ),
@@ -68,16 +68,16 @@ HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
         "the exact certified environment parameters",
     ),
     reset_domain=(
-        "reset_from_state with field order (soc, indoor_temp, gen_p_prev)",
+        "reset_from_state with field order (soc, indoor_temp, previous_generator_power)",
         "soc=float32[5] values [0, 0, 5, 0, 0]",
         "indoor_temp=float32[5] values [0, 0, 0, 20, 0]",
-        "gen_p_prev=float32[5] values [0, 0, 0, 0, 0]",
+        "previous_generator_power=float32[5] values [0, 0, 0, 0, 0]",
     ),
     dtype="float32",
     nonsmooth_operations=("abs", "clip", "maximum", "relu"),
 )
 
-# Physical-state field order is ``soc``, ``indoor_temp``, ``gen_p_prev``.
+# Physical-state field order is ``soc``, ``indoor_temp``, ``previous_generator_power``.
 # Plain tuples keep certificate metadata independent of the JAX runtime.
 HEMS_CERTIFIED_INITIAL_STATE = (
     (0.0, 0.0, 5.0, 0.0, 0.0),
@@ -132,30 +132,30 @@ _CERTIFIED_HEMS_DEVICE_CONFIGS = (
     (("device_name", "solar"), ("peak_power_kW", 1.0), ("type", "solar")),
     (
         ("action_dim", 1),
-        ("action_nbins", 5),
         ("action_type", "continuous"),
         ("capacity", 20.0),
         ("device_name", "battery"),
         ("device_safe_clipping", True),
+        ("discrete_action_bins", 5),
         ("end_soc_target", 5.0),
         ("max_power", 5.0),
-        ("nonlinear_eff_mode", False),
         ("type", "battery"),
+        ("use_nonlinear_efficiency", False),
     ),
     (
         ("action_dim", 1),
-        ("action_nbins", 5),
         ("action_type", "continuous"),
         ("device_name", "heat_pump"),
+        ("discrete_action_bins", 5),
         ("p_rated", 4.0),
         ("theta_r", 20.0),
         ("type", "heat_pump"),
     ),
     (
         ("action_dim", 1),
-        ("action_nbins", 5),
         ("action_type", "continuous"),
         ("device_name", "generator"),
+        ("discrete_action_bins", 5),
         ("p_max", 5.0),
         ("p_min", 0.0),
         ("ramp_down", 0.1),
@@ -225,7 +225,9 @@ def _has_certified_profiles(env: Any) -> bool:
             return False
         for episode_index in range(episode_count):
             try:
-                episode = provider.get_episode(episode_index, split=split)
+                episode = provider.get_episode_profiles(
+                    episode_index, split=split
+                )
             except (IndexError, KeyError, TypeError, ValueError):
                 return False
             checked_episode = True
@@ -274,12 +276,12 @@ def hems_differentiability_signature(
         and _resolved_device_configs(env) == _CERTIFIED_HEMS_DEVICE_CONFIGS
         and certified_network
         and env.network.num_meters == 1
-        and env.network.substation_cap_kW == 10.0
-        and env.network.substation_reverse_cap_kW == 8.0
-        and type(env.env_params.capacity_scaler) is float
-        and env.env_params.capacity_scaler == 1.0
-        and type(env.env_params.solver_failure_penalty) is float
-        and env.env_params.solver_failure_penalty == 1.0
+        and env.network.substation_import_limit_kW == 10.0
+        and env.network.substation_export_limit_kW == 8.0
+        and type(env.environment_parameters.capacity_scale) is float
+        and env.environment_parameters.capacity_scale == 1.0
+        and type(env.environment_parameters.solver_failure_penalty) is float
+        and env.environment_parameters.solver_failure_penalty == 1.0
         and _has_certified_profiles(env)
     )
     if not exact_fixture:
@@ -291,11 +293,11 @@ def hems_differentiability_signature(
         reasons.extend(
             _numeric_field_reasons("network", env.network)
         )
-        if env.network.substation_cap_kW < 0:
-            reasons.append("network.substation_cap_kW must be >= 0")
-        if env.network.substation_reverse_cap_kW < 0:
+        if env.network.substation_import_limit_kW < 0:
+            reasons.append("network.substation_import_limit_kW must be >= 0")
+        if env.network.substation_export_limit_kW < 0:
             reasons.append(
-                "network.substation_reverse_cap_kW must be >= 0"
+                "network.substation_export_limit_kW must be >= 0"
             )
 
     for block_index, block in enumerate(env.all_device_instances):
@@ -307,7 +309,7 @@ def hems_differentiability_signature(
         ):
             reasons.append("device action_type is not continuous")
         if isinstance(block, BlockBattery) and (
-            not block.device_safe_clipping or block.nonlinear_eff_mode
+            not block.device_safe_clipping or block.use_nonlinear_efficiency
         ):
             reasons.append("battery mode is outside the certified scope")
         elif (

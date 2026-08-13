@@ -157,12 +157,12 @@ import sageflex
 config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
 training = sageflex.train(config)
 evaluation = sageflex.evaluate(
-    training.run_dir,
+    training.run_directory,
     evaluation_seeds=(1001,),
     max_episodes=1,
 )
 figure_path = sageflex.plot_dispatch(
-    training.run_dir,
+    training.run_directory,
     evaluation_seed=1001,
     episode_index=0,
 )

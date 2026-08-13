@@ -58,7 +58,7 @@ def _grid_spec(config: Path, **changes) -> SweepSpec:
             "algorithm.learning_rate": Grid((0.001, 0.01)),
         },
         "train_seeds": (3, 7),
-        "constraint_regime": "hard",
+        "constraint_mode": "hard",
         "feasibility_tolerance": 1.0,
         "seed_aggregation": "mean",
         "min_successful_seeds": 2,
@@ -76,10 +76,10 @@ def _successful_child(root: Path, values: list[tuple[dict, int]]):
         del config_path
         assert device is None
         values.append((dict(overrides), seed))
-        run_dir = root / f"run-{len(values):03d}"
-        run_dir.mkdir(parents=True)
+        run_directory = root / f"run-{len(values):03d}"
+        run_directory.mkdir(parents=True)
         return ChildRunResult(
-            str(run_dir),
+            str(run_directory),
             1.0,
             0.0,
             True,
@@ -101,10 +101,10 @@ def _gpu_child(config_path, overrides, seed, device):
         raise AssertionError(
             f"worker saw CUDA_VISIBLE_DEVICES={visible_device!r}, device={device}"
         )
-    run_dir = Path(config_path).parent / f"gpu-run-{seed}-{device}"
-    run_dir.mkdir()
+    run_directory = Path(config_path).parent / f"gpu-run-{seed}-{device}"
+    run_directory.mkdir()
     return ChildRunResult(
-        str(run_dir),
+        str(run_directory),
         float(seed),
         0.0,
         True,
@@ -170,7 +170,7 @@ def test_random_candidates_and_sampler_state_are_reproducible(
             "algorithm.learning_rate": LogUniform(1e-5, 1e-3),
         },
         train_seeds=(1,),
-        constraint_regime="hard",
+        constraint_mode="hard",
         feasibility_tolerance=1.0,
         seed_aggregation="mean",
         min_successful_seeds=1,
@@ -248,10 +248,10 @@ def test_pruned_children_are_recorded_and_excluded_from_aggregation(
         hidden_dim = overrides["algorithm.hidden_dim"]
         if hidden_dim == 8 and seed == 1:
             raise PrunedChildRun("validation plateau")
-        run_dir = tmp_path / f"pruned-{hidden_dim}-{seed}"
-        run_dir.mkdir()
+        run_directory = tmp_path / f"pruned-{hidden_dim}-{seed}"
+        run_directory.mkdir()
         return ChildRunResult(
-            str(run_dir),
+            str(run_directory),
             float(hidden_dim + seed),
             0.0,
             True,
@@ -455,10 +455,10 @@ def test_resume_skips_completed_children_and_rejects_identity_changes(
         if len(first_calls) == 2:
             raise KeyboardInterrupt
         first_calls.append((dict(overrides), seed))
-        run_dir = tmp_path / f"initial-{len(first_calls)}"
-        run_dir.mkdir()
+        run_directory = tmp_path / f"initial-{len(first_calls)}"
+        run_directory.mkdir()
         return ChildRunResult(
-            str(run_dir),
+            str(run_directory),
             float(seed),
             0.0,
             True,
@@ -524,10 +524,10 @@ def test_sweep_rejects_dataset_or_resolved_config_drift_across_seeds(
     )
 
     def child_with_drift(_config_path, _overrides, seed, _device):
-        run_dir = tmp_path / f"drift-{seed}"
-        run_dir.mkdir()
+        run_directory = tmp_path / f"drift-{seed}"
+        run_directory.mkdir()
         return ChildRunResult(
-            str(run_dir),
+            str(run_directory),
             float(seed),
             0.0,
             True,
@@ -542,10 +542,10 @@ def test_sweep_rejects_dataset_or_resolved_config_drift_across_seeds(
         run_sweep(tmp_path / "dataset-drift", spec, run_child=child_with_drift)
 
     def child_with_config_drift(_config_path, _overrides, seed, _device):
-        run_dir = tmp_path / f"config-drift-{seed}"
-        run_dir.mkdir()
+        run_directory = tmp_path / f"config-drift-{seed}"
+        run_directory.mkdir()
         return ChildRunResult(
-            str(run_dir),
+            str(run_directory),
             float(seed),
             0.0,
             True,
@@ -582,10 +582,10 @@ def test_failures_and_minimum_seed_count_control_median_selection(
         hidden_dim = overrides["algorithm.hidden_dim"]
         if hidden_dim == 8 and seed != 0:
             raise RuntimeError("deliberate child failure")
-        run_dir = tmp_path / f"child-{hidden_dim}-{seed}"
-        run_dir.mkdir()
+        run_directory = tmp_path / f"child-{hidden_dim}-{seed}"
+        run_directory.mkdir()
         return ChildRunResult(
-            str(run_dir),
+            str(run_directory),
             float(hidden_dim + seed),
             0.0,
             True,
@@ -632,10 +632,10 @@ def test_test_callback_runs_only_after_validation_selection_is_locked(
         del config_path, seed, device
         events.append("validation")
         hidden_dim = overrides["algorithm.hidden_dim"]
-        run_dir = tmp_path / f"validation-{hidden_dim}"
-        run_dir.mkdir()
+        run_directory = tmp_path / f"validation-{hidden_dim}"
+        run_directory.mkdir()
         return ChildRunResult(
-            str(run_dir),
+            str(run_directory),
             float(hidden_dim),
             0.0,
             True,
@@ -652,9 +652,9 @@ def test_test_callback_runs_only_after_validation_selection_is_locked(
         assert selection["locked"] is True
         assert selection["final_status"] == "pending"
         events.append("test")
-        run_dir = tmp_path / f"test-{overrides['algorithm.hidden_dim']}"
-        run_dir.mkdir()
-        return FinalRunResult(str(run_dir))
+        run_directory = tmp_path / f"test-{overrides['algorithm.hidden_dim']}"
+        run_directory.mkdir()
+        return FinalRunResult(str(run_directory))
 
     result = run_sweep(
         sweep_dir,
@@ -739,7 +739,7 @@ def test_one_process_per_gpu_uses_fixed_visible_device_assignment(
         base_config_path=str(config),
         parameters={"algorithm.hidden_dim": Grid((8,))},
         train_seeds=(0, 1, 2, 3),
-        constraint_regime="hard",
+        constraint_mode="hard",
         feasibility_tolerance=1.0,
         seed_aggregation="mean",
         min_successful_seeds=4,
@@ -768,11 +768,11 @@ def test_one_process_per_gpu_uses_fixed_visible_device_assignment(
 
 def test_sweep_spec_rejects_invalid_constraint_protocol(tmp_path: Path) -> None:
     config = _write_config(tmp_path)
-    with pytest.raises(ValueError, match="constraint_regime"):
-        _grid_spec(config, constraint_regime="penalty")
+    with pytest.raises(ValueError, match="constraint_mode"):
+        _grid_spec(config, constraint_mode="penalty")
     with pytest.raises(ValueError, match="do not accept feasibility_tolerance"):
         _grid_spec(
             config,
-            constraint_regime="soft",
+            constraint_mode="soft",
             feasibility_tolerance=1e-3,
         )

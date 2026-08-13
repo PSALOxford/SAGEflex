@@ -31,11 +31,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 from fleet_configs import (
-    BENCHMARK_CONSTRAINT_COEFF,
+    BENCHMARK_CONSTRAINT_PENALTY,
     COMPARISON_FLEET_CONTRACT,
     COMPARISON_RETURN_CONTRACT,
     DISTNET_BATTERIES,
-    DISTNET_CAPACITY_SCALER,
+    DISTNET_CAPACITY_SCALE,
 )
 from result_contracts import (
     BENCHMARK_CONFIG_CONTRACT,
@@ -170,7 +170,7 @@ def _jax_return(jax: dict) -> np.ndarray:
         dtype=np.float64,
     )  # float64 (N_AGENTS,)
     mean_power_scale = float(
-        np.mean(battery_max_power) * DISTNET_CAPACITY_SCALER
+        np.mean(battery_max_power) * DISTNET_CAPACITY_SCALE
     )
     cost = np.asarray(jax["cost"], dtype=np.float64).ravel()  # float64 (U,)
     vio_soc_step = np.asarray(
@@ -184,7 +184,7 @@ def _jax_return(jax: dict) -> np.ndarray:
     ).ravel()  # float64 (U,)
     total_lagrangian = (
         cost / mean_power_scale * 200.0
-        + BENCHMARK_CONSTRAINT_COEFF
+        + BENCHMARK_CONSTRAINT_PENALTY
         * (vio_soc_step + vio_soc_end + N_AGENTS * vio_voltage)
     )
     return -total_lagrangian / 1000.0

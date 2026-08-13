@@ -10,14 +10,14 @@ config = dict(
     environment=HEMS,
     network_name="hems",
     action_type="continuous",
-    action_nbins=5,
+    discrete_action_bins=5,
     seed=42,
     selection_strategy="final",
     validation_seeds=(),
     hours=24,
     dt=0.25,
     data_storage="disk",
-    profile_data={
+    profile_assignments={
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "unique",
@@ -28,12 +28,12 @@ config = dict(
     },
     learning_rate=3e-4,
     num_parallel_envs=1,
-    num_dual_iterations=1,
-    primal_steps_per_dual=1,
+    dual_updates=1,
+    policy_updates_per_dual_update=1,
     ppo_epochs=1,
     num_minibatches=1,
-    test_prop=2 / 8,
-    constraint_lrs={
+    test_fraction=2 / 8,
+    dual_learning_rates={
         "soc_step": 1.0,
         "soc_end": 1.0,
         "temp_step": 1.0,
@@ -43,11 +43,11 @@ config = dict(
     },
     gamma=0.9999,
     gae_lambda=0.95,
-    clip_eps=0.2,
-    ent_coef=0.002,
-    vf_coef=0.25,
-    max_grad_norm=0.5,
-    init_log_std=0.0,
+    clip_epsilon=0.2,
+    entropy_coefficient=0.002,
+    value_loss_coefficient=0.25,
+    max_gradient_norm=0.5,
+    initial_log_std=0.0,
     agent_configs=[
         dict(
             agent_name="home_0",

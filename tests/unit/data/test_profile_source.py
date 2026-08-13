@@ -173,7 +173,7 @@ def _write_dataset(tmp_path: Path) -> dict[str, object]:
 def _load_mixed(tmp_path: Path):
     return load_profile_data(
         agent_configs=_agents(),
-        profile_data=_write_dataset(tmp_path),
+        profile_assignments=_write_dataset(tmp_path),
         profile_requirements=_requirements(),
     )
 
@@ -274,12 +274,12 @@ def test_load_profile_data_keeps_compact_groups_and_static_layouts(
 
 
 def test_shared_group_uses_one_compact_source(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
-    profile_data["assignment"]["agents"] = "shared"
+    profile_assignments = _write_dataset(tmp_path)
+    profile_assignments["assignment"]["agents"] = "shared"
 
     _, signals, _, agent_layout, _, assignments, _ = load_profile_data(
         agent_configs=_agents(),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=_requirements(),
     )
 
@@ -296,7 +296,7 @@ def test_shared_group_uses_one_compact_source(tmp_path: Path) -> None:
 
 
 def test_lexical_source_ids_preserve_leading_zeros(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     _write_profile_csv(
         tmp_path / "demand.csv",
         id_column="device_id",
@@ -306,7 +306,7 @@ def test_lexical_source_ids_preserve_leading_zeros(tmp_path: Path) -> None:
 
     _, signals, plan, _, device_layouts, _, _ = load_profile_data(
         agent_configs=_agents(),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=_requirements(),
     )
 
@@ -316,7 +316,7 @@ def test_lexical_source_ids_preserve_leading_zeros(tmp_path: Path) -> None:
 
 
 def test_manifest_can_map_problem_specific_column_names(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     manifest_path = tmp_path / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["groups"]["demand"]["signals"]["demand"] = "household_load__unitless"
@@ -329,7 +329,7 @@ def test_manifest_can_map_problem_specific_column_names(tmp_path: Path) -> None:
 
     _, signals, *_ = load_profile_data(
         agent_configs=_agents(),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=_requirements(),
     )
 
@@ -337,7 +337,7 @@ def test_manifest_can_map_problem_specific_column_names(tmp_path: Path) -> None:
 
 
 def test_manifest_rejects_wrong_runtime_unit(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     manifest_path = tmp_path / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["groups"]["demand"]["signals"]["demand"] = "household_load__W"
@@ -346,13 +346,13 @@ def test_manifest_rejects_wrong_runtime_unit(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="invalid source units"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
 
 def test_manifest_rejects_duplicate_json_keys(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     manifest_path = tmp_path / "manifest.json"
     manifest_text = manifest_path.read_text(encoding="utf-8").replace(
         '"schema_version": "0.3.0",',
@@ -364,7 +364,7 @@ def test_manifest_rejects_duplicate_json_keys(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="duplicate JSON key"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
@@ -373,7 +373,7 @@ def test_manifest_is_required(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError, match="manifest.json"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data={
+            profile_assignments={
                 "path": tmp_path,
                 "assignment": {
                     "agents": "unique",
@@ -407,7 +407,7 @@ def test_manifest_contract_is_strict(
     mutation: str,
     message: str,
 ) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     manifest_path = tmp_path / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if mutation == "schema_version":
@@ -433,7 +433,7 @@ def test_manifest_contract_is_strict(
     with pytest.raises((TypeError, ValueError), match=message):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
@@ -451,7 +451,7 @@ def test_manifest_must_match_runtime_signal_contract(
     mutation: str,
     message: str,
 ) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     manifest_path = tmp_path / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if mutation == "missing_group":
@@ -465,13 +465,13 @@ def test_manifest_must_match_runtime_signal_contract(
     with pytest.raises((TypeError, ValueError), match=message):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
 
 def test_missing_manifest_declared_column_fails(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     demand_path = tmp_path / "demand.csv"
     pd.read_csv(demand_path).drop(columns=["demand__unitless"]).to_csv(
         demand_path,
@@ -481,13 +481,13 @@ def test_missing_manifest_declared_column_fails(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="demand__unitless"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
 
 def test_duplicate_csv_header_fails(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     demand_path = tmp_path / "demand.csv"
     frame = pd.read_csv(demand_path)
     frame["duplicate"] = frame["demand__unitless"]
@@ -502,7 +502,7 @@ def test_duplicate_csv_header_fails(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="duplicate CSV columns"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
@@ -519,7 +519,7 @@ def test_non_shared_group_requires_enough_source_ids(
     group_name: str,
     message: str,
 ) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     _write_profile_csv(
         tmp_path / f"{group_name}.csv",
         id_column=GROUP_ID_COLUMNS[group_name],
@@ -530,7 +530,7 @@ def test_non_shared_group_requires_enough_source_ids(
     with pytest.raises(ValueError, match=message):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
@@ -540,7 +540,7 @@ def test_duplicate_source_time_row_fails(
     tmp_path: Path,
     group_name: str,
 ) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     path = tmp_path / f"{group_name}.csv"
     frame = pd.read_csv(path)
     pd.concat([frame, frame.iloc[[0]]], ignore_index=True).to_csv(
@@ -551,13 +551,13 @@ def test_duplicate_source_time_row_fails(
     with pytest.raises(ValueError, match="duplicate rows"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
 
 def test_non_finite_signal_fails(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     solar_path = tmp_path / "solar.csv"
     frame = pd.read_csv(solar_path)
     frame.loc[0, "solar__unitless"] = np.inf
@@ -566,7 +566,7 @@ def test_non_finite_signal_fails(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="NaN or infinite"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
@@ -576,7 +576,7 @@ def test_schema_bounded_signal_rejects_out_of_range_values(
     tmp_path: Path,
     invalid_value: float,
 ) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     demand_path = tmp_path / "demand.csv"
     frame = pd.read_csv(demand_path)
     frame.loc[0, "demand__unitless"] = invalid_value
@@ -585,7 +585,7 @@ def test_schema_bounded_signal_rejects_out_of_range_values(
     with pytest.raises(ValueError, match=r"demand\.demand.*(greater|less)"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
@@ -598,7 +598,7 @@ def test_passive_device_requires_positive_peak_power(
     tmp_path: Path,
     peak_power: float | bool | None,
 ) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     agent_configs = _agents()
     demand_config = agent_configs[0]["devices"][1]
     if peak_power is None:
@@ -609,13 +609,13 @@ def test_passive_device_requires_positive_peak_power(
     with pytest.raises(ValueError, match="peak_power_kW"):
         load_profile_data(
             agent_configs=agent_configs,
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(agent_configs),
         )
 
 
 def test_manifest_time_step_controls_timeline_validation(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     timeline = tuple(range(0, 120, 15))
     source_values = {
         "agent": {"tariff_a": 100.0, "tariff_z": 200.0},
@@ -635,7 +635,7 @@ def test_manifest_time_step_controls_timeline_validation(tmp_path: Path) -> None
 
     loaded_timeline, *_ = load_profile_data(
         agent_configs=_agents(),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=_requirements(),
     )
 
@@ -646,7 +646,7 @@ def test_manifest_time_step_controls_timeline_validation(tmp_path: Path) -> None
 
 
 def test_group_timeline_must_match_agent_timeline(tmp_path: Path) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     _write_profile_csv(
         tmp_path / "heat_pump.csv",
         id_column="device_id",
@@ -658,7 +658,7 @@ def test_group_timeline_must_match_agent_timeline(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="share the agent timeline"):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )
 
@@ -678,19 +678,19 @@ def test_profile_config_is_strict(
     error_type: type[Exception],
     message: str,
 ) -> None:
-    profile_data = _write_dataset(tmp_path)
+    profile_assignments = _write_dataset(tmp_path)
     if mutation == "extra_key":
-        profile_data["mode"] = "unused"
+        profile_assignments["mode"] = "unused"
     elif mutation == "missing_group":
-        del profile_data["assignment"]["devices"]["solar"]
+        del profile_assignments["assignment"]["devices"]["solar"]
     elif mutation == "unused_group":
-        profile_data["assignment"]["devices"]["battery"] = "shared"
+        profile_assignments["assignment"]["devices"]["battery"] = "shared"
     else:
-        profile_data["assignment"]["devices"]["demand"] = "sometimes"
+        profile_assignments["assignment"]["devices"]["demand"] = "sometimes"
 
     with pytest.raises(error_type, match=message):
         load_profile_data(
             agent_configs=_agents(),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=_requirements(),
         )

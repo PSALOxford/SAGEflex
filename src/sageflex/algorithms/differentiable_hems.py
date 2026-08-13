@@ -12,21 +12,21 @@ import numpy as np
 
 from sageflex.algorithms.api import (
     AlgorithmCapabilities,
-    AlgorithmEntry,
-    ControllerContext,
+    AlgorithmDefinition,
+    PolicyEpisodeContext,
     DifferentiabilityRequirements,
-    EnvMetadata,
+    EnvironmentMetadata,
     EpisodeBatch,
     Learner,
     PolicyArtifact,
-    PolicyInfo,
-    TrainMetrics,
-    build_env_metadata,
+    PolicyDiagnostics,
+    TrainingMetrics,
+    build_environment_metadata,
     validate_capabilities,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.tools.rollout import (
-    actions_to_env_dict,
+    unstack_agent_actions,
     episode_next_time_indices,
     slice_episode_step,
 )
@@ -52,8 +52,8 @@ DIFFERENTIABLE_HEMS_CAPABILITIES = AlgorithmCapabilities(
     action_types=("continuous",),
     observation_rank=1,
     action_rank=1,
-    homogeneous_observations=True,
-    homogeneous_actions=True,
+    requires_homogeneous_observations=True,
+    requires_homogeneous_actions=True,
     differentiability=DifferentiabilityRequirements(
         directions=(
             "continuous_actions->rewards",
@@ -69,7 +69,7 @@ def _finite_float32(
     value: Any,
     name: str,
     *,
-    positive: bool = False,
+    must_be_positive: bool = False,
 ) -> np.float32:
     """Validate one scalar exactly as it will enter the compiled learner."""
     array = np.asarray(value)
@@ -81,8 +81,10 @@ def _finite_float32(
         raise TypeError(f"{name} must be a real numeric scalar.")
     with np.errstate(over="ignore", invalid="ignore"):
         runtime_value = np.float32(array)
-    if not np.isfinite(runtime_value) or (positive and runtime_value <= 0.0):
-        requirement = "finite and positive" if positive else "finite"
+    if not np.isfinite(runtime_value) or (
+        must_be_positive and runtime_value <= 0.0
+    ):
+        requirement = "finite and positive" if must_be_positive else "finite"
         raise ValueError(f"{name} must remain {requirement} in float32.")
     return runtime_value
 
@@ -93,14 +95,14 @@ class TrainingConfig(BaseTrainingConfig):
 
     algorithm: str = ALGORITHM_NAME
     network_name: str = "hems"
-    num_primal_steps: int = 20
+    training_updates: int = 20
     reward_coefficient: float = 1.0
     margin_coefficients: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
 class DifferentiableHEMSPolicyConfig:
-    """Marker config; action shape is recovered from saved EnvMetadata."""
+    """Marker config; action shape is recovered from saved EnvironmentMetadata."""
 
 
 @struct.dataclass
@@ -118,7 +120,7 @@ class DifferentiableHEMSPolicy:
 
     action_logits: jax.Array  # float32 (A, C)
     agent_names: tuple[str, ...] = struct.field(pytree_node=False)
-    info_names: ClassVar[tuple[str, ...]] = ()
+    diagnostic_names: ClassVar[tuple[str, ...]] = ()
 
     def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
         del batch_shape
@@ -127,7 +129,7 @@ class DifferentiableHEMSPolicy:
     def prepare_episode(
         self,
         policy_state: tuple[()],
-        context: ControllerContext,
+        context: PolicyEpisodeContext,
     ) -> tuple[()]:
         del context
         return policy_state
@@ -147,10 +149,10 @@ class DifferentiableHEMSPolicy:
         key: jax.Array,
         *,
         deterministic: bool,
-    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyInfo]:
+    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
         del key, deterministic
         actions = jnp.tanh(self.action_logits).astype(jnp.float32)
-        action_by_agent = actions_to_env_dict(self.agent_names, actions)
+        action_by_agent = unstack_agent_actions(self.agent_names, actions)
         first_observation = time_step.observations[self.agent_names[0]]
         batch_shape = first_observation.shape[:-1]
         if batch_shape:
@@ -164,8 +166,8 @@ class DifferentiableHEMSPolicy:
         return (
             action_by_agent,
             policy_state,
-            PolicyInfo(
-                values=jnp.zeros(
+            PolicyDiagnostics(
+                agent_diagnostics=jnp.zeros(
                     (len(self.agent_names), *batch_shape, 0),
                     dtype=jnp.float32,
                 )
@@ -178,7 +180,7 @@ class DifferentiableHEMSLearner:
 
     def __init__(self, config: TrainingConfig, env: Any):
         self.env = env
-        self.metadata = build_env_metadata(env)
+        self.metadata = build_environment_metadata(env)
         validate_capabilities(
             ALGORITHM_NAME,
             DIFFERENTIABLE_HEMS_CAPABILITIES,
@@ -233,7 +235,7 @@ class DifferentiableHEMSLearner:
         )
         self.global_raw_names = ("substation_kW",)
         if self.global_raw_names[0] not in set(
-            env.global_constraint_original_names.values()
+            env.global_constraint_raw_names.values()
         ):
             raise ValueError(
                 "The certified HEMS environment must expose substation_kW."
@@ -259,7 +261,7 @@ class DifferentiableHEMSLearner:
             _finite_float32(
                 config.learning_rate,
                 "learning_rate",
-                positive=True,
+                must_be_positive=True,
             ),
             dtype=jnp.float32,
         )
@@ -276,9 +278,9 @@ class DifferentiableHEMSLearner:
             "reward_sum",
             *(f"margin_{name}" for name in all_raw_names),
         )
-        self._compiled_learn_chunk = jax.jit(self._learn_chunk)
+        self._compiled_update = jax.jit(self._update)
 
-    def init(self, key: jax.Array) -> DifferentiableHEMSLearnerState:
+    def initialize(self, key: jax.Array) -> DifferentiableHEMSLearnerState:
         action_dim = self.metadata.action_specs[0].shape[0]
         return DifferentiableHEMSLearnerState(
             action_logits=jnp.zeros(
@@ -313,7 +315,7 @@ class DifferentiableHEMSLearner:
             self.initial_state_arrays,
         )
         actions = jnp.tanh(action_logits).astype(jnp.float32)  # float32 (A, C)
-        actions_by_agent = actions_to_env_dict(
+        actions_by_agent = unstack_agent_actions(
             self.metadata.agent_names,
             actions,
         )
@@ -382,11 +384,11 @@ class DifferentiableHEMSLearner:
         ).astype(jnp.float32)
         return loss, (reward_sum, margin_sums)
 
-    def _learn_chunk(
+    def _update(
         self,
         learner_state: DifferentiableHEMSLearnerState,
         episode_batch: EpisodeBatch,
-    ) -> tuple[DifferentiableHEMSLearnerState, TrainMetrics]:
+    ) -> tuple[DifferentiableHEMSLearnerState, TrainingMetrics]:
         next_key, objective_key = jax.random.split(learner_state.rng)
         (loss, (reward_sum, margin_sums)), gradients = jax.value_and_grad(
             self._objective,
@@ -404,16 +406,16 @@ class DifferentiableHEMSLearner:
         values = jnp.concatenate(
             (jnp.stack((loss, reward_sum)), margin_sums)
         ).astype(jnp.float32)
-        return next_state, TrainMetrics(values=values)
+        return next_state, TrainingMetrics(metric_values=values)
 
-    def learn_chunk(
+    def update(
         self,
         learner_state: DifferentiableHEMSLearnerState,
         episode_batch: EpisodeBatch,
-    ) -> tuple[DifferentiableHEMSLearnerState, TrainMetrics]:
-        return self._compiled_learn_chunk(learner_state, episode_batch)
+    ) -> tuple[DifferentiableHEMSLearnerState, TrainingMetrics]:
+        return self._compiled_update(learner_state, episode_batch)
 
-    def make_policy(
+    def build_policy(
         self,
         learner_state: DifferentiableHEMSLearnerState,
     ) -> DifferentiableHEMSPolicy:
@@ -425,13 +427,13 @@ class DifferentiableHEMSLearner:
     def export_policy(
         self,
         learner_state: DifferentiableHEMSLearnerState,
-        metadata: EnvMetadata,
+        metadata: EnvironmentMetadata,
     ) -> PolicyArtifact:
         if metadata != self.metadata:
             raise ValueError("Policy export metadata must match the learner environment.")
         return PolicyArtifact(
             algorithm=ALGORITHM_NAME,
-            payload=serialization.to_bytes(learner_state.action_logits),
+            parameter_bytes=serialization.to_bytes(learner_state.action_logits),
             policy_config=DifferentiableHEMSPolicyConfig(),
         )
 
@@ -439,12 +441,12 @@ class DifferentiableHEMSLearner:
 def _build_learner(config: TrainingConfig, env: Any) -> Learner:
     implementation = DifferentiableHEMSLearner(config, env)
     return Learner(
-        num_updates=config.num_primal_steps,
-        episode_steps_per_update=config.episode_length,
+        total_updates=config.training_updates,
+        rollout_steps=config.episode_length,
         metric_names=implementation.metric_names,
-        init=implementation.init,
-        learn_chunk=implementation.learn_chunk,
-        make_policy=implementation.make_policy,
+        initialize=implementation.initialize,
+        update=implementation.update,
+        build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
         serialize_state=serialization.to_bytes,
         restore_state=serialization.from_bytes,
@@ -453,7 +455,7 @@ def _build_learner(config: TrainingConfig, env: Any) -> Learner:
 
 def _load_policy(
     artifact: PolicyArtifact,
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
 ) -> DifferentiableHEMSPolicy:
     validate_capabilities(
         ALGORITHM_NAME,
@@ -476,7 +478,7 @@ def _load_policy(
         (len(metadata.agent_names), metadata.action_specs[0].shape[0]),
         dtype=jnp.float32,
     )
-    action_logits = serialization.from_bytes(template, artifact.payload)
+    action_logits = serialization.from_bytes(template, artifact.parameter_bytes)
     return DifferentiableHEMSPolicy(
         action_logits=action_logits,
         agent_names=metadata.agent_names,
@@ -500,11 +502,11 @@ def _decode_policy_config(
     return DifferentiableHEMSPolicyConfig(**fields)
 
 
-DIFFERENTIABLE_HEMS_ENTRY = AlgorithmEntry(
+DIFFERENTIABLE_HEMS_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
-    config_type=TrainingConfig,
+    config_class=TrainingConfig,
     capabilities=DIFFERENTIABLE_HEMS_CAPABILITIES,
-    build=_build_learner,
+    build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
 )

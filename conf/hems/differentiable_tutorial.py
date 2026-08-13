@@ -14,7 +14,7 @@ config = dict(
     validation_seeds=(),
     hours=4,
     dt=1.0,
-    profile_data={
+    profile_assignments={
         # Required: create and verify this package before the tutorial.
         "assignment": {
             "agents": "unique",
@@ -25,9 +25,9 @@ config = dict(
     },
     data_storage="memory",
     num_parallel_envs=1,
-    test_prop=0.0,
-    validation_prop=0.0,
-    num_primal_steps=80,
+    test_fraction=0.0,
+    validation_fraction=0.0,
+    training_updates=80,
     learning_rate=2e-2,
     reward_coefficient=1.0,
     margin_coefficients={"substation_kW": 0.25},
@@ -51,7 +51,7 @@ config = dict(
                     capacity=20.0,
                     max_power=5.0,
                     end_soc_target=5.0,
-                    nonlinear_eff_mode=False,
+                    use_nonlinear_efficiency=False,
                     device_safe_clipping=True,
                 ),
                 dict(

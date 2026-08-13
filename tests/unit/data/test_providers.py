@@ -16,7 +16,7 @@ import sageflex.data.profile_cache as profile_cache_module
 import sageflex.data.profile_source as profile_source_module
 import sageflex.data.providers as providers_module
 from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
-from sageflex.data.scenario import DatasetIdentity, ScenarioSnapshot
+from sageflex.data.scenario import DatasetIdentity, EpisodeScheduleSnapshot
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.errors import DatasetSplitAccessError
 
@@ -199,15 +199,15 @@ def _build_provider(
     data_storage: str = "memory",
     num_parallel_envs: int = 2,
 ) -> GrainEpisodeProvider:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     return GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=num_parallel_envs,
-        test_prop=0.0,
-        validation_prop=0.0,
+        test_fraction=0.0,
+        validation_fraction=0.0,
         seed=7,
         data_storage=data_storage,
     )
@@ -229,7 +229,7 @@ def test_scenario_source_get_step_and_contiguous_window(
 ) -> None:
     provider = _build_provider(mixed_config)
     try:
-        episode = provider.get(split="train", index=0)
+        episode = provider.get_episode(split="train", index=0)
         episode_step = episode.step(1)
         assert episode.metadata.timeline_end == 3
         assert episode_step["agent"]["import_price"].shape == (2,)
@@ -257,9 +257,9 @@ def test_scenario_source_get_step_and_contiguous_window(
 
 def _copy_dataset(source: Path, destination: Path) -> ProviderConfig:
     destination.mkdir()
-    for source_path in source.iterdir():
-        if source_path.is_file():
-            shutil.copyfile(source_path, destination / source_path.name)
+    for config_source_path in source.iterdir():
+        if config_source_path.is_file():
+            shutil.copyfile(config_source_path, destination / config_source_path.name)
     return (
         _agents(),
         {
@@ -403,7 +403,7 @@ def test_iterator_repeats_one_shuffled_split_cycle(
         provider.close()
 
 
-def test_scenario_batch_metadata_matches_rows_across_repeats(
+def test_episode_batch_metadata_matches_rows_across_repeats(
     mixed_config: ProviderConfig,
 ) -> None:
     provider = _build_provider(mixed_config, num_parallel_envs=5)
@@ -446,7 +446,7 @@ def test_scenario_batch_metadata_matches_rows_across_repeats(
 def test_episode_metadata_uses_real_timeline_values_and_manifest_step(
     tmp_path: Path,
 ) -> None:
-    agent_configs, profile_data = _make_config(tmp_path)
+    agent_configs, profile_assignments = _make_config(tmp_path)
     for group_name in GROUP_SCHEMAS:
         path = tmp_path / f"{group_name}.csv"
         frame = pd.read_csv(path)
@@ -457,7 +457,7 @@ def test_episode_metadata_uses_real_timeline_values_and_manifest_step(
     manifest["time_axis"]["step"] = 15
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    provider = _build_provider((agent_configs, profile_data))
+    provider = _build_provider((agent_configs, profile_assignments))
     try:
         for split_index, block_id in enumerate(
             provider.get_split_episode_ids("train")
@@ -504,10 +504,10 @@ def test_snapshot_restore_replays_exact_next_batch_after_warmup(
 
 
 def _snapshot_after_batch(
-    snapshot: ScenarioSnapshot,
+    snapshot: EpisodeScheduleSnapshot,
     *,
     split_size: int,
-) -> ScenarioSnapshot:
+) -> EpisodeScheduleSnapshot:
     """Return the expected schedule state after one full-size repeated batch."""
     next_cursor = snapshot.cursor + snapshot.batch_size
     return replace(
@@ -631,7 +631,7 @@ def test_get_episode_returns_split_relative_compact_tree(
         start = block_id * provider.episode_length
         end = start + provider.episode_length
 
-        episode = provider.get_episode(0, split="train")
+        episode = provider.get_episode_profiles(0, split="train")
 
         for group_name, group_signals in provider._signal_data.items():
             for signal_name, source_values in group_signals.items():
@@ -715,8 +715,8 @@ def test_memory_and_disk_storage_have_identical_trees_and_values(
         )
         _assert_same_tree_and_values(memory._signal_data, disk._signal_data)
         _assert_same_tree_and_values(
-            memory.get_episode(0, split="train"),
-            disk.get_episode(0, split="train"),
+            memory.get_episode_profiles(0, split="train"),
+            disk.get_episode_profiles(0, split="train"),
         )
         _assert_same_tree_and_values(
             next(iter(memory)),
@@ -734,8 +734,8 @@ def test_profile_cache_is_created_outside_the_dataset(
     mixed_config: ProviderConfig,
     isolated_profile_user_cache: Path,
 ) -> None:
-    _, profile_data = mixed_config
-    dataset_root = Path(profile_data["path"]).resolve()
+    _, profile_assignments = mixed_config
+    dataset_root = Path(profile_assignments["path"]).resolve()
     provider = _build_provider(mixed_config, data_storage="disk")
 
     try:
@@ -755,8 +755,8 @@ def test_profile_cache_is_created_outside_the_dataset(
 def test_provider_loads_from_a_read_only_dataset(
     mixed_config: ProviderConfig,
 ) -> None:
-    _, profile_data = mixed_config
-    dataset_root = Path(profile_data["path"])
+    _, profile_assignments = mixed_config
+    dataset_root = Path(profile_assignments["path"])
     original_mode = stat.S_IMODE(dataset_root.stat().st_mode)
     provider = None
     dataset_root.chmod(0o555)
@@ -806,13 +806,13 @@ def test_profile_cache_hit_does_not_read_csv_rows(
 def test_profile_cache_invalidates_when_source_csv_changes(
     mixed_config: ProviderConfig,
 ) -> None:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     first = _build_provider(mixed_config, data_storage="memory")
     first_cache_path = first.profile_cache_path
     first_value = float(first._signal_data["demand"]["demand"][0, 0])
     first.close()
 
-    demand_path = Path(profile_data["path"]) / "demand.csv"
+    demand_path = Path(profile_assignments["path"]) / "demand.csv"
     frame = pd.read_csv(demand_path)
     first_source_row = (frame["device_id"] == "demand_a") & (
         frame["time_idx"] == 0
@@ -821,7 +821,7 @@ def test_profile_cache_invalidates_when_source_csv_changes(
     frame.to_csv(demand_path, index=False)
 
     second = _build_provider(
-        (agent_configs, profile_data),
+        (agent_configs, profile_assignments),
         data_storage="memory",
     )
     try:
@@ -913,7 +913,7 @@ def test_cache_hit_reuses_stored_portable_identity_without_hashing_sources(
 
     monkeypatch.setattr(
         profile_cache_module,
-        "portable_dataset_identity",
+        "build_portable_dataset_identity",
         fail_source_hash,
     )
     second = _build_provider(mixed_config)
@@ -941,7 +941,7 @@ def test_cache_rejects_invalid_portable_identity_metadata(
 def test_profile_cache_identity_includes_target_scales(
     mixed_config: ProviderConfig,
 ) -> None:
-    original_configs, profile_data = mixed_config
+    original_configs, profile_assignments = mixed_config
     safe_configs = copy.deepcopy(original_configs)
     safe_configs[0]["devices"].append(
         {
@@ -950,8 +950,8 @@ def test_profile_cache_identity_includes_target_scales(
             "peak_power_kW": 1.0,
         }
     )
-    profile_data["assignment"]["devices"]["demand"] = "shared"
-    demand_path = Path(profile_data["path"]) / "demand.csv"
+    profile_assignments["assignment"]["devices"]["demand"] = "shared"
+    demand_path = Path(profile_assignments["path"]) / "demand.csv"
     demand_frame = pd.read_csv(demand_path)
     demand_frame["demand__unitless"] = 1.0
     demand_frame.to_csv(demand_path, index=False)
@@ -959,10 +959,10 @@ def test_profile_cache_identity_includes_target_scales(
     safe = GrainEpisodeProvider(
         agent_configs=safe_configs,
         profile_requirements=build_profile_requirements(safe_configs),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=0.0,
+        test_fraction=0.0,
         data_storage="memory",
     )
     safe_cache_path = safe.profile_cache_path
@@ -975,10 +975,10 @@ def test_profile_cache_identity_includes_target_scales(
     scaled = GrainEpisodeProvider(
         agent_configs=scaled_configs,
         profile_requirements=build_profile_requirements(scaled_configs),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=0.0,
+        test_fraction=0.0,
         data_storage="memory",
     )
     scaled_cache_path = scaled.profile_cache_path
@@ -997,10 +997,10 @@ def test_profile_cache_identity_includes_target_scales(
         GrainEpisodeProvider(
             agent_configs=unsafe_configs,
             profile_requirements=build_profile_requirements(unsafe_configs),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             episode_length=4,
             num_parallel_envs=1,
-            test_prop=0.0,
+            test_fraction=0.0,
             data_storage="memory",
         )
 
@@ -1023,9 +1023,9 @@ def test_cache_publish_accepts_an_identical_concurrent_winner(
     mixed_config: ProviderConfig,
 ) -> None:
     provider = _build_provider(mixed_config, data_storage="memory")
-    _, profile_data = mixed_config
-    cache_path = profile_cache_module.profile_cache_root() / "concurrent-cache"
-    data = (
+    _, profile_assignments = mixed_config
+    cache_path = profile_cache_module.resolve_profile_cache_directory() / "concurrent-cache"
+    profile_data = (
         provider.timeline,
         provider._signal_data,
         provider.profile_plan,
@@ -1037,13 +1037,13 @@ def test_cache_publish_accepts_an_identical_concurrent_winner(
     try:
         profile_cache_module._write_profile_cache(
             cache_path=cache_path,
-            data=data,
+            profile_data=profile_data,
             cache_key="concurrent-test",
             dataset_identity=provider.dataset_identity,
         )
         profile_cache_module._write_profile_cache(
             cache_path=cache_path,
-            data=data,
+            profile_data=profile_data,
             cache_key="concurrent-test",
             dataset_identity=provider.dataset_identity,
         )
@@ -1111,8 +1111,8 @@ def test_fixed_length_blocks_are_non_overlapping() -> None:
 def test_split_block_counts_are_exact() -> None:
     splits = BaseEpisodeProvider.build_split_epoch_blocks(
         num_episode_blocks=10,
-        test_prop=0.2,
-        validation_prop=0.1,
+        test_fraction=0.2,
+        validation_fraction=0.1,
     )
 
     np.testing.assert_array_equal(
@@ -1146,15 +1146,15 @@ def test_split_block_counts_are_exact() -> None:
 def test_default_heldout_iteration_preserves_chronological_order(
     tmp_path: Path,
 ) -> None:
-    agent_configs, profile_data = _make_config(tmp_path, num_steps=24)
+    agent_configs, profile_assignments = _make_config(tmp_path, num_steps=24)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=1 / 3,
-        validation_prop=1 / 3,
+        test_fraction=1 / 3,
+        validation_fraction=1 / 3,
         seed=19,
         data_storage="memory",
     )
@@ -1193,15 +1193,15 @@ def test_default_heldout_iteration_preserves_chronological_order(
 def test_training_normalization_uses_only_training_episode_ids(
     mixed_config: ProviderConfig,
 ) -> None:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=1 / 3,
-        validation_prop=0.0,
+        test_fraction=1 / 3,
+        validation_fraction=0.0,
         seed=19,
         data_storage="memory",
     )
@@ -1248,8 +1248,8 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
     seed = 29
     split_ids = BaseEpisodeProvider.build_split_epoch_blocks(
         num_episode_blocks=num_blocks,
-        test_prop=1 / 3,
-        validation_prop=0.0,
+        test_fraction=1 / 3,
+        validation_fraction=0.0,
     )
     heldout_block = int(split_ids["test"][0])
     num_steps = episode_length * num_blocks
@@ -1326,7 +1326,7 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
         GrainEpisodeProvider(
             agent_configs=agent_configs,
             profile_requirements=build_profile_requirements(agent_configs),
-            profile_data={
+            profile_assignments={
                 "path": tmp_path,
                 "assignment": {
                     "agents": "shared",
@@ -1337,7 +1337,7 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
             },
             episode_length=episode_length,
             num_parallel_envs=1,
-            test_prop=1 / 3,
+            test_fraction=1 / 3,
             seed=seed,
         )
 
@@ -1345,15 +1345,15 @@ def test_passive_aggregation_checks_overflow_in_heldout_blocks(
 def test_training_provider_allows_validation_but_rejects_test(
     mixed_config: ProviderConfig,
 ) -> None:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=1 / 3,
-        validation_prop=1 / 3,
+        test_fraction=1 / 3,
+        validation_fraction=1 / 3,
         seed=23,
         data_storage="memory",
         allowed_splits=("train", "validation"),
@@ -1362,7 +1362,9 @@ def test_training_provider_allows_validation_but_rejects_test(
         assert provider.get_split_episode_count("validation") == 1
         assert set(provider.splits) == {"train", "validation"}
         assert not hasattr(provider, "signal_data")
-        validation_episode = provider.get_episode(0, split="validation")
+        validation_episode = provider.get_episode_profiles(
+            0, split="validation"
+        )
         assert validation_episode["agent"]["import_price"].dtype == np.float32
 
         with pytest.raises(DatasetSplitAccessError, match="runtime purpose"):
@@ -1379,7 +1381,7 @@ def test_training_provider_allows_validation_but_rejects_test(
 def test_saved_split_ids_restore_consistent_membership(
     mixed_config: ProviderConfig,
 ) -> None:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     saved_splits = {
         "train": [0],
         "validation": [1],
@@ -1388,11 +1390,11 @@ def test_saved_split_ids_restore_consistent_membership(
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=1 / 3,
-        validation_prop=1 / 3,
+        test_fraction=1 / 3,
+        validation_fraction=1 / 3,
         seed=23,
         data_storage="memory",
         saved_split_episode_ids=saved_splits,
@@ -1409,16 +1411,16 @@ def test_saved_split_ids_restore_consistent_membership(
 def test_saved_split_ids_reject_nonchronological_membership(
     mixed_config: ProviderConfig,
 ) -> None:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     with pytest.raises(ValueError, match="chronological"):
         GrainEpisodeProvider(
             agent_configs=agent_configs,
             profile_requirements=build_profile_requirements(agent_configs),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             episode_length=4,
             num_parallel_envs=1,
-            test_prop=1 / 3,
-            validation_prop=1 / 3,
+            test_fraction=1 / 3,
+            validation_fraction=1 / 3,
             seed=23,
             data_storage="memory",
             saved_split_episode_ids={
@@ -1441,16 +1443,16 @@ def test_saved_split_ids_reject_overlap_count_or_range_errors(
     mixed_config: ProviderConfig,
     saved_splits: dict[str, list[int]],
 ) -> None:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     with pytest.raises(ValueError, match="episodes|exactly once"):
         GrainEpisodeProvider(
             agent_configs=agent_configs,
             profile_requirements=build_profile_requirements(agent_configs),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             episode_length=4,
             num_parallel_envs=1,
-            test_prop=1 / 3,
-            validation_prop=1 / 3,
+            test_fraction=1 / 3,
+            validation_fraction=1 / 3,
             seed=23,
             data_storage="memory",
             saved_split_episode_ids=saved_splits,
@@ -1458,7 +1460,7 @@ def test_saved_split_ids_reject_overlap_count_or_range_errors(
 
 
 @pytest.mark.parametrize(
-    ("test_prop", "validation_prop", "message"),
+    ("test_fraction", "validation_fraction", "message"),
     [
         (0.1, 0.0, "no test episodes"),
         (0.0, 0.1, "no validation episodes"),
@@ -1466,42 +1468,42 @@ def test_saved_split_ids_reject_overlap_count_or_range_errors(
 )
 def test_nonzero_split_proportions_must_produce_an_episode(
     mixed_config: ProviderConfig,
-    test_prop: float,
-    validation_prop: float,
+    test_fraction: float,
+    validation_fraction: float,
     message: str,
 ) -> None:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     with pytest.raises(ValueError, match=message):
         GrainEpisodeProvider(
             agent_configs=agent_configs,
             profile_requirements=build_profile_requirements(agent_configs),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             episode_length=4,
             num_parallel_envs=1,
-            test_prop=test_prop,
-            validation_prop=validation_prop,
+            test_fraction=test_fraction,
+            validation_fraction=validation_fraction,
             seed=12,
         )
 
 
 @pytest.mark.parametrize(
-    ("test_prop", "validation_prop"),
+    ("test_fraction", "validation_fraction"),
     [(-0.1, 0.0), (0.0, -0.1), (0.8, 0.2)],
 )
 def test_invalid_split_proportions_fail(
-    test_prop: float,
-    validation_prop: float,
+    test_fraction: float,
+    validation_fraction: float,
 ) -> None:
     with pytest.raises(ValueError):
         BaseEpisodeProvider.build_split_epoch_blocks(
             num_episode_blocks=4,
-            test_prop=test_prop,
-            validation_prop=validation_prop,
+            test_fraction=test_fraction,
+            validation_fraction=validation_fraction,
         )
 
 
 @pytest.mark.parametrize(
-    ("test_prop", "validation_prop", "error_type"),
+    ("test_fraction", "validation_fraction", "error_type"),
     (
         (True, 0.0, TypeError),
         ("0.2", 0.0, TypeError),
@@ -1510,15 +1512,15 @@ def test_invalid_split_proportions_fail(
     ),
 )
 def test_split_proportions_reject_coercion_and_nonfinite_values(
-    test_prop: object,
-    validation_prop: object,
+    test_fraction: object,
+    validation_fraction: object,
     error_type: type[Exception],
 ) -> None:
     with pytest.raises(error_type):
         BaseEpisodeProvider.build_split_epoch_blocks(
             num_episode_blocks=4,
-            test_prop=test_prop,
-            validation_prop=validation_prop,
+            test_fraction=test_fraction,
+            validation_fraction=validation_fraction,
         )
 
 
@@ -1538,14 +1540,14 @@ def test_allowed_splits_must_include_training_data() -> None:
 def test_begin_epoch_revalidates_runtime_split_permissions(
     mixed_config: ProviderConfig,
 ) -> None:
-    agent_configs, profile_data = mixed_config
+    agent_configs, profile_assignments = mixed_config
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=0.0,
+        test_fraction=0.0,
         allowed_splits=("train", "validation"),
     )
     try:
@@ -1581,7 +1583,7 @@ def test_episode_index_is_a_genuine_non_negative_integer(
     provider = _build_provider(mixed_config)
     try:
         with pytest.raises(error_type, match="split_index"):
-            provider.get_episode(split_index, split="train")
+            provider.get_episode_profiles(split_index, split="train")
     finally:
         provider.close()
 
@@ -1589,7 +1591,7 @@ def test_episode_index_is_a_genuine_non_negative_integer(
 def test_provider_requires_dataset_length_divisible_by_episode_length(
     tmp_path: Path,
 ) -> None:
-    agent_configs, profile_data = _make_config(
+    agent_configs, profile_assignments = _make_config(
         tmp_path,
         num_steps=5,
     )
@@ -1598,7 +1600,7 @@ def test_provider_requires_dataset_length_divisible_by_episode_length(
         GrainEpisodeProvider(
             agent_configs=agent_configs,
             profile_requirements=build_profile_requirements(agent_configs),
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             episode_length=2,
             num_parallel_envs=1,
         )
@@ -1622,7 +1624,7 @@ def test_provider_requires_positive_integer_sizes(
         GrainEpisodeProvider(
             agent_configs=[],
             profile_requirements=(),
-            profile_data={},
+            profile_assignments={},
             episode_length=episode_length,
             num_parallel_envs=num_parallel_envs,
         )
@@ -1633,7 +1635,7 @@ def test_provider_rejects_unknown_storage_mode() -> None:
         GrainEpisodeProvider(
             agent_configs=[],
             profile_requirements=(),
-            profile_data={},
+            profile_assignments={},
             episode_length=1,
             num_parallel_envs=1,
             data_storage="cache",
@@ -1658,7 +1660,7 @@ def test_provider_rejects_ambiguous_static_values(
     kwargs = {
         "agent_configs": [],
         "profile_requirements": (),
-        "profile_data": {},
+        "profile_assignments": {},
         "episode_length": 1,
         "num_parallel_envs": 1,
     }

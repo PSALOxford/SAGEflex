@@ -38,7 +38,7 @@ $$
 
 Power is kW, price is GBP/kWh, and $\Delta t$ is hours, so the result is GBP
 per step. Device-local degradation, comfort, or generator costs are added
-separately. `TimeStep.costs.original_agent` retains physical-unit agent costs;
+separately. `TimeStep.costs.raw_agent` retains physical-unit agent costs;
 the normalized field is the learner-facing scaling.
 
 If $\bar P$ is the mean configured maximum power over controllable devices

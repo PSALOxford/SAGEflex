@@ -33,7 +33,7 @@ from gymnasium import spaces
 from gymnasium.envs.registration import register
 
 from fleet_configs import (
-    BENCHMARK_CONSTRAINT_COEFF,
+    BENCHMARK_CONSTRAINT_PENALTY,
     DEMAND_PEAK_POWER_KW as CANONICAL_DEMAND_PEAK_POWER_KW,
     HEMS_BATTERIES,
     HEMS_REVERSE_SUBSTATION_CAP_KW,
@@ -65,9 +65,9 @@ ACTION_MULTS = np.array([-1.0, -0.5, 0.0, 0.5, 1.0], dtype=np.float32)
 
 # Constraint penalty coefficients (from conf/hems/ippo.py)
 _CC = {
-    "soc_step": BENCHMARK_CONSTRAINT_COEFF,
-    "soc_end": BENCHMARK_CONSTRAINT_COEFF,
-    "substation": BENCHMARK_CONSTRAINT_COEFF,
+    "soc_step": BENCHMARK_CONSTRAINT_PENALTY,
+    "soc_end": BENCHMARK_CONSTRAINT_PENALTY,
+    "substation": BENCHMARK_CONSTRAINT_PENALTY,
 }
 
 OBS_DIM = 8

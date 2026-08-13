@@ -9,7 +9,7 @@ from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.networks.transmission_core import TransmissionNetworkCore
-from sageflex.envs import make_env
+from sageflex.envs import build_environment
 from sageflex.envs.networks import (
     SolverStatus,
     TransmissionDistributionNetwork,
@@ -18,7 +18,7 @@ from sageflex.envs.networks.profiles import (
     distribution_profile_requirement,
     transmission_profile_requirement,
 )
-from sageflex.envs.trans_distnet_env import EnvParams, TransDistNetEnv
+from sageflex.envs.trans_distnet_env import EnvironmentParameters, TransDistNetEnv
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
 
@@ -157,7 +157,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
             "outdoor_temp_max": outdoor,
         }
 
-    def get_episode(self, split_index: int, split: str = "test"):
+    def get_episode_profiles(self, split_index: int, split: str = "test"):
         self._validate_split(split)
         if split_index != 0:
             raise IndexError(split_index)
@@ -181,7 +181,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
 
 def _env(
     *,
-    capacity_scaler: float | None = 1.0,
+    capacity_scale: float | None = 1.0,
     transmission_line_mva_limit: float | None = None,
     transmission_v_min: float = 0.94,
     transmission_v_max: float = 1.06,
@@ -191,9 +191,9 @@ def _env(
         agent_configs=[{"agent_name": "home_0", "devices": _home_devices()}],
         hours=1,
         dt=1.0,
-        mode="test",
-        env_params=EnvParams(
-            capacity_scaler=capacity_scaler,
+        data_split="test",
+        environment_parameters=EnvironmentParameters(
+            capacity_scale=capacity_scale,
             transmission_line_mva_limit=transmission_line_mva_limit,
             transmission_v_min=transmission_v_min,
             transmission_v_max=transmission_v_max,
@@ -203,9 +203,9 @@ def _env(
     )
 
 
-def test_auto_capacity_scaler_is_resolved_before_coupled_device_build():
-    env = _env(capacity_scaler=None)
-    assert env.env_params.capacity_scaler is not None
+def test_auto_capacity_scale_is_resolved_before_coupled_device_build():
+    env = _env(capacity_scale=None)
+    assert env.environment_parameters.capacity_scale is not None
 
 
 def test_transmission_bound_covers_simultaneous_under_and_over_voltage():
@@ -361,7 +361,7 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
         "transmission_lineflow",
         "network_failure",
     }
-    assert env.global_constraint_original_names == {
+    assert env.global_constraint_raw_names == {
         "distribution_voltage": "distribution_voltage_pu",
         "transmission_voltage": "transmission_voltage_pu",
         "transmission_lineflow": "transmission_lineflow_mva",
@@ -372,13 +372,13 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     assert "transmission_voltage_pu" in original_global
     assert "transmission_lineflow_mva" in original_global
     assert float(original_global["transmission_lineflow_mva"]) == pytest.approx(0.0)
-    assert set(original_global) == set(env.global_constraint_original_names.values())
+    assert set(original_global) == set(env.global_constraint_raw_names.values())
     assert float(telemetry["transmission_lineflow_actual_MVA"]) > 0.0
     assert telemetry["distribution_slack_p_kW"].shape == ()
     assert telemetry["transmission_constraint_voltage_min_pu"].shape == ()
     assert telemetry["transmission_constraint_voltage_max_pu"].shape == ()
     np.testing.assert_allclose(
-        np.asarray(time_step.costs.original_agent),
+        np.asarray(time_step.costs.raw_agent),
         np.asarray([2.0], dtype=np.float32),
     )
     constraints = time_step.constraints
@@ -517,14 +517,14 @@ def test_rollout_network_outputs_match_the_completed_transition():
         episode_step,
     )
 
-    def action_fn(_time_step, _state, key):
+    def action_function(_time_step, _state, key):
         return actions, key
 
     rollout = collect_rollout(
         env,
-        action_fn,
+        action_function,
         jax.random.PRNGKey(0),
-        data_idx=0,
+        episode_index=0,
     )
 
     assert rollout.telemetry["substation_power_kW"][0] == pytest.approx(
@@ -547,14 +547,14 @@ def test_transmission_plot_uses_the_network_voltage_bounds(
 ) -> None:
     env = _env(transmission_v_min=0.91, transmission_v_max=1.09)
 
-    def action_fn(_time_step, _state, key):
+    def action_function(_time_step, _state, key):
         return {"home_0": jnp.zeros((1,), dtype=jnp.float32)}, key
 
     rollout = collect_rollout(
         env,
-        action_fn,
+        action_function,
         jax.random.PRNGKey(0),
-        data_idx=0,
+        episode_index=0,
     )
     monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
     plot_rollout(env, rollout, save_path=tmp_path / "transmission.png")
@@ -592,11 +592,13 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     )
 
     assert block.connection_bus == 10
-    assert block.connection_bus_idx == 9
+    assert block.connection_bus_index == 9
     assert 9 in set(np.asarray(block.pv_idx))
     assert 9 not in set(np.asarray(block.pq_idx))
-    assert 9 not in set(np.asarray(block.voltage_constraint_idx))
-    assert set(np.asarray(block.voltage_constraint_idx)) == set(np.asarray(block.pq_idx))
+    assert 9 not in set(np.asarray(block.voltage_constraint_indices))
+    assert set(np.asarray(block.voltage_constraint_indices)) == set(
+        np.asarray(block.pq_idx)
+    )
     assert block.fixed_load_mw == pytest.approx(9.0)
     assert block.distribution_power_scale == pytest.approx(9.0 / distribution_base_p_mw)
 
@@ -613,23 +615,23 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     assert bool(jnp.all(jnp.isfinite(result.bus_voltage_pu)))
 
 
-def test_make_env_can_select_trans_distnet_without_renaming_feeder():
+def test_build_environment_can_select_trans_distnet_without_renaming_feeder():
     class Config:
         environment = TransDistNetEnv
         network_name = "ieee13"
         agent_configs = [{"agent_name": "home_0", "devices": _home_devices()}]
         action_type = "continuous"
-        action_nbins = 5
+        discrete_action_bins = 5
         hours = 1
         dt = 1.0
         episode_length = 1
         episode_provider = _DummyEpisodeProvider()
-        env_kwargs = {}
+        environment_options = {}
 
     config = Config()
-    env = make_env(
+    env = build_environment(
         config,
-        mode="test",
+        data_split="test",
         episode_provider=config.episode_provider,
     )
 

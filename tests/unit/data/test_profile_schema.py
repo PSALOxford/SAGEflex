@@ -41,7 +41,7 @@ class _ExampleProfileBlock:
 
 EXAMPLE_PROFILE_SPEC = DeviceSpec(
     type_name="example_profile_load",
-    block_cls=_ExampleProfileBlock,
+    block_class=_ExampleProfileBlock,
     controllable=False,
     state_field=None,
     constraints=(),
@@ -221,9 +221,9 @@ def _initialise_custom_package(
     )
     config = SimpleNamespace(
         data_path="profiles",
-        source_path=str(root / "config.py"),
+        config_source_path=str(root / "config.py"),
         environment=HEMS,
-        env_kwargs={
+        environment_options={
             "env_logic": replace(
                 DEFAULT_ENV_LOGIC,
                 device_specs=(*DEVICE_SPECS, spec),
@@ -305,7 +305,7 @@ def test_new_data_backed_spec_loads_from_initialized_custom_package(
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=requirements,
-        profile_data={
+        profile_assignments={
             "path": dataset,
             "assignment": {
                 "agents": "unique",
@@ -316,7 +316,7 @@ def test_new_data_backed_spec_loads_from_initialized_custom_package(
         },
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=0.0,
+        test_fraction=0.0,
         data_storage="memory",
     )
     try:
@@ -359,7 +359,7 @@ def test_profile_bounds_use_stored_float32_endpoints(tmp_path: Path) -> None:
     agent_configs = _example_agents()
     _, values, *_ = load_profile_data(
         agent_configs=agent_configs,
-        profile_data=_write_example_dataset(tmp_path),
+        profile_assignments=_write_example_dataset(tmp_path),
         profile_requirements=build_profile_requirements(
             agent_configs,
             (*DEVICE_SPECS, bounded_spec),
@@ -382,7 +382,7 @@ def test_decimal_bound_accepts_its_exact_csv_endpoint(
     bound_name: str,
     endpoint: float,
 ) -> None:
-    profile_data = _write_example_dataset(tmp_path)
+    profile_assignments = _write_example_dataset(tmp_path)
     frame = pd.read_csv(tmp_path / "example.csv")
     frame["availability__unitless"] = endpoint
     frame.to_csv(tmp_path / "example.csv", index=False)
@@ -401,7 +401,7 @@ def test_decimal_bound_accepts_its_exact_csv_endpoint(
     agent_configs = _example_agents()
     _, values, *_ = load_profile_data(
         agent_configs=agent_configs,
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=build_profile_requirements(
             agent_configs,
             (*DEVICE_SPECS, endpoint_spec),
@@ -496,7 +496,7 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
     with pytest.raises(ValueError, match="non-finite float32 values"):
         load_profile_data(
             agent_configs=agent_configs,
-            profile_data={
+            profile_assignments={
                 "path": dataset,
                 "assignment": {
                     "agents": "shared",
@@ -513,7 +513,7 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
 
     # Cache hits validate from compact metadata without scanning the timeline.
     safe_configs = configs(1.0)
-    profile_data = {
+    profile_assignments = {
         "path": dataset,
         "assignment": {
             "agents": "shared",
@@ -524,15 +524,15 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
     }
     cached = load_cached_profile_data(
         agent_configs=safe_configs,
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=build_profile_requirements(
             safe_configs,
             (*DEVICE_SPECS, scaled_spec),
         ),
     )
-    assert cached["hit"] is False
+    assert cached["cache_hit"] is False
     cache_path = cached["path"]
-    for group_signals in cached["data"][1].values():
+    for group_signals in cached["profile_data"][1].values():
         for values in group_signals.values():
             if isinstance(values, np.memmap) and values._mmap is not None:
                 values._mmap.close()
@@ -549,14 +549,14 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
     )
     cached_again = load_cached_profile_data(
         agent_configs=safe_configs,
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=build_profile_requirements(
             safe_configs,
             (*DEVICE_SPECS, scaled_spec),
         ),
     )
-    assert cached_again["hit"] is True
-    for group_signals in cached_again["data"][1].values():
+    assert cached_again["cache_hit"] is True
+    for group_signals in cached_again["profile_data"][1].values():
         for values in group_signals.values():
             if isinstance(values, np.memmap) and values._mmap is not None:
                 values._mmap.close()
@@ -570,7 +570,7 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
     with pytest.raises(ValueError, match="non-finite float32 values"):
         load_cached_profile_data(
             agent_configs=agent_configs,
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=build_profile_requirements(
                 agent_configs,
                 (*DEVICE_SPECS, scaled_spec),

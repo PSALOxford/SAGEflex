@@ -17,7 +17,7 @@ import numpy as np
 
 from ...data.profile_manifest import require_matching_profile_interval
 from ...data.profile_source import flatten_config_devices
-from ...data.profile_schema import require_exact_name
+from ...data.profile_schema import require_non_empty_string
 from ...data.providers import BaseEpisodeProvider
 from ...jaxmarl_util.spaces import Box, Discrete, MultiDiscrete, Space
 from ...utils.time import resolve_regular_horizon
@@ -48,7 +48,7 @@ from ..types import (
 )
 
 
-STANDARD_PHYSICAL_STATE_FIELDS = ("soc", "indoor_temp", "gen_p_prev")
+STANDARD_PHYSICAL_STATE_FIELDS = ("soc", "indoor_temp", "previous_generator_power")
 
 
 def _normalisation_denominator(
@@ -164,11 +164,11 @@ class EnvironmentBuilder:
     """Resolve one validated Python experiment into static runtime metadata."""
 
     @staticmethod
-    def _validate_mode(mode: object) -> str:
+    def _validate_data_split(data_split: object) -> str:
         """Require the exact split semantics used by direct and factory builds."""
-        if type(mode) is not str or mode not in {"train", "test"}:
-            raise ValueError("mode must be exactly 'train' or 'test'.")
-        return mode
+        if type(data_split) is not str or data_split not in {"train", "test"}:
+            raise ValueError("data_split must be exactly 'train' or 'test'.")
+        return data_split
 
     @staticmethod
     def _validate_horizon(
@@ -178,22 +178,22 @@ class EnvironmentBuilder:
         """Require a positive horizon containing an exact integer step count."""
         return resolve_regular_horizon(hours, dt)
 
-    def _resolve_env_params(self, env_params: Any, network_name: str) -> Any:
+    def _resolve_environment_parameters(self, environment_parameters: Any, network_name: str) -> Any:
         """Resolve construction parameters needed before device batching."""
         del network_name
-        return env_params
+        return environment_parameters
 
     def __init__(
         self,
         agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
-        mode: str = "train",
+        data_split: str = "train",
         network_seed: int = 42,
         network_name: str = "ieee13",
-        env_params: Any = None,
+        environment_parameters: Any = None,
         action_type: str = "continuous",
-        action_nbins: int = 5,
+        discrete_action_bins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network: NetworkBlock | None = None,
@@ -209,16 +209,16 @@ class EnvironmentBuilder:
                 f"{type(self).__name__} requires an episode_provider built from "
                 "the same agent_configs."
             )
-        if env_params is None:
+        if environment_parameters is None:
             raise ValueError(
-                f"{type(self).__name__} requires explicit `env_params`."
+                f"{type(self).__name__} requires explicit `environment_parameters`."
             )
 
         hours, dt, episode_length = self._validate_horizon(hours, dt)
         network_seed = require_non_negative_integer(network_seed, "network_seed")
-        network_name = require_exact_name(network_name, "network_name")
-        action_type = require_exact_name(action_type, "action_type")
-        mode = self._validate_mode(mode)
+        network_name = require_non_empty_string(network_name, "network_name")
+        action_type = require_non_empty_string(action_type, "action_type")
+        data_split = self._validate_data_split(data_split)
         device_specs = (
             env_logic.device_specs
             if self.device_specs is None
@@ -231,10 +231,10 @@ class EnvironmentBuilder:
         )
         self.device_specs = device_specs
         self.agent_spec = agent_spec
-        layout = self._process_agent_configs(
+        layout = self._build_agent_device_layout(
             agent_configs,
             action_type,
-            action_nbins,
+            discrete_action_bins,
             device_specs,
         )
         self._validate_provider_structure(
@@ -247,9 +247,9 @@ class EnvironmentBuilder:
         self._install_agent_device_layout(layout)
 
         self.env_logic = env_logic
-        self.env_params = self._resolve_env_params(env_params, network_name)
+        self.environment_parameters = self._resolve_environment_parameters(environment_parameters, network_name)
         self.dt = dt
-        self.mode = mode
+        self.data_split = data_split
         self.hours = hours
         self.episode_length = episode_length
         # float32 scalar. Precompute once so every observation avoids CUDA's
@@ -294,13 +294,13 @@ class EnvironmentBuilder:
             require_matching_profile_interval(provider_interval_seconds, self.dt)
 
         self._initialize_devices(self.device_configs, self.action_type)
-        self._init_data_profiles()
+        self._initialize_profile_statistics()
         self.build_network(
             network_name=network_name,
             network_seed=network_seed,
             hours=hours,
             dt=dt,
-            env_params=self.env_params,
+            environment_parameters=self.environment_parameters,
             network=network,
         )
         if not hasattr(self, "network"):
@@ -402,8 +402,8 @@ class EnvironmentBuilder:
         self.physical_state_fields = STANDARD_PHYSICAL_STATE_FIELDS
         self.agent_constraint_specs = tuple(constraint_by_name.values())
         self.constraint_index = {
-            constraint.name: idx
-            for idx, constraint in enumerate(self.agent_constraint_specs)
+            constraint.name: constraint_index
+            for constraint_index, constraint in enumerate(self.agent_constraint_specs)
         }
         self.num_agent_constraints = len(self.agent_constraint_specs)
 
@@ -417,20 +417,20 @@ class EnvironmentBuilder:
         if len(set(global_names)) != len(global_names):
             raise ValueError("global_constraint_names must be unique.")
 
-        original_names = self.global_constraint_original_names
-        if not isinstance(original_names, dict):
-            raise TypeError("global_constraint_original_names must be a dict.")
-        if set(original_names) != set(global_names):
+        raw_names = self.global_constraint_raw_names
+        if not isinstance(raw_names, dict):
+            raise TypeError("global_constraint_raw_names must be a dict.")
+        if set(raw_names) != set(global_names):
             raise ValueError(
-                "global_constraint_original_names keys must match "
+                "global_constraint_raw_names keys must match "
                 "global_constraint_names exactly."
             )
-        global_raw_names = tuple(original_names[name] for name in global_names)
+        global_raw_names = tuple(raw_names[name] for name in global_names)
         if any(
             not isinstance(name, str) or not name for name in global_raw_names
         ):
             raise ValueError(
-                "global_constraint_original_names values must be non-empty strings."
+                "global_constraint_raw_names values must be non-empty strings."
             )
         if len(set(global_raw_names)) != len(global_raw_names):
             raise ValueError("Global raw constraint names must be unique.")
@@ -455,10 +455,10 @@ class EnvironmentBuilder:
             )
 
     @staticmethod
-    def _process_agent_configs(
+    def _build_agent_device_layout(
         agent_configs: list[dict[str, Any]],
         action_type: str,
-        action_nbins: int,
+        discrete_action_bins: int,
         device_specs: tuple[DeviceSpec, ...],
     ) -> AgentDeviceLayout:
         """Validate grouped config and produce one explicit static layout."""
@@ -467,9 +467,9 @@ class EnvironmentBuilder:
                 "action_type must be exactly 'continuous' or 'discrete', "
                 f"got {action_type!r}."
             )
-        if type(action_nbins) is not int or action_nbins < 2:
+        if type(discrete_action_bins) is not int or discrete_action_bins < 2:
             raise ValueError(
-                "action_nbins must be an integer greater than or equal to 2."
+                "discrete_action_bins must be an integer greater than or equal to 2."
             )
 
         specs_by_type = {spec.type_name: spec for spec in device_specs}
@@ -488,24 +488,24 @@ class EnvironmentBuilder:
         controllable_device_indices: list[int] = []
         used_agent_names: set[str] = set()
 
-        for agent_idx, agent_config in enumerate(agent_configs):
+        for agent_index, agent_config in enumerate(agent_configs):
             if not isinstance(agent_config, dict):
-                raise TypeError(f"agent_configs[{agent_idx}] must be a dict.")
+                raise TypeError(f"agent_configs[{agent_index}] must be a dict.")
             missing_agent_keys = {"agent_name", "devices"} - set(agent_config)
             if missing_agent_keys:
                 raise ValueError(
-                    f"agent_configs[{agent_idx}] is missing required keys: "
+                    f"agent_configs[{agent_index}] is missing required keys: "
                     f"{sorted(missing_agent_keys)}."
                 )
             unknown_agent_keys = set(agent_config) - {"agent_name", "devices"}
             if unknown_agent_keys:
                 raise ValueError(
-                    f"agent_configs[{agent_idx}] has unknown keys: "
+                    f"agent_configs[{agent_index}] has unknown keys: "
                     f"{sorted(unknown_agent_keys)}."
                 )
-            agent_name = require_exact_name(
+            agent_name = require_non_empty_string(
                 agent_config.get("agent_name"),
-                f"agent_configs[{agent_idx}].agent_name",
+                f"agent_configs[{agent_index}].agent_name",
             )
             if agent_name in used_agent_names:
                 raise ValueError(f"Duplicate agent_name detected: {agent_name!r}.")
@@ -515,77 +515,77 @@ class EnvironmentBuilder:
             raw_devices = agent_config.get("devices")
             if not isinstance(raw_devices, list) or not raw_devices:
                 raise ValueError(
-                    f"agent_configs[{agent_idx}].devices must be a non-empty list."
+                    f"agent_configs[{agent_index}].devices must be a non-empty list."
                 )
 
             complete_devices: list[dict[str, Any]] = []
             has_controllable_device = False
             owned_types: list[str] = []
             owned_names: list[str] = []
-            for local_idx, raw_device_config in enumerate(raw_devices):
+            for device_position, raw_device_config in enumerate(raw_devices):
                 if not isinstance(raw_device_config, dict):
                     raise TypeError(
-                        f"agent_configs[{agent_idx}].devices[{local_idx}] "
+                        f"agent_configs[{agent_index}].devices[{device_position}] "
                         "must be a dict."
                     )
                 device_config = dict(raw_device_config)
                 context = (
-                    f"agent_configs[{agent_idx}].devices[{local_idx}]"
+                    f"agent_configs[{agent_index}].devices[{device_position}]"
                 )
-                device_type = require_exact_name(
+                device_type = require_non_empty_string(
                     device_config.get("type"), f"{context}.type"
                 )
                 spec = specs_by_type.get(device_type)
                 if spec is None:
                     raise ValueError(
-                        f"agent_configs[{agent_idx}].devices[{local_idx}] has "
+                        f"agent_configs[{agent_index}].devices[{device_position}] has "
                         f"unsupported type {device_type!r}; expected one of "
                         f"{tuple(specs_by_type)}."
                     )
 
-                device_name = require_exact_name(
+                device_name = require_non_empty_string(
                     device_config.get("device_name"),
                     f"{context}.device_name",
                 )
                 if device_name in owned_names:
                     raise ValueError(
-                        f"agent_configs[{agent_idx}] has duplicate device_name "
+                        f"agent_configs[{agent_index}] has duplicate device_name "
                         f"{device_name!r}."
                     )
 
                 device_config["type"] = device_type
                 device_config["device_name"] = device_name
-                device_idx = len(device_configs)
+                device_index = len(device_configs)
                 if spec.controllable:
                     device_action_type = device_config.get(
                         "action_type", action_type
                     )
                     if device_action_type != action_type:
                         raise ValueError(
-                            f"agent_configs[{agent_idx}].devices[{local_idx}] "
+                            f"agent_configs[{agent_index}].devices[{device_position}] "
                             f"action_type={device_action_type!r} must match the "
                             f"environment action_type={action_type!r}."
                         )
-                    device_action_nbins = device_config.get(
-                        "action_nbins", action_nbins
+                    device_discrete_action_bins = device_config.get(
+                        "discrete_action_bins", discrete_action_bins
                     )
                     if (
-                        type(device_action_nbins) is not int
-                        or device_action_nbins < 2
+                        type(device_discrete_action_bins) is not int
+                        or device_discrete_action_bins < 2
                     ):
                         raise ValueError(
-                            f"agent_configs[{agent_idx}].devices[{local_idx}] "
-                            "action_nbins must be an integer greater than or "
+                            f"agent_configs[{agent_index}].devices[{device_position}] "
+                            "discrete_action_bins must be an integer greater than or "
                             "equal to 2."
                         )
-                    if device_action_nbins != action_nbins:
+                    if device_discrete_action_bins != discrete_action_bins:
                         raise ValueError(
-                            f"agent_configs[{agent_idx}].devices[{local_idx}] "
-                            f"action_nbins={device_action_nbins} must match the "
-                            f"environment action_nbins={action_nbins}."
+                            f"agent_configs[{agent_index}].devices[{device_position}] "
+                            f"discrete_action_bins={device_discrete_action_bins} must match the "
+                            f"environment discrete_action_bins={discrete_action_bins}."
                         )
                     device_config["action_type"] = action_type
-                    device_config["action_nbins"] = action_nbins
+                    device_config["discrete_action_bins"] = discrete_action_bins
                     action_dim = device_config.get("action_dim", 1)
                     if (
                         type(action_dim) is not int
@@ -593,22 +593,22 @@ class EnvironmentBuilder:
                         or action_dim > np.iinfo(np.int32).max
                     ):
                         raise ValueError(
-                            f"agent_configs[{agent_idx}].devices[{local_idx}] "
+                            f"agent_configs[{agent_index}].devices[{device_position}] "
                             "action_dim must be a positive integer that fits "
                             f"in int32; received {action_dim!r}."
                         )
                     device_config["action_dim"] = action_dim
-                    controllable_device_indices.append(device_idx)
+                    controllable_device_indices.append(device_index)
                     has_controllable_device = True
                 else:
                     action_fields = {
                         "action_type",
-                        "action_nbins",
+                        "discrete_action_bins",
                         "action_dim",
                     } & set(device_config)
                     if action_fields:
                         raise ValueError(
-                            f"agent_configs[{agent_idx}] passive {device_type!r} "
+                            f"agent_configs[{agent_index}] passive {device_type!r} "
                             f"device must not define action fields: "
                             f"{sorted(action_fields)}."
                         )
@@ -617,7 +617,7 @@ class EnvironmentBuilder:
                 device_configs.append(device_config)
                 owned_types.append(device_type)
                 owned_names.append(device_name)
-                device_to_agent.append(agent_idx)
+                device_to_agent.append(agent_index)
                 requested = device_config.get("net_index")
                 requested_net_indices.append(
                     None
@@ -625,7 +625,7 @@ class EnvironmentBuilder:
                     else require_non_negative_integer(
                         requested,
                         (
-                            f"agent_configs[{agent_idx}].devices[{local_idx}]"
+                            f"agent_configs[{agent_index}].devices[{device_position}]"
                             ".net_index"
                         ),
                     )
@@ -633,7 +633,7 @@ class EnvironmentBuilder:
 
             if not has_controllable_device:
                 raise ValueError(
-                    f"agent_configs[{agent_idx}] must contain at least one "
+                    f"agent_configs[{agent_index}] must contain at least one "
                     "controllable device."
                 )
             complete_agent_configs.append(
@@ -807,16 +807,16 @@ class EnvironmentBuilder:
             for device_types in self.agent_device_types
         ]
         self.device_owner_names = [
-            self.agents[int(self.device_to_agent[device_idx])]
-            for device_idx in range(self.num_devices)
+            self.agents[int(self.device_to_agent[device_index])]
+            for device_index in range(self.num_devices)
         ]
         self.device_local_names = [
             config["device_name"] for config in self.device_configs
         ]
         self.device_display_names = [
-            f"{self.device_owner_names[device_idx]} | "
-            f"{self.device_local_names[device_idx]}"
-            for device_idx in range(self.num_devices)
+            f"{self.device_owner_names[device_index]} | "
+            f"{self.device_local_names[device_index]}"
+            for device_index in range(self.num_devices)
         ]
         self.agent_constraint_names = [
             constraint.name for constraint in self.agent_constraint_specs
@@ -827,8 +827,8 @@ class EnvironmentBuilder:
             (self.num_agents, self.num_agent_constraints),
             dtype=jnp.bool_,
         )
-        for device_idx, device_type in enumerate(self.device_types_list):
-            owner = int(self.device_to_agent[device_idx])
+        for device_index, device_type in enumerate(self.device_types_list):
+            owner = int(self.device_to_agent[device_index])
             for constraint in self.device_specs_by_type[device_type].constraints:
                 agent_constraint_applicability = (
                     agent_constraint_applicability.at[
@@ -851,11 +851,11 @@ class EnvironmentBuilder:
             )
             for constraint in self.agent_constraint_specs
         }
-        for agent_idx, device_indices in enumerate(self.agent_device_indices):
-            for local_idx, device_idx in enumerate(device_indices):
-                self.agent_configs[agent_idx]["devices"][local_idx][
+        for agent_index, device_indices in enumerate(self.agent_device_indices):
+            for device_position, device_index in enumerate(device_indices):
+                self.agent_configs[agent_index]["devices"][device_position][
                     "net_index"
-                ] = int(self.device_net_indices[device_idx])
+                ] = int(self.device_net_indices[device_index])
 
     def _profile_target_rows(
         self,
@@ -890,7 +890,7 @@ class EnvironmentBuilder:
         """Validate one block's fixed action vector before JIT tracing."""
         device_name = config["device_name"]
         action_dim = config["action_dim"]
-        action_nbins = config["action_nbins"]
+        discrete_action_bins = config["discrete_action_bins"]
         try:
             space = block.get_action_space()
         except AttributeError as exc:
@@ -915,12 +915,12 @@ class EnvironmentBuilder:
             return space, ("continuous", action_dim, ())
 
         if isinstance(space, Discrete) and action_dim == 1:
-            if int(space.n) != action_nbins or jnp.dtype(space.dtype) != jnp.int32:
+            if int(space.n) != discrete_action_bins or jnp.dtype(space.dtype) != jnp.int32:
                 raise TypeError(
                     f"Controllable device {device_name!r} ({spec.type_name}) "
-                    f"must expose Discrete({action_nbins}) with int32 dtype."
+                    f"must expose Discrete({discrete_action_bins}) with int32 dtype."
                 )
-            return space, ("discrete", 1, (action_nbins,))
+            return space, ("discrete", 1, (discrete_action_bins,))
 
         if isinstance(space, MultiDiscrete) and space.shape == (action_dim,):
             category_counts = tuple(
@@ -928,14 +928,14 @@ class EnvironmentBuilder:
             )
             if (
                 jnp.dtype(space.dtype) == jnp.int32
-                and category_counts == (action_nbins,) * action_dim
+                and category_counts == (discrete_action_bins,) * action_dim
             ):
                 return space, ("discrete", action_dim, category_counts)
 
         raise TypeError(
             f"Controllable device {device_name!r} ({spec.type_name}) must "
             f"expose {action_dim} int32 categorical components, each with "
-            f"{action_nbins} bins."
+            f"{discrete_action_bins} bins."
         )
 
     # Device blocks are grouped into exact-size static JAX batches.
@@ -945,7 +945,7 @@ class EnvironmentBuilder:
         action_type: str,
     ) -> None:
         """Build devices and freeze exact-size typed execution plans."""
-        capacity_scaler = float(getattr(self.env_params, "capacity_scaler", 1.0))
+        capacity_scale = float(getattr(self.environment_parameters, "capacity_scale", 1.0))
         device_instances: list[Any] = []
         instances_by_type: dict[str, list[tuple[int, Any]]] = {
             spec.type_name: [] for spec in self.device_specs
@@ -960,21 +960,21 @@ class EnvironmentBuilder:
         controllable_action_spaces: list[Space] = []
         action_signature_by_device: dict[int, DeviceActionSignature] = {}
 
-        for device_idx, config in enumerate(device_configs):
+        for device_index, config in enumerate(device_configs):
             device_type = config["type"]
             spec = self.device_specs_by_type[device_type]
-            block = spec.block_cls.from_config(
+            block = spec.block_class.from_config(
                 config,
                 dt=self.dt,
                 episode_length=self.episode_length,
-                capacity_scaler=capacity_scaler,
+                capacity_scale=capacity_scale,
                 default_action_type=action_type,
             )
             device_instances.append(block)
-            instances_by_type[device_type].append((device_idx, block))
+            instances_by_type[device_type].append((device_index, block))
             device_types.append(device_type)
             if spec.controllable:
-                controllable_indices.append(device_idx)
+                controllable_indices.append(device_index)
                 action_space, action_signature = self._device_action_schema(
                     spec,
                     block,
@@ -982,7 +982,7 @@ class EnvironmentBuilder:
                     action_type,
                 )
                 controllable_action_spaces.append(action_space)
-                action_signature_by_device[device_idx] = action_signature
+                action_signature_by_device[device_index] = action_signature
             block_metadata = block.metadata_values()
             if not isinstance(block_metadata, tuple) or len(block_metadata) != 4:
                 raise ValueError(
@@ -1098,8 +1098,8 @@ class EnvironmentBuilder:
         self.all_device_instances = tuple(device_instances)
         self.controllable_action_spaces = tuple(controllable_action_spaces)
         self.controllable_action_dims = tuple(
-            action_signature_by_device[device_idx][1]
-            for device_idx in self.controllable_indices_list
+            action_signature_by_device[device_index][1]
+            for device_index in self.controllable_indices_list
         )
         self.agent_action_dims = tuple(
             sum(
@@ -1182,7 +1182,7 @@ class EnvironmentBuilder:
         )
         self.device_indices_by_type = {
             spec.type_name: jnp.asarray(
-                [device_idx for device_idx, _ in instances_by_type[spec.type_name]],
+                [device_index for device_index, _ in instances_by_type[spec.type_name]],
                 dtype=jnp.int32,
             )
             for spec in self.device_specs
@@ -1199,7 +1199,7 @@ class EnvironmentBuilder:
                 continue
             if not spec.controllable:
                 typed_device_indices = [
-                    device_idx for device_idx, _ in typed_instances
+                    device_index for device_index, _ in typed_instances
                 ]
                 indices = jnp.asarray(typed_device_indices, dtype=jnp.int32)
                 plans.append(
@@ -1227,21 +1227,21 @@ class EnvironmentBuilder:
             variant_groups: list[
                 tuple[BlockBatchSignature, list[tuple[int, Any]]]
             ] = []
-            for item in typed_instances:
+            for typed_device in typed_instances:
                 signature = self._controllable_block_signature(
                     spec,
-                    item[1],
-                    action_signature_by_device[item[0]],
+                    typed_device[1],
+                    action_signature_by_device[typed_device[0]],
                 )
                 for existing_signature, group in variant_groups:
                     if signature == existing_signature:
-                        group.append(item)
+                        group.append(typed_device)
                         break
                 else:
-                    variant_groups.append((signature, [item]))
+                    variant_groups.append((signature, [typed_device]))
 
             for _, group in variant_groups:
-                typed_device_indices = [device_idx for device_idx, _ in group]
+                typed_device_indices = [device_index for device_index, _ in group]
                 indices = jnp.asarray(typed_device_indices, dtype=jnp.int32)
                 positions = jnp.asarray(
                     self.mapping.device_to_controllable_position[indices],
@@ -1359,7 +1359,7 @@ class EnvironmentBuilder:
                     f"Controllable device {plan.spec.type_name!r} has no state field."
                 )
             values = jax.vmap(
-                plan.spec.block_cls.initial_state_bounds, in_axes=(0,)
+                plan.spec.block_class.initial_state_bounds, in_axes=(0,)
             )(plan.batched_blocks)
             batch_size = int(plan.device_indices.shape[0])
             if not isinstance(values, tuple) or len(values) != 4:
@@ -1534,9 +1534,9 @@ class EnvironmentBuilder:
         self.network_numeric_bounds = bounds
 
     # Training-split statistics and finite numeric bounds become static fields.
-    def _init_data_profiles(self) -> None:
+    def _initialize_profile_statistics(self) -> None:
         """Initialize train-fitted normalization vectors."""
-        episode_split = "train" if self.mode == "train" else "test"
+        episode_split = "train" if self.data_split == "train" else "test"
         self.split_episode_count = self.episode_provider.get_split_episode_count(
             episode_split
         )
@@ -1903,7 +1903,7 @@ class EnvironmentBuilder:
             for agent_index, reward in enumerate(base_reward_magnitude):
                 _float32_reduction_bound(
                     np.asarray(
-                        [reward, self.env_params.solver_failure_penalty],
+                        [reward, self.environment_parameters.solver_failure_penalty],
                         dtype=np.float32,
                     ),
                     f"Maximum failure reward for agent {agent_index}",

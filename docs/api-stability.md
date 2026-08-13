@@ -45,7 +45,7 @@ The following are the supported entry points in the current source tree:
   runtime defaults. Experiment construction rejects missing, stale, or
   definition-incompatible certificates before JAX compilation.
 - Top-level `sageflex.train(config, ...)` and
-  `sageflex.evaluate(run_dir, ...)`, plus `sageflex.plot_dispatch(run_dir, ...)`.
+  `sageflex.evaluate(run_directory, ...)`, plus `sageflex.plot_dispatch(run_directory, ...)`.
   Their side effects match the corresponding commands; their rich result
   dataclasses remain provisional.
 - `sageflex sweep SPEC [--output SWEEP_DIR]` and top-level
@@ -56,7 +56,7 @@ The following are the supported entry points in the current source tree:
   including `agent_configs`, IPPO/MAPPO/QMIX's explicit
   `agent_parameter_groups`, MAPPO's `critic_input_mode`, QMIX's replay,
   target-network, epsilon, and local joint-action limit fields, `data_path`,
-  `profile_data`, top-level `hours` and `dt` (with resolved
+  `profile_assignments`, top-level `hours` and `dt` (with resolved
   `episode_length = hours / dt`), and `num_parallel_envs`, the number of
   vectorized environment instances executed simultaneously during training,
   explicit module-level `environment` class selection for both built-in
@@ -71,7 +71,7 @@ The following are the supported entry points in the current source tree:
   `num_parallel_envs`; current configs accept only the latter so that the
   vectorized execution meaning is explicit.
 - Strict environment construction through top-level
-  `sageflex.make_env(config, mode="train" | "test",
+  `sageflex.build_environment(config, data_split="train" | "test",
   episode_provider=provider)` and context-managed
   `sageflex.build_experiment(config, purpose="training" | "evaluation")`, plus
   the documented `reset`, `step`, and opt-in `step_with_telemetry` contracts.
@@ -158,7 +158,7 @@ algorithms should treat state as an opaque fixed-shape PyTree.
 
 `env.action_spec()` describes the exact public action leaves. Standard
 continuous actions are flat `float32` arrays in `[-1, 1]`; standard discrete
-actions are flat `int32` categorical indices in `[0, action_nbins)`. Device
+actions are flat `int32` categorical indices in `[0, discrete_action_bins)`. Device
 configs cannot silently override the environment-wide action distribution.
 Each controllable device may declare a positive fixed `action_dim`; an agent's
 standard flat leaf concatenates its owned device vectors in configured device
@@ -167,7 +167,7 @@ than a padded all-device action buffer. The built-in battery, generator, and
 heat pump currently remain one-dimensional. See
 [ADR 005](architecture/adr/005-device-action-layout.md).
 
-These interfaces remain pre-1.0. Direct `make_env` intentionally does not
+These interfaces remain pre-1.0. Direct `build_environment` intentionally does not
 create or own a provider; prefer the context-managed experiment builder unless
 an environment-only test needs explicit lifecycle control.
 
@@ -181,15 +181,15 @@ an environment-only test needs explicit lifecycle control.
   normalization statistics, and provider memory accounting.
 - `TimeStep.costs`, signed raw/normalised constraint margins, non-negative
   violations, and their applicability masks under `TimeStep.constraints`.
-- `AlgorithmEntry`, `Learner`, `Policy`, algorithm capability declarations,
+- `AlgorithmDefinition`, `Learner`, `Policy`, algorithm capability declarations,
   algorithm configuration dataclasses, explicit project-local
-  `algorithm_entry`, and the documented exact-shape/rollout/distribution
+  `algorithm_definition`, and the documented exact-shape/rollout/distribution
   helpers under `sageflex.algorithms.tools`.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
 - `SweepSpec`, its distribution classes, parent sweep record details, and W&B
-  tracking sink implementations. The CLI semantics and local-authority rule
+  tracker implementations. The CLI semantics and local-authority rule
   are public; low-level orchestration callbacks are provisional.
-- Direct environment-only lifecycle management around `make_env`.
+- Direct environment-only lifecycle management around `build_environment`.
 - Telemetry dictionaries, evaluation helpers, and visualization payloads.
 - Concrete network implementations, network measurement pytrees, and solver
   diagnostics. The small `NetworkBlock`/`NetworkStep` boundary itself is

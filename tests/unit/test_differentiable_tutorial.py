@@ -15,7 +15,7 @@ def test_differentiable_tutorial_executes_real_gradients_and_states_scope() -> N
     )
 
     assert "jax.jacrev(certified_outputs)" in source
-    assert "learner.learn_chunk" in source
+    assert "learner.update" in source
     assert "raw signed margin" in source
     assert "DistNet and TransDistNet remain pending certification" in source
     assert "SAGEFLEX_TUTORIAL_MODE" in source

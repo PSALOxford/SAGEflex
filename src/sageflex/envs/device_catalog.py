@@ -13,7 +13,7 @@ from sageflex.data.profile_schema import (
     ProfileSchema,
     ProfileSignal,
     ProfileTarget,
-    require_exact_name,
+    require_non_empty_string,
 )
 
 from .env_blocks import (
@@ -35,16 +35,16 @@ class ConstraintSpec:
 
     name: str
     raw_name: str
-    raw_margin_result_field: str
-    normalised_margin_result_field: str
+    raw_margin_field: str
+    normalised_margin_field: str
     terminal: bool = False
 
     def __post_init__(self) -> None:
         for field_name in (
             "name",
             "raw_name",
-            "raw_margin_result_field",
-            "normalised_margin_result_field",
+            "raw_margin_field",
+            "normalised_margin_field",
         ):
             value = getattr(self, field_name)
             if not isinstance(value, str) or not value or value != value.strip():
@@ -110,7 +110,7 @@ class DeviceSpec:
     """Static execution metadata for one homogeneous device batch."""
 
     type_name: str
-    block_cls: type[Any]
+    block_class: type[Any]
     controllable: bool
     state_field: str | None
     constraints: tuple[ConstraintSpec, ...]
@@ -129,8 +129,8 @@ class DeviceSpec:
             raise ValueError(
                 "DeviceSpec.type_name must be a non-empty, un-padded string."
             )
-        if not isinstance(self.block_cls, type):
-            raise TypeError("DeviceSpec.block_cls must be a class.")
+        if not isinstance(self.block_class, type):
+            raise TypeError("DeviceSpec.block_class must be a class.")
         if type(self.controllable) is not bool:
             raise TypeError("DeviceSpec.controllable must be bool.")
         if self.state_field is not None and (
@@ -284,7 +284,7 @@ AGENT_SPEC = AgentSpec(
 DEVICE_SPECS: tuple[DeviceSpec, ...] = (
     DeviceSpec(
         type_name="demand",
-        block_cls=BlockNonControllableDemand,
+        block_class=BlockNonControllableDemand,
         controllable=False,
         state_field=None,
         constraints=(),
@@ -306,7 +306,7 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
     ),
     DeviceSpec(
         type_name="solar",
-        block_cls=BlockNonControllableSolar,
+        block_class=BlockNonControllableSolar,
         controllable=False,
         state_field=None,
         constraints=(),
@@ -328,21 +328,21 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
     ),
     DeviceSpec(
         type_name="battery",
-        block_cls=BlockBattery,
+        block_class=BlockBattery,
         controllable=True,
         state_field="soc",
         constraints=(
             ConstraintSpec(
                 name="soc_step",
                 raw_name="soc_step_kWh",
-                raw_margin_result_field="raw_soc_margin",
-                normalised_margin_result_field="normalised_soc_margin",
+                raw_margin_field="raw_soc_margin",
+                normalised_margin_field="normalised_soc_margin",
             ),
             ConstraintSpec(
                 name="soc_end",
                 raw_name="soc_end_kWh",
-                raw_margin_result_field="raw_end_soc_margin",
-                normalised_margin_result_field="normalised_end_soc_margin",
+                raw_margin_field="raw_end_soc_margin",
+                normalised_margin_field="normalised_end_soc_margin",
                 terminal=True,
             ),
         ),
@@ -352,21 +352,21 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
     ),
     DeviceSpec(
         type_name="heat_pump",
-        block_cls=BlockHeatPump,
+        block_class=BlockHeatPump,
         controllable=True,
         state_field="indoor_temp",
         constraints=(
             ConstraintSpec(
                 name="temp_step",
                 raw_name="temp_step_degC",
-                raw_margin_result_field="raw_temp_margin",
-                normalised_margin_result_field="normalised_temp_margin",
+                raw_margin_field="raw_temp_margin",
+                normalised_margin_field="normalised_temp_margin",
             ),
             ConstraintSpec(
                 name="temp_end",
                 raw_name="temp_end_degC",
-                raw_margin_result_field="raw_end_temp_margin",
-                normalised_margin_result_field="normalised_end_temp_margin",
+                raw_margin_field="raw_end_temp_margin",
+                normalised_margin_field="normalised_end_temp_margin",
                 terminal=True,
             ),
         ),
@@ -387,15 +387,15 @@ DEVICE_SPECS: tuple[DeviceSpec, ...] = (
     ),
     DeviceSpec(
         type_name="gen",
-        block_cls=BlockGen,
+        block_class=BlockGen,
         controllable=True,
-        state_field="gen_p_prev",
+        state_field="previous_generator_power",
         constraints=(
             ConstraintSpec(
                 name="gen_ramp",
                 raw_name="gen_ramp_kW",
-                raw_margin_result_field="raw_ramp_margin",
-                normalised_margin_result_field="normalised_ramp_margin",
+                raw_margin_field="raw_ramp_margin",
+                normalised_margin_field="normalised_ramp_margin",
             ),
         ),
         type_code=2,
@@ -480,7 +480,7 @@ def build_profile_requirements(
                 f"agent_configs[{agent_index}] has unknown keys: "
                 f"{sorted(unknown_agent_keys)}."
             )
-        agent_name = require_exact_name(
+        agent_name = require_non_empty_string(
             agent_config.get("agent_name"),
             f"agent_configs[{agent_index}].agent_name",
         )
@@ -511,7 +511,7 @@ def build_profile_requirements(
             context = f"agent_configs[{agent_index}].devices[{local_index}]"
             if not isinstance(device_config, dict):
                 raise TypeError(f"{context} must be a dict.")
-            device_type = require_exact_name(
+            device_type = require_non_empty_string(
                 device_config.get("type"), f"{context}.type"
             )
             spec = specs_by_type.get(device_type)
@@ -520,7 +520,7 @@ def build_profile_requirements(
                     f"{context} has unsupported type {device_type!r}; expected "
                     f"one of {tuple(specs_by_type)}."
                 )
-            device_name = require_exact_name(
+            device_name = require_non_empty_string(
                 device_config.get("device_name"), f"{context}.device_name"
             )
             if device_name in used_device_names:

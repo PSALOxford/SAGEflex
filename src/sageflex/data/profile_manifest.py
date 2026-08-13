@@ -11,7 +11,7 @@ from typing import Any, TypedDict
 from .profile_schema import (
     ProfileRequirement,
     require_assignment_mode,
-    require_exact_name,
+    require_non_empty_string,
 )
 
 
@@ -150,12 +150,12 @@ def require_exact_keys(
 
 def reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Build a JSON object while rejecting ambiguous duplicate fields."""
-    value: dict[str, Any] = {}
-    for key, item in pairs:
-        if key in value:
+    document: dict[str, Any] = {}
+    for key, field_value in pairs:
+        if key in document:
             raise ValueError(f"Manifest contains duplicate JSON key {key!r}.")
-        value[key] = item
-    return value
+        document[key] = field_value
+    return document
 
 
 def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
@@ -178,7 +178,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
         {"schema_version", "dataset_id", "time_axis", "groups"},
         str(manifest_path),
     )
-    schema_version = require_exact_name(
+    schema_version = require_non_empty_string(
         manifest["schema_version"],
         f"{manifest_path} schema_version",
     )
@@ -187,7 +187,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
             f"{manifest_path} schema_version must be "
             f"{MANIFEST_SCHEMA_VERSION!r}, got {schema_version!r}."
         )
-    dataset_id = require_exact_name(
+    dataset_id = require_non_empty_string(
         manifest["dataset_id"],
         f"{manifest_path} dataset_id",
     )
@@ -197,7 +197,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
         {"column", "step", "interval_seconds"},
         f"{manifest_path} time_axis",
     )
-    time_column = require_exact_name(
+    time_column = require_non_empty_string(
         time_axis["column"],
         f"{manifest_path} time_axis.column",
     )
@@ -221,7 +221,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
     dataset_root_resolved = dataset_root.resolve()
     groups: dict[str, ManifestGroup] = {}
     for raw_group_name, raw_group in raw_groups.items():
-        group_name = require_exact_name(
+        group_name = require_non_empty_string(
             raw_group_name,
             f"{manifest_path} group name",
         )
@@ -230,7 +230,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
             {"file", "id_column", "signals"},
             f"{manifest_path} groups[{group_name!r}]",
         )
-        filename = require_exact_name(
+        filename = require_non_empty_string(
             group["file"],
             f"{manifest_path} groups[{group_name!r}].file",
         )
@@ -250,7 +250,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
                 f"existing CSV: {csv_path}"
             )
 
-        id_column = require_exact_name(
+        id_column = require_non_empty_string(
             group["id_column"],
             f"{manifest_path} groups[{group_name!r}].id_column",
         )
@@ -261,10 +261,10 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
                 "a non-empty dict."
             )
         signals = {
-            require_exact_name(
+            require_non_empty_string(
                 signal_name,
                 f"{manifest_path} groups[{group_name!r}] signal name",
-            ): require_exact_name(
+            ): require_non_empty_string(
                 column,
                 f"{manifest_path} groups[{group_name!r}].signals[{signal_name!r}]",
             )
@@ -308,29 +308,29 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
 
 
 def parse_profile_config(
-    profile_data: dict[str, Any],
+    profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
 ) -> tuple[Path, dict[str, str], int]:
     """Validate the dataset path and readable ownership-based assignments."""
     config = require_exact_keys(
-        profile_data,
+        profile_assignments,
         {"path", "assignment", "assignment_seed"},
-        "config.profile_data",
+        "config.profile_assignments",
     )
     configured_path = config["path"]
     if not isinstance(configured_path, (str, Path)):
-        raise TypeError("config.profile_data['path'] must be str or Path.")
+        raise TypeError("config.profile_assignments['path'] must be str or Path.")
     dataset_root = Path(configured_path)
     if not dataset_root.is_dir():
         raise FileNotFoundError(
-            f"config.profile_data['path'] must be an existing directory: "
+            f"config.profile_assignments['path'] must be an existing directory: "
             f"{dataset_root}"
         )
 
     assignment = require_exact_keys(
         config["assignment"],
         {"agents", "devices", "network"},
-        "config.profile_data['assignment']",
+        "config.profile_assignments['assignment']",
     )
     required_by_owner = {
         "agents": tuple(
@@ -357,28 +357,28 @@ def parse_profile_config(
     assignment_by_group = {
         agent_groups[0]: require_assignment_mode(
             assignment["agents"],
-            "config.profile_data['assignment']['agents']",
+            "config.profile_assignments['assignment']['agents']",
         )
     }
     for owner_key in ("devices", "network"):
         owner_assignment = assignment[owner_key]
         if not isinstance(owner_assignment, dict):
             raise TypeError(
-                f"config.profile_data['assignment'][{owner_key!r}] must be a dict."
+                f"config.profile_assignments['assignment'][{owner_key!r}] must be a dict."
             )
         required_groups = required_by_owner[owner_key]
         if set(owner_assignment) != set(required_groups):
             missing = sorted(set(required_groups) - set(owner_assignment))
             unused = sorted(set(owner_assignment) - set(required_groups))
             raise ValueError(
-                f"config.profile_data['assignment'][{owner_key!r}] must match "
+                f"config.profile_assignments['assignment'][{owner_key!r}] must match "
                 f"the configured groups; missing={missing}, unused={unused}."
             )
         assignment_by_group.update(
             {
                 group_name: require_assignment_mode(
                     mode,
-                    "config.profile_data['assignment']"
+                    "config.profile_assignments['assignment']"
                     f"[{owner_key!r}][{group_name!r}]",
                 )
                 for group_name, mode in owner_assignment.items()
@@ -388,6 +388,6 @@ def parse_profile_config(
     assignment_seed = config["assignment_seed"]
     if type(assignment_seed) is not int or assignment_seed < 0:
         raise ValueError(
-            "config.profile_data['assignment_seed'] must be a non-negative int."
+            "config.profile_assignments['assignment_seed'] must be a non-negative int."
         )
     return dataset_root, assignment_by_group, assignment_seed

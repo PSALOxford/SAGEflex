@@ -80,7 +80,7 @@ physical state, and has no constraint fields:
 ```python
 FIXED_LOAD_SPEC = DeviceSpec(
     type_name="fixed_load",
-    block_cls=BlockFixedLoad,
+    block_class=BlockFixedLoad,
     controllable=False,
     state_field=None,
     constraints=(),

@@ -34,13 +34,13 @@ def test_training_runtime_owns_provider_env_and_learner() -> None:
         assert runtime.resolved.config is config
         assert runtime.resolved.config_path is not None
         assert runtime.learner is not None
-        assert runtime.env.episode_provider is runtime.scenarios
-        assert runtime.scenarios.allowed_splits == frozenset(
+        assert runtime.environment.episode_provider is runtime.episode_provider
+        assert runtime.episode_provider.allowed_splits == frozenset(
             {"train", "validation"}
         )
 
     with pytest.raises(RuntimeError, match="closed"):
-        iter(runtime.scenarios)
+        iter(runtime.episode_provider)
 
 
 def test_evaluation_runtime_does_not_build_a_learner() -> None:
@@ -48,8 +48,8 @@ def test_evaluation_runtime_does_not_build_a_learner() -> None:
 
     with build_experiment(config, purpose="evaluation") as runtime:
         assert runtime.learner is None
-        assert runtime.env.episode_provider is runtime.scenarios
-        assert runtime.scenarios.allowed_splits == frozenset({"train", "test"})
+        assert runtime.environment.episode_provider is runtime.episode_provider
+        assert runtime.episode_provider.allowed_splits == frozenset({"train", "test"})
 
 
 def test_runtime_resolves_profiles_and_constructs_the_selected_project_class():
@@ -59,8 +59,8 @@ def test_runtime_resolves_profiles_and_constructs_the_selected_project_class():
     )
 
     with build_experiment(config, purpose="evaluation") as runtime:
-        assert type(runtime.env) is _ProjectHEMS
-        assert runtime.scenarios.profile_shapes.keys() == {
+        assert type(runtime.environment) is _ProjectHEMS
+        assert runtime.episode_provider.profile_shapes.keys() == {
             "agent",
             "demand",
             "heat_pump",
@@ -73,13 +73,13 @@ def test_training_shape_identity_is_stable_for_evaluation_batches() -> None:
 
     with build_experiment(config, purpose="training") as training_runtime:
         assert (
-            training_runtime.scenarios.num_parallel_envs
+            training_runtime.episode_provider.num_parallel_envs
             == config.num_parallel_envs
         )
         training_shapes = shape_document(
-            training_runtime.metadata,
-            training_runtime.env,
-            training_runtime.scenarios,
+            training_runtime.environment_metadata,
+            training_runtime.environment,
+            training_runtime.episode_provider,
             config.num_parallel_envs,
         )
         for group in training_shapes["episode_batch"].values():
@@ -87,12 +87,12 @@ def test_training_shape_identity_is_stable_for_evaluation_batches() -> None:
                 assert signal["shape"][0] == config.num_parallel_envs
     with build_experiment(config, purpose="evaluation") as evaluation_runtime:
         evaluation_shapes = shape_document(
-            evaluation_runtime.metadata,
-            evaluation_runtime.env,
-            evaluation_runtime.scenarios,
+            evaluation_runtime.environment_metadata,
+            evaluation_runtime.environment,
+            evaluation_runtime.episode_provider,
             config.num_parallel_envs,
         )
-        assert evaluation_runtime.scenarios.num_parallel_envs == 1
+        assert evaluation_runtime.episode_provider.num_parallel_envs == 1
 
     assert evaluation_shapes == training_shapes
 

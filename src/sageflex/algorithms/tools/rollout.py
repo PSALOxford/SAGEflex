@@ -15,19 +15,22 @@ PPO_DIAGNOSTIC_METRICS = (
 
 
 def gae(
-    traj_batch, last_val, gamma: jax.Array, lam: jax.Array
+    rollout,
+    bootstrap_value,
+    gamma: jax.Array,
+    gae_lambda: jax.Array,
 ) -> tuple[jax.Array, jax.Array]:
     """Compute GAE using environment discounts and fixed-rollout validity.
 
     Parameters
     ----------
-    traj_batch
+    rollout
         Trajectory to compute GAE on
-    last_val
-        Last value
+    bootstrap_value
+        Value estimate after the final rollout transition
     gamma
         Discount factor for future rewards, scalar (0-D) array
-    lam
+    gae_lambda
         Hyperparameter that controls the trade-off between bias
         and variance in the advantage estimate, scalar (0-D) array
 
@@ -38,8 +41,8 @@ def gae(
         fixed-length filler is exactly zero in both outputs.
     """
 
-    def _get_advantages(gae_and_next_value, transition):
-        gae, next_value = gae_and_next_value
+    def scan_advantages(carry, transition):
+        accumulated_advantage, next_value = carry
         discount, valid, value, reward = (
             transition.discount,
             transition.valid,
@@ -50,36 +53,42 @@ def gae(
         # terminal zero discount by a non-finite candidate value is still NaN.
         safe_discount = jnp.where(valid, discount, jnp.zeros_like(discount))
         continuing = jnp.logical_and(valid, safe_discount != 0.0)
-        bootstrap_value = jnp.where(
+        next_value_for_delta = jnp.where(
             continuing, next_value, jnp.zeros_like(next_value)
         )
-        continuation_gae = jnp.where(
-            continuing, gae, jnp.zeros_like(gae)
+        next_advantage = jnp.where(
+            continuing,
+            accumulated_advantage,
+            jnp.zeros_like(accumulated_advantage),
         )
         safe_value = jnp.where(valid, value, jnp.zeros_like(value))
         safe_reward = jnp.where(valid, reward, jnp.zeros_like(reward))
-        delta = safe_reward + gamma * safe_discount * bootstrap_value - safe_value
-        gae = jnp.where(
+        delta = (
+            safe_reward
+            + gamma * safe_discount * next_value_for_delta
+            - safe_value
+        )
+        accumulated_advantage = jnp.where(
             valid,
-            delta + gamma * lam * safe_discount * continuation_gae,
+            delta + gamma * gae_lambda * safe_discount * next_advantage,
             jnp.zeros_like(delta),
         )
-        return (gae, safe_value), gae
+        return (accumulated_advantage, safe_value), accumulated_advantage
 
     _, advantages = jax.lax.scan(
-        _get_advantages,
-        (jnp.zeros_like(last_val), last_val),
-        traj_batch,
+        scan_advantages,
+        (jnp.zeros_like(bootstrap_value), bootstrap_value),
+        rollout,
         reverse=True,
         unroll=8,
     )
     safe_values = jnp.where(
-        traj_batch.valid,
-        traj_batch.value,
-        jnp.zeros_like(traj_batch.value),
+        rollout.valid,
+        rollout.value,
+        jnp.zeros_like(rollout.value),
     )
     targets = jnp.where(
-        traj_batch.valid,
+        rollout.valid,
         advantages + safe_values,
         jnp.zeros_like(advantages),
     )
@@ -90,17 +99,25 @@ def gae(
 # Shared agent-dict helpers
 # ---------------------------------------------------------------------------
 
-def stack_agent_obs(obs_dict: dict, agent_names) -> jax.Array:
+def stack_agent_observations(
+    observations_by_agent: dict,
+    agent_names,
+) -> jax.Array:
     """Stack per-agent observations from a dict into a single array (agents, obs_dim)."""
-    return jnp.stack([jnp.asarray(obs_dict[name], dtype=jnp.float32) for name in agent_names])
+    return jnp.stack(
+        [
+            jnp.asarray(observations_by_agent[name], dtype=jnp.float32)
+            for name in agent_names
+        ]
+    )
 
 
-def actions_to_env_dict(agent_names, actions: jax.Array) -> dict:
+def unstack_agent_actions(agent_names, actions: jax.Array) -> dict:
     """Convert a stacked actions array (agents, action_dim) back to an agent-keyed dict."""
     return {name: actions[i] for i, name in enumerate(agent_names)}
 
 
-def slice_episode_step(episode_data: dict, time_index: jax.Array | int) -> dict:
+def slice_episode_step(episode_batch: dict, time_index: jax.Array | int) -> dict:
     """Read one compact timestep from ``type -> signal -> (..., P, T)`` arrays."""
     return jax.tree.map(
         lambda values: jax.lax.dynamic_index_in_dim(
@@ -109,7 +126,7 @@ def slice_episode_step(episode_data: dict, time_index: jax.Array | int) -> dict:
             axis=-1,
             keepdims=False,
         ),
-        episode_data,
+        episode_batch,
     )
 
 
@@ -129,7 +146,7 @@ def masked_mean(values: jax.Array, valid: jax.Array) -> jax.Array:
     return numerator / denominator
 
 
-def select_env_rows(active: jax.Array, new_tree, old_tree):
+def select_environment_rows(active: jax.Array, new_tree, old_tree):
     """Select candidate values for active environments in a batched PyTree.
 
     ``active`` is bool ``(B,)`` and every PyTree leaf starts with the same

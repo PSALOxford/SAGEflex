@@ -71,10 +71,10 @@ def test_mappo_actor_uses_only_local_observation() -> None:
 
 def test_primal_dual_projection_runs_only_at_its_cadence() -> None:
     config = SimpleNamespace(
-        constraint_regime="hard",
-        num_dual_iterations=2,
-        primal_steps_per_dual=3,
-        constraint_lrs={"voltage": 2.0},
+        constraint_mode="hard",
+        dual_updates=2,
+        policy_updates_per_dual_update=3,
+        dual_learning_rates={"voltage": 2.0},
     )
     schedule = resolve_constraint_schedule(config, ("voltage",))
     multipliers = jnp.asarray([1.0], dtype=jnp.float32)

@@ -19,8 +19,8 @@ class ProfileSignal:
     maximum: float | None = None
 
     def __post_init__(self) -> None:
-        require_exact_name(self.name, "ProfileSignal.name")
-        require_exact_name(self.unit, "ProfileSignal.unit")
+        require_non_empty_string(self.name, "ProfileSignal.name")
+        require_non_empty_string(self.unit, "ProfileSignal.unit")
         if "__" in self.unit:
             raise ValueError(
                 "ProfileSignal.unit cannot contain '__'; manifest columns use "
@@ -95,7 +95,7 @@ class ProfileSchema:
     scale_parameter: str | None = None
 
     def __post_init__(self) -> None:
-        require_exact_name(self.group, "ProfileSchema.group")
+        require_non_empty_string(self.group, "ProfileSchema.group")
         if not isinstance(self.signals, tuple) or not self.signals:
             raise TypeError("ProfileSchema.signals must be a non-empty tuple.")
         if any(not isinstance(signal, ProfileSignal) for signal in self.signals):
@@ -109,7 +109,7 @@ class ProfileSchema:
                 f"{signal_names}."
             )
         if self.scale_parameter is not None:
-            require_exact_name(
+            require_non_empty_string(
                 self.scale_parameter,
                 f"ProfileSchema {self.group!r} scale_parameter",
             )
@@ -147,11 +147,11 @@ class ProfileTarget:
         if type(self.owner_index) is not int or self.owner_index < 0:
             raise ValueError("ProfileTarget.owner_index must be a non-negative int.")
         if self.agent_name is not None:
-            require_exact_name(self.agent_name, "ProfileTarget.agent_name")
+            require_non_empty_string(self.agent_name, "ProfileTarget.agent_name")
         if self.device_name is not None:
-            require_exact_name(self.device_name, "ProfileTarget.device_name")
+            require_non_empty_string(self.device_name, "ProfileTarget.device_name")
         if self.network_target_name is not None:
-            require_exact_name(
+            require_non_empty_string(
                 self.network_target_name,
                 "ProfileTarget.network_target_name",
             )
@@ -481,11 +481,14 @@ def validate_profile_requirements(
 def _validate_requirements(requirements: tuple[ProfileRequirement, ...]) -> None:
     if not isinstance(requirements, tuple) or not requirements:
         raise TypeError("profile_requirements must be a non-empty tuple.")
-    if any(not isinstance(item, ProfileRequirement) for item in requirements):
+    if any(
+        not isinstance(requirement, ProfileRequirement)
+        for requirement in requirements
+    ):
         raise TypeError(
             "profile_requirements must contain only ProfileRequirement values."
         )
-    group_names = tuple(item.schema.group for item in requirements)
+    group_names = tuple(requirement.schema.group for requirement in requirements)
     if len(set(group_names)) != len(group_names):
         raise ValueError(
             f"profile_requirements contains duplicate groups: {group_names}."
@@ -509,7 +512,7 @@ def _readonly_vector(
     return readonly
 
 
-def require_exact_name(value: object, context: str) -> str:
+def require_non_empty_string(value: object, context: str) -> str:
     """Require a non-empty string without implicit trimming or coercion."""
     if not isinstance(value, str):
         raise TypeError(f"{context} must be a non-empty string.")

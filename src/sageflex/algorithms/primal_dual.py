@@ -17,11 +17,11 @@ from sageflex.algorithms.api import align_constraint_weights
 class ConstraintSchedule:
     """Static experiment choice resolved before the learner is JIT compiled."""
 
-    regime: str
+    mode: str
     fixed_penalties: jax.Array
     dual_learning_rates: jax.Array
-    num_updates: int
-    dual_update_every: int
+    total_updates: int
+    dual_update_interval: int
 
 
 def resolve_constraint_schedule(
@@ -29,47 +29,47 @@ def resolve_constraint_schedule(
     constraint_names: tuple[str, ...],
 ) -> ConstraintSchedule:
     """Validate soft penalties or hard dual learning in constraint order."""
-    if config.constraint_regime == "soft":
-        if type(config.num_primal_steps) is not int or config.num_primal_steps <= 0:
-            raise ValueError("num_primal_steps must be a positive integer.")
+    if config.constraint_mode == "soft":
+        if type(config.training_updates) is not int or config.training_updates <= 0:
+            raise ValueError("training_updates must be a positive integer.")
         fixed = align_constraint_weights(
-            config.constraint_coeffs,
+            config.constraint_penalties,
             constraint_names,
-            field_name="constraint_coeffs",
+            field_name="constraint_penalties",
         )
         return ConstraintSchedule(
-            regime="soft",
+            mode="soft",
             fixed_penalties=jnp.asarray(fixed, dtype=jnp.float32),
             dual_learning_rates=jnp.zeros((len(constraint_names),), dtype=jnp.float32),
-            num_updates=config.num_primal_steps,
-            dual_update_every=1,
+            total_updates=config.training_updates,
+            dual_update_interval=1,
         )
 
-    if config.constraint_regime == "hard":
+    if config.constraint_mode == "hard":
         if (
-            type(config.num_dual_iterations) is not int
-            or config.num_dual_iterations <= 0
+            type(config.dual_updates) is not int
+            or config.dual_updates <= 0
         ):
-            raise ValueError("num_dual_iterations must be a positive integer.")
+            raise ValueError("dual_updates must be a positive integer.")
         if (
-            type(config.primal_steps_per_dual) is not int
-            or config.primal_steps_per_dual <= 0
+            type(config.policy_updates_per_dual_update) is not int
+            or config.policy_updates_per_dual_update <= 0
         ):
-            raise ValueError("primal_steps_per_dual must be a positive integer.")
+            raise ValueError("policy_updates_per_dual_update must be a positive integer.")
         learning_rates = align_constraint_weights(
-            config.constraint_lrs,
+            config.dual_learning_rates,
             constraint_names,
-            field_name="constraint_lrs",
+            field_name="dual_learning_rates",
         )
         return ConstraintSchedule(
-            regime="hard",
+            mode="hard",
             fixed_penalties=jnp.zeros((len(constraint_names),), dtype=jnp.float32),
             dual_learning_rates=jnp.asarray(learning_rates, dtype=jnp.float32),
-            num_updates=config.num_dual_iterations * config.primal_steps_per_dual,
-            dual_update_every=config.primal_steps_per_dual,
+            total_updates=config.dual_updates * config.policy_updates_per_dual_update,
+            dual_update_interval=config.policy_updates_per_dual_update,
         )
 
-    raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+    raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
 
 
 def reward_penalties(
@@ -77,7 +77,7 @@ def reward_penalties(
     multipliers: jax.Array,
 ) -> jax.Array:
     """Return the coefficients used by one policy rollout."""
-    if schedule.regime == "soft":
+    if schedule.mode == "soft":
         return schedule.fixed_penalties
     return multipliers
 
@@ -93,10 +93,10 @@ def update_multipliers(
     The scientific update is
     ``lambda = max(0, lambda + learning_rate * mean_violation)``.
     """
-    if schedule.regime == "soft":
+    if schedule.mode == "soft":
         return multipliers
 
-    completes_dual_cycle = update_count % schedule.dual_update_every == 0
+    completes_dual_cycle = update_count % schedule.dual_update_interval == 0
     return jax.lax.cond(
         completes_dual_cycle,
         lambda current: jnp.maximum(

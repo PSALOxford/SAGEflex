@@ -39,9 +39,9 @@ writers must preserve all complete lines after interruption. New artifact
 fields require a schema/version decision and hash/tamper tests rather than an
 unvalidated optional dictionary.
 
-Use `chunk_updates` for normal reporting. Do not add per-environment-step or
+Use `updates_per_chunk` for normal reporting. Do not add per-environment-step or
 per-update `device_get` calls to the production path; per-update synchronization
-belongs only behind `debug_per_update=True`.
+belongs only behind `log_each_update=True`.
 
 ## Where each extension belongs
 
@@ -55,7 +55,7 @@ listed files and focused tests, not unrelated runner or environment layers.
 | Built-in device type | `envs/device_catalog.py`, its physical block in `envs/env_blocks.py`, and only the relevant standard environment method | device equation, layout, JIT, accounting, and tutorial tests |
 | Grid state, action, observation, cost, constraint, reward, or transition | `envs/grid_env.py` or one focused `GridEnv` subclass | focused environment-method test and customization guide |
 | Network block | one implementation under `envs/networks/`; construction helpers, if needed, stay under `envs/tools/` | network contract, trusted numerical case, config, and tutorial |
-| Algorithm | one module under `algorithms/` and one explicit entry in `algorithms/catalog.py` | learner/policy, checkpoint, resume, evaluation, guide, and executable tutorial |
+| Algorithm | one module under `algorithms/` and one explicit definition in `algorithms/catalog.py` | learner/policy, checkpoint, resume, evaluation, guide, and executable tutorial |
 | Public artifact field | `experiments/artifacts.py`, its versioned JSON schema, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |
 
 Start with {doc}`custom-environment` or {doc}`custom-algorithm`; both show the

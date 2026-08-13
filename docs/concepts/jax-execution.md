@@ -66,7 +66,7 @@ runtime dynamic dispatch.
 Profile CSV parsing, certificate checks, config loading, checkpoint I/O,
 logging, plotting, and artifact hashing are host work. Training chunks reduce
 metrics on device and transfer them at explicit logging boundaries.
-`debug_per_update=True` deliberately adds synchronization and is not a normal
+`log_each_update=True` deliberately adds synchronization and is not a normal
 performance setting.
 
 ## Debugging

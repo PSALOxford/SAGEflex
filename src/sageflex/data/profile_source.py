@@ -21,7 +21,7 @@ from .profile_schema import (
     ProfileRequirement,
     ProfileSignal,
     ResolvedProfilePlan,
-    require_exact_name,
+    require_non_empty_string,
     resolve_profile_plan,
     validate_profile_requirements,
 )
@@ -71,7 +71,7 @@ def flatten_config_devices(
         if not isinstance(agent_config, dict):
             raise TypeError(f"agent_configs[{agent_index}] must be a dict.")
 
-        agent_name = require_exact_name(
+        agent_name = require_non_empty_string(
             agent_config.get("agent_name"),
             f"agent_configs[{agent_index}].agent_name",
         )
@@ -94,10 +94,10 @@ def flatten_config_devices(
                 )
 
             context = f"agent_configs[{agent_index}].devices[{local_index}]"
-            device_type = require_exact_name(
+            device_type = require_non_empty_string(
                 device_config.get("type"), f"{context}.type"
             )
-            device_name = require_exact_name(
+            device_name = require_non_empty_string(
                 device_config.get("device_name"), f"{context}.device_name"
             )
             if device_name in used_device_names:
@@ -307,10 +307,10 @@ def _load_profile_csv(
     return timeline, signals, source_ids
 
 
-def prepare_profile_loading(
+def resolve_profile_loading(
     *,
     agent_configs: list[dict[str, Any]],
-    profile_data: dict[str, Any],
+    profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
 ) -> tuple[
     list[dict[str, str | int]],
@@ -341,7 +341,7 @@ def prepare_profile_loading(
         requirement.schema.group for requirement in profile_requirements
     )
     dataset_root, assignment, assignment_seed = parse_profile_config(
-        profile_data,
+        profile_assignments,
         profile_requirements,
     )
     manifest = load_profile_manifest(dataset_root)
@@ -481,7 +481,7 @@ def build_profile_layouts(
 def load_profile_data(
     *,
     agent_configs: list[dict[str, Any]],
-    profile_data: dict[str, Any],
+    profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
 ) -> LoadedProfileData:
     """Load and validate compact profile groups directly from source CSVs.
@@ -497,9 +497,9 @@ def load_profile_data(
         assignment,
         assignment_seed,
         manifest,
-    ) = prepare_profile_loading(
+    ) = resolve_profile_loading(
         agent_configs=agent_configs,
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=profile_requirements,
     )
 

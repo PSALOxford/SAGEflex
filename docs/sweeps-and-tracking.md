@@ -41,20 +41,20 @@ feasible they minimize worst violation first.
 
 Parameter names are exact dotted config paths. The optional `algorithm.`
 prefix is removed before applying an override; nested config dictionaries use
-paths such as `constraint_coeffs.soc_step`. Unknown paths fail. Alias collisions
+paths such as `constraint_penalties.soc_step`. Unknown paths fail. Alias collisions
 such as declaring both `learning_rate` and `algorithm.learning_rate` fail, as
 do runner-owned fields. The guard includes training/evaluation/data-order seeds,
-dataset and split protocol (`test_prop`, `validation_prop`, `hours`, `dt`, the
+dataset and split protocol (`test_fraction`, `validation_fraction`, `hours`, `dt`, the
 derived `episode_length`, and `data_path`), run/tracking/storage/debug controls,
 and checkpoint or
-validation cadence. `profile_data.assignment.<owner>.<group>` and
-`profile_data.assignment_seed` remain valid scientific parameters because they
+validation cadence. `profile_assignments.assignment.<owner>.<group>` and
+`profile_assignments.assignment_seed` remain valid scientific parameters because they
 change static source assignment without changing the parent's portable source
 data or split IDs. Every value in a grid spec is `Grid`, and
 `candidate_count` must equal the Cartesian product size.
 
 The base config fixes the dataset, chronological split proportions, and a positive
-`validation_prop`; those are experiment protocol rather than hyperparameters.
+`validation_fraction`; those are experiment protocol rather than hyperparameters.
 Before the first child starts, the parent locks the resolved non-swept
 scientific config, recursively captured config-local source, portable dataset
 content identity, and explicit train/validation/test episode IDs. Resume
@@ -98,9 +98,9 @@ sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
 ## Validation discipline
 
 Sweep child configs must declare `selection_strategy="validation"`, a positive
-`validation_prop`, and non-empty `validation_seeds`. Each validation boundary
+`validation_fraction`, and non-empty `validation_seeds`. Each validation boundary
 records one metric row per validation seed in `metrics.jsonl`; `selection.json`
-names that complete seed set and the regime-specific evidence. Every validation
+names that complete seed set and the mode-specific evidence. Every validation
 seed reuses the same chronological validation timeline and changes only the
 environment RNG. Soft selection averages returns; hard selection averages cost
 but uses the worst seed violation for feasibility. Across training seeds,
@@ -123,7 +123,7 @@ validation, and test membership, so policy selection remains validation-only.
 A benchmark that explicitly declares
 `final_fit_data="train_plus_validation"` instead merges the original training
 and validation IDs into one training split, uses an empty validation split,
-records `selection_strategy="final"`, `validation_prop=0`, and empty validation
+records `selection_strategy="final"`, `validation_fraction=0`, and empty validation
 seeds, then refits normalization on the enlarged training set. In both modes
 the locked IDs—not a new proportional split—are
 authoritative, and the test IDs remain unchanged.
@@ -264,7 +264,7 @@ training step as out of order. Every test summary also carries its original
 `training_step` scalar, while the authoritative step remains recorded in the
 local evaluation report and `tracking-events.jsonl`.
 
-At each established sink boundary, the authoritative local metric, checkpoint,
+At each established tracking boundary, the authoritative local metric, checkpoint,
 or artifact publication occurs first. The intended mirror call is then written
 ahead to `pending_mirrors` before the optional tracking event and W&B call, and
 is acknowledged locally only after the SDK call returns. A synchronous SDK
@@ -273,7 +273,7 @@ interruption inside that call leaves it recoverable. W&B remains responsible
 for retrying failures inside its own background service after an SDK call has
 returned. All later mirror calls queue behind pending work so their W&B step
 order cannot change. Missing dependencies, online credentials, or a failure to
-initialize the requested sink fail explicitly; the mode never silently changes.
+initialize the requested tracker fail explicitly; the mode never silently changes.
 
 ## Optional authenticated W&B sync
 

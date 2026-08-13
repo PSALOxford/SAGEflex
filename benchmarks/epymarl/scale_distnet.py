@@ -4,7 +4,7 @@ IEEE13 DistNet scaling benchmark for SAGEflex vs EPyMARL.
 The benchmark keeps total flexible battery capacity roughly constant as the
 number of agents grows:
 
-    effective_capacity_scaler = 80 * 5 / n_agents
+    effective_capacity_scale = 80 * 5 / n_agents
 
 Run from repo root with plain Python:
 
@@ -54,8 +54,8 @@ from fleet_configs import (
     COMPARISON_FLEET_CONTRACT,
     COMPARISON_RETURN_CONTRACT,
     DISTNET_BASE_N_AGENTS,
-    DISTNET_CAPACITY_SCALER,
-    build_benchmark_constraint_coeffs,
+    DISTNET_CAPACITY_SCALE,
+    build_benchmark_constraint_penalties,
     build_distnet_agent_configs,
 )
 from result_contracts import (
@@ -127,8 +127,8 @@ def _jax_steps_for_envs(n_envs: int) -> int:
     return max(1, int(math.ceil(ENV_STEPS_PER_UPDATE / float(n_envs))))
 
 
-def _capacity_scaler(n_agents: int) -> float:
-    return DISTNET_CAPACITY_SCALER * DISTNET_BASE_N_AGENTS / float(n_agents)
+def _capacity_scale(n_agents: int) -> float:
+    return DISTNET_CAPACITY_SCALE * DISTNET_BASE_N_AGENTS / float(n_agents)
 
 
 def _tag(prefix: str, n_agents: int, n_updates: int) -> str:
@@ -178,7 +178,7 @@ def _validate_scale_progress(
         "completed_env_steps",
         "completed_updates",
         "target_env_steps",
-        "capacity_scaler",
+        "capacity_scale",
         "env_steps_per_sec_process",
         "agent_steps_per_sec_process",
     }
@@ -202,10 +202,10 @@ def _validate_scale_progress(
     ):
         raise ValueError("Scale result completed_updates is inconsistent.")
     if not np.isclose(
-        _result_scalar(result, "capacity_scaler"),
-        _capacity_scaler(n_agents),
+        _result_scalar(result, "capacity_scale"),
+        _capacity_scale(n_agents),
     ):
-        raise ValueError("Scale result capacity_scaler is inconsistent.")
+        raise ValueError("Scale result capacity_scale is inconsistent.")
 
     total_time = _result_scalar(result, "total_time")
     env_steps_per_second = completed_env_steps / total_time
@@ -364,7 +364,7 @@ def _run_epymarl_timeout(
     )
     print(
         f"  [EPyMARL n={n_agents}] target_updates={n_updates} "
-        f"timeout={timeout_sec:.0f}s scaler={_capacity_scaler(n_agents):.4g}",
+        f"timeout={timeout_sec:.0f}s scale={_capacity_scale(n_agents):.4g}",
         flush=True,
     )
     t0 = time.perf_counter()
@@ -441,7 +441,7 @@ def _run_epymarl_timeout(
             "n_envs": np.asarray([N_ENVS]),
             "n_steps": np.asarray([N_STEPS]),
             "ppo_epochs": np.asarray([PPO_EPOCHS]),
-            "capacity_scaler": np.asarray([_capacity_scaler(n_agents)]),
+            "capacity_scale": np.asarray([_capacity_scale(n_agents)]),
             "data_pipeline": np.asarray([EPYMARL_DATA_PIPELINE]),
             "fleet_contract": np.asarray([SAGEFLEX_FLEET_CONTRACT]),
             "return_contract": np.asarray([BENCHMARK_RETURN_CONTRACT]),
@@ -530,13 +530,13 @@ def _sageflex_config(
         agent_configs=agent_configs,
         num_agents=len(agent_configs),
         num_parallel_envs=n_envs,
-        num_primal_steps=n_updates,
-        num_envstep_per_update=n_steps,
+        training_updates=n_updates,
+        rollout_steps=n_steps,
         ppo_epochs=PPO_EPOCHS,
         seed=SEED,
         hidden_dim=HIDDEN_DIM,
-        constraint_coeffs=build_benchmark_constraint_coeffs(
-            base_config.constraint_coeffs,
+        constraint_penalties=build_benchmark_constraint_penalties(
+            base_config.constraint_penalties,
             "distnet",
         ),
     )
@@ -556,7 +556,7 @@ def _run_sageflex_distnet_inprocess(
         f"  [SAGEflex n={n_agents}] updates={n_updates} "
         f"n_envs={n_envs} steps/update/env={n_steps} "
         f"env_steps/update={n_envs * n_steps} "
-        f"effective_scaler={_capacity_scaler(n_agents):.4g}",
+        f"effective_scale={_capacity_scale(n_agents):.4g}",
         flush=True,
     )
     print("    constructing runtime and warming up JIT...", flush=True)
@@ -583,7 +583,7 @@ def _run_sageflex_distnet_inprocess(
             "n_envs": [n_envs],
             "n_steps": [n_steps],
             "ppo_epochs": [PPO_EPOCHS],
-            "capacity_scaler": [_capacity_scaler(n_agents)],
+            "capacity_scale": [_capacity_scale(n_agents)],
             "data_pipeline": [SAGEFLEX_DATA_PIPELINE],
             "timing_contract": [SAGEFLEX_TIMING_CONTRACT],
             "fleet_contract": [SAGEFLEX_FLEET_CONTRACT],
@@ -776,7 +776,7 @@ def _sageflex_incomplete_result(
         "n_envs": np.asarray([n_envs]),
         "n_steps": np.asarray([n_steps]),
         "ppo_epochs": np.asarray([PPO_EPOCHS]),
-        "capacity_scaler": np.asarray([_capacity_scaler(n_agents)]),
+        "capacity_scale": np.asarray([_capacity_scale(n_agents)]),
         "data_pipeline": np.asarray([SAGEFLEX_DATA_PIPELINE]),
         "timing_contract": np.asarray([SAGEFLEX_TIMING_CONTRACT]),
         "fleet_contract": np.asarray([SAGEFLEX_FLEET_CONTRACT]),
@@ -832,7 +832,7 @@ def _row(experiment: str, n_agents: int, ep: dict | None, jax_h: dict | None) ->
     return {
         "experiment": experiment,
         "n_agents": n_agents,
-        "capacity_scaler": _capacity_scaler(n_agents),
+        "capacity_scale": _capacity_scale(n_agents),
         "target_updates": int(_scalar(jax_h, "n_updates", _scalar(ep, "n_updates", 0))),
         "epymarl_status": ep_status,
         "epymarl_n_envs": int(_scalar(ep, "n_envs", N_ENVS)),

@@ -9,7 +9,7 @@ from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     gae,
     masked_mean,
-    select_env_rows,
+    select_environment_rows,
 )
 from sageflex.types import Transition
 
@@ -90,7 +90,7 @@ def test_episode_next_time_indices_reject_invalid_ranges(
 
 def test_gae():
     gamma = 0.9
-    lam = 0.95
+    gae_lambda = 0.95
 
     T = 3  # number of timesteps
 
@@ -117,18 +117,18 @@ def test_gae():
         info=info,
     )
 
-    last_val = jnp.array(0.0, dtype=jnp.float32)
+    bootstrap_value = jnp.array(0.0, dtype=jnp.float32)
 
     advantages, targets = gae(
         traj,
-        last_val,
+        bootstrap_value,
         gamma=jnp.asarray(gamma, jnp.float32),
-        lam=jnp.asarray(lam, jnp.float32),
+        gae_lambda=jnp.asarray(gae_lambda, jnp.float32),
     )
 
     # t=2 (discount=0):
     #   delta2 = r2 + gamma*discount2*nextV - V2 = 1 + 0 - 0.5 = 0.5
-    #   gae2   = delta2 + gamma*lam*discount2*gae_next = 0.5 + 0 = 0.5
+    #   gae2 = delta2 + gamma * gae_lambda * discount2 * gae_next = 0.5
     #
     # t=1 (discount=1), nextV = V2 = 0.5:
     #   delta1 = 1 + 0.9*0.5 - 0.5 = 0.95
@@ -180,9 +180,9 @@ def test_gae_bootstraps_partial_rollout_when_discount_is_one() -> None:
 
     advantages, _ = gae(
         trajectory,
-        last_val=jnp.asarray(4.0, dtype=jnp.float32),
+        bootstrap_value=jnp.asarray(4.0, dtype=jnp.float32),
         gamma=jnp.asarray(0.9, dtype=jnp.float32),
-        lam=jnp.asarray(0.8, dtype=jnp.float32),
+        gae_lambda=jnp.asarray(0.8, dtype=jnp.float32),
     )
 
     # Last delta includes the value of the real state after a partial rollout.
@@ -208,19 +208,19 @@ def test_gae_ignores_fixed_length_filler_after_early_termination() -> None:
         reward=jnp.asarray([1.0, 2.0, jnp.nan, jnp.nan], dtype=jnp.float32),
     )
     gamma = jnp.asarray(0.9, dtype=jnp.float32)
-    lam = jnp.asarray(0.8, dtype=jnp.float32)
+    gae_lambda = jnp.asarray(0.8, dtype=jnp.float32)
 
     real_advantages, real_targets = gae(
         real_trajectory,
-        last_val=jnp.asarray(3.0, dtype=jnp.float32),
+        bootstrap_value=jnp.asarray(3.0, dtype=jnp.float32),
         gamma=gamma,
-        lam=lam,
+        gae_lambda=gae_lambda,
     )
     padded_advantages, padded_targets = gae(
         padded_trajectory,
-        last_val=jnp.asarray(jnp.nan, dtype=jnp.float32),
+        bootstrap_value=jnp.asarray(jnp.nan, dtype=jnp.float32),
         gamma=gamma,
-        lam=lam,
+        gae_lambda=gae_lambda,
     )
 
     np.testing.assert_array_equal(padded_advantages[2:], 0.0)
@@ -249,7 +249,7 @@ def test_select_env_rows_freezes_inactive_pytree_rows() -> None:
         "scalar": jnp.asarray([50, 60], dtype=jnp.int32),
     }
 
-    selected = select_env_rows(active, new_tree, old_tree)
+    selected = select_environment_rows(active, new_tree, old_tree)
 
     np.testing.assert_array_equal(selected["vector"], [[10.0, 20.0], [3.0, 4.0]])
     np.testing.assert_array_equal(selected["scalar"], [50, 6])

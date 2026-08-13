@@ -10,12 +10,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
 from sageflex.algorithms.api import (
-    AlgorithmEntry,
-    EnvMetadata,
+    AlgorithmDefinition,
+    EnvironmentMetadata,
     Learner,
-    build_env_metadata,
+    build_environment_metadata,
 )
-from sageflex.algorithms.catalog import resolve_algorithm_entry
+from sageflex.algorithms.catalog import resolve_algorithm_definition
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.profile_manifest import resolve_config_data_path
 from sageflex.data.runner_support import build_episode_provider
@@ -24,7 +24,7 @@ from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.networks.profiles import build_network_profile_requirements
 from sageflex.envs.tools.interface import SAGEflexEnv
 from sageflex.envs.tools.construction import (
-    make_env,
+    build_environment,
     require_environment_class,
     resolve_environment_profile_specs,
 )
@@ -40,7 +40,7 @@ class ResolvedExperiment:
     config: Any
     config_path: Path | None
     purpose: RuntimePurpose
-    algorithm: AlgorithmEntry
+    algorithm_definition: AlgorithmDefinition
 
 
 @dataclass(slots=True)
@@ -48,9 +48,9 @@ class ExperimentRuntime:
     """Context-managed provider, environment, and optional training learner."""
 
     resolved: ResolvedExperiment
-    scenarios: GrainEpisodeProvider
-    env: SAGEflexEnv
-    metadata: EnvMetadata
+    episode_provider: GrainEpisodeProvider
+    environment: SAGEflexEnv
+    environment_metadata: EnvironmentMetadata
     learner: Learner | None
 
     def __enter__(self) -> ExperimentRuntime:
@@ -66,7 +66,7 @@ class ExperimentRuntime:
         self.close()
 
     def close(self) -> None:
-        self.scenarios.close()
+        self.episode_provider.close()
 
 
 def build_experiment(
@@ -80,11 +80,11 @@ def build_experiment(
     """Resolve data, environment, and algorithm once on the Python host."""
     if purpose not in ("training", "evaluation"):
         raise ValueError("purpose must be exactly 'training' or 'evaluation'.")
-    config_path = config_path or getattr(config, "source_path", None)
+    config_path = config_path or getattr(config, "config_source_path", None)
     resolved_config_path = (
         None if config_path is None else Path(config_path).resolve()
     )
-    profile_data = deepcopy(config.profile_data)
+    profile_assignments = deepcopy(config.profile_assignments)
     configured_data_path = (
         Path(data_path).expanduser().resolve()
         if data_path is not None
@@ -93,17 +93,17 @@ def build_experiment(
             config_path=resolved_config_path,
         )
     )
-    profile_data["path"] = str(configured_data_path)
-    entry = resolve_algorithm_entry(
+    profile_assignments["path"] = str(configured_data_path)
+    algorithm_definition = resolve_algorithm_definition(
         config.algorithm,
-        getattr(config, "algorithm_entry", None),
+        getattr(config, "algorithm_definition", None),
     )
     environment_class = require_environment_class(config)
     agent_spec, device_specs = resolve_environment_profile_specs(
         config,
         environment_class,
     )
-    requirements = (
+    profile_requirements = (
         *build_profile_requirements(
             config.agent_configs,
             device_specs,
@@ -113,34 +113,38 @@ def build_experiment(
     )
     require_verified_data(
         configured_data_path,
-        requirements,
+        profile_requirements,
         config_path=resolved_config_path,
     )
-    provider = build_episode_provider(
+    episode_provider = build_episode_provider(
         agent_configs=config.agent_configs,
-        profile_requirements=requirements,
-        profile_data=profile_data,
+        profile_requirements=profile_requirements,
+        profile_assignments=profile_assignments,
         episode_length=config.episode_length,
         num_parallel_envs=(
             config.num_parallel_envs if purpose == "training" else 1
         ),
-        test_prop=config.test_prop,
-        validation_prop=config.validation_prop,
-        seed=config.split_seed,
+        test_fraction=config.test_fraction,
+        validation_fraction=config.validation_fraction,
+        seed=config.training_episode_order_seed,
         purpose=purpose,
         data_storage=config.data_storage,
         saved_split_episode_ids=saved_split_episode_ids,
     )
     try:
-        env = make_env(
+        env = build_environment(
             config,
-            mode="train" if purpose == "training" else "test",
-            episode_provider=provider,
+            data_split="train" if purpose == "training" else "test",
+            episode_provider=episode_provider,
         )
-        metadata = build_env_metadata(env)
-        learner = entry.build(config, env) if purpose == "training" else None
+        environment_metadata = build_environment_metadata(env)
+        learner = (
+            algorithm_definition.build_learner(config, env)
+            if purpose == "training"
+            else None
+        )
     except Exception:
-        provider.close()
+        episode_provider.close()
         raise
 
     return ExperimentRuntime(
@@ -148,10 +152,10 @@ def build_experiment(
             config=config,
             config_path=resolved_config_path,
             purpose=purpose,
-            algorithm=entry,
+            algorithm_definition=algorithm_definition,
         ),
-        scenarios=provider,
-        env=env,
-        metadata=metadata,
+        episode_provider=episode_provider,
+        environment=env,
+        environment_metadata=environment_metadata,
         learner=learner,
     )

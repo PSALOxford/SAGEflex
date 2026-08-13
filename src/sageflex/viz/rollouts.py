@@ -13,7 +13,7 @@ import matplotlib
 import matplotlib.pyplot as plt
 import numpy as np
 
-from sageflex.algorithms.api import ControllerContext, Policy
+from sageflex.algorithms.api import Policy, PolicyEpisodeContext
 from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
@@ -39,7 +39,7 @@ class RolloutTrace:
     consumed by all built-in visualizations.
     """
 
-    data_index: int
+    episode_index: int
     actions: dict[str, np.ndarray]
     states: Any
     time_steps: Any
@@ -86,9 +86,9 @@ def _with_distribution_telemetry(env: Any) -> Any:
     num_phases = int(network.base_sl.shape[0])
     num_lines = int(network.pf_model.line_Yseries.shape[0])
 
-    def telemetry_schema(runtime_env: Any) -> tuple[TelemetryField, ...]:
+    def telemetry_schema(runtime_environment: Any) -> tuple[TelemetryField, ...]:
         return (
-            *base_logic.telemetry_schema(runtime_env),
+            *base_logic.telemetry_schema(runtime_environment),
             TelemetryField("distribution_bus_voltage_pu", (num_phases,), "pu"),
             TelemetryField(
                 "distribution_line_current_A",
@@ -102,10 +102,12 @@ def _with_distribution_telemetry(env: Any) -> Any:
             ),
         )
 
-    def telemetry(runtime_env: Any, transition: Any) -> dict[str, jnp.ndarray]:
+    def telemetry(
+        runtime_environment: Any, transition: Any
+    ) -> dict[str, jnp.ndarray]:
         measurements = _distribution_measurements(transition)
         return {
-            **base_logic.telemetry(runtime_env, transition),
+            **base_logic.telemetry(runtime_environment, transition),
             "distribution_bus_voltage_pu": measurements.bus_voltage_pu,
             "distribution_line_current_A": measurements.line_current_A,
             "distribution_meter_voltage_pu": measurements.meter_voltage_pu,
@@ -138,10 +140,10 @@ def _select_active(active: jax.Array, candidate: Any, previous: Any) -> Any:
 
 def collect_rollout(
     env: Any,
-    action_fn: Any,
+    action_function: Any,
     key: jax.Array,
     *,
-    data_idx: int = 0,
+    episode_index: int = 0,
     num_steps: int | None = None,
     init_state_arrays: tuple[jnp.ndarray, ...] | None = None,
     jit: bool = True,
@@ -149,7 +151,7 @@ def collect_rollout(
 ) -> RolloutTrace:
     """Collect one transition-consistent rollout for every visualization.
 
-    ``action_fn(time_step, state, key)`` returns ``(actions, next_key)``. The
+    ``action_function(time_step, state, key)`` returns ``(actions, next_key)``. The
     environment is stepped exactly once per requested transition. Terminal
     filler keeps the previous state and receives zero policy inputs, then is
     removed from the returned host trace. ``include_grid_telemetry=True`` adds
@@ -167,19 +169,21 @@ def collect_rollout(
         raise TypeError("jit must be a Boolean.")
     if type(include_grid_telemetry) is not bool:
         raise TypeError("include_grid_telemetry must be a Boolean.")
-    if isinstance(data_idx, bool) or not isinstance(data_idx, int):
-        raise TypeError("data_idx must be an integer.")
+    if isinstance(episode_index, bool) or not isinstance(episode_index, int):
+        raise TypeError("episode_index must be an integer.")
 
-    provider_split = "test" if env.mode == "test" else "train"
+    provider_split = "test" if env.data_split == "test" else "train"
     split_size = env.episode_provider.get_split_episode_count(provider_split)
-    if data_idx < 0 or data_idx >= split_size:
+    if episode_index < 0 or episode_index >= split_size:
         raise IndexError(
-            f"data_idx={data_idx} is outside {provider_split!r} split size "
+            f"episode_index={episode_index} is outside {provider_split!r} split size "
             f"{split_size}."
         )
     episode = jax.tree.map(
         lambda values: jnp.asarray(values, dtype=jnp.float32),
-        env.episode_provider.get_episode(data_idx, split=provider_split),
+        env.episode_provider.get_episode_profiles(
+            episode_index, split=provider_split
+        ),
     )
     if init_state_arrays is not None:
         init_state_arrays = env._validate_initial_state_arrays(init_state_arrays)
@@ -189,11 +193,11 @@ def collect_rollout(
         else env
     )
 
-    def collect(rollout_key: jax.Array, episode_data: Any) -> dict[str, Any]:
+    def collect(rollout_key: jax.Array, episode_batch: Any) -> dict[str, Any]:
         rollout_key, reset_key = jax.random.split(rollout_key)
         state, time_step = rollout_env._reset_impl(
             reset_key,
-            episode_step=slice_episode_step(episode_data, 0),
+            episode_step=slice_episode_step(episode_batch, 0),
             init_state_arrays=init_state_arrays,
         )
 
@@ -220,7 +224,7 @@ def collect_rollout(
                 ),
                 current_state,
             )
-            actions, step_key = action_fn(
+            actions, step_key = action_function(
                 policy_time_step,
                 policy_state,
                 step_key,
@@ -231,7 +235,7 @@ def collect_rollout(
                     environment_key,
                     current_state,
                     actions,
-                    slice_episode_step(episode_data, next_time_index),
+                    slice_episode_step(episode_batch, next_time_index),
                 )
             )
             next_state = jax.tree.map(
@@ -286,7 +290,7 @@ def collect_rollout(
     )
     host_trace = _host_time_slice(raw_trace, valid_steps)
     return RolloutTrace(
-        data_index=data_idx,
+        episode_index=episode_index,
         actions=host_trace["actions"],
         states=host_trace["states"],
         time_steps=host_trace["time_steps"],
@@ -299,30 +303,31 @@ def collect_policy_rollout(
     policy: Policy,
     *,
     evaluation_seed: int,
-    data_idx: int,
+    episode_index: int,
     deterministic: bool,
 ) -> RolloutTrace:
     """Reproduce one independent evaluator episode with full telemetry.
 
-    Earlier test episodes are replayed before ``data_idx`` so policy state and
+    Earlier test episodes are replayed before ``episode_index`` so policy state and
     the separate action/environment RNG streams match :func:`evaluate_policy`.
     Only the requested episode is transferred to the host.
     """
-    if env.mode != "test":
+    if env.data_split != "test":
         raise ValueError("collect_policy_rollout requires an evaluation environment.")
     if isinstance(evaluation_seed, bool) or not isinstance(evaluation_seed, int):
         raise TypeError("evaluation_seed must be an integer.")
     if not 0 <= evaluation_seed <= np.iinfo(np.uint32).max:
         raise ValueError("evaluation_seed must fit in uint32.")
-    if isinstance(data_idx, bool) or not isinstance(data_idx, int):
-        raise TypeError("data_idx must be an integer.")
+    if isinstance(episode_index, bool) or not isinstance(episode_index, int):
+        raise TypeError("episode_index must be an integer.")
     split_size = env.episode_provider.get_split_episode_count("test")
-    if data_idx < 0 or data_idx >= split_size:
+    if episode_index < 0 or episode_index >= split_size:
         raise IndexError(
-            f"data_idx={data_idx} is outside 'test' split size {split_size}."
+            f"episode_index={episode_index} is outside 'test' split size {split_size}."
         )
     if type(deterministic) is not bool:
         raise TypeError("deterministic must be a Boolean.")
+    requested_episode_index = episode_index
 
     def collect_episode(
         current_policy: Policy,
@@ -430,19 +435,21 @@ def collect_policy_rollout(
     policy_state = policy.initial_state(())
     requested_trace = None
 
-    for episode_index in range(data_idx + 1):
+    for current_episode_index in range(requested_episode_index + 1):
         metadata = env.episode_provider.get_episode_metadata(
-            episode_index, split="test"
+            current_episode_index, split="test"
         )
         episode = jax.tree.map(
             lambda values: jnp.asarray(values, dtype=jnp.float32),
-            env.episode_provider.get_episode(episode_index, split="test"),
+            env.episode_provider.get_episode_profiles(
+                current_episode_index, split="test"
+            ),
         )
         policy_state = policy.prepare_episode(
             policy_state,
-            ControllerContext(
-                episode_index=jnp.asarray(episode_index, dtype=jnp.int32),
-                source_episode_id=jnp.asarray(
+            PolicyEpisodeContext(
+                episode_index=jnp.asarray(current_episode_index, dtype=jnp.int32),
+                source_block_id=jnp.asarray(
                     metadata.source_block_id, dtype=jnp.int32
                 ),
             ),
@@ -464,7 +471,7 @@ def collect_policy_rollout(
             environment_key,
             episode,
         )
-        if episode_index == data_idx:
+        if current_episode_index == requested_episode_index:
             requested_trace = trace
 
     assert requested_trace is not None
@@ -474,7 +481,7 @@ def collect_policy_rollout(
     valid_steps = int(np.count_nonzero(active))
     host_trace = _host_time_slice(requested_trace, valid_steps)
     return RolloutTrace(
-        data_index=data_idx,
+        episode_index=requested_episode_index,
         actions=host_trace["actions"],
         states=host_trace["states"],
         time_steps=host_trace["time_steps"],
@@ -558,14 +565,14 @@ def plot_rollout(
     )
     timesteps = np.arange(power_hist.shape[-1])
     T = len(timesteps)
-    n_devices = int(env.num_devices)
+    device_count = int(env.num_devices)
     demand_by_owner = _profile_history_by_owner(env, "demand", demand_hist)
     solar_by_owner = _profile_history_by_owner(env, "solar", solar_hist)
     network = env.network
     has_substation_panel = "substation" in env.global_constraint_names
     if has_substation_panel and (
-        not hasattr(network, "substation_cap_kW")
-        or not hasattr(network, "substation_reverse_cap_kW")
+        not hasattr(network, "substation_import_limit_kW")
+        or not hasattr(network, "substation_export_limit_kW")
     ):
         raise TypeError(
             "The 'substation' task contract requires network import/export "
@@ -592,64 +599,64 @@ def plot_rollout(
     matplotlib.rcParams.update({"font.size": 13})
 
     network_rows = 2 if has_transmission_panel else 1
-    fig = plt.figure(figsize=(4.0 * n_devices, 13 + 2.6 * (network_rows - 1)))
+    fig = plt.figure(figsize=(4.0 * device_count, 13 + 2.6 * (network_rows - 1)))
     gs = fig.add_gridspec(
         4 + network_rows,
-        n_devices,
+        device_count,
         height_ratios=[1, 1, 1, 1] + [1.2] * network_rows,
     )
-    axes = np.empty((4, n_devices), dtype=object)
+    axes = np.empty((4, device_count), dtype=object)
 
-    for row_idx in range(4):
-        for device_idx in range(n_devices):
-            axes[row_idx, device_idx] = fig.add_subplot(gs[row_idx, device_idx])
+    for row_index in range(4):
+        for device_index in range(device_count):
+            axes[row_index, device_index] = fig.add_subplot(gs[row_index, device_index])
 
-    for device_idx in range(n_devices):
-        device_type = env.device_types_list[device_idx]
-        device_title = env.device_display_names[device_idx]
-        owner_idx = int(env.device_to_agent[device_idx])
+    for device_index in range(device_count):
+        device_type = env.device_types_list[device_index]
+        device_title = env.device_display_names[device_index]
+        owner_index = int(env.device_to_agent[device_index])
 
-        ax = axes[0, device_idx]
+        ax = axes[0, device_index]
         ax.plot(
             timesteps,
-            import_price_hist[owner_idx, :T],
+            import_price_hist[owner_index, :T],
             label="Import Price",
         )
         ax.plot(
             timesteps,
-            export_price_hist[owner_idx, :T],
+            export_price_hist[owner_index, :T],
             label="Export Price",
         )
         ax.set_title(device_title)
-        if device_idx == 0:
+        if device_index == 0:
             ax.set_ylabel("Price (£/kWh)")
             ax.legend()
         ax.grid(True)
 
-        ax = axes[1, device_idx]
-        ax.plot(timesteps, solar_by_owner[owner_idx, :T], label="Solar")
-        ax.plot(timesteps, demand_by_owner[owner_idx, :T], label="Demand")
-        if device_idx == 0:
+        ax = axes[1, device_index]
+        ax.plot(timesteps, solar_by_owner[owner_index, :T], label="Solar")
+        ax.plot(timesteps, demand_by_owner[owner_index, :T], label="Demand")
+        if device_index == 0:
             ax.set_ylabel("Power (kW)")
             ax.legend()
         ax.grid(True)
 
-        ax = axes[2, device_idx]
+        ax = axes[2, device_index]
         if device_type == "battery":
-            ax.step(timesteps, soc_hist[device_idx, :T], where="post", label="SoC")
-            cap = float(env.capacity_list[device_idx])
-            ax.axhline(cap, color="r", linestyle="--", label="Max SoC")
+            ax.step(timesteps, soc_hist[device_index, :T], where="post", label="SoC")
+            capacity = float(env.capacity_list[device_index])
+            ax.axhline(capacity, color="r", linestyle="--", label="Max SoC")
             ax.axhline(0.0, color="g", linestyle="--", label="Min SoC")
-            if device_idx == 0:
+            if device_index == 0:
                 ax.set_ylabel("SoC (kWh)")
         elif device_type == "heat_pump":
-            ax.step(timesteps, indoor_temp_hist[device_idx, :T], where="post", label="Indoor Temp")
-            setpoint = float(env.hp_setpoint_list[device_idx])
-            deadband = float(env.hp_deadband_list[device_idx])
+            ax.step(timesteps, indoor_temp_hist[device_index, :T], where="post", label="Indoor Temp")
+            setpoint = float(env.hp_setpoint_list[device_index])
+            deadband = float(env.hp_deadband_list[device_index])
             ax.axhline(setpoint, color="r", linestyle="--", label="Setpoint")
             ax.axhline(setpoint + deadband, color="gray", linestyle="--", label="Upper Band")
             ax.axhline(setpoint - deadband, color="gray", linestyle="--", label="Lower Band")
-            if device_idx == 0:
+            if device_index == 0:
                 ax.set_ylabel("Indoor Temp (degC)")
         else:
             ax.text(
@@ -668,27 +675,37 @@ def plot_rollout(
         if device_type != "gen":
             ax.grid(True)
 
-        ax = axes[3, device_idx]
+        ax = axes[3, device_index]
         if device_type == "battery":
-            limit_p = float(env.max_power_list[device_idx])
-            min_p = -limit_p
-            max_p = limit_p
+            power_limit = float(env.max_power_list[device_index])
+            minimum_power = -power_limit
+            maximum_power = power_limit
         elif device_type == "heat_pump":
-            max_p = float(env.max_power_list[device_idx])
-            min_p = 0.0
+            maximum_power = float(env.max_power_list[device_index])
+            minimum_power = 0.0
         elif device_type == "gen":
-            gen_obj = env.all_device_instances[device_idx]
-            min_p = float(jnp.asarray(gen_obj.p_min).reshape(-1)[0])
-            max_p = float(jnp.asarray(gen_obj.p_max).reshape(-1)[0])
+            generator = env.all_device_instances[device_index]
+            minimum_power = float(jnp.asarray(generator.p_min).reshape(-1)[0])
+            maximum_power = float(jnp.asarray(generator.p_max).reshape(-1)[0])
         else:
-            min_p = None
-            max_p = None
-        if min_p is not None and max_p is not None:
-            ax.axhline(max_p, color="r", linestyle="--", label="Max Power")
-            ax.axhline(min_p, color="g", linestyle="--", label="Min Power")
+            minimum_power = None
+            maximum_power = None
+        if minimum_power is not None and maximum_power is not None:
+            ax.axhline(
+                maximum_power,
+                color="r",
+                linestyle="--",
+                label="Max Power",
+            )
+            ax.axhline(
+                minimum_power,
+                color="g",
+                linestyle="--",
+                label="Min Power",
+            )
             ax.step(
                 timesteps,
-                power_hist[device_idx, :T],
+                power_hist[device_index, :T],
                 where="post",
                 label="Actual Power",
                 zorder=3,
@@ -696,7 +713,7 @@ def plot_rollout(
         elif env.device_specs_by_type[device_type].controllable:
             ax.step(
                 timesteps,
-                power_hist[device_idx, :T],
+                power_hist[device_index, :T],
                 where="post",
                 label="Actual Power",
                 zorder=3,
@@ -712,11 +729,11 @@ def plot_rollout(
                 va="center",
                 color="gray",
             )
-        if device_idx == 0:
+        if device_index == 0:
             ax.set_ylabel("Power (kW)")
         ax.grid(True)
 
-    for agent_idx, device_indices in enumerate(env.agent_device_indices):
+    for agent_index, device_indices in enumerate(env.agent_device_indices):
         left_ax = axes[0, int(device_indices[0])]
         right_ax = axes[0, int(device_indices[-1])]
         left = left_ax.get_position().x0
@@ -725,7 +742,7 @@ def plot_rollout(
         fig.text(
             center,
             0.985,
-            env.agents[agent_idx],
+            env.agents[agent_index],
             ha="center",
             va="top",
             fontsize=17,
@@ -736,14 +753,19 @@ def plot_rollout(
         ax_sub = fig.add_subplot(gs[4, :])
         ax_sub.step(timesteps, substation_power_hist[:T], where="post",
                     color="steelblue", label="Substation Power")
-        sub_cap = float(network.substation_cap_kW)
-        sub_cap_rev = float(network.substation_reverse_cap_kW)
-        ax_sub.axhline(sub_cap, color="r", linestyle="--", label=f"Max Import ({sub_cap:.1f} kW)")
+        import_limit = float(network.substation_import_limit_kW)
+        export_limit = float(network.substation_export_limit_kW)
         ax_sub.axhline(
-            -sub_cap_rev,
+            import_limit,
+            color="r",
+            linestyle="--",
+            label=f"Max Import ({import_limit:.1f} kW)",
+        )
+        ax_sub.axhline(
+            -export_limit,
             color="g",
             linestyle="--",
-            label=f"Max Export ({sub_cap_rev:.1f} kW)",
+            label=f"Max Export ({export_limit:.1f} kW)",
         )
         ax_sub.axhline(0, color="gray", linestyle=":", linewidth=0.8)
         ax_sub.set_ylabel("Substation Power (kW)")

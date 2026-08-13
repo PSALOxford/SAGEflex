@@ -13,7 +13,7 @@ network_constraint_names = (
 
 config = deepcopy(constrained_config)
 config["data_path"] = "trans_distnet"
-config["profile_data"] = {
+config["profile_assignments"] = {
     # Required: create and verify this package before training.
     "assignment": {
         "agents": "shared",
@@ -30,6 +30,6 @@ config["profile_data"] = {
     "assignment_seed": 42,
 }
 config["run_name"] = "network_unconstrained"
-config["constraint_lrs"] = dict(constrained_config["constraint_lrs"])
+config["dual_learning_rates"] = dict(constrained_config["dual_learning_rates"])
 for name in network_constraint_names:
-    config["constraint_lrs"][name] = 0.0
+    config["dual_learning_rates"][name] = 0.0

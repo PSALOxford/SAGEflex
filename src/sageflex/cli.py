@@ -57,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
         "evaluate",
         help="Evaluate the selected policy from one run directory.",
     )
-    evaluate_parser.add_argument("run_dir", help="Versioned training run directory.")
+    evaluate_parser.add_argument("run_directory", help="Versioned training run directory.")
     evaluate_parser.add_argument(
         "--seeds",
         type=int,
@@ -95,7 +95,7 @@ def build_parser() -> argparse.ArgumentParser:
         "plot-dispatch",
         help="Plot one episode from the latest test evaluation.",
     )
-    dispatch_parser.add_argument("run_dir", help="Versioned training run directory.")
+    dispatch_parser.add_argument("run_directory", help="Versioned training run directory.")
     dispatch_parser.add_argument(
         "--seed",
         type=int,
@@ -241,7 +241,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         from sageflex.experiments.dispatch import plot_dispatch
 
         plot_dispatch(
-            args.run_dir,
+            args.run_directory,
             evaluation_seed=args.seed,
             episode_index=args.episode,
             output_path=args.output,
@@ -252,7 +252,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     from sageflex.experiments.evaluation import run_evaluation
 
     run_evaluation(
-        args.run_dir,
+        args.run_directory,
         evaluation_seeds=args.seeds,
         mode=args.mode,
         deterministic=not args.stochastic,

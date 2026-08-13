@@ -54,24 +54,24 @@ def float32_division_upper_bound(
             "positive denominator."
         )
     with np.errstate(over="ignore", divide="ignore", invalid="ignore"):
-        result = np.divide(
+        upper_bound = np.divide(
             numerator_f32,
             denominator_f32,
             dtype=np.float32,
         )
-    if not np.isfinite(result):
+    if not np.isfinite(upper_bound):
         raise ValueError(f"{name} must remain finite in float32.")
-    for _ in range(_GPU_DIVISION_ULP_GUARD if result > 0.0 else 0):
-        result = np.nextafter(
-            result,
+    for _ in range(_GPU_DIVISION_ULP_GUARD if upper_bound > 0.0 else 0):
+        upper_bound = np.nextafter(
+            upper_bound,
             np.float32(np.inf),
             dtype=np.float32,
         )
-        if not np.isfinite(result):
+        if not np.isfinite(upper_bound):
             raise ValueError(
                 f"{name} upper bound must remain finite in float32."
             )
-    return np.float32(result)
+    return np.float32(upper_bound)
 
 
 def float32_reduction_upper_bound(

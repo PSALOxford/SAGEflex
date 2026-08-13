@@ -12,17 +12,17 @@ config = dict(
     environment=HEMS,
     network_name="hems",
     action_type="discrete",
-    action_nbins=5,
+    discrete_action_bins=5,
     seed=42,
-    split_seed=42,
+    training_episode_order_seed=42,
     evaluation_seed=12345,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
-    validation_prop=2 / 8,
-    test_prop=2 / 8,
+    validation_fraction=2 / 8,
+    test_fraction=2 / 8,
     hours=24,
     dt=0.25,
-    profile_data={
+    profile_assignments={
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "shared",
@@ -41,9 +41,9 @@ config = dict(
     run_name="qmix_hems",
     # Keep validation every 50 updates, but avoid serialising the 154 MiB
     # replay state at the old 10-update logging cadence.
-    chunk_updates=50,
-    validation_every_chunks=1,
-    checkpoint_every_chunks=2,
+    updates_per_chunk=50,
+    validation_interval_chunks=1,
+    checkpoint_interval_chunks=2,
 
     # Decentralized local Q networks and centralized mixer -----------------
     hidden_dim=64,
@@ -59,12 +59,12 @@ config = dict(
 
     # Rollout, replay, and Bellman updates ---------------------------------
     learning_rate=3e-4,
-    max_grad_norm=0.5,
+    max_gradient_norm=0.5,
     # One-step TD needs a shorter effective horizon than trajectory-based PPO.
     gamma=0.99,
     num_parallel_envs=128,
-    num_envstep_per_update=96,
-    num_primal_steps=1000,
+    rollout_steps=96,
+    training_updates=1000,
     replay_capacity=196_608,
     replay_batch_size=4096,
     learning_starts=12_288,
@@ -80,7 +80,7 @@ config = dict(
     evaluation_epsilon=0.05,
 
     # Fixed soft-constraint penalties -------------------------------------
-    constraint_coeffs={
+    constraint_penalties={
         "soc_step": 50.0,
         "soc_end": 50.0,
         "temp_step": 50.0,

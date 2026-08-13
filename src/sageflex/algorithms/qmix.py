@@ -22,16 +22,16 @@ from flax.linen.initializers import constant, orthogonal
 
 from sageflex.algorithms.api import (
     AlgorithmCapabilities,
-    AlgorithmEntry,
-    ControllerContext,
-    EnvMetadata,
+    AlgorithmDefinition,
+    PolicyEpisodeContext,
+    EnvironmentMetadata,
     EpisodeBatch,
     Learner,
     PolicyArtifact,
-    PolicyInfo,
-    TrackingMetrics,
-    TrainMetrics,
-    build_env_metadata,
+    PolicyDiagnostics,
+    MetricsToTrack,
+    TrainingMetrics,
+    build_environment_metadata,
     validate_capabilities,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
@@ -45,16 +45,16 @@ from .tools.execution_groups import (
     ExecutionGroup as QMixExecutionGroup,
     build_execution_groups as _build_execution_groups,
     group_rngs as _group_rngs,
-    group_values_to_agent_dict as _group_values_to_agent_dict,
+    unstack_group_values_by_agent as _unstack_group_values_by_agent,
     parameter_group_labels as _parameter_group_labels,
     stack_execution_groups as _stack_execution_groups,
 )
 from .tools.rollout import (
     episode_next_time_indices,
     masked_mean,
-    select_env_rows,
+    select_environment_rows,
     slice_episode_step,
-    stack_agent_obs,
+    stack_agent_observations,
     zero_inactive_rows,
 )
 
@@ -66,10 +66,10 @@ QMIX_CAPABILITIES = AlgorithmCapabilities(
     action_types=("discrete",),
     observation_rank=1,
     action_rank=1,
-    homogeneous_observations=False,
-    homogeneous_actions=False,
+    requires_homogeneous_observations=False,
+    requires_homogeneous_actions=False,
     uses_global_observation=True,
-    constraint_regime="soft",
+    constraint_mode="soft",
     requires_full_episode_updates=True,
 )
 
@@ -77,14 +77,14 @@ PRDL_QMIX_CAPABILITIES = AlgorithmCapabilities(
     action_types=("discrete",),
     observation_rank=1,
     action_rank=1,
-    homogeneous_observations=False,
-    homogeneous_actions=False,
+    requires_homogeneous_observations=False,
+    requires_homogeneous_actions=False,
     uses_global_observation=True,
-    constraint_regime="hard",
+    constraint_mode="hard",
     requires_full_episode_updates=True,
 )
 
-QMIX_TRACKING_METRICS = TrackingMetrics(
+QMIX_METRICS_TO_TRACK = MetricsToTrack(
     required=(
         "episode_return_mean",
         "cost",
@@ -102,7 +102,7 @@ class _QMixConfig(BaseTrainingConfig):
     """Neural, exploration, replay, and target-network choices."""
 
     network_name: str = "hems"
-    num_envstep_per_update: int = 96
+    rollout_steps: int = 96
     hidden_dim: int = 64
     mixer_embedding_dim: int = 32
     mixer_hypernet_hidden_dim: int = 64
@@ -126,8 +126,8 @@ class TrainingConfig(_QMixConfig):
     """Fixed-penalty QMIX experiment configuration."""
 
     algorithm: str = ALGORITHM_NAME
-    constraint_regime: str | None = "soft"
-    num_primal_steps: int = 500
+    constraint_mode: str | None = "soft"
+    training_updates: int = 500
 
 
 @dataclass(frozen=True)
@@ -135,10 +135,10 @@ class PrimalDualTrainingConfig(_QMixConfig):
     """QMIX with projected dual-ascent constraint multipliers."""
 
     algorithm: str = PRIMAL_DUAL_ALGORITHM_NAME
-    constraint_regime: str | None = "hard"
-    num_dual_iterations: int = 20
-    primal_steps_per_dual: int = 25
-    constraint_lrs: dict[str, float] = field(default_factory=dict)
+    constraint_mode: str | None = "hard"
+    dual_updates: int = 20
+    policy_updates_per_dual_update: int = 25
+    dual_learning_rates: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -481,13 +481,13 @@ class QMixLearnerState:
     update_count: jax.Array
 
 
-def _flatten_time_env(values: jax.Array) -> jax.Array:
+def _flatten_time_and_environment_axes(values: jax.Array) -> jax.Array:
     """Convert ``(T, B, ...)`` to ``(B*T, ...)``."""
     swapped = jnp.swapaxes(values, 0, 1)
     return swapped.reshape((swapped.shape[0] * swapped.shape[1],) + swapped.shape[2:])
 
 
-def _flatten_time_agent_env(values: jax.Array) -> jax.Array:
+def _flatten_time_agent_and_environment_axes(values: jax.Array) -> jax.Array:
     """Convert ``(T, A, B, ...)`` to ``(B*T, A, ...)``."""
     axes = (2, 0, 1, *range(3, values.ndim))
     transposed = jnp.transpose(values, axes)
@@ -501,7 +501,9 @@ def _replay_add(
     trajectory: QMixTransition,
     capacity: int,
 ) -> QMixReplayState:
-    observations = jax.tree.map(_flatten_time_agent_env, trajectory.observations)
+    observations = jax.tree.map(
+        _flatten_time_agent_and_environment_axes, trajectory.observations
+    )
     count = next(iter(observations.values())).shape[0]
     positions = (
         replay.position + jnp.arange(count, dtype=jnp.int32)
@@ -515,34 +517,42 @@ def _replay_add(
         next_observations=jax.tree.map(
             write,
             replay.next_observations,
-            jax.tree.map(_flatten_time_agent_env, trajectory.next_observations),
+            jax.tree.map(
+                _flatten_time_agent_and_environment_axes,
+                trajectory.next_observations,
+            ),
         ),
         actions=jax.tree.map(
             write,
             replay.actions,
-            jax.tree.map(_flatten_time_agent_env, trajectory.actions),
+            jax.tree.map(
+                _flatten_time_agent_and_environment_axes, trajectory.actions
+            ),
         ),
         global_observation=write(
             replay.global_observation,
-            _flatten_time_env(trajectory.global_observation),
+            _flatten_time_and_environment_axes(trajectory.global_observation),
         ),
         next_global_observation=write(
             replay.next_global_observation,
-            _flatten_time_env(trajectory.next_global_observation),
+            _flatten_time_and_environment_axes(trajectory.next_global_observation),
         ),
         base_reward=write(
             replay.base_reward,
-            _flatten_time_env(trajectory.base_reward),
+            _flatten_time_and_environment_axes(trajectory.base_reward),
         ),
         penalty_features=write(
             replay.penalty_features,
-            _flatten_time_env(trajectory.penalty_features),
+            _flatten_time_and_environment_axes(trajectory.penalty_features),
         ),
         discount=write(
             replay.discount,
-            _flatten_time_env(trajectory.discount),
+            _flatten_time_and_environment_axes(trajectory.discount),
         ),
-        valid=write(replay.valid, _flatten_time_env(trajectory.valid)),
+        valid=write(
+            replay.valid,
+            _flatten_time_and_environment_axes(trajectory.valid),
+        ),
         position=(replay.position + count) % capacity,
         size=jnp.minimum(capacity, replay.size + count),
     )
@@ -584,23 +594,23 @@ class QMixLearner:
     def __init__(self, config: _QMixConfig, env: Any):
         self.config = config
         self.env = env
-        self.metadata = build_env_metadata(env)
+        self.metadata = build_environment_metadata(env)
         if config.algorithm == ALGORITHM_NAME:
             capabilities = QMIX_CAPABILITIES
-            expected_regime = "soft"
+            expected_constraint_mode = "soft"
         elif config.algorithm == PRIMAL_DUAL_ALGORITHM_NAME:
             capabilities = PRDL_QMIX_CAPABILITIES
-            expected_regime = "hard"
+            expected_constraint_mode = "hard"
         else:
             raise ValueError(
                 "QMixLearner expects algorithm='qmix' or 'prdl-qmix', "
                 f"got {config.algorithm!r}."
             )
         validate_capabilities(config.algorithm, capabilities, self.metadata)
-        if config.constraint_regime != expected_regime:
+        if config.constraint_mode != expected_constraint_mode:
             raise ValueError(
                 f"algorithm={config.algorithm!r} requires "
-                f"constraint_regime={expected_regime!r}."
+                f"constraint_mode={expected_constraint_mode!r}."
             )
         self._validate_config()
 
@@ -648,7 +658,7 @@ class QMixLearner:
             self.all_constraint_names,
         )
         self.optimizer = optax.chain(
-            optax.clip_by_global_norm(config.max_grad_norm),
+            optax.clip_by_global_norm(config.max_gradient_norm),
             optax.adam(config.learning_rate, eps=1e-5),
         )
         self.metric_names = (
@@ -662,11 +672,11 @@ class QMixLearner:
             *(f"vio_{name}" for name in self.all_constraint_names),
             *(
                 (f"lam_{name}" for name in self.all_constraint_names)
-                if self.constraint_schedule.regime == "hard"
+                if self.constraint_schedule.mode == "hard"
                 else ()
             ),
         )
-        self._compiled_learn_chunk = jax.jit(self._learn_chunk)
+        self._compiled_update = jax.jit(self._update)
 
     def _validate_config(self) -> None:
         config = self.config
@@ -685,17 +695,17 @@ class QMixLearner:
         ):
             _validate_positive_int(getattr(config, name), name)
         transitions_per_rollout = (
-            config.num_parallel_envs * config.num_envstep_per_update
+            config.num_parallel_envs * config.rollout_steps
         )
         if transitions_per_rollout > config.replay_capacity:
             raise ValueError(
                 "replay_capacity must hold one complete rollout: "
-                "num_parallel_envs * num_envstep_per_update."
+                "num_parallel_envs * rollout_steps."
             )
         if config.learning_starts > config.replay_capacity:
             raise ValueError("learning_starts must not exceed replay_capacity.")
-        if config.n_step > config.num_envstep_per_update:
-            raise ValueError("n_step must not exceed num_envstep_per_update.")
+        if config.n_step > config.rollout_steps:
+            raise ValueError("n_step must not exceed rollout_steps.")
         if config.action_type != "discrete":
             raise ValueError("QMIX requires config.action_type='discrete'.")
         _validate_probability(config.gamma, "gamma")
@@ -764,7 +774,7 @@ class QMixLearner:
             size=jnp.asarray(0, dtype=jnp.int32),
         )
 
-    def init(self, key: jax.Array) -> QMixLearnerState:
+    def initialize(self, key: jax.Array) -> QMixLearnerState:
         next_key, parameter_key = jax.random.split(key)
         params = self._initial_parameters(parameter_key)
         return QMixLearnerState(
@@ -808,7 +818,7 @@ class QMixLearner:
             )
         }
 
-    def _init_rollout_state(
+    def _initialize_rollout_state(
         self,
         key: jax.Array,
         episode_batch: EpisodeBatch,
@@ -898,7 +908,7 @@ class QMixLearner:
         episode_batch: EpisodeBatch,
         epsilon: jax.Array,
     ) -> tuple[QMixRolloutState, QMixTransition]:
-        def step_fn(carry, next_time_index):
+        def step_function(carry, next_time_index):
             current = carry
             next_key, action_key, env_key = jax.random.split(current.rng, 3)
             active = current.active
@@ -924,7 +934,7 @@ class QMixLearner:
                 )
                 for group in self.execution_groups
             }
-            env_actions = _group_values_to_agent_dict(
+            env_actions = _unstack_group_values_by_agent(
                 component_actions,
                 self.execution_groups,
             )
@@ -975,15 +985,15 @@ class QMixLearner:
             )
 
             base_rewards = jnp.swapaxes(
-                stack_agent_obs(time_step.rewards, self.agent_names), 0, 1
+                stack_agent_observations(time_step.rewards, self.agent_names), 0, 1
             )  # (B, A)
             base_reward = jnp.mean(base_rewards, axis=1)
             penalty_features, dual_violations = self._constraint_signals(time_step)
             cost = jnp.sum(
-                jnp.asarray(time_step.costs.original_agent, dtype=jnp.float32),
+                jnp.asarray(time_step.costs.raw_agent, dtype=jnp.float32),
                 axis=-1,
             ) + jnp.asarray(
-                time_step.costs.original_global_extra, dtype=jnp.float32
+                time_step.costs.raw_global_extra, dtype=jnp.float32
             )
             base_reward = jnp.where(active, base_reward, 0.0)
             penalty_features = jnp.where(
@@ -1024,7 +1034,7 @@ class QMixLearner:
                 cost=cost,
             )
             next_rollout = current.replace(
-                env_state=select_env_rows(
+                env_state=select_environment_rows(
                     active, candidate_state, current.env_state
                 ),
                 observations=next_observations,
@@ -1035,10 +1045,10 @@ class QMixLearner:
             return next_rollout, transition
 
         next_indices = episode_next_time_indices(
-            num_steps=self.config.num_envstep_per_update,
+            num_steps=self.config.rollout_steps,
             episode_length=self.env.episode_length,
         )
-        return jax.lax.scan(step_fn, rollout_state, next_indices)
+        return jax.lax.scan(step_function, rollout_state, next_indices)
 
     def _selected_agent_q(
         self,
@@ -1053,7 +1063,7 @@ class QMixLearner:
             ).squeeze(-1)
             for group in self.execution_groups
         }
-        by_agent = _group_values_to_agent_dict(
+        by_agent = _unstack_group_values_by_agent(
             selected_by_group,
             self.execution_groups,
         )
@@ -1126,7 +1136,7 @@ class QMixLearner:
         penalties: jax.Array,
     ) -> tuple[Any, Any, jax.Array, jax.Array]:
         def learn(carry):
-            current_params, current_opt_state, current_key = carry
+            current_parameters, current_optimizer_state, current_key = carry
 
             def gradient_step(inner_carry, _):
                 step_params, step_opt_state, step_key = inner_carry
@@ -1137,51 +1147,51 @@ class QMixLearner:
 
                 def apply_update(update_carry):
                     update_params, update_opt_state = update_carry
-                    grad_fn = jax.value_and_grad(
+                    gradient_function = jax.value_and_grad(
                         self._bellman_loss, has_aux=True
                     )
-                    (loss_and_q, grads) = grad_fn(
+                    (loss_and_q, gradients) = gradient_function(
                         update_params,
                         target_params,
                         batch,
                         penalties,
                     )
                     loss, q_mean = loss_and_q
-                    updates, next_opt_state = self.optimizer.update(
-                        grads, update_opt_state, update_params
+                    updates, updated_optimizer_state = self.optimizer.update(
+                        gradients, update_opt_state, update_params
                     )
-                    next_params = optax.apply_updates(update_params, updates)
-                    return (next_params, next_opt_state), (loss, q_mean)
+                    updated_parameters = optax.apply_updates(update_params, updates)
+                    return (updated_parameters, updated_optimizer_state), (loss, q_mean)
 
                 def skip_update(update_carry):
                     zero = jnp.asarray(0.0, dtype=jnp.float32)
                     return update_carry, (zero, zero)
 
-                (next_params, next_opt_state), metrics = jax.lax.cond(
+                (updated_parameters, updated_optimizer_state), metrics = jax.lax.cond(
                     jnp.any(batch.valid),
                     apply_update,
                     skip_update,
                     (step_params, step_opt_state),
                 )
-                return (next_params, next_opt_state, next_key), metrics
+                return (updated_parameters, updated_optimizer_state, next_key), metrics
 
-            (next_params, next_opt_state, next_key), metrics = jax.lax.scan(
+            (updated_parameters, updated_optimizer_state, next_key), metrics = jax.lax.scan(
                 gradient_step,
-                (current_params, current_opt_state, current_key),
+                (current_parameters, current_optimizer_state, current_key),
                 None,
                 length=self.config.gradient_steps_per_update,
             )
             return (
-                next_params,
-                next_opt_state,
+                updated_parameters,
+                updated_optimizer_state,
                 jnp.mean(metrics[0]),
                 jnp.mean(metrics[1]),
             )
 
         def wait(carry):
-            current_params, current_opt_state, current_key = carry
+            current_parameters, current_optimizer_state, current_key = carry
             zero = jnp.asarray(0.0, dtype=jnp.float32)
-            return current_params, current_opt_state, zero, zero
+            return current_parameters, current_optimizer_state, zero, zero
 
         ready = replay.size >= self.config.learning_starts
         return jax.lax.cond(
@@ -1191,23 +1201,25 @@ class QMixLearner:
             (params, opt_state, key),
         )
 
-    def learn_chunk(
+    def update(
         self,
         learner_state: QMixLearnerState,
         episode_batch: EpisodeBatch,
-    ) -> tuple[QMixLearnerState, TrainMetrics]:
-        return self._compiled_learn_chunk(learner_state, episode_batch)
+    ) -> tuple[QMixLearnerState, TrainingMetrics]:
+        return self._compiled_update(learner_state, episode_batch)
 
-    def _learn_chunk(
+    def _update(
         self,
         learner_state: QMixLearnerState,
         episode_batch: EpisodeBatch,
-    ) -> tuple[QMixLearnerState, TrainMetrics]:
+    ) -> tuple[QMixLearnerState, TrainingMetrics]:
         next_key, rollout_key, update_key = jax.random.split(
             learner_state.rng, 3
         )
         epsilon = self._epsilon(learner_state.update_count)
-        rollout_state = self._init_rollout_state(rollout_key, episode_batch)
+        rollout_state = self._initialize_rollout_state(
+            rollout_key, episode_batch
+        )
         _, trajectory = self._collect_trajectories(
             learner_state.params,
             rollout_state,
@@ -1272,7 +1284,7 @@ class QMixLearner:
             *tuple(mean_violations),
             *(
                 tuple(learner_state.constraint_multipliers)
-                if self.constraint_schedule.regime == "hard"
+                if self.constraint_schedule.mode == "hard"
                 else ()
             ),
         )
@@ -1285,11 +1297,11 @@ class QMixLearner:
             rng=next_key,
             update_count=update_count,
         )
-        return next_state, TrainMetrics(
-            values=jnp.stack(metric_values).astype(jnp.float32)
+        return next_state, TrainingMetrics(
+            metric_values=jnp.stack(metric_values).astype(jnp.float32)
         )
 
-    def make_policy(self, learner_state: QMixLearnerState) -> "QMixInferencePolicy":
+    def build_policy(self, learner_state: QMixLearnerState) -> "QMixInferencePolicy":
         return QMixInferencePolicy(
             parameters=learner_state.params["agents"],
             networks=self.agent_networks,
@@ -1301,13 +1313,13 @@ class QMixLearner:
     def export_policy(
         self,
         learner_state: QMixLearnerState,
-        metadata: EnvMetadata,
+        metadata: EnvironmentMetadata,
     ) -> PolicyArtifact:
         if metadata != self.metadata:
             raise ValueError("QMIX export metadata must match the built environment.")
         return PolicyArtifact(
             algorithm=self.config.algorithm,
-            payload=serialization.to_bytes(learner_state.params["agents"]),
+            parameter_bytes=serialization.to_bytes(learner_state.params["agents"]),
             policy_config=QMixPolicyConfig(
                 hidden_dim=self.config.hidden_dim,
                 evaluation_epsilon=float(self.config.evaluation_epsilon),
@@ -1325,9 +1337,9 @@ class QMixInferencePolicy(struct.PyTreeNode):
     execution_groups: tuple[QMixExecutionGroup, ...] = struct.field(
         pytree_node=False
     )
-    metadata: EnvMetadata = struct.field(pytree_node=False)
+    metadata: EnvironmentMetadata = struct.field(pytree_node=False)
     evaluation_epsilon: float = struct.field(pytree_node=False)
-    info_names: ClassVar[tuple[str, ...]] = ("q_value",)
+    diagnostic_names: ClassVar[tuple[str, ...]] = ("q_value",)
 
     def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
         del batch_shape
@@ -1336,7 +1348,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
     def prepare_episode(
         self,
         policy_state: tuple[()],
-        context: ControllerContext,
+        context: PolicyEpisodeContext,
     ) -> tuple[()]:
         del context
         return policy_state
@@ -1356,7 +1368,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
         key: jax.Array,
         *,
         deterministic: bool,
-    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyInfo]:
+    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
         observations = _stack_execution_groups(
             time_step.observations,
             self.execution_groups,
@@ -1397,7 +1409,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
             ).squeeze(-1)
             for group in self.execution_groups
         }
-        selected_by_agent = _group_values_to_agent_dict(
+        selected_by_agent = _unstack_group_values_by_agent(
             selected,
             self.execution_groups,
         )
@@ -1412,24 +1424,24 @@ class QMixInferencePolicy(struct.PyTreeNode):
             axis=0,
         )[..., None].astype(jnp.float32)
         return (
-            _group_values_to_agent_dict(
+            _unstack_group_values_by_agent(
                 component_actions,
                 self.execution_groups,
             ),
             policy_state,
-            PolicyInfo(values=info_values),
+            PolicyDiagnostics(agent_diagnostics=info_values),
         )
 
 
 def _build_learner(config: _QMixConfig, env: Any) -> Learner:
     implementation = QMixLearner(config, env)
     return Learner(
-        num_updates=implementation.constraint_schedule.num_updates,
-        episode_steps_per_update=config.num_envstep_per_update,
+        total_updates=implementation.constraint_schedule.total_updates,
+        rollout_steps=config.rollout_steps,
         metric_names=implementation.metric_names,
-        init=implementation.init,
-        learn_chunk=implementation.learn_chunk,
-        make_policy=implementation.make_policy,
+        initialize=implementation.initialize,
+        update=implementation.update,
+        build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
         serialize_state=serialization.to_bytes,
         restore_state=serialization.from_bytes,
@@ -1438,7 +1450,7 @@ def _build_learner(config: _QMixConfig, env: Any) -> Learner:
 
 def _load_policy_for_algorithm(
     artifact: PolicyArtifact,
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
     expected_algorithm: str,
 ) -> QMixInferencePolicy:
     capabilities = (
@@ -1466,7 +1478,7 @@ def _load_policy_for_algorithm(
         group.key: _initial_agent_parameters(network, group, key)
         for group, network, key in zip(groups, networks, keys, strict=True)
     }
-    parameters = serialization.from_bytes(template, artifact.payload)
+    parameters = serialization.from_bytes(template, artifact.parameter_bytes)
     return QMixInferencePolicy(
         parameters=parameters,
         networks=networks,
@@ -1478,14 +1490,14 @@ def _load_policy_for_algorithm(
 
 def _load_policy(
     artifact: PolicyArtifact,
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
 ) -> QMixInferencePolicy:
     return _load_policy_for_algorithm(artifact, metadata, ALGORITHM_NAME)
 
 
 def _load_primal_dual_policy(
     artifact: PolicyArtifact,
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
 ) -> QMixInferencePolicy:
     return _load_policy_for_algorithm(
         artifact, metadata, PRIMAL_DUAL_ALGORITHM_NAME
@@ -1507,22 +1519,22 @@ def _validate_probability(value: Any, name: str) -> None:
         raise ValueError(f"{name} must be a finite number in [0, 1].")
 
 
-QMIX_ENTRY = AlgorithmEntry(
+QMIX_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
-    config_type=TrainingConfig,
+    config_class=TrainingConfig,
     capabilities=QMIX_CAPABILITIES,
-    build=_build_learner,
+    build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
-    tracking_metrics=QMIX_TRACKING_METRICS,
+    metrics_to_track=QMIX_METRICS_TO_TRACK,
 )
 
-PRDL_QMIX_ENTRY = AlgorithmEntry(
+PRDL_QMIX_DEFINITION = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
-    config_type=PrimalDualTrainingConfig,
+    config_class=PrimalDualTrainingConfig,
     capabilities=PRDL_QMIX_CAPABILITIES,
-    build=_build_learner,
+    build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
-    tracking_metrics=QMIX_TRACKING_METRICS,
+    metrics_to_track=QMIX_METRICS_TO_TRACK,
 )

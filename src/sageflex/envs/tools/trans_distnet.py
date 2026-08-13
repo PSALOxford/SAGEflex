@@ -43,7 +43,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     )
 
 
-class TransmissionEnvParameters(Protocol):
+class TransmissionEnvironmentParameters(Protocol):
     """Parameter fields required by coupled-network construction checks."""
 
     feeder_base_load_scale: float
@@ -58,7 +58,7 @@ class TransmissionEnvParameters(Protocol):
 class ResolvedTransmissionSetup(NamedTuple):
     """Validated construction inputs retained by the coupled environment."""
 
-    env_params: TransmissionEnvParameters
+    environment_parameters: TransmissionEnvironmentParameters
     transmission_connection_bus: int
     transmission_num_iterations: int
     transmission_power_scale: float | None
@@ -76,7 +76,7 @@ class ValidatedCoupledStep(NamedTuple):
 
 
 def resolve_transmission_setup(
-    env_params: TransmissionEnvParameters,
+    environment_parameters: TransmissionEnvironmentParameters,
     *,
     connection_bus: int,
     num_iterations: int,
@@ -102,23 +102,23 @@ def resolve_transmission_setup(
             "transmission_power_scale",
         )
     transmission_v_min, transmission_v_max = require_voltage_bounds(
-        env_params.transmission_v_min,
-        env_params.transmission_v_max,
+        environment_parameters.transmission_v_min,
+        environment_parameters.transmission_v_max,
         "transmission voltage bounds",
     )
-    line_mva_limit = env_params.transmission_line_mva_limit
+    line_mva_limit = environment_parameters.transmission_line_mva_limit
     if line_mva_limit is not None:
         line_mva_limit = require_positive_float(
             line_mva_limit,
             "transmission_line_mva_limit",
         )
-    env_params = env_params.replace(
+    environment_parameters = environment_parameters.replace(
         transmission_v_min=transmission_v_min,
         transmission_v_max=transmission_v_max,
         transmission_line_mva_limit=line_mva_limit,
     )
     return ResolvedTransmissionSetup(
-        env_params=env_params,
+        environment_parameters=environment_parameters,
         transmission_connection_bus=connection_bus,
         transmission_num_iterations=num_iterations,
         transmission_power_scale=power_scale,
@@ -128,7 +128,7 @@ def resolve_transmission_setup(
 
 def require_transmission_distribution_network(
     network: NetworkBlock | None,
-    env_params: TransmissionEnvParameters,
+    environment_parameters: TransmissionEnvironmentParameters,
 ) -> TransmissionDistributionNetwork:
     """Require the coupled network and its feeder to match experiment intent."""
     from ..networks.transmission_distribution import (
@@ -139,7 +139,7 @@ def require_transmission_distribution_network(
         raise TypeError(
             "TransDistNetEnv requires a TransmissionDistributionNetwork."
         )
-    require_distribution_network(network.distribution, env_params)
+    require_distribution_network(network.distribution, environment_parameters)
     return network
 
 

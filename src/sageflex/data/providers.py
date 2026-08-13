@@ -31,8 +31,8 @@ from .scenario import (
     Episode,
     EpisodeBatch,
     EpisodeMetadata,
-    ScenarioBatch,
-    ScenarioSnapshot,
+    EpisodeBatchWithMetadata,
+    EpisodeScheduleSnapshot,
 )
 
 
@@ -44,16 +44,16 @@ DATA_STORAGE_OPTIONS = ("auto", "memory", "disk")
 SPLIT_NAMES = ("train", "validation", "test")
 
 
-def _require_split_proportion(value: object, name: str) -> float:
-    """Require an exact finite real split proportion in ``[0, 1)``."""
+def _require_split_fraction(value: object, name: str) -> float:
+    """Require an exact finite real split fraction in ``[0, 1)``."""
     if isinstance(value, bool) or not isinstance(value, Real):
         raise TypeError(f"{name} must be a real scalar, not {value!r}.")
-    proportion = float(value)
-    if not math.isfinite(proportion):
+    fraction = float(value)
+    if not math.isfinite(fraction):
         raise ValueError(f"{name} must be finite.")
-    if not 0.0 <= proportion < 1.0:
+    if not 0.0 <= fraction < 1.0:
         raise ValueError(f"{name} must be in [0, 1).")
-    return proportion
+    return fraction
 
 
 def _require_non_negative_integer(value: object, name: str) -> int:
@@ -82,13 +82,13 @@ def _require_bool(value: object, name: str) -> bool:
     return value
 
 
-class ScenarioIterator:
+class EpisodeBatchIterator:
     """Grain-backed iterator with an explicit, resumable episode-ID schedule."""
 
     def __init__(
         self,
         provider: GrainEpisodeProvider,
-        snapshot: ScenarioSnapshot,
+        snapshot: EpisodeScheduleSnapshot,
     ) -> None:
         provider._ensure_open()
         self._provider = provider
@@ -96,11 +96,11 @@ class ScenarioIterator:
         self._grain_iterator = None
         self._restore_fields(snapshot)
         self._start_grain_reader()
-        provider._scenario_iterators.add(self)
+        provider._episode_batch_iterators.add(self)
 
-    def _restore_fields(self, snapshot: ScenarioSnapshot) -> None:
-        if type(snapshot) is not ScenarioSnapshot:
-            raise TypeError("snapshot must be a ScenarioSnapshot.")
+    def _restore_fields(self, snapshot: EpisodeScheduleSnapshot) -> None:
+        if type(snapshot) is not EpisodeScheduleSnapshot:
+            raise TypeError("snapshot must be an EpisodeScheduleSnapshot.")
         self.split = self._provider._validate_split(snapshot.split)
         self.batch_size = _require_positive_integer(
             snapshot.batch_size, "snapshot.batch_size"
@@ -184,12 +184,12 @@ class ScenarioIterator:
         )
         self._grain_iterator = iter(iter_dataset)
 
-    def __iter__(self) -> ScenarioIterator:
+    def __iter__(self) -> EpisodeBatchIterator:
         return self
 
-    def __next__(self) -> ScenarioBatch:
+    def __next__(self) -> EpisodeBatchWithMetadata:
         if self._closed:
-            raise RuntimeError("The scenario iterator is closed.")
+            raise RuntimeError("The episode batch iterator is closed.")
         self._provider._ensure_open()
         if not self.repeat and self.cursor == len(self.order):
             raise StopIteration
@@ -217,13 +217,13 @@ class ScenarioIterator:
             self.cursor = next_cursor % len(self.order)
         else:
             self.cursor = next_cursor
-        return ScenarioBatch(profiles=profiles, metadata=metadata)
+        return EpisodeBatchWithMetadata(profiles=profiles, metadata=metadata)
 
-    def snapshot(self) -> ScenarioSnapshot:
+    def snapshot(self) -> EpisodeScheduleSnapshot:
         """Return only the lightweight schedule state, never the Grain reader."""
         if self._closed:
-            raise RuntimeError("The scenario iterator is closed.")
-        return ScenarioSnapshot(
+            raise RuntimeError("The episode batch iterator is closed.")
+        return EpisodeScheduleSnapshot(
             split=self.split,
             order=self.order,
             cursor=self.cursor,
@@ -244,7 +244,7 @@ class ScenarioIterator:
             close = getattr(iterator, "close", None)
             if close is not None:
                 close()
-        self._provider._scenario_iterators.discard(self)
+        self._provider._episode_batch_iterators.discard(self)
 
 
 class BaseEpisodeProvider:
@@ -306,24 +306,24 @@ class BaseEpisodeProvider:
     def build_split_epoch_blocks(
         *,
         num_episode_blocks: int,
-        test_prop: float,
-        validation_prop: float,
+        test_fraction: float,
+        validation_fraction: float,
     ) -> dict[str, np.ndarray]:
         """Split complete episode blocks into chronological train/validation/test."""
-        test_prop = _require_split_proportion(test_prop, "test_prop")
-        validation_prop = _require_split_proportion(
-            validation_prop, "validation_prop"
+        test_fraction = _require_split_fraction(test_fraction, "test_fraction")
+        validation_fraction = _require_split_fraction(
+            validation_fraction, "validation_fraction"
         )
-        if test_prop + validation_prop >= 1.0:
-            raise ValueError("test_prop + validation_prop must be < 1.0.")
+        if test_fraction + validation_fraction >= 1.0:
+            raise ValueError("test_fraction + validation_fraction must be < 1.0.")
 
-        num_test = int(np.floor(num_episode_blocks * test_prop))
-        num_validation = int(np.floor(num_episode_blocks * validation_prop))
+        num_test = int(np.floor(num_episode_blocks * test_fraction))
+        num_validation = int(np.floor(num_episode_blocks * validation_fraction))
         num_train = num_episode_blocks - num_test - num_validation
         if num_train <= 0:
             raise ValueError(
                 "Split configuration leaves no train episodes. "
-                "Adjust test_prop and validation_prop."
+                "Adjust test_fraction and validation_fraction."
             )
 
         return {
@@ -392,11 +392,11 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         *,
         agent_configs: list[dict[str, Any]],
         profile_requirements: tuple[ProfileRequirement, ...],
-        profile_data: dict[str, Any],
+        profile_assignments: dict[str, Any],
         episode_length: int,
         num_parallel_envs: int,
-        test_prop: float = 0.2,
-        validation_prop: float = 0.0,
+        test_fraction: float = 0.2,
+        validation_fraction: float = 0.0,
         seed: int = 42,
         data_storage: str = "auto",
         allowed_splits: tuple[str, ...] = SPLIT_NAMES,
@@ -415,29 +415,29 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 f"data_storage must be one of {DATA_STORAGE_OPTIONS}, "
                 f"got {data_storage!r}."
             )
-        test_prop = _require_split_proportion(test_prop, "test_prop")
-        validation_prop = _require_split_proportion(
-            validation_prop, "validation_prop"
+        test_fraction = _require_split_fraction(test_fraction, "test_fraction")
+        validation_fraction = _require_split_fraction(
+            validation_fraction, "validation_fraction"
         )
-        if test_prop + validation_prop >= 1.0:
-            raise ValueError("test_prop + validation_prop must be < 1.0.")
+        if test_fraction + validation_fraction >= 1.0:
+            raise ValueError("test_fraction + validation_fraction must be < 1.0.")
         seed = _require_non_negative_integer(seed, "seed")
 
         self.episode_length = episode_length
         self.num_parallel_envs = num_parallel_envs
-        self.test_prop = test_prop
-        self.validation_prop = validation_prop
+        self.test_fraction = test_fraction
+        self.validation_fraction = validation_fraction
         self.seed = seed
         self.requested_data_storage = data_storage
         self._closed = False
-        self._iterator: ScenarioIterator | None = None
-        self._scenario_iterators: set[ScenarioIterator] = set()
+        self._iterator: EpisodeBatchIterator | None = None
+        self._episode_batch_iterators: set[EpisodeBatchIterator] = set()
         self._signal_data: CompactProfileData = {}
         self._split_sources: dict[str, GrainEpisodeDataSource] = {}
 
         cached_profiles = load_cached_profile_data(
             agent_configs=agent_configs,
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=profile_requirements,
         )
         (
@@ -448,9 +448,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             self.device_layouts,
             self.data_assignments,
             self.num_devices,
-        ) = cached_profiles["data"]
+        ) = cached_profiles["profile_data"]
         self.profile_cache_path = cached_profiles["path"]
-        self.profile_cache_hit = cached_profiles["hit"]
+        self.profile_cache_hit = cached_profiles["cache_hit"]
         self.cache_key = cached_profiles["cache_key"]
         self.dataset_root = cached_profiles["dataset_root"]
         self.dataset_identity: DatasetIdentity = cached_profiles[
@@ -547,8 +547,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         if saved_split_episode_ids is None:
             self._split_epoch_blocks = self.build_split_epoch_blocks(
                 num_episode_blocks=self.num_episode_blocks,
-                test_prop=self.test_prop,
-                validation_prop=self.validation_prop,
+                test_fraction=self.test_fraction,
+                validation_fraction=self.validation_fraction,
             )
         else:
             self._split_epoch_blocks = (
@@ -556,17 +556,17 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                     saved_split_episode_ids
                 )
             )
-        if self.test_prop > 0.0 and not self._split_epoch_blocks["test"].size:
+        if self.test_fraction > 0.0 and not self._split_epoch_blocks["test"].size:
             raise ValueError(
-                f"test_prop={self.test_prop} produces no test episodes from "
+                f"test_fraction={self.test_fraction} produces no test episodes from "
                 f"{self.num_episode_blocks} episode blocks."
             )
         if (
-            self.validation_prop > 0.0
+            self.validation_fraction > 0.0
             and not self._split_epoch_blocks["validation"].size
         ):
             raise ValueError(
-                f"validation_prop={self.validation_prop} produces no validation "
+                f"validation_fraction={self.validation_fraction} produces no validation "
                 f"episodes from {self.num_episode_blocks} episode blocks."
             )
         self._split_sources = {
@@ -598,9 +598,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 f"{SPLIT_NAMES}."
             )
         expected_counts = {
-            "test": int(np.floor(self.num_episode_blocks * self.test_prop)),
+            "test": int(np.floor(self.num_episode_blocks * self.test_fraction)),
             "validation": int(
-                np.floor(self.num_episode_blocks * self.validation_prop)
+                np.floor(self.num_episode_blocks * self.validation_fraction)
             ),
         }
         expected_counts["train"] = self.num_episode_blocks - sum(
@@ -635,8 +635,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         # redefine the chronological split protocol for the current dataset.
         expected = self.build_split_epoch_blocks(
             num_episode_blocks=self.num_episode_blocks,
-            test_prop=self.test_prop,
-            validation_prop=self.validation_prop,
+            test_fraction=self.test_fraction,
+            validation_fraction=self.validation_fraction,
         )
         if any(
             not np.array_equal(splits[split], expected[split])
@@ -677,7 +677,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         shuffle = split_name == "train"
         if shuffle and split_ids.size > 1:
             self.rng.shuffle(split_ids)
-        snapshot = ScenarioSnapshot(
+        snapshot = EpisodeScheduleSnapshot(
             split=split_name,
             order=tuple(int(block_id) for block_id in split_ids),
             cursor=0,
@@ -687,7 +687,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             shuffle=shuffle,
             repeat=split_name == "train",
         )
-        self._iterator = ScenarioIterator(self, snapshot)
+        self._iterator = EpisodeBatchIterator(self, snapshot)
 
     def __next__(self) -> EpisodeBatch:
         self._ensure_open()
@@ -704,7 +704,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         seed: int,
         shuffle: bool,
         repeat: bool,
-    ) -> ScenarioIterator:
+    ) -> EpisodeBatchIterator:
         """Create one explicit ID schedule and its Grain-backed batch reader."""
         split_name = self._validate_split(split)
         batch_size = _require_positive_integer(batch_size, "batch_size")
@@ -726,7 +726,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             raise ValueError(f"The {split_name} split contains no episodes.")
         if shuffle and order.size > 1:
             np.random.default_rng(seed).shuffle(order)
-        snapshot = ScenarioSnapshot(
+        snapshot = EpisodeScheduleSnapshot(
             split=split_name,
             order=tuple(int(block_id) for block_id in order),
             cursor=0,
@@ -736,9 +736,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             shuffle=shuffle,
             repeat=repeat,
         )
-        return ScenarioIterator(self, snapshot)
+        return EpisodeBatchIterator(self, snapshot)
 
-    def snapshot(self) -> ScenarioSnapshot:
+    def snapshot(self) -> EpisodeScheduleSnapshot:
         """Snapshot the default iterator used by ``iter(provider)``."""
         self._ensure_open()
         if self._iterator is None:
@@ -747,15 +747,15 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
 
     def restore_batches(
         self,
-        snapshot: ScenarioSnapshot,
-    ) -> ScenarioIterator:
+        snapshot: EpisodeScheduleSnapshot,
+    ) -> EpisodeBatchIterator:
         """Restore an explicit iterator without replacing the default reader."""
         self._ensure_open()
-        if type(snapshot) is not ScenarioSnapshot:
-            raise TypeError("snapshot must be a ScenarioSnapshot.")
-        return ScenarioIterator(self, snapshot)
+        if type(snapshot) is not EpisodeScheduleSnapshot:
+            raise TypeError("snapshot must be an EpisodeScheduleSnapshot.")
+        return EpisodeBatchIterator(self, snapshot)
 
-    def restore(self, snapshot: ScenarioSnapshot) -> ScenarioIterator:
+    def restore(self, snapshot: EpisodeScheduleSnapshot) -> EpisodeBatchIterator:
         """Replace the default iterator with the exact saved ID schedule state."""
         self._ensure_open()
         self._close_iterator()
@@ -790,7 +790,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 batch[group_name][signal_name] = jax.device_put(contiguous)
         return batch
 
-    def get_episode(
+    def get_episode_profiles(
         self,
         split_index: int,
         split: str = "test",
@@ -811,10 +811,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for group_name, group_signals in episode.items()
         }
 
-    def get(self, *, split: str, index: int) -> Episode:
+    def get_episode(self, *, split: str, index: int) -> Episode:
         """Return one split-relative episode and its real source metadata."""
         return Episode(
-            profiles=self.get_episode(index, split),
+            profiles=self.get_episode_profiles(index, split),
             metadata=self.get_episode_metadata(index, split),
         )
 
@@ -824,7 +824,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         split: str,
         start: int,
         count: int,
-    ) -> ScenarioBatch:
+    ) -> EpisodeBatchWithMetadata:
         """Return a chronological window or reject a split gap explicitly.
 
         ``start`` is an offset into the selected split after sorting episodes by
@@ -866,7 +866,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             int(block_id): index for index, block_id in enumerate(split_ids)
         }
         episodes = [
-            self.get_episode(positions[block_id], split_name)
+            self.get_episode_profiles(positions[block_id], split_name)
             for block_id in selected_ids
         ]
         profiles = {
@@ -885,7 +885,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             }
             for group_name in episodes[0]
         }
-        return ScenarioBatch(profiles=profiles, metadata=metadata)
+        return EpisodeBatchWithMetadata(profiles=profiles, metadata=metadata)
 
     def get_episode_metadata(
         self,
@@ -1088,7 +1088,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             return
         self._closed = True
         self._close_iterator()
-        for iterator in tuple(self._scenario_iterators):
+        for iterator in tuple(self._episode_batch_iterators):
             iterator.close()
         self._split_sources.clear()
         self._close_memmaps(self._signal_data)

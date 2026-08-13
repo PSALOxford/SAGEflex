@@ -42,17 +42,19 @@ def transmission_fixed_demand_indices(
 ) -> tuple[int, ...]:
     """Return fixed-load bus rows, excluding the feeder connection bus."""
     from ...networks.transmission_nr_sparse import (
-        _resolve_case_bus_idx,
+        _resolve_case_bus_index,
         make_pv_connection_case,
     )
 
     case = make_pv_connection_case(case_name, connection_bus)
-    connection_index = _resolve_case_bus_idx(case, connection_bus, case_name)
+    connection_bus_index = _resolve_case_bus_index(
+        case, connection_bus, case_name
+    )
     load = np.abs(case.bus[:, 2]) + np.abs(case.bus[:, 3])
     return tuple(
         int(index)
         for index in np.flatnonzero(load > 0.0)
-        if int(index) != connection_index
+        if int(index) != connection_bus_index
     )
 
 
@@ -87,7 +89,7 @@ def build_network_profile_requirements(
     environment_class: type[Any],
 ) -> tuple[ProfileRequirement, ...]:
     """Resolve network-owned inputs from the selected environment class."""
-    explicit_network = config.env_kwargs.get("network")
+    explicit_network = config.environment_options.get("network")
     if explicit_network is not None:
         requirements = getattr(explicit_network, "profile_requirements", None)
         requirement_owner = "NetworkBlock.profile_requirements"

@@ -42,11 +42,11 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         purpose="evaluation",
         config_path=config_path,
     ) as runtime:
-        learner = runtime.resolved.algorithm.build(config, runtime.env)
-        policy = learner.make_policy(learner.init(jax.random.PRNGKey(5)))
+        learner = runtime.resolved.algorithm_definition.build_learner(config, runtime.environment)
+        policy = learner.build_policy(learner.initialize(jax.random.PRNGKey(5)))
 
         def scenarios():
-            iterator = runtime.scenarios.batches(
+            iterator = runtime.episode_provider.batches(
                 split="test",
                 batch_size=1,
                 seed=0,
@@ -59,18 +59,18 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
                 iterator.close()
 
         evaluation = evaluate_policy(
-            runtime.env,
+            runtime.environment,
             policy,
             scenarios,
             evaluation_seeds=(19,),
-            constraint_regime=config.constraint_regime,
-            constraint_coeffs=config.constraint_coeffs,
+            constraint_mode=config.constraint_mode,
+            constraint_penalties=config.constraint_penalties,
         )
         rollout = collect_policy_rollout(
-            runtime.env,
+            runtime.environment,
             policy,
             evaluation_seed=19,
-            data_idx=1,
+            episode_index=1,
             deterministic=True,
         )
 
@@ -78,7 +78,7 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
             evaluation.per_seed[0].episodes[1].economic_cost
         )
         output = plot_dispatch(
-            runtime.env,
+            runtime.environment,
             rollout,
             save_path=tmp_path / "dispatch.png",
             title="Selected-policy test dispatch",

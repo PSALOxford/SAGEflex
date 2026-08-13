@@ -38,7 +38,7 @@ class DataSetupCancelled(RuntimeError):
 
 
 @dataclass(frozen=True, slots=True)
-class DataGroup:
+class ProfileDataGroup:
     """One built-in reusable CSV group shown by the authoring command."""
 
     name: str
@@ -48,7 +48,7 @@ class DataGroup:
     schema: ProfileSchema
 
 
-def _group_catalog(config: Any | None = None) -> dict[str, DataGroup]:
+def _build_profile_data_groups(config: Any | None = None) -> dict[str, ProfileDataGroup]:
     from sageflex.envs.device_catalog import AGENT_SPEC, DEVICE_SPECS
     from sageflex.envs.networks.profiles import (
         DISTRIBUTION_DEMAND_SCHEMA,
@@ -81,7 +81,7 @@ def _group_catalog(config: Any | None = None) -> dict[str, DataGroup]:
         )
 
     groups = {
-        "agent": DataGroup(
+        "agent": ProfileDataGroup(
             "agent",
             "agent",
             "agent.csv",
@@ -91,7 +91,7 @@ def _group_catalog(config: Any | None = None) -> dict[str, DataGroup]:
     }
     groups.update(
         {
-            spec.profile_schema.group: DataGroup(
+            spec.profile_schema.group: ProfileDataGroup(
                 spec.profile_schema.group,
                 "device",
                 f"{spec.profile_schema.group}.csv",
@@ -103,7 +103,7 @@ def _group_catalog(config: Any | None = None) -> dict[str, DataGroup]:
         }
     )
     for schema in network_schemas:
-        groups[schema.group] = DataGroup(
+        groups[schema.group] = ProfileDataGroup(
             schema.group,
             "network",
             f"{schema.group}.csv",
@@ -113,14 +113,14 @@ def _group_catalog(config: Any | None = None) -> dict[str, DataGroup]:
     return groups
 
 
-def _ask(prompt: str, input_fn: Callable[[str], str]) -> str:
-    answer = input_fn(f"{prompt}\n> ").strip()
+def _read_answer(prompt: str, input_function: Callable[[str], str]) -> str:
+    answer = input_function(f"{prompt}\n> ").strip()
     if answer.lower() == "esc" or "\x1b" in answer:
         raise DataSetupCancelled("Data setup cancelled; no package was created.")
     return answer
 
 
-def _positive_int(answer: str, label: str) -> int:
+def _positive_integer(answer: str, label: str) -> int:
     try:
         value = int(answer)
     except ValueError as exc:
@@ -130,11 +130,13 @@ def _positive_int(answer: str, label: str) -> int:
     return value
 
 
-def _input_error(print_fn: Callable[[str], None], error: Exception) -> None:
-    print_fn(f"ERROR: {error}")
+def _show_input_error(
+    print_function: Callable[[str], None], error: Exception
+) -> None:
+    print_function(f"ERROR: {error}")
 
 
-def _ask_positive_int(
+def _ask_positive_integer(
     prompt: str,
     label: str,
     *,
@@ -145,12 +147,12 @@ def _ask_positive_int(
     prompt = f"{prompt}\nExample answer: {example}"
     while True:
         try:
-            return _positive_int(_ask(prompt, input_fn), label)
+            return _positive_integer(_read_answer(prompt, input_fn), label)
         except ValueError as exc:
-            _input_error(print_fn, exc)
+            _show_input_error(print_fn, exc)
 
 
-def _menu_selection(answer: str, size: int) -> tuple[int, ...]:
+def _parse_menu_selection(answer: str, size: int) -> tuple[int, ...]:
     """Parse `1,3,5`, `1-5`, or `1--5` without hidden aliases."""
     selected: set[int] = set()
     for raw_part in answer.replace("--", "-").split(","):
@@ -161,18 +163,18 @@ def _menu_selection(answer: str, size: int) -> tuple[int, ...]:
             bounds = part.split("-")
             if len(bounds) != 2:
                 raise ValueError("Use selections such as 1,3 or 1-3.")
-            start, end = (_positive_int(value, "Menu index") for value in bounds)
+            start, end = (_positive_integer(value, "Menu index") for value in bounds)
             if end < start:
                 raise ValueError("A menu range must increase from left to right.")
             selected.update(range(start, end + 1))
         else:
-            selected.add(_positive_int(part, "Menu index"))
+            selected.add(_positive_integer(part, "Menu index"))
     if not selected or min(selected) < 1 or max(selected) > size:
         raise ValueError(f"Choose one or more menu indices between 1 and {size}.")
     return tuple(sorted(selected))
 
 
-def _yes(answer: str, *, default: bool) -> bool:
+def _parse_yes_no_answer(answer: str, *, default: bool) -> bool:
     normalised = answer.lower()
     if not normalised:
         return default
@@ -183,7 +185,7 @@ def _yes(answer: str, *, default: bool) -> bool:
     raise ValueError("Answer yes or no.")
 
 
-def _ask_yes(
+def _ask_yes_no(
     prompt: str,
     *,
     default: bool,
@@ -200,9 +202,11 @@ def _ask_yes(
     )
     while True:
         try:
-            return _yes(_ask(prompt, input_fn), default=default)
+            return _parse_yes_no_answer(
+                _read_answer(prompt, input_fn), default=default
+            )
         except ValueError as exc:
-            _input_error(print_fn, exc)
+            _show_input_error(print_fn, exc)
 
 
 def _ask_menu(
@@ -219,27 +223,27 @@ def _ask_menu(
         formats = "one index | comma-separated indices | an inclusive range"
     prompt = f"{prompt}\nAccepted formats: {formats}\nExample answer: {example}"
     while True:
-        answer = _ask(prompt, input_fn)
+        answer = _read_answer(prompt, input_fn)
         if allow_none and answer == "0":
             return ()
         try:
-            return _menu_selection(answer, size)
+            return _parse_menu_selection(answer, size)
         except ValueError as exc:
-            _input_error(print_fn, exc)
+            _show_input_error(print_fn, exc)
 
 
-def _choose_origins(
+def _choose_profile_sources(
     names: tuple[str, ...],
     *,
     section: str,
-    catalog: dict[str, DataGroup],
+    data_groups: dict[str, ProfileDataGroup],
     input_fn: Callable[[str], str],
     print_fn: Callable[[str], None],
 ) -> dict[str, str]:
     if not names:
         return {}
     default_available = tuple(
-        name for name in names if _default_group_available(catalog[name])
+        name for name in names if _default_group_available(data_groups[name])
     )
     custom_only = tuple(name for name in names if name not in default_available)
     if custom_only:
@@ -250,7 +254,7 @@ def _choose_origins(
     if not default_available:
         return dict.fromkeys(names, "user")
     while True:
-        answer = _ask(
+        answer = _read_answer(
             f"Use bundled default data for all selected {section}?\n"
             "Options: yes (all default) | no (all custom) | mix\n"
             "Example answer: mix",
@@ -258,7 +262,7 @@ def _choose_origins(
         ).lower()
         if answer in {"", "y", "yes", "n", "no", "mix"}:
             break
-        _input_error(print_fn, ValueError("Answer yes, no, or mix."))
+        _show_input_error(print_fn, ValueError("Answer yes, no, or mix."))
     if answer in {"", "y", "yes"}:
         return {
             name: "default" if name in default_available else "user"
@@ -266,23 +270,23 @@ def _choose_origins(
         }
     if answer in {"n", "no"}:
         return dict.fromkeys(names, "user")
-    origins: dict[str, str] = {}
+    selected_sources: dict[str, str] = {}
     for name in names:
         if name in custom_only:
-            origins[name] = "user"
+            selected_sources[name] = "user"
             continue
-        use_own = _ask_yes(
+        use_custom_data = _ask_yes_no(
             f"Provide your own data for {name}?",
             default=False,
             example=False,
             input_fn=input_fn,
             print_fn=print_fn,
         )
-        origins[name] = "user" if use_own else "default"
-    return origins
+        selected_sources[name] = "user" if use_custom_data else "default"
+    return selected_sources
 
 
-def _default_group_available(group: DataGroup) -> bool:
+def _default_group_available(group: ProfileDataGroup) -> bool:
     default_root = Path(__file__).parent / "envs" / "example_device_data"
     manifest = load_profile_manifest(default_root)
     source_group = manifest["groups"].get(group.name)
@@ -295,7 +299,7 @@ def _default_group_available(group: DataGroup) -> bool:
     return source_group["signals"] == expected
 
 
-def _source_counts(
+def _ask_source_counts(
     custom_groups: tuple[str, ...],
     input_fn: Callable[[str], str],
     print_fn: Callable[[str], None],
@@ -306,7 +310,7 @@ def _source_counts(
         f"  {index}. {name}" for index, name in enumerate(custom_groups, start=1)
     )
     while True:
-        answer = _ask(
+        answer = _read_answer(
             "How many unique trajectories will you prepare for each custom group?\n"
             f"{menu}\n"
             "Accepted formats: one number for every group | indexed counts\n"
@@ -316,24 +320,24 @@ def _source_counts(
         )
         try:
             if ":" not in answer:
-                count = _positive_int(answer, "Trajectory count")
+                count = _positive_integer(answer, "Trajectory count")
                 return dict.fromkeys(custom_groups, count)
             counts: dict[str, int] = {}
-            for item in answer.split(","):
+            for count_entry in answer.split(","):
                 try:
-                    raw_index, raw_count = item.split(":", maxsplit=1)
+                    raw_index, raw_count = count_entry.split(":", maxsplit=1)
                 except ValueError as exc:
                     raise ValueError(
                         "Use indexed counts such as 1:100,2:50."
                     ) from exc
-                index = _positive_int(raw_index.strip(), "Group index")
+                index = _positive_integer(raw_index.strip(), "Group index")
                 if index > len(custom_groups) or index in {
                     custom_groups.index(name) + 1 for name in counts
                 }:
                     raise ValueError(
                         "Every indexed group must appear exactly once."
                     )
-                counts[custom_groups[index - 1]] = _positive_int(
+                counts[custom_groups[index - 1]] = _positive_integer(
                     raw_count.strip(), "Trajectory count"
                 )
             if set(counts) != set(custom_groups):
@@ -342,16 +346,16 @@ def _source_counts(
                 )
             return counts
         except ValueError as exc:
-            _input_error(print_fn, exc)
+            _show_input_error(print_fn, exc)
 
 
-def _choose_data_origins(
-    catalog: dict[str, DataGroup],
+def _choose_data_sources(
+    data_groups: dict[str, ProfileDataGroup],
     *,
     input_fn: Callable[[str], str],
     print_fn: Callable[[str], None],
 ) -> dict[str, str]:
-    provide_custom = _ask_yes(
+    provide_custom = _ask_yes_no(
         "Do you want to provide any custom agent, device, or network data?\n"
         "Answer no to use all compatible bundled defaults and skip the "
         "detailed data menus.",
@@ -363,7 +367,7 @@ def _choose_data_origins(
     if not provide_custom:
         unavailable = tuple(
             name
-            for name, group in catalog.items()
+            for name, group in data_groups.items()
             if not _default_group_available(group)
         )
         if unavailable:
@@ -372,12 +376,12 @@ def _choose_data_origins(
                 f"{', '.join(unavailable)}. Run init-data again, answer yes, and "
                 "provide those groups."
             )
-        print_fn("Using bundled defaults for: " + ", ".join(catalog))
-        return dict.fromkeys(catalog, "default")
+        print_fn("Using bundled defaults for: " + ", ".join(data_groups))
+        return dict.fromkeys(data_groups, "default")
 
-    agent_group = catalog["agent"]
+    agent_group = data_groups["agent"]
     if _default_group_available(agent_group):
-        agent_user = _ask_yes(
+        use_custom_agent_data = _ask_yes_no(
             "Provide your own agent-level price data?",
             default=False,
             example=False,
@@ -389,11 +393,13 @@ def _choose_data_origins(
             "The configured custom agent schema has no matching bundled default; "
             "user data is required."
         )
-        agent_user = True
-    origins = {"agent": "user" if agent_user else "default"}
+        use_custom_agent_data = True
+    selected_sources = {
+        "agent": "user" if use_custom_agent_data else "default"
+    }
 
     device_names = tuple(
-        name for name, group in catalog.items() if group.owner == "device"
+        name for name, group in data_groups.items() if group.owner == "device"
     )
     if device_names:
         device_menu = "\n".join(
@@ -415,18 +421,18 @@ def _choose_data_origins(
     else:
         print_fn("The configured device catalog has no external profile schemas.")
         selected_devices = ()
-    origins.update(
-        _choose_origins(
+    selected_sources.update(
+        _choose_profile_sources(
             selected_devices,
             section="device profiles",
-            catalog=catalog,
+            data_groups=data_groups,
             input_fn=input_fn,
             print_fn=print_fn,
         )
     )
 
     network_names = tuple(
-        name for name, group in catalog.items() if group.owner == "network"
+        name for name, group in data_groups.items() if group.owner == "network"
     )
     if network_names:
         network_menu = "\n".join(
@@ -447,19 +453,19 @@ def _choose_data_origins(
         )
     else:
         selected_networks = ()
-    origins.update(
-        _choose_origins(
+    selected_sources.update(
+        _choose_profile_sources(
             selected_networks,
             section="network profiles",
-            catalog=catalog,
+            data_groups=data_groups,
             input_fn=input_fn,
             print_fn=print_fn,
         )
     )
-    return origins
+    return selected_sources
 
 
-def _manifest_group(group: DataGroup) -> dict[str, Any]:
+def _manifest_group(group: ProfileDataGroup) -> dict[str, Any]:
     return {
         "file": group.filename,
         "id_column": group.id_column,
@@ -486,7 +492,7 @@ def _schema_document(schema: ProfileSchema) -> dict[str, Any]:
     }
 
 
-def _write_user_template(path: Path, group: DataGroup) -> None:
+def _write_user_template(path: Path, group: ProfileDataGroup) -> None:
     columns = [
         "time_idx",
         group.id_column,
@@ -497,7 +503,7 @@ def _write_user_template(path: Path, group: DataGroup) -> None:
 
 
 def _default_frame(
-    group: DataGroup,
+    group: ProfileDataGroup,
     *,
     interval_seconds: int,
     episode_steps: int,
@@ -611,7 +617,7 @@ def initialise_data_package(
     if config is not None:
         configured_destination = resolve_config_data_path(
             config.data_path,
-            config_path=getattr(config, "source_path", None),
+            config_path=getattr(config, "config_source_path", None),
         )
         if output_path is None:
             output_path = configured_destination
@@ -620,7 +626,7 @@ def initialise_data_package(
             )
         elif resolve_config_data_path(
             output_path,
-            config_path=getattr(config, "source_path", None),
+            config_path=getattr(config, "config_source_path", None),
         ) != configured_destination:
             raise ValueError(
                 "--output must match config.data_path when --config is "
@@ -629,7 +635,7 @@ def initialise_data_package(
             )
     if output_path is None:
         while True:
-            candidate = _ask(
+            candidate = _read_answer(
                 "Which subpath below repository data/ should hold the package?\n"
                 "Example answer: my-study",
                 input_fn,
@@ -640,13 +646,13 @@ def initialise_data_package(
                     config_path=None,
                 )
             except (TypeError, ValueError) as exc:
-                _input_error(print_fn, exc)
+                _show_input_error(print_fn, exc)
                 continue
             if not destination.exists() or (
                 destination.is_dir() and not any(destination.iterdir())
             ):
                 break
-            _input_error(
+            _show_input_error(
                 print_fn,
                 FileExistsError(
                     f"Data package directory is not empty: {destination}. "
@@ -669,7 +675,7 @@ def initialise_data_package(
             "Experiment timeline",
             "Define one regular timeline that can be reused across experiments.",
         )
-    episode_hours = _ask_positive_int(
+    episode_hours = _ask_positive_integer(
         "How many hours are in one episode?",
         "Episode hours",
         example=24,
@@ -677,7 +683,7 @@ def initialise_data_package(
         print_fn=print_fn,
     )
     while True:
-        interval_minutes = _ask_positive_int(
+        interval_minutes = _ask_positive_integer(
             "What is your data time resolution in minutes?",
             "Time resolution",
             example=15,
@@ -686,13 +692,13 @@ def initialise_data_package(
         )
         if 60 * episode_hours % interval_minutes == 0:
             break
-        _input_error(
+        _show_input_error(
             print_fn,
             ValueError(
                 "Episode duration must contain a whole number of data intervals."
             ),
         )
-    episode_count = _ask_positive_int(
+    episode_count = _ask_positive_integer(
         "How many chronological episodes should this package contain?\n"
         "Default data is repeated sequentially if this exceeds its real duration.",
         "Episode count",
@@ -707,23 +713,27 @@ def initialise_data_package(
             "Data sources",
             "Use bundled defaults directly or open the detailed custom-data menus.",
         )
-    catalog = _group_catalog(config)
-    origins = _choose_data_origins(
-        catalog,
+    data_groups = _build_profile_data_groups(config)
+    selected_sources = _choose_data_sources(
+        data_groups,
         input_fn=input_fn,
         print_fn=print_fn,
     )
 
-    custom_groups = tuple(name for name, origin in origins.items() if origin == "user")
-    custom_counts = _source_counts(custom_groups, input_fn, print_fn)
+    custom_groups = tuple(
+        name
+        for name, selected_source in selected_sources.items()
+        if selected_source == "user"
+    )
+    custom_counts = _ask_source_counts(custom_groups, input_fn, print_fn)
     interval_seconds = interval_minutes * 60
     episode_steps = episode_hours * 60 // interval_minutes
 
     prepared: dict[str, tuple[pd.DataFrame | None, dict[str, Any]]] = {}
     warnings: list[str] = []
-    for name, origin in origins.items():
-        group = catalog[name]
-        if origin == "user":
+    for name, selected_source in selected_sources.items():
+        group = data_groups[name]
+        if selected_source == "user":
             prepared[name] = (
                 None,
                 {
@@ -756,7 +766,7 @@ def initialise_data_package(
             print_fn("\nWARNING: bundled defaults have limited scientific diversity.")
             for warning in warnings:
                 print_fn(f"- {warning}")
-        proceed = _ask_yes(
+        proceed = _ask_yes_no(
             "Continue with these explicit transformations?",
             default=False,
             example=True,
@@ -782,7 +792,7 @@ def initialise_data_package(
             "interval_seconds": interval_seconds,
         },
         "groups": {
-            name: _manifest_group(catalog[name]) for name in origins
+            name: _manifest_group(data_groups[name]) for name in selected_sources
         },
     }
     (destination / MANIFEST_FILENAME).write_text(
@@ -790,7 +800,7 @@ def initialise_data_package(
         encoding="utf-8",
     )
     for name, (frame, _) in prepared.items():
-        group = catalog[name]
+        group = data_groups[name]
         path = destination / group.filename
         if frame is None:
             _write_user_template(path, group)
@@ -811,7 +821,7 @@ def initialise_data_package(
         encoding="utf-8",
     )
     (destination / "README.md").write_text(
-        _package_instructions(destination, manifest, plan, catalog),
+        _package_instructions(destination, manifest, plan, data_groups),
         encoding="utf-8",
     )
     if terminal_ui is not None:
@@ -828,7 +838,7 @@ def _package_instructions(
     destination: Path,
     manifest: dict[str, Any],
     plan: dict[str, Any],
-    catalog: dict[str, DataGroup],
+    data_groups: dict[str, ProfileDataGroup],
 ) -> str:
     lines = [
         f"# Data requirements for {destination.name}",
@@ -844,7 +854,7 @@ def _package_instructions(
         "",
     ]
     for name in manifest["groups"]:
-        group = catalog[name]
+        group = data_groups[name]
         bounds = ", ".join(
             f"{signal.name} "
             f"[{signal.minimum if signal.minimum is not None else '-inf'}, "
@@ -1079,8 +1089,8 @@ def verify_data_package(
     if write_certificate and certificate_path.exists():
         certificate_path.unlink()
     manifest = load_profile_manifest(dataset_root)
-    catalog = _group_catalog(config)
-    unknown = sorted(set(manifest["groups"]) - set(catalog))
+    data_groups = _build_profile_data_groups(config)
+    unknown = sorted(set(manifest["groups"]) - set(data_groups))
     if unknown:
         raise ValueError(
             f"verify-data does not know schemas for manifest groups: {unknown}."
@@ -1089,7 +1099,7 @@ def verify_data_package(
     shared_timeline: np.ndarray | None = None
     group_reports: dict[str, Any] = {}
     for name, manifest_group in manifest["groups"].items():
-        group = catalog[name]
+        group = data_groups[name]
         timeline, _, source_ids = _load_profile_csv(
             group_name=name,
             group=manifest_group,

@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from flax import struct
 
-from sageflex.algorithms.api import PolicyInfo
-from sageflex.data.scenario import EpisodeMetadata, ScenarioBatch
+from sageflex.algorithms.api import PolicyDiagnostics
+from sageflex.data.scenario import EpisodeBatchWithMetadata, EpisodeMetadata
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
 from sageflex.experiments.evaluator import evaluate_policy
 
@@ -28,7 +28,7 @@ class _RecurrentPolicyState:
 
 @struct.dataclass
 class _RecurrentToyPolicy:
-    info_names = ("step_count",)
+    diagnostic_names = ("step_count",)
 
     def initial_state(self, batch_shape):
         assert batch_shape == ()
@@ -71,7 +71,7 @@ class _RecurrentToyPolicy:
         return (
             {"agent_0": action[None]},
             next_state,
-            PolicyInfo(values=action.reshape((1, 1))),
+            PolicyDiagnostics(agent_diagnostics=action.reshape((1, 1))),
         )
 
 
@@ -86,7 +86,7 @@ class _ToyEnv:
     agent_constraint_specs = (
         SimpleNamespace(name="local_limit", raw_name="local_limit_kW"),
     )
-    global_constraint_original_names = {"global_limit": "global_limit_kW"}
+    global_constraint_raw_names = {"global_limit": "global_limit_kW"}
 
     def _time_step(self, *, signal, action, truncated):
         local_violation = jnp.maximum(action - 15.0, 0.0)[None]
@@ -115,9 +115,9 @@ class _ToyEnv:
             discount=jnp.asarray(1.0, dtype=jnp.float32),
             costs=StepCosts(
                 normalised_agent=jnp.zeros((1,), dtype=jnp.float32),
-                original_agent=jnp.zeros((1,), dtype=jnp.float32),
+                raw_agent=jnp.zeros((1,), dtype=jnp.float32),
                 normalised_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
-                original_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
+                raw_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
             ),
             constraints=constraints,
         )
@@ -163,7 +163,7 @@ class _ToyEnv:
         )
         economic_cost = physical[0] + action
         time_step = time_step.replace(
-            costs=time_step.costs.replace(original_agent=economic_cost.reshape((1,)))
+            costs=time_step.costs.replace(raw_agent=economic_cost.reshape((1,)))
         )
         telemetry = {
             "network_solver_converged": action < 21.0,
@@ -236,7 +236,7 @@ class _UnconstrainedToyEnv(_ToyEnv):
     agent_constraint_names = []
     global_constraint_names = []
     agent_constraint_specs = ()
-    global_constraint_original_names = {}
+    global_constraint_raw_names = {}
 
     def _time_step(self, *, signal, action, truncated):
         time_step = super()._time_step(
@@ -259,13 +259,13 @@ class _UnconstrainedToyEnv(_ToyEnv):
         return time_step.replace(constraints=empty_constraints)
 
 
-def _scenario_batch(*metadata: EpisodeMetadata) -> ScenarioBatch:
+def _episode_batch(*metadata: EpisodeMetadata) -> EpisodeBatchWithMetadata:
     batch_size = len(metadata)
     profiles = jnp.arange(
         batch_size * _ToyEnv.episode_length,
         dtype=jnp.float32,
     ).reshape((batch_size, 1, _ToyEnv.episode_length))
-    return ScenarioBatch(
+    return EpisodeBatchWithMetadata(
         profiles={"agent": {"signal": profiles}},
         metadata=metadata,
     )
@@ -284,7 +284,7 @@ def test_recurrent_policy_lifecycle_and_physical_kpis():
     result = evaluate_policy(
         _ToyEnv(),
         _RecurrentToyPolicy(),
-        [_scenario_batch(_metadata(0, 0), _metadata(1, 3))],
+        [_episode_batch(_metadata(0, 0), _metadata(1, 3))],
         evaluation_seeds=(4,),
     )
 
@@ -312,7 +312,7 @@ def test_inapplicable_constraint_values_do_not_enter_kpis():
     result = evaluate_policy(
         _InapplicableToyEnv(),
         _RecurrentToyPolicy(),
-        [_scenario_batch(_metadata(0, 0))],
+        [_episode_batch(_metadata(0, 0))],
         evaluation_seeds=(0,),
     )
 
@@ -330,7 +330,7 @@ def test_early_termination_excludes_fixed_horizon_filler_rows():
     result = evaluate_policy(
         _EarlyTerminationToyEnv(),
         _RecurrentToyPolicy(),
-        [_scenario_batch(_metadata(0, 0))],
+        [_episode_batch(_metadata(0, 0))],
         evaluation_seeds=(0,),
     )
 
@@ -347,7 +347,7 @@ def test_zero_constraint_schema_produces_empty_kpi_mappings():
     result = evaluate_policy(
         _UnconstrainedToyEnv(),
         _RecurrentToyPolicy(),
-        [_scenario_batch(_metadata(0, 0))],
+        [_episode_batch(_metadata(0, 0))],
         evaluation_seeds=(0,),
     )
 
@@ -357,13 +357,13 @@ def test_zero_constraint_schema_produces_empty_kpi_mappings():
 
 def test_constraint_name_mapping_must_be_complete():
     env = _ToyEnv()
-    env.global_constraint_original_names = {}
+    env.global_constraint_raw_names = {}
 
     with pytest.raises(ValueError, match="must map every public global constraint"):
         evaluate_policy(
             env,
             _RecurrentToyPolicy(),
-            [_scenario_batch(_metadata(0, 0))],
+            [_episode_batch(_metadata(0, 0))],
             evaluation_seeds=(0,),
         )
 
@@ -372,7 +372,7 @@ def test_multi_seed_results_are_reproducible_and_aggregated():
     kwargs = dict(
         env=_ToyEnv(),
         policy=_RecurrentToyPolicy(),
-        scenario_batches=[_scenario_batch(_metadata(0, 0))],
+        episode_batches=[_episode_batch(_metadata(0, 0))],
         evaluation_seeds=(3, 7),
         deterministic=False,
     )
@@ -399,9 +399,9 @@ def test_scenario_factory_reopens_and_streams_batches_for_each_seed():
 
         def batches():
             events.append("yield_0")
-            yield _scenario_batch(_metadata(0, 0))
+            yield _episode_batch(_metadata(0, 0))
             events.append("yield_1")
-            yield _scenario_batch(_metadata(1, 3))
+            yield _episode_batch(_metadata(1, 3))
 
         return batches()
 
@@ -432,8 +432,8 @@ def test_chronological_carry_accepts_adjacent_metadata_and_carries_state():
         _ToyEnv(),
         _RecurrentToyPolicy(),
         [
-            _scenario_batch(_metadata(0, 0)),
-            _scenario_batch(_metadata(1, 3)),
+            _episode_batch(_metadata(0, 0)),
+            _episode_batch(_metadata(1, 3)),
         ],
         evaluation_seeds=(0,),
         mode="chronological_carry",
@@ -459,7 +459,7 @@ def test_chronological_carry_rejects_gap_or_wraparound(metadata):
         evaluate_policy(
             _ToyEnv(),
             _RecurrentToyPolicy(),
-            [_scenario_batch(*metadata)],
+            [_episode_batch(*metadata)],
             evaluation_seeds=(0,),
             mode="chronological_carry",
         )

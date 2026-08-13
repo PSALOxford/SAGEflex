@@ -4,30 +4,30 @@ import re
 from types import MappingProxyType
 from typing import Any
 
-from .api import AlgorithmEntry
-from .differentiable_hems import DIFFERENTIABLE_HEMS_ENTRY
-from .ippo import IPPO_ENTRY, PRDL_IPPO_ENTRY
-from .mappo import MAPPO_ENTRY, PRDL_MAPPO_ENTRY
-from .qmix import PRDL_QMIX_ENTRY, QMIX_ENTRY
+from .api import AlgorithmDefinition
+from .differentiable_hems import DIFFERENTIABLE_HEMS_DEFINITION
+from .ippo import IPPO_DEFINITION, PRDL_IPPO_DEFINITION
+from .mappo import MAPPO_DEFINITION, PRDL_MAPPO_DEFINITION
+from .qmix import PRDL_QMIX_DEFINITION, QMIX_DEFINITION
 
 
 ALGORITHMS = MappingProxyType(
     {
-        IPPO_ENTRY.name: IPPO_ENTRY,
-        MAPPO_ENTRY.name: MAPPO_ENTRY,
-        PRDL_IPPO_ENTRY.name: PRDL_IPPO_ENTRY,
-        PRDL_MAPPO_ENTRY.name: PRDL_MAPPO_ENTRY,
-        QMIX_ENTRY.name: QMIX_ENTRY,
-        PRDL_QMIX_ENTRY.name: PRDL_QMIX_ENTRY,
-        DIFFERENTIABLE_HEMS_ENTRY.name: DIFFERENTIABLE_HEMS_ENTRY,
+        IPPO_DEFINITION.name: IPPO_DEFINITION,
+        MAPPO_DEFINITION.name: MAPPO_DEFINITION,
+        PRDL_IPPO_DEFINITION.name: PRDL_IPPO_DEFINITION,
+        PRDL_MAPPO_DEFINITION.name: PRDL_MAPPO_DEFINITION,
+        QMIX_DEFINITION.name: QMIX_DEFINITION,
+        PRDL_QMIX_DEFINITION.name: PRDL_QMIX_DEFINITION,
+        DIFFERENTIABLE_HEMS_DEFINITION.name: DIFFERENTIABLE_HEMS_DEFINITION,
     }
 )
 
 _PROJECT_ALGORITHM_NAME = re.compile(r"[a-z][a-z0-9_-]*")
 
 
-def get_algorithm(name: str) -> AlgorithmEntry:
-    """Return one exact built-in entry or name every available algorithm."""
+def get_builtin_algorithm_definition(name: str) -> AlgorithmDefinition:
+    """Return one exact built-in definition or list every available name."""
     if not isinstance(name, str) or name not in ALGORITHMS:
         available = ", ".join(ALGORITHMS)
         raise ValueError(
@@ -36,44 +36,44 @@ def get_algorithm(name: str) -> AlgorithmEntry:
     return ALGORITHMS[name]
 
 
-def resolve_algorithm_entry(
+def resolve_algorithm_definition(
     name: Any,
-    algorithm_entry: Any | None,
-) -> AlgorithmEntry:
-    """Resolve one built-in or explicit project-local algorithm entry."""
-    if algorithm_entry is None:
-        return get_algorithm(name)
-    if not isinstance(algorithm_entry, AlgorithmEntry):
+    algorithm_definition: Any | None,
+) -> AlgorithmDefinition:
+    """Resolve one built-in or explicit project-local algorithm definition."""
+    if algorithm_definition is None:
+        return get_builtin_algorithm_definition(name)
+    if not isinstance(algorithm_definition, AlgorithmDefinition):
         raise TypeError(
-            "Config module variable algorithm_entry must be an AlgorithmEntry."
+            "Config module variable algorithm_definition must be an AlgorithmDefinition."
         )
     if not isinstance(name, str) or _PROJECT_ALGORITHM_NAME.fullmatch(name) is None:
         raise ValueError(
             "A project-local config.algorithm must match "
             "'[a-z][a-z0-9_-]*'."
         )
-    if name != algorithm_entry.name:
+    if name != algorithm_definition.name:
         raise ValueError(
-            "Project-local algorithm_entry.name must exactly match "
-            f"config.algorithm: {algorithm_entry.name!r} != {name!r}."
+            "Project-local algorithm_definition.name must exactly match "
+            f"config.algorithm: {algorithm_definition.name!r} != {name!r}."
         )
     if name in ALGORITHMS:
         raise ValueError(
-            f"Project-local algorithm_entry cannot replace built-in name {name!r}. "
+            f"Project-local algorithm_definition cannot replace built-in name {name!r}. "
             "Choose a unique config.algorithm."
         )
     for field_name in (
-        "config_type",
-        "build",
+        "config_class",
+        "build_learner",
         "load_policy",
         "decode_policy_config",
     ):
-        value = getattr(algorithm_entry, field_name)
+        value = getattr(algorithm_definition, field_name)
         qualified_name = getattr(value, "__qualname__", "")
         module = getattr(value, "__module__", "")
         if not module or not qualified_name or "<locals>" in qualified_name:
             raise TypeError(
-                f"Project-local algorithm_entry.{field_name} must be defined "
+                f"Project-local algorithm_definition.{field_name} must be defined "
                 "at module level so its source can be reproduced."
             )
-    return algorithm_entry
+    return algorithm_definition

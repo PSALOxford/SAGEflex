@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any, TypeVar
 
-from sageflex.algorithms.catalog import resolve_algorithm_entry
+from sageflex.algorithms.catalog import resolve_algorithm_definition
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.data.profile_manifest import require_data_subpath
 from sageflex.envs.tools.construction import require_environment_class
@@ -39,9 +39,13 @@ def _load_config_source(
             raise ImportError(
                 f"Could not load config module from {config_path!r}."
             )
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return dict(mod.config), getattr(mod, "algorithm_entry", None)
+        config_module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(config_module)
+        return dict(config_module.config), getattr(
+            config_module,
+            "algorithm_definition",
+            None,
+        )
     finally:
         sys.path.pop(0)
         sys.dont_write_bytecode = previous_dont_write_bytecode
@@ -70,15 +74,15 @@ def _local_source_module_names(local_source: Path) -> tuple[str, ...]:
 
 
 def _populate_dataclass(
-    config_cls: type[ConfigT],
+    config_class: type[ConfigT],
     raw_config: dict[str, Any],
     *,
-    source_path: str | None = None,
-    algorithm_entry: Any | None = None,
+    config_source_path: str | None = None,
+    project_algorithm_definition: Any | None = None,
 ) -> ConfigT:
     field_names = {
         field.name
-        for field in fields(config_cls)
+        for field in fields(config_class)
         if field.init and field.metadata.get("artifact", True)
     }
     if "episode_length" in raw_config:
@@ -107,41 +111,43 @@ def _populate_dataclass(
             "Config files must declare top-level hours and dt; missing="
             f"{missing_horizon}. episode_length is derived as hours / dt."
         )
-    entry = resolve_algorithm_entry(
-        raw_config.get("algorithm"), algorithm_entry
+    algorithm_definition = resolve_algorithm_definition(
+        raw_config.get("algorithm"), project_algorithm_definition
     )
-    if not issubclass(entry.config_type, BaseTrainingConfig):
+    if not issubclass(algorithm_definition.config_class, BaseTrainingConfig):
         raise TypeError(
-            "AlgorithmEntry.config_type must inherit BaseTrainingConfig."
+            "AlgorithmDefinition.config_class must inherit BaseTrainingConfig."
         )
-    if config_cls is not entry.config_type:
+    if config_class is not algorithm_definition.config_class:
         raise TypeError(
-            "Config loader selected a different AlgorithmEntry.config_type: "
-            f"{config_cls.__name__} != {entry.config_type.__name__}."
+            "Config loader selected a different AlgorithmDefinition.config_class: "
+            f"{config_class.__name__} != "
+            f"{algorithm_definition.config_class.__name__}."
         )
-    constraint_regime = entry.capabilities.constraint_regime
-    if "constraint_regime" in raw_config:
+    constraint_mode = algorithm_definition.capabilities.constraint_mode
+    if "constraint_mode" in raw_config:
         raise ValueError(
-            "config.constraint_regime is derived from config.algorithm; remove "
+            "config.constraint_mode is derived from config.algorithm; remove "
             "it from the config file."
         )
-    if constraint_regime not in (None, "soft", "hard"):
+    if constraint_mode not in (None, "soft", "hard"):
         raise ValueError(
-            f"algorithm {entry.name!r} declares invalid constraint_regime="
-            f"{constraint_regime!r}."
+            f"algorithm {algorithm_definition.name!r} declares invalid "
+            "constraint_mode="
+            f"{constraint_mode!r}."
         )
     values = deepcopy(raw_config)
-    values["constraint_regime"] = constraint_regime
+    values["constraint_mode"] = constraint_mode
     agent_configs = values.get("agent_configs")
     if agent_configs is None:
         raise ValueError("config.agent_configs must be provided in the config file.")
     if not isinstance(agent_configs, list) or not agent_configs:
         raise ValueError("config.agent_configs must be a non-empty list.")
     values["num_agents"] = len(agent_configs)
-    config = config_cls(
+    config = config_class(
         **values,
-        source_path=source_path,
-        algorithm_entry=algorithm_entry,
+        config_source_path=config_source_path,
+        algorithm_definition=project_algorithm_definition,
     )
 
     require_environment_class(config)
@@ -151,36 +157,36 @@ def _populate_dataclass(
             raise ValueError("config.num_parallel_envs must be set by the user.")
         raise ValueError("config.num_parallel_envs must be a positive integer.")
 
-    if not isinstance(config.env_kwargs, dict):
-        raise TypeError("config.env_kwargs must be a dict.")
-    horizon_overrides = sorted({"hours", "dt"}.intersection(config.env_kwargs))
+    if not isinstance(config.environment_options, dict):
+        raise TypeError("config.environment_options must be a dict.")
+    horizon_overrides = sorted({"hours", "dt"}.intersection(config.environment_options))
     if horizon_overrides:
         raise ValueError(
             "config hours and dt are top-level fields; remove these duplicate "
-            f"env_kwargs entries: {horizon_overrides}."
+            f"environment_options entries: {horizon_overrides}."
         )
     if (
-        entry.capabilities.requires_full_episode_updates
-        and config.num_envstep_per_update != config.episode_length
+        algorithm_definition.capabilities.requires_full_episode_updates
+        and config.rollout_steps != config.episode_length
     ):
         raise ValueError(
             f"Algorithm {config.algorithm!r} requires "
-            "num_envstep_per_update == episode_length: each update fresh-resets "
+            "rollout_steps == episode_length: each update fresh-resets "
             "its scenario, and published training metrics represent complete "
             "episodes."
         )
 
     require_data_subpath(config.data_path)
-    if not isinstance(config.profile_data, dict) or not config.profile_data:
+    if not isinstance(config.profile_assignments, dict) or not config.profile_assignments:
         raise ValueError(
-            "config.profile_data must explicitly define profile assignments."
+            "config.profile_assignments must explicitly define profile assignments."
         )
     expected_profile_keys = {"assignment", "assignment_seed"}
-    if set(config.profile_data) != expected_profile_keys:
-        missing = sorted(expected_profile_keys - set(config.profile_data))
-        unknown = sorted(set(config.profile_data) - expected_profile_keys)
+    if set(config.profile_assignments) != expected_profile_keys:
+        missing = sorted(expected_profile_keys - set(config.profile_assignments))
+        unknown = sorted(set(config.profile_assignments) - expected_profile_keys)
         raise ValueError(
-            "config.profile_data contains assignments only; "
+            "config.profile_assignments contains assignments only; "
             f"missing={missing}, unknown={unknown}. Put the package subpath in "
             "top-level config.data_path."
         )
@@ -196,22 +202,22 @@ def _populate_dataclass(
 
     for name in (
         "seed",
-        "split_seed",
+        "training_episode_order_seed",
         "evaluation_seed",
     ):
         value = getattr(config, name)
         if type(value) is not int or value < 0:
             raise ValueError(f"config.{name} must be a non-negative integer.")
     for name in (
-        "chunk_updates",
-        "checkpoint_every_chunks",
-        "validation_every_chunks",
+        "updates_per_chunk",
+        "checkpoint_interval_chunks",
+        "validation_interval_chunks",
     ):
         value = getattr(config, name)
         if type(value) is not int or value <= 0:
             raise ValueError(f"config.{name} must be a positive integer.")
-    if type(config.debug_per_update) is not bool:
-        raise TypeError("config.debug_per_update must be bool.")
+    if type(config.log_each_update) is not bool:
+        raise TypeError("config.log_each_update must be bool.")
     if config.selection_strategy not in {"validation", "final"}:
         raise ValueError(
             "config.selection_strategy must be 'validation' or 'final'."
@@ -229,40 +235,40 @@ def _populate_dataclass(
     if len(set(config.validation_seeds)) != len(config.validation_seeds):
         raise ValueError("config.validation_seeds must be unique.")
     if config.selection_strategy == "validation":
-        if config.validation_prop <= 0.0:
+        if config.validation_fraction <= 0.0:
             raise ValueError(
                 "config.selection_strategy='validation' requires "
-                "config.validation_prop > 0."
+                "config.validation_fraction > 0."
             )
         if not config.validation_seeds:
             raise ValueError(
                 "config.selection_strategy='validation' requires at least one "
                 "config.validation_seeds entry."
             )
-    elif config.validation_prop != 0.0:
+    elif config.validation_fraction != 0.0:
         raise ValueError(
-            "config.selection_strategy='final' requires config.validation_prop=0."
+            "config.selection_strategy='final' requires config.validation_fraction=0."
         )
     elif config.validation_seeds:
         raise ValueError(
             "config.selection_strategy='final' requires empty "
             "config.validation_seeds."
         )
-    if constraint_regime is not None:
-        if config.constraint_regime != constraint_regime:
+    if constraint_mode is not None:
+        if config.constraint_mode != constraint_mode:
             raise ValueError(
-                f"algorithm {config.algorithm!r} requires constraint_regime="
-                f"{constraint_regime!r}."
+                f"algorithm {config.algorithm!r} requires constraint_mode="
+                f"{constraint_mode!r}."
             )
-        if config.constraint_regime == "soft":
+        if config.constraint_mode == "soft":
             if config.feasibility_tolerance is not None:
                 raise ValueError(
                     "Soft-constrained RL does not use feasibility_tolerance."
                 )
         else:
-            if config.constraint_coeffs:
+            if config.constraint_penalties:
                 raise ValueError(
-                    "Hard-constrained RL does not use constraint_coeffs."
+                    "Hard-constrained RL does not use constraint_penalties."
                 )
             if (
                 isinstance(config.feasibility_tolerance, bool)
@@ -274,12 +280,12 @@ def _populate_dataclass(
                     "Hard-constrained RL requires a finite non-negative "
                     "feasibility_tolerance."
                 )
-    elif config.constraint_regime is not None or config.feasibility_tolerance is not None:
+    elif config.constraint_mode is not None or config.feasibility_tolerance is not None:
         raise ValueError(
-            f"algorithm {config.algorithm!r} does not use an RL constraint regime."
+            f"algorithm {config.algorithm!r} does not use an RL constraint mode."
         )
-    if not isinstance(config.run_root, str) or not config.run_root:
-        raise ValueError("config.run_root must be a non-empty string.")
+    if not isinstance(config.runs_directory, str) or not config.runs_directory:
+        raise ValueError("config.runs_directory must be a non-empty string.")
     if config.run_name is not None and (
         not isinstance(config.run_name, str) or not config.run_name
     ):
@@ -309,12 +315,15 @@ def _populate_dataclass(
 
 
 def load_config(config_path: str) -> Any:
-    source_path = str(Path(config_path).resolve())
-    raw_config, project_entry = _load_config_source(source_path)
-    entry = resolve_algorithm_entry(raw_config.get("algorithm"), project_entry)
+    config_source_path = str(Path(config_path).resolve())
+    raw_config, project_algorithm_definition = _load_config_source(config_source_path)
+    algorithm_definition = resolve_algorithm_definition(
+        raw_config.get("algorithm"),
+        project_algorithm_definition,
+    )
     return _populate_dataclass(
-        entry.config_type,
+        algorithm_definition.config_class,
         raw_config,
-        source_path=source_path,
-        algorithm_entry=project_entry,
+        config_source_path=config_source_path,
+        project_algorithm_definition=project_algorithm_definition,
     )

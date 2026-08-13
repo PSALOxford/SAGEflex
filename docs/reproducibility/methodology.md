@@ -49,7 +49,7 @@ $$
 \frac{\text{updates}\times B\times T}{\text{measured steady seconds}},
 $$
 
-where `B=num_parallel_envs` and `T=num_envstep_per_update`. State whether
+where `B=num_parallel_envs` and `T=rollout_steps`. State whether
 optimization work is included; otherwise the number cannot be compared.
 
 ## Checked-in evidence

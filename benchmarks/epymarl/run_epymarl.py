@@ -22,7 +22,7 @@ DATA_DIR = str(
 )
 
 
-def _merge_env_kwargs(name: str) -> None:
+def _merge_environment_options(name: str) -> None:
     """Force one EPyMARL env onto the benchmark's canonical dataset."""
     raw = json.loads(os.environ.get(name, "{}"))
     raw["data_dir"] = DATA_DIR
@@ -36,8 +36,8 @@ def main() -> None:
     sys.path.insert(0, str(BENCHMARK_DIR))
     os.chdir(str(REPO_ROOT))
 
-    _merge_env_kwargs("HEMS_BATTERY_KWARGS_JSON")
-    _merge_env_kwargs("DISTNET_BATTERY_KWARGS_JSON")
+    _merge_environment_options("HEMS_BATTERY_KWARGS_JSON")
+    _merge_environment_options("DISTNET_BATTERY_KWARGS_JSON")
 
     # Imports register the fixed benchmark environments with Gymnasium.
     import bench_envs.distnet_discrete_ep  # noqa: F401

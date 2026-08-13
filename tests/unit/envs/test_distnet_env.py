@@ -16,9 +16,9 @@ import pytest
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import ProfileRequirement, resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
-from sageflex.envs.distnet_env import DistNetEnv, EnvParams
+from sageflex.envs.distnet_env import DistNetEnv, EnvironmentParameters
 from sageflex.envs.tools.feeder import AUTO_CAPACITY_SCALERS
-from sageflex.envs.tools.feeder import resolve_capacity_scaler
+from sageflex.envs.tools.feeder import resolve_capacity_scale
 from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC, TelemetryField
 from sageflex.envs.networks.profiles import distribution_profile_requirement
 from sageflex.envs.types import TimeStep
@@ -125,7 +125,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         self._validate_split(split)
         return self.split_episode_count
 
-    def get_episode(self, split_index: int, split: str = "test"):
+    def get_episode_profiles(self, split_index: int, split: str = "test"):
         self._validate_split(split)
         if split_index < 0 or split_index >= self.split_episode_count:
             raise IndexError(split_index)
@@ -318,8 +318,8 @@ def _provider_for(
     return provider
 
 
-def _params(capacity_scaler: float = 1.0) -> EnvParams:
-    return EnvParams(capacity_scaler=capacity_scaler)
+def _params(capacity_scale: float = 1.0) -> EnvironmentParameters:
+    return EnvironmentParameters(capacity_scale=capacity_scale)
 
 
 def _episode_step(
@@ -437,7 +437,7 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> DistNetEnv:
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(
             configs,
             network_requirements=getattr(
@@ -459,14 +459,14 @@ def _two_agent_battery_env() -> DistNetEnv:
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     return env
 
 
 def _sum_agent_raw_cost(time_step: TimeStep) -> float:
-    return float(np.sum(np.asarray(time_step.costs.original_agent)))
+    return float(np.sum(np.asarray(time_step.costs.raw_agent)))
 
 
 # ---------------------------------------------------------------------------
@@ -480,7 +480,7 @@ def test_missing_agent_configs_raises():
         DistNetEnv(
             agent_configs=None,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider(num_agents=1, num_devices=1),
         )
 
@@ -491,7 +491,7 @@ def test_missing_devices_key_raises():
         DistNetEnv(
             agent_configs=[{"agent_name": "home_0", "battery": _battery_cfg()}],
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider(num_agents=1, num_devices=1),
         )
 
@@ -502,7 +502,7 @@ def test_empty_devices_list_raises():
         DistNetEnv(
             agent_configs=[{"agent_name": "home_0", "devices": []}],
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider(num_agents=1, num_devices=1),
         )
 
@@ -515,7 +515,7 @@ def test_unsupported_device_type_raises():
                 {"agent_name": "home_0", "devices": [{"type": "dishwasher"}]}
             ],
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider(num_agents=1, num_devices=1),
         )
 
@@ -530,7 +530,7 @@ def test_duplicate_agent_name_raises():
         DistNetEnv(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider(num_agents=2, num_devices=2),
         )
 
@@ -565,7 +565,7 @@ def test_provider_structure_must_match_agent_configs(
         DistNetEnv(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -588,47 +588,47 @@ def test_provider_passive_peak_must_match_agent_configs():
         DistNetEnv(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
 
 # ---------------------------------------------------------------------------
-# resolve_capacity_scaler
+# resolve_capacity_scale
 # ---------------------------------------------------------------------------
 
 
-def test_explicit_capacity_scaler_unchanged():
+def test_explicit_capacity_scale_unchanged():
     """An explicit feeder scale must remain unchanged."""
-    params = EnvParams(capacity_scaler=42.0)
-    resolved = resolve_capacity_scaler(params, "ieee13", 10)
-    assert float(resolved.capacity_scaler) == pytest.approx(42.0)
+    params = EnvironmentParameters(capacity_scale=42.0)
+    resolved = resolve_capacity_scale(params, "ieee13", 10)
+    assert float(resolved.capacity_scale) == pytest.approx(42.0)
 
 
-def test_auto_capacity_scaler_resolved_for_ieee13():
+def test_auto_capacity_scale_resolved_for_ieee13():
     """Automatic feeder scaling is resolved before device construction."""
-    params = EnvParams(capacity_scaler=None)
+    params = EnvironmentParameters(capacity_scale=None)
     configs = [
         {"agent_name": "home_0", "devices": [_battery_cfg()]},
     ]
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=params,
+        environment_parameters=params,
         episode_provider=_provider_for(configs),
     )
-    resolved = env.env_params
+    resolved = env.environment_parameters
     expected = AUTO_CAPACITY_SCALERS[
         ("ieee13", round(float(params.v_min), 2), "default")
     ]
-    assert float(resolved.capacity_scaler) == pytest.approx(float(expected))
+    assert float(resolved.capacity_scale) == pytest.approx(float(expected))
 
 
 def test_unknown_network_raises():
-    """An unrecognised network name with capacity_scaler=None must raise."""
-    params = EnvParams(capacity_scaler=None)
-    with pytest.raises(ValueError, match="capacity_scaler"):
-        resolve_capacity_scaler(params, "nonexistent_net", 5)
+    """An unrecognised network name with capacity_scale=None must raise."""
+    params = EnvironmentParameters(capacity_scale=None)
+    with pytest.raises(ValueError, match="capacity_scale"):
+        resolve_capacity_scale(params, "nonexistent_net", 5)
 
 
 # ---------------------------------------------------------------------------
@@ -667,7 +667,7 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         agent_configs=configs,
         hours=2,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs, episode_length=2),
     )
 
@@ -679,7 +679,7 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         env,
         zero_action,
         jax.random.PRNGKey(0),
-        data_idx=0,
+        episode_index=0,
         include_grid_telemetry=True,
     )
     output_path = tmp_path / "distnet-rollout.png"
@@ -736,7 +736,7 @@ def test_grid_telemetry_is_explicit_for_custom_transition_contexts():
         agent_configs=configs,
         hours=2,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs, episode_length=2),
         env_logic=logic,
     )
@@ -785,7 +785,7 @@ def test_action_space_matches_device_count_for_multi_device_agent():
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     assert env.num_agents == 1
@@ -804,7 +804,7 @@ def test_passive_blocks_do_not_expand_policy_spaces():
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
 
@@ -836,7 +836,7 @@ def test_non_controllable_step_initializes_passive_device_buffer():
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
@@ -848,7 +848,7 @@ def test_non_controllable_step_initializes_passive_device_buffer():
 
     passive_buffers = env._run_non_controllable_blocks(state)
     np.testing.assert_array_equal(
-        np.asarray(passive_buffers.net_load_contribs),
+        np.asarray(passive_buffers.net_load_contributions),
         np.asarray([0.0, 2.0, -1.0], dtype=np.float32),
     )
 
@@ -861,7 +861,7 @@ def test_non_controllable_step_initializes_passive_device_buffer():
         passive_buffers,
     )
     np.testing.assert_array_equal(
-        np.asarray(device_step.buffers.net_load_contribs),
+        np.asarray(device_step.buffers.net_load_contributions),
         np.asarray([0.0, 2.0, -1.0], dtype=np.float32),
     )
 
@@ -881,7 +881,7 @@ def test_mixed_device_types_counted_correctly():
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     assert env.num_agents == 2
@@ -907,7 +907,7 @@ def test_reset_requires_explicit_episode_step():
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     with pytest.raises(TypeError, match="episode_step"):
@@ -938,7 +938,7 @@ def test_reset_obs_shape_multi_device_agent():
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     _, time_step = _reset_env(env, jax.random.PRNGKey(0))
@@ -970,8 +970,8 @@ def test_test_environment_uses_training_normalization_stats():
     env = DistNetEnv(
         agent_configs=[{"agent_name": "home_0", "devices": [_battery_cfg()]}],
         dt=1.0,
-        mode="test",
-        env_params=_params(),
+        data_split="test",
+        environment_parameters=_params(),
         episode_provider=provider,
     )
 
@@ -1072,7 +1072,7 @@ def test_compact_steps_map_interleaved_profiles_to_current_state():
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=provider,
     )
     state, _ = env.reset(jax.random.PRNGKey(0), _episode_step(provider, 0))
@@ -1143,7 +1143,7 @@ def test_step_done_at_episode_end():
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
@@ -1168,7 +1168,7 @@ def test_step_returns_finite_typed_metrics():
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(7)) for a in env.agents}
     _, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
     assert np.isfinite(np.asarray(time_step.costs.normalised_agent)).all()
-    assert np.isfinite(np.asarray(time_step.costs.original_agent)).all()
+    assert np.isfinite(np.asarray(time_step.costs.raw_agent)).all()
     assert set(time_step.constraints.normalised_global_violations) == {
         "voltage",
         "network_failure",
@@ -1184,7 +1184,7 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
         for agent in env.agents
     }
     device_step = env._step_devices(state, actions)
-    device_power_kW = device_step.buffers.net_load_contribs
+    device_power_kW = device_step.buffers.net_load_contributions
     meter_p_kW = env.mapping.sum_device_values_to_agents(device_power_kW)
     meter_q_kVAr = env.mapping.sum_device_values_to_agents(
         env.device_q_over_p * device_power_kW
@@ -1194,7 +1194,9 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
     )
     output = env.interpret_network_step(result)
     network = env.network.feeder
-    voltage = result.measurements.bus_voltage_pu[network.non_zero_idx]
+    voltage = result.measurements.bus_voltage_pu[
+        network.energised_phase_indices
+    ]
     legacy_raw = (
         jnp.max(jax.nn.relu(network.v_min - voltage))
         + jnp.max(jax.nn.relu(voltage - network.v_max))
@@ -1245,13 +1247,13 @@ def test_step_rewards_are_authoritative_normalised_cost_objective():
 
     assert set(time_step.rewards) == set(env.agents)
     normalised_costs = time_step.costs.normalised_agent
-    for agent_idx, agent in enumerate(env.agents):
+    for agent_index, agent in enumerate(env.agents):
         reward = time_step.rewards[agent]
         assert reward.shape == ()
         assert reward.dtype == jnp.float32
         np.testing.assert_allclose(
             reward,
-            -normalised_costs[agent_idx] / 1000.0,
+            -normalised_costs[agent_index] / 1000.0,
             rtol=1e-6,
         )
 
@@ -1299,7 +1301,7 @@ def mixed_home_env() -> DistNetEnv:
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     return env
@@ -1527,7 +1529,7 @@ def test_agent_meter_nets_power_before_applying_tariff(mixed_home_env):
     )
 
     agent_costs = np.asarray(
-        time_step.costs.original_agent,
+        time_step.costs.raw_agent,
         dtype=np.float32,
     )
     assert agent_costs[0] == pytest.approx((10.0 - 8.0) * 0.5)

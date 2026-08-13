@@ -52,7 +52,7 @@ physical domain and ordered by `physical_state_fields`.
 | `global_observation` | `float32 (S,)` | One CTDE input, stored once |
 | `rewards[agent]` | float32 scalar | Optimization signal |
 | `costs.normalised_agent` | `float32 (A,)` | Training-scale operating cost |
-| `costs.original_agent` | `float32 (A,)` | Physical/economic cost |
+| `costs.raw_agent` | `float32 (A,)` | Physical/economic cost |
 | constraint agent leaves | `float32 (A,)` | Named violations or signed margins |
 | constraint global leaves | float32 scalar | Network/global constraints |
 | applicability leaves | matching bool | Whether the physical result makes the constraint meaningful |
@@ -71,7 +71,7 @@ when voltage or line constraints are not meaningful.
 
 `env.action_spec()` is authoritative. Standard continuous leaves are flat
 `float32 (U_agent,)` arrays in `[-1, 1]`. Standard discrete leaves are flat
-`int32 (U_agent,)` categorical indices in `[0, action_nbins)`. Components are
+`int32 (U_agent,)` categorical indices in `[0, discrete_action_bins)`. Components are
 concatenated in configured device order. Device execution uses exact
 `(N_group, action_dim)` batches; built-in controllable devices currently have
 `action_dim=1`, while the public layout supports fixed multidimensional device

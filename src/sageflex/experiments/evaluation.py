@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sageflex.data.scenario import ScenarioBatch
+from sageflex.data.scenario import EpisodeBatchWithMetadata
 from sageflex.utils.config_loader import load_config
 
 from .artifacts import (
@@ -27,18 +27,18 @@ from .evaluator import EvaluationResult, aggregate_metrics, evaluate_policy
 from .provenance import (
     dataset_provenance,
     environment_document,
-    json_value,
+    to_json_value,
     normalization_provenance,
     resolved_config_document,
-    runtime_callables,
+    collect_runtime_callables,
     shape_document,
 )
 from .runtime import ExperimentRuntime, build_experiment
-from .tracking import create_tracking_sink
+from .tracking import create_experiment_tracker
 
 
 def run_evaluation(
-    run_dir: str | Path,
+    run_directory: str | Path,
     *,
     evaluation_seeds: Sequence[int] | None = None,
     mode: str = "independent",
@@ -46,8 +46,8 @@ def run_evaluation(
     max_episodes: int | None = None,
     data_path: str | Path | None = None,
 ) -> EvaluationResult:
-    """Load, verify, and evaluate only the policy stored in ``run_dir``."""
-    bundle = RunBundle.open(run_dir)
+    """Load, verify, and evaluate only the policy stored in ``run_directory``."""
+    bundle = RunBundle.open(run_directory)
     failure_stage = "configuration"
     try:
         config_path = _resolve_config_path(bundle.path)
@@ -78,27 +78,30 @@ def run_evaluation(
             _verify_run_compatibility(bundle, runtime)
 
             failure_stage = "policy_load"
-            entry = runtime.resolved.algorithm
+            algorithm_definition = runtime.resolved.algorithm_definition
             policy_path = _selected_policy_path(bundle.path)
             stored = load_policy_artifact(
                 policy_path,
-                expected_algorithm=entry.name,
+                expected_algorithm=algorithm_definition.name,
                 expected_environment_metadata=environment_metadata_document(
-                    runtime.metadata
+                    runtime.environment_metadata
                 ),
-                decode_policy_config=entry.decode_policy_config,
+                decode_policy_config=algorithm_definition.decode_policy_config,
             )
             selected_policy_sha256 = stored.artifact_sha256
-            policy = entry.load_policy(stored.policy, runtime.metadata)
+            policy = algorithm_definition.load_policy(
+                stored.policy,
+                runtime.environment_metadata,
+            )
 
-            def scenarios() -> Iterator[ScenarioBatch]:
+            def episode_batches() -> Iterator[EpisodeBatchWithMetadata]:
                 if mode == "chronological_carry":
                     episode_count = (
-                        runtime.scenarios.get_split_episode_count("test")
+                        runtime.episode_provider.get_split_episode_count("test")
                         if max_episodes is None
                         else max_episodes
                     )
-                    yield runtime.scenarios.contiguous(
+                    yield runtime.episode_provider.contiguous(
                         split="test",
                         start=0,
                         count=episode_count,
@@ -106,7 +109,7 @@ def run_evaluation(
                     return
 
                 # The iterator seed is inert when shuffle=False.
-                iterator = runtime.scenarios.batches(
+                iterator = runtime.episode_provider.batches(
                     split="test",
                     batch_size=1,
                     seed=0,
@@ -122,15 +125,15 @@ def run_evaluation(
                     iterator.close()
 
             failure_stage = "rollout"
-            result = evaluate_policy(
-                runtime.env,
+            evaluation = evaluate_policy(
+                runtime.environment,
                 policy,
-                scenarios,
+                episode_batches,
                 evaluation_seeds=seeds,
                 mode=mode,
                 deterministic=deterministic,
-                constraint_regime=config.constraint_regime,
-                constraint_coeffs=config.constraint_coeffs,
+                constraint_mode=config.constraint_mode,
+                constraint_penalties=config.constraint_penalties,
             )
     except BaseException as error:
         _record_evaluation_failure(bundle, failure_stage, error)
@@ -139,18 +142,22 @@ def run_evaluation(
     try:
         failure_stage = "protocol_identity"
         if file_sha256(policy_path) != selected_policy_sha256:
-            raise ValueError("Selected policy changed while evaluation was running.")
+            raise ValueError(
+                "Selected policy changed while evaluation was running."
+            )
         completed_updates = _completed_updates(bundle.path)
         metrics_path = bundle.path / "metrics.jsonl"
         protocol = _evaluation_protocol(
-            result,
+            evaluation,
             max_episodes=max_episodes,
-            selected_policy=policy_path.relative_to(bundle.path.resolve()).as_posix(),
+            selected_policy=(
+                policy_path.relative_to(bundle.path.resolve()).as_posix()
+            ),
             selected_policy_sha256=selected_policy_sha256,
         )
         evaluation_id = fingerprint_json(protocol)
         report_relative_path = f"evaluations/{evaluation_id}.json"
-        report = json_value(result, path="evaluation")
+        report = to_json_value(evaluation, path="evaluation")
         assert isinstance(report, dict)
         report["schema_version"] = "1.0.0"
         report["evaluation_id"] = evaluation_id
@@ -174,7 +181,7 @@ def run_evaluation(
         tracking_state = json.loads(
             (bundle.path / "tracking.json").read_text(encoding="utf-8")
         )
-        tracking = create_tracking_sink(
+        tracker = create_experiment_tracker(
             bundle.path,
             mode=tracking_state["mode"],
             local_run_id=None,
@@ -191,7 +198,7 @@ def run_evaluation(
     try:
         metric_records = []
         seed_metric_values = []
-        for seed_result in result.per_seed:
+        for seed_result in evaluation.per_seed:
             seed_metrics = aggregate_metrics(seed_result.aggregate)
             seed_metric_values.append((seed_result.seed, seed_metrics))
             metric_records.append(
@@ -211,19 +218,19 @@ def run_evaluation(
             )
         replace_evaluation_metrics(metrics_path, tuple(metric_records))
 
-        failure_stage = "tracking_metrics"
+        failure_stage = "metrics_to_track"
         for seed, seed_metrics in seed_metric_values:
-            tracking.log_evaluation(
+            tracker.log_evaluation(
                 completed_updates,
                 "test",
                 seed_metrics,
                 seed=seed,
                 evaluation_id=evaluation_id,
             )
-        tracking.log_evaluation(
+        tracker.log_evaluation(
             completed_updates,
             "test",
-            aggregate_metrics(result.aggregate),
+            aggregate_metrics(evaluation.aggregate),
             seed=None,
             evaluation_id=evaluation_id,
             scope="aggregate",
@@ -237,13 +244,13 @@ def run_evaluation(
         write_json_document(bundle.path / "evaluation.json", report)
 
         failure_stage = "tracking_report"
-        tracking.log_artifact_metadata(
+        tracker.log_artifact_metadata(
             f"evaluation_report_{evaluation_id}",
             {
                 "path": report_relative_path,
                 "evaluation_id": evaluation_id,
-                "mode": result.mode,
-                "seed_count": len(result.per_seed),
+                "mode": evaluation.mode,
+                "seed_count": len(evaluation.per_seed),
             },
         )
         failure_stage = "evaluation_metadata"
@@ -253,10 +260,10 @@ def run_evaluation(
                     "status": "completed",
                     "evaluation_id": evaluation_id,
                     "report": report_relative_path,
-                    "mode": result.mode,
-                    "deterministic": result.deterministic,
-                    "evaluation_seeds": list(result.evaluation_seeds),
-                    "episode_count": result.aggregate.episode_count,
+                    "mode": evaluation.mode,
+                    "deterministic": evaluation.deterministic,
+                    "evaluation_seeds": list(evaluation.evaluation_seeds),
+                    "episode_count": evaluation.aggregate.episode_count,
                 }
             }
         )
@@ -269,14 +276,14 @@ def run_evaluation(
         )
         raise
     finally:
-        tracking.finish()
+        tracker.finish()
     print(
-        f"Evaluation | mode={result.mode} | seeds={len(result.per_seed)} | "
-        f"episodes={result.aggregate.episode_count} | "
-        f"economic_cost_mean={result.aggregate.economic_cost_mean:.4f}"
+        f"Evaluation | mode={evaluation.mode} | seeds={len(evaluation.per_seed)} | "
+        f"episodes={evaluation.aggregate.episode_count} | "
+        f"economic_cost_mean={evaluation.aggregate.economic_cost_mean:.4f}"
     )
     print(f"Report: {bundle.path / report_relative_path}")
-    return result
+    return evaluation
 
 
 def _record_evaluation_failure(
@@ -298,7 +305,7 @@ def _record_evaluation_failure(
 
 
 def _evaluation_protocol(
-    result: EvaluationResult,
+    evaluation: EvaluationResult,
     *,
     max_episodes: int | None,
     selected_policy: str,
@@ -307,12 +314,12 @@ def _evaluation_protocol(
     """Describe the policy, evaluator settings, and exact episode population."""
     return {
         "schema_version": "1.0.0",
-        "mode": result.mode,
-        "constraint_regime": result.constraint_regime,
-        "deterministic": result.deterministic,
-        "information_set": result.information_set,
+        "mode": evaluation.mode,
+        "constraint_mode": evaluation.constraint_mode,
+        "deterministic": evaluation.deterministic,
+        "information_set": evaluation.information_set,
         "requested_max_episodes": max_episodes,
-        "evaluation_seeds": list(result.evaluation_seeds),
+        "evaluation_seeds": list(evaluation.evaluation_seeds),
         "selected_policy": selected_policy,
         "selected_policy_sha256": selected_policy_sha256,
         "episodes_by_seed": [
@@ -329,7 +336,7 @@ def _evaluation_protocol(
                     for episode in seed_result.episodes
                 ],
             }
-            for seed_result in result.per_seed
+            for seed_result in evaluation.per_seed
         ],
     }
 
@@ -354,25 +361,25 @@ def _verify_run_compatibility(
     repository = Path(__file__).resolve().parents[3]
     source, _, _ = capture_source_provenance(
         repository,
-        runtime_callables(runtime),
+        collect_runtime_callables(runtime),
         config_path=runtime.resolved.config_path,
     )
     current = build_run_identity(
-        runtime.resolved.algorithm.name,
+        runtime.resolved.algorithm_definition.name,
         environment_document(
-            runtime.metadata,
-            runtime.env,
-            runtime.resolved.algorithm.capabilities,
+            runtime.environment_metadata,
+            runtime.environment,
+            runtime.resolved.algorithm_definition.capabilities,
         ),
         shape_document(
-            runtime.metadata,
-            runtime.env,
-            runtime.scenarios,
+            runtime.environment_metadata,
+            runtime.environment,
+            runtime.episode_provider,
             runtime.resolved.config.num_parallel_envs,
         ),
-        normalization_provenance(runtime.scenarios),
+        normalization_provenance(runtime.episode_provider),
         resolved_config_document(runtime.resolved.config),
-        dataset_provenance(runtime.scenarios),
+        dataset_provenance(runtime.episode_provider),
         source,
     )
     fields = (
@@ -395,8 +402,8 @@ def _verify_run_compatibility(
         )
 
 
-def _resolve_config_path(run_dir: Path) -> Path:
-    copied = run_dir / "config.py"
+def _resolve_config_path(run_directory: Path) -> Path:
+    copied = run_directory / "config.py"
     if not copied.is_file():
         raise FileNotFoundError(
             "This run has no reconstructable config.py; train from a config "
@@ -405,16 +412,16 @@ def _resolve_config_path(run_dir: Path) -> Path:
     return copied
 
 
-def _completed_updates(run_dir: Path) -> int:
-    metadata = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
+def _completed_updates(run_directory: Path) -> int:
+    metadata = json.loads((run_directory / "metadata.json").read_text(encoding="utf-8"))
     value = metadata["details"].get("completed_updates", 0)
     if type(value) is not int or value < 0:
         raise ValueError("Run metadata completed_updates must be non-negative.")
     return value
 
 
-def _selected_policy_path(run_dir: Path) -> Path:
-    selection_path = run_dir / "selection.json"
+def _selected_policy_path(run_directory: Path) -> Path:
+    selection_path = run_directory / "selection.json"
     if not selection_path.is_file():
         raise FileNotFoundError(
             f"Run selection record is unavailable: {selection_path}"
@@ -424,7 +431,7 @@ def _selected_policy_path(run_dir: Path) -> Path:
     if not isinstance(relative, str) or not relative:
         raise ValueError("selection.json policy must be a non-empty path.")
     return resolve_run_artifact(
-        run_dir,
+        run_directory,
         relative,
         label="selection.json policy",
     )

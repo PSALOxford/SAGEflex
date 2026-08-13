@@ -19,7 +19,7 @@ from sageflex.envs.device_catalog import (
     DeviceSpec,
     build_profile_requirements,
 )
-from sageflex.envs.hems import HEMS, EnvParams
+from sageflex.envs.hems import HEMS, EnvironmentParameters
 from sageflex.envs.tools.interface import validate_env
 from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.types import tree_specs
@@ -120,7 +120,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         self._validate_split(split)
         return self.split_episode_count
 
-    def get_episode(self, split_index: int, split: str = "test"):
+    def get_episode_profiles(self, split_index: int, split: str = "test"):
         self._validate_split(split)
         if split_index < 0 or split_index >= self.split_episode_count:
             raise IndexError(split_index)
@@ -238,14 +238,14 @@ def _provider_for(
 
 
 def _params(
-    capacity_scaler: float = 1.0,
-    substation_cap: float = 10.0,
-    substation_cap_reverse: float = 8.0,
-) -> EnvParams:
-    return EnvParams(
-        capacity_scaler=capacity_scaler,
-        substation_cap=substation_cap,
-        substation_cap_reverse=substation_cap_reverse,
+    capacity_scale: float = 1.0,
+    substation_import_limit: float = 10.0,
+    substation_export_limit: float = 8.0,
+) -> EnvironmentParameters:
+    return EnvironmentParameters(
+        capacity_scale=capacity_scale,
+        substation_import_limit=substation_import_limit,
+        substation_export_limit=substation_export_limit,
     )
 
 def _episode_step(
@@ -341,7 +341,7 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(
             configs,
             network_requirements=getattr(
@@ -361,7 +361,7 @@ def _two_agent_battery_env() -> HEMS:
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     return env
@@ -372,7 +372,7 @@ def test_missing_agent_configs_raises():
         HEMS(
             agent_configs=None,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider(num_agents=1, num_devices=1),
         )
 
@@ -380,10 +380,10 @@ def test_missing_agent_configs_raises():
 @pytest.mark.parametrize(
     ("field", "value", "error_type"),
     (
-        ("capacity_scaler", True, TypeError),
-        ("capacity_scaler", 1.0e300, ValueError),
-        ("substation_cap", True, TypeError),
-        ("substation_cap_reverse", True, TypeError),
+        ("capacity_scale", True, TypeError),
+        ("capacity_scale", 1.0e300, ValueError),
+        ("substation_import_limit", True, TypeError),
+        ("substation_export_limit", True, TypeError),
         ("solver_failure_penalty", True, TypeError),
         ("solver_failure_penalty", "1.0", TypeError),
         ("solver_failure_penalty", float("nan"), ValueError),
@@ -407,7 +407,7 @@ def test_public_hems_environment_rejects_ambiguous_static_values(
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=params,
+            environment_parameters=params,
             episode_provider=_provider_for(configs),
         )
 
@@ -455,7 +455,7 @@ def test_normalization_range_must_remain_finite_in_float32() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -479,7 +479,7 @@ def test_normalization_statistics_reject_float64_arrays() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -500,7 +500,7 @@ def test_energy_cost_bound_covers_provider_wide_tariff_and_load() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -533,7 +533,7 @@ def test_normalised_cost_bound_uses_rated_heat_pump_power() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -564,7 +564,7 @@ def test_owner_aggregation_rejects_sum_of_finite_net_load_bounds() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -596,7 +596,7 @@ def test_owner_aggregation_rejects_sum_of_finite_generator_costs() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -627,7 +627,7 @@ def test_owner_reduction_rejects_float32_rounding_overflow() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -662,7 +662,7 @@ def test_network_reduction_rejects_float32_rounding_overflow() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -692,7 +692,7 @@ def test_owner_reduction_rejects_constraint_violation_overflow() -> None:
             agent_configs=configs,
             hours=1,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -721,7 +721,7 @@ def test_reactive_power_product_must_remain_finite() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider_for(configs),
             env_logic=replace(
                 DEFAULT_ENV_LOGIC,
@@ -756,7 +756,7 @@ def test_initial_state_perturbation_rejects_float32_span_overflow() -> None:
             agent_configs=configs,
             hours=1,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider_for(configs, episode_length=1),
         )
 
@@ -795,7 +795,7 @@ def test_observation_normalisation_rejects_reachable_float32_overflow() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -815,7 +815,7 @@ def test_provider_absolute_bounds_must_be_non_negative(field_name: str) -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -825,8 +825,8 @@ def test_substation_normalisation_must_remain_finite() -> None:
         {"agent_name": "home_0", "devices": [_battery_cfg()]}
     ]
     params = _params().replace(
-        substation_cap=2.0e38,
-        substation_cap_reverse=0.0,
+        substation_import_limit=2.0e38,
+        substation_export_limit=0.0,
     )
 
     with pytest.raises(ValueError, match="substation constraint normalisation"):
@@ -834,7 +834,7 @@ def test_substation_normalisation_must_remain_finite() -> None:
             agent_configs=configs,
             hours=2,
             dt=1.0,
-            env_params=params,
+            environment_parameters=params,
             episode_provider=_provider_for(configs, episode_length=2),
         )
 
@@ -855,7 +855,7 @@ def test_energy_bound_rejects_float32_intermediate_product_overflow() -> None:
         HEMS(
             agent_configs=configs,
             dt=0.25,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=provider,
         )
 
@@ -884,7 +884,7 @@ def test_failure_adjusted_reward_bound_rejects_float32_add_overflow() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=params,
+            environment_parameters=params,
             episode_provider=_provider_for(configs),
         )
 
@@ -910,7 +910,7 @@ def test_normalised_cost_bound_rejects_small_power_scale_overflow() -> None:
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider_for(configs),
         )
 
@@ -934,7 +934,7 @@ def test_large_but_valid_normalised_cost_remains_finite_at_runtime() -> None:
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     state, _ = env.reset(
@@ -948,7 +948,7 @@ def test_large_but_valid_normalised_cost_remains_finite_at_runtime() -> None:
         _episode_step(env.episode_provider, 1),
     )
 
-    assert bool(jnp.isfinite(time_step.costs.original_agent[0]))
+    assert bool(jnp.isfinite(time_step.costs.raw_agent[0]))
     assert bool(jnp.isfinite(time_step.costs.normalised_agent[0]))
     assert bool(jnp.isfinite(time_step.rewards["home_0"]))
 
@@ -1019,10 +1019,10 @@ def test_reset_requires_exact_initial_state_arrays(
     (
         ("soc", np.float32(1.0e20), "configured device bounds"),
         ("indoor_temp", np.float32(1.0e20), "configured device bounds"),
-        ("gen_p_prev", np.float32(1.0e20), "configured device bounds"),
+        ("previous_generator_power", np.float32(1.0e20), "configured device bounds"),
         ("soc", np.float32(np.nan), "must be finite"),
         ("indoor_temp", np.float32(np.inf), "must be finite"),
-        ("gen_p_prev", np.float32(-np.inf), "must be finite"),
+        ("previous_generator_power", np.float32(-np.inf), "must be finite"),
     ),
 )
 def test_reset_from_state_rejects_values_outside_numeric_contract(
@@ -1048,7 +1048,7 @@ def test_reset_from_state_rejects_values_outside_numeric_contract(
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     initial_state = [
@@ -1081,7 +1081,7 @@ def test_hems_valid_rollout_plot_uses_copper_plate_network(
         agent_configs=configs,
         hours=2,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs, episode_length=2),
     )
 
@@ -1096,7 +1096,7 @@ def test_hems_valid_rollout_plot_uses_copper_plate_network(
         env,
         zero_action,
         jax.random.PRNGKey(0),
-        data_idx=0,
+        episode_index=0,
     )
     output_path = tmp_path / "hems-rollout.png"
     monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
@@ -1137,7 +1137,7 @@ def test_action_space_matches_device_count_for_multi_device_agent():
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     assert env.num_agents == 1
@@ -1149,7 +1149,7 @@ def test_discrete_action_space_exposes_int32_categorical_indices():
     env = _single_agent_env(
         n_batteries=2,
         action_type="discrete",
-        action_nbins=5,
+        discrete_action_bins=5,
     )
 
     action_space = env.action_space("home_0")
@@ -1229,7 +1229,7 @@ def test_device_net_index_requires_a_non_negative_integer(
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider_for(configs),
         )
 
@@ -1238,7 +1238,7 @@ def test_device_net_index_requires_a_non_negative_integer(
     ("kwargs", "message"),
     [
         ({"action_type": "Discrete"}, "action_type"),
-        ({"action_nbins": 1}, "action_nbins"),
+        ({"discrete_action_bins": 1}, "discrete_action_bins"),
     ],
 )
 def test_environment_rejects_invalid_action_domain(kwargs, message):
@@ -1246,17 +1246,19 @@ def test_environment_rejects_invalid_action_domain(kwargs, message):
         _single_agent_env(**kwargs)
 
 
-@pytest.mark.parametrize("invalid_mode", ("trian", None, 1, True))
-def test_direct_environment_rejects_invalid_mode(invalid_mode: object) -> None:
-    with pytest.raises(ValueError, match="mode"):
-        _single_agent_env(mode=invalid_mode)
+@pytest.mark.parametrize("invalid_data_split", ("trian", None, 1, True))
+def test_direct_environment_rejects_invalid_data_split(
+    invalid_data_split: object,
+) -> None:
+    with pytest.raises(ValueError, match="data_split"):
+        _single_agent_env(data_split=invalid_data_split)
 
 
 @pytest.mark.parametrize(
     ("device_override", "message"),
     [
         ({"action_type": "discrete"}, "must match the environment action_type"),
-        ({"action_nbins": 7}, "must match the environment action_nbins"),
+        ({"discrete_action_bins": 7}, "must match the environment discrete_action_bins"),
     ],
 )
 def test_device_action_domain_must_match_environment(device_override, message):
@@ -1267,7 +1269,7 @@ def test_device_action_domain_must_match_environment(device_override, message):
         HEMS(
             agent_configs=configs,
             dt=1.0,
-            env_params=_params(),
+            environment_parameters=_params(),
             episode_provider=_provider_for(configs),
         )
 
@@ -1282,7 +1284,7 @@ def test_passive_blocks_do_not_expand_policy_spaces():
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
 
@@ -1313,7 +1315,7 @@ def test_hems_step_includes_passive_net_load():
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
@@ -1340,7 +1342,7 @@ def test_hems_step_includes_passive_net_load():
 
     assert float(next_state.substation_power) == pytest.approx(1.0)
     np.testing.assert_allclose(
-        np.asarray(time_step.costs.original_agent),
+        np.asarray(time_step.costs.raw_agent),
         np.asarray([0.2], dtype=np.float32),
     )
 
@@ -1363,7 +1365,7 @@ def test_step_accounts_for_x_t_and_returns_the_next_profile_row():
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=provider,
     )
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
@@ -1375,7 +1377,7 @@ def test_step_accounts_for_x_t_and_returns_the_next_profile_row():
         {"home": jnp.asarray([0.0], dtype=jnp.float32)},
     )
 
-    np.testing.assert_allclose(time_step.costs.original_agent, [1.0])
+    np.testing.assert_allclose(time_step.costs.raw_agent, [1.0])
     assert float(next_state.profile_values["demand"]["demand"][0]) == pytest.approx(
         9.0
     )
@@ -1395,7 +1397,7 @@ def test_reset_requires_explicit_episode_step():
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     with pytest.raises(TypeError, match="episode_step"):
@@ -1419,7 +1421,7 @@ def test_reset_obs_shape_multi_device_agent():
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     _, time_step = _reset_env(env, jax.random.PRNGKey(0))
@@ -1514,7 +1516,7 @@ def test_rollout_collects_public_transition_outputs_without_jit():
     assert rollout.states.soc.shape == (3, env.num_devices)
     assert rollout.time_steps.rewards["home_0"].shape == (3,)
     assert rollout.time_steps.truncated.shape == (3,)
-    assert rollout.time_steps.costs.original_agent.shape == (
+    assert rollout.time_steps.costs.raw_agent.shape == (
         3,
         env.num_agents,
     )
@@ -1597,7 +1599,7 @@ def test_rollout_rejects_invalid_step_and_episode_selection():
             env,
             unused_action_fn,
             jax.random.PRNGKey(0),
-            data_idx=env.episode_provider.split_episode_count,
+            episode_index=env.episode_provider.split_episode_count,
         )
 
 
@@ -1636,7 +1638,7 @@ def test_step_done_at_episode_end():
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
@@ -1689,7 +1691,7 @@ def mixed_home_env() -> HEMS:
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs),
     )
     return env
@@ -1757,7 +1759,7 @@ def test_substation_violation_is_positive_when_capacity_is_tight():
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(substation_cap=0.1, substation_cap_reverse=0.1),
+        environment_parameters=_params(substation_import_limit=0.1, substation_export_limit=0.1),
         episode_provider=_provider_for(configs),
     )
     state, _ = _reset_env(env, jax.random.PRNGKey(0))

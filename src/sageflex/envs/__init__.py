@@ -48,7 +48,7 @@ _EXPORT_MODULES = {
     "array_spec": ".types",
     "build_profile_requirements": ".device_catalog",
     "gather_profile_values": ".tools.env_base",
-    "make_env": ".tools.construction",
+    "build_environment": ".tools.construction",
     "tree_specs": ".types",
     "validate_env": ".tools.interface",
 }

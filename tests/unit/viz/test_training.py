@@ -114,7 +114,7 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
         json.dumps(
             {
                 "split": "validation",
-                "constraint_regime": "soft",
+                "constraint_mode": "soft",
                 "metric": "episode_return_mean",
                 "step": 10,
                 "score": -0.25,
@@ -158,7 +158,7 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
         json.dumps(
             {
                 "config": {
-                    "constraint_coeffs": {
+                    "constraint_penalties": {
                         "soc_step": 1.0,
                         "substation": 1.0,
                     }
@@ -203,7 +203,7 @@ def test_plot_run_costs_rejects_unbound_test_evidence(
         json.dumps(
             {
                 "split": "validation",
-                "constraint_regime": "soft",
+                "constraint_mode": "soft",
                 "metric": "episode_return_mean",
                 "step": 10,
                 "score": -0.25,
@@ -214,7 +214,7 @@ def test_plot_run_costs_rejects_unbound_test_evidence(
         encoding="utf-8",
     )
     (tmp_path / "resolved_config.json").write_text(
-        json.dumps({"config": {"constraint_coeffs": {"soc_step": 1.0}}}),
+        json.dumps({"config": {"constraint_penalties": {"soc_step": 1.0}}}),
         encoding="utf-8",
     )
     policy_path = tmp_path / "policies" / "validation_00000010.msgpack"

@@ -106,17 +106,17 @@ class AgentDeviceMapping:
         controllable_to_agent = device_to_agent_np[controllable_indices_np]
         agent_device_indices = tuple(
             jnp.asarray(
-                np.flatnonzero(device_to_agent_np == agent_idx),
+                np.flatnonzero(device_to_agent_np == agent_index),
                 dtype=jnp.int32,
             )
-            for agent_idx in range(num_agents)
+            for agent_index in range(num_agents)
         )
         agent_controllable_positions = tuple(
             jnp.asarray(
-                np.flatnonzero(controllable_to_agent == agent_idx),
+                np.flatnonzero(controllable_to_agent == agent_index),
                 dtype=jnp.int32,
             )
-            for agent_idx in range(num_agents)
+            for agent_index in range(num_agents)
         )
         agent_controllable_device_indices = tuple(
             controllable_indices[positions]
@@ -204,8 +204,8 @@ class AgentDeviceMapping:
             self.num_agents,
         )
         return {
-            agent_name: array[agent_idx]
-            for agent_idx, agent_name in enumerate(self.agent_names)
+            agent_name: array[agent_index]
+            for agent_index, agent_name in enumerate(self.agent_names)
         }
 
     def agent_values_to_devices(

@@ -19,9 +19,9 @@ from sageflex.experiments.artifacts import (
 )
 from sageflex.experiments.provenance import resolved_config_document
 from sageflex.experiments.sweep_runner import (
-    SAGEflexSweepChild,
-    SAGEflexSweepChildValidator,
-    SAGEflexSweepFinal,
+    SweepFinalEvaluation,
+    SweepRunValidator,
+    SweepTrainingRun,
     _runner_context,
     _run_deterministic_training,
     _write_generated_config,
@@ -40,7 +40,7 @@ def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):
         BASE_CONFIG,
         {
             "algorithm.learning_rate": 0.0125,
-            "constraint_coeffs.soc_step": 7.0,
+            "constraint_penalties.soc_step": 7.0,
         },
         13,
         stage="selection",
@@ -49,14 +49,14 @@ def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):
 
     config = load_config(str(path))
     assert config.learning_rate == 0.0125
-    assert config.constraint_coeffs["soc_step"] == 7.0
-    assert config.validation_prop == 0.25
+    assert config.constraint_penalties["soc_step"] == 7.0
+    assert config.validation_fraction == 0.25
     assert config.selection_strategy == "validation"
     assert config.validation_seeds == (11, 23, 47)
     assert config.seed == 13
-    assert config.constraint_regime == "soft"
-    assert config.source_path == str(path.resolve())
-    assert config.run_root == str((tmp_path / "sweep" / "runs").resolve())
+    assert config.constraint_mode == "soft"
+    assert config.config_source_path == str(path.resolve())
+    assert config.runs_directory == str((tmp_path / "sweep" / "runs").resolve())
 
 
 def test_generated_config_copies_a_config_local_environment(tmp_path):
@@ -98,7 +98,7 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
     algorithm_source = project_directory / "algorithm.py"
     algorithm_source.write_text(
         "from dataclasses import dataclass\n"
-        "from sageflex.algorithms import AlgorithmEntry\n"
+        "from sageflex.algorithms import AlgorithmDefinition\n"
         "from sageflex.algorithms.ippo import (\n"
         "    IPPO_CAPABILITIES, TrainingConfig as IPPOConfig,\n"
         ")\n\n"
@@ -111,11 +111,11 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
         "    raise NotImplementedError\n\n"
         "def decode_policy_config(type_name, fields):\n"
         "    raise NotImplementedError\n\n"
-        "ENTRY = AlgorithmEntry(\n"
+        "DEFINITION = AlgorithmDefinition(\n"
         "    name='project_ippo',\n"
-        "    config_type=ProjectConfig,\n"
+        "    config_class=ProjectConfig,\n"
         "    capabilities=IPPO_CAPABILITIES,\n"
-        "    build=build,\n"
+        "    build_learner=build,\n"
         "    load_policy=load_policy,\n"
         "    decode_policy_config=decode_policy_config,\n"
         ")\n",
@@ -123,8 +123,8 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
     )
     base_config = project_directory / "experiment.py"
     base_config.write_text(
-        "from algorithm import ENTRY\n\n"
-        "algorithm_entry = ENTRY\n\n"
+        "from algorithm import DEFINITION\n\n"
+        "algorithm_definition = DEFINITION\n\n"
         + BASE_CONFIG.read_text(encoding="utf-8").replace(
             'algorithm="ippo"', 'algorithm="project_ippo"', 1
         ),
@@ -144,7 +144,7 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
     assert copied_source.read_bytes() == algorithm_source.read_bytes()
     generated_config = load_config(str(generated_path))
     assert generated_config.algorithm == "project_ippo"
-    assert generated_config.algorithm_entry.name == "project_ippo"
+    assert generated_config.algorithm_definition.name == "project_ippo"
 
 
 @pytest.mark.parametrize("symlink_kind", ("parent", "file"))
@@ -203,27 +203,27 @@ def test_generated_config_rejects_symlinked_local_source_targets(
         "seed",
         "num_agents",
         "run_name",
-        "run_root",
-        "constraint_regime",
+        "runs_directory",
+        "constraint_mode",
         "feasibility_tolerance",
         "selection_strategy",
-        "source_path",
-        "split_seed",
-        "test_prop",
-        "validation_prop",
+        "config_source_path",
+        "training_episode_order_seed",
+        "test_fraction",
+        "validation_fraction",
         "hours",
         "dt",
         "episode_length",
-        "profile_data.path",
+        "profile_assignments.path",
         "evaluation_seed",
         "data_storage",
-        "debug_per_update",
-        "checkpoint_every_chunks",
+        "log_each_update",
+        "checkpoint_interval_chunks",
         "tracking_mode",
         "tracking_entity",
         "tracking_project",
-        "chunk_updates",
-        "validation_every_chunks",
+        "updates_per_chunk",
+        "validation_interval_chunks",
         "validation_seeds",
     ),
 )
@@ -261,13 +261,13 @@ def test_generated_config_allows_profile_assignment_sweep_paths(tmp_path, prefix
     path = _write_generated_config(
         tmp_path / "sweep",
         BASE_CONFIG,
-        {f"{prefix}profile_data.assignment.agents": "unique"},
+        {f"{prefix}profile_assignments.assignment.agents": "unique"},
         3,
         stage="selection",
         candidate_id=None,
     )
 
-    assert load_config(str(path)).profile_data["assignment"]["agents"] == "unique"
+    assert load_config(str(path)).profile_assignments["assignment"]["agents"] == "unique"
 
 
 def test_deterministic_training_reuses_a_completed_orphan_run(
@@ -350,7 +350,7 @@ def test_official_gpu_child_rejects_cpu_fallback(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
 
     with pytest.raises(RuntimeError, match="did not run on exactly one GPU"):
-        SAGEflexSweepChild(
+        SweepTrainingRun(
             str(sweep),
             "soft",
             None,
@@ -386,7 +386,7 @@ def _write_validation_selection_fixture(
         json.dumps(
             {
                 "strategy": strategy,
-                "constraint_regime": "soft",
+                "constraint_mode": "soft",
                 "split": "validation",
                 "rule": "maximize_episode_return",
                 "metric": "episode_return_mean",
@@ -429,7 +429,7 @@ def test_selected_validation_score_rejects_duplicate_seed_rows(tmp_path):
     )
 
     with pytest.raises(ValueError, match="complete validation seed set"):
-        sweep_runner._selected_validation_result(
+        sweep_runner._read_selected_validation_metric(
             run_directory,
             "soft",
             None,
@@ -445,7 +445,7 @@ def test_selected_validation_score_requires_validation_strategy(tmp_path):
     )
 
     with pytest.raises(ValueError, match="complete validation seed set"):
-        sweep_runner._selected_validation_result(
+        sweep_runner._read_selected_validation_metric(
             run_directory,
             "soft",
             None,
@@ -466,7 +466,7 @@ def test_selected_validation_score_rejects_missing_selection_contract(tmp_path):
     selection_path.write_text(json.dumps(selection), encoding="utf-8")
 
     with pytest.raises(ValueError, match="complete validation seed set"):
-        sweep_runner._selected_validation_result(
+        sweep_runner._read_selected_validation_metric(
             run_directory,
             "soft",
             None,
@@ -581,7 +581,7 @@ def test_official_child_validator_rejects_a_replaced_run_bundle(
     )
 
     with pytest.raises(ValueError, match="run_identity does not match"):
-        SAGEflexSweepChildValidator(
+        SweepRunValidator(
             str(sweep),
             "soft",
             None,
@@ -618,7 +618,7 @@ def test_official_child_validator_rejects_an_ignored_override(
     )
 
     with pytest.raises(ValueError, match="ignored requested override"):
-        SAGEflexSweepChildValidator(
+        SweepRunValidator(
             str(sweep),
             "soft",
             None,
@@ -638,7 +638,7 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
         base_config_path=str(base_config),
         parameters={"learning_rate": Grid((0.001,))},
         train_seeds=(3, 7),
-        constraint_regime="soft",
+        constraint_mode="soft",
         feasibility_tolerance=None,
         seed_aggregation="mean",
         min_successful_seeds=2,
@@ -678,8 +678,8 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
     )
     monkeypatch.setattr(
         sweep_runner,
-        "_selected_validation_result",
-        lambda *_args: sweep_runner._SelectedValidation(1.0, 0.0, None),
+        "_read_selected_validation_metric",
+        lambda *_args: sweep_runner._SelectedValidationMetric(1.0, 0.0, None),
     )
     monkeypatch.setattr(
         sweep_runner,
@@ -691,9 +691,9 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
     run_sweep(
         sweep,
         spec,
-        run_child=SAGEflexSweepChild(
+        run_child=SweepTrainingRun(
             str(sweep),
-            spec.constraint_regime,
+            spec.constraint_mode,
             spec.feasibility_tolerance,
         ),
         context_identity=context,
@@ -749,7 +749,7 @@ def _write_preflight_config(
     lines = [
         BASE_CONFIG.read_text(encoding="utf-8").rstrip(),
         "config['data_path'] = 'profiles'",
-        "config['validation_prop'] = 0.25",
+        "config['validation_fraction'] = 0.25",
     ]
     if helper_module is not None:
         lines.extend(
@@ -767,7 +767,7 @@ def _preflight_spec(config: Path) -> SweepSpec:
         base_config_path=str(config),
         parameters={"learning_rate": Grid((0.001,))},
         train_seeds=(3,),
-        constraint_regime="soft",
+        constraint_mode="soft",
         feasibility_tolerance=None,
         seed_aggregation="mean",
         min_successful_seeds=1,
@@ -791,7 +791,7 @@ def _write_locked_final_fixture(
         with base_config.open("a", encoding="utf-8") as stream:
             stream.write(
                 f"from {helper_module} import research_hook\n"
-                "config['env_kwargs'] = {'research_hook': research_hook}\n"
+                "config['environment_options'] = {'research_hook': research_hook}\n"
             )
     sweep = tmp_path / "sweep"
     selected_run = tmp_path / "selected-run"
@@ -942,7 +942,7 @@ def test_final_fit_rejects_post_selection_intent_drift_before_training(
     )
 
     with pytest.raises(ValueError, match=message):
-        SAGEflexSweepFinal(str(fixture.sweep))(
+        SweepFinalEvaluation(str(fixture.sweep))(
             str(fixture.base_config),
             fixture.overrides,
             "candidate-1",
@@ -1026,7 +1026,7 @@ def test_parent_source_lock_rejects_helper_function_body_drift(
     with config.open("a", encoding="utf-8") as stream:
         stream.write(
             f"from {module_name} import research_hook\n"
-            "config['env_kwargs'] = {'research_hook': research_hook}\n"
+            "config['environment_options'] = {'research_hook': research_hook}\n"
         )
     spec = _preflight_spec(config)
     sweep = tmp_path / "sweep"
@@ -1059,7 +1059,7 @@ def test_parent_source_lock_rejects_helper_function_body_drift(
     (
         "final_fit_data",
         "expected_splits",
-        "expected_validation_prop",
+        "expected_validation_fraction",
         "expected_selection_strategy",
         "expected_validation_seeds",
     ),
@@ -1093,7 +1093,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     monkeypatch,
     final_fit_data,
     expected_splits,
-    expected_validation_prop,
+    expected_validation_fraction,
     expected_selection_strategy,
     expected_validation_seeds,
 ):
@@ -1247,7 +1247,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
         train_final,
     )
 
-    result = SAGEflexSweepFinal(str(sweep))(
+    result = SweepFinalEvaluation(str(sweep))(
         str(base_config),
         overrides,
         "candidate-1",
@@ -1271,7 +1271,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     report = json.loads((sweep / "final_evaluations.json").read_text())
     assert report["test_opened_after_selection_lock"] is True
     assert report["final_fit"]["data_policy"] == final_fit_data
-    assert report["final_fit"]["validation_prop"] == expected_validation_prop
+    assert report["final_fit"]["validation_fraction"] == expected_validation_fraction
     assert report["final_fit"]["split_episode_ids"] == final_split_calls[0]
     assert report["aggregate"]["run_count"] == 2
     assert report["runs"][0]["economic_cost_mean"] == 3.5

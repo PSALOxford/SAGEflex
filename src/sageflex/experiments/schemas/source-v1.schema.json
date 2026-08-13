@@ -89,7 +89,7 @@
         "name",
         "module",
         "qualified_name",
-        "source_path",
+        "config_source_path",
         "source_sha256",
         "reconstructable",
         "reason"
@@ -98,7 +98,7 @@
         "name": { "type": "string", "minLength": 1 },
         "module": { "$ref": "#/$defs/nullable_string" },
         "qualified_name": { "$ref": "#/$defs/nullable_string" },
-        "source_path": { "$ref": "#/$defs/nullable_string" },
+        "config_source_path": { "$ref": "#/$defs/nullable_string" },
         "source_sha256": {
           "oneOf": [
             { "$ref": "#/$defs/sha256" },

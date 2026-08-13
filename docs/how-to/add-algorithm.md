@@ -1,6 +1,6 @@
 # Add an algorithm or policy network
 
-A project-local algorithm provides one `AlgorithmEntry` containing config,
+A project-local algorithm provides one `AlgorithmDefinition` containing config,
 learner, and inference-policy construction. The common runner never branches
 on the algorithm name.
 
@@ -15,12 +15,12 @@ Policy
 : Inference-only action application plus artifact serialization. Evaluation
   does not rebuild trainer internals.
 
-AlgorithmEntry
+AlgorithmDefinition
 : Names the method, validates its config/capabilities, builds the learner, and
   reconstructs policies from saved artifacts.
 
 Keep the module reading order close to the mathematics: networks, rollout,
-targets/advantages, losses, update, entry. Reuse only genuinely common
+targets/advantages, losses, update, definition. Reuse only genuinely common
 exact-shape and probability primitives from `sageflex.algorithms.tools`.
 
 ## Complete MADDPG example

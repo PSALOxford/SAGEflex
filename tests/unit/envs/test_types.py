@@ -37,7 +37,7 @@ def _state(num_agents: int = 2, num_devices: int = 3) -> EnvState:
         t=jnp.asarray(0, dtype=jnp.int32),
         soc=device_values,
         indoor_temp=device_values + 20.0,
-        gen_p_prev=device_values,
+        previous_generator_power=device_values,
         profile_values=freeze(
             {
                 "agent": {
@@ -93,9 +93,9 @@ def _time_step(index: jax.Array | int = 0, num_agents: int = 2) -> TimeStep:
         discount=_float_scalar(1.0),
         costs=StepCosts(
             normalised_agent=agent_costs,
-            original_agent=agent_costs * 10.0,
+            raw_agent=agent_costs * 10.0,
             normalised_global_extra=_float_scalar(),
-            original_global_extra=_float_scalar(),
+            raw_global_extra=_float_scalar(),
         ),
         constraints=_constraints(num_agents),
     )
@@ -115,7 +115,7 @@ def test_env_state_is_a_fixed_dtype_pytree() -> None:
 
     assert jax.tree.structure(state) == jax.tree.structure(_state())
     _assert_spec(specs.t, (), np.int32)
-    for field_name in ("soc", "indoor_temp", "gen_p_prev"):
+    for field_name in ("soc", "indoor_temp", "previous_generator_power"):
         _assert_spec(getattr(specs, field_name), (3,), np.float32)
     _assert_spec(specs.profile_values["demand"]["demand"], (3,), np.float32)
     _assert_spec(specs.profile_values["solar"]["solar"], (3,), np.float32)
@@ -163,9 +163,9 @@ def test_timestep_has_exact_public_shapes_and_dtypes() -> None:
         _assert_spec(boundary, (), np.bool_)
     _assert_spec(specs.discount, (), np.float32)
     _assert_spec(specs.costs.normalised_agent, (2,), np.float32)
-    _assert_spec(specs.costs.original_agent, (2,), np.float32)
+    _assert_spec(specs.costs.raw_agent, (2,), np.float32)
     _assert_spec(specs.costs.normalised_global_extra, (), np.float32)
-    _assert_spec(specs.costs.original_global_extra, (), np.float32)
+    _assert_spec(specs.costs.raw_global_extra, (), np.float32)
 
     constraints = specs.constraints
     for values in (

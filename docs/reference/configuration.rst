@@ -19,8 +19,8 @@ Shared fields
    \text{episode\_length} = \frac{\text{hours}}{\text{dt}}.
 
 The ratio must be an exact positive integer. ``dt`` is in hours and must equal
-``manifest.time_axis.interval_seconds / 3600``. ``constraint_regime`` is
-selected by the algorithm entry; ordinary configs do not choose it
+``manifest.time_axis.interval_seconds / 3600``. ``constraint_mode`` is
+selected by the algorithm definition; ordinary configs do not choose it
 independently.
 
 Algorithm fields
@@ -93,9 +93,9 @@ below; all common and learner-specific fields above still apply.
    :header-rows: 1
 
    * - Algorithm
-     - ``num_dual_iterations``
-     - ``primal_steps_per_dual``
-     - ``constraint_lrs``
+     - ``dual_updates``
+     - ``policy_updates_per_dual_update``
+     - ``dual_learning_rates``
    * - ``prdl-ippo``
      - ``int = 40``
      - ``int = 30``
@@ -109,8 +109,8 @@ below; all common and learner-specific fields above still apply.
      - ``int = 25``
      - ``dict[str, float] = {}``
 
-``constraint_lrs`` maps exact named constraints to projected dual-ascent
-learning rates. The algorithm fixes ``constraint_regime="hard"``; users do
+``dual_learning_rates`` maps exact named constraints to projected dual-ascent
+learning rates. The algorithm fixes ``constraint_mode="hard"``; users do
 not author that field independently.
 
 Differentiable HEMS
@@ -130,7 +130,7 @@ replacement for IPPO, MAPPO, or QMIX.
    * - ``network_name``
      - ``str = "hems"``
      - Required certified network boundary.
-   * - ``num_primal_steps``
+   * - ``training_updates``
      - ``int = 20``
      - Direct-gradient optimization steps.
    * - ``reward_coefficient``
@@ -148,12 +148,12 @@ Structured fields
    meter placement, and an ordered ``devices`` list. Device-specific fields
    are listed in :doc:`devices` and demonstrated by maintained configs.
 
-``profile_data``
+``profile_assignments``
    Static assignment policy with separate ``agents``, ``devices``, and
    ``network`` ownership plus ``assignment_seed``. Modes are ``shared``,
    ``unique``, or ``sample_with_replacement``. See :doc:`data`.
 
-``env_kwargs``
+``environment_options``
    Environment-specific build arguments. Common ``hours`` and ``dt`` stay at
    the top level. Use the relevant environment config as the source of truth
    rather than copying keys across environments.

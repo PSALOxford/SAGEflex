@@ -297,22 +297,22 @@ separate budgets rather than quantities that should be set equal.
 
 ## 7. Connect the algorithm to SAGEflex
 
-The common runner needs one explicit module-level entry:
+The common runner needs one explicit module-level definition:
 
 ```python
-MADDPG_ENTRY = AlgorithmEntry(
+MADDPG_DEFINITION = AlgorithmDefinition(
     name="tutorial_maddpg",
-    config_type=TrainingConfig,
+    config_class=TrainingConfig,
     capabilities=CAPABILITIES,
-    build=build_learner,
+    build_learner=build_learner,
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,
-    tracking_metrics=TRACKING_METRICS,
+    metrics_to_track=TRACKING_METRICS,
 )
 ```
 
 This is not decorator registration. The experiment config imports this exact
-object and exposes it as `algorithm_entry`. The built-in catalog remains
+object and exposes it as `algorithm_definition`. The built-in catalog remains
 unchanged.
 
 ## 8. Download the algorithm module
@@ -330,7 +330,7 @@ Read that file in mathematical order:
 2. `ReplayState`, `Transition`, and rollout collection;
 3. `_critic_loss` and `_actor_loss`;
 4. `_optimise_replay`, `_soft_update`, and `_update`;
-5. policy export/loading and `MADDPG_ENTRY`.
+5. policy export/loading and `MADDPG_DEFINITION`.
 
 The actor, critic, replay ring, targets, losses, optimizers, and update order
 remain together in this local file. SAGEflex supplies lifecycle contracts and
@@ -342,15 +342,15 @@ Download {download}`maddpg_experiment.py <examples/maddpg_experiment.py>` and
 save it as `projects/maddpg/experiment.py`. The complete config is not printed
 on this page.
 
-The downloaded config imports `MADDPG_ENTRY`, exposes it as
-`algorithm_entry`, and names the algorithm `tutorial_maddpg`. It also contains
+The downloaded config imports `MADDPG_DEFINITION`, exposes it as
+`algorithm_definition`, and names the algorithm `tutorial_maddpg`. It also contains
 the complete three-home fleet, data assignment, 500-update training protocol,
 and validation settings described above.
 
 Check both files before preparing data:
 
 ```bash
-uv run python -c "from sageflex import load_config; c = load_config('projects/maddpg/experiment.py'); print(type(c).__name__, c.algorithm, c.episode_length, c.num_updates)"
+uv run python -c "from sageflex import load_config; c = load_config('projects/maddpg/experiment.py'); print(type(c).__name__, c.algorithm, c.episode_length, c.total_updates)"
 ```
 
 Expected output ends with:
@@ -396,7 +396,7 @@ The default command launches the complete 500-update experiment:
 uv run sageflex train projects/maddpg/experiment.py
 ```
 
-Use `num_updates` to shorten the training run. Here `n_step` has the narrower
+Use `total_updates` to shorten the training run. Here `n_step` has the narrower
 mathematical meaning defined above: it controls the Bellman return horizon,
 not how many runner updates execute.
 
@@ -404,7 +404,7 @@ If you only want to check that your local implementation compiles and runs,
 manually reduce these fields in `experiment.py`:
 
 ```python
-num_updates=5,
+total_updates=5,
 num_parallel_envs=16,
 gradient_steps_per_update=4,
 replay_capacity=32_768,
@@ -412,7 +412,7 @@ replay_batch_size=256,
 exploration_decay_updates=4,
 ```
 
-Keep `hours=24`, `dt=0.25`, and `num_envstep_per_update=96` unchanged so
+Keep `hours=24`, `dt=0.25`, and `rollout_steps=96` unchanged so
 episode semantics remain valid, and keep `n_step=8` if you want the same
 learning equation. This quick configuration is an integration check, not a
 performance result.

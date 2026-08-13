@@ -10,7 +10,7 @@ Start by copying the commented reference config for the intended environment:
 
 Keep the config as a module-level Python dictionary named `config`. Every
 config imports its environment class and assigns `environment`; a
-project-local algorithm exposes `algorithm_entry` as a separate module-level
+project-local algorithm exposes `algorithm_definition` as a separate module-level
 value.
 
 :::{warning}
@@ -25,10 +25,10 @@ from an untrusted issue, run directory, archive, or repository.
 2. Choose `algorithm`, `environment`, `network_name`, and `action_type`.
 3. Set physical `hours` and `dt`; do not set derived `episode_length`.
 4. Define agents and their ordered devices in `agent_configs`.
-5. Map agent-, device-, and network-owned profiles in `profile_data`.
+5. Map agent-, device-, and network-owned profiles in `profile_assignments`.
 6. Set `num_parallel_envs`, rollout/update budget, and selection protocol.
 
-`constraint_regime` is derived from the algorithm and must not be chosen in a
+`constraint_mode` is derived from the algorithm and must not be chosen in a
 normal config.
 
 Validate the file without starting training:

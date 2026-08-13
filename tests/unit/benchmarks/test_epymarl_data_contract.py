@@ -30,7 +30,10 @@ from bench_envs.hems_discrete_ep import (
     _load_all_profiles,
 )
 from bench_envs.scaled_bat_ep import ScaledBatteryEnv
-from fleet_configs import BENCHMARK_CONSTRAINT_COEFF, build_hems_env_kwargs
+from fleet_configs import (
+    BENCHMARK_CONSTRAINT_PENALTY,
+    build_hems_environment_options,
+)
 
 
 @pytest.fixture(scope="module")
@@ -162,7 +165,7 @@ def test_distnet_epymarl_env_uses_the_same_passive_profile_contract(
         data_dir=str(canonical_data_dir),
         n_agents=5,
         mode="test",
-        capacity_scaler=1.0,
+        capacity_scale=1.0,
     )
     assert env.demand.shape == (2, 5, 96)
     assert env.solar.shape == (2, 5, 96)
@@ -280,7 +283,7 @@ def test_jax_return_counts_local_and_global_constraint_ownership() -> None:
     result["vio_soc_end"] = np.full(7, 2.0, dtype=np.float32)
     result["vio_voltage"] = np.full(7, 3.0, dtype=np.float32)
 
-    expected_penalty = plot_ieee13_n5.BENCHMARK_CONSTRAINT_COEFF * (
+    expected_penalty = plot_ieee13_n5.BENCHMARK_CONSTRAINT_PENALTY * (
         1.0 + 2.0 + plot_ieee13_n5.N_AGENTS * 3.0
     )
     np.testing.assert_allclose(
@@ -563,8 +566,8 @@ def test_sageflex_cache_requires_every_requested_cost_update(
             "completed_env_steps": np.asarray([completed_env_steps]),
             "completed_updates": np.asarray([7]),
             "target_env_steps": np.asarray([completed_env_steps]),
-            "capacity_scaler": np.asarray(
-                [scale_distnet._capacity_scaler(5)]
+            "capacity_scale": np.asarray(
+                [scale_distnet._capacity_scale(5)]
             ),
             "env_steps_per_sec_process": np.asarray(
                 [process_env_steps_per_second]
@@ -698,7 +701,7 @@ def test_epymarl_entrypoint_forces_the_canonical_dataset(monkeypatch) -> None:
         "HEMS_BATTERY_KWARGS_JSON",
         '{"n_agents": 3, "data_dir": "/tmp/not-the-benchmark-data"}',
     )
-    run_epymarl._merge_env_kwargs("HEMS_BATTERY_KWARGS_JSON")
+    run_epymarl._merge_environment_options("HEMS_BATTERY_KWARGS_JSON")
     kwargs = json.loads(os.environ["HEMS_BATTERY_KWARGS_JSON"])
     assert kwargs == {"n_agents": 3, "data_dir": run_epymarl.DATA_DIR}
 
@@ -713,7 +716,7 @@ def test_distnet_sageflex_fleet_matches_epymarl_battery_parameters(
 
     epymarl_batteries = distnet_discrete_ep._scale_batteries(
         distnet_discrete_ep._tile_batteries(n_agents),
-        distnet_discrete_ep._default_capacity_scaler(n_agents),
+        distnet_discrete_ep._default_capacity_scale(n_agents),
     )
     for agent_config, epymarl_battery in zip(
         run_configs, epymarl_batteries, strict=True
@@ -746,24 +749,24 @@ def test_benchmark_constraint_coefficients_have_one_source_of_truth() -> None:
     )
 
     for name in ("soc_step", "soc_end", "substation"):
-        assert hems_config.constraint_coeffs[name] == BENCHMARK_CONSTRAINT_COEFF
-        assert hems_discrete_ep._CC[name] == BENCHMARK_CONSTRAINT_COEFF
+        assert hems_config.constraint_penalties[name] == BENCHMARK_CONSTRAINT_PENALTY
+        assert hems_discrete_ep._CC[name] == BENCHMARK_CONSTRAINT_PENALTY
     for config in (distnet_config, scale_config):
         assert config.seed == run_benchmark.SEED
         assert config.hidden_dim == run_benchmark.HIDDEN_DIM
         for name in ("soc_step", "soc_end", "voltage"):
-            assert config.constraint_coeffs[name] == BENCHMARK_CONSTRAINT_COEFF
-            assert distnet_discrete_ep._CC[name] == BENCHMARK_CONSTRAINT_COEFF
+            assert config.constraint_penalties[name] == BENCHMARK_CONSTRAINT_PENALTY
+            assert distnet_discrete_ep._CC[name] == BENCHMARK_CONSTRAINT_PENALTY
 
 
 @pytest.mark.parametrize("n_agents", (3, 30, 1000))
 def test_sageflex_hems_network_limits_match_scaled_epymarl(
     n_agents: int,
 ) -> None:
-    env_params = build_hems_env_kwargs(n_agents)["env_params"]
-    assert env_params.capacity_scaler == 1.0
-    assert env_params.substation_cap == pytest.approx(10.0 * n_agents / 3.0)
-    assert env_params.substation_cap_reverse == pytest.approx(
+    environment_parameters = build_hems_environment_options(n_agents)["environment_parameters"]
+    assert environment_parameters.capacity_scale == 1.0
+    assert environment_parameters.substation_import_limit == pytest.approx(10.0 * n_agents / 3.0)
+    assert environment_parameters.substation_export_limit == pytest.approx(
         8.0 * n_agents / 3.0
     )
 
@@ -773,7 +776,7 @@ def test_sageflex_hems_network_limits_match_scaled_epymarl(
         conf_module=None,
         fleet="hems",
     )
-    assert config.env_kwargs["env_params"] == env_params
+    assert config.environment_options["environment_parameters"] == environment_parameters
     assert config.seed == run_benchmark.SEED
     assert config.hidden_dim == run_benchmark.HIDDEN_DIM
 
@@ -926,7 +929,7 @@ def test_scaling_cache_reuses_only_a_valid_partial_timeout(
         target_env_steps=np.asarray(
             [7 * scale_distnet.ENV_STEPS_PER_UPDATE]
         ),
-        capacity_scaler=np.asarray([scale_distnet._capacity_scaler(5)]),
+        capacity_scale=np.asarray([scale_distnet._capacity_scale(5)]),
         env_steps_per_sec_process=np.asarray([env_steps_per_second]),
         agent_steps_per_sec_process=np.asarray([env_steps_per_second * 5]),
         total_time=np.asarray([300.0]),
@@ -1171,14 +1174,14 @@ def test_epymarl_runner_never_reuses_a_previous_sacred_run(
     monkeypatch,
 ) -> None:
     monkeypatch.setattr(module, "EPYMARL_DIR", tmp_path)
-    run_root = (
+    runs_directory = (
         tmp_path
         / "results"
         / "sacred"
         / "ippo_ns"
         / "DistNetBattery-v0"
     )
-    old_run = run_root / "1"
+    old_run = runs_directory / "1"
     old_run.mkdir(parents=True)
     previous_runs = set(
         module._sacred_run_dirs(
@@ -1197,7 +1200,7 @@ def test_epymarl_runner_never_reuses_a_previous_sacred_run(
         is None
     )
 
-    new_run = run_root / "2"
+    new_run = runs_directory / "2"
     new_run.mkdir()
     assert (
         module._find_latest_sacred_run(

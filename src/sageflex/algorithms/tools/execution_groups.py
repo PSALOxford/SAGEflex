@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.algorithms.api import EnvMetadata
+from sageflex.algorithms.api import EnvironmentMetadata
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +63,7 @@ def parameter_group_labels(
 
 
 def _execution_signature(
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
     agent_index: int,
 ) -> tuple[Any, ...]:
     observation_spec = metadata.observation_specs[agent_index]
@@ -78,7 +78,7 @@ def _execution_signature(
 
 
 def build_execution_groups(
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
     labels: tuple[str | None, ...],
 ) -> tuple[ExecutionGroup, ...]:
     """Group exact tensor programs without consulting physical device types."""
@@ -156,7 +156,7 @@ def stack_execution_groups(
     }
 
 
-def group_values_to_agent_dict(
+def unstack_group_values_by_agent(
     values_by_group: Mapping[str, jax.Array],
     groups: tuple[ExecutionGroup, ...],
 ) -> dict[str, jax.Array]:

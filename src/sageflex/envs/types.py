@@ -36,7 +36,7 @@ ProfileValues: TypeAlias = FrozenDict[
 class StepBuffers(NamedTuple):
     """Per-device workspace accumulated before agent aggregation."""
 
-    net_load_contribs: jnp.ndarray  # float32 (D,)
+    net_load_contributions: jnp.ndarray  # float32 (D,)
     actual_power: jnp.ndarray  # float32 (D,), zero for passive devices
     local_raw_cost: jnp.ndarray  # float32 (D,)
     raw_constraints: jnp.ndarray  # float32 (D, K)
@@ -82,7 +82,7 @@ class EnvState:
     t: chex.Array
     soc: chex.Array  # float32 (D,): battery state of charge
     indoor_temp: chex.Array  # float32 (D,): indoor temperature
-    gen_p_prev: chex.Array  # float32 (D,): previous generator power
+    previous_generator_power: chex.Array  # float32 (D,): previous generator power
     profile_values: ProfileValues
     user_state: Any  # fixed-structure experiment-specific PyTree
 
@@ -92,9 +92,9 @@ class StepCosts:
     """Training and physical-unit costs for one environment step."""
 
     normalised_agent: chex.Array  # float32 (A,)
-    original_agent: chex.Array  # float32 (A,)
+    raw_agent: chex.Array  # float32 (A,)
     normalised_global_extra: chex.Array  # float32 scalar
-    original_global_extra: chex.Array  # float32 scalar
+    raw_global_extra: chex.Array  # float32 scalar
 
 
 @struct.dataclass

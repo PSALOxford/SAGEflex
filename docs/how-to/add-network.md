@@ -24,7 +24,7 @@ If the network owns fixed demand, declare its `ProfileRequirement` beside the
 block. `init-data --config` then generates the corresponding CSV/schema
 instructions.
 
-Inject the instance through `env_kwargs["network"]` or construct it in a
+Inject the instance through `environment_options["network"]` or construct it in a
 project-local environment's `build_network`. Validate meter injections with
 `sageflex.envs.tools.validate_meter_injections`.
 

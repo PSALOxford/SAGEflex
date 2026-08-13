@@ -281,14 +281,14 @@ def _validate_output_specs(
     costs = time_step_specs.costs
     if not isinstance(costs, StepCosts):
         raise EnvInterfaceError("time_step_spec.costs must be StepCosts.")
-    for field_name in ("normalised_agent", "original_agent"):
+    for field_name in ("normalised_agent", "raw_agent"):
         _require_array_spec(
             getattr(costs, field_name),
             f"time_step_spec.costs.{field_name}",
             shape=(env.num_agents,),
             dtype=np.float32,
         )
-    for field_name in ("normalised_global_extra", "original_global_extra"):
+    for field_name in ("normalised_global_extra", "raw_global_extra"):
         _require_array_spec(
             getattr(costs, field_name),
             f"time_step_spec.costs.{field_name}",

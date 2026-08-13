@@ -18,16 +18,16 @@ def run_sageflex_learner(
     """Compile once, then time every configured learner update.
 
     The returned metric arrays have shape ``(U,)`` and dtype ``float32``,
-    where ``U`` is ``learner.num_updates``. Compilation consumes a temporary
-    batch, then restores the exact scenario schedule used by timed training.
+    where ``U`` is ``learner.total_updates``. Compilation consumes a temporary
+    batch, then restores the exact episode schedule used by timed training.
     """
     with build_experiment(config, purpose="training") as runtime:
         learner = runtime.learner
         if learner is None:
             raise RuntimeError("A training runtime must provide a learner.")
 
-        learner_state = learner.init(jax.random.PRNGKey(config.seed))
-        iterator = runtime.scenarios.batches(
+        learner_state = learner.initialize(jax.random.PRNGKey(config.seed))
+        iterator = runtime.episode_provider.batches(
             split="train",
             batch_size=config.num_parallel_envs,
             seed=config.seed,
@@ -36,28 +36,30 @@ def run_sageflex_learner(
         )
 
         snapshot = iterator.snapshot()
-        warmup_batch = next(iterator)
+        compilation_batch = next(iterator)
         started = time.perf_counter()
-        warmup_state, warmup_metrics = learner.learn_chunk(
+        compiled_state, compilation_metrics = learner.update(
             learner_state,
-            warmup_batch.profiles,
+            compilation_batch.profiles,
         )
-        jax.device_get((warmup_state, warmup_metrics.values))
+        jax.device_get((compiled_state, compilation_metrics.metric_values))
         jit_seconds = time.perf_counter() - started
-        del warmup_state, warmup_metrics, warmup_batch
+        del compiled_state, compilation_metrics, compilation_batch
         iterator.close()
 
-        iterator = runtime.scenarios.restore_batches(snapshot)
+        iterator = runtime.episode_provider.restore_batches(snapshot)
         metric_rows: list[jax.Array] = []
         started = time.perf_counter()
         try:
-            for _ in range(learner.num_updates):
-                batch = next(iterator)
-                learner_state, metrics = learner.learn_chunk(
+            for _ in range(learner.total_updates):
+                episode_batch = next(iterator)
+                learner_state, training_metrics = learner.update(
                     learner_state,
-                    batch.profiles,
+                    episode_batch.profiles,
                 )
-                metric_rows.append(metrics.values)  # float32 (M,)
+                metric_rows.append(
+                    training_metrics.metric_values
+                )  # float32 (M,)
 
             # One transfer keeps host synchronization outside the update loop.
             metric_matrix = np.asarray(
@@ -76,5 +78,5 @@ def run_sageflex_learner(
             history,
             jit_seconds,
             train_seconds,
-            len(runtime.metadata.agent_names),
+            len(runtime.environment_metadata.agent_names),
         )

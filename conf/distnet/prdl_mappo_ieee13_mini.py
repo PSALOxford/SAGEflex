@@ -1,7 +1,7 @@
 """Compact prdl-mappo config for three heterogeneous IEEE13 agents."""
 
 from sageflex.envs import DistNetEnv
-from sageflex.envs.distnet_env import EnvParams
+from sageflex.envs.distnet_env import EnvironmentParameters
 
 
 enable_voltage_penalty = False
@@ -14,13 +14,13 @@ config = dict(
     environment=DistNetEnv,
     network_name="ieee13",
     action_type="continuous",
-    action_nbins=5,
+    discrete_action_bins=5,
     seed=42,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
     hours=24,
     dt=0.25,
-    profile_data={
+    profile_assignments={
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "shared",
@@ -31,14 +31,14 @@ config = dict(
     },
     learning_rate=5e-4,
     num_parallel_envs=10,
-    num_dual_iterations=10,
-    primal_steps_per_dual=10,
+    dual_updates=10,
+    policy_updates_per_dual_update=10,
     ppo_epochs=80,
     num_minibatches=1,
-    validation_every_chunks=1,
-    validation_prop=2 / 8,
-    test_prop=2 / 8,
-    constraint_lrs={
+    validation_interval_chunks=1,
+    validation_fraction=2 / 8,
+    test_fraction=2 / 8,
+    dual_learning_rates={
         "soc_step": 150.0,
         "soc_end": 150.0,
         "temp_step": 150.0,
@@ -48,13 +48,13 @@ config = dict(
     },
     gamma=0.9999,
     gae_lambda=0.95,
-    clip_eps=0.2,
-    ent_coef=0.003,
-    vf_coef=0.25,
-    max_grad_norm=0.5,
-    init_log_std=0.0,
-    env_kwargs={
-        "env_params": EnvParams(
+    clip_epsilon=0.2,
+    entropy_coefficient=0.003,
+    value_loss_coefficient=0.25,
+    max_gradient_norm=0.5,
+    initial_log_std=0.0,
+    environment_options={
+        "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
             distribution_pf_mode="forward",
         ),

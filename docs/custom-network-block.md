@@ -32,12 +32,12 @@ inferring from implementation details.
 ## Built-in distribution experiment choices
 
 The built-in distribution environments keep case loading and the numerical
-path in their explicit `EnvParams`:
+path in their explicit `EnvironmentParameters`:
 
 ```python
-from sageflex.envs.distnet_env import EnvParams
+from sageflex.envs.distnet_env import EnvironmentParameters
 
-env_params = EnvParams(
+environment_parameters = EnvironmentParameters(
     feeder_base_load_scale=0.2,
     distribution_pf_mode="forward",
 )
@@ -45,7 +45,7 @@ env_params = EnvParams(
 
 `feeder_base_load_scale` is a finite non-negative multiplier on the feeder
 case's fixed base injections. It does not scale agent devices; the separate
-`capacity_scaler` does that. `distribution_pf_mode` is exactly `"forward"`,
+`capacity_scale` does that. `distribution_pf_mode` is exactly `"forward"`,
 `"implicit_bicgstab"`, or `"unrolled"`. Training and evaluation use the same
 configured mode. The differentiable modes expose derivative implementations
 but do not give DistNet or TransDistNet a differentiability certificate.
@@ -101,8 +101,10 @@ class LossyCopperNetwork:
     meter_to_bus: jnp.ndarray  # int32 (A,)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
     loss_fraction: float = struct.field(pytree_node=False, default=0.05)
-    substation_cap_kW: float = struct.field(pytree_node=False, default=10.0)
-    substation_reverse_cap_kW: float = struct.field(
+    substation_import_limit_kW: float = struct.field(
+        pytree_node=False, default=10.0
+    )
+    substation_export_limit_kW: float = struct.field(
         pytree_node=False, default=8.0
     )
 
@@ -194,7 +196,7 @@ network load targets. `sageflex init-data --config ...` reads that schema to
 generate its CSV template; the runtime checks that the provider and installed
 network name exactly the same targets.
 
-When a config passes a custom block as `env_kwargs["network"]`, data setup,
+When a config passes a custom block as `environment_options["network"]`, data setup,
 verification, sweep preflight, and runtime construction all read that exact
 instance's `profile_requirements`. They do not infer its columns from
 an environment label or require a CLI registration entry.

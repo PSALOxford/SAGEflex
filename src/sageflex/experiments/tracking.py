@@ -49,7 +49,7 @@ DEFAULT_UPLOAD_POLICY = {
 }
 
 
-class TrackingSink(Protocol):
+class ExperimentTracker(Protocol):
     """Small experiment-shell boundary shared by all tracking modes."""
 
     mode: TrackingMode
@@ -77,7 +77,7 @@ class TrackingSink(Protocol):
 
 
 @dataclass(frozen=True, slots=True)
-class DisabledTrackingSink:
+class DisabledExperimentTracker:
     """A real no-op: constructing or using it never imports W&B."""
 
     mode: TrackingMode = "disabled"
@@ -109,7 +109,7 @@ class DisabledTrackingSink:
 
 
 @dataclass(slots=True)
-class WandbTrackingSink:
+class WandbExperimentTracker:
     """Mirror small records after they have been persisted locally."""
 
     mode: TrackingMode
@@ -275,7 +275,7 @@ class WandbTrackingSink:
             _write_state(self.run_directory, state)
 
 
-def create_tracking_sink(
+def create_experiment_tracker(
     run_directory: str | Path,
     *,
     mode: TrackingMode,
@@ -286,7 +286,7 @@ def create_tracking_sink(
     resolved_config: Mapping[str, Any],
     wandb_module: Any | None = None,
     environ: Mapping[str, str] | None = None,
-) -> TrackingSink:
+) -> ExperimentTracker:
     """Create one explicit tracking mode without changing local authority.
 
     ``local_run_id=None`` allocates an execution ID for a fresh run directory
@@ -339,7 +339,7 @@ def create_tracking_sink(
         )
         _write_state(directory, state)
     if mode == "disabled":
-        return DisabledTrackingSink()
+        return DisabledExperimentTracker()
 
     wandb = _require_wandb(wandb_module)
     environment_variables = os.environ if environ is None else environ
@@ -392,7 +392,7 @@ def create_tracking_sink(
         state["remote_run_id"] = recorded_remote_run_id
     _refresh_pending_sync(state)
     _write_state(directory, state)
-    return WandbTrackingSink(mode=mode, run_directory=directory, run=run)
+    return WandbExperimentTracker(mode=mode, run_directory=directory, run=run)
 
 
 def sync_wandb(
@@ -788,11 +788,11 @@ def _read_local_events(directory: Path) -> tuple[dict[str, Any], ...]:
     path = directory / TRACKING_EVENTS_FILE
     if not path.exists():
         return ()
-    data = path.read_bytes()
-    complete_length = data.rfind(b"\n") + 1
+    event_bytes = path.read_bytes()
+    complete_length = event_bytes.rfind(b"\n") + 1
     events = []
     for line_number, line in enumerate(
-        data[:complete_length].splitlines(), start=1
+        event_bytes[:complete_length].splitlines(), start=1
     ):
         try:
             decoded = json.loads(line, parse_constant=_reject_json_constant)

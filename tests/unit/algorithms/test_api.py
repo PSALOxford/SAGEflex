@@ -11,14 +11,14 @@ import pytest
 from sageflex.algorithms import api as algorithm_api
 from sageflex.algorithms.api import (
     AlgorithmCapabilities,
-    ControllerContext,
+    PolicyEpisodeContext,
     DifferentiabilityRequirements,
-    EnvMetadata,
+    EnvironmentMetadata,
     PolicyArtifact,
-    PolicyInfo,
-    TrainMetrics,
+    PolicyDiagnostics,
+    TrainingMetrics,
     align_constraint_weights,
-    build_env_metadata,
+    build_environment_metadata,
     validate_capabilities,
 )
 from sageflex.envs.tools.differentiability import (
@@ -32,8 +32,8 @@ STANDARD_CAPABILITIES = AlgorithmCapabilities(
     action_types=("continuous", "discrete"),
     observation_rank=1,
     action_rank=1,
-    homogeneous_observations=True,
-    homogeneous_actions=True,
+    requires_homogeneous_observations=True,
+    requires_homogeneous_actions=True,
 )
 
 
@@ -41,19 +41,19 @@ def test_constraint_weights_are_exact_finite_and_non_negative() -> None:
     assert align_constraint_weights(
         {"soc": 2.0},
         ("soc", "temp"),
-        field_name="constraint_coeffs",
+        field_name="constraint_penalties",
     ) == (2.0, 0.0)
-    with pytest.raises(ValueError, match="Unknown constraint_coeffs"):
+    with pytest.raises(ValueError, match="Unknown constraint_penalties"):
         align_constraint_weights(
             {"typo": 1.0},
             ("soc",),
-            field_name="constraint_coeffs",
+            field_name="constraint_penalties",
         )
     with pytest.raises(ValueError, match="finite and non-negative"):
         align_constraint_weights(
             {"soc": np.nan},
             ("soc",),
-            field_name="constraint_coeffs",
+            field_name="constraint_penalties",
         )
 
 
@@ -65,7 +65,7 @@ def _metadata(
     action_dtypes: tuple[np.dtype, ...] | None = None,
     action_cardinalities: tuple[tuple[int, ...], ...] | None = None,
     differentiability=DISTNET_V0_DIFFERENTIABILITY,
-) -> EnvMetadata:
+) -> EnvironmentMetadata:
     names = tuple(f"agent_{index}" for index in range(len(action_shapes)))
     if action_dtypes is None:
         dtype = np.float32 if action_type == "continuous" else np.int32
@@ -79,7 +79,7 @@ def _metadata(
                 for shape in action_shapes
             )
         )
-    return EnvMetadata(
+    return EnvironmentMetadata(
         environment_name="example",
         network_name="example_network",
         agent_names=names,
@@ -133,10 +133,10 @@ class _MetadataEnv:
         )
 
 
-def test_build_env_metadata_preserves_agent_order_and_exact_specs(monkeypatch):
+def test_build_environment_metadata_preserves_agent_order_and_exact_specs(monkeypatch):
     monkeypatch.setattr(algorithm_api, "validate_env", lambda env: None)
 
-    metadata = build_env_metadata(_MetadataEnv())
+    metadata = build_environment_metadata(_MetadataEnv())
 
     assert metadata.agent_names == ("home_0", "home_1")
     assert tuple(spec.shape for spec in metadata.observation_specs) == (
@@ -148,7 +148,7 @@ def test_build_env_metadata_preserves_agent_order_and_exact_specs(monkeypatch):
     assert metadata.global_observation_spec.shape == (7,)
 
 
-def test_build_env_metadata_records_discrete_cardinalities(monkeypatch):
+def test_build_environment_metadata_records_discrete_cardinalities(monkeypatch):
     monkeypatch.setattr(algorithm_api, "validate_env", lambda env: None)
     env = _MetadataEnv()
     env.action_type = "discrete"
@@ -163,7 +163,7 @@ def test_build_env_metadata_records_discrete_cardinalities(monkeypatch):
         "home_1": ArraySpec((2,), np.dtype(np.int32)),
     }
 
-    metadata = build_env_metadata(env)
+    metadata = build_environment_metadata(env)
 
     assert metadata.action_cardinalities == ((5,), (3, 7))
 
@@ -244,7 +244,7 @@ def test_scalar_discrete_metadata_reaches_capability_validation(
         name: ArraySpec((), np.dtype(np.int32)) for name in env.agents
     }
 
-    metadata = build_env_metadata(env)
+    metadata = build_environment_metadata(env)
     capabilities = replace(
         STANDARD_CAPABILITIES,
         max_discrete_action_components=1,
@@ -327,35 +327,47 @@ def test_unknown_parameter_derivative_is_reported_exactly() -> None:
         )
 
 
-def test_context_policy_info_and_metrics_are_small_jittable_pytrees() -> None:
-    context = ControllerContext(
+def test_context_policy_diagnostics_and_metrics_are_small_jittable_pytrees() -> None:
+    context = PolicyEpisodeContext(
         episode_index=jnp.asarray([2, 3], dtype=jnp.int32),
-        source_episode_id=jnp.asarray([10, 11], dtype=jnp.int32),
+        source_block_id=jnp.asarray([10, 11], dtype=jnp.int32),
     )
-    info = PolicyInfo(values=jnp.ones((2, 1), dtype=jnp.float32))
-    metrics = TrainMetrics(values=jnp.asarray([1.0, 3.0], dtype=jnp.float32))
+    diagnostics = PolicyDiagnostics(
+        agent_diagnostics=jnp.ones((2, 1), dtype=jnp.float32)
+    )
+    metrics = TrainingMetrics(
+        metric_values=jnp.asarray([1.0, 3.0], dtype=jnp.float32)
+    )
 
     next_context, next_info, next_metrics = jax.jit(
-        lambda ctx, policy_info, train_metrics: (
+        lambda ctx, policy_diagnostics, train_metrics: (
             ctx.replace(episode_index=ctx.episode_index + 1),
-            policy_info.replace(values=policy_info.values * 2.0),
-            train_metrics.replace(values=train_metrics.values + 1.0),
+            policy_diagnostics.replace(
+                agent_diagnostics=(
+                    policy_diagnostics.agent_diagnostics * 2.0
+                )
+            ),
+            train_metrics.replace(
+                metric_values=train_metrics.metric_values + 1.0
+            ),
         )
-    )(context, info, metrics)
+    )(context, diagnostics, metrics)
 
     np.testing.assert_array_equal(next_context.episode_index, [3, 4])
-    np.testing.assert_array_equal(next_info.values, [[2.0], [2.0]])
-    np.testing.assert_array_equal(next_metrics.values, [2.0, 4.0])
+    np.testing.assert_array_equal(
+        next_info.agent_diagnostics, [[2.0], [2.0]]
+    )
+    np.testing.assert_array_equal(next_metrics.metric_values, [2.0, 4.0])
 
 
 def test_policy_artifact_is_frozen_and_requires_saved_parameters() -> None:
     artifact = PolicyArtifact(
         algorithm="ippo",
-        payload=b"parameters",
+        parameter_bytes=b"parameters",
         policy_config=("hidden_dim", 64),
     )
     with pytest.raises(FrozenInstanceError):
-        artifact.payload = b""
+        artifact.parameter_bytes = b""
 
     with pytest.raises(ValueError, match="parameter bytes"):
-        PolicyArtifact(algorithm="ippo", payload=b"", policy_config=())
+        PolicyArtifact(algorithm="ippo", parameter_bytes=b"", policy_config=())

@@ -43,13 +43,13 @@ class BlockProfiledLoad:
         *,
         dt: float,
         episode_length: int,
-        capacity_scaler: float,
+        capacity_scale: float,
         default_action_type: str,
     ) -> Self:
         del dt, episode_length, default_action_type
         return cls(
             rated_power_kW=jnp.asarray(
-                float(config["rated_power_kW"]) * capacity_scaler,
+                float(config["rated_power_kW"]) * capacity_scale,
                 dtype=jnp.float32,
             )
         )
@@ -77,12 +77,12 @@ class BlockProfiledLoad:
     def observe(
         self,
         global_state: Any,
-        device_idx: int,
+        device_index: int,
         remaining_steps: Any,
         profile_values: Mapping[str, jax.Array],
     ) -> tuple[jax.Array, jax.Array]:
         del remaining_steps
-        previous_power = global_state.gen_p_prev[device_idx]
+        previous_power = global_state.previous_generator_power[device_index]
         resource = previous_power / (self.rated_power_kW + 1e-5)
         urgency = 1.0 - profile_values["availability"]
         return resource.astype(jnp.float32), urgency.astype(jnp.float32)
@@ -91,7 +91,7 @@ class BlockProfiledLoad:
         self,
         global_state: Any,
         raw_action: jax.Array,
-        device_idx: int,
+        device_index: int,
         profile_values: Mapping[str, jax.Array],
     ) -> BlockStepResult:
         del global_state
@@ -125,13 +125,13 @@ class BlockProfiledLoadWithAuxiliaryDemand(BlockProfiledLoad):
         self,
         global_state: Any,
         raw_action: jax.Array,
-        device_idx: int,
+        device_index: int,
         profile_values: Mapping[str, jax.Array],
     ) -> BlockStepResult:
         result = super().step(
             global_state,
             raw_action,
-            device_idx,
+            device_index,
             profile_values,
         )
         auxiliary_demand = jnp.asarray(0.5, dtype=jnp.float32)
@@ -142,9 +142,9 @@ class BlockProfiledLoadWithAuxiliaryDemand(BlockProfiledLoad):
 
 PROFILED_LOAD_SPEC = DeviceSpec(
     type_name="profiled_load",
-    block_cls=BlockProfiledLoad,
+    block_class=BlockProfiledLoad,
     controllable=True,
-    state_field="gen_p_prev",
+    state_field="previous_generator_power",
     constraints=(),
     type_code=99,
     q_over_p=0.0,
@@ -163,7 +163,7 @@ PROFILED_LOAD_SPEC = DeviceSpec(
 
 PROFILED_LOAD_WITH_AUX_SPEC = replace(
     PROFILED_LOAD_SPEC,
-    block_cls=BlockProfiledLoadWithAuxiliaryDemand,
+    block_class=BlockProfiledLoadWithAuxiliaryDemand,
 )
 
 
@@ -192,9 +192,9 @@ def _write_dataset(
     )
     config = SimpleNamespace(
         data_path="profiles",
-        source_path=str(root / "config.py"),
+        config_source_path=str(root / "config.py"),
         environment=HEMS,
-        env_kwargs={"env_logic": env_logic},
+        environment_options={"env_logic": env_logic},
     )
     answers = ["2", "60", "2", "yes"]
     if not include_carbon:
@@ -279,10 +279,10 @@ def test_profile_backed_device_changes_physics_without_core_edits(
             agent_configs,
             device_specs,
         ),
-        profile_data=_write_dataset(tmp_path, env_logic=env_logic),
+        profile_assignments=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
         num_parallel_envs=1,
-        test_prop=0.0,
+        test_fraction=0.0,
         data_storage="memory",
     )
     try:
@@ -315,7 +315,7 @@ def test_profile_backed_device_changes_physics_without_core_edits(
 
         # The current 0.25 availability caps a 4 kW request at exactly 1 kW.
         assert float(telemetry["device_action_power_kW"][0]) == 1.0
-        assert float(next_state.gen_p_prev[0]) == 1.0
+        assert float(next_state.previous_generator_power[0]) == 1.0
         assert float(
             next_state.profile_values["profiled_load"]["availability"][0]
         ) == 0.5
@@ -344,10 +344,10 @@ def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
             agent_configs,
             device_specs,
         ),
-        profile_data=_write_dataset(tmp_path, env_logic=env_logic),
+        profile_assignments=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
         num_parallel_envs=1,
-        test_prop=0.0,
+        test_fraction=0.0,
         data_storage="memory",
     )
     try:
@@ -393,14 +393,14 @@ def test_env_logic_agent_schema_reaches_provider_state_and_observation(
             env_logic.device_specs,
             env_logic.agent_spec,
         ),
-        profile_data=_write_dataset(
+        profile_assignments=_write_dataset(
             tmp_path,
             env_logic=env_logic,
             include_carbon=True,
         ),
         episode_length=2,
         num_parallel_envs=1,
-        test_prop=0.0,
+        test_fraction=0.0,
         data_storage="memory",
     )
     try:
@@ -411,7 +411,7 @@ def test_env_logic_agent_schema_reaches_provider_state_and_observation(
             episode_provider=provider,
             env_logic=env_logic,
         )
-        episode = provider.get_episode(0, split="train")
+        episode = provider.get_episode_profiles(0, split="train")
         episode_step = jax.tree.map(lambda values: values[:, 0], episode)
         state, time_step = env.reset(jax.random.PRNGKey(0), episode_step)
 
@@ -461,10 +461,10 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
             env_logic.device_specs,
             env_logic.agent_spec,
         ),
-        profile_data=_write_dataset(tmp_path, env_logic=env_logic),
+        profile_assignments=_write_dataset(tmp_path, env_logic=env_logic),
         episode_length=2,
         num_parallel_envs=1,
-        test_prop=0.5,
+        test_fraction=0.5,
         data_storage="memory",
     )
     try:
@@ -484,7 +484,7 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
             env,
             full_action,
             jax.random.PRNGKey(0),
-            data_idx=0,
+            episode_index=0,
         )
         device_net_load = rollout.telemetry["device_net_load_kW"]
         device_action_power = rollout.telemetry["device_action_power_kW"]

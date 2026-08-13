@@ -12,15 +12,15 @@ if TUTORIAL_MODE == "full":
     hours = 24
     dt = 0.25
     num_parallel_envs = 4
-    num_updates = 8
-    chunk_updates = 4
+    total_updates = 8
+    updates_per_chunk = 4
     ppo_epochs = 4
 elif TUTORIAL_MODE == "ci":
     hours = 2
     dt = 0.25
     num_parallel_envs = 1
-    num_updates = 1
-    chunk_updates = 1
+    total_updates = 1
+    updates_per_chunk = 1
     ppo_epochs = 1
 else:
     raise ValueError("SAGEFLEX_TUTORIAL_MODE must be exactly 'full' or 'ci'.")
@@ -43,15 +43,15 @@ config = dict(
     environment=HEMS,
     network_name="hems",
     action_type="discrete",
-    action_nbins=5,
+    discrete_action_bins=5,
     seed=3,
-    split_seed=42,
+    training_episode_order_seed=42,
     evaluation_seed=12345,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
     hours=hours,
     dt=dt,
-    profile_data={
+    profile_assignments={
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "shared",
@@ -62,16 +62,16 @@ config = dict(
     },
     learning_rate=3e-4,
     num_parallel_envs=num_parallel_envs,
-    num_envstep_per_update=episode_steps,
-    num_primal_steps=num_updates,
+    rollout_steps=episode_steps,
+    training_updates=total_updates,
     ppo_epochs=ppo_epochs,
     num_minibatches=1,
-    chunk_updates=chunk_updates,
-    checkpoint_every_chunks=1,
-    validation_every_chunks=1,
-    test_prop=0.25,
-    validation_prop=0.25,
-    constraint_coeffs={
+    updates_per_chunk=updates_per_chunk,
+    checkpoint_interval_chunks=1,
+    validation_interval_chunks=1,
+    test_fraction=0.25,
+    validation_fraction=0.25,
+    constraint_penalties={
         "soc_step": 50.0,
         "soc_end": 50.0,
         "temp_step": 50.0,
@@ -81,14 +81,14 @@ config = dict(
     },
     gamma=0.9999,
     gae_lambda=0.95,
-    clip_eps=0.2,
-    ent_coef=0.002,
-    vf_coef=0.25,
-    max_grad_norm=0.5,
-    init_log_std=0.0,
+    clip_epsilon=0.2,
+    entropy_coefficient=0.002,
+    value_loss_coefficient=0.25,
+    max_gradient_norm=0.5,
+    initial_log_std=0.0,
     activation="tanh",
     hidden_dim=16,
-    anneal_lr=False,
+    anneal_learning_rate=False,
     tracking_mode=TRACKING_MODE,
     tracking_entity=tracking_entity,
     tracking_project="sageflex-tutorial",

@@ -13,13 +13,18 @@ def load_config(config_path: str | PathLike[str]) -> Any:
     return _load_config(config_path)
 
 
-def make_env(config: Any, *, mode: str, episode_provider: Any) -> Any:
+def build_environment(
+    config: Any,
+    *,
+    data_split: str,
+    episode_provider: Any,
+) -> Any:
     """Build one configured environment for training or evaluation."""
-    from sageflex.envs.tools.construction import make_env as _make_env
+    from sageflex.envs.tools.construction import build_environment as _build_environment
 
-    return _make_env(
+    return _build_environment(
         config,
-        mode=mode,
+        data_split=data_split,
         episode_provider=episode_provider,
     )
 
@@ -53,7 +58,7 @@ def train(
 
 
 def evaluate(
-    run_dir: str | PathLike[str],
+    run_directory: str | PathLike[str],
     *,
     evaluation_seeds: tuple[int, ...] | None = None,
     mode: str = "independent",
@@ -65,7 +70,7 @@ def evaluate(
     from sageflex.experiments.evaluation import run_evaluation
 
     return run_evaluation(
-        run_dir,
+        run_directory,
         evaluation_seeds=evaluation_seeds,
         mode=mode,
         deterministic=deterministic,
@@ -75,7 +80,7 @@ def evaluate(
 
 
 def plot_dispatch(
-    run_dir: str | PathLike[str],
+    run_directory: str | PathLike[str],
     *,
     evaluation_seed: int | None = None,
     episode_index: int = 0,
@@ -86,7 +91,7 @@ def plot_dispatch(
     from sageflex.experiments.dispatch import plot_dispatch as _plot_dispatch
 
     return _plot_dispatch(
-        run_dir,
+        run_directory,
         evaluation_seed=evaluation_seed,
         episode_index=episode_index,
         output_path=output_path,

@@ -74,7 +74,7 @@ def calc_mismatch(
 
 
 def _solve_linear_system_jvp_gmres(
-    jvp_fn,
+    jvp_function,
     mismatch,
     tol,
     atol,
@@ -97,7 +97,7 @@ def _solve_linear_system_jvp_gmres(
 
     tol_k = jnp.maximum(jnp.minimum(0.01, jnp.linalg.norm(mismatch, ord=jnp.inf)), tol)
     dx, _ = jax.scipy.sparse.linalg.gmres(
-        jvp_fn,
+        jvp_function,
         mismatch,
         tol=tol_k,
         atol=atol,
@@ -206,8 +206,8 @@ class TransmissionNRSparse:
         self._batch_vmap_jit = jax.jit(self._batch_solve_vmap_impl, static_argnums=(2,))
 
     def _single_solve_impl(self, p_inj, q_inj, num_iterations, damping):
-        def step_fn(x_free, _):
-            def mismatch_fn(x_state):
+        def step_function(x_free, _):
+            def mismatch_function(x_state):
                 return calc_mismatch(
                     x_state,
                     self.V_mag_base,
@@ -220,11 +220,11 @@ class TransmissionNRSparse:
                     self.q_idx,
                 )
 
-            mismatch, jvp_fn = jax.linearize(mismatch_fn, x_free)
+            mismatch, jvp_function = jax.linearize(mismatch_function, x_free)
             v_pq = x_free[self.n_p :]
             v_full = self.V_mag_base.at[self.q_idx].set(v_pq)
             dx = _solve_linear_system_jvp_gmres(
-                jvp_fn,
+                jvp_function,
                 mismatch,
                 self.gmres_tol,
                 self.gmres_atol,
@@ -239,7 +239,7 @@ class TransmissionNRSparse:
             )
             return x_free - damping * dx, jnp.max(jnp.abs(mismatch))
 
-        return jax.lax.scan(step_fn, self.x_free_init, None, length=num_iterations)
+        return jax.lax.scan(step_function, self.x_free_init, None, length=num_iterations)
 
     def _batch_solve_map_impl(self, P_inj_batch, Q_inj_batch, num_iterations, damping):
         return jax.lax.map(
@@ -434,8 +434,10 @@ def _build_ybus(base_mva: float, bus: np.ndarray, branch: np.ndarray):
     t = branch[:, 1].astype(np.int32) - 1
     rows = np.concatenate([f, f, t, t])
     cols = np.concatenate([f, t, f, t])
-    data = np.concatenate([yff, yft, ytf, ytt])
-    ybus = sp.coo_matrix((data, (rows, cols)), shape=(n_bus, n_bus)).tocsr()
+    admittance_values = np.concatenate([yff, yft, ytf, ytt])
+    ybus = sp.coo_matrix(
+        (admittance_values, (rows, cols)), shape=(n_bus, n_bus)
+    ).tocsr()
     ybus = ybus + sp.diags((bus[:, 4] + 1j * bus[:, 5]) / base_mva, format="csr")
     ybus.sum_duplicates()
     return ybus, f, t, yff, yft, ytf, ytt
@@ -489,7 +491,11 @@ def load_transmission_case(case_name: str = "case14") -> TransmissionCase:
     )
 
 
-def _resolve_case_bus_idx(case: TransmissionCase, connection_bus: int, case_name: str) -> int:
+def _resolve_case_bus_index(
+    case: TransmissionCase,
+    connection_bus: int,
+    case_name: str,
+) -> int:
     """Return the row index for a case bus id."""
     bus_id = int(connection_bus)
     bus_ids = case.bus[:, 0].astype(np.int32)
@@ -505,22 +511,26 @@ def _resolve_case_bus_idx(case: TransmissionCase, connection_bus: int, case_name
 
 def make_pv_connection_case(case_name: str, connection_bus: int) -> TransmissionCase:
     case = load_transmission_case(case_name)
-    connection_bus_idx = _resolve_case_bus_idx(case, connection_bus, case_name)
-    if connection_bus_idx in set(int(i) for i in case.slack_idx):
+    connection_bus_index = _resolve_case_bus_index(
+        case, connection_bus, case_name
+    )
+    if connection_bus_index in set(int(i) for i in case.slack_idx):
         raise ValueError("The hierarchical connection bus cannot be the slack bus.")
-    load_mw = float(case.bus[connection_bus_idx, 2])
-    load_mvar = float(case.bus[connection_bus_idx, 3])
+    load_mw = float(case.bus[connection_bus_index, 2])
+    load_mvar = float(case.bus[connection_bus_index, 3])
     if abs(load_mw) <= 1e-9 and abs(load_mvar) <= 1e-9:
         raise ValueError(
             f"connection_bus={connection_bus} has no fixed load in {case_name}; choose an existing load bus."
         )
 
     pv_idx = np.unique(
-        np.concatenate([case.pv_idx, np.array([connection_bus_idx], dtype=np.int32)])
+        np.concatenate(
+            [case.pv_idx, np.array([connection_bus_index], dtype=np.int32)]
+        )
     ).astype(np.int32)
-    pq_idx = case.pq_idx[case.pq_idx != connection_bus_idx].astype(np.int32)
+    pq_idx = case.pq_idx[case.pq_idx != connection_bus_index].astype(np.int32)
     v_mag_init = case.v_mag_init.copy()
-    v_mag_init[connection_bus_idx] = case.bus[connection_bus_idx, 7]
+    v_mag_init[connection_bus_index] = case.bus[connection_bus_index, 7]
     return TransmissionCase(
         **{
             **case.__dict__,

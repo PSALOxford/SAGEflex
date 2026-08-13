@@ -17,18 +17,18 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.algorithms.api import Learner, TrackingMetrics, TrainResult
-from sageflex.data.providers import ScenarioIterator
+from sageflex.algorithms.api import Learner, MetricsToTrack, TrainingResult
+from sageflex.data.providers import EpisodeBatchIterator
 from sageflex.utils.config_loader import load_config
 
 from .artifacts import (
-    CheckpointEnvelope,
+    CheckpointRecord,
     DatasetProvenance,
     MetricRecord,
     NormalizationProvenance,
     RunBundle,
     RunnerCounters,
-    ScenarioState,
+    EpisodeScheduleState,
     SeedRecord,
     SourceProvenance,
     append_metric,
@@ -52,14 +52,14 @@ from .provenance import (
     lockfile_record,
     normalization_provenance,
     resolved_config_document,
-    runtime_callables,
+    collect_runtime_callables,
     shape_document,
 )
 from .runtime import ExperimentRuntime, build_experiment
 from .tracking import (
-    TrackingSink,
+    ExperimentTracker,
     _recorded_evaluation_events,
-    create_tracking_sink,
+    create_experiment_tracker,
 )
 
 
@@ -82,7 +82,7 @@ class _RunDocuments:
 class _ValidationSelection:
     """Regime-aware validation evidence for one training step."""
 
-    constraint_regime: str
+    constraint_mode: str
     step: int
     episode_return_mean: float | None
     economic_cost_mean: float
@@ -99,7 +99,7 @@ def run_training(
     sweep_id: str | None = None,
     output_directory: str | Path | None = None,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
-) -> TrainResult:
+) -> TrainingResult:
     """Train one experiment into a versioned run directory, without globals."""
     config_path = _verified_config_path(config, config_path)
     return _run_training_with_verified_config(
@@ -120,7 +120,7 @@ def _run_training_with_verified_config(
     sweep_id: str | None = None,
     output_directory: str | Path | None = None,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
-) -> TrainResult:
+) -> TrainingResult:
     """Train a config whose source has already been verified by the caller."""
     if resume_from is not None and output_directory is not None:
         if Path(resume_from).resolve() != Path(output_directory).resolve():
@@ -150,23 +150,23 @@ def _run_training_with_verified_config(
     ) as runtime:
         learner = runtime.learner
         assert learner is not None
-        print(runtime.scenarios.assignment_summary)
+        print(runtime.episode_provider.assignment_summary)
         print(
             "Episode data: Grain | "
-            f"cache={'hit' if runtime.scenarios.profile_cache_hit else 'built'} | "
-            f"storage={runtime.scenarios.data_storage} | "
-            f"host={runtime.scenarios.compact_bytes / (1024**2):.2f} MiB | "
+            f"cache={'hit' if runtime.episode_provider.profile_cache_hit else 'built'} | "
+            f"storage={runtime.episode_provider.data_storage} | "
+            f"host={runtime.episode_provider.compact_bytes / (1024**2):.2f} MiB | "
             "batch="
-            f"{runtime.scenarios.episode_batch_bytes / (1024**2):.2f} MiB"
+            f"{runtime.episode_provider.episode_batch_bytes / (1024**2):.2f} MiB"
         )
-        _print_numerical_precision(runtime.env.network)
+        _print_numerical_precision(runtime.environment.network)
 
         documents = _build_run_documents(runtime)
-        learner_state = learner.init(jax.random.PRNGKey(config.seed))
-        iterator = runtime.scenarios.batches(
+        learner_state = learner.initialize(jax.random.PRNGKey(config.seed))
+        iterator = runtime.episode_provider.batches(
             split="train",
             batch_size=config.num_parallel_envs,
-            seed=config.split_seed,
+            seed=config.training_episode_order_seed,
             shuffle=True,
             repeat=True,
         )
@@ -195,7 +195,7 @@ def _run_training_with_verified_config(
                 previous_details.get("end_to_end_training_seconds", 0.0)
             )
             current_identity = build_run_identity(
-                runtime.resolved.algorithm.name,
+                runtime.resolved.algorithm_definition.name,
                 documents.environment,
                 documents.shapes,
                 documents.normalization,
@@ -216,8 +216,8 @@ def _run_training_with_verified_config(
             sample_count = restored.runner.sample_count
             chunk_count = restored.runner.chunk_count
             iterator.close()
-            iterator = runtime.scenarios.restore_batches(
-                restored.scenario.to_snapshot()
+            iterator = runtime.episode_provider.restore_batches(
+                restored.episode_schedule.to_snapshot()
             )
             metrics_path = bundle.path / "metrics.jsonl"
             if not metrics_path.exists():
@@ -227,7 +227,7 @@ def _run_training_with_verified_config(
             truncate_metrics(metrics_path, max_step=completed_updates)
             best_validation = _best_validation(
                 read_metrics(metrics_path),
-                config.constraint_regime,
+                config.constraint_mode,
                 config.feasibility_tolerance,
                 config.validation_seeds,
             )
@@ -239,11 +239,13 @@ def _run_training_with_verified_config(
                 )
             print(f"Resuming {bundle.path} after {completed_updates} updates.")
 
-        compile_seconds, initial_metrics, initial_episode_ids, iterator = _warmup(
-            learner,
-            learner_state,
+        (
+            compile_seconds,
+            initial_metrics,
+            initial_episode_ids,
             iterator,
-            runtime,
+        ) = _compile_first_update(
+            learner, learner_state, iterator, runtime
         )
         print(f"JIT compilation: {compile_seconds:.2f}s")
         _print_metrics(
@@ -268,7 +270,7 @@ def _run_training_with_verified_config(
             )
 
         try:
-            tracking = create_tracking_sink(
+            tracker = create_experiment_tracker(
                 bundle.path,
                 mode=config.tracking_mode,
                 local_run_id=None,
@@ -291,14 +293,14 @@ def _run_training_with_verified_config(
             raise
         try:
             if created_bundle:
-                initial_metric_summary = _metric_dict(
+                initial_metric_summary = _named_metrics(
                     learner.metric_names,
                     initial_metrics,
                 )
-                tracking.log_chunk(
+                tracker.log_chunk(
                     0,
-                    _tracking_metric_dict(
-                        runtime.resolved.algorithm.tracking_metrics,
+                    _select_metrics_to_track(
+                        runtime.resolved.algorithm_definition.metrics_to_track,
                         initial_metric_summary,
                     ),
                 )
@@ -317,7 +319,7 @@ def _run_training_with_verified_config(
                 try:
                     iterator.close()
                 finally:
-                    tracking.finish()
+                    tracker.finish()
             raise
 
         interrupted = False
@@ -333,15 +335,15 @@ def _run_training_with_verified_config(
                 resumed_records = _validation_records_for_step(
                     read_metrics(bundle.path / "metrics.jsonl"),
                     completed_updates,
-                    config.constraint_regime,
+                    config.constraint_mode,
                     config.validation_seeds,
                 )
                 if resumed_records:
                     _log_validation_tracking(
-                        tracking,
+                        tracker,
                         bundle.path,
                         resumed_records,
-                        constraint_regime=config.constraint_regime,
+                        constraint_mode=config.constraint_mode,
                         feasibility_tolerance=config.feasibility_tolerance,
                     )
             if config.selection_strategy == "validation":
@@ -350,15 +352,15 @@ def _run_training_with_verified_config(
                     read_metrics(metrics_path) if metrics_path.exists() else ()
                 )
                 resumed_boundary = resume_from is not None and (
-                    chunk_count % config.validation_every_chunks == 0
-                    or completed_updates == learner.num_updates
+                    chunk_count % config.validation_interval_chunks == 0
+                    or completed_updates == learner.total_updates
                 )
                 validation_due = (
                     completed_updates == 0 or resumed_boundary
                 ) and not _validation_step_complete(
                     validation_records,
                     completed_updates,
-                    config.constraint_regime,
+                    config.constraint_mode,
                     config.validation_seeds,
                 )
             else:
@@ -370,7 +372,7 @@ def _run_training_with_verified_config(
                 try:
                     validation_result = _evaluate_validation(
                         runtime,
-                        learner.make_policy(validation_state),
+                        learner.build_policy(validation_state),
                         config.validation_seeds,
                     )
                 finally:
@@ -382,16 +384,16 @@ def _run_training_with_verified_config(
                     learner,
                     validation_state,
                     bundle,
-                    tracking,
+                    tracker,
                     validation_result,
                     completed_updates,
                     best_validation,
                 )
-            while completed_updates < learner.num_updates:
+            while completed_updates < learner.total_updates:
                 failure_stage = "training_loop"
                 requested = min(
-                    config.chunk_updates,
-                    learner.num_updates - completed_updates,
+                    config.updates_per_chunk,
+                    learner.total_updates - completed_updates,
                 )
                 failure_stage = "learner"
                 learner_start = time.perf_counter()
@@ -402,14 +404,14 @@ def _run_training_with_verified_config(
                         chunk_rows,
                         chunk_episode_ids,
                         interrupted,
-                    ) = _learn_updates(
+                    ) = _run_training_updates(
                         learner,
                         learner_state,
                         iterator,
                         runtime,
                         requested,
                         completed_updates,
-                        debug_per_update=config.debug_per_update,
+                        log_each_update=config.log_each_update,
                     )
                     if not chunk_rows:
                         break
@@ -418,7 +420,7 @@ def _run_training_with_verified_config(
                     completed_updates += updates_completed_now
                     sample_count += (
                         updates_completed_now
-                        * learner.episode_steps_per_update
+                        * learner.rollout_steps
                         * config.num_parallel_envs
                     )
                     chunk_count += 1
@@ -426,15 +428,15 @@ def _run_training_with_verified_config(
                         jnp.stack(chunk_rows, axis=0), axis=0
                     )  # float32 (M,)
                     checkpoint_due = (
-                        chunk_count % config.checkpoint_every_chunks == 0
-                        or completed_updates == learner.num_updates
+                        chunk_count % config.checkpoint_interval_chunks == 0
+                        or completed_updates == learner.total_updates
                         or interrupted
                     )
                     validation_due = (
                         config.selection_strategy == "validation"
                         and (
-                            chunk_count % config.validation_every_chunks == 0
-                            or completed_updates == learner.num_updates
+                            chunk_count % config.validation_interval_chunks == 0
+                            or completed_updates == learner.total_updates
                             or interrupted
                         )
                     )
@@ -458,8 +460,8 @@ def _run_training_with_verified_config(
                         step=completed_updates,
                         sample_count=sample_count,
                         seed=config.seed,
-                        episode_ids=_unique_ids(chunk_episode_ids),
-                        metrics=_metric_dict(learner.metric_names, last_metrics),
+                        episode_ids=_unique_episode_ids(chunk_episode_ids),
+                        metrics=_named_metrics(learner.metric_names, last_metrics),
                         wall_time_seconds=chunk_learner_seconds,
                     ),
                 )
@@ -479,14 +481,14 @@ def _run_training_with_verified_config(
                     )
                     last_checkpoint_update = completed_updates
                 failure_stage = "training_tracking"
-                training_metric_summary = _metric_dict(
+                training_metric_summary = _named_metrics(
                     learner.metric_names,
                     last_metrics,
                 )
-                tracking.log_chunk(
+                tracker.log_chunk(
                     completed_updates,
-                    _tracking_metric_dict(
-                        runtime.resolved.algorithm.tracking_metrics,
+                    _select_metrics_to_track(
+                        runtime.resolved.algorithm_definition.metrics_to_track,
                         training_metric_summary,
                     ),
                 )
@@ -497,7 +499,7 @@ def _run_training_with_verified_config(
                     try:
                         validation_result = _evaluate_validation(
                             runtime,
-                            learner.make_policy(host_state),
+                            learner.build_policy(host_state),
                             config.validation_seeds,
                         )
                     finally:
@@ -509,7 +511,7 @@ def _run_training_with_verified_config(
                         learner,
                         host_state,
                         bundle,
-                        tracking,
+                        tracker,
                         validation_result,
                         completed_updates,
                         best_validation,
@@ -562,7 +564,7 @@ def _run_training_with_verified_config(
                     }
                 )
             finally:
-                tracking.finish()
+                tracker.finish()
             raise
         finally:
             iterator.close()
@@ -572,15 +574,15 @@ def _run_training_with_verified_config(
             # Export only inference parameters; optimizer and RNG state remain
             # in the resumable checkpoint.
             host_state = jax.device_get(learner_state)
-            policy_artifact = learner.export_policy(host_state, runtime.metadata)
+            policy_artifact = learner.export_policy(host_state, runtime.environment_metadata)
             failure_stage = "final_policy_publication"
             save_policy_artifact(
                 bundle.path / "policies" / "final.msgpack",
                 policy_artifact,
-                environment_metadata=environment_metadata_document(runtime.metadata),
+                environment_metadata=environment_metadata_document(runtime.environment_metadata),
             )
             failure_stage = "final_policy_tracking"
-            tracking.log_artifact_metadata(
+            tracker.log_artifact_metadata(
                 "final_policy",
                 {
                     "path": "policies/final.msgpack",
@@ -595,7 +597,7 @@ def _run_training_with_verified_config(
                     {
                         "schema_version": "1.0.0",
                         "strategy": "final",
-                        "constraint_regime": config.constraint_regime,
+                        "constraint_mode": config.constraint_mode,
                         "rule": "final_training_checkpoint",
                         "split": "train",
                         "metric": None,
@@ -632,10 +634,10 @@ def _run_training_with_verified_config(
                 "environment_steps_per_second": (
                     sample_count / learner_seconds if learner_seconds else 0.0
                 ),
-                "profile_cache_hit": runtime.scenarios.profile_cache_hit,
-                "data_storage": runtime.scenarios.data_storage,
-                "host_compact_bytes": runtime.scenarios.compact_bytes,
-                "episode_batch_bytes": runtime.scenarios.episode_batch_bytes,
+                "profile_cache_hit": runtime.episode_provider.profile_cache_hit,
+                "data_storage": runtime.episode_provider.data_storage,
+                "host_compact_bytes": runtime.episode_provider.compact_bytes,
+                "episode_batch_bytes": runtime.episode_provider.episode_batch_bytes,
                 "resumed": resume_from is not None,
                 "selection": (
                     _validation_selection_document(
@@ -647,7 +649,7 @@ def _run_training_with_verified_config(
                     else {
                         "split": "train",
                         "strategy": "final",
-                        "constraint_regime": config.constraint_regime,
+                        "constraint_mode": config.constraint_mode,
                         "metric": None,
                         "score": None,
                         "step": completed_updates,
@@ -687,17 +689,17 @@ def _run_training_with_verified_config(
             )
             raise
         finally:
-            tracking.finish()
+            tracker.finish()
         print(
             f"Training {'interrupted' if interrupted else 'completed'}: "
-            f"{completed_updates}/{learner.num_updates} updates in "
+            f"{completed_updates}/{learner.total_updates} updates in "
             f"{segment_seconds:.2f}s"
         )
         print(f"Run bundle: {bundle.path}")
-        return TrainResult(
-            run_dir=bundle.path,
+        return TrainingResult(
+            run_directory=bundle.path,
             completed_updates=completed_updates,
-            metric_summary=_metric_dict(learner.metric_names, last_metrics),
+            metric_summary=_named_metrics(learner.metric_names, last_metrics),
             interrupted=interrupted,
         )
 
@@ -727,22 +729,31 @@ def _cumulative_timing_details(
     }
 
 
-def _warmup(
+def _compile_first_update(
     learner: Learner,
     learner_state: Any,
-    iterator: ScenarioIterator,
+    iterator: EpisodeBatchIterator,
     runtime: ExperimentRuntime,
-) -> tuple[float, np.ndarray, tuple[int, ...], ScenarioIterator]:
-    """Compile one update, then restore the unconsumed scenario schedule."""
+) -> tuple[float, np.ndarray, tuple[int, ...], EpisodeBatchIterator]:
+    """Compile one update, then restore the unconsumed episode schedule."""
     snapshot = iterator.snapshot()
-    batch = next(iterator)
+    episode_batch = next(iterator)
     started = time.perf_counter()
-    warm_state, warm_metrics = learner.learn_chunk(learner_state, batch.profiles)
-    _, host_metrics = jax.device_get((warm_state, warm_metrics.values))
+    updated_state, training_metrics = learner.update(
+        learner_state, episode_batch.profiles
+    )
+    _, host_metrics = jax.device_get(
+        (updated_state, training_metrics.metric_values)
+    )
     compile_seconds = time.perf_counter() - started
     iterator.close()
-    restored = runtime.scenarios.restore_batches(snapshot)
-    episode_ids = _unique_ids(tuple(item.source_block_id for item in batch.metadata))
+    restored = runtime.episode_provider.restore_batches(snapshot)
+    episode_ids = _unique_episode_ids(
+        tuple(
+            episode_metadata.source_block_id
+            for episode_metadata in episode_batch.metadata
+        )
+    )
     return (
         compile_seconds,
         np.asarray(host_metrics, dtype=np.float32),
@@ -751,38 +762,46 @@ def _warmup(
     )
 
 
-def _learn_updates(
+def _run_training_updates(
     learner: Learner,
     learner_state: Any,
-    iterator: ScenarioIterator,
+    iterator: EpisodeBatchIterator,
     runtime: ExperimentRuntime,
-    count: int,
-    completed_before_chunk: int,
+    update_count: int,
+    completed_updates_before_chunk: int,
     *,
-    debug_per_update: bool,
-) -> tuple[Any, ScenarioIterator, list[jax.Array], tuple[int, ...], bool]:
+    log_each_update: bool,
+) -> tuple[Any, EpisodeBatchIterator, list[jax.Array], tuple[int, ...], bool]:
     """Run one transactional chunk while retaining only small metric vectors."""
     chunk_state = learner_state
     chunk_snapshot = iterator.snapshot()
     metric_rows: list[jax.Array] = []
     episode_ids: list[int] = []
     interrupted = False
-    for offset in range(count):
+    for update_offset in range(update_count):
         try:
-            batch = next(iterator)
-            next_state, metrics = learner.learn_chunk(learner_state, batch.profiles)
+            episode_batch = next(iterator)
+            next_state, training_metrics = learner.update(
+                learner_state, episode_batch.profiles
+            )
         except KeyboardInterrupt:
             iterator.close()
-            iterator = runtime.scenarios.restore_batches(chunk_snapshot)
+            iterator = runtime.episode_provider.restore_batches(chunk_snapshot)
             return chunk_state, iterator, [], (), True
         learner_state = next_state
-        metric_rows.append(metrics.values)  # float32 (M,)
-        episode_ids.extend(item.source_block_id for item in batch.metadata)
-        if debug_per_update:
-            host_metrics = np.asarray(jax.device_get(metrics.values), dtype=np.float32)
+        metric_rows.append(training_metrics.metric_values)  # float32 (M,)
+        episode_ids.extend(
+            episode_metadata.source_block_id
+            for episode_metadata in episode_batch.metadata
+        )
+        if log_each_update:
+            host_metrics = np.asarray(
+                jax.device_get(training_metrics.metric_values),
+                dtype=np.float32,
+            )
             _print_metrics(
                 "Debug update",
-                completed_before_chunk + offset + 1,
+                completed_updates_before_chunk + update_offset + 1,
                 learner.metric_names,
                 host_metrics,
             )
@@ -800,7 +819,7 @@ def _verified_config_path(
     config_path: str | Path | None,
 ) -> Path:
     """Require copied Python source to reconstruct the exact resolved config."""
-    candidate = config_path or getattr(config, "source_path", None)
+    candidate = config_path or getattr(config, "config_source_path", None)
     if candidate is None:
         raise ValueError(
             "Training requires a config loaded from a Python file, or an "
@@ -824,9 +843,9 @@ def _evaluate_validation(
 ) -> EvaluationResult:
     """Evaluate one policy without disturbing the training iterator."""
 
-    def scenarios():
+    def episode_batches():
         # The iterator seed is inert when shuffle=False; held-out order is temporal.
-        iterator = runtime.scenarios.batches(
+        iterator = runtime.episode_provider.batches(
             split="validation",
             batch_size=1,
             seed=0,
@@ -839,14 +858,14 @@ def _evaluate_validation(
             iterator.close()
 
     return evaluate_policy(
-        runtime.env,
+        runtime.environment,
         policy,
-        scenarios,
+        episode_batches,
         evaluation_seeds=evaluation_seeds,
         mode="independent",
         deterministic=True,
-        constraint_regime=runtime.resolved.config.constraint_regime,
-        constraint_coeffs=runtime.resolved.config.constraint_coeffs,
+        constraint_mode=runtime.resolved.config.constraint_mode,
+        constraint_penalties=runtime.resolved.config.constraint_penalties,
     )
 
 
@@ -855,16 +874,16 @@ def _publish_validation(
     learner: Learner,
     host_state: Any,
     bundle: RunBundle,
-    tracking: TrackingSink,
-    result: EvaluationResult,
+    tracker: ExperimentTracker,
+    evaluation_result: EvaluationResult,
     step: int,
     previous_best: _ValidationSelection | None,
 ) -> _ValidationSelection:
-    """Publish validation evidence and apply the configured regime rule."""
+    """Publish validation evidence and apply the configured constraint mode."""
     config = runtime.resolved.config
     seed_rows = tuple(
         (seed_result, aggregate_metrics(seed_result.aggregate))
-        for seed_result in result.per_seed
+        for seed_result in evaluation_result.per_seed
     )
     records = tuple(
         MetricRecord(
@@ -883,31 +902,31 @@ def _publish_validation(
     )
     candidate = _selection_from_records(
         records,
-        config.constraint_regime,
+        config.constraint_mode,
         config.feasibility_tolerance,
     )
     improved = previous_best is None or _selection_key(
         candidate
     ) < _selection_key(previous_best)
     if improved:
-        validation_policy = learner.export_policy(host_state, runtime.metadata)
+        validation_policy = learner.export_policy(host_state, runtime.environment_metadata)
         save_policy_artifact(
             bundle.path / "policies" / f"validation_{step:08d}.msgpack",
             validation_policy,
-            environment_metadata=environment_metadata_document(runtime.metadata),
+            environment_metadata=environment_metadata_document(runtime.environment_metadata),
         )
 
     replace_evaluation_metrics(bundle.path / "metrics.jsonl", records)
     _log_validation_tracking(
-        tracking,
+        tracker,
         bundle.path,
         records,
-        constraint_regime=config.constraint_regime,
+        constraint_mode=config.constraint_mode,
         feasibility_tolerance=config.feasibility_tolerance,
     )
 
     status = "updated" if improved else "kept"
-    if candidate.constraint_regime == "soft":
+    if candidate.constraint_mode == "soft":
         rendered = (
             f"Validation | step={step} | seeds={len(seed_rows)} | "
             f"episode_return_mean={candidate.episode_return_mean:.4f} | "
@@ -936,7 +955,7 @@ def _publish_validation(
 
 def _best_validation(
     records: tuple[MetricRecord, ...],
-    constraint_regime: str,
+    constraint_mode: str,
     feasibility_tolerance: float | None,
     validation_seeds: tuple[int, ...],
 ) -> _ValidationSelection | None:
@@ -959,7 +978,7 @@ def _best_validation(
         complete_records = _validation_records_for_step(
             tuple(rows),
             step,
-            constraint_regime,
+            constraint_mode,
             validation_seeds,
         )
         if not complete_records:
@@ -967,7 +986,7 @@ def _best_validation(
         candidates.append(
             _selection_from_records(
                 complete_records,
-                constraint_regime,
+                constraint_mode,
                 feasibility_tolerance,
             )
         )
@@ -979,17 +998,17 @@ def _best_validation(
 def _validation_records_for_step(
     records: tuple[MetricRecord, ...],
     step: int,
-    constraint_regime: str,
+    constraint_mode: str,
     validation_seeds: tuple[int, ...],
 ) -> tuple[MetricRecord, ...]:
     required_metrics = {
         "economic_cost_mean",
         "normalized_constraint_violation_mean",
     }
-    if constraint_regime == "soft":
+    if constraint_mode == "soft":
         required_metrics.add("episode_return_mean")
-    elif constraint_regime != "hard":
-        raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+    elif constraint_mode != "hard":
+        raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
     by_seed: dict[int, MetricRecord] = {}
     for record in records:
         if (
@@ -1010,25 +1029,25 @@ def _validation_records_for_step(
 def _validation_step_complete(
     records: tuple[MetricRecord, ...],
     step: int,
-    constraint_regime: str,
+    constraint_mode: str,
     validation_seeds: tuple[int, ...],
 ) -> bool:
     return bool(
         _validation_records_for_step(
             records,
             step,
-            constraint_regime,
+            constraint_mode,
             validation_seeds,
         )
     )
 
 
 def _log_validation_tracking(
-    tracking: TrackingSink,
+    tracker: ExperimentTracker,
     run_directory: Path,
     records: tuple[MetricRecord, ...],
     *,
-    constraint_regime: str,
+    constraint_mode: str,
     feasibility_tolerance: float | None,
 ) -> None:
     """Idempotently mirror only the validation selection summary."""
@@ -1059,10 +1078,10 @@ def _log_validation_tracking(
 
     selection = _selection_from_records(
         records,
-        constraint_regime,
+        constraint_mode,
         feasibility_tolerance,
     )
-    if selection.constraint_regime == "soft":
+    if selection.constraint_mode == "soft":
         if selection.episode_return_mean is None:
             raise ValueError("Soft validation tracking requires episode return.")
         summary = {
@@ -1081,7 +1100,7 @@ def _log_validation_tracking(
             "feasible": 1.0 if selection.feasible else 0.0,
         }
     if not already_recorded(scope="aggregate", seed=None, scalars=summary):
-        tracking.log_evaluation(
+        tracker.log_evaluation(
             step,
             "validation",
             summary,
@@ -1092,7 +1111,7 @@ def _log_validation_tracking(
 
 def _selection_from_records(
     records: tuple[MetricRecord, ...],
-    constraint_regime: str,
+    constraint_mode: str,
     feasibility_tolerance: float | None,
 ) -> _ValidationSelection:
     if not records:
@@ -1104,13 +1123,13 @@ def _selection_from_records(
         "economic_cost_mean",
         "normalized_constraint_violation_mean",
     }
-    if constraint_regime == "soft":
+    if constraint_mode == "soft":
         required.add("episode_return_mean")
-    elif constraint_regime != "hard":
-        raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+    elif constraint_mode != "hard":
+        raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
     if any(not required.issubset(record.metrics) for record in records):
         raise ValueError(
-            f"Validation records for {constraint_regime!r} selection are incomplete."
+            f"Validation records for {constraint_mode!r} selection are incomplete."
         )
     cost = float(
         np.mean([record.metrics["economic_cost_mean"] for record in records])
@@ -1119,9 +1138,9 @@ def _selection_from_records(
         record.metrics["normalized_constraint_violation_mean"]
         for record in records
     ]
-    if constraint_regime == "soft":
+    if constraint_mode == "soft":
         return _ValidationSelection(
-            constraint_regime="soft",
+            constraint_mode="soft",
             step=step,
             episode_return_mean=float(
                 np.mean([record.metrics["episode_return_mean"] for record in records])
@@ -1135,7 +1154,7 @@ def _selection_from_records(
         raise ValueError("Hard selection requires feasibility_tolerance.")
     worst_violation = float(max(violations))
     return _ValidationSelection(
-        constraint_regime="hard",
+        constraint_mode="hard",
         step=step,
         episode_return_mean=None,
         economic_cost_mean=cost,
@@ -1146,11 +1165,11 @@ def _selection_from_records(
 
 
 def _selection_key(selection: _ValidationSelection) -> tuple[float, ...]:
-    if selection.constraint_regime == "soft":
+    if selection.constraint_mode == "soft":
         if selection.episode_return_mean is None:
             raise ValueError("Soft selection requires episode return.")
         return (-selection.episode_return_mean, float(selection.step))
-    if selection.constraint_regime == "hard":
+    if selection.constraint_mode == "hard":
         feasible_rank = 0.0 if selection.feasible else 1.0
         if selection.feasible:
             return (
@@ -1165,7 +1184,7 @@ def _selection_key(selection: _ValidationSelection) -> tuple[float, ...]:
             selection.economic_cost_mean,
             float(selection.step),
         )
-    raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+    raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
 
 
 def _write_validation_selection(
@@ -1193,7 +1212,7 @@ def _validation_selection_document(
     document: dict[str, Any] = {
         "schema_version": "1.0.0",
         "strategy": "validation",
-        "constraint_regime": selection.constraint_regime,
+        "constraint_mode": selection.constraint_mode,
         "split": "validation",
         "validation_seeds": list(validation_seeds),
         "economic_cost_mean": selection.economic_cost_mean,
@@ -1204,7 +1223,7 @@ def _validation_selection_document(
     }
     if policy is not None:
         document["policy"] = policy
-    if selection.constraint_regime == "soft":
+    if selection.constraint_mode == "soft":
         document.update(
             {
                 "rule": "maximize_episode_return",
@@ -1233,26 +1252,26 @@ def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
     repository = Path(__file__).resolve().parents[3]
     source, source_patch, local_sources = capture_source_provenance(
         repository,
-        runtime_callables(runtime),
+        collect_runtime_callables(runtime),
         config_path=runtime.resolved.config_path,
     )
     runtime_document = capture_runtime_provenance()
     runtime_document["lockfile"] = lockfile_record(repository)
     return _RunDocuments(
         environment=environment_document(
-            runtime.metadata,
-            runtime.env,
-            runtime.resolved.algorithm.capabilities,
+            runtime.environment_metadata,
+            runtime.environment,
+            runtime.resolved.algorithm_definition.capabilities,
         ),
         shapes=shape_document(
-            runtime.metadata,
-            runtime.env,
-            runtime.scenarios,
+            runtime.environment_metadata,
+            runtime.environment,
+            runtime.episode_provider,
             runtime.resolved.config.num_parallel_envs,
         ),
         config=resolved_config_document(runtime.resolved.config),
-        dataset=dataset_provenance(runtime.scenarios),
-        normalization=normalization_provenance(runtime.scenarios),
+        dataset=dataset_provenance(runtime.episode_provider),
+        normalization=normalization_provenance(runtime.episode_provider),
         source=source,
         source_patch=source_patch,
         local_sources=local_sources,
@@ -1268,7 +1287,7 @@ def _create_bundle(
     output_directory: str | Path | None,
     learner: Learner,
     initial_learner_state: Any,
-    iterator: ScenarioIterator,
+    iterator: EpisodeBatchIterator,
     initial_metrics: np.ndarray,
     initial_episode_ids: tuple[int, ...],
 ) -> RunBundle:
@@ -1279,7 +1298,7 @@ def _create_bundle(
         f"{config.algorithm}_{config.environment.__name__}"
     )
     path = (
-        Path(config.run_root) / f"{timestamp}_{label}"
+        Path(config.runs_directory) / f"{timestamp}_{label}"
         if output_directory is None
         else Path(output_directory)
     )
@@ -1310,7 +1329,7 @@ def _create_bundle(
     try:
         staged_bundle = RunBundle.create(
             staging_root / "run",
-            algorithm=runtime.resolved.algorithm.name,
+            algorithm=runtime.resolved.algorithm_definition.name,
             environment=documents.environment,
             shapes=documents.shapes,
             normalization=documents.normalization,
@@ -1319,7 +1338,7 @@ def _create_bundle(
             source=documents.source,
             seeds=SeedRecord(
                 training=config.seed,
-                data_split=config.split_seed,
+                training_episode_order=config.training_episode_order_seed,
                 evaluation_action=config.evaluation_seed,
                 evaluation_environment=config.evaluation_seed,
                 independent_run=config.seed,
@@ -1329,8 +1348,8 @@ def _create_bundle(
             details={
                 "status": "running",
                 "compile_seconds": compile_seconds,
-                "profile_cache_hit": runtime.scenarios.profile_cache_hit,
-                "data_storage": runtime.scenarios.data_storage,
+                "profile_cache_hit": runtime.episode_provider.profile_cache_hit,
+                "data_storage": runtime.episode_provider.data_storage,
                 "source_config_path": source_config_path,
             },
             config_text=config_text,
@@ -1346,7 +1365,7 @@ def _create_bundle(
                 sample_count=0,
                 seed=config.seed,
                 episode_ids=initial_episode_ids,
-                metrics=_metric_dict(learner.metric_names, initial_metrics),
+                metrics=_named_metrics(learner.metric_names, initial_metrics),
                 wall_time_seconds=compile_seconds,
             ),
         )
@@ -1373,7 +1392,7 @@ def _save_resume_checkpoint(
     bundle: RunBundle,
     learner: Learner,
     host_state: Any,
-    iterator: ScenarioIterator | None,
+    iterator: EpisodeBatchIterator | None,
     normalization: NormalizationProvenance,
     completed_updates: int,
     sample_count: int,
@@ -1381,8 +1400,10 @@ def _save_resume_checkpoint(
     config: Any,
 ) -> None:
     if iterator is None:
-        raise RuntimeError("Checkpoint publication requires a scenario iterator.")
-    envelope = CheckpointEnvelope(
+        raise RuntimeError(
+            "Checkpoint publication requires an episode batch iterator."
+        )
+    checkpoint = CheckpointRecord(
         identity=bundle.identity,
         learner_bytes=learner.serialize_state(host_state),
         runner=RunnerCounters(
@@ -1391,33 +1412,33 @@ def _save_resume_checkpoint(
             chunk_count=chunk_count,
             schedules={
                 "learning_rate": config.learning_rate,
-                "chunk_updates": config.chunk_updates,
-                "checkpoint_every_chunks": config.checkpoint_every_chunks,
+                "updates_per_chunk": config.updates_per_chunk,
+                "checkpoint_interval_chunks": config.checkpoint_interval_chunks,
             },
         ),
-        scenario=ScenarioState.from_snapshot(iterator.snapshot()),
+        episode_schedule=EpisodeScheduleState.from_snapshot(iterator.snapshot()),
         normalization=normalization,
     )
     save_checkpoint(
         bundle.path / "checkpoints" / f"resume_{completed_updates:08d}.msgpack",
-        envelope,
+        checkpoint,
     )
 
 
-def _latest_checkpoint(run_dir: Path) -> Path:
-    checkpoints = tuple((run_dir / "checkpoints").glob("resume_*.msgpack"))
+def _latest_checkpoint(run_directory: Path) -> Path:
+    checkpoints = tuple((run_directory / "checkpoints").glob("resume_*.msgpack"))
     if not checkpoints:
-        raise FileNotFoundError(f"No resumable checkpoint found in {run_dir}.")
+        raise FileNotFoundError(f"No resumable checkpoint found in {run_directory}.")
     numbered = tuple((path.stem.removeprefix("resume_"), path) for path in checkpoints)
     if any(
         not step.isdigit() or step != f"{int(step):08d}"
         for step, _ in numbered
     ):
-        raise ValueError(f"Run {run_dir} contains an invalid checkpoint filename.")
+        raise ValueError(f"Run {run_directory} contains an invalid checkpoint filename.")
     return max(numbered, key=lambda item: int(item[0]))[1]
 
 
-def _metric_dict(names: tuple[str, ...], values: np.ndarray) -> dict[str, float]:
+def _named_metrics(names: tuple[str, ...], values: np.ndarray) -> dict[str, float]:
     if values.shape != (len(names),):
         raise ValueError(
             f"Metric vector has shape {values.shape}, expected {(len(names),)}."
@@ -1425,15 +1446,15 @@ def _metric_dict(names: tuple[str, ...], values: np.ndarray) -> dict[str, float]
     return {name: float(values[index]) for index, name in enumerate(names)}
 
 
-def _tracking_metric_dict(
-    tracking_metrics: TrackingMetrics,
+def _select_metrics_to_track(
+    metrics_to_track: MetricsToTrack,
     metrics: Mapping[str, float],
 ) -> dict[str, float]:
-    """Select the tracking curves declared by the resolved algorithm entry."""
-    return tracking_metrics.select(metrics)
+    """Select the tracking curves declared by the algorithm definition."""
+    return metrics_to_track.select(metrics)
 
 
-def _unique_ids(values: tuple[int, ...]) -> tuple[int, ...]:
+def _unique_episode_ids(values: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(dict.fromkeys(values))
 
 

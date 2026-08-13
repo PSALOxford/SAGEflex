@@ -2,10 +2,10 @@
 
 from sageflex.envs import HEMS
 
-from maddpg import MADDPG_ENTRY
+from maddpg import MADDPG_DEFINITION
 
 
-algorithm_entry = MADDPG_ENTRY
+algorithm_definition = MADDPG_DEFINITION
 
 config = dict(
     # Prepare this package with init-data and verify-data before training.
@@ -20,7 +20,7 @@ config = dict(
     # Independent meanings: model/exploration RNG, training-data order, and
     # evaluation action/environment RNG respectively.
     seed=42,
-    split_seed=42,
+    training_episode_order_seed=42,
     evaluation_seed=12345,
     # Select the checkpoint with the highest mean deterministic validation
     # return over these three fixed environment seeds.
@@ -32,8 +32,8 @@ config = dict(
     # Vectorized environment width. One learner update runs 64 environments
     # simultaneously for 96 steps; 500 updates collect 3,072,000 rows.
     num_parallel_envs=64,
-    num_updates=500,
-    num_envstep_per_update=96,
+    total_updates=500,
+    rollout_steps=96,
     # Replay optimisation budget after each new collection. This is deliberately
     # separate from the number of newly collected environment transitions.
     gradient_steps_per_update=80,
@@ -63,23 +63,23 @@ config = dict(
     # Per-15-minute reward discount. 0.9999 is intentionally near-undiscounted.
     gamma=0.9999,
     # Clip each actor/critic gradient tree to this global L2 norm before Adam.
-    max_grad_norm=0.5,
+    max_gradient_norm=0.5,
     # Chronological split membership is seed-independent: 50% train, then 25%
     # validation, then 25% test.
-    validation_prop=2 / 8,
-    test_prop=2 / 8,
+    validation_fraction=2 / 8,
+    test_fraction=2 / 8,
     # Host-side cadence. Metrics/checkpoints occur every 10 learner updates;
     # validation occurs every fifth such chunk, hence every 50 updates.
-    chunk_updates=10,
-    checkpoint_every_chunks=1,
-    validation_every_chunks=5,
+    updates_per_chunk=10,
+    checkpoint_interval_chunks=1,
+    validation_interval_chunks=5,
     # Runtime/output choices; these do not change the MADDPG equations.
     data_storage="memory",
     tracking_mode="disabled",
-    run_root="runs",
+    runs_directory="runs",
     # Soft reward penalty: reward subtracts coefficient * normalized_violation
     # / 1000. gen_ramp is inapplicable to this fleet and therefore remains zero.
-    constraint_coeffs={
+    constraint_penalties={
         "soc_step": 100.0,
         "soc_end": 100.0,
         "temp_step": 100.0,
@@ -89,7 +89,7 @@ config = dict(
     },
     # Every home uses the same complete source trajectory for each listed data
     # group. assignment_seed matters only for stochastic assignment modes.
-    profile_data={
+    profile_assignments={
         "assignment": {
             "agents": "shared",
             "devices": {

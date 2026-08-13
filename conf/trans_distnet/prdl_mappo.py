@@ -2,13 +2,13 @@
 
 from sageflex.envs import TransDistNetEnv
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
-from sageflex.envs.trans_distnet_env import EnvParams
+from sageflex.envs.trans_distnet_env import EnvironmentParameters
 
 
 # The primal-dual trainer vmaps rollouts over batch_size, so this is the
 # number of parallel environment episodes collected per primal update.
 parallel_envs = 500
-constraint_lrs = {
+dual_learning_rates = {
     "soc_step": 150.0,
     "soc_end": 150.0,
     "temp_step": 150.0,
@@ -29,13 +29,13 @@ config = dict(
     environment=TransDistNetEnv,
     network_name="ieee13",
     action_type="continuous",
-    action_nbins=5,
+    discrete_action_bins=5,
     seed=11,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
     hours=24,
     dt=0.25,  # hours per step = 15 minutes
-    profile_data={
+    profile_assignments={
         # Network-owned demand is assigned separately from agent devices.
         # Every group accepts shared, unique, or sample_with_replacement.
         "assignment": {
@@ -47,24 +47,24 @@ config = dict(
     },
     learning_rate=1e-3,
     num_parallel_envs=parallel_envs,
-    num_dual_iterations=10,
-    primal_steps_per_dual=5,
+    dual_updates=10,
+    policy_updates_per_dual_update=5,
     ppo_epochs=40,
     num_minibatches=1,
-    validation_every_chunks=1,
-    validation_prop=2 / 8,
-    test_prop=2 / 8,
+    validation_interval_chunks=1,
+    validation_fraction=2 / 8,
+    test_fraction=2 / 8,
     run_name="network_constrained",
-    constraint_lrs=constraint_lrs,
+    dual_learning_rates=dual_learning_rates,
     gamma=0.9999,
     gae_lambda=0.95,
-    clip_eps=0.2,
-    ent_coef=0.0,
-    vf_coef=0.25,
-    max_grad_norm=0.5,
-    init_log_std=0.0,
-    env_kwargs={
-        "env_params": EnvParams(
+    clip_epsilon=0.2,
+    entropy_coefficient=0.0,
+    value_loss_coefficient=0.25,
+    max_gradient_norm=0.5,
+    initial_log_std=0.0,
+    environment_options={
+        "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
             distribution_pf_mode="forward",
             # Stress a controllable transmission operating margin for the
@@ -88,7 +88,7 @@ config = dict(
 # assignment: "shared", "unique", or "sample_with_replacement" independently
 # for agents, devices, distribution demand, and transmission demand.
 # critic_input_mode: "joint_obs_plus_local" or "global_state_plus_local".
-# Set transmission voltage/line limits in EnvParams and coupling scale in
+# Set transmission voltage/line limits in EnvironmentParameters and coupling scale in
 # transmission_power_scale; these are visible scientific experiment choices.
 # Change heterogeneous_grid_agent_configs() to define a different fleet.
 # "prdl-mappo" automatically selects hard constraints; researchers choose the

@@ -12,23 +12,23 @@ import optax
 
 from sageflex.algorithms import (
     AlgorithmCapabilities,
-    AlgorithmEntry,
+    AlgorithmDefinition,
     BaseTrainingConfig,
-    ControllerContext,
-    EnvMetadata,
+    PolicyEpisodeContext,
+    EnvironmentMetadata,
     EpisodeBatch,
     Learner,
     PolicyArtifact,
-    PolicyInfo,
-    TrackingMetrics,
-    TrainMetrics,
+    PolicyDiagnostics,
+    MetricsToTrack,
+    TrainingMetrics,
     align_constraint_weights,
-    build_env_metadata,
+    build_environment_metadata,
     validate_capabilities,
 )
 from sageflex.algorithms.tools import (
     episode_next_time_indices,
-    select_env_rows,
+    select_environment_rows,
     slice_episode_step,
 )
 
@@ -39,13 +39,13 @@ CAPABILITIES = AlgorithmCapabilities(
     action_types=("continuous",),
     observation_rank=1,
     action_rank=1,
-    homogeneous_observations=True,
-    homogeneous_actions=True,
-    constraint_regime="soft",
+    requires_homogeneous_observations=True,
+    requires_homogeneous_actions=True,
+    constraint_mode="soft",
     requires_full_episode_updates=True,
 )
 
-TRACKING_METRICS = TrackingMetrics(
+METRICS_TO_TRACK = MetricsToTrack(
     required=(
         "episode_return_mean",
         "cost",
@@ -62,10 +62,10 @@ class TrainingConfig(BaseTrainingConfig):
     """MADDPG choices kept next to the equations that use them."""
 
     algorithm: str = ALGORITHM_NAME
-    constraint_regime: str | None = "soft"
+    constraint_mode: str | None = "soft"
     network_name: str = "hems"
-    num_updates: int = 500
-    num_envstep_per_update: int = 96
+    total_updates: int = 500
+    rollout_steps: int = 96
     num_parallel_envs: int = 64
     gradient_steps_per_update: int = 80
     hidden_dim: int = 64
@@ -171,17 +171,17 @@ def _soft_update(target, online, tau):
 @struct.dataclass
 class MADDPGPolicy:
     actor_params: Any
-    metadata: EnvMetadata = struct.field(pytree_node=False)
+    metadata: EnvironmentMetadata = struct.field(pytree_node=False)
     hidden_dim: int = struct.field(pytree_node=False)
     exploration_std: float = struct.field(pytree_node=False)
-    info_names: ClassVar[tuple[str, ...]] = ("mean_abs_action",)
+    diagnostic_names: ClassVar[tuple[str, ...]] = ("mean_abs_action",)
 
     def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
         del batch_shape
         return ()
 
     def prepare_episode(
-        self, policy_state: tuple[()], context: ControllerContext
+        self, policy_state: tuple[()], context: PolicyEpisodeContext
     ) -> tuple[()]:
         del context
         return policy_state
@@ -199,7 +199,7 @@ class MADDPGPolicy:
         key: jax.Array,
         *,
         deterministic: bool,
-    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyInfo]:
+    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
         observations = jnp.stack(
             tuple(time_step.observations[name] for name in self.metadata.agent_names),
             axis=-2,
@@ -222,8 +222,10 @@ class MADDPGPolicy:
             for index, name in enumerate(self.metadata.agent_names)
         }
         mean_abs = jnp.mean(jnp.abs(actions), axis=-1, keepdims=True)
-        info = PolicyInfo(values=jnp.moveaxis(mean_abs, -2, 0))
-        return action_dict, policy_state, info
+        diagnostics = PolicyDiagnostics(
+            agent_diagnostics=jnp.moveaxis(mean_abs, -2, 0)
+        )
+        return action_dict, policy_state, diagnostics
 
 
 class MADDPGLearner:
@@ -232,7 +234,7 @@ class MADDPGLearner:
     def __init__(self, config: TrainingConfig, env: Any):
         self.config = config
         self.env = env
-        self.metadata = build_env_metadata(env)
+        self.metadata = build_environment_metadata(env)
         validate_capabilities(ALGORITHM_NAME, CAPABILITIES, self.metadata)
         self.agent_names = self.metadata.agent_names
         self.num_agents = len(self.agent_names)
@@ -247,9 +249,9 @@ class MADDPGLearner:
         self.agent_constraint_count = len(self.agent_constraint_names)
         self.constraint_penalties = jnp.asarray(
             align_constraint_weights(
-                config.constraint_coeffs,
+                config.constraint_penalties,
                 self.all_constraint_names,
-                field_name="constraint_coeffs",
+                field_name="constraint_penalties",
             ),
             dtype=jnp.float32,
         )
@@ -272,11 +274,11 @@ class MADDPGLearner:
         self.actor = Actor(self.action_dim, config.hidden_dim)
         self.critic = CentralCritic(config.hidden_dim)
         self.actor_optimizer = optax.chain(
-            optax.clip_by_global_norm(config.max_grad_norm),
+            optax.clip_by_global_norm(config.max_gradient_norm),
             optax.adam(config.actor_learning_rate),
         )
         self.critic_optimizer = optax.chain(
-            optax.clip_by_global_norm(config.max_grad_norm),
+            optax.clip_by_global_norm(config.max_gradient_norm),
             optax.adam(config.critic_learning_rate),
         )
         self.gamma = jnp.float32(config.gamma)
@@ -286,8 +288,8 @@ class MADDPGLearner:
 
     def _validate_config(self):
         positive_ints = (
-            "num_updates",
-            "num_envstep_per_update",
+            "total_updates",
+            "rollout_steps",
             "gradient_steps_per_update",
             "hidden_dim",
             "replay_capacity",
@@ -300,14 +302,14 @@ class MADDPGLearner:
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer.")
         transitions_per_rollout = (
-            self.config.num_envstep_per_update * self.config.num_parallel_envs
+            self.config.rollout_steps * self.config.num_parallel_envs
         )
         if self.config.replay_capacity < transitions_per_rollout:
             raise ValueError(
                 "replay_capacity must hold at least one complete rollout."
             )
-        if self.config.n_step > self.config.num_envstep_per_update:
-            raise ValueError("n_step cannot exceed num_envstep_per_update.")
+        if self.config.n_step > self.config.rollout_steps:
+            raise ValueError("n_step cannot exceed rollout_steps.")
         if (
             type(self.config.uniform_warmup_updates) is not int
             or self.config.uniform_warmup_updates < 0
@@ -319,7 +321,7 @@ class MADDPGLearner:
             "actor_learning_rate",
             "critic_learning_rate",
             "target_tau",
-            "max_grad_norm",
+            "max_gradient_norm",
         ):
             value = float(getattr(self.config, name))
             if not np.isfinite(value) or value <= 0.0:
@@ -379,7 +381,7 @@ class MADDPGLearner:
             1,
         )
 
-    def init(self, key: jax.Array) -> LearnerState:
+    def initialize(self, key: jax.Array) -> LearnerState:
         keys = jax.random.split(key, 2 * self.num_agents + 1)
         actor_params = _stack_parameters(
             tuple(
@@ -583,9 +585,9 @@ class MADDPGLearner:
             violations = jnp.where(carry.active[:, None], violations, 0.0)
             discounts = jnp.where(carry.active, time_step.discount, 0.0)
             cost = jnp.sum(
-                time_step.costs.original_agent, axis=-1, dtype=jnp.float32
+                time_step.costs.raw_agent, axis=-1, dtype=jnp.float32
             ) + jnp.asarray(
-                time_step.costs.original_global_extra, dtype=jnp.float32
+                time_step.costs.raw_global_extra, dtype=jnp.float32
             )
             cost = jnp.where(carry.active, cost, 0.0)
             transition = Transition(
@@ -599,7 +601,7 @@ class MADDPGLearner:
                 violations=violations,
             )
             next_rollout = carry.replace(
-                env_state=select_env_rows(
+                env_state=select_environment_rows(
                     carry.active, candidate_state, carry.env_state
                 ),
                 observations=next_observations,
@@ -609,13 +611,13 @@ class MADDPGLearner:
             return next_rollout, transition
 
         indices = episode_next_time_indices(
-            num_steps=self.config.num_envstep_per_update,
+            num_steps=self.config.rollout_steps,
             episode_length=self.env.episode_length,
         )
         return jax.lax.scan(step, rollout, indices)
 
     def _n_step_targets(self, trajectory):
-        num_steps = self.config.num_envstep_per_update
+        num_steps = self.config.rollout_steps
         rewards = jnp.zeros_like(trajectory.rewards)
         bootstrap_discounts = jnp.ones_like(
             trajectory.discounts, dtype=jnp.float32
@@ -667,7 +669,7 @@ class MADDPGLearner:
 
     def _replay_add(self, replay, trajectory):
         count = (
-            self.config.num_envstep_per_update
+            self.config.rollout_steps
             * self.config.num_parallel_envs
         )
         indices = (
@@ -890,12 +892,12 @@ class MADDPGLearner:
             replay=replay,
             rng=next_key,
             update_count=state.update_count + jnp.asarray(1, dtype=jnp.int32),
-        ), TrainMetrics(values=metrics)
+        ), TrainingMetrics(metric_values=metrics)
 
-    def learn_chunk(self, state, episode_batch):
+    def update(self, state, episode_batch):
         return self._compiled_update(state, episode_batch)
 
-    def make_policy(self, state):
+    def build_policy(self, state):
         return MADDPGPolicy(
             state.actor_params,
             self.metadata,
@@ -908,7 +910,7 @@ class MADDPGLearner:
             raise ValueError("Policy metadata must match the learner environment.")
         return PolicyArtifact(
             algorithm=ALGORITHM_NAME,
-            payload=serialization.to_bytes(state.actor_params),
+            parameter_bytes=serialization.to_bytes(state.actor_params),
             policy_config=PolicyConfig(
                 hidden_dim=self.config.hidden_dim,
                 exploration_std=self.config.exploration_final_std,
@@ -919,19 +921,19 @@ class MADDPGLearner:
 def build_learner(config: TrainingConfig, env: Any) -> Learner:
     implementation = MADDPGLearner(config, env)
     return Learner(
-        num_updates=config.num_updates,
-        episode_steps_per_update=config.episode_length,
+        total_updates=config.total_updates,
+        rollout_steps=config.episode_length,
         metric_names=implementation.metric_names,
-        init=implementation.init,
-        learn_chunk=implementation.learn_chunk,
-        make_policy=implementation.make_policy,
+        initialize=implementation.initialize,
+        update=implementation.update,
+        build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
         serialize_state=serialization.to_bytes,
         restore_state=serialization.from_bytes,
     )
 
 
-def _actor_template(metadata: EnvMetadata, policy_config: PolicyConfig):
+def _actor_template(metadata: EnvironmentMetadata, policy_config: PolicyConfig):
     actor = Actor(metadata.action_specs[0].shape[0], policy_config.hidden_dim)
     keys = jax.random.split(jax.random.PRNGKey(0), len(metadata.agent_names))
     return _stack_parameters(
@@ -945,14 +947,14 @@ def _actor_template(metadata: EnvMetadata, policy_config: PolicyConfig):
     )
 
 
-def load_policy(artifact: PolicyArtifact, metadata: EnvMetadata) -> MADDPGPolicy:
+def load_policy(artifact: PolicyArtifact, metadata: EnvironmentMetadata) -> MADDPGPolicy:
     validate_capabilities(ALGORITHM_NAME, CAPABILITIES, metadata)
     if artifact.algorithm != ALGORITHM_NAME:
         raise ValueError(f"Expected algorithm={ALGORITHM_NAME!r}.")
     if not isinstance(artifact.policy_config, PolicyConfig):
         raise TypeError("Expected a MADDPG PolicyConfig artifact.")
     actor_params = serialization.from_bytes(
-        _actor_template(metadata, artifact.policy_config), artifact.payload
+        _actor_template(metadata, artifact.policy_config), artifact.parameter_bytes
     )
     return MADDPGPolicy(
         actor_params,
@@ -969,12 +971,12 @@ def decode_policy_config(type_name: str, fields: dict[str, Any]) -> PolicyConfig
     return PolicyConfig(**fields)
 
 
-MADDPG_ENTRY = AlgorithmEntry(
+MADDPG_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
-    config_type=TrainingConfig,
+    config_class=TrainingConfig,
     capabilities=CAPABILITIES,
-    build=build_learner,
+    build_learner=build_learner,
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,
-    tracking_metrics=TRACKING_METRICS,
+    metrics_to_track=METRICS_TO_TRACK,
 )

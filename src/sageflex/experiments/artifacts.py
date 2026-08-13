@@ -32,7 +32,7 @@ from jsonschema import Draft202012Validator
 import numpy as np
 
 if TYPE_CHECKING:
-    from ..algorithms.api import EnvMetadata, PolicyArtifact
+    from ..algorithms.api import EnvironmentMetadata, PolicyArtifact
 
 
 type EpisodeId = int | str
@@ -49,11 +49,11 @@ _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 _GIT_COMMIT_PATTERN = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _SCHEMA_DIR = Path(__file__).with_name("schemas")
 _OPERATIONAL_CONFIG_FIELDS = {
-    "checkpoint_every_chunks",
+    "checkpoint_interval_chunks",
     "data_storage",
-    "debug_per_update",
+    "log_each_update",
     "run_name",
-    "run_root",
+    "runs_directory",
     "tracking_mode",
     "tracking_entity",
     "tracking_project",
@@ -160,7 +160,7 @@ ACCELERATOR_PACKAGES = {
 }
 
 
-def numerical_runtime_environment(
+def capture_numerical_environment(
     environment: Mapping[str, str],
 ) -> dict[str, Any]:
     """Capture allowed values and name-only evidence for excluded controls."""
@@ -212,7 +212,7 @@ def fingerprint_json(value: Any) -> str:
 
 
 def file_sha256(path: str | Path) -> str:
-    """Hash a file without materializing its complete payload in memory."""
+    """Hash a file without loading all of its bytes into memory."""
     file_path = Path(path)
     if not file_path.is_file():
         raise FileNotFoundError(f"Artifact file is unavailable: {file_path}")
@@ -261,7 +261,7 @@ def fingerprint_environment_metadata(metadata: Any) -> str:
     return fingerprint_json(metadata)
 
 
-def environment_metadata_document(metadata: EnvMetadata) -> dict[str, Any]:
+def environment_metadata_document(metadata: EnvironmentMetadata) -> dict[str, Any]:
     """Convert the complete public environment contract to canonical JSON data."""
     def spec_document(spec: Any) -> dict[str, Any]:
         return {"shape": list(spec.shape), "dtype": np.dtype(spec.dtype).name}
@@ -359,7 +359,7 @@ class CallableProvenance:
     name: str
     module: str | None
     qualified_name: str | None
-    source_path: str | None
+    config_source_path: str | None
     source_sha256: str | None
     reconstructable: bool
     reason: str | None
@@ -416,12 +416,17 @@ class SourceProvenance:
             raise TypeError("SourceProvenance.dirty must be a Boolean.")
         if self.tracked_patch_sha256 is not None:
             _require_sha256(self.tracked_patch_sha256, "tracked_patch_sha256")
-        if self.reconstructable != all(item.reconstructable for item in self.callables):
+        if self.reconstructable != all(
+            callable_record.reconstructable
+            for callable_record in self.callables
+        ):
             raise ValueError(
                 "SourceProvenance.reconstructable must match its callable records."
             )
         expected_reasons = tuple(
-            item.reason for item in self.callables if item.reason is not None
+            callable_record.reason
+            for callable_record in self.callables
+            if callable_record.reason is not None
         )
         if self.non_reconstructable_reasons != expected_reasons:
             raise ValueError(
@@ -439,7 +444,10 @@ class SourceProvenance:
             "package_digest": self.package_digest,
             "dirty": self.dirty,
             "tracked_patch_sha256": self.tracked_patch_sha256,
-            "callables": [item.to_document() for item in self.callables],
+            "callables": [
+                callable_record.to_document()
+                for callable_record in self.callables
+            ],
             "reconstructable": self.reconstructable,
             "non_reconstructable_reasons": list(
                 self.non_reconstructable_reasons
@@ -453,7 +461,7 @@ class SeedRecord:
     """Independent random streams needed to interpret a run."""
 
     training: int
-    data_split: int  # v1 name; chronological membership, training-order seed
+    training_episode_order: int
     evaluation_action: int
     evaluation_environment: int
     independent_run: int
@@ -462,7 +470,7 @@ class SeedRecord:
     def __post_init__(self) -> None:
         for name in (
             "training",
-            "data_split",
+            "training_episode_order",
             "evaluation_action",
             "evaluation_environment",
             "independent_run",
@@ -755,8 +763,8 @@ class RunnerCounters:
 
 
 @dataclass(frozen=True, slots=True)
-class ScenarioState:
-    """Lossless host copy of ``data.scenario.ScenarioSnapshot``.
+class EpisodeScheduleState:
+    """Lossless host copy of ``data.scenario.EpisodeScheduleSnapshot``.
 
     ``order`` is a permutation of source block IDs, not a batch tensor.  These
     fields recreate Grain's schedule without serializing a Grain reader.
@@ -772,42 +780,54 @@ class ScenarioState:
     repeat: bool
 
     def __post_init__(self) -> None:
-        _require_text(self.split, "ScenarioState.split")
+        _require_text(self.split, "EpisodeScheduleState.split")
         if not self.order or any(
             type(value) is not int or value < 0 for value in self.order
         ):
-            raise ValueError("ScenarioState.order must contain non-negative integers.")
+            raise ValueError(
+                "EpisodeScheduleState.order must contain non-negative integers."
+            )
         if len(set(self.order)) != len(self.order):
-            raise ValueError("ScenarioState.order must not contain duplicates.")
+            raise ValueError(
+                "EpisodeScheduleState.order must not contain duplicates."
+            )
         for name in ("cursor", "repeat_count", "seed"):
             value = getattr(self, name)
             if type(value) is not int or value < 0:
-                raise ValueError(f"ScenarioState.{name} must be non-negative.")
+                raise ValueError(
+                    f"EpisodeScheduleState.{name} must be non-negative."
+                )
         if type(self.batch_size) is not int or self.batch_size <= 0:
-            raise ValueError("ScenarioState.batch_size must be positive.")
+            raise ValueError("EpisodeScheduleState.batch_size must be positive.")
         if type(self.shuffle) is not bool or type(self.repeat) is not bool:
-            raise TypeError("ScenarioState.shuffle and repeat must be Boolean.")
+            raise TypeError(
+                "EpisodeScheduleState.shuffle and repeat must be Boolean."
+            )
         if self.repeat and self.cursor >= len(self.order):
-            raise ValueError("A repeating scenario cursor must index order.")
+            raise ValueError("A repeating episode cursor must index order.")
         if not self.repeat and self.cursor > len(self.order):
-            raise ValueError("A finite scenario cursor cannot exceed order length.")
+            raise ValueError(
+                "A finite episode cursor cannot exceed order length."
+            )
         if not self.repeat and self.repeat_count != 0:
-            raise ValueError("A finite scenario must have repeat_count=0.")
+            raise ValueError("A finite episode schedule must have repeat_count=0.")
 
     @classmethod
-    def from_snapshot(cls, snapshot: Any) -> "ScenarioState":
+    def from_snapshot(cls, snapshot: Any) -> "EpisodeScheduleState":
         """Copy all fields from the provider's host snapshot type."""
-        from ..data.scenario import ScenarioSnapshot
+        from ..data.scenario import EpisodeScheduleSnapshot
 
-        if type(snapshot) is not ScenarioSnapshot:
-            raise TypeError("snapshot must be data.scenario.ScenarioSnapshot.")
+        if type(snapshot) is not EpisodeScheduleSnapshot:
+            raise TypeError(
+                "snapshot must be data.scenario.EpisodeScheduleSnapshot."
+            )
         return cls(**asdict(snapshot))
 
     def to_snapshot(self) -> Any:
-        """Recreate the exact host snapshot accepted by the scenario provider."""
-        from ..data.scenario import ScenarioSnapshot
+        """Recreate the exact host snapshot accepted by the episode provider."""
+        from ..data.scenario import EpisodeScheduleSnapshot
 
-        return ScenarioSnapshot(**asdict(self))
+        return EpisodeScheduleSnapshot(**asdict(self))
 
     def to_document(self) -> dict[str, Any]:
         return {
@@ -823,13 +843,13 @@ class ScenarioState:
 
 
 @dataclass(frozen=True, slots=True)
-class CheckpointEnvelope:
+class CheckpointRecord:
     """Opaque learner bytes plus every host-owned resume field."""
 
     identity: RunIdentity
     learner_bytes: bytes
     runner: RunnerCounters
-    scenario: ScenarioState
+    episode_schedule: EpisodeScheduleState
     normalization: NormalizationProvenance
 
     def __post_init__(self) -> None:
@@ -850,22 +870,22 @@ class RestoredCheckpoint:
 
     learner_state: Any
     runner: RunnerCounters
-    scenario: ScenarioState
+    episode_schedule: EpisodeScheduleState
     normalization: NormalizationProvenance
 
 
-def save_checkpoint(path: str | Path, envelope: CheckpointEnvelope) -> None:
+def save_checkpoint(path: str | Path, checkpoint: CheckpointRecord) -> None:
     """Atomically publish one resumable checkpoint."""
     header = {
         "format_version": CHECKPOINT_FORMAT_VERSION,
-        "identity": envelope.identity.to_document(),
-        "learner_sha256": hashlib.sha256(envelope.learner_bytes).hexdigest(),
-        "runner": envelope.runner.to_document(),
-        "scenario": envelope.scenario.to_document(),
-        "normalization": envelope.normalization.to_document(),
+        "identity": checkpoint.identity.to_document(),
+        "learner_sha256": hashlib.sha256(checkpoint.learner_bytes).hexdigest(),
+        "runner": checkpoint.runner.to_document(),
+        "episode_schedule": checkpoint.episode_schedule.to_document(),
+        "normalization": checkpoint.normalization.to_document(),
     }
     _validate_schema("checkpoint-header-v1.schema.json", header)
-    payload = _encode_frame(_CHECKPOINT_MAGIC, header, envelope.learner_bytes)
+    payload = _encode_frame(_CHECKPOINT_MAGIC, header, checkpoint.learner_bytes)
     _atomic_write(Path(path), payload)
 
 
@@ -899,18 +919,20 @@ def load_checkpoint(
     ):
         raise ValueError("Checkpoint normalization provenance is incompatible.")
     runner = RunnerCounters(**header["runner"])
-    scenario = ScenarioState(
-        split=header["scenario"]["split"],
-        order=tuple(header["scenario"]["order"]),
-        cursor=header["scenario"]["cursor"],
-        repeat_count=header["scenario"]["repeat_count"],
-        batch_size=header["scenario"]["batch_size"],
-        seed=header["scenario"]["seed"],
-        shuffle=header["scenario"]["shuffle"],
-        repeat=header["scenario"]["repeat"],
+    episode_schedule = EpisodeScheduleState(
+        split=header["episode_schedule"]["split"],
+        order=tuple(header["episode_schedule"]["order"]),
+        cursor=header["episode_schedule"]["cursor"],
+        repeat_count=header["episode_schedule"]["repeat_count"],
+        batch_size=header["episode_schedule"]["batch_size"],
+        seed=header["episode_schedule"]["seed"],
+        shuffle=header["episode_schedule"]["shuffle"],
+        repeat=header["episode_schedule"]["repeat"],
     )
     learner_state = deserialize_learner(learner_bytes)
-    return RestoredCheckpoint(learner_state, runner, scenario, normalization)
+    return RestoredCheckpoint(
+        learner_state, runner, episode_schedule, normalization
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -940,19 +962,25 @@ def save_policy_artifact(
         artifact.policy_config, type
     ):
         raise TypeError("PolicyArtifact.policy_config must be a dataclass instance.")
-    config_type = type(artifact.policy_config)
+    policy_config_class = type(artifact.policy_config)
     header = {
         "format_version": POLICY_FORMAT_VERSION,
         "algorithm": artifact.algorithm,
         "environment_metadata_fingerprint": fingerprint_environment_metadata(
             environment_metadata
         ),
-        "policy_config_type": f"{config_type.__module__}:{config_type.__qualname__}",
+        "policy_config_type": (
+            f"{policy_config_class.__module__}:"
+            f"{policy_config_class.__qualname__}"
+        ),
         "policy_config": asdict(artifact.policy_config),
-        "payload_sha256": hashlib.sha256(artifact.payload).hexdigest(),
+        "payload_sha256": hashlib.sha256(artifact.parameter_bytes).hexdigest(),
     }
     _validate_schema("policy-header-v1.schema.json", header)
-    _atomic_write(Path(path), _encode_frame(_POLICY_MAGIC, header, artifact.payload))
+    _atomic_write(
+        Path(path),
+        _encode_frame(_POLICY_MAGIC, header, artifact.parameter_bytes),
+    )
 
 
 def load_policy_artifact(
@@ -992,7 +1020,9 @@ def load_policy_artifact(
         header["policy_config_type"], header["policy_config"]
     )
     artifact = PolicyArtifact(
-        algorithm=header["algorithm"], payload=payload, policy_config=policy_config
+        algorithm=header["algorithm"],
+        parameter_bytes=payload,
+        policy_config=policy_config,
     )
     return InferencePolicyArtifact(
         artifact,
@@ -1225,30 +1255,30 @@ def _capture_callable_provenance(
     elif source_file is None or source is None:
         reason = "callable source text is unavailable"
     else:
-        source_path = Path(source_file).resolve()
-        if source_path == resolved_config_path:
+        config_source_path = Path(source_file).resolve()
+        if config_source_path == resolved_config_path:
             relative_source = "config.py"
         elif (
             resolved_config_path is not None
-            and _is_relative_to(source_path, resolved_config_path.parent)
+            and _is_relative_to(config_source_path, resolved_config_path.parent)
             and module != "sageflex"
             and not module.startswith("sageflex.")
         ):
-            captured_path = _captured_module_path(module, source_path)
+            captured_path = _captured_module_path(module, config_source_path)
             if captured_path is None:
                 reason = (
                     "config-local callable source has no importable Python "
                     "module path"
                 )
             else:
-                payload = source_path.read_bytes()
+                payload = config_source_path.read_bytes()
                 relative_source = captured_path
                 captured_source = (captured_path, payload)
         else:
             try:
-                repository_relative = source_path.relative_to(repository_path)
+                repository_relative = config_source_path.relative_to(repository_path)
             except ValueError:
-                captured_path = _captured_module_path(module, source_path)
+                captured_path = _captured_module_path(module, config_source_path)
                 config_directory = (
                     resolved_config_path.parent
                     if resolved_config_path is not None
@@ -1257,9 +1287,9 @@ def _capture_callable_provenance(
                 if (
                     captured_path is not None
                     and config_directory is not None
-                    and _is_relative_to(source_path, config_directory)
+                    and _is_relative_to(config_source_path, config_directory)
                 ):
-                    payload = source_path.read_bytes()
+                    payload = config_source_path.read_bytes()
                     relative_source = captured_path
                     captured_source = (captured_path, payload)
                 else:
@@ -1267,8 +1297,8 @@ def _capture_callable_provenance(
             else:
                 relative_source = repository_relative.as_posix()
                 if require_git_tracking:
-                    if not _git_tracks(repository_path, source_path):
-                        captured_path = _captured_module_path(module, source_path)
+                    if not _git_tracks(repository_path, config_source_path):
+                        captured_path = _captured_module_path(module, config_source_path)
                         if captured_path is None:
                             reason = (
                                 "untracked callable source has no importable "
@@ -1280,11 +1310,11 @@ def _capture_callable_provenance(
                                 "reconstructed from local_source"
                             )
                         else:
-                            payload = source_path.read_bytes()
+                            payload = config_source_path.read_bytes()
                             relative_source = captured_path
                             captured_source = (captured_path, payload)
                 elif not relative_source.startswith("sageflex/"):
-                    captured_path = _captured_module_path(module, source_path)
+                    captured_path = _captured_module_path(module, config_source_path)
                     config_directory = (
                         resolved_config_path.parent
                         if resolved_config_path is not None
@@ -1293,9 +1323,9 @@ def _capture_callable_provenance(
                     if (
                         captured_path is not None
                         and config_directory is not None
-                        and _is_relative_to(source_path, config_directory)
+                        and _is_relative_to(config_source_path, config_directory)
                     ):
-                        payload = source_path.read_bytes()
+                        payload = config_source_path.read_bytes()
                         relative_source = captured_path
                         captured_source = (captured_path, payload)
                     else:
@@ -1305,7 +1335,7 @@ def _capture_callable_provenance(
         name=name,
         module=module,
         qualified_name=qualified_name,
-        source_path=relative_source,
+        config_source_path=relative_source,
         source_sha256=(
             hashlib.sha256(source.encode("utf-8")).hexdigest()
             if source is not None
@@ -1324,20 +1354,20 @@ def _config_local_definition_source(
 ) -> tuple[str, str] | None:
     """Recover a class definition after isolated config-module cleanup."""
     if module == "cfg":
-        source_path = config_path
+        config_source_path = config_path
     else:
         bundled_source = config_path.parent / "local_source"
         local_source = (
             bundled_source if bundled_source.is_dir() else config_path.parent
         )
-        source_path = _module_source_path(module, local_source=local_source)
-    if source_path is None or not _is_relative_to(
-        source_path, config_path.parent
+        config_source_path = _module_source_path(module, local_source=local_source)
+    if config_source_path is None or not _is_relative_to(
+        config_source_path, config_path.parent
     ):
         return None
 
-    source_text = source_path.read_text(encoding="utf-8")
-    tree = ast.parse(source_text, filename=str(source_path))
+    source_text = config_source_path.read_text(encoding="utf-8")
+    tree = ast.parse(source_text, filename=str(config_source_path))
     body: list[ast.stmt] = tree.body
     definition: ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef | None = None
     for part in qualified_name.split("."):
@@ -1370,7 +1400,7 @@ def _config_local_definition_source(
     if end_line is None:
         return None
     source_lines = source_text.splitlines(keepends=True)
-    return str(source_path), "".join(source_lines[start_line - 1 : end_line])
+    return str(config_source_path), "".join(source_lines[start_line - 1 : end_line])
 
 
 def capture_source_provenance(
@@ -1434,7 +1464,9 @@ def capture_source_provenance(
         for path, payload in sorted(local_sources.items())
     )
     reasons = tuple(
-        item.reason for item in callable_records if item.reason is not None
+        callable_record.reason
+        for callable_record in callable_records
+        if callable_record.reason is not None
     )
     provenance = SourceProvenance(
         kind=kind,
@@ -1483,29 +1515,29 @@ def _capture_config_local_modules(
                 config_source_root / top_level_name / "__init__.py",
             )
         )
-        source_path = _module_source_path(
+        config_source_path = _module_source_path(
             module_name,
             local_source=config_source_root,
             search_imports=not local_top_level,
         )
-        if source_path is None:
+        if config_source_path is None:
             continue
 
         # Installed dependencies are represented by runtime and lock
         # provenance. A checkout-local virtual environment may itself sit
         # below ``source_root``; never copy or recursively inspect it as
         # project source.
-        if {"site-packages", "dist-packages"}.intersection(source_path.parts):
+        if {"site-packages", "dist-packages"}.intersection(config_source_path.parts):
             continue
 
-        in_source_tree = _is_relative_to(source_path, source_root)
-        beside_config = _is_relative_to(source_path, config_file.parent)
+        in_source_tree = _is_relative_to(config_source_path, source_root)
+        beside_config = _is_relative_to(config_source_path, config_file.parent)
         if not in_source_tree and not beside_config:
             # Standard-library and installed dependency versions are recorded
             # by runtime/lock provenance rather than copied into each run.
             continue
-        if _is_relative_to(source_path, package_root):
-            if git_root is not None and not _git_tracks(git_root, source_path):
+        if _is_relative_to(config_source_path, package_root):
+            if git_root is not None and not _git_tracks(git_root, config_source_path):
                 raise ValueError(
                     "Config imports an untracked sageflex package module; "
                     "commit it or move the research extension beside the config: "
@@ -1515,27 +1547,27 @@ def _capture_config_local_modules(
         if (
             git_root is not None
             and not beside_config
-            and _git_tracks(git_root, source_path)
+            and _git_tracks(git_root, config_source_path)
         ):
             continue
 
-        captured_path = _captured_module_path(module_name, source_path)
+        captured_path = _captured_module_path(module_name, config_source_path)
         if captured_path is None:
             raise ValueError(
                 "Config imports a local module without a portable Python source "
                 f"path: {module_name}"
             )
-        payload = source_path.read_bytes()
+        payload = config_source_path.read_bytes()
         previous = captured.setdefault(captured_path, payload)
         if previous != payload:
             raise ValueError(f"Conflicting local module sources: {module_name}")
 
         package = (
             module_name
-            if source_path.name == "__init__.py"
+            if config_source_path.name == "__init__.py"
             else module_name.rpartition(".")[0] or None
         )
-        pending.extend(_source_imports(source_path, package=package))
+        pending.extend(_source_imports(config_source_path, package=package))
         parent = module_name.rpartition(".")[0]
         if parent:
             pending.append(parent)
@@ -1603,27 +1635,27 @@ def _module_source_path(
     return path if path.suffix in {".py", ".pyw"} and path.is_file() else None
 
 
-def _captured_module_path(module_name: str, source_path: Path) -> str | None:
+def _captured_module_path(module_name: str, config_source_path: Path) -> str | None:
     """Map an importable module name to its run-local source path."""
     parts = module_name.split(".")
     if not parts or any(not part.isidentifier() for part in parts):
         return None
-    if source_path.name == "__init__.py":
+    if config_source_path.name == "__init__.py":
         relative = PurePosixPath(*parts, "__init__.py")
-    elif source_path.suffix in {".py", ".pyw"}:
+    elif config_source_path.suffix in {".py", ".pyw"}:
         relative = PurePosixPath(*parts).with_suffix(".py")
     else:
         return None
     return str(PurePosixPath("local_source") / relative)
 
 
-def _git_tracks(repository: Path, source_path: Path) -> bool:
+def _git_tracks(repository: Path, config_source_path: Path) -> bool:
     """Return whether one source file is represented by commit plus patch."""
     try:
-        relative = source_path.resolve().relative_to(repository.resolve())
+        relative = config_source_path.resolve().relative_to(repository.resolve())
     except ValueError:
         return False
-    result = subprocess.run(
+    git_query = subprocess.run(
         [
             "git",
             "-C",
@@ -1637,7 +1669,7 @@ def _git_tracks(repository: Path, source_path: Path) -> bool:
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
-    return result.returncode == 0
+    return git_query.returncode == 0
 
 
 def _is_relative_to(path: Path, parent: Path) -> bool:
@@ -1683,15 +1715,15 @@ def _tracked_package_git_root(repository: Path) -> Path | None:
 
 def _find_git_root(path: Path) -> Path | None:
     """Return the containing checkout without treating Git as optional data."""
-    result = subprocess.run(
+    git_query = subprocess.run(
         ["git", "-C", str(path.resolve()), "rev-parse", "--show-toplevel"],
         check=False,
         capture_output=True,
         text=True,
     )
-    if result.returncode != 0:
+    if git_query.returncode != 0:
         return None
-    return Path(result.stdout.strip()).resolve()
+    return Path(git_query.stdout.strip()).resolve()
 
 
 def _package_tree_digest(package_root: Path) -> str:
@@ -1723,7 +1755,7 @@ def _accelerator_driver(backend: str) -> dict[str, str | None]:
         }
 
     try:
-        result = subprocess.run(
+        driver_query = subprocess.run(
             [
                 "nvidia-smi",
                 "--query-gpu=driver_version",
@@ -1740,8 +1772,12 @@ def _accelerator_driver(backend: str) -> dict[str, str | None]:
             "source": None,
             "reason": f"nvidia-smi was unavailable: {type(error).__name__}.",
         }
-    versions = {line.strip() for line in result.stdout.splitlines() if line.strip()}
-    if result.returncode != 0 or len(versions) != 1:
+    versions = {
+        line.strip()
+        for line in driver_query.stdout.splitlines()
+        if line.strip()
+    }
+    if driver_query.returncode != 0 or len(versions) != 1:
         return {
             "version": None,
             "source": None,
@@ -1765,7 +1801,7 @@ def capture_runtime_provenance() -> dict[str, Any]:
             accelerator_packages[name] = importlib.metadata.version(name)
         except importlib.metadata.PackageNotFoundError:
             continue
-    runtime_environment = numerical_runtime_environment(os.environ)
+    runtime_environment = capture_numerical_environment(os.environ)
     return {
         "python": sys.version.split()[0],
         "platform": platform.platform(),
@@ -1797,12 +1833,15 @@ def capture_runtime_provenance() -> dict[str, Any]:
     }
 
 
-def _parse_complete_metric_lines(data: bytes) -> list[MetricRecord]:
-    complete_end = data.rfind(b"\n")
+def _parse_complete_metric_lines(metric_bytes: bytes) -> list[MetricRecord]:
+    complete_end = metric_bytes.rfind(b"\n")
     if complete_end < 0:
         return []
     records: list[MetricRecord] = []
-    for line_number, line in enumerate(data[:complete_end].split(b"\n"), start=1):
+    for line_number, line in enumerate(
+        metric_bytes[:complete_end].split(b"\n"),
+        start=1,
+    ):
         try:
             document = _decode_json(line)
             _validate_schema("metric-record-v1.schema.json", document)
@@ -1861,27 +1900,32 @@ def _read_frame_with_sha256(
     magic: bytes,
 ) -> tuple[dict[str, Any], bytes, str]:
     """Read an artifact once and bind its decoded payload to the same bytes."""
-    data = path.read_bytes()
-    header, payload = _decode_frame(data, magic, path)
-    return header, payload, hashlib.sha256(data).hexdigest()
+    artifact_bytes = path.read_bytes()
+    header, payload = _decode_frame(artifact_bytes, magic, path)
+    return header, payload, hashlib.sha256(artifact_bytes).hexdigest()
 
 
 def _decode_frame(
-    data: bytes,
+    artifact_bytes: bytes,
     magic: bytes,
     path: Path,
 ) -> tuple[dict[str, Any], bytes]:
     prefix_size = len(magic) + 8
-    if len(data) < prefix_size or data[: len(magic)] != magic:
+    if (
+        len(artifact_bytes) < prefix_size
+        or artifact_bytes[: len(magic)] != magic
+    ):
         raise ValueError(f"Invalid artifact framing: {path}")
-    header_size = struct.unpack(">Q", data[len(magic) : prefix_size])[0]
+    header_size = struct.unpack(
+        ">Q", artifact_bytes[len(magic) : prefix_size]
+    )[0]
     header_end = prefix_size + header_size
-    if header_size == 0 or header_end >= len(data):
+    if header_size == 0 or header_end >= len(artifact_bytes):
         raise ValueError(f"Truncated artifact frame: {path}")
-    header = _decode_json(data[prefix_size:header_end])
+    header = _decode_json(artifact_bytes[prefix_size:header_end])
     if not isinstance(header, dict):
         raise ValueError("Artifact frame header must be a JSON object.")
-    return header, data[header_end:]
+    return header, artifact_bytes[header_end:]
 
 
 def _atomic_write(path: Path, payload: bytes) -> None:
@@ -2042,10 +2086,10 @@ def _identity_config_document(config: Mapping[str, Any]) -> dict[str, Any]:
         for name, value in config.items()
         if name not in _OPERATIONAL_CONFIG_FIELDS
     }
-    profile_data = identity.get("profile_data")
-    if isinstance(profile_data, Mapping):
-        identity["profile_data"] = {
-            name: value for name, value in profile_data.items() if name != "path"
+    profile_assignments = identity.get("profile_assignments")
+    if isinstance(profile_assignments, Mapping):
+        identity["profile_assignments"] = {
+            name: value for name, value in profile_assignments.items() if name != "path"
         }
     return identity
 

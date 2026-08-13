@@ -168,7 +168,9 @@ def build_grid_layout(env) -> GridLayout:
     line_df = network.pf_model.line_df
     transformer_df = getattr(network.pf_model, "transformer_df", None)
     bus_names = tuple(str(name) for name in bus_df["name"].tolist())
-    bus_name_to_idx = {name: idx for idx, name in enumerate(bus_names)}
+    bus_name_to_index = {
+        name: bus_index for bus_index, name in enumerate(bus_names)
+    }
 
     adjacency: dict[str, set[str]] = {name: set() for name in bus_names}
     line_bus_pairs: list[tuple[int, int]] = []
@@ -177,22 +179,22 @@ def build_grid_layout(env) -> GridLayout:
     for _, line in line_df.iterrows():
         bus_a = str(line["busA"])
         bus_b = str(line["busB"])
-        if bus_a not in bus_name_to_idx or bus_b not in bus_name_to_idx:
+        if bus_a not in bus_name_to_index or bus_b not in bus_name_to_index:
             continue
         adjacency[bus_a].add(bus_b)
         adjacency[bus_b].add(bus_a)
-        line_bus_pairs.append((bus_name_to_idx[bus_a], bus_name_to_idx[bus_b]))
+        line_bus_pairs.append((bus_name_to_index[bus_a], bus_name_to_index[bus_b]))
         line_current_limits.append(float(network.line_amp_limit))
 
     if transformer_df is not None and not transformer_df.empty:
         for _, transformer in transformer_df.iterrows():
             bus_a = str(transformer["busA"])
             bus_b = str(transformer["busB"])
-            if bus_a not in bus_name_to_idx or bus_b not in bus_name_to_idx:
+            if bus_a not in bus_name_to_index or bus_b not in bus_name_to_index:
                 continue
             adjacency[bus_a].add(bus_b)
             adjacency[bus_b].add(bus_a)
-            transformer_bus_pairs.append((bus_name_to_idx[bus_a], bus_name_to_idx[bus_b]))
+            transformer_bus_pairs.append((bus_name_to_index[bus_a], bus_name_to_index[bus_b]))
 
     root_name = bus_names[0]
     bus_positions_map = _build_tree_layout(adjacency, [root_name])
@@ -204,19 +206,19 @@ def build_grid_layout(env) -> GridLayout:
     device_bus_indices = (device_net_indices // 3) + 1
     device_positions = np.zeros((int(env.num_devices), 2), dtype=np.float32)
     devices_by_bus: dict[int, list[int]] = defaultdict(list)
-    for device_idx, bus_idx in enumerate(device_bus_indices.tolist()):
-        devices_by_bus[int(bus_idx)].append(device_idx)
+    for device_index, bus_index in enumerate(device_bus_indices.tolist()):
+        devices_by_bus[int(bus_index)].append(device_index)
 
-    for bus_idx, device_indices in devices_by_bus.items():
-        base_x, base_y = bus_positions[int(bus_idx)]
+    for bus_index, device_indices in devices_by_bus.items():
+        base_x, base_y = bus_positions[int(bus_index)]
         phase_angles = np.linspace(-0.75, 0.75, len(device_indices), dtype=np.float32)
-        for offset_idx, device_idx in enumerate(device_indices):
-            angle = phase_angles[offset_idx]
-            radius = 0.35 + 0.08 * (offset_idx % 2)
-            phase_idx = int(device_net_indices[device_idx] % 3)
-            phase_bias = (phase_idx - 1) * 0.12
-            device_positions[device_idx, 0] = base_x + radius
-            device_positions[device_idx, 1] = base_y + phase_bias + angle * 0.45
+        for offset_index, device_index in enumerate(device_indices):
+            angle = phase_angles[offset_index]
+            radius = 0.35 + 0.08 * (offset_index % 2)
+            phase_index = int(device_net_indices[device_index] % 3)
+            phase_bias = (phase_index - 1) * 0.12
+            device_positions[device_index, 0] = base_x + radius
+            device_positions[device_index, 1] = base_y + phase_bias + angle * 0.45
 
     return GridLayout(
         bus_names=bus_names,
@@ -247,26 +249,30 @@ def _collapse_bus_voltages(network, v_mag: np.ndarray) -> np.ndarray:
     bus_count = len(network.pf_model.bus_df)
     bus_voltages = np.full((bus_count,), np.nan, dtype=np.float32)
     bus_voltages[0] = 1.0
-    non_zero_idx = set(np.asarray(network.non_zero_idx, dtype=np.int32).tolist())
+    energised_phase_indices = set(
+        np.asarray(network.energised_phase_indices, dtype=np.int32).tolist()
+    )
 
-    for bus_idx in range(1, bus_count):
-        phase_slice = slice((bus_idx - 1) * 3, bus_idx * 3)
+    for bus_index in range(1, bus_count):
+        phase_slice = slice((bus_index - 1) * 3, bus_index * 3)
         phase_indices = range(phase_slice.start, phase_slice.stop)
         valid_mask = np.asarray(
-            [phase_idx in non_zero_idx for phase_idx in phase_indices],
+            [phase_index in energised_phase_indices for phase_index in phase_indices],
             dtype=bool,
         )
         phase_values = np.asarray(v_mag[phase_slice], dtype=np.float32)
         if np.any(valid_mask):
-            bus_voltages[bus_idx] = float(np.mean(phase_values[valid_mask]))
+            bus_voltages[bus_index] = float(np.mean(phase_values[valid_mask]))
     return bus_voltages
 
 
 def _phase_voltage_span(network, v_mag: np.ndarray) -> tuple[float, float]:
     phase_voltages = np.asarray(v_mag, dtype=np.float32).reshape(-1)
-    non_zero_idx = np.asarray(network.non_zero_idx, dtype=np.int32).reshape(-1)
-    if non_zero_idx.size:
-        valid_phase_voltages = phase_voltages[non_zero_idx]
+    energised_phase_indices = np.asarray(
+        network.energised_phase_indices, dtype=np.int32
+    ).reshape(-1)
+    if energised_phase_indices.size:
+        valid_phase_voltages = phase_voltages[energised_phase_indices]
     else:
         valid_phase_voltages = phase_voltages
     if valid_phase_voltages.size == 0:
@@ -416,17 +422,17 @@ def _prepare_display_positions(
 
     line_segments = tuple(
         (
-            tuple(bus_positions[from_idx]),
-            tuple(bus_positions[to_idx]),
+            tuple(bus_positions[from_bus_index]),
+            tuple(bus_positions[to_bus_index]),
         )
-        for from_idx, to_idx in layout.line_bus_pairs
+        for from_bus_index, to_bus_index in layout.line_bus_pairs
     )
     transformer_segments = tuple(
         (
-            tuple(bus_positions[from_idx]),
-            tuple(bus_positions[to_idx]),
+            tuple(bus_positions[from_bus_index]),
+            tuple(bus_positions[to_bus_index]),
         )
-        for from_idx, to_idx in layout.transformer_bus_pairs
+        for from_bus_index, to_bus_index in layout.transformer_bus_pairs
     )
     return bus_positions, device_positions, line_segments, transformer_segments
 
@@ -460,7 +466,7 @@ def animate_rollout_grid(
     timesteps = np.arange(trace.bus_voltages.shape[0], dtype=np.int32)
     line_current_limits = np.maximum(layout.line_current_limits.astype(np.float32), 1e-6)
     line_current_by_line = np.asarray(
-        [_collapse_line_currents(network, curr) for curr in trace.line_currents],
+        [_collapse_line_currents(network, line_current) for line_current in trace.line_currents],
         dtype=np.float32,
     )
     line_loading_ratios = line_current_by_line / line_current_limits[None, :]
@@ -534,10 +540,10 @@ def animate_rollout_grid(
 
     connector_segments = [
         (
-            tuple(bus_positions[int(layout.device_bus_indices[device_idx])]),
-            tuple(device_positions[device_idx]),
+            tuple(bus_positions[int(layout.device_bus_indices[device_index])]),
+            tuple(device_positions[device_index]),
         )
-        for device_idx in range(int(env.num_devices))
+        for device_index in range(int(env.num_devices))
     ]
     connector_collection = LineCollection(
         connector_segments,
@@ -598,10 +604,10 @@ def animate_rollout_grid(
         )
 
     if show_bus_labels:
-        for bus_idx, bus_name in enumerate(layout.bus_names):
+        for bus_index, bus_name in enumerate(layout.bus_names):
             ax_grid.text(
-                bus_positions[bus_idx, 0] + 0.16,
-                bus_positions[bus_idx, 1] + 0.12,
+                bus_positions[bus_index, 0] + 0.16,
+                bus_positions[bus_index, 1] + 0.12,
                 bus_name,
                 fontsize=9,
                 color="#334155",
@@ -611,10 +617,10 @@ def animate_rollout_grid(
             )
 
     if show_device_labels:
-        for device_idx, label in enumerate(env.device_display_names):
+        for device_index, label in enumerate(env.device_display_names):
             ax_grid.text(
-                device_positions[device_idx, 0] + 0.08,
-                device_positions[device_idx, 1] + 0.06,
+                device_positions[device_index, 0] + 0.08,
+                device_positions[device_index, 1] + 0.06,
                 label,
                 fontsize=7,
                 color="#475569",
@@ -740,29 +746,29 @@ def animate_rollout_grid(
     title_text = fig.text(0.5, 0.965, "", ha="center", va="center", fontsize=13)
     metrics_text = fig.text(0.5, 0.935, "", ha="center", va="center", fontsize=10, color="#334155")
 
-    def _update(frame_idx: int):
+    def _update(frame_index: int):
         if np.any(other_bus_mask):
-            other_bus_scatter.set_array(trace.bus_voltages[frame_idx, other_bus_mask])
+            other_bus_scatter.set_array(trace.bus_voltages[frame_index, other_bus_mask])
         if np.any(slack_bus_mask):
-            slack_bus_scatter.set_array(trace.bus_voltages[frame_idx, slack_bus_mask])
+            slack_bus_scatter.set_array(trace.bus_voltages[frame_index, slack_bus_mask])
         if line_loading_ratios.size:
-            line_collection.set_array(line_loading_ratios[frame_idx])
+            line_collection.set_array(line_loading_ratios[frame_index])
         for device_type, device_artist in device_artists.items():
             type_mask = device_masks[device_type]
-            device_artist.set_array(trace.device_net_loads[type_mask, frame_idx])
+            device_artist.set_array(trace.device_net_loads[type_mask, frame_index])
 
-        voltage_marker.set_xdata([frame_idx, frame_idx])
-        power_marker.set_xdata([frame_idx, frame_idx])
+        voltage_marker.set_xdata([frame_index, frame_index])
+        power_marker.set_xdata([frame_index, frame_index])
 
         title_text.set_text(
-            f"Data Day {rollout.data_index} | Step {frame_idx + 1}/{len(timesteps)}"
+            f"Data Day {rollout.episode_index} | Step {frame_index + 1}/{len(timesteps)}"
         )
         metrics_text.set_text(
             "Bus V range "
-            f"[{bus_voltage_min[frame_idx]:.3f}, {bus_voltage_max[frame_idx]:.3f}] p.u. | "
-            f"Substation {substation_hist[frame_idx]:.2f} kW | "
-            f"Max line current {trace.max_line_current[frame_idx]:.2f} A | "
-            f"Max loading {max_line_loading_ratio[frame_idx]:.2f}x"
+            f"[{bus_voltage_min[frame_index]:.3f}, {bus_voltage_max[frame_index]:.3f}] p.u. | "
+            f"Substation {substation_hist[frame_index]:.2f} kW | "
+            f"Max line current {trace.max_line_current[frame_index]:.2f} A | "
+            f"Max loading {max_line_loading_ratio[frame_index]:.2f}x"
         )
         artists = [
             other_bus_scatter,

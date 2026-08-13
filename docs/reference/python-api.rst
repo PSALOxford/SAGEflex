@@ -18,7 +18,7 @@ provisional; the run directory is the durable interface.
 ``build_experiment`` is a context manager. Use purpose ``"training"`` or
 ``"evaluation"``; closing the context closes its episode provider.
 
-.. autofunction:: sageflex.make_env
+.. autofunction:: sageflex.build_environment
 
 Direct construction does not create or own an episode provider. Prefer
 ``build_experiment`` outside focused environment tests.

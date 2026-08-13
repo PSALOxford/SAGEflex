@@ -58,10 +58,10 @@ def test_public_import_has_no_discovery_or_heavy_dependencies(tmp_path):
     report = json.loads(result.stdout)
     assert report == {
         "exports": [
+            "build_environment",
             "build_experiment",
             "evaluate",
-                "load_config",
-                "make_env",
+            "load_config",
                 "plot_dispatch",
                 "sweep",
                 "train",

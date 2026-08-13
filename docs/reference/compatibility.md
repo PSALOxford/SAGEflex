@@ -27,7 +27,7 @@ surface. Such changes must explain the affected semantics and evidence. No
 current learner provides a formal safety guarantee; constraint metrics report
 empirical behavior under the recorded protocol.
 
-## Current pre-1.0 config migration
+## Current pre-1.0 naming migration
 
 Environment selection no longer uses built-in `env_name` lookup or the former
 project-local `environment_type` field. Import the class and assign it through
@@ -45,6 +45,56 @@ config = dict(
 This applies equally to built-in and project-local environments. Existing run
 bundles remain bound to the exact source revision that created them; use that
 recorded source to evaluate or resume a pre-migration run.
+
+The same cleanup replaced abbreviated or misleading names elsewhere. Configs
+must use the current names directly; the loader does not keep silent aliases.
+
+| Previous name | Current name |
+|---|---|
+| `env_kwargs` | `environment_options` |
+| `EnvParams` / `env_params` | `EnvironmentParameters` / `environment_parameters` |
+| environment constructor `mode` | `data_split` |
+| `profile_data` | `profile_assignments` |
+| `action_nbins` | `discrete_action_bins` |
+| `num_envstep_per_update` | `rollout_steps` |
+| `num_primal_steps` | `training_updates` |
+| `num_dual_iterations` | `dual_updates` |
+| `primal_steps_per_dual` | `policy_updates_per_dual_update` |
+| `constraint_coeffs` | `constraint_penalties` |
+| `constraint_lrs` | `dual_learning_rates` |
+| `constraint_regime` | `constraint_mode` |
+| `test_prop` / `validation_prop` | `test_fraction` / `validation_fraction` |
+| `split_seed` | `training_episode_order_seed` |
+| `anneal_lr` | `anneal_learning_rate` |
+| `clip_eps` | `clip_epsilon` |
+| `ent_coef` | `entropy_coefficient` |
+| `vf_coef` | `value_loss_coefficient` |
+| `max_grad_norm` | `max_gradient_norm` |
+| `init_log_std` | `initial_log_std` |
+| `chunk_updates` | `updates_per_chunk` |
+| `checkpoint_every_chunks` | `checkpoint_interval_chunks` |
+| `validation_every_chunks` | `validation_interval_chunks` |
+| `debug_per_update` | `log_each_update` |
+| `run_root` | `runs_directory` |
+| `capacity_scaler` | `capacity_scale` |
+| `substation_cap` / `substation_cap_reverse` | `substation_import_limit` / `substation_export_limit` |
+| `nonlinear_eff_mode` | `use_nonlinear_efficiency` |
+| `DeviceSpec.block_cls` | `DeviceSpec.block_class` |
+| `ConstraintSpec.*_margin_result_field` | `ConstraintSpec.*_margin_field` |
+| `substation_reverse_cap_kW` | `substation_export_limit_kW` |
+| `ScenarioBatch` | `EpisodeBatchWithMetadata` |
+| `ScenarioSnapshot` / `ScenarioIterator` | `EpisodeScheduleSnapshot` / `EpisodeBatchIterator` |
+| `PolicyInfo.info_names` / `values` | `PolicyDiagnostics.diagnostic_names` / `agent_diagnostics` |
+| checkpoint header `scenario` | `episode_schedule` |
+
+Project-local algorithms now expose an `AlgorithmDefinition` named
+`algorithm_definition`. Its main fields are `config_class`, `build_learner`,
+`load_policy`, and `decode_policy_config`. A `Learner` follows the direct
+`initialize → update → build_policy` lifecycle.
+`ExperimentRuntime.environment` replaces the ambiguous `env` field.
+The episode provider now uses `get_episode_profiles(...)` for a raw profile
+tree and `get_episode(...)` for the profile tree plus source metadata; the
+ambiguous `get(...)` method was removed.
 
 For citation, use the repository `CITATION.cff` and record the exact release or
 commit from `source.json`. A package version alone does not identify a dirty or

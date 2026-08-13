@@ -21,7 +21,7 @@ from .profile_manifest import (
 from .profile_schema import (
     ProfileRequirement,
     ResolvedProfilePlan,
-    require_exact_name,
+    require_non_empty_string,
     resolve_profile_plan,
 )
 from .profile_source import (
@@ -30,7 +30,7 @@ from .profile_source import (
     LoadedProfileData,
     build_profile_layouts,
     load_profile_data,
-    prepare_profile_loading,
+    resolve_profile_loading,
     validate_scaled_profile_maxima,
 )
 from .scenario import DatasetIdentity
@@ -40,12 +40,12 @@ PROFILE_CACHE_FORMAT_VERSION = "5"
 PROFILE_CACHE_MANIFEST = "cache.json"
 
 
-class ProfileCacheResult(TypedDict):
+class LoadedProfileCache(TypedDict):
     """Persistent compact arrays and cache provenance for one load request."""
 
-    data: LoadedProfileData
+    profile_data: LoadedProfileData
     path: Path
-    hit: bool
+    cache_hit: bool
     cache_key: str
     dataset_root: Path
     dataset_identity: DatasetIdentity
@@ -55,7 +55,7 @@ class ProfileCacheResult(TypedDict):
     tariff_max_abs_by_agent: np.ndarray  # float32 (A,)
 
 
-def profile_cache_root() -> Path:
+def resolve_profile_cache_directory() -> Path:
     """Return the versioned cache root outside datasets and installed packages."""
     return (
         user_cache_path("sageflex", appauthor=False)
@@ -64,7 +64,7 @@ def profile_cache_root() -> Path:
     )
 
 
-def portable_dataset_identity(
+def build_portable_dataset_identity(
     *,
     dataset_root: Path,
     manifest: DatasetManifest,
@@ -183,12 +183,12 @@ def _profile_cache_key(
 
 
 def _profile_cache_metadata(
-    data: LoadedProfileData,
+    profile_data: LoadedProfileData,
     cache_key: str,
     dataset_identity: DatasetIdentity,
 ) -> dict[str, Any]:
     """Describe one int64 ``(L,)`` timeline and float32 ``(P_group, L)`` leaves."""
-    timeline, signals, profile_plan, *_ = data
+    timeline, signals, profile_plan, *_ = profile_data
     source_ids_by_group = {
         group.group: group.source_ids for group in profile_plan.groups
     }
@@ -228,16 +228,16 @@ def _profile_cache_metadata(
         },
         "groups": groups,
         "passive_net_max_abs_by_agent": (
-            _passive_net_max_abs_by_agent(data).tolist()
+            _passive_net_max_abs_by_agent(profile_data).tolist()
         ),
     }
 
 
 def _passive_net_max_abs_by_agent(
-    data: LoadedProfileData,
+    profile_data: LoadedProfileData,
 ) -> np.ndarray:
     """Validate and summarize demand-minus-solar once while building a cache."""
-    timeline, signals, profile_plan, _, device_layouts, _, _ = data
+    timeline, signals, profile_plan, _, device_layouts, _, _ = profile_data
     agent_targets = profile_plan.group(AGENT_DATA_GROUP).requirement.targets
     maxima = np.zeros((len(agent_targets),), dtype=np.float32)  # float32 (A,)
     chunk_size = 65_536
@@ -280,15 +280,17 @@ def _passive_net_max_abs_by_agent(
 def _write_profile_cache(
     *,
     cache_path: Path,
-    data: LoadedProfileData,
+    profile_data: LoadedProfileData,
     cache_key: str,
     dataset_identity: DatasetIdentity,
 ) -> None:
     """Atomically persist one validated compact profile-data result."""
     cache_root = cache_path.parent
     cache_root.mkdir(parents=True, exist_ok=True)
-    metadata = _profile_cache_metadata(data, cache_key, dataset_identity)
-    timeline, signals, *_ = data
+    metadata = _profile_cache_metadata(
+        profile_data, cache_key, dataset_identity
+    )
+    timeline, signals, *_ = profile_data
 
     with tempfile.TemporaryDirectory(
         prefix=".building-",
@@ -334,7 +336,7 @@ def _load_cache_array(
         {"file", "dtype", "shape"},
         f"{cache_path / PROFILE_CACHE_MANIFEST} array",
     )
-    filename = require_exact_name(
+    filename = require_non_empty_string(
         spec_dict["file"],
         f"{cache_path / PROFILE_CACHE_MANIFEST} array.file",
     )
@@ -413,7 +415,7 @@ def _load_profile_cache(
         {"dataset_id", "content_sha256", "portable"},
         f"{cache_manifest_path} dataset_identity",
     )
-    dataset_id = require_exact_name(
+    dataset_id = require_non_empty_string(
         raw_identity["dataset_id"],
         f"{cache_manifest_path} dataset_identity.dataset_id",
     )
@@ -591,7 +593,7 @@ def _load_profile_cache(
         tariff_source_maxima[agent_group.source_rows], dtype=np.float32
     )
     tariff_maxima.setflags(write=False)
-    data = (
+    profile_data = (
         timeline,
         compact_signals,
         profile_plan,
@@ -600,15 +602,15 @@ def _load_profile_cache(
         assignments,
         len(flat_devices),
     )
-    return data, passive_maxima, tariff_maxima, dataset_identity
+    return profile_data, passive_maxima, tariff_maxima, dataset_identity
 
 
 def load_cached_profile_data(
     *,
     agent_configs: list[dict[str, Any]],
-    profile_data: dict[str, Any],
+    profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
-) -> ProfileCacheResult:
+) -> LoadedProfileCache:
     """Load compact NPY data and its portable and local source identities.
 
     Cache hits trust the cheap local ``cache_key`` and reuse the stored source
@@ -621,9 +623,9 @@ def load_cached_profile_data(
         assignment,
         assignment_seed,
         manifest,
-    ) = prepare_profile_loading(
+    ) = resolve_profile_loading(
         agent_configs=agent_configs,
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=profile_requirements,
     )
     cache_key = _profile_cache_key(
@@ -633,15 +635,15 @@ def load_cached_profile_data(
         assignment=assignment,
         assignment_seed=assignment_seed,
     )
-    cache_path = profile_cache_root() / cache_key
+    cache_path = resolve_profile_cache_directory() / cache_key
     cache_hit = cache_path.is_dir()
     if not cache_hit:
         source_data = load_profile_data(
             agent_configs=agent_configs,
-            profile_data=profile_data,
+            profile_assignments=profile_assignments,
             profile_requirements=requirements,
         )
-        dataset_identity = portable_dataset_identity(
+        dataset_identity = build_portable_dataset_identity(
             dataset_root=dataset_root,
             manifest=manifest,
             profile_requirements=requirements,
@@ -659,25 +661,27 @@ def load_cached_profile_data(
             )
         _write_profile_cache(
             cache_path=cache_path,
-            data=source_data,
+            profile_data=source_data,
             cache_key=cache_key,
             dataset_identity=dataset_identity,
         )
         del source_data
 
-    data, passive_maxima, tariff_maxima, dataset_identity = _load_profile_cache(
-        cache_path=cache_path,
-        cache_key=cache_key,
-        flat_devices=flat_devices,
-        profile_requirements=requirements,
-        manifest=manifest,
-        assignment=assignment,
-        assignment_seed=assignment_seed,
+    profile_data, passive_maxima, tariff_maxima, dataset_identity = (
+        _load_profile_cache(
+            cache_path=cache_path,
+            cache_key=cache_key,
+            flat_devices=flat_devices,
+            profile_requirements=requirements,
+            manifest=manifest,
+            assignment=assignment,
+            assignment_seed=assignment_seed,
+        )
     )
     return {
-        "data": data,
+        "profile_data": profile_data,
         "path": cache_path,
-        "hit": cache_hit,
+        "cache_hit": cache_hit,
         "cache_key": cache_key,
         "dataset_root": dataset_root,
         "dataset_identity": dataset_identity,

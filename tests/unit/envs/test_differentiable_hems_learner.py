@@ -5,9 +5,9 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from sageflex.algorithms.api import build_env_metadata
+from sageflex.algorithms.api import build_environment_metadata
 from sageflex.algorithms.differentiable_hems import (
-    DIFFERENTIABLE_HEMS_ENTRY,
+    DIFFERENTIABLE_HEMS_DEFINITION,
     DifferentiableHEMSLearner,
     TrainingConfig,
 )
@@ -24,7 +24,7 @@ def _config(**overrides) -> TrainingConfig:
         "num_agents": 1,
         "hours": 4,
         "dt": 1.0,
-        "num_primal_steps": 2,
+        "training_updates": 2,
         "learning_rate": 1e-3,
         "reward_coefficient": 0.0,
         "margin_coefficients": {"substation_kW": 1.0},
@@ -36,7 +36,7 @@ def _config(**overrides) -> TrainingConfig:
 def test_direct_gradient_learner_uses_finite_raw_margin_gradients() -> None:
     env = _full_fleet_env()
     learner = DifferentiableHEMSLearner(_config(), env)
-    learner_state = learner.init(jax.random.PRNGKey(0))
+    learner_state = learner.initialize(jax.random.PRNGKey(0))
     episode_batch = next(iter(env.episode_provider))
 
     def certified_outputs(logits):
@@ -69,10 +69,10 @@ def test_direct_gradient_learner_uses_finite_raw_margin_gradients() -> None:
     assert bool(jnp.all(jnp.isfinite(gradients)))
     assert float(jnp.linalg.norm(gradients)) > 0.0
 
-    next_state, metrics = learner.learn_chunk(learner_state, episode_batch)
-    assert metrics.values.shape == (len(learner.metric_names),)
-    assert metrics.values.dtype == jnp.float32
-    assert bool(jnp.all(jnp.isfinite(metrics.values)))
+    next_state, metrics = learner.update(learner_state, episode_batch)
+    assert metrics.metric_values.shape == (len(learner.metric_names),)
+    assert metrics.metric_values.dtype == jnp.float32
+    assert bool(jnp.all(jnp.isfinite(metrics.metric_values)))
     assert int(next_state.update_count) == 1
     assert not np.array_equal(next_state.action_logits, learner_state.action_logits)
 
@@ -80,12 +80,12 @@ def test_direct_gradient_learner_uses_finite_raw_margin_gradients() -> None:
 def test_exported_direct_gradient_policy_round_trips_without_a_learner() -> None:
     env = _full_fleet_env()
     learner = DifferentiableHEMSLearner(_config(), env)
-    learner_state = learner.init(jax.random.PRNGKey(2)).replace(
+    learner_state = learner.initialize(jax.random.PRNGKey(2)).replace(
         action_logits=jnp.asarray([[0.1, -0.2, 0.3]], dtype=jnp.float32)
     )
-    metadata = build_env_metadata(env)
+    metadata = build_environment_metadata(env)
     artifact = learner.export_policy(learner_state, metadata)
-    policy = DIFFERENTIABLE_HEMS_ENTRY.load_policy(artifact, metadata)
+    policy = DIFFERENTIABLE_HEMS_DEFINITION.load_policy(artifact, metadata)
 
     episode_batch = next(iter(env.episode_provider))
     initial_step = jax.tree.map(
@@ -112,15 +112,15 @@ def test_exported_direct_gradient_policy_round_trips_without_a_learner() -> None
         jnp.tanh(learner_state.action_logits[0]),
     )
     assert policy_state == ()
-    assert info.values.shape == (1, 0)
+    assert info.agent_diagnostics.shape == (1, 0)
 
 
-def test_direct_gradient_entry_rejects_distnet_before_jit() -> None:
+def test_direct_gradient_definition_rejects_distnet_before_jit() -> None:
     env = _single_agent_env()
     config = _config(hours=env.hours, dt=env.dt)
 
     with pytest.raises(ValueError) as error:
-        DIFFERENTIABLE_HEMS_ENTRY.build(config, env)
+        DIFFERENTIABLE_HEMS_DEFINITION.build_learner(config, env)
 
     message = str(error.value)
     assert "DistNet-v0/pending" in message

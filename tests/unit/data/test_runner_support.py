@@ -36,7 +36,7 @@ def test_build_episode_provider_returns_compact_grain_provider(
     provider = build_episode_provider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_data={
+        profile_assignments={
             "path": verified_profile_data,
             "assignment": {
                 "agents": "unique",
@@ -51,8 +51,8 @@ def test_build_episode_provider_returns_compact_grain_provider(
         },
         episode_length=4,
         num_parallel_envs=1,
-        test_prop=0.0,
-        validation_prop=0.0,
+        test_fraction=0.0,
+        validation_fraction=0.0,
         seed=7,
         purpose="training",
         data_storage="memory",

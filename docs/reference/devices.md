@@ -21,11 +21,11 @@ are rejected at build time.
 | --- | ---: | --- | --- |
 | `action_dim` | `1` | exactly integer `1` | Number of control components for this built-in device instance. |
 | `action_type` | environment default | `continuous`, `discrete` | Continuous uses float32 `[-1,1]`; discrete uses integer bins. |
-| `action_nbins` | `5` | integer ≥ 2 | Number of evenly spaced discrete commands; ignored by continuous policies. |
+| `discrete_action_bins` | `5` | integer ≥ 2 | Number of evenly spaced discrete commands; ignored by continuous policies. |
 | `device_safe_clipping` | `True` | Boolean | If true, adjust a valid device command for local SOC, ramp, or achievable thermal limits; if false, apply that command directly to the corresponding idealised transition. Action decoding, nameplate bounds, and local constraint reporting apply in both cases. This does not enforce network constraints or provide a system-level safety guarantee. |
 
 `device_name` is required and unique within its agent. `net_index` is optional
-placement metadata. Environment-level `capacity_scaler` multiplies battery
+placement metadata. Environment-level `capacity_scale` multiplies battery
 power/energy ratings, generator limits, and heat-pump rated power exactly once.
 
 ## Battery
@@ -52,7 +52,7 @@ throughput times `deg_cost_coeff`.
 | `end_soc_target` | `0.5 × capacity` | kWh, in `[0, capacity]` |
 | `charge_eff`, `discharge_eff` | `0.95`, `0.95` | fractions in `(0,1]`; active in linear mode |
 | `deg_cost_coeff` | `0.005` | cost per kWh throughput, non-negative |
-| `nonlinear_eff_mode` | `False` | Boolean |
+| `use_nonlinear_efficiency` | `False` | Boolean |
 | `eta_1_chg`, `eta_0_chg` | `90.0`, `30.0` | percent efficiencies in nonlinear mode |
 | `eta_1_dis`, `eta_0_dis` | `90.0`, `40.0` | percent efficiencies in nonlinear mode |
 | `k_chg`, `k_dis` | `5.0`, `5.0` | positive dimensionless curve-shape parameters |

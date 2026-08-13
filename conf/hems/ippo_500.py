@@ -6,7 +6,7 @@ from ippo import config as base_config
 config = {
     "data_path": "hems",
     **base_config,
-    "profile_data": {
+    "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "shared",

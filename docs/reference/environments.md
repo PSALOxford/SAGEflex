@@ -66,8 +66,8 @@ Constraint
   `relu(-P_sub - P_export_max)`. Their sum is `substation_kW`.
 
 Important parameters
-: `substation_cap` and `substation_cap_reverse` are kW before
-  `capacity_scaler`; voltage/line fields exist for the common interface but do
+: `substation_import_limit` and `substation_export_limit` are kW before
+  `capacity_scale`; voltage/line fields exist for the common interface but do
   not create HEMS power-flow physics.
 
 Limitation
@@ -77,9 +77,9 @@ Limitation
 
 | Field | Default | Unit | Meaning |
 | --- | ---: | --- | --- |
-| `substation_cap` | `10.0` | kW | Maximum forward import before `substation_kW` becomes positive. |
-| `substation_cap_reverse` | `8.0` | kW | Maximum reverse export magnitude before violation. |
-| `capacity_scaler` | `1.0` | dimensionless | Multiplies controllable-device power and energy ratings at build time. |
+| `substation_import_limit` | `10.0` | kW | Maximum import before `substation_kW` becomes positive. |
+| `substation_export_limit` | `8.0` | kW | Maximum export magnitude before violation. |
+| `capacity_scale` | `1.0` | dimensionless | Multiplies controllable-device power and energy ratings at build time. |
 | `solver_failure_penalty` | `1.0` | normalized cost | Cost added if the network reports non-convergence. The built-in copper plate converges for finite validated input. |
 | `v_min`, `v_max` | `0.95`, `1.05` | pu | Common-interface fields; HEMS does not solve bus voltages. |
 | `line_amp_limit` | `300.0` | A | Common-interface field; HEMS has no line-current constraint. |
@@ -117,7 +117,7 @@ Limitation
 | `line_amp_limit` | `300.0` | A | Telemetry/customization reference only; it does not activate a built-in constraint. |
 | `feeder_base_load_scale` | `0.2` | dimensionless | Multiplier on the feeder's fixed base injections. |
 | `distribution_pf_mode` | `"forward"` | — | `forward`, `implicit_bicgstab`, or `unrolled`; see {doc}`networks`. |
-| `capacity_scaler` | `None` | dimensionless | `None` selects the named feeder's registered device-capacity scale; otherwise a positive explicit multiplier. |
+| `capacity_scale` | `None` | dimensionless | `None` selects the named feeder's registered device-capacity scale; otherwise a positive explicit multiplier. |
 | `solver_failure_penalty` | `1.0` | normalized cost | Cost added when the feeder solve fails. Failure is also exposed as a named constraint/status. |
 
 ## TransDistNetEnv
@@ -145,7 +145,7 @@ Limitation
 ### TransDistNetEnv parameters
 
 The distribution-side fields and defaults are identical to `DistNetEnv`.
-These additional `env_params` fields control the transmission constraints:
+These additional `environment_parameters` fields control the transmission constraints:
 
 | Field | Default | Unit | Meaning |
 | --- | ---: | --- | --- |
@@ -153,7 +153,7 @@ These additional `env_params` fields control the transmission constraints:
 | `transmission_line_mva_limit` | `None` | MVA | Positive value activates the line-flow constraint; `None` disables it. |
 
 The constructor also accepts static network-build arguments through
-`env_kwargs`:
+`environment_options`:
 
 | Field | Default | Meaning |
 | --- | ---: | --- |

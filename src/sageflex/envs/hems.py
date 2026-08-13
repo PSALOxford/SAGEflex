@@ -16,7 +16,7 @@ from flax import struct
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
 from .tools.differentiability import hems_differentiability_signature
-from .tools.hems import copper_plate_constraint_scale, resolve_hems_params
+from .tools.hems import copper_plate_constraint_scale, resolve_hems_parameters
 from .tools.logic import (
     DEFAULT_ENV_LOGIC,
     EnvLogic,
@@ -27,19 +27,19 @@ from .grid_env import GridEnv, State
 from .networks.api import NetworkBlock, NetworkStep
 
 
-__all__ = ("HEMS", "EnvParams", "State")
+__all__ = ("HEMS", "EnvironmentParameters", "State")
 
 
 @struct.dataclass
-class EnvParams:
-    """Simple-network knobs most users tweak for HEMS experiments."""
+class EnvironmentParameters:
+    """Simple-network parameters most users change in HEMS experiments."""
 
     line_amp_limit: float = 300.0
     v_min: float = 0.95
     v_max: float = 1.05
-    capacity_scaler: float | None = 1.0
-    substation_cap: float = 10.0
-    substation_cap_reverse: float = 8.0
+    capacity_scale: float | None = 1.0
+    substation_import_limit: float = 10.0
+    substation_export_limit: float = 8.0
     solver_failure_penalty: float = 1.0
 
 
@@ -51,8 +51,8 @@ class HEMS(GridEnv):
 
     Most users only need to touch:
     - ``agent_configs`` to decide which devices each home owns
-    - ``env_params.substation_cap`` and ``substation_cap_reverse``
-    - ``mode`` to choose the provider's train or test split
+    - ``environment_parameters.substation_import_limit`` and ``substation_export_limit``
+    - ``data_split`` to choose the provider's train or test split
     """
 
     @classmethod
@@ -63,26 +63,26 @@ class HEMS(GridEnv):
         del cls, config
         return ()
 
-    def _resolve_env_params(
+    def _resolve_environment_parameters(
         self,
-        env_params: EnvParams,
+        environment_parameters: EnvironmentParameters,
         network_name: str,
-    ) -> EnvParams:
+    ) -> EnvironmentParameters:
         """Resolve device scaling before the typed device batches are built."""
         del network_name
-        return resolve_hems_params(env_params)
+        return resolve_hems_parameters(environment_parameters)
 
     def __init__(
         self,
         agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
-        mode: str = "train",
+        data_split: str = "train",
         network_seed: int = 42,
         network_name: str = "hems",
-        env_params: EnvParams = EnvParams(),
+        environment_parameters: EnvironmentParameters = EnvironmentParameters(),
         action_type: str = "continuous",
-        action_nbins: int = 5,
+        discrete_action_bins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network: NetworkBlock | None = None,
@@ -92,12 +92,12 @@ class HEMS(GridEnv):
             agent_configs=agent_configs,
             hours=hours,
             dt=dt,
-            mode=mode,
+            data_split=data_split,
             network_seed=network_seed,
             network_name=network_name,
-            env_params=env_params,
+            environment_parameters=environment_parameters,
             action_type=action_type,
-            action_nbins=action_nbins,
+            discrete_action_bins=discrete_action_bins,
             episode_provider=episode_provider,
             env_logic=env_logic,
             network=network,
@@ -114,7 +114,7 @@ class HEMS(GridEnv):
         network_seed: int,
         hours: int,
         dt: float,
-        env_params: EnvParams,
+        environment_parameters: EnvironmentParameters,
         network: NetworkBlock | None,
     ) -> None:
         """Build the copper plate and its two explicit global constraints."""
@@ -122,19 +122,19 @@ class HEMS(GridEnv):
 
         del network_name, network_seed, hours, dt
         self.global_constraint_names = ["substation", "network_failure"]
-        self.global_constraint_original_names = {
+        self.global_constraint_raw_names = {
             "substation": "substation_kW",
             "network_failure": "network_failure_flag",
         }
         if network is None:
             network = CopperPlateNetwork.create(
                 num_meters=self.num_agents,
-                substation_cap_kW=(
-                    env_params.substation_cap * env_params.capacity_scaler
+                substation_import_limit_kW=(
+                    environment_parameters.substation_import_limit * environment_parameters.capacity_scale
                 ),
-                substation_reverse_cap_kW=(
-                    env_params.substation_cap_reverse
-                    * env_params.capacity_scaler
+                substation_export_limit_kW=(
+                    environment_parameters.substation_export_limit
+                    * environment_parameters.capacity_scale
                 ),
             )
         self.set_network(network)
@@ -155,8 +155,8 @@ class HEMS(GridEnv):
             )
         network = self.network
         substation_power = network_step.substation_p_kW
-        import_margin = substation_power - network.substation_cap_kW
-        export_margin = -substation_power - network.substation_reverse_cap_kW
+        import_margin = substation_power - network.substation_import_limit_kW
+        export_margin = -substation_power - network.substation_export_limit_kW
         raw_violation = jax.nn.relu(import_margin) + jax.nn.relu(export_margin)
         raw_margin = jnp.where(
             raw_violation > 0.0,

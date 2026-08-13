@@ -54,12 +54,12 @@ def _efficiency_percent(
     value: object,
     name: str,
     *,
-    active: bool,
+    is_active: bool,
 ) -> float:
     scalar = _positive_float32(value, name)
     if scalar > 100.0:
         raise ValueError(f"{name} must be at most 100 percent.")
-    if active:
+    if is_active:
         _require_stable_efficiency(
             np.float32(scalar) * np.float32(0.01),
             name,
@@ -71,12 +71,12 @@ def _efficiency_fraction(
     value: object,
     name: str,
     *,
-    active: bool,
+    is_active: bool,
 ) -> float:
     scalar = _positive_float32(value, name)
     if scalar > 1.0:
         raise ValueError(f"{name} must be at most 1.0.")
-    if active:
+    if is_active:
         _require_stable_efficiency(np.float32(scalar), name)
     return scalar
 
@@ -184,14 +184,14 @@ def _require_finite_float32_ratio(
     *denominators: float,
 ) -> np.float32:
     """Bound sequential accelerator divisions used by runtime normalisation."""
-    result = np.float32(numerator)
+    ratio = np.float32(numerator)
     for denominator in denominators:
-        result = _float32_division_upper_bound(
-            float(result),
+        ratio = _float32_division_upper_bound(
+            float(ratio),
             denominator,
             name,
         )
-    return result
+    return ratio
 
 
 def _float32_upper_bound(value: float, name: str) -> np.float32:
@@ -224,7 +224,7 @@ def _positive_integer(value: object, name: str) -> int:
     return int(integer)
 
 
-def _require_normal_float32_result(name: str, value: np.float32) -> float:
+def _require_normal_positive_float32(name: str, value: np.float32) -> float:
     """Require a positive derived value usable as a float32 denominator."""
     if not np.isfinite(value) or value < np.finfo(np.float32).tiny:
         raise ValueError(
@@ -233,7 +233,7 @@ def _require_normal_float32_result(name: str, value: np.float32) -> float:
     return float(value)
 
 
-def _control_config(
+def _resolve_device_control_config(
     config: Mapping[str, Any],
     default_action_type: str,
     device_type: str,
@@ -242,10 +242,10 @@ def _control_config(
     action_dim = config.get("action_dim", 1)
     if type(action_dim) is not int or action_dim != 1:
         raise ValueError(f"{device_type}.action_dim must be exactly integer 1.")
-    action_nbins = config.get("action_nbins", 5)
-    if type(action_nbins) is not int or action_nbins < 2:
+    discrete_action_bins = config.get("discrete_action_bins", 5)
+    if type(discrete_action_bins) is not int or discrete_action_bins < 2:
         raise ValueError(
-            f"{device_type}.action_nbins must be an integer at least 2."
+            f"{device_type}.discrete_action_bins must be an integer at least 2."
         )
     action_type = config.get("action_type", default_action_type)
     if not isinstance(action_type, str) or action_type not in {
@@ -258,12 +258,12 @@ def _control_config(
     device_safe_clipping = config.get("device_safe_clipping", True)
     if type(device_safe_clipping) is not bool:
         raise TypeError(f"{device_type}.device_safe_clipping must be bool.")
-    return action_dim, action_nbins, action_type, device_safe_clipping
+    return action_dim, discrete_action_bins, action_type, device_safe_clipping
 
 
 _DEVICE_IDENTITY_KEYS = frozenset({"type", "device_name", "net_index"})
 _CONTROL_KEYS = frozenset(
-    {"action_dim", "action_nbins", "action_type", "device_safe_clipping"}
+    {"action_dim", "discrete_action_bins", "action_type", "device_safe_clipping"}
 )
 _PASSIVE_PROFILE_KEYS = _DEVICE_IDENTITY_KEYS | {"peak_power_kW"}
 _BATTERY_CONFIG_KEYS = _DEVICE_IDENTITY_KEYS | _CONTROL_KEYS | {
@@ -273,7 +273,7 @@ _BATTERY_CONFIG_KEYS = _DEVICE_IDENTITY_KEYS | _CONTROL_KEYS | {
     "charge_eff",
     "discharge_eff",
     "deg_cost_coeff",
-    "nonlinear_eff_mode",
+    "use_nonlinear_efficiency",
     "eta_1_chg",
     "eta_0_chg",
     "k_chg",
@@ -322,7 +322,7 @@ def build_demand(
     *,
     dt: float,
     episode_length: int,
-    capacity_scaler: float,
+    capacity_scale: float,
     default_action_type: str,
 ) -> Any:
     """Build the stateless demand block through the common device hook."""
@@ -330,7 +330,7 @@ def build_demand(
     peak_power_kW = _positive_float32(
         config.get("peak_power_kW"), "demand.peak_power_kW"
     )
-    del dt, episode_length, capacity_scaler, default_action_type
+    del dt, episode_length, capacity_scale, default_action_type
     return cls(peak_power_kW=np.float32(peak_power_kW))
 
 def build_solar(
@@ -339,7 +339,7 @@ def build_solar(
     *,
     dt: float,
     episode_length: int,
-    capacity_scaler: float,
+    capacity_scale: float,
     default_action_type: str,
 ) -> Any:
     """Build the stateless solar block through the common device hook."""
@@ -347,7 +347,7 @@ def build_solar(
     peak_power_kW = _positive_float32(
         config.get("peak_power_kW"), "solar.peak_power_kW"
     )
-    del dt, episode_length, capacity_scaler, default_action_type
+    del dt, episode_length, capacity_scale, default_action_type
     return cls(peak_power_kW=np.float32(peak_power_kW))
 
 def build_battery(
@@ -356,14 +356,14 @@ def build_battery(
     *,
     dt: float,
     episode_length: int,
-    capacity_scaler: float,
+    capacity_scale: float,
     default_action_type: str,
 ) -> Any:
-    """Build one battery while applying the global power scaler once."""
+    """Build one battery while applying the global capacity scale once."""
     _reject_unknown_config_keys(
         config, _BATTERY_CONFIG_KEYS, "battery"
     )
-    scale = _positive_float32(capacity_scaler, "capacity_scaler")
+    scale = _positive_float32(capacity_scale, "capacity_scale")
     capacity_unscaled = _positive_float32(
         config.get("capacity", 10.0),
         "battery.capacity",
@@ -392,10 +392,15 @@ def build_battery(
         end_soc_target_unscaled * scale,
         "scaled battery.end_soc_target",
     )
-    nonlinear_eff_mode = config.get("nonlinear_eff_mode", False)
-    if type(nonlinear_eff_mode) is not bool:
-        raise TypeError("battery.nonlinear_eff_mode must be bool.")
-    action_dim, action_nbins, action_type, device_safe_clipping = _control_config(
+    use_nonlinear_efficiency = config.get("use_nonlinear_efficiency", False)
+    if type(use_nonlinear_efficiency) is not bool:
+        raise TypeError("battery.use_nonlinear_efficiency must be bool.")
+    (
+        action_dim,
+        discrete_action_bins,
+        action_type,
+        device_safe_clipping,
+    ) = _resolve_device_control_config(
         config,
         default_action_type,
         "battery",
@@ -403,32 +408,32 @@ def build_battery(
     charge_eff = _efficiency_fraction(
         config.get("charge_eff", 0.95),
         "battery.charge_eff",
-        active=not nonlinear_eff_mode,
+        is_active=not use_nonlinear_efficiency,
     )
     discharge_eff = _efficiency_fraction(
         config.get("discharge_eff", 0.95),
         "battery.discharge_eff",
-        active=not nonlinear_eff_mode,
+        is_active=not use_nonlinear_efficiency,
     )
     eta_1_chg = _efficiency_percent(
         config.get("eta_1_chg", 90.0),
         "battery.eta_1_chg",
-        active=nonlinear_eff_mode,
+        is_active=use_nonlinear_efficiency,
     )
     eta_0_chg = _efficiency_percent(
         config.get("eta_0_chg", 30.0),
         "battery.eta_0_chg",
-        active=nonlinear_eff_mode,
+        is_active=use_nonlinear_efficiency,
     )
     eta_1_dis = _efficiency_percent(
         config.get("eta_1_dis", 90.0),
         "battery.eta_1_dis",
-        active=nonlinear_eff_mode,
+        is_active=use_nonlinear_efficiency,
     )
     eta_0_dis = _efficiency_percent(
         config.get("eta_0_dis", 40.0),
         "battery.eta_0_dis",
-        active=nonlinear_eff_mode,
+        is_active=use_nonlinear_efficiency,
     )
     k_chg = _positive_float32(
         config.get("k_chg", 5.0), "battery.k_chg"
@@ -436,12 +441,12 @@ def build_battery(
     k_dis = _positive_float32(
         config.get("k_dis", 5.0), "battery.k_dis"
     )
-    if nonlinear_eff_mode:
+    if use_nonlinear_efficiency:
         for name, value in (("k_chg", k_chg), ("k_dis", k_dis)):
             denominator = np.float32(
                 -np.expm1(-np.float32(value))
             )
-            _require_normal_float32_result(
+            _require_normal_positive_float32(
                 f"battery nonlinear {name} denominator",
                 denominator,
             )
@@ -450,7 +455,7 @@ def build_battery(
         episode_length, "episode_length"
     )
     episode_length_f32 = np.float32(runtime_episode_length)
-    if nonlinear_eff_mode:
+    if use_nonlinear_efficiency:
         minimum_discharge_efficiency = float(
             np.float32(min(eta_1_dis, eta_0_dis))
             * np.float32(0.01)
@@ -618,7 +623,7 @@ def build_battery(
         charge_eff=charge_eff,
         discharge_eff=discharge_eff,
         deg_cost_coeff=deg_cost_coeff,
-        nonlinear_eff_mode=nonlinear_eff_mode,
+        use_nonlinear_efficiency=use_nonlinear_efficiency,
         eta_1_chg=eta_1_chg,
         eta_0_chg=eta_0_chg,
         k_chg=k_chg,
@@ -628,7 +633,7 @@ def build_battery(
         dt=runtime_dt,
         episode_length=runtime_episode_length,
         action_dim=action_dim,
-        action_nbins=action_nbins,
+        discrete_action_bins=discrete_action_bins,
         action_type=action_type,
         device_safe_clipping=device_safe_clipping,
     )
@@ -639,12 +644,12 @@ def build_generator(
     *,
     dt: float,
     episode_length: int,
-    capacity_scaler: float,
+    capacity_scale: float,
     default_action_type: str,
 ) -> Any:
     """Build one dispatchable generator from its explicit config."""
     _reject_unknown_config_keys(config, _GEN_CONFIG_KEYS, "gen")
-    scale = _positive_float32(capacity_scaler, "capacity_scaler")
+    scale = _positive_float32(capacity_scale, "capacity_scale")
     p_min_unscaled = _non_negative_float32(
         config.get("p_min", 0.0),
         "gen.p_min",
@@ -673,7 +678,12 @@ def build_generator(
     )
     if ramp_up + ramp_down <= 0.0:
         raise ValueError("gen.ramp_up and gen.ramp_down cannot both be zero.")
-    action_dim, action_nbins, action_type, device_safe_clipping = _control_config(
+    (
+        action_dim,
+        discrete_action_bins,
+        action_type,
+        device_safe_clipping,
+    ) = _resolve_device_control_config(
         config,
         default_action_type,
         "gen",
@@ -712,7 +722,7 @@ def build_generator(
             * np.float32(p_max)
             * episode_length_f32
         )
-    _require_normal_float32_result(
+    _require_normal_positive_float32(
         "generator ramp normalization denominator", ramp_denominator
     )
     maximum_normalised_ramp = _require_finite_float32_ratio(
@@ -741,7 +751,7 @@ def build_generator(
         dt=runtime_dt,
         episode_length=runtime_episode_length,
         action_dim=action_dim,
-        action_nbins=action_nbins,
+        discrete_action_bins=discrete_action_bins,
         action_type=action_type,
         device_safe_clipping=device_safe_clipping,
     )
@@ -752,14 +762,14 @@ def build_heat_pump(
     *,
     dt: float,
     episode_length: int,
-    capacity_scaler: float,
+    capacity_scale: float,
     default_action_type: str,
 ) -> Any:
     """Build one heat pump and scale only its electrical power rating."""
     _reject_unknown_config_keys(
         config, _HEAT_PUMP_CONFIG_KEYS, "heat_pump"
     )
-    scale = _positive_float32(capacity_scaler, "capacity_scaler")
+    scale = _positive_float32(capacity_scale, "capacity_scale")
     p_rated_unscaled = _positive_float32(
         config.get("p_rated", 5.6),
         "heat_pump.p_rated",
@@ -780,7 +790,12 @@ def build_heat_pump(
         config.get("end_temp_target", theta_r),
         "heat_pump.end_temp_target",
     )
-    action_dim, action_nbins, action_type, device_safe_clipping = _control_config(
+    (
+        action_dim,
+        discrete_action_bins,
+        action_type,
+        device_safe_clipping,
+    ) = _resolve_device_control_config(
         config,
         default_action_type,
         "heat_pump",
@@ -814,18 +829,18 @@ def build_heat_pump(
         thermal_step = np.float32(runtime_dt) / c_eff
         thermal_leak = np.float32(1.0) / r_eff
         alpha = thermal_step / r_eff
-    _require_normal_float32_result(
+    _require_normal_positive_float32(
         "heat_pump power scaling ratio", power_scale
     )
-    _require_normal_float32_result("heat_pump scaled c_th", c_eff)
-    _require_normal_float32_result("heat_pump scaled r_th", r_eff)
-    _require_normal_float32_result(
+    _require_normal_positive_float32("heat_pump scaled c_th", c_eff)
+    _require_normal_positive_float32("heat_pump scaled r_th", r_eff)
+    _require_normal_positive_float32(
         "heat_pump thermal timestep coefficient", thermal_step
     )
-    _require_normal_float32_result(
+    _require_normal_positive_float32(
         "heat_pump thermal leakage coefficient", thermal_leak
     )
-    _require_normal_float32_result(
+    _require_normal_positive_float32(
         "heat_pump discrete RC coefficient", alpha
     )
     if alpha > 1.0:
@@ -859,7 +874,7 @@ def build_heat_pump(
         ),
     ):
         _finite_float32(value, name)
-    _require_normal_float32_result(
+    _require_normal_positive_float32(
         "heat_pump electrical-to-temperature coefficient",
         power_to_temperature,
     )
@@ -1053,7 +1068,7 @@ def build_heat_pump(
         dt=runtime_dt,
         episode_length=runtime_episode_length,
         action_dim=action_dim,
-        action_nbins=action_nbins,
+        discrete_action_bins=discrete_action_bins,
         action_type=action_type,
         device_safe_clipping=device_safe_clipping,
     )

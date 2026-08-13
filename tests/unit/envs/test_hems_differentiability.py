@@ -100,17 +100,17 @@ def test_agent_margin_is_worst_case_without_changing_violation_sum():
 
     device_step = env._step_devices(state, actions)
     metrics = env._aggregate_agent_metrics(state, device_step.buffers)
-    constraint_idx = env.constraint_index["soc_step"]
+    constraint_index = env.constraint_index["soc_step"]
     # Device tensors are float32 (D, K); owner tensors are float32 (A, K).
-    device_margins = device_step.buffers.raw_constraint_margins[:, constraint_idx]
-    device_violations = device_step.buffers.raw_constraints[:, constraint_idx]
+    device_margins = device_step.buffers.raw_constraint_margins[:, constraint_index]
+    device_violations = device_step.buffers.raw_constraints[:, constraint_index]
     np.testing.assert_allclose(device_violations, jax.nn.relu(device_margins))
     np.testing.assert_allclose(
-        metrics.raw_constraints[0, constraint_idx],
+        metrics.raw_constraints[0, constraint_index],
         jnp.sum(jax.nn.relu(device_margins)),
     )
     np.testing.assert_allclose(
-        metrics.raw_constraint_margins[0, constraint_idx],
+        metrics.raw_constraint_margins[0, constraint_index],
         jnp.max(device_margins),
     )
 
@@ -179,7 +179,7 @@ def test_unclipped_margin_keeps_gradient_when_physical_state_is_clipped():
     state = _reset(env).replace(
         soc=jnp.asarray([9.5, 5.0], dtype=jnp.float32)
     )
-    constraint_idx = env.constraint_index["soc_step"]
+    constraint_index = env.constraint_index["soc_step"]
 
     def clipped_state_and_margin(action):
         device_step = env._step_devices(
@@ -188,7 +188,7 @@ def test_unclipped_margin_keeps_gradient_when_physical_state_is_clipped():
         )
         return (
             device_step.state_updates["soc"][0],
-            device_step.buffers.raw_constraint_margins[0, constraint_idx],
+            device_step.buffers.raw_constraint_margins[0, constraint_index],
         )
 
     state_gradient = jax.grad(lambda x: clipped_state_and_margin(x)[0])(1.0)
@@ -353,7 +353,7 @@ def test_other_fleet_and_static_parameters_do_not_inherit_certificate():
     scaled_env = _hems(
         _full_fleet_configs(),
         hours=4,
-        capacity_scaler=0.5,
+        capacity_scale=0.5,
         split_episode_count=1,
     )
     assert scaled_env.differentiability_signature.status == "pending"
@@ -376,7 +376,7 @@ def test_unsafe_finite_profile_does_not_inherit_certificate():
         agent_configs=configs,
         hours=4,
         dt=1.0,
-        env_params=_params(capacity_scaler=1.0),
+        environment_parameters=_params(capacity_scale=1.0),
         episode_provider=provider,
     )
 
@@ -391,10 +391,10 @@ def test_later_unsafe_episode_does_not_inherit_fixture_certificate():
         episode_length=4,
         split_episode_count=2,
     )
-    original_get_episode = provider.get_episode
+    original_get_episode_profiles = provider.get_episode_profiles
 
-    def get_episode(split_index: int, split: str = "train"):
-        episode = original_get_episode(split_index, split)
+    def get_episode_profiles(split_index: int, split: str = "train"):
+        episode = original_get_episode_profiles(split_index, split)
         if split_index == 1:
             episode["agent"]["import_price"] = np.full(
                 (1, 4),
@@ -403,12 +403,12 @@ def test_later_unsafe_episode_does_not_inherit_fixture_certificate():
             )
         return episode
 
-    provider.get_episode = get_episode
+    provider.get_episode_profiles = get_episode_profiles
     env = HEMS(
         agent_configs=configs,
         hours=4,
         dt=1.0,
-        env_params=_params(capacity_scaler=1.0),
+        environment_parameters=_params(capacity_scale=1.0),
         episode_provider=provider,
     )
 

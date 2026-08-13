@@ -75,7 +75,7 @@ def _selected_episode(
     per_seed = report.get("per_seed")
     if not isinstance(per_seed, list) or not per_seed:
         raise ValueError("Evaluation report has no per-seed episode results.")
-    available_seeds = tuple(item.get("seed") for item in per_seed)
+    available_seeds = tuple(seed_record.get("seed") for seed_record in per_seed)
     if any(type(seed) is not int for seed in available_seeds):
         raise ValueError("Evaluation report contains an invalid seed.")
     if evaluation_seed is None:
@@ -93,52 +93,57 @@ def _selected_episode(
     episodes = seed_result.get("episodes")
     if not isinstance(episodes, list):
         raise ValueError("Evaluation report seed result has no episode list.")
-    matches = [
+    matching_episodes = [
         episode
         for episode in episodes
         if episode.get("episode_index") == episode_index
     ]
-    if len(matches) != 1:
-        available = tuple(episode.get("episode_index") for episode in episodes)
+    if len(matching_episodes) != 1:
+        available_episode_indices = tuple(
+            episode.get("episode_index") for episode in episodes
+        )
         raise ValueError(
             f"Episode {episode_index} is not in seed {selected_seed}'s latest "
-            f"evaluation; available episode indices are {available}."
+            "evaluation; available episode indices are "
+            f"{available_episode_indices}."
         )
 
     protocol_seeds = report["protocol"].get("episodes_by_seed")
     if not isinstance(protocol_seeds, list):
         raise ValueError("Evaluation protocol has no episode population.")
-    protocol_seed = [
-        item for item in protocol_seeds if item.get("seed") == selected_seed
+    matching_protocol_seed_records = [
+        seed_record
+        for seed_record in protocol_seeds
+        if seed_record.get("seed") == selected_seed
     ]
-    if len(protocol_seed) != 1:
+    if len(matching_protocol_seed_records) != 1:
         raise ValueError("Evaluation protocol does not identify the selected seed.")
-    protocol_episodes = protocol_seed[0].get("episodes")
+    protocol_episodes = matching_protocol_seed_records[0].get("episodes")
     if not isinstance(protocol_episodes, list):
         raise ValueError("Evaluation protocol has no selected-seed episodes.")
-    protocol_episode = [
+    matching_protocol_episodes = [
         episode
         for episode in protocol_episodes
         if episode.get("episode_index") == episode_index
     ]
-    if len(protocol_episode) != 1:
+    if len(matching_protocol_episodes) != 1:
         raise ValueError("Evaluation protocol does not identify the selected episode.")
-    return selected_seed, matches[0], protocol_episode[0]
+    return selected_seed, matching_episodes[0], matching_protocol_episodes[0]
 
 
 def _replayed_economic_cost(rollout: Any) -> float:
     agent_cost = np.asarray(
-        rollout.time_steps.costs.original_agent, dtype=np.float32
+        rollout.time_steps.costs.raw_agent, dtype=np.float32
     )
     global_cost = np.asarray(
-        rollout.time_steps.costs.original_global_extra, dtype=np.float32
+        rollout.time_steps.costs.raw_global_extra, dtype=np.float32
     )
     step_cost = np.sum(agent_cost, axis=1, dtype=np.float32) + global_cost
     return float(np.sum(step_cost, dtype=np.float64))
 
 
 def plot_dispatch(
-    run_dir: str | Path,
+    run_directory: str | Path,
     *,
     evaluation_seed: int | None = None,
     episode_index: int = 0,
@@ -146,7 +151,7 @@ def plot_dispatch(
     data_path: str | Path | None = None,
 ) -> Path:
     """Replay one latest evaluated test episode and save its physical dispatch."""
-    bundle = RunBundle.open(run_dir)
+    bundle = RunBundle.open(run_directory)
     report = _latest_evaluation(bundle.path)
     if report.get("run_identity") != bundle.identity.to_document():
         raise ValueError(
@@ -187,26 +192,29 @@ def plot_dispatch(
                 "The latest evaluation was produced by a different selected "
                 "policy artifact; run evaluation again before plotting."
             )
-        entry = runtime.resolved.algorithm
+        algorithm_definition = runtime.resolved.algorithm_definition
         stored = load_policy_artifact(
             policy_path,
-            expected_algorithm=entry.name,
+            expected_algorithm=algorithm_definition.name,
             expected_environment_metadata=environment_metadata_document(
-                runtime.metadata
+                runtime.environment_metadata
             ),
-            decode_policy_config=entry.decode_policy_config,
+            decode_policy_config=algorithm_definition.decode_policy_config,
         )
         if stored.artifact_sha256 != selected_policy_sha256:
             raise ValueError("The selected policy changed while it was being loaded.")
-        policy = entry.load_policy(stored.policy, runtime.metadata)
+        policy = algorithm_definition.load_policy(
+            stored.policy,
+            runtime.environment_metadata,
+        )
         rollout = collect_policy_rollout(
-            runtime.env,
+            runtime.environment,
             policy,
             evaluation_seed=selected_seed,
-            data_idx=episode_index,
+            episode_index=episode_index,
             deterministic=deterministic,
         )
-        metadata = runtime.scenarios.get_episode_metadata(
+        metadata = runtime.episode_provider.get_episode_metadata(
             episode_index, split="test"
         )
         observed_metadata = {
@@ -266,7 +274,7 @@ def plot_dispatch(
         if file_sha256(policy_path) != selected_policy_sha256:
             raise ValueError("The selected policy changed during dispatch replay.")
         saved_path = plot_dispatch_trace(
-            runtime.env,
+            runtime.environment,
             rollout,
             save_path=destination,
             title=title,

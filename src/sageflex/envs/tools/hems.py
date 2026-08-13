@@ -5,7 +5,7 @@ from __future__ import annotations
 import jax.numpy as jnp
 import numpy as np
 
-from .grid_validation import validate_grid_params
+from .grid_validation import validate_grid_parameters
 from .network_validation import (
     require_non_negative_float,
     require_normal_float32,
@@ -17,45 +17,45 @@ from .numerics import (
 )
 
 
-def resolve_hems_params(env_params):
+def resolve_hems_parameters(environment_parameters):
     """Resolve shared grid limits and the static device-capacity scale."""
-    env_params = validate_grid_params(env_params)
-    capacity_scaler = (
+    environment_parameters = validate_grid_parameters(environment_parameters)
+    capacity_scale = (
         1.0
-        if env_params.capacity_scaler is None
+        if environment_parameters.capacity_scale is None
         else require_positive_float(
-            env_params.capacity_scaler,
-            "capacity_scaler",
+            environment_parameters.capacity_scale,
+            "capacity_scale",
         )
     )
-    return env_params.replace(
-        capacity_scaler=capacity_scaler,
-        substation_cap=require_non_negative_float(
-            env_params.substation_cap,
-            "substation_cap",
+    return environment_parameters.replace(
+        capacity_scale=capacity_scale,
+        substation_import_limit=require_non_negative_float(
+            environment_parameters.substation_import_limit,
+            "substation_import_limit",
         ),
-        substation_cap_reverse=require_non_negative_float(
-            env_params.substation_cap_reverse,
-            "substation_cap_reverse",
+        substation_export_limit=require_non_negative_float(
+            environment_parameters.substation_export_limit,
+            "substation_export_limit",
         ),
     )
 
 
 def copper_plate_constraint_scale(env, network) -> jnp.ndarray:
     """Validate HEMS network capacities and return its constraint scale."""
-    required_capacities = ("substation_cap_kW", "substation_reverse_cap_kW")
-    if any(not hasattr(network, name) for name in required_capacities):
+    required_limits = ("substation_import_limit_kW", "substation_export_limit_kW")
+    if any(not hasattr(network, name) for name in required_limits):
         raise TypeError(
             "HEMS default logic requires a network with finite "
-            "substation_cap_kW and substation_reverse_cap_kW values."
+            "substation_import_limit_kW and substation_export_limit_kW values."
         )
-    cap_scale = max(
-        network.substation_cap_kW,
-        network.substation_reverse_cap_kW,
+    constraint_scale = max(
+        network.substation_import_limit_kW,
+        network.substation_export_limit_kW,
         1.0e-6,
     )
     normalisation = require_normal_float32(
-        cap_scale * env.episode_length,
+        constraint_scale * env.episode_length,
         "HEMS substation constraint normalisation",
     )
     margin_bound = _float32_reduction_bound(
@@ -63,8 +63,8 @@ def copper_plate_constraint_scale(env, network) -> jnp.ndarray:
             [
                 env.network_numeric_bounds.substation_p_abs_kW,
                 max(
-                    network.substation_cap_kW,
-                    network.substation_reverse_cap_kW,
+                    network.substation_import_limit_kW,
+                    network.substation_export_limit_kW,
                 ),
             ],
             dtype=np.float32,

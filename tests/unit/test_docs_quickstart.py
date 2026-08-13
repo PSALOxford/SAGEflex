@@ -24,7 +24,7 @@ def test_python_quickstart_uses_the_public_training_api(monkeypatch):
 
     def train(value):
         calls.append(value)
-        return SimpleNamespace(run_dir="runs/example")
+        return SimpleNamespace(run_directory="runs/example")
 
     monkeypatch.setattr(sageflex, "train", train)
     monkeypatch.setattr(sageflex, "evaluate", calls.append)

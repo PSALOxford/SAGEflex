@@ -12,24 +12,24 @@ from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC, EnvLogic
 
 
 _REQUIRED_CONFIG_FIELDS = (
-    "action_nbins",
+    "discrete_action_bins",
     "action_type",
     "agent_configs",
     "dt",
     "environment",
-    "env_kwargs",
+    "environment_options",
     "episode_length",
     "hours",
     "network_name",
 )
 _CONSTRUCTION_ARGUMENTS = {
-    "action_nbins",
+    "discrete_action_bins",
     "action_type",
     "agent_configs",
     "dt",
     "episode_provider",
     "hours",
-    "mode",
+    "data_split",
     "network_name",
 }
 
@@ -60,12 +60,12 @@ def resolve_environment_profile_specs(
     environment_class: type[SAGEflexBase],
 ) -> tuple[AgentSpec, tuple[DeviceSpec, ...]]:
     """Resolve the class-level profile specs used by environment construction."""
-    env_kwargs = getattr(config, "env_kwargs", None)
-    if not isinstance(env_kwargs, dict):
-        raise TypeError("config.env_kwargs must be a dict.")
-    env_logic = env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
+    environment_options = getattr(config, "environment_options", None)
+    if not isinstance(environment_options, dict):
+        raise TypeError("config.environment_options must be a dict.")
+    env_logic = environment_options.get("env_logic", DEFAULT_ENV_LOGIC)
     if not isinstance(env_logic, EnvLogic):
-        raise TypeError("config.env_kwargs['env_logic'] must be an EnvLogic.")
+        raise TypeError("config.environment_options['env_logic'] must be an EnvLogic.")
     agent_spec = (
         env_logic.agent_spec
         if environment_class.agent_spec is None
@@ -79,15 +79,15 @@ def resolve_environment_profile_specs(
     return agent_spec, device_specs
 
 
-def make_env(
+def build_environment(
     config: Any,
     *,
-    mode: str,
+    data_split: str,
     episode_provider: BaseEpisodeProvider,
 ) -> SAGEflexBase:
     """Build the exact environment class referenced by ``config``."""
-    if mode not in ("train", "test"):
-        raise ValueError("mode must be exactly 'train' or 'test'.")
+    if data_split not in ("train", "test"):
+        raise ValueError("data_split must be exactly 'train' or 'test'.")
 
     missing_fields = [
         field_name
@@ -102,15 +102,15 @@ def make_env(
     if not isinstance(network_name, str) or not network_name.strip():
         raise ValueError("config.network_name must be a non-empty string.")
 
-    env_kwargs = config.env_kwargs
-    if not isinstance(env_kwargs, dict):
-        raise TypeError("config.env_kwargs must be a dict.")
+    environment_options = config.environment_options
+    if not isinstance(environment_options, dict):
+        raise TypeError("config.environment_options must be a dict.")
     if not isinstance(episode_provider, BaseEpisodeProvider):
         raise TypeError("episode_provider must implement BaseEpisodeProvider.")
-    conflicting_kwargs = sorted(_CONSTRUCTION_ARGUMENTS.intersection(env_kwargs))
+    conflicting_kwargs = sorted(_CONSTRUCTION_ARGUMENTS.intersection(environment_options))
     if conflicting_kwargs:
         raise ValueError(
-            "config.env_kwargs cannot override construction arguments: "
+            "config.environment_options cannot override construction arguments: "
             f"{conflicting_kwargs}"
         )
 
@@ -118,12 +118,12 @@ def make_env(
         agent_configs=config.agent_configs,
         hours=config.hours,
         dt=config.dt,
-        mode=mode,
+        data_split=data_split,
         network_name=network_name,
         action_type=config.action_type,
-        action_nbins=config.action_nbins,
+        discrete_action_bins=config.discrete_action_bins,
         episode_provider=episode_provider,
-        **env_kwargs,
+        **environment_options,
     )
     if int(env.episode_length) != int(config.episode_length):
         raise ValueError(

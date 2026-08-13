@@ -122,7 +122,7 @@ class SAGEflexBase(EnvironmentBuilder):
         network_seed: int,
         hours: int,
         dt: float,
-        env_params: Any,
+        environment_parameters: Any,
         network: NetworkBlock | None,
     ) -> None:
         """Build, install, and validate the problem's physical network."""
@@ -279,7 +279,7 @@ class SAGEflexBase(EnvironmentBuilder):
         t: chex.Array,
         soc: chex.Array,
         indoor_temp: chex.Array,
-        gen_p_prev: chex.Array,
+        previous_generator_power: chex.Array,
         profile_values: ProfileValues,
         substation_power: chex.Array,
         v_min_A: chex.Array,
@@ -297,7 +297,7 @@ class SAGEflexBase(EnvironmentBuilder):
             t,
             soc,
             indoor_temp,
-            gen_p_prev,
+            previous_generator_power,
             profile_values,
             substation_power,
             v_min_A,
@@ -339,7 +339,7 @@ class SAGEflexBase(EnvironmentBuilder):
     ) -> NetworkOutput:
         """Run one typed network and the concrete environment interpreter."""
         meter_q_kVAr = self.mapping.sum_device_values_to_agents(
-            self.device_q_over_p * device_step.buffers.net_load_contribs
+            self.device_q_over_p * device_step.buffers.net_load_contributions
         ).astype(jnp.float32)
         network_step = self.network.step(
             state.network_state,
@@ -485,7 +485,7 @@ class SAGEflexBase(EnvironmentBuilder):
             passive_values = jnp.concatenate(
                 [
                     self._require_float32_batch(
-                        plan.spec.block_cls.step_batch(
+                        plan.spec.block_class.step_batch(
                             plan.batched_blocks,
                             state,
                             plan.device_indices,
@@ -506,7 +506,7 @@ class SAGEflexBase(EnvironmentBuilder):
             dtype=jnp.float32,
         )
         return StepBuffers(
-            net_load_contribs=net_load,
+            net_load_contributions=net_load,
             actual_power=jnp.zeros((self.num_devices,), dtype=jnp.float32),
             local_raw_cost=jnp.zeros((self.num_devices,), dtype=jnp.float32),
             raw_constraints=jnp.zeros(constraint_shape, dtype=jnp.float32),
@@ -520,7 +520,7 @@ class SAGEflexBase(EnvironmentBuilder):
     def _constraint_rows(
         self,
         spec: DeviceSpec,
-        result: Any,
+        device_step: Any,
         batch_size: int,
     ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
         """Pack violations and signed margins into float32 ``(N_batch, K)``."""
@@ -540,21 +540,21 @@ class SAGEflexBase(EnvironmentBuilder):
                 normalised_margin_columns.append(missing)
             else:
                 raw_margin = self._require_float32_batch(
-                    getattr(result, binding.raw_margin_result_field),
+                    getattr(device_step, binding.raw_margin_field),
                     (
                         f"{spec.type_name}."
-                        f"{binding.raw_margin_result_field}"
+                        f"{binding.raw_margin_field}"
                     ),
                     batch_size,
                 )
                 normalised_margin = self._require_float32_batch(
                     getattr(
-                        result,
-                        binding.normalised_margin_result_field,
+                        device_step,
+                        binding.normalised_margin_field,
                     ),
                     (
                         f"{spec.type_name}."
-                        f"{binding.normalised_margin_result_field}"
+                        f"{binding.normalised_margin_field}"
                     ),
                     batch_size,
                 )
@@ -596,8 +596,8 @@ class SAGEflexBase(EnvironmentBuilder):
 
         for plan in self.controllable_device_batch_plans:
             batch_size = int(plan.device_indices.shape[0])
-            result = jax.vmap(
-                plan.spec.block_cls.step,
+            device_batch_step = jax.vmap(
+                plan.spec.block_class.step,
                 in_axes=(0, None, 0, 0, 0),
             )(
                 plan.batched_blocks,
@@ -617,7 +617,7 @@ class SAGEflexBase(EnvironmentBuilder):
                 plan.device_indices
             ].set(
                 self._require_float32_batch(
-                    result.next_phys_state,
+                    device_batch_step.next_phys_state,
                     f"{plan.spec.type_name}.next_phys_state",
                     batch_size,
                 )
@@ -629,27 +629,27 @@ class SAGEflexBase(EnvironmentBuilder):
                 normalised_margin_rows,
             ) = self._constraint_rows(
                 plan.spec,
-                result,
+                device_batch_step,
                 batch_size,
             )
             result_indices.append(plan.device_indices)
             net_loads.append(
                 self._require_float32_batch(
-                    result.net_load_contrib,
+                    device_batch_step.net_load_contrib,
                     f"{plan.spec.type_name}.net_load_contrib",
                     batch_size,
                 )
             )
             raw_costs.append(
                 self._require_float32_batch(
-                    result.raw_cost,
+                    device_batch_step.raw_cost,
                     f"{plan.spec.type_name}.raw_cost",
                     batch_size,
                 )
             )
             actual_power.append(
                 self._require_float32_batch(
-                    result.actual_power,
+                    device_batch_step.actual_power,
                     f"{plan.spec.type_name}.actual_power",
                     batch_size,
                 )
@@ -663,7 +663,7 @@ class SAGEflexBase(EnvironmentBuilder):
         return DeviceStep(
             state_updates=state_updates,
             buffers=StepBuffers(
-                net_load_contribs=buffers.net_load_contribs.at[indices].set(
+                net_load_contributions=buffers.net_load_contributions.at[indices].set(
                     jnp.concatenate(net_loads)
                 ),
                 actual_power=buffers.actual_power.at[indices].set(
@@ -708,14 +708,14 @@ class SAGEflexBase(EnvironmentBuilder):
     ) -> tuple[dict[str, jnp.ndarray], dict[str, jnp.ndarray]]:
         """Build trainer keys directly from the static constraint catalog."""
         normalised = {
-            constraint.name: metrics.normalised_constraints[:, constraint_idx]
-            for constraint_idx, constraint in enumerate(
+            constraint.name: metrics.normalised_constraints[:, constraint_index]
+            for constraint_index, constraint in enumerate(
                 self.agent_constraint_specs
             )
         }
         original = {
-            constraint.raw_name: metrics.raw_constraints[:, constraint_idx]
-            for constraint_idx, constraint in enumerate(
+            constraint.raw_name: metrics.raw_constraints[:, constraint_index]
+            for constraint_index, constraint in enumerate(
                 self.agent_constraint_specs
             )
         }
@@ -732,23 +732,23 @@ class SAGEflexBase(EnvironmentBuilder):
         """Expose owner-wise margins and their static applicability mask."""
         normalised = {
             constraint.name: metrics.normalised_constraint_margins[
-                :, constraint_idx
+                :, constraint_index
             ]
-            for constraint_idx, constraint in enumerate(
+            for constraint_index, constraint in enumerate(
                 self.agent_constraint_specs
             )
         }
         original = {
             constraint.raw_name: metrics.raw_constraint_margins[
-                :, constraint_idx
+                :, constraint_index
             ]
-            for constraint_idx, constraint in enumerate(
+            for constraint_index, constraint in enumerate(
                 self.agent_constraint_specs
             )
         }
         applicability = {
-            constraint.name: metrics.constraint_applicability[:, constraint_idx]
-            for constraint_idx, constraint in enumerate(
+            constraint.name: metrics.constraint_applicability[:, constraint_index]
+            for constraint_index, constraint in enumerate(
                 self.agent_constraint_specs
             )
         }
@@ -778,9 +778,9 @@ class SAGEflexBase(EnvironmentBuilder):
         """Return the exact PyTree, shape, and dtype signature used by JAX scans."""
         leaves, tree_def = jax.tree_util.tree_flatten(tree)
         signature: list[tuple[tuple[int, ...], str]] = []
-        for leaf_idx, leaf in enumerate(leaves):
+        for leaf_index, leaf in enumerate(leaves):
             dtype, shape = SAGEflexBase._array_metadata(
-                leaf, f"{name} leaf {leaf_idx}"
+                leaf, f"{name} leaf {leaf_index}"
             )
             signature.append((shape, str(dtype)))
         return tree_def, tuple(signature)
@@ -879,7 +879,7 @@ class SAGEflexBase(EnvironmentBuilder):
 
         expected_global_keys = set(self.global_constraint_names)
         expected_raw_global_keys = set(
-            self.global_constraint_original_names.values()
+            self.global_constraint_raw_names.values()
         )
         if set(accounting.normalised_global_constraints) != expected_global_keys:
             raise ValueError(
@@ -964,7 +964,7 @@ class SAGEflexBase(EnvironmentBuilder):
                 "Network normalised constraints must match "
                 f"{tuple(self.global_constraint_names)} exactly."
             )
-        expected_raw_names = set(self.global_constraint_original_names.values())
+        expected_raw_names = set(self.global_constraint_raw_names.values())
         if set(network_output.raw_constraints) != expected_raw_names:
             raise ValueError(
                 "Network raw constraints must match "
@@ -1064,7 +1064,7 @@ class SAGEflexBase(EnvironmentBuilder):
             costs.normalised_agent, "normalised_agent costs", agent_shape
         )
         self._require_float32_shape(
-            costs.original_agent, "original_agent costs", agent_shape
+            costs.raw_agent, "raw_agent costs", agent_shape
         )
         self._require_float32_shape(
             costs.normalised_global_extra,
@@ -1072,7 +1072,7 @@ class SAGEflexBase(EnvironmentBuilder):
             (),
         )
         self._require_float32_shape(
-            costs.original_global_extra, "original_global_extra cost", ()
+            costs.raw_global_extra, "raw_global_extra cost", ()
         )
 
     def _validate_constraints(self, values: ConstraintValues) -> None:
@@ -1086,7 +1086,7 @@ class SAGEflexBase(EnvironmentBuilder):
             constraint.raw_name for constraint in self.agent_constraint_specs
         }
         normalised_global_names = set(self.global_constraint_names)
-        raw_global_names = set(self.global_constraint_original_names.values())
+        raw_global_names = set(self.global_constraint_raw_names.values())
         expected_names = (
             (values.normalised_agent_violations, normalised_agent_names),
             (values.raw_agent_violations, raw_agent_names),
@@ -1150,13 +1150,13 @@ class SAGEflexBase(EnvironmentBuilder):
         return AccountingOutput(
             rewards=jnp.stack([rewards[agent] for agent in self.agents]),
             normalised_agent_costs=costs.normalised_agent,
-            raw_agent_costs=costs.original_agent,
+            raw_agent_costs=costs.raw_agent,
             normalised_agent_constraints=(
                 constraints.normalised_agent_violations
             ),
             raw_agent_constraints=constraints.raw_agent_violations,
             normalised_global_cost_extra=costs.normalised_global_extra,
-            raw_global_cost_extra=costs.original_global_extra,
+            raw_global_cost_extra=costs.raw_global_extra,
             normalised_global_constraints=(
                 constraints.normalised_global_violations
             ),
@@ -1221,7 +1221,7 @@ class SAGEflexBase(EnvironmentBuilder):
             t=state.t + 1,
             soc=state_updates["soc"],
             indoor_temp=state_updates["indoor_temp"],
-            gen_p_prev=state_updates["gen_p_prev"],
+            previous_generator_power=state_updates["previous_generator_power"],
             profile_values=next_profile_values,
             substation_power=update.substation_power,
             v_min_A=update.v_min_A,
@@ -1284,7 +1284,7 @@ class SAGEflexBase(EnvironmentBuilder):
         }
         raw_global = {
             raw_name: scalar_zero
-            for raw_name in self.global_constraint_original_names.values()
+            for raw_name in self.global_constraint_raw_names.values()
         }
         return ConstraintValues(
             normalised_agent_violations=normalised_agent,
@@ -1420,7 +1420,7 @@ class SAGEflexBase(EnvironmentBuilder):
         actions: dict[str, chex.Array],
         next_episode_step: EpisodeStep,
     ) -> tuple[EnvState, TimeStep, dict[str, chex.Array]]:
-        """Execute one transition and materialise its declared telemetry once."""
+        """Execute one transition and create its declared telemetry once."""
         transition = self._run_transition(key, state, actions, next_episode_step)
         transition = self._finalize_transition(state, transition)
         telemetry = self._selected_telemetry(transition)
@@ -1490,7 +1490,7 @@ class SAGEflexBase(EnvironmentBuilder):
     # Reset constructs the same fixed State/TimeStep PyTrees used by compiled step.
     def _default_init_state_arrays(
         self,
-        perturb: bool = True,
+        use_random_perturbation: bool = True,
         key: chex.PRNGKey | None = None,
     ) -> tuple[jnp.ndarray, ...]:
         """Return one float32 ``(D,)`` initial array per physical state field."""
@@ -1500,7 +1500,7 @@ class SAGEflexBase(EnvironmentBuilder):
         values: list[jnp.ndarray] = []
         for field, field_key in zip(self.physical_state_fields, keys):
             initial = self.initial_state_values[field]
-            if perturb:
+            if use_random_perturbation:
                 random_offset = jax.random.uniform(
                     field_key,
                     shape=(self.num_devices,),
@@ -1554,7 +1554,7 @@ class SAGEflexBase(EnvironmentBuilder):
             t=0,
             soc=physical_state["soc"],
             indoor_temp=physical_state["indoor_temp"],
-            gen_p_prev=physical_state["gen_p_prev"],
+            previous_generator_power=physical_state["previous_generator_power"],
             profile_values=profile_values,
             substation_power=0.0,
             v_min_A=1.0,
@@ -1584,8 +1584,8 @@ class SAGEflexBase(EnvironmentBuilder):
             observations=observations,
             global_observation=self._global_observation(observations),
             rewards={
-                agent: agent_zeros[agent_idx]
-                for agent_idx, agent in enumerate(self.agents)
+                agent: agent_zeros[agent_index]
+                for agent_index, agent in enumerate(self.agents)
             },
             first=jnp.asarray(True, dtype=jnp.bool_),
             terminated=jnp.asarray(False, dtype=jnp.bool_),
@@ -1593,9 +1593,9 @@ class SAGEflexBase(EnvironmentBuilder):
             discount=jnp.asarray(1.0, dtype=jnp.float32),
             costs=StepCosts(
                 normalised_agent=agent_zeros,
-                original_agent=agent_zeros,
+                raw_agent=agent_zeros,
                 normalised_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
-                original_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
+                raw_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
             ),
             constraints=self._zero_constraint_values(),
         )
@@ -1683,7 +1683,9 @@ class SAGEflexBase(EnvironmentBuilder):
     ) -> tuple[dict[str, ArraySpec], Any, TimeStep]:
         """Derive reset-output specs eagerly, without provider I/O or JIT."""
         if self._protocol_specs is None:
-            initial_state = self._default_init_state_arrays(perturb=False)
+            initial_state = self._default_init_state_arrays(
+                use_random_perturbation=False
+            )
             state, time_step = self._reset_impl(
                 jax.random.PRNGKey(0),
                 self._protocol_episode_step(),

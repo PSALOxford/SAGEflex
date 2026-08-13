@@ -78,10 +78,10 @@ def _observation_with_action_sum(env, state, voltage_observation):
         agent: jnp.concatenate(
             [
                 standard[agent],
-                state.user_state["action_sum"][agent_idx : agent_idx + 1],
+                state.user_state["action_sum"][agent_index : agent_index + 1],
             ]
         ).astype(jnp.float32)
-        for agent_idx, agent in enumerate(env.agents)
+        for agent_index, agent in enumerate(env.agents)
     }
 
 
@@ -161,7 +161,7 @@ def _action_detecting_reused_reset_key(time_step, state, key):
 def _record_observation_action(policy_inputs):
     """Return a policy that records every local/global observation it sees."""
 
-    def action_fn(time_step, state, key):
+    def action_function(time_step, state, key):
         local_observation = time_step.observations["home"]
         global_observation = time_step.global_observation
         state_arrays = tuple(
@@ -197,7 +197,7 @@ def _record_observation_action(policy_inputs):
         action = jnp.where(finite, 0.0, jnp.nan).astype(jnp.float32)
         return {"home": action[None]}, key
 
-    return action_fn
+    return action_function
 
 
 def _zero_battery_action(time_step, state, key):
@@ -314,7 +314,7 @@ def _custom_env(env_logic=CUSTOM_LOGIC, env_cls=HEMS) -> HEMS:
         agent_configs=configs,
         hours=4,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs, episode_length=4),
         env_logic=env_logic,
     )
@@ -324,7 +324,7 @@ class _NoGlobalConstraintHEMS(HEMS):
     def build_network(self, **kwargs):
         super().build_network(**kwargs)
         self.global_constraint_names = []
-        self.global_constraint_original_names = {}
+        self.global_constraint_raw_names = {}
 
     def _step_network(self, state, device_step, agent_metrics):
         result = super()._step_network(state, device_step, agent_metrics)
@@ -367,7 +367,7 @@ class _RolloutEpisodeProvider(_ArrayEpisodeProvider):
             int(value) for value in source_episode_ids
         )
 
-    def get_episode(self, split_index: int, split: str = "test"):
+    def get_episode_profiles(self, split_index: int, split: str = "test"):
         self._validate_split(split)
         if not 0 <= split_index < self.split_episode_count:
             raise IndexError(split_index)
@@ -437,7 +437,7 @@ def _battery_rollout_env(
         agent_configs=configs,
         hours=episode_length,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=provider,
         env_logic=env_logic,
     )
@@ -470,7 +470,7 @@ def test_components_compose_under_reset_step_and_telemetry_jit():
     assert not bool(time_step.terminated)
     assert not bool(time_step.truncated)
     assert float(time_step.discount) == 1.0
-    np.testing.assert_array_equal(time_step.costs.original_agent, [0.0])
+    np.testing.assert_array_equal(time_step.costs.raw_agent, [0.0])
     for constraint_field in jax.tree.leaves(time_step.constraints):
         np.testing.assert_array_equal(
             constraint_field,
@@ -700,7 +700,7 @@ def test_empty_constraint_trees_work_under_jit_and_scan():
         device_specs=(
             replace(
                 battery_spec,
-                block_cls=_UnconstrainedBattery,
+                block_class=_UnconstrainedBattery,
                 constraints=(),
             ),
         ),
@@ -715,7 +715,7 @@ def test_empty_constraint_trees_work_under_jit_and_scan():
         agent_configs=configs,
         hours=2,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=_provider_for(configs, episode_length=2),
         env_logic=logic,
     )
@@ -861,7 +861,7 @@ def test_collect_rollout_zeros_terminal_nan_policy_inputs():
         env,
         _record_observation_action(policy_inputs),
         jax.random.PRNGKey(22),
-        data_idx=0,
+        episode_index=0,
     )
 
     _assert_inactive_policy_inputs_are_zero(policy_inputs)
@@ -892,20 +892,20 @@ def test_compiled_rollout_uses_distinct_reset_and_action_keys():
         env,
         _action_detecting_reused_reset_key,
         jax.random.PRNGKey(16),
-        data_idx=0,
+        episode_index=0,
     )
 
     assert rollout.telemetry["agent_action_power_kW"][0, 0] == 0.0
 
 
 @pytest.mark.parametrize(
-    ("data_idx", "error_type"),
+    ("episode_index", "error_type"),
     (("0", TypeError), (True, TypeError), (-1, IndexError), (1, IndexError)),
 )
 
 
 def test_rollout_preserves_strict_data_index_validation(
-    data_idx,
+    episode_index,
     error_type,
 ):
     env = _battery_rollout_env((0,))
@@ -915,7 +915,7 @@ def test_rollout_preserves_strict_data_index_validation(
             env,
             _zero_battery_action,
             jax.random.PRNGKey(17),
-            data_idx=data_idx,
+            episode_index=episode_index,
         )
 
 

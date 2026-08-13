@@ -198,16 +198,16 @@ def plot_dispatch(
             label="grid import",
         )
         network = env.network
-        if hasattr(network, "substation_cap_kW"):
+        if hasattr(network, "substation_import_limit_kW"):
             ax.axhline(
-                float(network.substation_cap_kW),
+                float(network.substation_import_limit_kW),
                 color="red",
                 linestyle="--",
                 label="import limit",
             )
-        if hasattr(network, "substation_reverse_cap_kW"):
+        if hasattr(network, "substation_export_limit_kW"):
             ax.axhline(
-                -float(network.substation_reverse_cap_kW),
+                -float(network.substation_export_limit_kW),
                 color="green",
                 linestyle="--",
                 label="export limit",

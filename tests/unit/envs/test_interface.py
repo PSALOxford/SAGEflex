@@ -34,7 +34,7 @@ def _state_spec():
         t=_spec((), np.int32),
         soc=device,
         indoor_temp=device,
-        gen_p_prev=device,
+        previous_generator_power=device,
         profile_values=freeze(
             {
                 "agent": {
@@ -60,9 +60,9 @@ def _time_step_spec():
         discount=_spec(),
         costs=StepCosts(
             normalised_agent=_spec((1,)),
-            original_agent=_spec((1,)),
+            raw_agent=_spec((1,)),
             normalised_global_extra=_spec(),
-            original_global_extra=_spec(),
+            raw_global_extra=_spec(),
         ),
         constraints=ConstraintValues(
             normalised_agent_violations=agent_float,

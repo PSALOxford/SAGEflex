@@ -9,7 +9,7 @@
     "identity",
     "learner_sha256",
     "runner",
-    "scenario",
+    "episode_schedule",
     "normalization"
   ],
   "properties": {
@@ -53,7 +53,7 @@
         "schedules": { "type": "object" }
       }
     },
-    "scenario": {
+    "episode_schedule": {
       "type": "object",
       "additionalProperties": false,
       "required": [

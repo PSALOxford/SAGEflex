@@ -5,7 +5,7 @@ orphan: true
 # Custom Algorithms
 
 SAGEflex keeps an algorithm in one readable module. The experiment shell knows
-only its `AlgorithmEntry`; it does not inspect the learner state, rebuild the
+only its `AlgorithmDefinition`; it does not inspect the learner state, rebuild the
 policy network, or branch on an algorithm name.
 
 The boundary has five parts:
@@ -14,12 +14,12 @@ The boundary has five parts:
 - `LearnerState` is the complete JAX state advanced by training;
 - `Learner` exposes one compiled update and policy export functions;
 - `Policy` owns inference parameters and action selection;
-- `AlgorithmEntry` connects those objects to the explicit algorithm catalog.
+- `AlgorithmDefinition` connects those objects to the experiment shell.
 
 IPPO and MAPPO share this boundary, but not an inheritance hierarchy. Their
 networks, rollout, advantages, losses, and updates remain ordinary top-to-bottom
 research code in their own modules. `primal_dual.py` is a smaller constraint
-method reused by the explicit `prdl-ippo` and `prdl-mappo` catalog entries.
+method reused by the explicit `prdl-ippo` and `prdl-mappo` definitions.
 
 ## 1. Start with the numerical update
 
@@ -40,15 +40,15 @@ import jax.numpy as jnp
 
 from sageflex.algorithms import (
     AlgorithmCapabilities,
-    AlgorithmEntry,
-    ControllerContext,
-    EnvMetadata,
+    AlgorithmDefinition,
+    PolicyEpisodeContext,
+    EnvironmentMetadata,
     EpisodeBatch,
     Learner,
     PolicyArtifact,
-    PolicyInfo,
-    TrainMetrics,
-    build_env_metadata,
+    PolicyDiagnostics,
+    TrainingMetrics,
+    build_environment_metadata,
     validate_capabilities,
     BaseTrainingConfig,
 )
@@ -60,18 +60,18 @@ MY_CAPABILITIES = AlgorithmCapabilities(
     action_types=("continuous",),
     observation_rank=1,
     action_rank=1,
-    homogeneous_observations=True,
-    homogeneous_actions=True,
-    constraint_regime="soft",
+    requires_homogeneous_observations=True,
+    requires_homogeneous_actions=True,
+    constraint_mode="soft",
 )
 
 
 @dataclass(frozen=True)
 class TrainingConfig(BaseTrainingConfig):
     algorithm: str = ALGORITHM_NAME
-    constraint_regime: str | None = "soft"
+    constraint_mode: str | None = "soft"
     network_name: str = "hems"
-    num_updates: int = 100
+    total_updates: int = 100
 
 
 @struct.dataclass
@@ -85,7 +85,7 @@ Every signal leaf is `float32 (B, P_group, T)`: batch, retained source profiles,
 and episode time. Keep file I/O and profile lookup out of the compiled update.
 
 The implementation class may own algorithm-specific helpers, but the public
-training boundary stays small. The update below is intentionally a plumbing
+training boundary stays small. The update below is intentionally a data-flow
 example: replace `_loss` with the actual objective and keep the
 resulting state and metrics on device.
 
@@ -93,12 +93,12 @@ resulting state and metrics on device.
 class MyLearner:
     metric_names = ("loss",)
 
-    def __init__(self, config: TrainingConfig, metadata: EnvMetadata):
+    def __init__(self, config: TrainingConfig, metadata: EnvironmentMetadata):
         self.config = config
         self.metadata = metadata
-        self.learn_chunk = jax.jit(self._learn_chunk)
+        self._compiled_update = jax.jit(self._update)
 
-    def init(self, key: jax.Array) -> MyLearnerState:
+    def initialize(self, key: jax.Array) -> MyLearnerState:
         del key
         action_dim = self.metadata.action_specs[0].shape[0]
         parameters = jnp.zeros(
@@ -127,11 +127,11 @@ class MyLearner:
             dtype=jnp.float32,
         )
 
-    def _learn_chunk(
+    def _update(
         self,
         state: MyLearnerState,
         episode_batch: EpisodeBatch,
-    ) -> tuple[MyLearnerState, TrainMetrics]:
+    ) -> tuple[MyLearnerState, TrainingMetrics]:
         loss, gradients = jax.value_and_grad(self._loss)(
             state.parameters,
             episode_batch,
@@ -141,14 +141,21 @@ class MyLearner:
             parameters=parameters,
             update_count=state.update_count + jnp.asarray(1, dtype=jnp.int32),
         )
-        return next_state, TrainMetrics(
-            values=jnp.asarray((loss,), dtype=jnp.float32),  # float32 (M,)
+        return next_state, TrainingMetrics(
+            metric_values=jnp.asarray((loss,), dtype=jnp.float32),  # float32 (M,)
         )
+
+    def update(
+        self,
+        state: MyLearnerState,
+        episode_batch: EpisodeBatch,
+    ) -> tuple[MyLearnerState, TrainingMetrics]:
+        return self._compiled_update(state, episode_batch)
 ```
 
 Real algorithms normally use `jax.lax.scan` and `jax.vmap` inside
-`learn_chunk`. The common runner calls this compiled boundary once per learner
-update, groups `config.chunk_updates` calls into one transaction, reduces the
+`update`. The common runner calls this compiled boundary once per learner
+update, groups `config.updates_per_chunk` calls into one transaction, reduces the
 small metric vectors on device, and synchronizes only at explicit
 checkpoint/validation/logging boundaries. Do not perform host logging, NumPy
 conversion, checkpoint I/O, or CSV access inside the learner.
@@ -167,8 +174,8 @@ class MyPolicyConfig:
 @struct.dataclass
 class MyPolicy:
     parameters: jax.Array  # float32 (A, D_action)
-    metadata: EnvMetadata = struct.field(pytree_node=False)
-    info_names: ClassVar[tuple[str, ...]] = ()
+    metadata: EnvironmentMetadata = struct.field(pytree_node=False)
+    diagnostic_names: ClassVar[tuple[str, ...]] = ()
 
     def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
         del batch_shape
@@ -177,7 +184,7 @@ class MyPolicy:
     def prepare_episode(
         self,
         policy_state: tuple[()],
-        context: ControllerContext,
+        context: PolicyEpisodeContext,
     ) -> tuple[()]:
         del context
         return policy_state
@@ -197,7 +204,7 @@ class MyPolicy:
         key: jax.Array,
         *,
         deterministic: bool,
-    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyInfo]:
+    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
         del key, deterministic
         first_obs = time_step.observations[self.metadata.agent_names[0]]
         batch_shape = first_obs.shape[:-1]
@@ -215,13 +222,13 @@ class MyPolicy:
             name: means[agent_index]
             for agent_index, name in enumerate(self.metadata.agent_names)
         }
-        info = PolicyInfo(
-            values=jnp.empty(
+        diagnostics = PolicyDiagnostics(
+            agent_diagnostics=jnp.empty(
                 (num_agents, *batch_shape, 0),
                 dtype=jnp.float32,
             ),
         )
-        return actions, policy_state, info
+        return actions, policy_state, diagnostics
 ```
 
 The evaluator owns RNG progression. `Policy.act` consumes the supplied key and
@@ -233,45 +240,45 @@ Add policy construction and export to the implementation:
 
 ```python
     # Methods on MyLearner:
-    def make_policy(self, state: MyLearnerState) -> MyPolicy:
+    def build_policy(self, state: MyLearnerState) -> MyPolicy:
         return MyPolicy(state.parameters, self.metadata)
 
     def export_policy(
         self,
         state: MyLearnerState,
-        metadata: EnvMetadata,
+        metadata: EnvironmentMetadata,
     ) -> PolicyArtifact:
         if metadata != self.metadata:
             raise ValueError("Policy metadata does not match the learner.")
         return PolicyArtifact(
             algorithm=ALGORITHM_NAME,
-            payload=serialization.to_bytes(state.parameters),
+            parameter_bytes=serialization.to_bytes(state.parameters),
             policy_config=MyPolicyConfig(),
         )
 ```
 
 This artifact is deliberately inference-only. Do not treat its parameter
-payload as optimizer state. Exact resume uses a separate versioned checkpoint
+bytes as optimizer state. Exact resume uses a separate versioned checkpoint
 containing the complete `MyLearnerState`, runner counters, normalization, and
-scenario iterator cursor.
+episode batch iterator cursor.
 
-## 3. Define one `AlgorithmEntry`
+## 3. Define one `AlgorithmDefinition`
 
-The entry performs capability checks before JIT compilation, builds the small
-`Learner` value, and decodes only its own policy payload:
+The definition performs capability checks before JIT compilation, builds the
+small `Learner` value, and decodes only its own policy parameters:
 
 ```python
 def _build_learner(config: TrainingConfig, env: Any) -> Learner:
-    metadata = build_env_metadata(env)
+    metadata = build_environment_metadata(env)
     validate_capabilities(ALGORITHM_NAME, MY_CAPABILITIES, metadata)
     implementation = MyLearner(config, metadata)
     return Learner(
-        num_updates=config.num_updates,
-        episode_steps_per_update=config.episode_length,
+        total_updates=config.total_updates,
+        rollout_steps=config.episode_length,
         metric_names=implementation.metric_names,
-        init=implementation.init,
-        learn_chunk=implementation.learn_chunk,
-        make_policy=implementation.make_policy,
+        initialize=implementation.initialize,
+        update=implementation.update,
+        build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
         serialize_state=serialization.to_bytes,
         restore_state=serialization.from_bytes,
@@ -280,7 +287,7 @@ def _build_learner(config: TrainingConfig, env: Any) -> Learner:
 
 def _load_policy(
     artifact: PolicyArtifact,
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
 ) -> MyPolicy:
     validate_capabilities(ALGORITHM_NAME, MY_CAPABILITIES, metadata)
     if artifact.algorithm != ALGORITHM_NAME:
@@ -295,7 +302,7 @@ def _load_policy(
         (len(metadata.agent_names), action_dim),
         dtype=jnp.float32,
     )
-    parameters = serialization.from_bytes(template, artifact.payload)
+    parameters = serialization.from_bytes(template, artifact.parameter_bytes)
     return MyPolicy(parameters, metadata)
 
 
@@ -308,11 +315,11 @@ def _decode_policy_config(type_name, fields) -> MyPolicyConfig:
     return MyPolicyConfig(**fields)
 
 
-MY_ALGORITHM_ENTRY = AlgorithmEntry(
+MY_ALGORITHM_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
-    config_type=TrainingConfig,
+    config_class=TrainingConfig,
     capabilities=MY_CAPABILITIES,
-    build=_build_learner,
+    build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
 )
@@ -326,27 +333,28 @@ whose `DifferentiabilitySignature` does not certify them before tracing. See
 environment transition and signed raw margins directly rather than passing
 through PPO.
 
-## 4. Select the project-local entry explicitly
+## 4. Select the project-local definition explicitly
 
-Keep the entry in the algorithm module and import it from the ordinary Python
-config. The entry is a module variable outside the serializable `config`
+Keep the definition in the algorithm module and import it from the ordinary
+Python config. The definition is a module variable outside the serializable `config`
 dictionary:
 
 ```python
 # projects/my_study/experiment.py
-from my_algorithm import MY_ALGORITHM_ENTRY
+from my_algorithm import MY_ALGORITHM_DEFINITION
 
-algorithm_entry = MY_ALGORITHM_ENTRY
+algorithm_definition = MY_ALGORITHM_DEFINITION
 ```
 
-The config loader reads `entry.config_type`; training calls `entry.build`;
-evaluation calls `entry.load_policy`. The imported algorithm file is captured
+The config loader reads `algorithm_definition.config_class`; training calls
+`algorithm_definition.build_learner`; evaluation calls
+`algorithm_definition.load_policy`. The imported algorithm file is captured
 under the run bundle's `local_source/` directory and participates in source
-identity. Resume and evaluation therefore reconstruct the same entry.
+identity. Resume and evaluation therefore reconstruct the same definition.
 
-Project-local entries cannot replace maintained built-in names. There is no
-decorator, mutable registry, directory scan, or entry-point discovery. Add an
-entry to `src/sageflex/algorithms/catalog.py` only when contributing a new
+Project-local definitions cannot replace maintained built-in names. There is
+no decorator, mutable registry, directory scan, or entry-point discovery. Add
+a definition to `src/sageflex/algorithms/catalog.py` only when contributing a new
 maintained built-in to SAGEflex itself.
 
 The repository ignores `projects/` intentionally. Your working algorithm and
@@ -355,14 +363,14 @@ under its authoritative `local_source/` bundle for reproducibility.
 
 ## 5. Write a config and run it
 
-Create a normal Python config. The exact `algorithm` value selects the entry:
+Create a normal Python config. The exact `algorithm` value selects the definition:
 
 ```python
 # projects/my_study/experiment.py
-from my_algorithm import MY_ALGORITHM_ENTRY
+from my_algorithm import MY_ALGORITHM_DEFINITION
 from sageflex.envs import HEMS
 
-algorithm_entry = MY_ALGORITHM_ENTRY
+algorithm_definition = MY_ALGORITHM_DEFINITION
 
 config = dict(
     data_path="hems",
@@ -372,19 +380,19 @@ config = dict(
     action_type="continuous",
     seed=42,
     learning_rate=1e-3,
-    num_updates=100,
+    total_updates=100,
     hours=24,
     dt=0.25,  # episode_length is derived as 96
     num_parallel_envs=8,  # eight environment instances step simultaneously
-    test_prop=0.25,
-    validation_prop=0.125,
+    test_fraction=0.25,
+    validation_fraction=0.125,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
     data_storage="auto",
-    chunk_updates=10,
-    checkpoint_every_chunks=1,
-    validation_every_chunks=1,
-    profile_data={
+    updates_per_chunk=10,
+    checkpoint_interval_chunks=1,
+    validation_interval_chunks=1,
+    profile_assignments={
         # Create data/hems before training with init-data and verify-data.
         "assignment": {
             "agents": "shared",
@@ -432,7 +440,7 @@ sageflex evaluate runs/<run>
 The shared runner creates the compact provider, passes one explicit
 `EpisodeBatch` to each learner update, atomically checkpoints the complete
 learner state, selects only from validation metrics, and later loads the
-inference payload through `MY_ALGORITHM_ENTRY.load_policy`. Evaluation never
+inference parameters through `MY_ALGORITHM_DEFINITION.load_policy`. Evaluation never
 reconstructs `MyLearner` or its optimizer.
 
 The run bundle records the exact algorithm name, environment and array shapes,
@@ -445,11 +453,11 @@ compatible checkout can reconstruct it exactly.
 
 Place tests under `tests/unit/algorithms/`. A useful minimum is:
 
-1. exact catalog lookup returns `MY_ALGORITHM_ENTRY` and the config loader
-   creates `TrainingConfig`;
+1. config loading resolves `MY_ALGORITHM_DEFINITION` and creates
+   `TrainingConfig`;
 2. capability validation reports incompatible observation/action shapes before
    JIT;
-3. one small `learn_chunk` returns the declared `float32 (M,)` metrics and
+3. one small `update` returns the declared `float32 (M,)` metrics and
    increments the complete learner state;
 4. `serialize_state -> restore_state` preserves every optimizer/RNG/update leaf;
 5. `export_policy -> load_policy -> act` preserves deterministic actions;
@@ -458,14 +466,14 @@ Place tests under `tests/unit/algorithms/`. A useful minimum is:
 An artifact round-trip test should exercise the public boundary:
 
 ```python
-entry = MY_ALGORITHM_ENTRY
-learner = entry.build(config, env)
-metadata = build_env_metadata(env)
-state = learner.init(jax.random.PRNGKey(0))
-state, metrics = learner.learn_chunk(state, episode_batch)
+definition = MY_ALGORITHM_DEFINITION
+learner = definition.build_learner(config, env)
+metadata = build_environment_metadata(env)
+state = learner.initialize(jax.random.PRNGKey(0))
+state, metrics = learner.update(state, episode_batch)
 
 artifact = learner.export_policy(state, metadata)
-policy = entry.load_policy(artifact, metadata)
+policy = definition.load_policy(artifact, metadata)
 policy_state = policy.initial_state(())
 actions, _, info = policy.act(
     policy_state,

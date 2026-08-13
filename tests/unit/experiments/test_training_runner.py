@@ -12,12 +12,12 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-from sageflex.algorithms.api import Learner, TrackingMetrics, TrainMetrics
-from sageflex.algorithms.catalog import get_algorithm
+from sageflex.algorithms.api import Learner, MetricsToTrack, TrainingMetrics
+from sageflex.algorithms.catalog import get_builtin_algorithm_definition
 from sageflex.data.scenario import (
     EpisodeMetadata,
-    ScenarioBatch,
-    ScenarioSnapshot,
+    EpisodeBatchWithMetadata,
+    EpisodeScheduleSnapshot,
 )
 from sageflex.experiments import tracking as tracking_module
 from sageflex.experiments import training
@@ -25,10 +25,10 @@ from sageflex.experiments.artifacts import MetricRecord, read_metrics
 from sageflex.experiments.training import (
     _best_validation,
     _create_bundle,
-    _learn_updates,
+    _run_training_updates,
     _publish_validation,
     _verified_config_path,
-    _warmup,
+    _compile_first_update,
     run_training,
 )
 from sageflex.utils.config_loader import load_config
@@ -45,13 +45,13 @@ class _ToyIterator:
         self.cursor = cursor
         self.closed = False
 
-    def __next__(self) -> ScenarioBatch:
+    def __next__(self) -> EpisodeBatchWithMetadata:
         if self.closed:
             raise RuntimeError("closed")
         source_id = self.cursor % 3
         self.cursor = (self.cursor + 1) % 3
         values = jnp.asarray([[[source_id + 1.0]]], dtype=jnp.float32)
-        return ScenarioBatch(
+        return EpisodeBatchWithMetadata(
             profiles={"toy": {"value": values}},
             metadata=(
                 EpisodeMetadata(
@@ -63,8 +63,8 @@ class _ToyIterator:
             ),
         )
 
-    def snapshot(self) -> ScenarioSnapshot:
-        return ScenarioSnapshot(
+    def snapshot(self) -> EpisodeScheduleSnapshot:
+        return EpisodeScheduleSnapshot(
             split="train",
             order=(0, 1, 2),
             cursor=self.cursor,
@@ -90,19 +90,21 @@ class _ToyScenarios:
         del kwargs
         return _ToyIterator()
 
-    def restore_batches(self, snapshot: ScenarioSnapshot) -> _ToyIterator:
+    def restore_batches(
+        self, snapshot: EpisodeScheduleSnapshot
+    ) -> _ToyIterator:
         return _ToyIterator(snapshot.cursor)
 
 
 class _InterruptingIterator(_ToyIterator):
-    def __next__(self) -> ScenarioBatch:
+    def __next__(self) -> EpisodeBatchWithMetadata:
         if self.cursor == 2:
             raise KeyboardInterrupt
         return super().__next__()
 
 
-def _learner(num_updates: int = 3) -> Learner:
-    def init(key):
+def _learner(total_updates: int = 3) -> Learner:
+    def initialize(key):
         del key
         return _ToyLearnerState(
             value=jnp.asarray(0.0, dtype=jnp.float32),
@@ -110,21 +112,21 @@ def _learner(num_updates: int = 3) -> Learner:
         )
 
     @jax.jit
-    def learn_chunk(state, profiles):
+    def update(state, profiles):
         increment = profiles["toy"]["value"].sum()
         next_state = state.replace(
             value=state.value + increment,
             update_count=state.update_count + jnp.int32(1),
         )
-        return next_state, TrainMetrics(values=next_state.value[None])
+        return next_state, TrainingMetrics(metric_values=next_state.value[None])
 
     return Learner(
-        num_updates=num_updates,
-        episode_steps_per_update=1,
+        total_updates=total_updates,
+        rollout_steps=1,
         metric_names=("value",),
-        init=init,
-        learn_chunk=learn_chunk,
-        make_policy=lambda state: state,
+        initialize=initialize,
+        update=update,
+        build_policy=lambda state: state,
         export_policy=lambda state, metadata: None,
         serialize_state=serialization.to_bytes,
         restore_state=serialization.from_bytes,
@@ -143,7 +145,7 @@ class _RecordingBundle:
         self.details.update(details)
 
 
-class _RecordingSink:
+class _RecordingTracker:
     def __init__(self, *, fail_initial_log: bool = False) -> None:
         self.fail_initial_log = fail_initial_log
         self.finished = False
@@ -185,38 +187,40 @@ class _RecordingSink:
 def _run_with_recording_shell(
     tmp_path: Path,
     monkeypatch,
-    sink: _RecordingSink,
+    tracker: _RecordingTracker,
     *,
     final_policy_error: bool,
 ) -> tuple[_RecordingBundle, SimpleNamespace]:
     config = SimpleNamespace(
         algorithm="toy",
         seed=0,
-        split_seed=1,
+        training_episode_order_seed=1,
         num_parallel_envs=1,
-        chunk_updates=1,
-        checkpoint_every_chunks=1,
-        validation_prop=0.0,
-        validation_every_chunks=1,
+        updates_per_chunk=1,
+        checkpoint_interval_chunks=1,
+        validation_fraction=0.0,
+        validation_interval_chunks=1,
         selection_strategy="final",
         validation_seeds=(),
-        constraint_regime="soft",
+        constraint_mode="soft",
         feasibility_tolerance=None,
-        constraint_coeffs={},
-        debug_per_update=False,
+        constraint_penalties={},
+        log_each_update=False,
         evaluation_seed=0,
         tracking_mode="disabled",
         tracking_entity=None,
         tracking_project="sageflex-tests",
     )
     runtime = SimpleNamespace(
-        learner=_learner(num_updates=1),
-        scenarios=_ToyScenarios(),
-        env=SimpleNamespace(network=SimpleNamespace()),
-        metadata=object(),
+        learner=_learner(total_updates=1),
+        episode_provider=_ToyScenarios(),
+        environment=SimpleNamespace(network=SimpleNamespace()),
+        environment_metadata=object(),
         resolved=SimpleNamespace(
             config=config,
-            algorithm=SimpleNamespace(tracking_metrics=TrackingMetrics()),
+            algorithm_definition=SimpleNamespace(
+                metrics_to_track=MetricsToTrack()
+            ),
         ),
     )
     documents = SimpleNamespace(config={}, normalization=object())
@@ -245,12 +249,12 @@ def _run_with_recording_shell(
         lambda *args, **kwargs: None,
     )
     monkeypatch.setattr(
-        "sageflex.experiments.training.create_tracking_sink",
-        lambda *args, **kwargs: sink,
+        "sageflex.experiments.training.create_experiment_tracker",
+        lambda *args, **kwargs: tracker,
     )
     monkeypatch.setattr(
         training,
-        "_tracking_metric_dict",
+        "_select_metrics_to_track",
         lambda algorithm, metrics: dict(metrics),
     )
     monkeypatch.setattr(
@@ -278,11 +282,13 @@ def _run_with_recording_shell(
 
 def test_warmup_compiles_without_consuming_a_scenario() -> None:
     learner = _learner()
-    state = learner.init(jax.random.PRNGKey(0))
+    state = learner.initialize(jax.random.PRNGKey(0))
     iterator = _ToyIterator()
-    runtime = SimpleNamespace(scenarios=_ToyScenarios())
+    runtime = SimpleNamespace(episode_provider=_ToyScenarios())
 
-    _, metrics, episode_ids, restored = _warmup(learner, state, iterator, runtime)
+    _, metrics, episode_ids, restored = _compile_first_update(
+        learner, state, iterator, runtime
+    )
 
     assert iterator.closed
     assert restored.snapshot().cursor == 0
@@ -293,17 +299,17 @@ def test_warmup_compiles_without_consuming_a_scenario() -> None:
 
 def test_common_chunk_dispatch_retains_only_metric_vectors() -> None:
     learner = _learner()
-    state = learner.init(jax.random.PRNGKey(0))
-    runtime = SimpleNamespace(scenarios=_ToyScenarios())
+    state = learner.initialize(jax.random.PRNGKey(0))
+    runtime = SimpleNamespace(episode_provider=_ToyScenarios())
 
-    state, iterator, rows, episode_ids, interrupted = _learn_updates(
+    state, iterator, rows, episode_ids, interrupted = _run_training_updates(
         learner,
         state,
         _ToyIterator(),
         runtime,
         3,
         0,
-        debug_per_update=False,
+        log_each_update=False,
     )
 
     assert not interrupted
@@ -317,17 +323,17 @@ def test_common_chunk_dispatch_retains_only_metric_vectors() -> None:
 
 def test_interrupted_chunk_rolls_back_state_and_scenario_schedule() -> None:
     learner = _learner()
-    initial_state = learner.init(jax.random.PRNGKey(0))
-    runtime = SimpleNamespace(scenarios=_ToyScenarios())
+    initial_state = learner.initialize(jax.random.PRNGKey(0))
+    runtime = SimpleNamespace(episode_provider=_ToyScenarios())
 
-    state, iterator, rows, episode_ids, interrupted = _learn_updates(
+    state, iterator, rows, episode_ids, interrupted = _run_training_updates(
         learner,
         initial_state,
         _InterruptingIterator(),
         runtime,
         3,
         0,
-        debug_per_update=False,
+        log_each_update=False,
     )
 
     assert interrupted
@@ -353,7 +359,7 @@ def test_training_requires_reconstructable_config_source() -> None:
     config = load_config("conf/hems/ippo_smoke_2node.py")
 
     with pytest.raises(ValueError, match="requires a config loaded"):
-        _verified_config_path(replace(config, source_path=None), None)
+        _verified_config_path(replace(config, config_source_path=None), None)
 
 
 def test_soft_validation_selection_maximizes_episode_return() -> None:
@@ -397,8 +403,8 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "lam_soc_step": 5.0,
     }
 
-    assert training._tracking_metric_dict(
-        get_algorithm("ippo").tracking_metrics, metrics
+    assert training._select_metrics_to_track(
+        get_builtin_algorithm_definition("ippo").metrics_to_track, metrics
     ) == {
         "episode_return_mean": 3.0,
         "cost": 2.0,
@@ -410,8 +416,8 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "clip_fraction": 0.15,
         "policy_std_mean": 0.8,
     }
-    assert training._tracking_metric_dict(
-        get_algorithm("prdl-mappo").tracking_metrics, metrics
+    assert training._select_metrics_to_track(
+        get_builtin_algorithm_definition("prdl-mappo").metrics_to_track, metrics
     ) == {
         "episode_return_mean": 3.0,
         "cost": 2.0,
@@ -423,8 +429,8 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "clip_fraction": 0.15,
         "policy_std_mean": 0.8,
     }
-    assert training._tracking_metric_dict(
-        get_algorithm("differentiable_hems").tracking_metrics,
+    assert training._select_metrics_to_track(
+        get_builtin_algorithm_definition("differentiable_hems").metrics_to_track,
         {"loss": 4.0},
     ) == {"loss": 4.0}
 
@@ -464,11 +470,11 @@ def test_publish_validation_records_each_seed_and_reports_selection(
 ) -> None:
     bundle = _RecordingBundle(tmp_path / "run")
     config = SimpleNamespace(
-        constraint_regime="soft",
+        constraint_mode="soft",
         feasibility_tolerance=None,
     )
     runtime = SimpleNamespace(
-        metadata=object(),
+        environment_metadata=object(),
         resolved=SimpleNamespace(config=config),
     )
     learner = SimpleNamespace(export_policy=lambda state, metadata: object())
@@ -525,13 +531,13 @@ def test_publish_validation_records_each_seed_and_reports_selection(
 
     monkeypatch.setattr(training, "save_policy_artifact", save)
 
-    sink = _RecordingSink()
+    tracker = _RecordingTracker()
     selected = _publish_validation(
         runtime,
         learner,
         object(),
         bundle,
-        sink,
+        tracker,
         result,
         0,
         None,
@@ -550,9 +556,9 @@ def test_publish_validation_records_each_seed_and_reports_selection(
     assert selection["validation_seeds"] == [3, 7]
     assert selection["seed_aggregation"] == "mean"
     aggregate_event = next(
-        event for event in sink.evaluations if event["scope"] == "aggregate"
+        event for event in tracker.evaluations if event["scope"] == "aggregate"
     )
-    assert sink.evaluations == [aggregate_event]
+    assert tracker.evaluations == [aggregate_event]
     assert aggregate_event["scalars"] == pytest.approx({
         "episode_return_mean": 7.0,
         "economic_cost_mean": 3.0,
@@ -620,7 +626,7 @@ def test_validation_tracking_recovers_only_missing_persisted_events(tmp_path):
             interrupted,
             run_directory,
             records,
-            constraint_regime="soft",
+            constraint_mode="soft",
             feasibility_tolerance=None,
         )
 
@@ -629,7 +635,7 @@ def test_validation_tracking_recovers_only_missing_persisted_events(tmp_path):
         resumed,
         run_directory,
         records,
-        constraint_regime="soft",
+        constraint_mode="soft",
         feasibility_tolerance=None,
     )
     assert resumed.calls == [("aggregate", None)]
@@ -639,7 +645,7 @@ def test_validation_tracking_recovers_only_missing_persisted_events(tmp_path):
         already_complete,
         run_directory,
         records,
-        constraint_regime="soft",
+        constraint_mode="soft",
         feasibility_tolerance=None,
     )
     assert already_complete.calls == []
@@ -648,11 +654,11 @@ def test_validation_tracking_recovers_only_missing_persisted_events(tmp_path):
 def test_finalization_failure_marks_run_and_finishes_sink(
     tmp_path, monkeypatch
 ) -> None:
-    sink = _RecordingSink()
+    tracker = _RecordingTracker()
     bundle, config = _run_with_recording_shell(
         tmp_path,
         monkeypatch,
-        sink,
+        tracker,
         final_policy_error=True,
     )
 
@@ -664,17 +670,17 @@ def test_finalization_failure_marks_run_and_finishes_sink(
         "stage": "final_policy_publication",
         "error_type": "RuntimeError",
     }
-    assert sink.finished
+    assert tracker.finished
 
 
 def test_training_metric_records_one_chunk_operation_duration(
     tmp_path, monkeypatch
 ) -> None:
-    sink = _RecordingSink()
+    tracker = _RecordingTracker()
     bundle, config = _run_with_recording_shell(
         tmp_path,
         monkeypatch,
-        sink,
+        tracker,
         final_policy_error=False,
     )
     clock = iter((10.0, 12.0, 20.0, 30.0, 33.0, 40.0))
@@ -696,22 +702,22 @@ def _initial_bundle_shell(
     config = SimpleNamespace(
         run_name="atomic",
         algorithm="toy",
-        run_root=tmp_path,
+        runs_directory=tmp_path,
         seed=0,
-        split_seed=1,
+        training_episode_order_seed=1,
         evaluation_seed=2,
         validation_seeds=(),
         learning_rate=1e-3,
-        chunk_updates=1,
-        checkpoint_every_chunks=1,
+        updates_per_chunk=1,
+        checkpoint_interval_chunks=1,
     )
     runtime = SimpleNamespace(
         resolved=SimpleNamespace(
             config=config,
-            algorithm=SimpleNamespace(name="toy"),
+            algorithm_definition=SimpleNamespace(name="toy"),
             config_path=None,
         ),
-        scenarios=_ToyScenarios(),
+        episode_provider=_ToyScenarios(),
     )
     documents = SimpleNamespace(
         environment={},
@@ -754,7 +760,7 @@ def test_bundle_is_not_published_without_update_zero_checkpoint(
             documents,
             compile_seconds=1.0,
             output_directory=output_path,
-            learner=_learner(num_updates=1),
+            learner=_learner(total_updates=1),
             initial_learner_state=object(),
             iterator=_ToyIterator(),
             initial_metrics=np.asarray([1.0], dtype=np.float32),

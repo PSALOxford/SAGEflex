@@ -40,34 +40,34 @@ from .sweeps import (
 
 
 _RUNNER_OWNED_FIELDS = {
-    "constraint_regime",
+    "constraint_mode",
     "feasibility_tolerance",
     "num_agents",
     "run_name",
-    "run_root",
+    "runs_directory",
     "seed",
     "selection_strategy",
-    "source_path",
+    "config_source_path",
     "data_path",
 }
 _PARENT_DATA_FIELDS = {
     "dt",
     "episode_length",
     "hours",
-    "split_seed",
-    "test_prop",
-    "validation_prop",
+    "training_episode_order_seed",
+    "test_fraction",
+    "validation_fraction",
 }
 _FAIRNESS_AND_OPERATIONAL_FIELDS = {
-    "checkpoint_every_chunks",
-    "chunk_updates",
+    "checkpoint_interval_chunks",
+    "updates_per_chunk",
     "data_storage",
-    "debug_per_update",
+    "log_each_update",
     "evaluation_seed",
     "tracking_mode",
     "tracking_entity",
     "tracking_project",
-    "validation_every_chunks",
+    "validation_interval_chunks",
     "validation_seeds",
 }
 
@@ -84,11 +84,11 @@ def load_sweep_spec(path: str | Path) -> SweepSpec:
     if type(sweep) is not SweepSpec:
         raise TypeError("Sweep files must define exactly one SweepSpec named 'sweep'.")
     if (
-        sweep.constraint_regime is not None
+        sweep.constraint_mode is not None
         or sweep.feasibility_tolerance is not None
     ):
         raise ValueError(
-            "SweepSpec constraint_regime and feasibility_tolerance are derived "
+            "SweepSpec constraint_mode and feasibility_tolerance are derived "
             "from its base config; remove them from the sweep file."
         )
     base = Path(sweep.base_config_path)
@@ -99,14 +99,14 @@ def load_sweep_spec(path: str | Path) -> SweepSpec:
     from sageflex.utils.config_loader import load_config
 
     base_config = load_config(str(base))
-    if base_config.constraint_regime not in ("soft", "hard"):
+    if base_config.constraint_mode not in ("soft", "hard"):
         raise ValueError(
-            f"Algorithm {base_config.algorithm!r} has no sweep constraint regime."
+            f"Algorithm {base_config.algorithm!r} has no sweep constraint mode."
         )
     return replace(
         sweep,
         base_config_path=str(base),
-        constraint_regime=base_config.constraint_regime,
+        constraint_mode=base_config.constraint_mode,
         feasibility_tolerance=base_config.feasibility_tolerance,
     )
 
@@ -126,17 +126,17 @@ def run_sweep_file(
     else:
         output = Path(output_directory)
     output = output.resolve()
-    child_runner = SAGEflexSweepChild(
+    child_runner = SweepTrainingRun(
         sweep_directory=str(output),
-        constraint_regime=sweep.constraint_regime,
+        constraint_mode=sweep.constraint_mode,
         feasibility_tolerance=sweep.feasibility_tolerance,
     )
     final_runner = (
-        SAGEflexSweepFinal(str(output)) if final_evaluation else None
+        SweepFinalEvaluation(str(output)) if final_evaluation else None
     )
-    child_validator = SAGEflexSweepChildValidator(
+    child_validator = SweepRunValidator(
         str(output),
-        sweep.constraint_regime,
+        sweep.constraint_mode,
         sweep.feasibility_tolerance,
     )
     selection = run_sweep(
@@ -158,18 +158,18 @@ def run_sweep_file(
 
 
 @dataclass(frozen=True, slots=True)
-class _SelectedValidation:
-    value: float
+class _SelectedValidationMetric:
+    validation_value: float
     normalized_constraint_violation: float
     feasible: bool | None
 
 
 @dataclass(frozen=True, slots=True)
-class SAGEflexSweepChild:
-    """Pickle-safe callback that creates one ordinary training run."""
+class SweepTrainingRun:
+    """Pickle-safe callable that creates one ordinary sweep training run."""
 
     sweep_directory: str
-    constraint_regime: str
+    constraint_mode: str
     feasibility_tolerance: float | None
 
     def __call__(
@@ -203,7 +203,7 @@ class SAGEflexSweepChild:
                 "test data cannot substitute for model selection."
             )
         if (
-            config.constraint_regime != self.constraint_regime
+            config.constraint_mode != self.constraint_mode
             or config.feasibility_tolerance != self.feasibility_tolerance
         ):
             raise ValueError(
@@ -227,9 +227,9 @@ class SAGEflexSweepChild:
                 raise RuntimeError(
                     f"GPU child {device} lost its fixed visible-device assignment."
                 )
-        selected = _selected_validation_result(
+        selected = _read_selected_validation_metric(
             run_directory,
-            self.constraint_regime,
+            self.constraint_mode,
             self.feasibility_tolerance,
         )
         candidate_fingerprint, base_fingerprint = _sweep_config_fingerprints(
@@ -239,7 +239,7 @@ class SAGEflexSweepChild:
         )
         return ChildRunResult(
             run_directory=str(run_directory),
-            validation_value=selected.value,
+            validation_value=selected.validation_value,
             normalized_constraint_violation=(
                 selected.normalized_constraint_violation
             ),
@@ -254,11 +254,11 @@ class SAGEflexSweepChild:
 
 
 @dataclass(frozen=True, slots=True)
-class SAGEflexSweepChildValidator:
+class SweepRunValidator:
     """Reopen each official child bundle before selection or resume."""
 
     sweep_directory: str
-    constraint_regime: str
+    constraint_mode: str
     feasibility_tolerance: float | None
 
     def __call__(self, record: Mapping[str, Any]) -> None:
@@ -298,7 +298,7 @@ class SAGEflexSweepChildValidator:
             )
         for path in sweep_paths:
             requested_value = requested_overrides[path]
-            actual_value = _resolved_config_value(resolved_config, path)
+            actual_value = _read_resolved_config_setting(resolved_config, path)
             if canonical_json(actual_value) != canonical_json(requested_value):
                 raise ValueError(
                     "Completed child resolved config ignored requested override "
@@ -323,14 +323,14 @@ class SAGEflexSweepChildValidator:
             raise ValueError(
                 "Completed child compilation signature does not match its RunBundle."
             )
-        selected = _selected_validation_result(
+        selected = _read_selected_validation_metric(
             run_directory,
-            self.constraint_regime,
+            self.constraint_mode,
             self.feasibility_tolerance,
         )
         if not math.isclose(
             float(record["validation_value"]),
-            selected.value,
+            selected.validation_value,
             rel_tol=0.0,
             abs_tol=0.0,
         ):
@@ -350,8 +350,8 @@ class SAGEflexSweepChildValidator:
 
 
 @dataclass(frozen=True, slots=True)
-class SAGEflexSweepFinal:
-    """Open selected child test splits only after ``selection.json`` is locked."""
+class SweepFinalEvaluation:
+    """Evaluate selected runs on test data after ``selection.json`` is locked."""
 
     sweep_directory: str
 
@@ -432,7 +432,7 @@ class SAGEflexSweepFinal:
             raise ValueError(f"Unknown final-fit data policy: {final_fit_data!r}.")
         expected_final_config = deepcopy(selected_scientific_config)
         if final_fit_data == "train_plus_validation":
-            expected_final_config["validation_prop"] = 0.0
+            expected_final_config["validation_fraction"] = 0.0
             expected_final_config["selection_strategy"] = "final"
             expected_final_config["validation_seeds"] = []
 
@@ -462,8 +462,8 @@ class SAGEflexSweepFinal:
                 )
             final_base_config = deepcopy(final_scientific_config)
             if final_fit_data == "train_plus_validation":
-                final_base_config["validation_prop"] = (
-                    selected_scientific_config["validation_prop"]
+                final_base_config["validation_fraction"] = (
+                    selected_scientific_config["validation_fraction"]
                 )
                 final_base_config["selection_strategy"] = (
                     selected_scientific_config["selection_strategy"]
@@ -496,7 +496,7 @@ class SAGEflexSweepFinal:
             if (
                 final_fit_data == "train_plus_validation"
                 and (
-                    config.validation_prop != 0.0
+                    config.validation_fraction != 0.0
                     or config.selection_strategy != "final"
                     or config.validation_seeds
                 )
@@ -525,16 +525,18 @@ class SAGEflexSweepFinal:
 
         # No test signal is opened until every seed's final fit is complete.
         for seed, run_directory, bundle in completed_runs:
-            result = run_evaluation(run_directory)
-            costs.append(result.aggregate.economic_cost_mean)
+            evaluation = run_evaluation(run_directory)
+            costs.append(evaluation.aggregate.economic_cost_mean)
             reports.append(
                 {
                     "run_directory": str(run_directory),
                     "run_identity": bundle.identity.fingerprint,
                     "training_seed": seed,
                     "evaluation_report": str(run_directory / "evaluation.json"),
-                    "episode_count": result.aggregate.episode_count,
-                    "economic_cost_mean": result.aggregate.economic_cost_mean,
+                    "episode_count": evaluation.aggregate.episode_count,
+                    "economic_cost_mean": (
+                        evaluation.aggregate.economic_cost_mean
+                    ),
                 }
             )
         write_json_document(
@@ -547,7 +549,7 @@ class SAGEflexSweepFinal:
                 "final_fit": {
                     "training_seeds": list(train_seeds),
                     "data_policy": final_fit_data,
-                    "validation_prop": config.validation_prop,
+                    "validation_fraction": config.validation_fraction,
                     "split_episode_ids": final_splits,
                 },
                 "aggregate": {
@@ -580,7 +582,7 @@ def _run_deterministic_training(
             return bundle
         resume_from = run_directory
 
-    result = run_training(
+    training_result = run_training(
         config,
         config_path=config_path,
         resume_from=resume_from,
@@ -588,9 +590,9 @@ def _run_deterministic_training(
         output_directory=run_directory,
         saved_split_episode_ids=saved_split_episode_ids,
     )
-    if result.interrupted:
+    if training_result.interrupted:
         raise RuntimeError("Interrupted training cannot complete a sweep task.")
-    return RunBundle.open(result.run_dir)
+    return RunBundle.open(training_result.run_directory)
 
 
 def _write_generated_config(
@@ -626,11 +628,11 @@ def _write_generated_config(
     )[:16]
     if stage == "selection" and candidate_id is None:
         config_directory = sweep_directory / "configs"
-        run_root = sweep_directory / "runs"
+        runs_directory = sweep_directory / "runs"
         stem = f"child-{child_key}-seed-{seed}"
     elif stage == "final_fit" and candidate_id is not None:
         config_directory = sweep_directory / "final_configs"
-        run_root = sweep_directory / "final_runs"
+        runs_directory = sweep_directory / "final_runs"
         stem = f"final-{candidate_id}-seed-{seed}"
     else:
         raise ValueError("Generated config stage and candidate_id disagree.")
@@ -642,7 +644,7 @@ def _write_generated_config(
             f"config['seed'] = {seed!r}",
             *(
                 (
-                    "config['validation_prop'] = 0.0",
+                    "config['validation_fraction'] = 0.0",
                     "config['selection_strategy'] = 'final'",
                     "config['validation_seeds'] = ()",
                 )
@@ -652,7 +654,7 @@ def _write_generated_config(
                 )
                 else ()
             ),
-            f"config['run_root'] = {str(run_root)!r}",
+            f"config['runs_directory'] = {str(runs_directory)!r}",
             f"config['run_name'] = {stem!r}",
             "",
         )
@@ -750,7 +752,7 @@ def _normalise_override_path(path: str) -> tuple[str, ...]:
     return parts
 
 
-def _resolved_config_value(
+def _read_resolved_config_setting(
     config: Mapping[str, Any],
     path: tuple[str, ...],
 ) -> Any:
@@ -776,7 +778,7 @@ def _validate_override_path(
         raise ValueError(
             f"Sweep parameter {joined!r} is runner-owned and cannot be swept."
         )
-    if field in _PARENT_DATA_FIELDS or path == ("profile_data", "path"):
+    if field in _PARENT_DATA_FIELDS or path == ("profile_assignments", "path"):
         raise ValueError(
             f"Sweep parameter {joined!r} is fixed by the parent dataset/split "
             "lock and cannot be swept."
@@ -786,7 +788,7 @@ def _validate_override_path(
             f"Sweep parameter {joined!r} controls evaluation fairness or "
             "orchestration and cannot be swept."
         )
-    if not hasattr(loaded_config, field) or field == "source_path":
+    if not hasattr(loaded_config, field) or field == "config_source_path":
         raise ValueError(f"Unknown sweep config field: {field!r}.")
     if len(path) == 1:
         return
@@ -802,21 +804,21 @@ def _assignment_line(path: tuple[str, ...], value: JsonValue) -> str:
     return f"{target} = {value!r}"
 
 
-def _selected_validation_result(
+def _read_selected_validation_metric(
     run_directory: Path,
-    constraint_regime: str,
+    constraint_mode: str,
     feasibility_tolerance: float | None,
-) -> _SelectedValidation:
+) -> _SelectedValidationMetric:
     selection = _read_json(run_directory / "selection.json")
     if selection.get("split") != "validation" or selection.get(
-        "constraint_regime"
-    ) != constraint_regime:
+        "constraint_mode"
+    ) != constraint_mode:
         raise ValueError(
-            "Child run selection does not match the sweep constraint regime."
+            "Child run selection does not match the sweep constraint mode."
         )
     metric = (
         "episode_return_mean"
-        if constraint_regime == "soft"
+        if constraint_mode == "soft"
         else "economic_cost_mean"
     )
     matching_records = tuple(
@@ -854,7 +856,7 @@ def _selected_validation_result(
         record.metrics["normalized_constraint_violation_mean"]
         for record in matching_records
     )
-    if constraint_regime == "soft":
+    if constraint_mode == "soft":
         recorded_violation = float(np.mean(violations))
         valid_contract = (
             selection.get("rule") == "maximize_episode_return"
@@ -864,7 +866,7 @@ def _selected_validation_result(
             and selection.get("feasible") is None
         )
         feasible = None
-    elif constraint_regime == "hard":
+    elif constraint_mode == "hard":
         if feasibility_tolerance is None:
             raise ValueError("Hard sweep selection requires feasibility_tolerance.")
         recorded_violation = float(max(violations))
@@ -881,7 +883,7 @@ def _selected_validation_result(
             and selection.get("feasible") == feasible
         )
     else:
-        raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+        raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
     if not valid_contract:
         raise ValueError("Child selection protocol is invalid.")
     score = selection.get("score")
@@ -903,8 +905,8 @@ def _selected_validation_result(
         raise ValueError(
             "Child selected violation is not backed by validation records."
         )
-    return _SelectedValidation(
-        value=float(score),
+    return _SelectedValidationMetric(
+        validation_value=float(score),
         normalized_constraint_violation=recorded_violation,
         feasible=feasible,
     )
@@ -927,18 +929,18 @@ def _compilation_signature(run_directory: Path) -> str:
         key=lambda device: (device["platform"], device["kind"]),
     )
     non_compiling_fields = {
-        "checkpoint_every_chunks",
+        "checkpoint_interval_chunks",
         "data_storage",
-        "debug_per_update",
+        "log_each_update",
         "evaluation_seed",
         "run_name",
-        "run_root",
+        "runs_directory",
         "seed",
-        "split_seed",
+        "training_episode_order_seed",
         "tracking_mode",
         "tracking_entity",
         "tracking_project",
-        "validation_every_chunks",
+        "validation_interval_chunks",
     }
     return fingerprint_json(
         {
@@ -1080,7 +1082,7 @@ def _build_parent_lock(sweep: SweepSpec) -> dict[str, Any]:
     raw_config = _load_raw_config(str(config_path))
     config = load_config(str(config_path))
     if (
-        config.constraint_regime != sweep.constraint_regime
+        config.constraint_mode != sweep.constraint_mode
         or config.feasibility_tolerance != sweep.feasibility_tolerance
     ):
         raise ValueError(
@@ -1118,11 +1120,11 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
     """Resolve portable content and split IDs without initializing a JAX device."""
     from sageflex.data.profile_cache import (
         load_cached_profile_data,
-        portable_dataset_identity,
+        build_portable_dataset_identity,
     )
     from sageflex.data.profile_manifest import require_matching_profile_interval
     from sageflex.data.profile_manifest import resolve_config_data_path
-    from sageflex.data.profile_source import prepare_profile_loading
+    from sageflex.data.profile_source import resolve_profile_loading
     from sageflex.data.setup import require_verified_data
     from sageflex.data.providers import BaseEpisodeProvider
     from sageflex.envs.device_catalog import build_profile_requirements
@@ -1132,12 +1134,12 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         resolve_environment_profile_specs,
     )
 
-    profile_data = dict(config.profile_data)
+    profile_assignments = dict(config.profile_assignments)
     dataset_root = resolve_config_data_path(
         config.data_path,
         config_path=config_path,
     )
-    profile_data["path"] = str(dataset_root)
+    profile_assignments["path"] = str(dataset_root)
     environment_class = require_environment_class(config)
     agent_spec, device_specs = resolve_environment_profile_specs(
         config,
@@ -1163,9 +1165,9 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         _,
         _,
         manifest,
-    ) = prepare_profile_loading(
+    ) = resolve_profile_loading(
         agent_configs=config.agent_configs,
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=requirements,
     )
     require_matching_profile_interval(
@@ -1174,14 +1176,14 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
     )
     cached = load_cached_profile_data(
         agent_configs=config.agent_configs,
-        profile_data=profile_data,
+        profile_assignments=profile_assignments,
         profile_requirements=requirements,
     )
-    signal_data = cached["data"][1]
+    signal_data = cached["profile_data"][1]
     try:
         # Parent identity scans source bytes even on a cache hit. This is a
         # one-time orchestration boundary, not the per-child loading path.
-        identity = portable_dataset_identity(
+        identity = build_portable_dataset_identity(
             dataset_root=dataset_root,
             manifest=manifest,
             profile_requirements=requirements,
@@ -1191,7 +1193,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
                 "Profile source content differs from its persistent cache; "
                 f"delete {cached['path']} and retry."
             )
-        timeline = cached["data"][0]
+        timeline = cached["profile_data"][0]
         num_steps = int(timeline.shape[0])
         if num_steps % config.episode_length != 0:
             raise ValueError(
@@ -1200,14 +1202,14 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
             )
         splits = BaseEpisodeProvider.build_split_epoch_blocks(
             num_episode_blocks=num_steps // config.episode_length,
-            test_prop=config.test_prop,
-            validation_prop=config.validation_prop,
+            test_fraction=config.test_fraction,
+            validation_fraction=config.validation_fraction,
         )
-        if config.test_prop > 0.0 and not splits["test"].size:
-            raise ValueError("Configured test_prop produces no test episodes.")
-        if config.validation_prop > 0.0 and not splits["validation"].size:
+        if config.test_fraction > 0.0 and not splits["test"].size:
+            raise ValueError("Configured test_fraction produces no test episodes.")
+        if config.validation_fraction > 0.0 and not splits["validation"].size:
             raise ValueError(
-                "Configured validation_prop produces no validation episodes."
+                "Configured validation_fraction produces no validation episodes."
             )
         return {
             "release_id": identity.dataset_id,

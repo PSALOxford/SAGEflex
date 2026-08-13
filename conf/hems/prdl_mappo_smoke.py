@@ -8,7 +8,7 @@ config = {
     **mappo_config,
     "algorithm": "prdl-mappo",
     "feasibility_tolerance": 1e-3,
-    "profile_data": {
+    "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "shared",
@@ -21,8 +21,8 @@ config = {
         },
         "assignment_seed": 42,
     },
-    "constraint_coeffs": {},
-    "constraint_lrs": {
+    "constraint_penalties": {},
+    "dual_learning_rates": {
         "soc_step": 1.0,
         "soc_end": 1.0,
         "temp_step": 1.0,
@@ -30,7 +30,7 @@ config = {
         "gen_ramp": 0.0,
         "substation": 1.0,
     },
-    "num_dual_iterations": 1,
-    "primal_steps_per_dual": 1,
+    "dual_updates": 1,
+    "policy_updates_per_dual_update": 1,
 }
-config.pop("num_primal_steps")
+config.pop("training_updates")

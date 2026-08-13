@@ -37,7 +37,7 @@ _DOTTED_PATH = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*\
 
 Execution = Literal["sequential", "one-process-per-gpu"]
 Aggregation = Literal["mean", "median"]
-ConstraintRegime = Literal["soft", "hard"]
+ConstraintMode = Literal["soft", "hard"]
 FinalFitData = Literal["train_only", "train_plus_validation"]
 SeedTreatment = Literal["exclude"]
 TieBreak = Literal["candidate_id"]
@@ -58,10 +58,10 @@ def _require_values(values: object, name: str) -> tuple[JsonValue, ...]:
 def _require_bound(value: object, name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise TypeError(f"{name} must be a finite real number.")
-    result = float(value)
-    if not math.isfinite(result):
+    numeric_value = float(value)
+    if not math.isfinite(numeric_value):
         raise ValueError(f"{name} must be finite.")
-    return result
+    return numeric_value
 
 
 def _require_integer(value: object, name: str) -> int:
@@ -195,7 +195,7 @@ class SweepSpec:
     failed_seed_treatment: SeedTreatment = "exclude"
     pruned_seed_treatment: SeedTreatment = "exclude"
     tie_break: TieBreak = "candidate_id"
-    constraint_regime: ConstraintRegime | None = None
+    constraint_mode: ConstraintMode | None = None
     feasibility_tolerance: float | None = None
 
     def __post_init__(self) -> None:
@@ -235,17 +235,17 @@ class SweepSpec:
         )
         if len(set(seeds)) != len(seeds):
             raise ValueError("train_seeds must be unique.")
-        if self.constraint_regime is None:
+        if self.constraint_mode is None:
             if self.feasibility_tolerance is not None:
                 raise ValueError(
                     "An unresolved sweep cannot declare feasibility_tolerance."
                 )
-        elif self.constraint_regime == "soft":
+        elif self.constraint_mode == "soft":
             if self.feasibility_tolerance is not None:
                 raise ValueError(
                     "Soft sweeps do not accept feasibility_tolerance."
                 )
-        elif self.constraint_regime == "hard":
+        elif self.constraint_mode == "hard":
             tolerance = _require_bound(
                 self.feasibility_tolerance,
                 "feasibility_tolerance",
@@ -254,7 +254,7 @@ class SweepSpec:
                 raise ValueError("feasibility_tolerance must be non-negative.")
             object.__setattr__(self, "feasibility_tolerance", tolerance)
         else:
-            raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+            raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
         if self.seed_aggregation not in ("mean", "median"):
             raise ValueError("seed_aggregation must be 'mean' or 'median'.")
         minimum = _require_non_negative_integer(
@@ -319,17 +319,17 @@ class SweepSpec:
 
     @property
     def validation_objective(self) -> str:
-        if self.constraint_regime is None:
+        if self.constraint_mode is None:
             raise ValueError("Sweep constraint protocol has not been resolved.")
-        if self.constraint_regime == "soft":
+        if self.constraint_mode == "soft":
             return "validation/episode_return_mean"
         return "validation/economic_cost_mean"
 
     @property
     def direction(self) -> Literal["minimize", "maximize"]:
-        if self.constraint_regime is None:
+        if self.constraint_mode is None:
             raise ValueError("Sweep constraint protocol has not been resolved.")
-        return "maximize" if self.constraint_regime == "soft" else "minimize"
+        return "maximize" if self.constraint_mode == "soft" else "minimize"
 
     def to_document(self) -> dict[str, Any]:
         return {
@@ -339,7 +339,7 @@ class SweepSpec:
                 for path, distribution in self.parameters.items()
             },
             "train_seeds": list(self.train_seeds),
-            "constraint_regime": self.constraint_regime,
+            "constraint_mode": self.constraint_mode,
             "feasibility_tolerance": self.feasibility_tolerance,
             "validation_objective": self.validation_objective,
             "seed_aggregation": self.seed_aggregation,
@@ -397,7 +397,7 @@ class SweepSelection:
     sweep_id: str
     candidate_id: str
     overrides: Mapping[str, JsonValue]
-    constraint_regime: ConstraintRegime
+    constraint_mode: ConstraintMode
     aggregate_validation_value: float
     aggregate_normalized_constraint_violation: float
     feasible: bool | None
@@ -580,42 +580,48 @@ def _set_visible_gpu(device: int) -> None:
     os.environ["CUDA_VISIBLE_DEVICES"] = str(device)
 
 
-def _validated_child_result(
-    result: object,
+def _validate_child_run_result(
+    child_result: object,
     spec: SweepSpec,
 ) -> _ValidatedChild:
-    if type(result) is not ChildRunResult:
+    if type(child_result) is not ChildRunResult:
         raise TypeError("run_child must return ChildRunResult.")
-    run_directory = Path(result.run_directory)
+    run_directory = Path(child_result.run_directory)
     if not run_directory.is_dir():
         raise FileNotFoundError(
             f"Child run directory does not exist: {run_directory}"
         )
-    value = _require_bound(result.validation_value, "validation_value")
+    validation_value = _require_bound(
+        child_result.validation_value,
+        "validation_value",
+    )
     violation = _require_bound(
-        result.normalized_constraint_violation,
+        child_result.normalized_constraint_violation,
         "normalized_constraint_violation",
     )
     if violation < 0.0:
         raise ValueError("normalized_constraint_violation must be non-negative.")
-    if spec.constraint_regime == "soft":
-        if result.feasible is not None:
+    if spec.constraint_mode == "soft":
+        if child_result.feasible is not None:
             raise ValueError("Soft child results must set feasible=None.")
     else:
         expected_feasible = violation <= spec.feasibility_tolerance
-        if type(result.feasible) is not bool or result.feasible != expected_feasible:
+        if (
+            type(child_result.feasible) is not bool
+            or child_result.feasible != expected_feasible
+        ):
             raise ValueError(
                 "Hard child feasible must match feasibility_tolerance."
             )
-    signature = spec.compilation_signature or result.compilation_signature
+    signature = spec.compilation_signature or child_result.compilation_signature
     if type(signature) is not str or not signature or signature != signature.strip():
         raise ValueError(
             "Each child must provide one exact compilation signature."
         )
     if (
         spec.compilation_signature is not None
-        and result.compilation_signature is not None
-        and result.compilation_signature != spec.compilation_signature
+        and child_result.compilation_signature is not None
+        and child_result.compilation_signature != spec.compilation_signature
     ):
         raise ValueError(
             "Child compilation signature does not match SweepSpec."
@@ -627,20 +633,20 @@ def _validated_child_result(
         "candidate_config_fingerprint",
         "base_config_fingerprint",
     ):
-        digest = getattr(result, name)
+        digest = getattr(child_result, name)
         if not isinstance(digest, str) or re.fullmatch(r"[0-9a-f]{64}", digest) is None:
             raise ValueError(f"Child {name} must be a lowercase SHA-256 digest.")
     return _ValidatedChild(
         run_directory=str(run_directory.resolve()),
-        validation_value=value,
+        validation_value=validation_value,
         normalized_constraint_violation=violation,
-        feasible=result.feasible,
+        feasible=child_result.feasible,
         compilation_signature=signature,
-        run_identity=result.run_identity,
-        dataset_fingerprint=result.dataset_fingerprint,
-        config_fingerprint=result.config_fingerprint,
-        candidate_config_fingerprint=result.candidate_config_fingerprint,
-        base_config_fingerprint=result.base_config_fingerprint,
+        run_identity=child_result.run_identity,
+        dataset_fingerprint=child_result.dataset_fingerprint,
+        config_fingerprint=child_result.config_fingerprint,
+        candidate_config_fingerprint=child_result.candidate_config_fingerprint,
+        base_config_fingerprint=child_result.base_config_fingerprint,
     )
 
 
@@ -681,7 +687,7 @@ def _record_child(
         "seed": seed,
         "device": device,
         "overrides": candidate.overrides,
-        "constraint_regime": spec.constraint_regime,
+        "constraint_mode": spec.constraint_mode,
         "feasibility_tolerance": spec.feasibility_tolerance,
     }
     if completed is not None:
@@ -778,7 +784,7 @@ def _run_tasks_sequentially(
 
 
 def _finish_child(
-    get_result: Callable[[], ChildRunResult],
+    wait_for_child_result: Callable[[], ChildRunResult],
     *,
     candidate: _Candidate,
     seed: int,
@@ -790,8 +796,8 @@ def _finish_child(
     pruning_reason: str | None = None
     error: Exception | None = None
     try:
-        completed = _validated_child_result(
-            get_result(), spec
+        completed = _validate_child_run_result(
+            wait_for_child_result(), spec
         )
     except PrunedChildRun as pruned:
         completed = None
@@ -929,7 +935,7 @@ def _validate_stored_child_records(
                 f"Stored child {child_id!r} changed validation objective."
             )
         if (
-            record.get("constraint_regime") != spec.constraint_regime
+            record.get("constraint_mode") != spec.constraint_mode
             or record.get("feasibility_tolerance") != spec.feasibility_tolerance
         ):
             raise ValueError(
@@ -956,7 +962,7 @@ def _validate_stored_child_records(
                 raise ValueError(
                     "Stored normalized_constraint_violation must be non-negative."
                 )
-            if spec.constraint_regime == "soft":
+            if spec.constraint_mode == "soft":
                 if feasible is not None:
                     raise ValueError("Stored soft child feasible must be null.")
             elif type(feasible) is not bool or feasible != (
@@ -1155,7 +1161,7 @@ def _candidate_summaries(
                 "aggregate_normalized_constraint_violation": (
                     (
                         float(max(violations))
-                        if spec.constraint_regime == "hard"
+                        if spec.constraint_mode == "hard"
                         else float(aggregate(violations))
                     )
                     if eligible
@@ -1163,7 +1169,7 @@ def _candidate_summaries(
                 ),
                 "feasible": (
                     all(record["feasible"] for record in successes)
-                    if eligible and spec.constraint_regime == "hard"
+                    if eligible and spec.constraint_mode == "hard"
                     else None
                 ),
                 "compilation_signatures": signatures,
@@ -1189,7 +1195,7 @@ def _select_summary(
     )
     if not eligible:
         raise RuntimeError("No candidate reached min_successful_seeds.")
-    if spec.constraint_regime == "soft":
+    if spec.constraint_mode == "soft":
         key = lambda summary: (
             -summary["aggregate_validation_value"], summary["candidate_id"]
         )
@@ -1216,7 +1222,7 @@ def _selection_from_document(document: Mapping[str, Any]) -> SweepSelection:
         sweep_id=document["sweep_id"],
         candidate_id=document["candidate_id"],
         overrides=document["overrides"],
-        constraint_regime=document["constraint_regime"],
+        constraint_mode=document["constraint_mode"],
         aggregate_validation_value=float(
             document["aggregate_validation_value"]
         ),
@@ -1249,14 +1255,14 @@ def _complete_final_run(
     selection["final_error"] = None
     write_json_document(selection_path, selection)
     try:
-        result = run_final(
+        final_result = run_final(
             base_config_path,
             selection["overrides"],
             selection["candidate_id"],
         )
-        if type(result) is not FinalRunResult:
+        if type(final_result) is not FinalRunResult:
             raise TypeError("run_final must return FinalRunResult.")
-        run_directory = Path(result.run_directory)
+        run_directory = Path(final_result.run_directory)
         if not run_directory.is_dir():
             raise FileNotFoundError(
                 f"Final run directory does not exist: {run_directory}"
@@ -1504,7 +1510,7 @@ def _run_sweep_unlocked(
         "locked": True,
         "candidate_id": selected["candidate_id"],
         "overrides": selected["overrides"],
-        "constraint_regime": spec.constraint_regime,
+        "constraint_mode": spec.constraint_mode,
         "feasibility_tolerance": spec.feasibility_tolerance,
         "validation_objective": spec.validation_objective,
         "seed_aggregation": spec.seed_aggregation,

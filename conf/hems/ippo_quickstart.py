@@ -10,13 +10,13 @@ config = dict(
     network_name="hems",
     action_type="continuous",
     seed=7,
-    split_seed=7,
+    training_episode_order_seed=7,
     evaluation_seed=101,
     selection_strategy="validation",
     validation_seeds=(11, 23, 47),
     hours=24,
     dt=0.25,
-    profile_data={
+    profile_assignments={
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "shared",
@@ -27,19 +27,19 @@ config = dict(
     },
     data_storage="memory",
     num_parallel_envs=500,
-    num_envstep_per_update=96,
-    num_primal_steps=300,
+    rollout_steps=96,
+    training_updates=300,
     learning_rate=3e-4,
     ppo_epochs=80,
     num_minibatches=1,
     hidden_dim=16,
-    anneal_lr=False,
-    ent_coef=0.002,
-    chunk_updates=10,
-    validation_every_chunks=5,
-    validation_prop=2 / 8,
-    test_prop=2 / 8,
-    constraint_coeffs={
+    anneal_learning_rate=False,
+    entropy_coefficient=0.002,
+    updates_per_chunk=10,
+    validation_interval_chunks=5,
+    validation_fraction=2 / 8,
+    test_fraction=2 / 8,
+    constraint_penalties={
         # The soft penalty is large enough for validation to distinguish
         # economically cheap policies that repeatedly request infeasible SOC.
         "soc_step": 200.0,

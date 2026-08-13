@@ -267,13 +267,13 @@ def _validate_sweep_intent(
 
     config_path = REPOSITORY_ROOT / definition.config_path
     loaded_config = load_config(str(config_path))
-    constraint_regime = loaded_config.constraint_regime
+    constraint_mode = loaded_config.constraint_mode
     validation_objective = (
         "validation/episode_return_mean"
-        if constraint_regime == "soft"
+        if constraint_mode == "soft"
         else "validation/economic_cost_mean"
     )
-    direction = "maximize" if constraint_regime == "soft" else "minimize"
+    direction = "maximize" if constraint_mode == "soft" else "minimize"
     config_digest = hashlib.sha256(config_path.read_bytes()).hexdigest()
     _require_equal(
         sweep.get("base_config_sha256"),
@@ -289,7 +289,7 @@ def _validate_sweep_intent(
         raise ValueError("Sweep base config path does not match the baseline definition.")
     expected_spec = {
         "train_seeds": list(EXPECTED_TRAIN_SEEDS),
-        "constraint_regime": constraint_regime,
+        "constraint_mode": constraint_mode,
         "feasibility_tolerance": loaded_config.feasibility_tolerance,
         "validation_objective": validation_objective,
         "seed_aggregation": "mean",
@@ -335,9 +335,9 @@ def _validate_sweep_intent(
     )
     for name, expected in {
         "algorithm": definition.algorithm,
-        "split_seed": 20260801,
-        "validation_prop": 0.25,
-        "test_prop": 0.25,
+        "training_episode_order_seed": 20260801,
+        "validation_fraction": 0.25,
+        "test_fraction": 0.25,
     }.items():
         _require_equal(base_config.get(name), expected, f"base config {name}")
     _require_equal(
@@ -369,10 +369,10 @@ def _validate_selection(
     sweep_id: str,
     dataset_fingerprint: str,
     learning_rate: float,
-    constraint_regime: str,
+    constraint_mode: str,
     feasibility_tolerance: float | None,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
-    from sageflex.experiments.sweep_runner import SAGEflexSweepChildValidator
+    from sageflex.experiments.sweep_runner import SweepRunValidator
 
     selection = _read_object(bundle / "selection.json")
     _require_equal(selection.get("sweep_id"), sweep_id, "selection sweep ID")
@@ -391,10 +391,10 @@ def _validate_selection(
     )
     validation_objective = (
         "validation/episode_return_mean"
-        if constraint_regime == "soft"
+        if constraint_mode == "soft"
         else "validation/economic_cost_mean"
     )
-    direction = "maximize" if constraint_regime == "soft" else "minimize"
+    direction = "maximize" if constraint_mode == "soft" else "minimize"
     _require_equal(
         selection.get("validation_objective"),
         validation_objective,
@@ -402,9 +402,9 @@ def _validate_selection(
     )
     _require_equal(selection.get("direction"), direction, "selection direction")
     _require_equal(
-        selection.get("constraint_regime"),
-        constraint_regime,
-        "selection constraint regime",
+        selection.get("constraint_mode"),
+        constraint_mode,
+        "selection constraint mode",
     )
     _require_equal(
         selection.get("feasibility_tolerance"),
@@ -442,9 +442,9 @@ def _validate_selection(
         list(EXPECTED_TRAIN_SEEDS),
         "child training seeds",
     )
-    child_validator = SAGEflexSweepChildValidator(
+    child_validator = SweepRunValidator(
         sweep_directory=str(bundle),
-        constraint_regime=constraint_regime,
+        constraint_mode=constraint_mode,
         feasibility_tolerance=feasibility_tolerance,
     )
     child_runtimes: list[dict[str, Any]] = []
@@ -457,7 +457,7 @@ def _validate_selection(
             "error": None,
             "pruning_reason": None,
             "validation_objective": validation_objective,
-            "constraint_regime": constraint_regime,
+            "constraint_mode": constraint_mode,
             "feasibility_tolerance": feasibility_tolerance,
         }.items():
             _require_equal(record.get(name), expected, f"child {name}")
@@ -699,11 +699,11 @@ def _validate_evaluation(
     label: str,
 ) -> tuple[dict[str, Any], str, str]:
     resolved_config = _read_object(run_directory / "resolved_config.json")["config"]
-    constraint_regime = resolved_config["constraint_regime"]
+    constraint_mode = resolved_config["constraint_mode"]
     for name, expected in {
         "schema_version": "1.0.0",
         "mode": "independent",
-        "constraint_regime": constraint_regime,
+        "constraint_mode": constraint_mode,
         "deterministic": True,
         "information_set": "current_observation",
         "kpi_denominator_policy": KPI_DENOMINATOR_POLICY,
@@ -729,7 +729,7 @@ def _validate_evaluation(
     for name, expected in {
         "schema_version": "1.0.0",
         "mode": "independent",
-        "constraint_regime": constraint_regime,
+        "constraint_mode": constraint_mode,
         "deterministic": True,
         "information_set": "current_observation",
         "requested_max_episodes": None,
@@ -1000,10 +1000,10 @@ def _validate_run(
     for name, expected in {
         "algorithm": definition.algorithm,
         "seed": seed,
-        "split_seed": 20260801,
+        "training_episode_order_seed": 20260801,
         "evaluation_seed": 314159,
-        "validation_prop": 0.25,
-        "test_prop": 0.25,
+        "validation_fraction": 0.25,
+        "test_fraction": 0.25,
     }.items():
         _require_equal(config.get(name), expected, f"final config {name}")
     _require_equal(
@@ -1185,7 +1185,7 @@ def export_baseline(
         sweep_id,
         dataset_fingerprint,
         definition.learning_rate,
-        parent_lock["base_resolved_config"]["constraint_regime"],
+        parent_lock["base_resolved_config"]["constraint_mode"],
         parent_lock["base_resolved_config"]["feasibility_tolerance"],
     )
     final_report = _read_object(bundle / "final_evaluations.json")
@@ -1201,7 +1201,7 @@ def export_baseline(
     for name, expected in {
         "training_seeds": list(EXPECTED_TRAIN_SEEDS),
         "data_policy": "train_only",
-        "validation_prop": 0.25,
+        "validation_fraction": 0.25,
         "split_episode_ids": splits,
     }.items():
         _require_equal(final_fit.get(name), expected, f"final fit {name}")

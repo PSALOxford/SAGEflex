@@ -7,7 +7,7 @@ config = {
     "data_path": "hems",
     **ippo_config,
     "algorithm": "mappo",
-    "profile_data": {
+    "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {
             "agents": "shared",

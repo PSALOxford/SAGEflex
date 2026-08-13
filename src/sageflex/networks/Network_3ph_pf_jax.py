@@ -208,12 +208,12 @@ def _zbus_pf_core(
     di_init = jnp.sum(jnp.abs(i_pq_init))
 
     # 2. Iteration Loop (lax.while_loop for early stopping)
-    def cond_fn(carry):
+    def condition(carry):
         k, _, _, dv_prev, di_prev = carry
         not_converged = (dv_prev > tol_v) | (di_prev > tol_i)
         return (k < N_iter) & not_converged
 
-    def body_fn(carry):
+    def body(carry):
         k, v_prev, i_pq_prev, _, _ = carry
         v_new = jnp.matmul(Z, i_pq_prev) + v0
         i_pq_new = _calc_current_injections(v_new, S_PQ_wye, S_PQ_del)
@@ -223,7 +223,7 @@ def _zbus_pf_core(
 
     init_carry = (0, vs_initial, i_pq_init, dv_init, di_init)
     iterations, v_final, _, dv_final, di_final = jax.lax.while_loop(
-        cond_fn, body_fn, init_carry
+        condition, body, init_carry
     )
 
     v_total_flat, i_slack, S_slack, i_lines_res, S_lines_res = _finalize_pf_outputs(
@@ -311,7 +311,7 @@ def _zbus_pf_core_scan(
     i_pq_init = _calc_current_injections(vs_initial, S_PQ_wye, S_PQ_del)
 
     # 2. Key difference: scan loop
-    def step_fn(carry, _):
+    def step_function(carry, _):
         v_prev, i_pq_prev, _, _ = carry
         
         # v[k] = Z * I[k-1] + v0
@@ -336,7 +336,7 @@ def _zbus_pf_core_scan(
     # Run loop
     iteration_budget = min(N_iter, 20)
     (v_final, _, dv_final, di_final), _ = jax.lax.scan(
-        step_fn,
+        step_function,
         init_carry,
         None,
         length=iteration_budget,

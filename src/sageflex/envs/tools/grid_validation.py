@@ -11,22 +11,22 @@ from .network_validation import (
 )
 
 
-def validate_grid_params(env_params: Any) -> Any:
+def validate_grid_parameters(environment_parameters: Any) -> Any:
     """Validate parameters shared by the built-in grid problems."""
     v_min, v_max = require_voltage_bounds(
-        env_params.v_min,
-        env_params.v_max,
+        environment_parameters.v_min,
+        environment_parameters.v_max,
         "distribution voltage bounds",
     )
-    return env_params.replace(
+    return environment_parameters.replace(
         solver_failure_penalty=require_non_negative_float(
-            env_params.solver_failure_penalty,
+            environment_parameters.solver_failure_penalty,
             "solver_failure_penalty",
         ),
         v_min=v_min,
         v_max=v_max,
         line_amp_limit=require_positive_float(
-            env_params.line_amp_limit,
+            environment_parameters.line_amp_limit,
             "line_amp_limit",
         ),
     )

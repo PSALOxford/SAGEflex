@@ -12,7 +12,7 @@ HEMS_SUBSTATION_CAP_KW = 10.0
 HEMS_REVERSE_SUBSTATION_CAP_KW = 8.0
 COMPARISON_FLEET_CONTRACT = "matched_battery_network_fleets_v3"
 COMPARISON_RETURN_CONTRACT = "matched_team_lagrangian_return_v2"
-BENCHMARK_CONSTRAINT_COEFF = 50.0
+BENCHMARK_CONSTRAINT_PENALTY = 50.0
 
 DISTNET_BATTERIES = (
     {"capacity": 8.0, "max_power": 3.5, "end_soc_target": 4.0},
@@ -26,11 +26,11 @@ DISTNET_NET_INDICES = (0, 5, 14, 23, 31)
 DEMAND_PEAK_POWER_KW = 4.0
 SOLAR_PEAK_POWER_KW = 3.0
 DISTNET_BASE_N_AGENTS = len(DISTNET_BATTERIES)
-DISTNET_CAPACITY_SCALER = 80.0
+DISTNET_CAPACITY_SCALE = 80.0
 
 
-def build_benchmark_constraint_coeffs(
-    base_coeffs: dict[str, float],
+def build_benchmark_constraint_penalties(
+    base_penalties: dict[str, float],
     fleet: str,
 ) -> dict[str, float]:
     """Apply the matched EPyMARL penalty coefficient to one benchmark fleet."""
@@ -40,11 +40,11 @@ def build_benchmark_constraint_coeffs(
         matched_names = ("soc_step", "soc_end", "voltage")
     else:
         raise ValueError("fleet must be exactly 'hems' or 'distnet'.")
-    coefficients = dict(base_coeffs)
-    coefficients.update(
-        {name: BENCHMARK_CONSTRAINT_COEFF for name in matched_names}
+    penalties = dict(base_penalties)
+    penalties.update(
+        {name: BENCHMARK_CONSTRAINT_PENALTY for name in matched_names}
     )
-    return coefficients
+    return penalties
 
 
 def build_hems_agent_configs(n_agents: int) -> list[dict]:
@@ -77,16 +77,16 @@ def build_hems_agent_configs(n_agents: int) -> list[dict]:
     return agents
 
 
-def build_hems_env_kwargs(n_agents: int) -> dict:
+def build_hems_environment_options(n_agents: int) -> dict:
     """Match the aggregate network limits used by scalable EPyMARL HEMS."""
-    from sageflex.envs.hems import EnvParams
+    from sageflex.envs.hems import EnvironmentParameters
 
     network_scale = n_agents / float(HEMS_BASE_N_AGENTS)
     return {
-        "env_params": EnvParams(
-            capacity_scaler=1.0,
-            substation_cap=HEMS_SUBSTATION_CAP_KW * network_scale,
-            substation_cap_reverse=(
+        "environment_parameters": EnvironmentParameters(
+            capacity_scale=1.0,
+            substation_import_limit=HEMS_SUBSTATION_CAP_KW * network_scale,
+            substation_export_limit=(
                 HEMS_REVERSE_SUBSTATION_CAP_KW * network_scale
             ),
         )

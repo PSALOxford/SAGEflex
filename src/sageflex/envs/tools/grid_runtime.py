@@ -25,16 +25,16 @@ from ..types import (
 def define_grid_action_spaces(env) -> dict[str, Space]:
     """Flatten each agent's configured device-action vectors in device order."""
     action_spaces: dict[str, Space] = {}
-    for agent_idx, agent in enumerate(env.agents):
+    for agent_index, agent in enumerate(env.agents):
         component_spaces = tuple(
             env.controllable_action_spaces[int(position)]
-            for position in env.mapping.agent_controllable_positions[agent_idx]
+            for position in env.mapping.agent_controllable_positions[agent_index]
         )
         if env.action_type == "continuous":
             action_spaces[agent] = Box(
                 -1.0,
                 1.0,
-                (env.agent_action_dims[agent_idx],),
+                (env.agent_action_dims[agent_index],),
                 dtype=jnp.float32,
             )
         elif env.action_type == "discrete":
@@ -83,7 +83,7 @@ def aggregate_agent_metrics(
     """Aggregate device accounting and apply the meter import/export tariff."""
     device_metrics = jnp.concatenate(
         [
-            buffers.net_load_contribs[:, None],
+            buffers.net_load_contributions[:, None],
             buffers.local_raw_cost[:, None],
             buffers.raw_constraints,
             buffers.normalised_constraints,
@@ -188,7 +188,7 @@ def device_observation_features(
     typed_observations: list[jnp.ndarray] = []
     for plan in env.controllable_device_batch_plans:
         resource, urgency = jax.vmap(
-            plan.spec.block_cls.observe,
+            plan.spec.block_class.observe,
             in_axes=(0, None, 0, None, 0),
         )(
             plan.batched_blocks,
@@ -298,7 +298,7 @@ def grid_telemetry(
         "agent_action_power_kW": env.mapping.sum_device_values_to_agents(
             buffers.actual_power
         ),
-        "device_net_load_kW": buffers.net_load_contribs,
+        "device_net_load_kW": buffers.net_load_contributions,
         "agent_net_load_kW": context.agent_metrics.net_load,
         **{
             spec.state_telemetry.name: getattr(next_state, spec.state_field)
@@ -324,7 +324,7 @@ def grid_telemetry(
         "reward": jnp.stack(
             [transition.rewards[agent] for agent in env.agents]
         ),
-        "agent_cost_GBP": transition.costs.original_agent,
+        "agent_cost_GBP": transition.costs.raw_agent,
         "substation_power_kW": next_state.substation_power,
         "substation_reactive_power_kVAr": (
             context.network_output.network_step.substation_q_kVAr
@@ -440,11 +440,11 @@ def legacy_grid_transition(
         )
         costs = StepCosts(
             normalised_agent=accounting.normalised_agent_costs,
-            original_agent=accounting.raw_agent_costs,
+            raw_agent=accounting.raw_agent_costs,
             normalised_global_extra=(
                 accounting.normalised_global_cost_extra
             ),
-            original_global_extra=accounting.raw_global_cost_extra,
+            raw_global_extra=accounting.raw_global_cost_extra,
         )
         constraints = env._build_constraint_values(
             accounting,

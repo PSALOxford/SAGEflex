@@ -20,7 +20,7 @@ from .tools.grid_runtime import (
     grid_telemetry,
     grid_telemetry_schema,
 )
-from .tools.grid_validation import meter_bus_assignments, validate_grid_params
+from .tools.grid_validation import meter_bus_assignments, validate_grid_parameters
 from .tools.logic import (
     AccountingOutput,
     CoreTransition,
@@ -70,9 +70,9 @@ class GridEnv(SAGEflexBase):
     State = State
 
     @staticmethod
-    def _validate_grid_params(env_params: Any) -> Any:
+    def _validate_grid_parameters(environment_parameters: Any) -> Any:
         """Validate parameters shared by the built-in grid problems."""
-        return validate_grid_params(env_params)
+        return validate_grid_parameters(environment_parameters)
 
     # 1. State ---------------------------------------------------------------
     def build_state(
@@ -80,7 +80,7 @@ class GridEnv(SAGEflexBase):
         t: chex.Array,
         soc: chex.Array,
         indoor_temp: chex.Array,
-        gen_p_prev: chex.Array,
+        previous_generator_power: chex.Array,
         profile_values: ProfileValues,
         substation_power: chex.Array,
         v_min_A: chex.Array,
@@ -99,7 +99,7 @@ class GridEnv(SAGEflexBase):
             t=jnp.asarray(t, dtype=jnp.int32),
             soc=jnp.asarray(soc, dtype=dtype),
             indoor_temp=jnp.asarray(indoor_temp, dtype=dtype),
-            gen_p_prev=jnp.asarray(gen_p_prev, dtype=dtype),
+            previous_generator_power=jnp.asarray(previous_generator_power, dtype=dtype),
             profile_values=profile_values,
             substation_power=jnp.asarray(substation_power, dtype=dtype),
             v_min_A=jnp.asarray(v_min_A, dtype=dtype),
@@ -204,7 +204,7 @@ class GridEnv(SAGEflexBase):
         )
         voltage_half_band = jnp.maximum(
             jnp.asarray(
-                (self.env_params.v_max - self.env_params.v_min) / 2.0,
+                (self.environment_parameters.v_max - self.environment_parameters.v_min) / 2.0,
                 dtype=jnp.float32,
             ),
             jnp.asarray(1e-6, dtype=jnp.float32),
@@ -238,7 +238,7 @@ class GridEnv(SAGEflexBase):
         network_seed: int,
         hours: int,
         dt: float,
-        env_params: Any,
+        environment_parameters: Any,
         network: NetworkBlock | None,
     ) -> None:
         """Build and install the physical network selected by a subclass."""
@@ -311,13 +311,13 @@ class GridEnv(SAGEflexBase):
             network_output.network_step.status.converged
         ).astype(jnp.float32)
         failure_penalty = (
-            network_failure * self.env_params.solver_failure_penalty
+            network_failure * self.environment_parameters.solver_failure_penalty
         ).astype(jnp.float32)
         return StepCosts(
             normalised_agent=normalised_agent,
-            original_agent=agent_metrics.raw_cost.astype(jnp.float32),
+            raw_agent=agent_metrics.raw_cost.astype(jnp.float32),
             normalised_global_extra=failure_penalty,
-            original_global_extra=failure_penalty,
+            raw_global_extra=failure_penalty,
         )
 
     def constraints(

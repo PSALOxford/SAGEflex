@@ -41,8 +41,8 @@ class CopperPlateNetwork:
     """Lossless aggregate network with import/export capacity parameters."""
 
     num_meters: int = struct.field(pytree_node=False)
-    substation_cap_kW: float = struct.field(pytree_node=False)
-    substation_reverse_cap_kW: float = struct.field(pytree_node=False)
+    substation_import_limit_kW: float = struct.field(pytree_node=False)
+    substation_export_limit_kW: float = struct.field(pytree_node=False)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @property
@@ -55,8 +55,8 @@ class CopperPlateNetwork:
         cls,
         *,
         num_meters: int,
-        substation_cap_kW: float,
-        substation_reverse_cap_kW: float,
+        substation_import_limit_kW: float,
+        substation_export_limit_kW: float,
     ) -> "CopperPlateNetwork":
         """Validate static capacity parameters outside JAX tracing."""
         return cls(
@@ -64,13 +64,13 @@ class CopperPlateNetwork:
                 num_meters,
                 "Copper-plate num_meters",
             ),
-            substation_cap_kW=require_non_negative_float(
-                substation_cap_kW,
-                "Copper-plate substation_cap_kW",
+            substation_import_limit_kW=require_non_negative_float(
+                substation_import_limit_kW,
+                "Copper-plate substation_import_limit_kW",
             ),
-            substation_reverse_cap_kW=require_non_negative_float(
-                substation_reverse_cap_kW,
-                "Copper-plate substation_reverse_cap_kW",
+            substation_export_limit_kW=require_non_negative_float(
+                substation_export_limit_kW,
+                "Copper-plate substation_export_limit_kW",
             ),
         )
 

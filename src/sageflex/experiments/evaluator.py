@@ -14,7 +14,7 @@ import numpy as np
 from flax import struct
 
 from sageflex.algorithms.api import (
-    ControllerContext,
+    PolicyEpisodeContext,
     Policy,
     align_constraint_weights,
 )
@@ -22,13 +22,15 @@ from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
 )
-from sageflex.data.scenario import EpisodeMetadata, ScenarioBatch
+from sageflex.data.scenario import EpisodeBatchWithMetadata, EpisodeMetadata
 from sageflex.envs.tools.interface import SAGEflexEnv
 
 
 EvaluationMode = Literal["independent", "chronological_carry"]
-ConstraintRegime = Literal["soft", "hard"]
-ScenarioBatchSource = Sequence[ScenarioBatch] | Callable[[], Iterable[ScenarioBatch]]
+ConstraintMode = Literal["soft", "hard"]
+EpisodeBatchSource = Sequence[EpisodeBatchWithMetadata] | Callable[
+    [], Iterable[EpisodeBatchWithMetadata]
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,7 +121,7 @@ class EvaluationResult:
     """Complete multi-seed report returned by :func:`evaluate_policy`."""
 
     mode: EvaluationMode
-    constraint_regime: ConstraintRegime
+    constraint_mode: ConstraintMode
     deterministic: bool
     information_set: str
     kpi_denominator_policy: str
@@ -171,36 +173,41 @@ def _validate_seeds(evaluation_seeds: Sequence[int]) -> tuple[int, ...]:
     return seeds
 
 
-def _iter_scenarios(
-    scenario_batches: Iterable[ScenarioBatch],
+def _iter_episodes(
+    episode_batches: Iterable[EpisodeBatchWithMetadata],
     episode_length: int,
 ) -> Iterator[_EpisodeInput]:
-    for batch_index, batch in enumerate(scenario_batches):
-        if not isinstance(batch, ScenarioBatch):
-            raise TypeError(f"scenario_batches[{batch_index}] must be a ScenarioBatch.")
+    for batch_index, batch in enumerate(episode_batches):
+        if not isinstance(batch, EpisodeBatchWithMetadata):
+            raise TypeError(
+                f"episode_batches[{batch_index}] must be an "
+                "EpisodeBatchWithMetadata."
+            )
         leaves = jax.tree.leaves(batch.profiles)
         if not leaves:
             raise ValueError(
-                f"scenario_batches[{batch_index}].profiles must be non-empty."
+                f"episode_batches[{batch_index}].profiles must be non-empty."
             )
         batch_size = len(batch.metadata)
         if batch_size == 0:
             raise ValueError(
-                f"scenario_batches[{batch_index}].metadata must be non-empty."
+                f"episode_batches[{batch_index}].metadata must be non-empty."
             )
         for leaf in leaves:
             if leaf.ndim != 3:
                 raise ValueError(
-                    "Every ScenarioBatch profile leaf must have shape "
+                    "Every EpisodeBatchWithMetadata profile leaf must have shape "
                     "(B, P_group, T)."
                 )
             if leaf.shape[0] != batch_size or leaf.shape[-1] != episode_length:
                 raise ValueError(
-                    "ScenarioBatch profile shapes must match metadata length "
+                    "EpisodeBatchWithMetadata profile shapes must match metadata length "
                     f"B={batch_size} and environment horizon T={episode_length}."
                 )
             if np.dtype(leaf.dtype) != np.dtype(np.float32):
-                raise ValueError("Every ScenarioBatch profile leaf must be float32.")
+                raise ValueError(
+                    "Every EpisodeBatchWithMetadata profile leaf must be float32."
+                )
 
         for row, metadata in enumerate(batch.metadata):
             _validate_metadata(metadata, episode_length)
@@ -210,7 +217,9 @@ def _iter_scenarios(
 
 def _validate_metadata(metadata: EpisodeMetadata, episode_length: int) -> None:
     if not isinstance(metadata, EpisodeMetadata):
-        raise TypeError("ScenarioBatch.metadata entries must be EpisodeMetadata.")
+        raise TypeError(
+            "EpisodeBatchWithMetadata.metadata entries must be EpisodeMetadata."
+        )
     values = (
         metadata.source_block_id,
         metadata.timeline_start,
@@ -254,20 +263,22 @@ def _validate_chronology(
         )
 
 
-def _open_scenario_batches(
-    source: ScenarioBatchSource,
-) -> Iterable[ScenarioBatch]:
+def _open_episode_batches(
+    source: EpisodeBatchSource,
+) -> Iterable[EpisodeBatchWithMetadata]:
     if callable(source):
         batches = source()
         try:
             iter(batches)
         except TypeError as error:
             raise TypeError(
-                "scenario_batches factory must return an iterable."
+                "episode_batches factory must return an iterable."
             ) from error
         return batches
     if not isinstance(source, Sequence):
-        raise TypeError("scenario_batches must be a re-iterable Sequence or a factory.")
+        raise TypeError(
+            "episode_batches must be a re-iterable Sequence or a factory."
+        )
     return source
 
 
@@ -283,10 +294,10 @@ def _constraint_name_maps(
             "env.agent_constraint_specs must map every public agent constraint "
             "name to one raw physical-unit name."
         )
-    global_map = dict(env.global_constraint_original_names)
+    global_map = dict(env.global_constraint_raw_names)
     if set(global_map) != set(env.global_constraint_names):
         raise ValueError(
-            "env.global_constraint_original_names must map every public global "
+            "env.global_constraint_raw_names must map every public global "
             "constraint name to one raw physical-unit name."
         )
     return agent_map, global_map
@@ -304,9 +315,9 @@ def _select_active(active: jax.Array, candidate: Any, previous: Any) -> Any:
 def _build_rollout(
     env: SAGEflexEnv,
     deterministic: bool,
-    constraint_regime: ConstraintRegime,
-    agent_constraint_coeffs: tuple[float, ...],
-    global_constraint_coeffs: tuple[float, ...],
+    constraint_mode: ConstraintMode,
+    agent_constraint_penalties: tuple[float, ...],
+    global_constraint_penalties: tuple[float, ...],
 ):
     """Compile one episode scan while keeping host metadata outside JAX.
 
@@ -316,8 +327,12 @@ def _build_rollout(
     allowing filler rows to change policy, physical, or RNG state.
     """
 
-    agent_coeffs = jnp.asarray(agent_constraint_coeffs, dtype=jnp.float32)
-    global_coeffs = jnp.asarray(global_constraint_coeffs, dtype=jnp.float32)
+    agent_penalties = jnp.asarray(
+        agent_constraint_penalties, dtype=jnp.float32
+    )
+    global_penalties = jnp.asarray(
+        global_constraint_penalties, dtype=jnp.float32
+    )
 
     @jax.jit
     def rollout(
@@ -403,8 +418,8 @@ def _build_rollout(
             )
             next_active = jnp.logical_and(active, jnp.logical_not(done))
             economic_cost = (
-                jnp.sum(candidate_time_step.costs.original_agent)
-                + candidate_time_step.costs.original_global_extra
+                jnp.sum(candidate_time_step.costs.raw_agent)
+                + candidate_time_step.costs.raw_global_extra
             ).astype(jnp.float32)
             base_rewards = jnp.stack(
                 [candidate_time_step.rewards[name] for name in env.agents]
@@ -417,7 +432,9 @@ def _build_rollout(
                     candidate_time_step.constraints.normalised_agent_violations[name],
                     0.0,
                 )
-                constraint_penalty = constraint_penalty + values * agent_coeffs[index]
+                constraint_penalty = (
+                    constraint_penalty + values * agent_penalties[index]
+                )
                 normalized_constraint_violation = (
                     normalized_constraint_violation
                     + jnp.sum(values) / env.agent_constraint_denoms[name]
@@ -429,11 +446,11 @@ def _build_rollout(
                     candidate_time_step.constraints.normalised_global_violations[name],
                     0.0,
                 )
-                global_penalty = global_penalty + value * global_coeffs[index]
+                global_penalty = global_penalty + value * global_penalties[index]
                 normalized_constraint_violation = (
                     normalized_constraint_violation + value
                 )
-            if constraint_regime == "soft":
+            if constraint_mode == "soft":
                 base_rewards = base_rewards - (
                     constraint_penalty + global_penalty
                 ) / 1000.0
@@ -579,7 +596,7 @@ def _solver_episode_kpis(
     return results
 
 
-def _episode_result(
+def _build_episode_evaluation(
     *,
     evaluation_seed: int,
     episode_index: int,
@@ -589,7 +606,7 @@ def _episode_result(
     agent_name_map: Mapping[str, str],
     global_name_map: Mapping[str, str],
     violation_eps: float,
-    constraint_regime: ConstraintRegime,
+    constraint_mode: ConstraintMode,
 ) -> EpisodeEvaluation:
     valid_steps = int(np.count_nonzero(valid))
     if valid_steps == 0:
@@ -619,7 +636,7 @@ def _episode_result(
                     dtype=np.float64,
                 )
             )
-            if constraint_regime == "soft"
+            if constraint_mode == "soft"
             else None
         ),
         economic_cost=float(
@@ -758,7 +775,7 @@ def _initial_physical_state(env: SAGEflexEnv, state: Any) -> tuple[jax.Array, ..
 def evaluate_policy(
     env: SAGEflexEnv,
     policy: Policy,
-    scenario_batches: ScenarioBatchSource,
+    episode_batches: EpisodeBatchSource,
     *,
     evaluation_seeds: Sequence[int],
     mode: EvaluationMode = "independent",
@@ -766,8 +783,8 @@ def evaluate_policy(
     information_set: str = "current_observation",
     initial_state_arrays: tuple[jax.Array, ...] | None = None,
     violation_eps: float = 1e-8,
-    constraint_regime: ConstraintRegime = "soft",
-    constraint_coeffs: Mapping[str, float] | None = None,
+    constraint_mode: ConstraintMode = "soft",
+    constraint_penalties: Mapping[str, float] | None = None,
 ) -> EvaluationResult:
     """Evaluate a Policy over fixed scenarios and independent RNG seeds.
 
@@ -779,8 +796,8 @@ def evaluate_policy(
     """
     if mode not in ("independent", "chronological_carry"):
         raise ValueError("mode must be exactly 'independent' or 'chronological_carry'.")
-    if constraint_regime not in ("soft", "hard"):
-        raise ValueError("constraint_regime must be exactly 'soft' or 'hard'.")
+    if constraint_mode not in ("soft", "hard"):
+        raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
     if type(deterministic) is not bool:
         raise TypeError("deterministic must be a Python bool.")
     if information_set != "current_observation":
@@ -795,9 +812,9 @@ def evaluate_policy(
 
     seeds = _validate_seeds(evaluation_seeds)
     agent_name_map, global_name_map = _constraint_name_maps(env)
-    coefficients = {} if constraint_coeffs is None else constraint_coeffs
-    if constraint_regime == "hard" and coefficients:
-        raise ValueError("Hard evaluation does not use constraint_coeffs.")
+    coefficients = {} if constraint_penalties is None else constraint_penalties
+    if constraint_mode == "hard" and coefficients:
+        raise ValueError("Hard evaluation does not use constraint_penalties.")
     constraint_names = (
         *env.agent_constraint_names,
         *env.global_constraint_names,
@@ -805,22 +822,22 @@ def evaluate_policy(
     aligned_coefficients = align_constraint_weights(
         coefficients,
         constraint_names,
-        field_name="constraint_coeffs",
+        field_name="constraint_penalties",
     )
     agent_constraint_count = len(env.agent_constraint_names)
-    agent_coefficients = aligned_coefficients[:agent_constraint_count]
-    global_coefficients = aligned_coefficients[agent_constraint_count:]
+    agent_penalties = aligned_coefficients[:agent_constraint_count]
+    global_penalties = aligned_coefficients[agent_constraint_count:]
     rollout = _build_rollout(
         env,
         deterministic,
-        constraint_regime,
-        agent_coefficients,
-        global_coefficients,
+        constraint_mode,
+        agent_penalties,
+        global_penalties,
     )
 
     start_time = time.perf_counter()
-    seed_results: list[SeedEvaluation] = []
-    all_episode_results: list[EpisodeEvaluation] = []
+    seed_evaluations: list[SeedEvaluation] = []
+    all_episode_evaluations: list[EpisodeEvaluation] = []
     reference_metadata: list[EpisodeMetadata] = []
     for seed in seeds:
         seed_start_time = time.perf_counter()
@@ -830,10 +847,10 @@ def evaluate_policy(
         policy_state = policy.initial_state(())
         previous_state: Any | None = None
         previous_metadata: EpisodeMetadata | None = None
-        current_seed_results: list[EpisodeEvaluation] = []
+        current_seed_evaluations: list[EpisodeEvaluation] = []
 
-        batch_stream = _open_scenario_batches(scenario_batches)
-        episode_stream = _iter_scenarios(batch_stream, env.episode_length)
+        batch_stream = _open_episode_batches(episode_batches)
+        episode_stream = _iter_episodes(batch_stream, env.episode_length)
         for episode_index, episode in enumerate(episode_stream):
             metadata = episode.metadata
             if previous_metadata is not None and mode == "chronological_carry":
@@ -846,12 +863,12 @@ def evaluate_policy(
                 or metadata != reference_metadata[episode_index]
             ):
                 raise ValueError(
-                    "scenario_batches must yield the same episode metadata "
+                    "episode_batches must yield the same episode metadata "
                     "for every evaluation seed."
                 )
-            context = ControllerContext(
+            context = PolicyEpisodeContext(
                 episode_index=jnp.asarray(episode_index, dtype=jnp.int32),
-                source_episode_id=jnp.asarray(
+                source_block_id=jnp.asarray(
                     metadata.source_block_id, dtype=jnp.int32
                 ),
             )
@@ -892,7 +909,7 @@ def evaluate_policy(
             )
             previous_state = state
             valid, records = jax.device_get((valid, records))
-            episode_result = _episode_result(
+            episode_evaluation = _build_episode_evaluation(
                 evaluation_seed=seed,
                 episode_index=episode_index,
                 metadata=metadata,
@@ -901,31 +918,31 @@ def evaluate_policy(
                 agent_name_map=agent_name_map,
                 global_name_map=global_name_map,
                 violation_eps=violation_eps,
-                constraint_regime=constraint_regime,
+                constraint_mode=constraint_mode,
             )
-            current_seed_results.append(episode_result)
-            all_episode_results.append(episode_result)
+            current_seed_evaluations.append(episode_evaluation)
+            all_episode_evaluations.append(episode_evaluation)
 
-        if not current_seed_results:
-            raise ValueError("scenario_batches must contain at least one episode.")
-        if len(current_seed_results) != len(reference_metadata):
+        if not current_seed_evaluations:
+            raise ValueError("episode_batches must contain at least one episode.")
+        if len(current_seed_evaluations) != len(reference_metadata):
             raise ValueError(
-                "scenario_batches must yield the same episode count for every "
+                "episode_batches must yield the same episode count for every "
                 "evaluation seed."
             )
-        seed_episode_tuple = tuple(current_seed_results)
-        seed_results.append(
+        episodes_for_seed = tuple(current_seed_evaluations)
+        seed_evaluations.append(
             SeedEvaluation(
                 seed=seed,
-                episodes=seed_episode_tuple,
-                aggregate=_aggregate_episodes(seed_episode_tuple),
+                episodes=episodes_for_seed,
+                aggregate=_aggregate_episodes(episodes_for_seed),
                 wall_time_seconds=float(time.perf_counter() - seed_start_time),
             )
         )
 
     return EvaluationResult(
         mode=mode,
-        constraint_regime=constraint_regime,
+        constraint_mode=constraint_mode,
         deterministic=deterministic,
         information_set=information_set,
         kpi_denominator_policy=(
@@ -934,8 +951,8 @@ def evaluate_policy(
             "applicable by the environment."
         ),
         evaluation_seeds=seeds,
-        per_seed=tuple(seed_results),
-        aggregate=_aggregate_episodes(tuple(all_episode_results)),
+        per_seed=tuple(seed_evaluations),
+        aggregate=_aggregate_episodes(tuple(all_episode_evaluations)),
         wall_time_seconds=float(time.perf_counter() - start_time),
     )
 

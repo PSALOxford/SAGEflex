@@ -1,4 +1,4 @@
-"""Portable scenario identities and resumable host-side schedule metadata."""
+"""Portable episode identities and resumable host-side schedule metadata."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ class Episode:
 
 
 @dataclass(frozen=True, slots=True)
-class ScenarioBatch:
+class EpisodeBatchWithMetadata:
     """One compact batch plus host metadata in exactly the same row order.
 
     Every profile leaf is ``float32`` with shape ``(B, P_group, T)``.
@@ -61,8 +61,8 @@ class ScenarioBatch:
 
 
 @dataclass(frozen=True, slots=True)
-class ScenarioSnapshot:
-    """JSON-serializable state of one frozen scenario ID schedule."""
+class EpisodeScheduleSnapshot:
+    """JSON-serializable state of one frozen episode-ID schedule."""
 
     split: str
     order: tuple[int, ...]

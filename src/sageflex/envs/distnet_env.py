@@ -20,7 +20,7 @@ from ..data.profile_schema import ProfileRequirement
 from .tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
 from .tools.feeder import (
     require_distribution_network,
-    resolve_distribution_env_params,
+    resolve_distribution_parameters,
     validate_feeder_step,
     voltage_constraint_scale,
 )
@@ -34,11 +34,11 @@ from .tools.logic import (
 from .networks.api import NetworkBlock, NetworkStep
 
 
-__all__ = ("DistNetEnv", "EnvParams", "State")
+__all__ = ("DistNetEnv", "EnvironmentParameters", "State")
 
 
 @struct.dataclass
-class EnvParams:
+class EnvironmentParameters:
     """Network-side knobs most users tweak when changing feeder limits."""
 
     line_amp_limit: float = 300.0  # A; available to custom logic, not constrained
@@ -49,7 +49,7 @@ class EnvParams:
         pytree_node=False,
         default="forward",
     )
-    capacity_scaler: float | None = None  # multiplier on controllable devices
+    capacity_scale: float | None = None  # multiplier on controllable devices
     solver_failure_penalty: float = 1.0
 
 
@@ -75,12 +75,12 @@ class DistNetEnv(GridEnv):
         agent_configs: list[dict[str, Any]] | None = None,
         hours: int = 24,
         dt: float = 0.25,
-        mode: str = "train",
+        data_split: str = "train",
         network_seed: int = 42,
         network_name: str = "ieee13",
-        env_params: EnvParams = EnvParams(),
+        environment_parameters: EnvironmentParameters = EnvironmentParameters(),
         action_type: str = "continuous",
-        action_nbins: int = 5,
+        discrete_action_bins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
         env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network: NetworkBlock | None = None,
@@ -90,25 +90,25 @@ class DistNetEnv(GridEnv):
             agent_configs=agent_configs,
             hours=hours,
             dt=dt,
-            mode=mode,
+            data_split=data_split,
             network_seed=network_seed,
             network_name=network_name,
-            env_params=env_params,
+            environment_parameters=environment_parameters,
             action_type=action_type,
-            action_nbins=action_nbins,
+            discrete_action_bins=discrete_action_bins,
             episode_provider=episode_provider,
             env_logic=env_logic,
             network=network,
         )
         self.differentiability_signature = DISTNET_V0_DIFFERENTIABILITY
 
-    def _resolve_env_params(
+    def _resolve_environment_parameters(
         self,
-        env_params: EnvParams,
+        environment_parameters: EnvironmentParameters,
         network_name: str,
-    ) -> EnvParams:
+    ) -> EnvironmentParameters:
         """Resolve static feeder parameters before device construction."""
-        return resolve_distribution_env_params(self, env_params, network_name)
+        return resolve_distribution_parameters(self, environment_parameters, network_name)
 
     # Network construction -------------------------------------------------
     def build_network(
@@ -118,14 +118,14 @@ class DistNetEnv(GridEnv):
         network_seed: int,
         hours: int,
         dt: float,
-        env_params: EnvParams,
+        environment_parameters: EnvironmentParameters,
         network: NetworkBlock | None,
     ) -> None:
         """Build the feeder and its voltage/failure constraints."""
         from .networks.distribution import DistributionNetwork
 
         self.global_constraint_names = ["voltage", "network_failure"]
-        self.global_constraint_original_names = {
+        self.global_constraint_raw_names = {
             "voltage": "voltage_pu",
             "network_failure": "network_failure_flag",
         }
@@ -134,15 +134,15 @@ class DistNetEnv(GridEnv):
                 network_name=network_name,
                 num_meters=self.num_agents,
                 seed=network_seed,
-                v_min=env_params.v_min,
-                v_max=env_params.v_max,
-                i_limit=env_params.line_amp_limit,
+                v_min=environment_parameters.v_min,
+                v_max=environment_parameters.v_max,
+                i_limit=environment_parameters.line_amp_limit,
                 episode_length=int(round(hours / dt)),
-                feeder_base_load_scale=env_params.feeder_base_load_scale,
+                feeder_base_load_scale=environment_parameters.feeder_base_load_scale,
                 meter_to_bus=self._meter_bus_assignments(),
-                distribution_pf_mode=env_params.distribution_pf_mode,
+                distribution_pf_mode=environment_parameters.distribution_pf_mode,
             )
-        feeder = require_distribution_network(network, env_params)
+        feeder = require_distribution_network(network, environment_parameters)
         self.set_network(feeder)
         self.distribution_voltage_normalisation = voltage_constraint_scale(
             self, feeder

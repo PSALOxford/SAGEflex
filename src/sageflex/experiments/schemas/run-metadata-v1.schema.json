@@ -52,14 +52,14 @@
       "additionalProperties": false,
       "required": [
         "training",
-        "data_split",
+        "training_episode_order",
         "evaluation_action",
         "evaluation_environment",
         "independent_run"
       ],
       "properties": {
         "training": { "type": "integer", "minimum": 0 },
-        "data_split": { "type": "integer", "minimum": 0 },
+        "training_episode_order": { "type": "integer", "minimum": 0 },
         "evaluation_action": { "type": "integer", "minimum": 0 },
         "evaluation_environment": { "type": "integer", "minimum": 0 },
         "independent_run": { "type": "integer", "minimum": 0 },

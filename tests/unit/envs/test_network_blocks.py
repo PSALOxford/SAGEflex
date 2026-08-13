@@ -25,8 +25,8 @@ from sageflex.envs.networks import (
 )
 from sageflex.envs.tools.network_validation import validate_meter_injections
 from sageflex.envs.networks.transmission_core import TransmissionSolve
-from sageflex.envs.distnet_env import DistNetEnv, EnvParams as DistNetEnvParams
-from sageflex.envs.hems import EnvParams as HEMSEnvParams, HEMS
+from sageflex.envs.distnet_env import DistNetEnv, EnvironmentParameters as DistNetParameters
+from sageflex.envs.hems import EnvironmentParameters as HEMSParameters, HEMS
 from sageflex.viz.grid import build_network_trace
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
@@ -74,8 +74,8 @@ class LossyCopperNetwork:
 
     meter_to_bus: chex.Array  # int32 (A,)
     loss_fraction: float = struct.field(pytree_node=False, default=0.05)
-    substation_cap_kW: float = struct.field(pytree_node=False, default=10.0)
-    substation_reverse_cap_kW: float = struct.field(
+    substation_import_limit_kW: float = struct.field(pytree_node=False, default=10.0)
+    substation_export_limit_kW: float = struct.field(
         pytree_node=False, default=8.0
     )
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
@@ -413,11 +413,11 @@ class FixedTransmissionCore:
         ("num_meters", True, TypeError),
         ("num_meters", 1.0, TypeError),
         ("num_meters", float("nan"), TypeError),
-        ("substation_cap_kW", True, TypeError),
-        ("substation_cap_kW", "10.0", TypeError),
-        ("substation_cap_kW", float("nan"), ValueError),
-        ("substation_cap_kW", 1.0e300, ValueError),
-        ("substation_reverse_cap_kW", float("inf"), ValueError),
+        ("substation_import_limit_kW", True, TypeError),
+        ("substation_import_limit_kW", "10.0", TypeError),
+        ("substation_import_limit_kW", float("nan"), ValueError),
+        ("substation_import_limit_kW", 1.0e300, ValueError),
+        ("substation_export_limit_kW", float("inf"), ValueError),
     ),
 )
 def test_copper_plate_create_rejects_ambiguous_static_values(
@@ -427,8 +427,8 @@ def test_copper_plate_create_rejects_ambiguous_static_values(
 ):
     kwargs = {
         "num_meters": 1,
-        "substation_cap_kW": 10.0,
-        "substation_reverse_cap_kW": 8.0,
+        "substation_import_limit_kW": 10.0,
+        "substation_export_limit_kW": 8.0,
     }
     kwargs[field] = value
 
@@ -466,7 +466,7 @@ def _component_limit_env(component_limit: np.float32) -> HEMS:
     return HEMS(
         agent_configs=configs,
         dt=1.0,
-        env_params=_params(),
+        environment_parameters=_params(),
         episode_provider=provider,
         network=network,
     )
@@ -642,8 +642,8 @@ def _one_step_distribution_env(
         hours=1,
         dt=1.0,
         network_name="ieee13",
-        env_params=DistNetEnvParams(
-            capacity_scaler=1.0,
+        environment_parameters=DistNetParameters(
+            capacity_scale=1.0,
             v_min=v_min,
             v_max=v_max,
         ),
@@ -809,8 +809,8 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
 ):
     network = CopperPlateNetwork.create(
         num_meters=1,
-        substation_cap_kW=10.0,
-        substation_reverse_cap_kW=8.0,
+        substation_import_limit_kW=10.0,
+        substation_export_limit_kW=8.0,
     )
     env = _single_agent_env(network=network)
     network_step = network.step(
@@ -856,8 +856,8 @@ def test_network_block_boundary_locks_import_positive_float32_meter_arrays():
 def test_copper_plate_marks_finite_input_sum_overflow_as_failed() -> None:
     network = CopperPlateNetwork.create(
         num_meters=2,
-        substation_cap_kW=10.0,
-        substation_reverse_cap_kW=8.0,
+        substation_import_limit_kW=10.0,
+        substation_export_limit_kW=8.0,
     )
     maximum = jnp.finfo(jnp.float32).max
     result = network.step(
@@ -996,7 +996,7 @@ def test_custom_copper_network_block_uses_task_defined_substation_plot(
         env,
         zero_action,
         jax.random.PRNGKey(0),
-        data_idx=0,
+        episode_index=0,
     )
     output_path = tmp_path / "custom-copper-rollout.png"
     monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
@@ -1034,7 +1034,7 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
         agent_configs=configs,
         dt=1.0,
         network_name="ieee13",
-        env_params=DistNetEnvParams(capacity_scaler=1.0),
+        environment_parameters=DistNetParameters(capacity_scale=1.0),
         episode_provider=_provider_for(
             configs,
             network_requirements=network.profile_requirements,
@@ -1049,7 +1049,7 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
         env,
         zero_action,
         jax.random.PRNGKey(0),
-        data_idx=0,
+        episode_index=0,
         num_steps=2,
         include_grid_telemetry=True,
     )
@@ -1124,10 +1124,10 @@ def test_hems_rejects_normalised_substation_overflow_before_tracing():
             agent_configs=configs,
             hours=1,
             dt=1.0,
-            env_params=HEMSEnvParams(
-                capacity_scaler=1.0,
-                substation_cap=0.0,
-                substation_cap_reverse=0.0,
+            environment_parameters=HEMSParameters(
+                capacity_scale=1.0,
+                substation_import_limit=0.0,
+                substation_export_limit=0.0,
             ),
             episode_provider=_provider_for(configs, episode_length=1),
         )

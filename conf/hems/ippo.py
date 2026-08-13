@@ -11,7 +11,7 @@ config = dict(
     environment=HEMS,
     network_name="hems",
     action_type="discrete",  # 'continuous' or 'discrete'
-    action_nbins=5,
+    discrete_action_bins=5,
     seed=42,
     tracking_mode="disabled",  # 'disabled', 'offline', or 'online'
     tracking_entity=None,  # Required only for offline/online W&B tracking.
@@ -20,7 +20,7 @@ config = dict(
     validation_seeds=(101, 202, 303),
     hours=24,
     dt=0.25,  # hours per step = 15 minutes; episode_length resolves to 96
-    profile_data={
+    profile_assignments={
         # Assignment options are "shared", "unique", or
         # "sample_with_replacement". One assignment is fixed for the run.
         "assignment": {
@@ -33,14 +33,14 @@ config = dict(
     learning_rate=3e-4,
     # Number of vectorized environment instances stepped simultaneously.
     num_parallel_envs=500,
-    num_envstep_per_update=96,
-    num_primal_steps=500,
+    rollout_steps=96,
+    training_updates=500,
     ppo_epochs=80,
     num_minibatches=1,
-    validation_every_chunks=5,
-    validation_prop=2 / 8,
-    test_prop=2 / 8,
-    constraint_coeffs={
+    validation_interval_chunks=5,
+    validation_fraction=2 / 8,
+    test_fraction=2 / 8,
+    constraint_penalties={
         "soc_step": 50.0,
         "soc_end": 50.0,
         "temp_step": 50.0,
@@ -50,14 +50,14 @@ config = dict(
     },
     gamma=0.9999,
     gae_lambda=0.95,
-    clip_eps=0.2,
-    ent_coef=0.002,
-    vf_coef=0.25,
-    max_grad_norm=0.5,
-    init_log_std=0.0,
+    clip_epsilon=0.2,
+    entropy_coefficient=0.002,
+    value_loss_coefficient=0.25,
+    max_gradient_norm=0.5,
+    initial_log_std=0.0,
     activation="tanh",
     hidden_dim=16,
-    anneal_lr=False,
+    anneal_learning_rate=False,
     agent_configs=[
         dict(
             agent_name="home_0",
@@ -143,10 +143,10 @@ config = dict(
 # Quick editing guide -------------------------------------------------------
 # data_path: "hems" -> <repository>/data/hems
 #            "case-studies/hems" -> <repository>/data/case-studies/hems
-# action_type: "continuous" or "discrete"; discrete also uses action_nbins.
+# action_type: "continuous" or "discrete"; discrete also uses discrete_action_bins.
 # assignment: "shared", "unique", or "sample_with_replacement" per group.
 # data_storage: "auto", "memory", or "disk".
 # selection_strategy: "validation" selects the best checkpoint; "final" uses
-# the last checkpoint and requires validation_prop=0 and validation_seeds=().
+# the last checkpoint and requires validation_fraction=0 and validation_seeds=().
 # tracking_mode: "disabled", "offline", or "online". Offline/online also
 # require tracking_entity. The algorithm name automatically selects "soft".

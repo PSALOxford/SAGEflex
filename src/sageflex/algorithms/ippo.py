@@ -14,16 +14,16 @@ from flax.linen.initializers import constant, orthogonal
 
 from sageflex.algorithms.api import (
     AlgorithmCapabilities,
-    AlgorithmEntry,
-    ControllerContext,
-    EnvMetadata,
+    AlgorithmDefinition,
+    PolicyEpisodeContext,
+    EnvironmentMetadata,
     EpisodeBatch,
     Learner,
     PolicyArtifact,
-    PolicyInfo,
-    TrackingMetrics,
-    TrainMetrics,
-    build_env_metadata,
+    PolicyDiagnostics,
+    MetricsToTrack,
+    TrainingMetrics,
+    build_environment_metadata,
     validate_capabilities,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
@@ -38,7 +38,7 @@ from .tools.execution_groups import (
     ExecutionGroup as IPPOExecutionGroup,
     build_execution_groups as _build_execution_groups,
     group_rngs as _group_rngs,
-    group_values_to_agent_dict as _group_values_to_agent_dict,
+    unstack_group_values_by_agent as _unstack_group_values_by_agent,
     parameter_group_labels as _parameter_group_labels,
     stack_execution_groups as _stack_execution_groups,
     stack_group_scalars_in_agent_order as _stack_group_scalars_in_agent_order,
@@ -51,9 +51,9 @@ from .tools.rollout import (
     gaussian_log_prob,
     masked_mean,
     sample_gaussian,
-    select_env_rows,
+    select_environment_rows,
     slice_episode_step,
-    stack_agent_obs,
+    stack_agent_observations,
     zero_inactive_rows,
 )
 
@@ -64,9 +64,9 @@ IPPO_CAPABILITIES = AlgorithmCapabilities(
     action_types=("continuous", "discrete"),
     observation_rank=1,
     action_rank=1,
-    homogeneous_observations=False,
-    homogeneous_actions=False,
-    constraint_regime="soft",
+    requires_homogeneous_observations=False,
+    requires_homogeneous_actions=False,
+    constraint_mode="soft",
     # Each update fresh-resets its scenario, so a published episode return is
     # only meaningful when the rollout spans the whole episode.
     requires_full_episode_updates=True,
@@ -76,13 +76,13 @@ PRDL_IPPO_CAPABILITIES = AlgorithmCapabilities(
     action_types=("continuous", "discrete"),
     observation_rank=1,
     action_rank=1,
-    homogeneous_observations=False,
-    homogeneous_actions=False,
-    constraint_regime="hard",
+    requires_homogeneous_observations=False,
+    requires_homogeneous_actions=False,
+    constraint_mode="hard",
     requires_full_episode_updates=True,
 )
 
-IPPO_TRACKING_METRICS = TrackingMetrics(
+IPPO_METRICS_TO_TRACK = MetricsToTrack(
     required=(
         "episode_return_mean",
         "cost",
@@ -110,17 +110,17 @@ def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
         raise TypeError("activation must be a string.")
     _activation_function(config.activation)
 
-    log_std = np.asarray(config.init_log_std)
+    log_std = np.asarray(config.initial_log_std)
     if (
         log_std.shape
         or not np.issubdtype(log_std.dtype, np.number)
         or np.issubdtype(log_std.dtype, np.complexfloating)
     ):
-        raise TypeError("init_log_std must be a real numeric scalar.")
+        raise TypeError("initial_log_std must be a real numeric scalar.")
     with np.errstate(over="ignore", invalid="ignore"):
         runtime_log_std = np.float32(log_std)
     if not np.isfinite(runtime_log_std):
-        raise ValueError("init_log_std must remain finite in float32.")
+        raise ValueError("initial_log_std must remain finite in float32.")
     return config.hidden_dim, config.activation, float(runtime_log_std)
 
 
@@ -155,7 +155,7 @@ class _IPPOConfig(BaseTrainingConfig):
     network_name: str = "hems"
     """Environment network to load (e.g. ``"hems"``)."""
 
-    num_envstep_per_update: int = 96
+    rollout_steps: int = 96
     """Steps collected per environment before each policy update."""
 
     activation: str = "tanh"
@@ -164,7 +164,7 @@ class _IPPOConfig(BaseTrainingConfig):
     hidden_dim: int = 16
     """Width of each hidden layer in the actor-critic network."""
 
-    anneal_lr: bool = False
+    anneal_learning_rate: bool = False
     """Whether to linearly anneal the learning rate to zero over training."""
 
     agent_parameter_groups: dict[str, str] = field(default_factory=dict)
@@ -181,8 +181,8 @@ class TrainingConfig(_IPPOConfig):
     """Fixed-penalty IPPO experiment configuration."""
 
     algorithm: str = ALGORITHM_NAME
-    constraint_regime: str | None = "soft"
-    num_primal_steps: int = 10
+    constraint_mode: str | None = "soft"
+    training_updates: int = 10
     """Number of PPO updates."""
 
 
@@ -191,14 +191,14 @@ class PrimalDualTrainingConfig(_IPPOConfig):
     """IPPO policy optimisation with projected dual-ascent constraints."""
 
     algorithm: str = PRIMAL_DUAL_ALGORITHM_NAME
-    constraint_regime: str | None = "hard"
-    num_dual_iterations: int = 40
+    constraint_mode: str | None = "hard"
+    dual_updates: int = 40
     """Number of projected dual-ascent steps."""
 
-    primal_steps_per_dual: int = 30
+    policy_updates_per_dual_update: int = 30
     """PPO updates between projected dual-ascent steps."""
 
-    constraint_lrs: dict[str, float] = field(default_factory=dict)
+    dual_learning_rates: dict[str, float] = field(default_factory=dict)
     """Named dual learning rates."""
 
 
@@ -208,7 +208,7 @@ class IPPOPolicyConfig:
 
     hidden_dim: int
     activation: str
-    init_log_std: float
+    initial_log_std: float
     parameter_group_labels: tuple[str | None, ...]
 
 
@@ -216,11 +216,11 @@ def _policy_config(
     config: _IPPOConfig,
     parameter_group_labels: tuple[str | None, ...],
 ) -> IPPOPolicyConfig:
-    hidden_dim, activation, init_log_std = _policy_hyperparameters(config)
+    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
     return IPPOPolicyConfig(
         hidden_dim=hidden_dim,
         activation=activation,
-        init_log_std=init_log_std,
+        initial_log_std=initial_log_std,
         parameter_group_labels=parameter_group_labels,
     )
 
@@ -243,7 +243,7 @@ def _decode_policy_config(
         )
     decoded_fields["parameter_group_labels"] = tuple(labels)
     config = IPPOPolicyConfig(**decoded_fields)
-    hidden_dim, activation, init_log_std = _policy_hyperparameters(config)
+    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
     for label in config.parameter_group_labels:
         if label is not None and (not isinstance(label, str) or not label):
             raise ValueError(
@@ -253,7 +253,7 @@ def _decode_policy_config(
     return IPPOPolicyConfig(
         hidden_dim,
         activation,
-        init_log_std,
+        initial_log_std,
         config.parameter_group_labels,
     )
 
@@ -278,24 +278,24 @@ class IPPOPolicy(nn.Module):
     action_dim: int
     hidden_dim: int = 16
     activation: str = "tanh"
-    init_log_std: float = 0.0
+    initial_log_std: float = 0.0
 
     @nn.compact
     def __call__(self, x):
-        activation_fn = _activation_function(self.activation)
+        activation_function = _activation_function(self.activation)
 
         actor = nn.Dense(
             self.hidden_dim,
             kernel_init=orthogonal(jnp.sqrt(2.0)),
             bias_init=constant(0.0),
         )(x)
-        actor = activation_fn(actor)
+        actor = activation_function(actor)
         actor = nn.Dense(
             self.hidden_dim,
             kernel_init=orthogonal(jnp.sqrt(2.0)),
             bias_init=constant(0.0),
         )(actor)
-        actor = activation_fn(actor)
+        actor = activation_function(actor)
         action_mean = nn.Dense(
             self.action_dim,
             kernel_init=orthogonal(0.01),
@@ -303,7 +303,7 @@ class IPPOPolicy(nn.Module):
         )(actor)
         log_std = self.param(
             "log_std",
-            nn.initializers.constant(self.init_log_std, dtype=jnp.float32),
+            nn.initializers.constant(self.initial_log_std, dtype=jnp.float32),
             (self.action_dim,),
         )
 
@@ -312,13 +312,13 @@ class IPPOPolicy(nn.Module):
             kernel_init=orthogonal(jnp.sqrt(2.0)),
             bias_init=constant(0.0),
         )(x)
-        critic = activation_fn(critic)
+        critic = activation_function(critic)
         critic = nn.Dense(
             self.hidden_dim,
             kernel_init=orthogonal(jnp.sqrt(2.0)),
             bias_init=constant(0.0),
         )(critic)
-        critic = activation_fn(critic)
+        critic = activation_function(critic)
         value = nn.Dense(
             1,
             kernel_init=orthogonal(1.0),
@@ -331,34 +331,34 @@ class IPPODiscretePolicy(nn.Module):
     """Factored-categorical actor-critic: each action dimension is sampled independently."""
 
     action_dim: int
-    action_nbins: int
+    discrete_action_bins: int
     hidden_dim: int = 16
     activation: str = "tanh"
 
     @nn.compact
     def __call__(self, x):
-        activation_fn = _activation_function(self.activation)
+        activation_function = _activation_function(self.activation)
 
         actor = nn.Dense(
             self.hidden_dim,
             kernel_init=orthogonal(jnp.sqrt(2.0)),
             bias_init=constant(0.0),
         )(x)
-        actor = activation_fn(actor)
+        actor = activation_function(actor)
         actor = nn.Dense(
             self.hidden_dim,
             kernel_init=orthogonal(jnp.sqrt(2.0)),
             bias_init=constant(0.0),
         )(actor)
-        actor = activation_fn(actor)
+        actor = activation_function(actor)
         logits_flat = nn.Dense(
-            self.action_dim * self.action_nbins,
+            self.action_dim * self.discrete_action_bins,
             kernel_init=orthogonal(0.01),
             bias_init=constant(0.0),
         )(actor)
         # Works for both single obs (obs_dim,) and batched (batch, obs_dim).
         logits = logits_flat.reshape(
-            logits_flat.shape[:-1] + (self.action_dim, self.action_nbins)
+            logits_flat.shape[:-1] + (self.action_dim, self.discrete_action_bins)
         )
 
         critic = nn.Dense(
@@ -366,13 +366,13 @@ class IPPODiscretePolicy(nn.Module):
             kernel_init=orthogonal(jnp.sqrt(2.0)),
             bias_init=constant(0.0),
         )(x)
-        critic = activation_fn(critic)
+        critic = activation_function(critic)
         critic = nn.Dense(
             self.hidden_dim,
             kernel_init=orthogonal(jnp.sqrt(2.0)),
             bias_init=constant(0.0),
         )(critic)
-        critic = activation_fn(critic)
+        critic = activation_function(critic)
         value = nn.Dense(
             1,
             kernel_init=orthogonal(1.0),
@@ -381,7 +381,7 @@ class IPPODiscretePolicy(nn.Module):
         return logits, jnp.squeeze(value, axis=-1)
 
 
-def _flatten_time_env(x: jax.Array) -> jax.Array:
+def _flatten_time_and_environment_axes(x: jax.Array) -> jax.Array:
     x = jnp.swapaxes(x, 0, 1)
     return x.reshape((x.shape[0], x.shape[1] * x.shape[2]) + x.shape[3:])
 
@@ -392,7 +392,7 @@ def _build_network(
     action_type: str,
 ) -> IPPOPolicy | IPPODiscretePolicy:
     """Build one network for an exact execution signature."""
-    hidden_dim, activation, init_log_std = _policy_hyperparameters(config)
+    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
     if action_type == "discrete":
         if len(set(group.action_cardinalities)) != 1:
             raise ValueError(
@@ -401,7 +401,7 @@ def _build_network(
             )
         return IPPODiscretePolicy(
             action_dim=group.action_dim,
-            action_nbins=group.action_cardinalities[0],
+            discrete_action_bins=group.action_cardinalities[0],
             hidden_dim=hidden_dim,
             activation=activation,
         )
@@ -409,7 +409,7 @@ def _build_network(
         action_dim=group.action_dim,
         hidden_dim=hidden_dim,
         activation=activation,
-        init_log_std=init_log_std,
+        initial_log_std=initial_log_std,
     )
 
 
@@ -462,22 +462,22 @@ class IPPOLearner:
     def __init__(self, config: _IPPOConfig, env: Any):
         self.config = config
         self.env = env
-        self.metadata = build_env_metadata(env)
+        self.metadata = build_environment_metadata(env)
         if config.algorithm == ALGORITHM_NAME:
             capabilities = IPPO_CAPABILITIES
-            expected_regime = "soft"
+            expected_constraint_mode = "soft"
         elif config.algorithm == PRIMAL_DUAL_ALGORITHM_NAME:
             capabilities = PRDL_IPPO_CAPABILITIES
-            expected_regime = "hard"
+            expected_constraint_mode = "hard"
         else:
             raise ValueError(
                 "IPPOLearner expects algorithm='ippo' or 'prdl-ippo', "
                 f"got {config.algorithm!r}."
             )
-        if config.constraint_regime != expected_regime:
+        if config.constraint_mode != expected_constraint_mode:
             raise ValueError(
                 f"algorithm={config.algorithm!r} requires "
-                f"constraint_regime={expected_regime!r}."
+                f"constraint_mode={expected_constraint_mode!r}."
             )
         validate_capabilities(config.algorithm, capabilities, self.metadata)
         if config.action_type != self.metadata.action_type:
@@ -488,16 +488,16 @@ class IPPOLearner:
         if type(config.num_parallel_envs) is not int or config.num_parallel_envs <= 0:
             raise ValueError("num_parallel_envs must be a positive integer.")
         if (
-            type(config.num_envstep_per_update) is not int
-            or not 0 < config.num_envstep_per_update <= env.episode_length
+            type(config.rollout_steps) is not int
+            or not 0 < config.rollout_steps <= env.episode_length
         ):
             raise ValueError(
-                "num_envstep_per_update must be a positive integer no larger "
+                "rollout_steps must be a positive integer no larger "
                 "than the environment episode length."
             )
         if type(config.ppo_epochs) is not int or config.ppo_epochs <= 0:
             raise ValueError("ppo_epochs must be a positive integer.")
-        rollout_size = config.num_envstep_per_update * config.num_parallel_envs
+        rollout_size = config.rollout_steps * config.num_parallel_envs
         if (
             type(config.num_minibatches) is not int
             or config.num_minibatches <= 0
@@ -505,7 +505,7 @@ class IPPOLearner:
         ):
             raise ValueError(
                 "num_minibatches must be a positive divisor of "
-                "num_envstep_per_update * num_parallel_envs."
+                "rollout_steps * num_parallel_envs."
             )
 
         self.num_agents = len(self.metadata.agent_names)
@@ -542,13 +542,13 @@ class IPPOLearner:
         )
 
         learning_rate = float(config.learning_rate)
-        if config.anneal_lr:
+        if config.anneal_learning_rate:
             schedule = optax.linear_schedule(
                 init_value=learning_rate,
                 end_value=0.0,
                 transition_steps=max(
                     1,
-                    self.constraint_schedule.num_updates
+                    self.constraint_schedule.total_updates
                     * int(config.ppo_epochs)
                     * int(config.num_minibatches),
                 ),
@@ -557,13 +557,13 @@ class IPPOLearner:
         else:
             optimizer = optax.adam(learning_rate, eps=1e-5)
 
-        self.tx = optax.chain(
-            optax.clip_by_global_norm(config.max_grad_norm),
+        self.optimizer = optax.chain(
+            optax.clip_by_global_norm(config.max_gradient_norm),
             optimizer,
         )
         return_metric = (
             "episode_return_mean"
-            if config.num_envstep_per_update == env.episode_length
+            if config.rollout_steps == env.episode_length
             else "rollout_return_mean"
         )
         self.metric_names = (
@@ -580,13 +580,13 @@ class IPPOLearner:
             *(f"vio_{name}" for name in self.all_constraint_names),
             *(
                 (f"lam_{name}" for name in self.all_constraint_names)
-                if self.constraint_schedule.regime == "hard"
+                if self.constraint_schedule.mode == "hard"
                 else ()
             ),
         )
-        self._compiled_learn_chunk = jax.jit(self._learn_chunk)
+        self._compiled_update = jax.jit(self._update)
 
-    def init(self, key: jax.Array) -> IPPOLearnerState:
+    def initialize(self, key: jax.Array) -> IPPOLearnerState:
         """Create parameters, optimizer state, and RNG without reading data."""
         split_keys = jax.random.split(key, len(self.execution_groups) + 1)
         next_key = split_keys[0]
@@ -601,7 +601,7 @@ class IPPOLearner:
         }
         return IPPOLearnerState(
             params=params,
-            opt_state=self.tx.init(params),
+            opt_state=self.optimizer.init(params),
             constraint_multipliers=jnp.zeros(
                 (len(self.all_constraint_names),), dtype=jnp.float32
             ),
@@ -609,27 +609,39 @@ class IPPOLearner:
             update_count=jnp.asarray(0, dtype=jnp.int32),
         )
 
-    def _sample_actions(self, policy_out, rng: jax.Array):
+    def _sample_actions(self, policy_output, rng: jax.Array):
         if self.is_discrete:
-            logits, _ = policy_out  # (num_agents, num_envs, action_dim, action_nbins)
-            na, ne, ad, nb = logits.shape
-            flat_keys = jax.random.split(rng, na * ne * ad).reshape(na, ne, ad, 2)
-            flat_logits = logits.reshape(na * ne * ad, nb)
-            flat_keys_2d = flat_keys.reshape(na * ne * ad, 2)
+            # (num_agents, num_environments, action_dim, discrete_action_bins)
+            logits, _ = policy_output
+            num_agents, num_environments, action_dim, num_action_bins = logits.shape
+            num_action_components = num_agents * num_environments * action_dim
+            action_keys = jax.random.split(rng, num_action_components).reshape(
+                num_agents, num_environments, action_dim, 2
+            )
+            flat_logits = logits.reshape(num_action_components, num_action_bins)
+            flat_action_keys = action_keys.reshape(num_action_components, 2)
             flat_actions = jax.vmap(
-                lambda l, k: jax.random.categorical(k, l)
-            )(flat_logits, flat_keys_2d).astype(jnp.int32)
-            flat_lp = jax.nn.log_softmax(flat_logits, axis=-1)
-            flat_log_probs = flat_lp[jnp.arange(na * ne * ad), flat_actions]
-            actions = flat_actions.reshape(na, ne, ad)
-            log_probs = flat_log_probs.reshape(na, ne, ad).sum(axis=-1)
-            return actions, log_probs
+                lambda action_logits, action_key: jax.random.categorical(
+                    action_key, action_logits
+                )
+            )(flat_logits, flat_action_keys).astype(jnp.int32)
+            flat_log_probabilities = jax.nn.log_softmax(flat_logits, axis=-1)
+            selected_log_probabilities = flat_log_probabilities[
+                jnp.arange(num_action_components), flat_actions
+            ]
+            actions = flat_actions.reshape(
+                num_agents, num_environments, action_dim
+            )
+            log_probabilities = selected_log_probabilities.reshape(
+                num_agents, num_environments, action_dim
+            ).sum(axis=-1)
+            return actions, log_probabilities
         else:
-            action_means, _, log_stds = policy_out
+            action_means, _, log_stds = policy_output
             agent_rngs = jax.random.split(rng, action_means.shape[0])
             return jax.vmap(sample_gaussian)(action_means, log_stds, agent_rngs)
 
-    def _init_rollout_state(
+    def _initialize_rollout_state(
         self,
         rng: jax.Array,
         episode_batch: dict[str, dict[str, jax.Array]],
@@ -668,19 +680,19 @@ class IPPOLearner:
             self.agent_constraint_count :
         ]
 
-        def step_fn(carry, next_time_index):
-            curr_rollout_state = carry
-            next_rng, sample_rng, step_rng = jax.random.split(curr_rollout_state.rng, 3)
-            active = curr_rollout_state.active  # bool (B,)
+        def step_function(carry, next_time_index):
+            current_rollout_state = carry
+            next_rng, sample_rng, step_rng = jax.random.split(current_rollout_state.rng, 3)
+            active = current_rollout_state.active  # bool (B,)
             policy_obs = {
                 group.key: zero_inactive_rows(
-                    curr_rollout_state.observations[group.key],
+                    current_rollout_state.observations[group.key],
                     active,
                     env_axis=1,
                 )
                 for group in self.execution_groups
             }
-            policy_out = {
+            policy_output = {
                 group.key: _apply_policy(
                     network,
                     params[group.key],
@@ -695,7 +707,7 @@ class IPPOLearner:
             }
             values = {
                 group.key: zero_inactive_rows(
-                    policy_out[group.key][1],
+                    policy_output[group.key][1],
                     active,
                     env_axis=1,
                 )
@@ -704,7 +716,7 @@ class IPPOLearner:
             sample_keys = _group_rngs(sample_rng, len(self.execution_groups))
             sampled = {
                 group.key: self._sample_actions(
-                    policy_out[group.key],
+                    policy_output[group.key],
                     group_key,
                 )
                 for group, group_key in zip(
@@ -721,7 +733,7 @@ class IPPOLearner:
                 )
                 for group in self.execution_groups
             }
-            log_probs = {
+            log_probabilities = {
                 group.key: zero_inactive_rows(
                     sampled[group.key][1],
                     active,
@@ -729,7 +741,7 @@ class IPPOLearner:
                 )
                 for group in self.execution_groups
             }
-            env_actions = _group_values_to_agent_dict(
+            env_actions = _unstack_group_values_by_agent(
                 actions,
                 self.execution_groups,
             )
@@ -741,17 +753,17 @@ class IPPOLearner:
             )
             candidate_state, time_step = jax.vmap(self.env.step)(
                 step_keys,
-                curr_rollout_state.env_state,
+                current_rollout_state.env_state,
                 env_actions,
                 next_episode_steps,
             )
 
             # ``env.step`` remains vectorised for a static scan. Rows that ended
             # earlier retain their terminal state and emit zero-valued filler.
-            next_env_state = select_env_rows(
+            next_env_state = select_environment_rows(
                 active,
                 candidate_state,
-                curr_rollout_state.env_state,
+                current_rollout_state.env_state,
             )
             candidate_obs = _stack_execution_groups(
                 time_step.observations,
@@ -763,12 +775,12 @@ class IPPOLearner:
                 group.key: jnp.where(
                     continuing[None, :, None],
                     candidate_obs[group.key],
-                    curr_rollout_state.observations[group.key],
+                    current_rollout_state.observations[group.key],
                 )
                 for group in self.execution_groups
             }
 
-            base_reward = stack_agent_obs(time_step.rewards, self.agent_names)
+            base_reward = stack_agent_observations(time_step.rewards, self.agent_names)
             constraint_penalty = jnp.zeros_like(
                 time_step.costs.normalised_agent, dtype=jnp.float32
             )
@@ -832,10 +844,10 @@ class IPPOLearner:
             )
             discount_stack = jnp.where(valid_stack, discount_stack, 0.0)
             step_cost = jnp.sum(
-                jnp.asarray(time_step.costs.original_agent, dtype=jnp.float32),
+                jnp.asarray(time_step.costs.raw_agent, dtype=jnp.float32),
                 axis=-1,
             ) + jnp.asarray(
-                time_step.costs.original_global_extra, dtype=jnp.float32
+                time_step.costs.raw_global_extra, dtype=jnp.float32
             )
             all_vio_parts = []
             if self.agent_constraint_names:
@@ -877,14 +889,14 @@ class IPPOLearner:
                 action=actions,
                 value=values,
                 reward=grouped_rewards,
-                log_prob=log_probs,
+                log_prob=log_probabilities,
                 obs=policy_obs,
                 info={
                     "cost": step_cost,
                     "all_vio": all_vio,
                 },
             )
-            next_rollout_state = curr_rollout_state.replace(
+            next_rollout_state = current_rollout_state.replace(
                 env_state=next_env_state,
                 observations=next_observations,
                 active=continuing,
@@ -893,11 +905,11 @@ class IPPOLearner:
             return next_rollout_state, transition
 
         next_time_indices = episode_next_time_indices(
-            num_steps=int(self.config.num_envstep_per_update),
+            num_steps=int(self.config.rollout_steps),
             episode_length=int(self.env.episode_length),
         )
-        final_rollout_state, traj_batch = jax.lax.scan(
-            step_fn,
+        final_rollout_state, trajectory_batch = jax.lax.scan(
+            step_function,
             rollout_state,
             next_time_indices,
         )
@@ -927,77 +939,78 @@ class IPPOLearner:
                 strict=True,
             )
         }
-        return final_rollout_state, traj_batch, final_values
+        return final_rollout_state, trajectory_batch, final_values
 
     def _compute_advantages(
         self,
-        traj_batch: IPPOTransition,
+        trajectory_batch: IPPOTransition,
         final_values: Mapping[str, jax.Array],
     ):
         gamma = jnp.asarray(self.config.gamma, dtype=jnp.float32)
-        lam = jnp.asarray(self.config.gae_lambda, dtype=jnp.float32)
+        gae_lambda = jnp.asarray(self.config.gae_lambda, dtype=jnp.float32)
         advantages: dict[str, jax.Array] = {}
         targets: dict[str, jax.Array] = {}
         for group in self.execution_groups:
             key = group.key
             group_transition = Transition(
-                discount=traj_batch.discount[key],
-                valid=traj_batch.valid[key],
-                action=traj_batch.action[key],
-                value=traj_batch.value[key],
-                reward=traj_batch.reward[key],
-                log_prob=traj_batch.log_prob[key],
-                obs=traj_batch.obs[key],
-                info=jnp.zeros_like(traj_batch.reward[key]),
+                discount=trajectory_batch.discount[key],
+                valid=trajectory_batch.valid[key],
+                action=trajectory_batch.action[key],
+                value=trajectory_batch.value[key],
+                reward=trajectory_batch.reward[key],
+                log_prob=trajectory_batch.log_prob[key],
+                obs=trajectory_batch.obs[key],
+                info=jnp.zeros_like(trajectory_batch.reward[key]),
             )
             advantages[key], targets[key] = gae(
                 group_transition,
                 final_values[key],
                 gamma,
-                lam,
+                gae_lambda,
             )
         return advantages, targets
 
-    def _loss_fn(
+    def _loss(
         self,
         network: IPPOPolicy | IPPODiscretePolicy,
         params,
-        traj_batch: Transition,
+        trajectory_batch: Transition,
         advantages,
         targets,
     ):
-        policy_out = network.apply(params, traj_batch.obs)
-        values = policy_out[1]
-        valid = traj_batch.valid
+        policy_output = network.apply(params, trajectory_batch.obs)
+        values = policy_output[1]
+        valid = trajectory_batch.valid
 
         if self.is_discrete:
-            logits = policy_out[0]  # (mb, action_dim, action_nbins)
-            log_sm = jax.nn.log_softmax(logits, axis=-1)
-            actions_idx = traj_batch.action.astype(jnp.int32)  # (mb, action_dim)
-            log_prob_per_dim = jnp.take_along_axis(
-                log_sm, actions_idx[..., None], axis=-1
+            logits = policy_output[0]  # (minibatch, action_dim, discrete_action_bins)
+            log_action_probabilities = jax.nn.log_softmax(logits, axis=-1)
+            # (minibatch, action_dim)
+            action_indices = trajectory_batch.action.astype(jnp.int32)
+            log_probability_per_dimension = jnp.take_along_axis(
+                log_action_probabilities, action_indices[..., None], axis=-1
             ).squeeze(-1)
-            log_probs = log_prob_per_dim.sum(axis=-1)  # (mb,)
+            log_probabilities = log_probability_per_dimension.sum(axis=-1)
             entropy_per_sample = -(
-                jax.nn.softmax(logits, axis=-1) * log_sm
+                jax.nn.softmax(logits, axis=-1) * log_action_probabilities
             ).sum(axis=-1).sum(axis=-1)
         else:
-            action_means, _, log_stds = policy_out
-            log_probs = gaussian_log_prob(traj_batch.action, action_means, log_stds)
+            action_means, _, log_stds = policy_output
+            log_probabilities = gaussian_log_prob(trajectory_batch.action, action_means, log_stds)
             entropy_per_sample = jnp.broadcast_to(
                 gaussian_entropy(log_stds), valid.shape
             )
 
         entropy = masked_mean(entropy_per_sample, valid)
 
-        value_pred_clipped = traj_batch.value + (values - traj_batch.value).clip(
-            -self.config.clip_eps,
-            self.config.clip_eps,
+        clipped_value_prediction = trajectory_batch.value + (values - trajectory_batch.value).clip(
+            -self.config.clip_epsilon,
+            self.config.clip_epsilon,
         )
         value_loss = 0.5 * masked_mean(
             jnp.maximum(
                 jnp.square(values - targets),
-                jnp.square(value_pred_clipped - targets),
+                jnp.square(clipped_value_prediction - targets),
             ),
             valid,
         )
@@ -1012,31 +1025,31 @@ class IPPOLearner:
             0.0,
         )
         log_prob_delta = jnp.where(
-            valid, log_probs - traj_batch.log_prob, 0.0
+            valid, log_probabilities - trajectory_batch.log_prob, 0.0
         )
         ratio = jnp.exp(log_prob_delta)
         approx_kl = masked_mean((ratio - 1.0) - log_prob_delta, valid)
         clip_fraction = masked_mean(
-            (jnp.abs(ratio - 1.0) > self.config.clip_eps).astype(jnp.float32),
+            (jnp.abs(ratio - 1.0) > self.config.clip_epsilon).astype(jnp.float32),
             valid,
         )
         policy_std_mean = (
-            jnp.mean(jnp.exp(policy_out[2]))
+            jnp.mean(jnp.exp(policy_output[2]))
             if not self.is_discrete
             else jnp.asarray(0.0, dtype=jnp.float32)
         )
         loss_actor_1 = ratio * advantages
         loss_actor_2 = jnp.clip(
             ratio,
-            1.0 - self.config.clip_eps,
-            1.0 + self.config.clip_eps,
+            1.0 - self.config.clip_epsilon,
+            1.0 + self.config.clip_epsilon,
         ) * advantages
         actor_loss = -masked_mean(jnp.minimum(loss_actor_1, loss_actor_2), valid)
 
         total_loss = (
             actor_loss
-            + self.config.vf_coef * value_loss
-            - self.config.ent_coef * entropy
+            + self.config.value_loss_coefficient * value_loss
+            - self.config.entropy_coefficient * entropy
         )
         return total_loss, {
             "actor_loss": actor_loss,
@@ -1050,7 +1063,7 @@ class IPPOLearner:
 
     def _prepare_agent_batches(
         self,
-        traj_batch: IPPOTransition,
+        trajectory_batch: IPPOTransition,
         advantages,
         targets,
     ):
@@ -1060,17 +1073,17 @@ class IPPOLearner:
         for group in self.execution_groups:
             key = group.key
             prepared[key] = Transition(
-                discount=_flatten_time_env(traj_batch.discount[key]),
-                valid=_flatten_time_env(traj_batch.valid[key]),
-                action=_flatten_time_env(traj_batch.action[key]),
-                value=_flatten_time_env(traj_batch.value[key]),
-                reward=_flatten_time_env(traj_batch.reward[key]),
-                log_prob=_flatten_time_env(traj_batch.log_prob[key]),
-                obs=_flatten_time_env(traj_batch.obs[key]),
-                info=jnp.zeros_like(_flatten_time_env(advantages[key])),
+                discount=_flatten_time_and_environment_axes(trajectory_batch.discount[key]),
+                valid=_flatten_time_and_environment_axes(trajectory_batch.valid[key]),
+                action=_flatten_time_and_environment_axes(trajectory_batch.action[key]),
+                value=_flatten_time_and_environment_axes(trajectory_batch.value[key]),
+                reward=_flatten_time_and_environment_axes(trajectory_batch.reward[key]),
+                log_prob=_flatten_time_and_environment_axes(trajectory_batch.log_prob[key]),
+                obs=_flatten_time_and_environment_axes(trajectory_batch.obs[key]),
+                info=jnp.zeros_like(_flatten_time_and_environment_axes(advantages[key])),
             )
-            prepared_advantages[key] = _flatten_time_env(advantages[key])
-            prepared_targets[key] = _flatten_time_env(targets[key])
+            prepared_advantages[key] = _flatten_time_and_environment_axes(advantages[key])
+            prepared_targets[key] = _flatten_time_and_environment_axes(targets[key])
         return prepared, prepared_advantages, prepared_targets
 
     def _grouped_loss(self, params, trajectories, advantages, targets):
@@ -1089,7 +1102,7 @@ class IPPOLearner:
             )
             (agent_losses, agent_metrics) = jax.vmap(
                 lambda agent_params, trajectory, agent_advantages, agent_targets: (
-                    self._loss_fn(
+                    self._loss(
                         network,
                         agent_params,
                         trajectory,
@@ -1153,19 +1166,19 @@ class IPPOLearner:
         """Update every parameter set, or preserve state for empty filler."""
 
         def apply_update(carry):
-            current_params, current_opt_state = carry
-            grad_fn = jax.value_and_grad(self._grouped_loss, has_aux=True)
-            (_, metrics), grads = grad_fn(
-                current_params,
+            current_parameters, current_optimizer_state = carry
+            gradient_function = jax.value_and_grad(self._grouped_loss, has_aux=True)
+            (_, metrics), gradients = gradient_function(
+                current_parameters,
                 trajectory,
                 advantages,
                 targets,
             )
-            updates, next_opt_state = self.tx.update(
-                grads, current_opt_state, current_params
+            updates, updated_optimizer_state = self.optimizer.update(
+                gradients, current_optimizer_state, current_parameters
             )
-            next_params = optax.apply_updates(current_params, updates)
-            return (next_params, next_opt_state), {
+            updated_parameters = optax.apply_updates(current_parameters, updates)
+            return (updated_parameters, updated_optimizer_state), {
                 **metrics,
                 "valid_minibatch": jnp.asarray(1.0, dtype=jnp.float32),
             }
@@ -1199,113 +1212,114 @@ class IPPOLearner:
         opt_state,
         rng: jax.Array,
         agent_batch,
-        agent_adv,
-        agent_tgt,
+        agent_advantages,
+        agent_targets,
     ):
         first_group = self.execution_groups[0].key
         per_agent_batch_size = agent_batch[first_group].valid.shape[1]
         if per_agent_batch_size % self.config.num_minibatches != 0:
             raise ValueError(
-                "num_envstep_per_update * num_envs must be divisible by num_minibatches."
+                "rollout_steps * num_parallel_envs must be divisible by "
+                "num_minibatches."
             )
-        per_agent_mb_size = per_agent_batch_size // self.config.num_minibatches
+        per_agent_minibatch_size = per_agent_batch_size // self.config.num_minibatches
         # All agents share one environment-validity mask, so a shared
         # permutation makes every minibatch either valid or empty for all A.
         permutation = jax.random.permutation(rng, per_agent_batch_size)
-        shuffled_traj = jax.tree.map(
+        shuffled_trajectories = jax.tree.map(
             lambda values: jnp.take(values, permutation, axis=1), agent_batch
         )
-        shuffled_adv = jax.tree.map(
+        shuffled_advantages = jax.tree.map(
             lambda values: jnp.take(values, permutation, axis=1),
-            agent_adv,
+            agent_advantages,
         )
-        shuffled_tgt = jax.tree.map(
+        shuffled_targets = jax.tree.map(
             lambda values: jnp.take(values, permutation, axis=1),
-            agent_tgt,
+            agent_targets,
         )
 
-        def _make_minibatches(x):
+        def _reshape_minibatches(x):
             return x.reshape(
-                (x.shape[0], self.config.num_minibatches, per_agent_mb_size)
+                (x.shape[0], self.config.num_minibatches, per_agent_minibatch_size)
                 + x.shape[2:]
             )
 
-        mb_traj = jax.tree.map(_make_minibatches, shuffled_traj)
-        mb_adv = jax.tree.map(
-            _make_minibatches,
-            shuffled_adv,
+        minibatch_trajectories = jax.tree.map(_reshape_minibatches, shuffled_trajectories)
+        minibatch_advantages = jax.tree.map(
+            _reshape_minibatches,
+            shuffled_advantages,
         )
-        mb_tgt = jax.tree.map(
-            _make_minibatches,
-            shuffled_tgt,
+        minibatch_targets = jax.tree.map(
+            _reshape_minibatches,
+            shuffled_targets,
         )
 
-        mb_traj = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), mb_traj)
-        mb_adv = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), mb_adv)
-        mb_tgt = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), mb_tgt)
+        minibatch_trajectories = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), minibatch_trajectories)
+        minibatch_advantages = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), minibatch_advantages)
+        minibatch_targets = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), minibatch_targets)
 
-        def scan_minibatch(carry, mb_data):
-            params_inner, opt_state_inner = carry
-            traj_mb, adv_mb, tgt_mb = mb_data
+        def scan_minibatch(carry, minibatch_data):
+            current_parameters, current_optimizer_state = carry
+            trajectory_minibatch, advantage_minibatch, target_minibatch = minibatch_data
             return self._update_minibatch(
-                params_inner,
-                opt_state_inner,
-                traj_mb,
-                adv_mb,
-                tgt_mb,
+                current_parameters,
+                current_optimizer_state,
+                trajectory_minibatch,
+                advantage_minibatch,
+                target_minibatch,
             )
 
-        (params_out, opt_state_out), mb_metrics = jax.lax.scan(
+        (updated_parameters, updated_optimizer_state), minibatch_metrics = jax.lax.scan(
             scan_minibatch,
             (params, opt_state),
-            (mb_traj, mb_adv, mb_tgt),
+            (minibatch_trajectories, minibatch_advantages, minibatch_targets),
         )
-        valid_minibatches = mb_metrics["valid_minibatch"]
+        valid_minibatches = minibatch_metrics["valid_minibatch"]
         metrics = {
             name: masked_mean(values, valid_minibatches)
-            for name, values in mb_metrics.items()
+            for name, values in minibatch_metrics.items()
             if name != "valid_minibatch"
         }
-        return params_out, opt_state_out, metrics
+        return updated_parameters, updated_optimizer_state, metrics
 
-    def _update_epochs(self, params, opt_state, rng: jax.Array, agent_batch, agent_adv, agent_tgt):
+    def _update_epochs(self, params, opt_state, rng: jax.Array, agent_batch, agent_advantages, agent_targets):
         epoch_rngs = jax.random.split(rng, self.config.ppo_epochs)
 
         def _scan_epoch(carry, epoch_rng):
-            params_inner, opt_state_inner = carry
-            params_inner, opt_state_inner, metrics = self._update_epoch(
-                params_inner,
-                opt_state_inner,
+            current_parameters, current_optimizer_state = carry
+            current_parameters, current_optimizer_state, metrics = self._update_epoch(
+                current_parameters,
+                current_optimizer_state,
                 epoch_rng,
                 agent_batch,
-                agent_adv,
-                agent_tgt,
+                agent_advantages,
+                agent_targets,
             )
-            return (params_inner, opt_state_inner), metrics
+            return (current_parameters, current_optimizer_state), metrics
 
-        (params_out, opt_state_out), epoch_metrics = jax.lax.scan(
+        (updated_parameters, updated_optimizer_state), epoch_metrics = jax.lax.scan(
             _scan_epoch,
             (params, opt_state),
             epoch_rngs,
         )
-        return params_out, opt_state_out, jax.tree.map(jnp.mean, epoch_metrics)
+        return updated_parameters, updated_optimizer_state, jax.tree.map(jnp.mean, epoch_metrics)
 
-    def learn_chunk(
+    def update(
         self,
         learner_state: IPPOLearnerState,
         episode_batch: EpisodeBatch,
-    ) -> tuple[IPPOLearnerState, TrainMetrics]:
+    ) -> tuple[IPPOLearnerState, TrainingMetrics]:
         """Run one rollout and PPO update through the sole compilation boundary."""
-        return self._compiled_learn_chunk(learner_state, episode_batch)
+        return self._compiled_update(learner_state, episode_batch)
 
-    def _learn_chunk(
+    def _update(
         self,
         learner_state: IPPOLearnerState,
         episode_batch: EpisodeBatch,
-    ) -> tuple[IPPOLearnerState, TrainMetrics]:
+    ) -> tuple[IPPOLearnerState, TrainingMetrics]:
         after_rollout_rng, rollout_rng = jax.random.split(learner_state.rng)
         next_rng, update_rng = jax.random.split(after_rollout_rng)
-        rollout_state = self._init_rollout_state(
+        rollout_state = self._initialize_rollout_state(
             rollout_rng,
             episode_batch,
         )
@@ -1380,11 +1394,13 @@ class IPPOLearner:
             )
         ).astype(jnp.float32)
         metric_parts = [base_metrics, mean_violations]
-        if self.constraint_schedule.regime == "hard":
+        if self.constraint_schedule.mode == "hard":
             metric_parts.append(learner_state.constraint_multipliers)
-        return next_state, TrainMetrics(values=jnp.concatenate(metric_parts))
+        return next_state, TrainingMetrics(
+            metric_values=jnp.concatenate(metric_parts)
+        )
 
-    def make_policy(
+    def build_policy(
         self,
         learner_state: IPPOLearnerState,
     ) -> "IPPOInferencePolicy":
@@ -1398,13 +1414,13 @@ class IPPOLearner:
     def export_policy(
         self,
         learner_state: IPPOLearnerState,
-        metadata: EnvMetadata,
+        metadata: EnvironmentMetadata,
     ) -> PolicyArtifact:
         if metadata != self.metadata:
             raise ValueError("Policy export metadata must match the learner environment.")
         return PolicyArtifact(
             algorithm=self.config.algorithm,
-            payload=serialization.to_bytes(learner_state.params),
+            parameter_bytes=serialization.to_bytes(learner_state.params),
             policy_config=_policy_config(
                 self.config,
                 self.parameter_group_labels,
@@ -1423,8 +1439,8 @@ class IPPOInferencePolicy:
     execution_groups: tuple[IPPOExecutionGroup, ...] = struct.field(
         pytree_node=False
     )
-    metadata: EnvMetadata = struct.field(pytree_node=False)
-    info_names: ClassVar[tuple[str, ...]] = ("value", "log_prob")
+    metadata: EnvironmentMetadata = struct.field(pytree_node=False)
+    diagnostic_names: ClassVar[tuple[str, ...]] = ("value", "log_prob")
 
     def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
         del batch_shape
@@ -1433,7 +1449,7 @@ class IPPOInferencePolicy:
     def prepare_episode(
         self,
         policy_state: tuple[()],
-        context: ControllerContext,
+        context: PolicyEpisodeContext,
     ) -> tuple[()]:
         del context
         return policy_state
@@ -1453,7 +1469,7 @@ class IPPOInferencePolicy:
         key: jax.Array,
         *,
         deterministic: bool,
-    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyInfo]:
+    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
         observations = _stack_execution_groups(
             time_step.observations,
             self.execution_groups,
@@ -1475,7 +1491,7 @@ class IPPOInferencePolicy:
             group_keys = _group_rngs(key, len(self.execution_groups))
             actions = {}
             values = {}
-            log_probs = {}
+            log_probabilities = {}
             for group, group_key in zip(
                 self.execution_groups,
                 group_keys,
@@ -1501,12 +1517,12 @@ class IPPOInferencePolicy:
                         agent_keys,
                     )
                 actions[group.key] = group_actions
-                log_probs[group.key] = group_log_probs
+                log_probabilities[group.key] = group_log_probs
         else:
             group_keys = _group_rngs(key, len(self.execution_groups))
             actions = {}
             values = {}
-            log_probs = {}
+            log_probabilities = {}
             for group, group_key in zip(
                 self.execution_groups,
                 group_keys,
@@ -1525,7 +1541,7 @@ class IPPOInferencePolicy:
                     axis=-1,
                 ).squeeze(-1)
                 actions[group.key] = group_actions
-                log_probs[group.key] = jnp.sum(selected_log_probs, axis=-1)
+                log_probabilities[group.key] = jnp.sum(selected_log_probs, axis=-1)
 
         value_stack = _stack_group_scalars_in_agent_order(
             values,
@@ -1533,19 +1549,21 @@ class IPPOInferencePolicy:
             len(self.metadata.agent_names),
         )
         log_prob_stack = _stack_group_scalars_in_agent_order(
-            log_probs,
+            log_probabilities,
             self.execution_groups,
             len(self.metadata.agent_names),
         )
-        info = PolicyInfo(
-            values=jnp.stack((value_stack, log_prob_stack), axis=-1).astype(
+        diagnostics = PolicyDiagnostics(
+            agent_diagnostics=jnp.stack(
+                (value_stack, log_prob_stack), axis=-1
+            ).astype(
                 jnp.float32
             )
         )
         return (
-            _group_values_to_agent_dict(actions, self.execution_groups),
+            _unstack_group_values_by_agent(actions, self.execution_groups),
             policy_state,
-            info,
+            diagnostics,
         )
 
 
@@ -1557,12 +1575,12 @@ def _sample_discrete_policy(logits: jax.Array, key: jax.Array) -> jax.Array:
 def _build_learner(config: _IPPOConfig, env: Any) -> Learner:
     implementation = IPPOLearner(config, env)
     return Learner(
-        num_updates=implementation.constraint_schedule.num_updates,
-        episode_steps_per_update=config.num_envstep_per_update,
+        total_updates=implementation.constraint_schedule.total_updates,
+        rollout_steps=config.rollout_steps,
         metric_names=implementation.metric_names,
-        init=implementation.init,
-        learn_chunk=implementation.learn_chunk,
-        make_policy=implementation.make_policy,
+        initialize=implementation.initialize,
+        update=implementation.update,
+        build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
         serialize_state=serialization.to_bytes,
         restore_state=serialization.from_bytes,
@@ -1571,7 +1589,7 @@ def _build_learner(config: _IPPOConfig, env: Any) -> Learner:
 
 def _load_policy_for_algorithm(
     artifact: PolicyArtifact,
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
     expected_algorithm: str,
 ) -> IPPOInferencePolicy:
     capabilities = (
@@ -1607,7 +1625,7 @@ def _load_policy_for_algorithm(
             strict=True,
         )
     }
-    parameters = serialization.from_bytes(template, artifact.payload)
+    parameters = serialization.from_bytes(template, artifact.parameter_bytes)
     return IPPOInferencePolicy(
         parameters=parameters,
         networks=networks,
@@ -1618,14 +1636,14 @@ def _load_policy_for_algorithm(
 
 def _load_policy(
     artifact: PolicyArtifact,
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
 ) -> IPPOInferencePolicy:
     return _load_policy_for_algorithm(artifact, metadata, ALGORITHM_NAME)
 
 
 def _load_primal_dual_policy(
     artifact: PolicyArtifact,
-    metadata: EnvMetadata,
+    metadata: EnvironmentMetadata,
 ) -> IPPOInferencePolicy:
     return _load_policy_for_algorithm(
         artifact,
@@ -1634,22 +1652,22 @@ def _load_primal_dual_policy(
     )
 
 
-IPPO_ENTRY = AlgorithmEntry(
+IPPO_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
-    config_type=TrainingConfig,
+    config_class=TrainingConfig,
     capabilities=IPPO_CAPABILITIES,
-    build=_build_learner,
+    build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
-    tracking_metrics=IPPO_TRACKING_METRICS,
+    metrics_to_track=IPPO_METRICS_TO_TRACK,
 )
 
-PRDL_IPPO_ENTRY = AlgorithmEntry(
+PRDL_IPPO_DEFINITION = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
-    config_type=PrimalDualTrainingConfig,
+    config_class=PrimalDualTrainingConfig,
     capabilities=PRDL_IPPO_CAPABILITIES,
-    build=_build_learner,
+    build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
-    tracking_metrics=IPPO_TRACKING_METRICS,
+    metrics_to_track=IPPO_METRICS_TO_TRACK,
 )

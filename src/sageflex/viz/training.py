@@ -174,11 +174,11 @@ def _constraint_frequency(record: MetricRecord, name: str) -> float:
 
 
 def plot_run_costs(
-    run_dir: str | Path,
+    run_directory: str | Path,
     save_path: str | Path | None = None,
 ) -> Path:
     """Plot costs and constraints from a validation-selected run bundle."""
-    run_path = Path(run_dir)
+    run_path = Path(run_directory)
     output_path = (
         run_path / "learning.png" if save_path is None else Path(save_path)
     )
@@ -216,8 +216,8 @@ def plot_run_costs(
         raise ValueError(
             "selection.json economic_cost_mean does not match the selected metrics."
         )
-    constraint_regime = selection.get("constraint_regime")
-    if constraint_regime == "soft":
+    constraint_mode = selection.get("constraint_mode")
+    if constraint_mode == "soft":
         if (
             selection.get("metric") != "episode_return_mean"
             or type(selection.get("score")) not in {int, float}
@@ -226,7 +226,7 @@ def plot_run_costs(
             raise ValueError(
                 "Soft selection score does not match the selected validation return."
             )
-    elif constraint_regime == "hard":
+    elif constraint_mode == "hard":
         if not np.isclose(
             selection.get("normalized_constraint_violation", np.nan),
             evaluation.selected_worst_violation,
@@ -236,7 +236,7 @@ def plot_run_costs(
                 "constraint violation."
             )
     else:
-        raise ValueError("selection.json constraint_regime must be 'soft' or 'hard'.")
+        raise ValueError("selection.json constraint_mode must be 'soft' or 'hard'.")
     selected_policy = resolve_run_artifact(
         run_path,
         selection["policy"],
@@ -247,7 +247,7 @@ def plot_run_costs(
     resolved = json.loads(
         (run_path / "resolved_config.json").read_text(encoding="utf-8")
     )
-    constraint_names = tuple(resolved["config"]["constraint_coeffs"])
+    constraint_names = tuple(resolved["config"]["constraint_penalties"])
     selected_validation = tuple(
         record
         for record in records
@@ -339,7 +339,7 @@ def plot_run_costs(
     )
     training_axis.legend()
 
-    if constraint_regime == "soft":
+    if constraint_mode == "soft":
         validation_selection_values = evaluation.validation_returns
         selected_value = evaluation.selected_return
         test_selection_values = evaluation.test_returns

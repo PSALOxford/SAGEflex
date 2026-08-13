@@ -123,7 +123,7 @@ config = dict(
     hours=24,
     dt=0.25,
     data_storage="auto",
-    profile_data={
+    profile_assignments={
         "assignment": {
             "agents": "unique",
             "devices": {"demand": "unique", "solar": "unique"},
@@ -132,7 +132,7 @@ config = dict(
         "assignment_seed": 42,
     },
     num_parallel_envs=8,
-    test_prop=0.25,
+    test_fraction=0.25,
     agent_configs=[
         dict(
             agent_name="home_0",
@@ -160,7 +160,7 @@ config = dict(
 )
 ```
 
-Top-level `sageflex.make_env(config, mode="train" | "test",
+Top-level `sageflex.build_environment(config, data_split="train" | "test",
 episode_provider=provider)` constructs `config.environment` directly.
 `network_name` then selects the topology used by that environment. There is no
 environment name lookup or fallback.
@@ -269,7 +269,7 @@ The `sageflex train` runner and run-directory evaluator both use
 `sageflex.build_experiment`. The builder resolves one Grain provider from:
 
 - `config.agent_configs`;
-- `config.profile_data`;
+- `config.profile_assignments`;
 - episode length, storage, split, batch-size, and seed settings.
 
 It passes that provider directly to the selected environment without mutating
@@ -281,8 +281,8 @@ import sageflex
 
 config = sageflex.load_config("conf/my_experiment.py")
 with sageflex.build_experiment(config, purpose="evaluation") as runtime:
-    env = runtime.env
-    scenarios = runtime.scenarios
+    env = runtime.environment
+    episode_provider = runtime.episode_provider
 ```
 
 Context exit closes provider resources. A new network-shell constructor must
@@ -303,9 +303,9 @@ class MyEnv(GridEnv):
 
 Do not construct a second provider inside the environment.
 
-`make_env` is deliberately strict: it does not create, select, or close a
+`build_environment` is deliberately strict: it does not create, select, or close a
 provider. Direct environment-only use calls
-`sageflex.make_env(config, mode=..., episode_provider=provider)` and owns that
+`sageflex.build_environment(config, data_split=..., episode_provider=provider)` and owns that
 provider's lifecycle. Prefer the context-managed builder unless a focused
 environment test needs direct control.
 
@@ -374,7 +374,7 @@ reset result and five-value `step_env` result have no compatibility aliases.
 
 ## Compatibility: compose behavior with `EnvLogic`
 
-Existing experiments may keep an immutable `EnvLogic` in `env_kwargs`. The
+Existing experiments may keep an immutable `EnvLogic` in `environment_options`. The
 built-in class methods invoke a bundle function only when that callback differs
 from `DEFAULT_ENV_LOGIC`, so old configs retain their exact behavior without
 hiding the default scientific path. New subclasses may declare `agent_spec`
@@ -595,7 +595,7 @@ compiled-policy boundary than the environment authoring surface:
 - every agent action is a flat vector with the same length and distribution;
 - standard continuous vectors are `float32 Box[-1, 1]`, while standard
   discrete vectors are `int32 MultiDiscrete` bin indices;
-- controllable-device `action_type` and `action_nbins` values must match the
+- controllable-device `action_type` and `discrete_action_bins` values must match the
   environment-wide values;
 - rollouts are synchronous and scan a fixed configured horizon;
 - primal-dual discrete training supports exactly one action component per
@@ -627,7 +627,7 @@ from sageflex.viz.rollouts import collect_rollout
 
 config = sageflex.load_config("conf/my_experiment.py")
 with sageflex.build_experiment(config, purpose="evaluation") as runtime:
-    env = runtime.env
+    env = runtime.environment
 
     def constant_actions(_time_step, _state, key):
         actions = {
@@ -644,7 +644,7 @@ with sageflex.build_experiment(config, purpose="evaluation") as runtime:
         env,
         constant_actions,
         jax.random.PRNGKey(0),
-        data_idx=0,
+        episode_index=0,
         num_steps=4,
         jit=False,
     )
@@ -776,7 +776,7 @@ The Python plan loop is expanded while `step` is traced because the
 environment is a static JIT argument. It is not a per-step Python loop. There
 is no heterogeneous padded tensor, runtime type switch, or implicit subclass
 registry. Devices of the same type with different genuinely static execution
-options, such as `device_safe_clipping` or `nonlinear_eff_mode`, become
+options, such as `device_safe_clipping` or `use_nonlinear_efficiency`, become
 separate exact-size plans. Numeric physical parameters remain batched JAX
 leaves. A passive type
 listed later in the catalog still runs in the passive phase; catalog order is
@@ -804,10 +804,10 @@ class BlockFixedLoad:
         *,
         dt,
         episode_length,
-        capacity_scaler,
+        capacity_scale,
         default_action_type,
     ):
-        del dt, episode_length, capacity_scaler, default_action_type
+        del dt, episode_length, capacity_scale, default_action_type
         return cls(power_kW=float(config["power_kW"]))
 
     def metadata_values(self):
@@ -841,7 +841,7 @@ from sageflex.envs.hems import HEMS
 
 FIXED_LOAD_SPEC = DeviceSpec(
     type_name="fixed_load",
-    block_cls=BlockFixedLoad,
+    block_class=BlockFixedLoad,
     controllable=False,
     state_field=None,
     constraints=(),
@@ -934,7 +934,7 @@ physical action components. The built-in battery, generator, and heat pump
 remain scalar because their present equations each define one control.
 
 The standard transition always keeps float32 `(D,)` arrays named `soc`,
-`indoor_temp`, and `gen_p_prev`, even when the selected catalog omits one of
+`indoor_temp`, and `previous_generator_power`, even when the selected catalog omits one of
 their built-in device types. A new block that reuses one of those state
 semantics needs only the block, its `DeviceSpec`, and the replaced
 `device_specs` tuple. Additional experiment state belongs in `user_state`. A
@@ -952,7 +952,7 @@ Similarly, a static block needs no dataset change. A new profile-backed type
 the source of truth read by `sageflex init-data --config ...` and
 `sageflex verify-data --config ...`. It defines the generated CSV signals,
 units, bounds, and optional static scale. The dataset must declare the matching
-manifest group and columns, `profile_data.assignment["devices"]` must contain
+manifest group and columns, `profile_assignments.assignment["devices"]` must contain
 the same group key, and the source IDs must satisfy the selected assignment
 mode. The resolved plan can
 then contain its static source rows and scales. Its block reads the named values
@@ -994,7 +994,7 @@ PROFILED_LOAD_SCHEMA = ProfileSchema(
 
 PROFILED_LOAD_SPEC = DeviceSpec(
     type_name="profiled_load",
-    block_cls=BlockProfiledLoad,
+    block_class=BlockProfiledLoad,
     controllable=False,
     state_field=None,
     constraints=(),

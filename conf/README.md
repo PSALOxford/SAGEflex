@@ -24,7 +24,7 @@ uv run sageflex train conf/hems/prdl_qmix.py
 ```
 
 Every runnable config starts with its required `data_path`, a subpath below the
-repository `data/` directory. `profile_data` lower in the file contains only
+repository `data/` directory. `profile_assignments` lower in the file contains only
 static source assignments and their seed.
 Configs may deliberately share one verified package: the HEMS examples above
 all use `data/hems`, so initialization and verification happen once.

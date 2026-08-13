@@ -1,7 +1,7 @@
 """IPPO config for 5-agent discrete IEEE13 DistNet batteries."""
 
 from sageflex.envs import DistNetEnv
-from sageflex.envs.distnet_env import EnvParams
+from sageflex.envs.distnet_env import EnvironmentParameters
 
 
 _BATTERIES = [
@@ -21,13 +21,13 @@ config = dict(
     environment=DistNetEnv,
     network_name="ieee13",
     action_type="discrete",
-    action_nbins=5,
+    discrete_action_bins=5,
     seed=42,
     selection_strategy="validation",
     validation_seeds=(101, 202, 303),
     hours=24,
     dt=0.25,  # hours per step = 15 minutes
-    profile_data={
+    profile_assignments={
         # Agent/device/network groups each choose "shared", "unique", or
         # "sample_with_replacement" according to available source IDs.
         "assignment": {
@@ -39,14 +39,14 @@ config = dict(
     },
     learning_rate=3e-4,
     num_parallel_envs=500,
-    num_envstep_per_update=96,
-    num_primal_steps=500,
+    rollout_steps=96,
+    training_updates=500,
     ppo_epochs=80,
     num_minibatches=1,
-    validation_every_chunks=5,
-    validation_prop=2 / 8,
-    test_prop=2 / 8,
-    constraint_coeffs={
+    validation_interval_chunks=5,
+    validation_fraction=2 / 8,
+    test_fraction=2 / 8,
+    constraint_penalties={
         "soc_step": 50.0,
         "soc_end": 50.0,
         "temp_step": 0.0,
@@ -56,40 +56,40 @@ config = dict(
     },
     gamma=0.9999,
     gae_lambda=0.95,
-    clip_eps=0.2,
-    ent_coef=0.002,
-    vf_coef=0.25,
-    max_grad_norm=0.5,
-    init_log_std=0.0,
+    clip_epsilon=0.2,
+    entropy_coefficient=0.002,
+    value_loss_coefficient=0.25,
+    max_gradient_norm=0.5,
+    initial_log_std=0.0,
     activation="tanh",
     hidden_dim=16,
-    anneal_lr=False,
-    env_kwargs={
-        "env_params": EnvParams(
+    anneal_learning_rate=False,
+    environment_options={
+        "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
             distribution_pf_mode="forward",
         ),
     },
     agent_configs=[
         dict(
-            agent_name=f"bat_{idx}",
+            agent_name=f"bat_{battery_index}",
             devices=[
-                dict(type="battery", device_name="battery_main", **bat),
+                dict(type="battery", device_name="battery_main", **battery),
                 dict(
                     type="demand",
                     device_name="demand_main",
                     peak_power_kW=4.0,
-                    net_index=bat["net_index"],
+                    net_index=battery["net_index"],
                 ),
                 dict(
                     type="solar",
                     device_name="solar_main",
                     peak_power_kW=3.0,
-                    net_index=bat["net_index"],
+                    net_index=battery["net_index"],
                 ),
             ],
         )
-        for idx, bat in enumerate(_BATTERIES)
+        for battery_index, battery in enumerate(_BATTERIES)
     ],
 )
 
@@ -98,7 +98,7 @@ config = dict(
 # action_type: "continuous" or "discrete"; this example uses five bins.
 # assignment: "shared", "unique", or "sample_with_replacement" independently
 # for agents, agent-owned devices, and network-owned distribution demand.
-# EnvParams exposes experiment physics such as feeder_base_load_scale and
+# EnvironmentParameters exposes experiment physics such as feeder_base_load_scale and
 # distribution_pf_mode ("forward" or "implicit_bicgstab").
 # Replace _BATTERIES to change agent count, placement, and device ratings.
 # The "ippo" algorithm automatically selects the soft-constraint protocol.

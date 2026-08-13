@@ -14,13 +14,13 @@ from sageflex.algorithms.api import PolicyArtifact
 from sageflex.experiments import artifacts
 from sageflex.experiments.artifacts import (
     CallableProvenance,
-    CheckpointEnvelope,
+    CheckpointRecord,
     DatasetProvenance,
     MetricRecord,
     NormalizationProvenance,
     RunBundle,
     RunnerCounters,
-    ScenarioState,
+    EpisodeScheduleState,
     SeedRecord,
     SourceProvenance,
     append_metric,
@@ -39,7 +39,7 @@ from sageflex.experiments.artifacts import (
     truncate_metrics,
     write_json_document,
 )
-from sageflex.experiments.provenance import runtime_callables
+from sageflex.experiments.provenance import collect_runtime_callables
 from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.utils.config_loader import _load_raw_config
 
@@ -92,7 +92,7 @@ def _source_with_config(config_text: str) -> SourceProvenance:
 def _seeds() -> SeedRecord:
     return SeedRecord(
         training=1,
-        data_split=2,
+        training_episode_order=2,
         evaluation_action=3,
         evaluation_environment=4,
         independent_run=5,
@@ -120,8 +120,8 @@ def _create_bundle(path: Path) -> RunBundle:
 
 def _checkpoint(
     bundle: RunBundle, payload: bytes = b"learner-state"
-) -> CheckpointEnvelope:
-    return CheckpointEnvelope(
+) -> CheckpointRecord:
+    return CheckpointRecord(
         identity=bundle.identity,
         learner_bytes=payload,
         runner=RunnerCounters(
@@ -130,7 +130,7 @@ def _checkpoint(
             chunk_count=3,
             schedules={"learning_rate": 1e-4},
         ),
-        scenario=ScenarioState(
+        episode_schedule=EpisodeScheduleState(
             split="train",
             order=(1, 0),
             cursor=1,
@@ -224,11 +224,11 @@ def test_public_json_writer_is_canonical_atomic_and_finite(tmp_path, monkeypatch
 def test_environment_metadata_document_records_specs_and_certificate():
     import numpy as np
 
-    from sageflex.algorithms.api import EnvMetadata
+    from sageflex.algorithms.api import EnvironmentMetadata
     from sageflex.envs.tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
     from sageflex.envs.types import ArraySpec
 
-    metadata = EnvMetadata(
+    metadata = EnvironmentMetadata(
         environment_name="DistNet-v0",
         network_name="DistributionNetwork",
         agent_names=("home_0",),
@@ -285,7 +285,7 @@ def test_run_identity_excludes_output_tracking_and_storage_controls():
         {
             "seed": 1,
             "learning_rate": 3e-4,
-            "run_root": "runs/a",
+            "runs_directory": "runs/a",
             "run_name": "first",
             "tracking_mode": "disabled",
             "data_storage": "memory",
@@ -298,7 +298,7 @@ def test_run_identity_excludes_output_tracking_and_storage_controls():
         {
             "seed": 1,
             "learning_rate": 3e-4,
-            "run_root": "runs/b",
+            "runs_directory": "runs/b",
             "run_name": "second",
             "tracking_mode": "offline",
             "data_storage": "disk",
@@ -504,7 +504,7 @@ def test_checkpoint_roundtrip_restores_host_fields_and_opaque_learner(tmp_path):
     assert restored.runner.update_count == 12
     assert restored.runner.sample_count == 3_072
     assert restored.runner.chunk_count == 3
-    assert restored.scenario == ScenarioState(
+    assert restored.episode_schedule == EpisodeScheduleState(
         split="train",
         order=(1, 0),
         cursor=1,
@@ -517,10 +517,10 @@ def test_checkpoint_roundtrip_restores_host_fields_and_opaque_learner(tmp_path):
     assert restored.normalization == _normalization()
 
 
-def test_scenario_state_losslessly_roundtrips_provider_snapshot():
-    from sageflex.data.scenario import ScenarioSnapshot
+def test_episode_schedule_state_losslessly_roundtrips_provider_snapshot():
+    from sageflex.data.scenario import EpisodeScheduleSnapshot
 
-    snapshot = ScenarioSnapshot(
+    snapshot = EpisodeScheduleSnapshot(
         split="validation",
         order=(5, 4, 6),
         cursor=2,
@@ -531,7 +531,7 @@ def test_scenario_state_losslessly_roundtrips_provider_snapshot():
         repeat=True,
     )
 
-    state = ScenarioState.from_snapshot(snapshot)
+    state = EpisodeScheduleState.from_snapshot(snapshot)
 
     assert state.to_snapshot() == snapshot
 
@@ -624,7 +624,7 @@ def test_policy_artifact_roundtrip_carries_environment_fingerprint(tmp_path):
     environment = {"name": "hems-v1", "agents": ["home_0", "home_1"]}
     policy = PolicyArtifact(
         algorithm="ippo",
-        payload=b"inference-parameters",
+        parameter_bytes=b"inference-parameters",
         policy_config=_ToyPolicyConfig(hidden_dim=64, activation="tanh"),
     )
     save_policy_artifact(path, policy, environment_metadata=environment)
@@ -826,7 +826,7 @@ def test_source_capture_copies_an_untracked_config_local_callable(
     )
 
     assert source.reconstructable
-    assert source.callables[0].source_path == (
+    assert source.callables[0].config_source_path == (
         f"local_source/{module_name}.py"
     )
     assert local_sources[f"local_source/{module_name}.py"] == helper.read_bytes()
@@ -902,7 +902,7 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     callable_record = source.callables[0]
     assert source.reconstructable
     assert callable_record.reconstructable
-    assert callable_record.source_path == f"local_source/{module_name}.py"
+    assert callable_record.config_source_path == f"local_source/{module_name}.py"
     assert callable_record.source_sha256 == hashlib.sha256(
         b"class ProjectHEMS(HEMS):\n    pass\n"
     ).hexdigest()
@@ -970,20 +970,22 @@ def test_runtime_callables_records_the_environment_resolved_device_specs():
         device_specs=(
             SimpleNamespace(
                 type_name="project_device",
-                block_cls=_RuntimeCustomBlock,
+                block_class=_RuntimeCustomBlock,
             ),
         ),
     )
-    algorithm = SimpleNamespace(
-        build=_RuntimeCustomBlock,
+    algorithm_definition = SimpleNamespace(
+        build_learner=_RuntimeCustomBlock,
         load_policy=_RuntimeCustomBlock,
         decode_policy_config=_RuntimeCustomBlock,
     )
 
-    callables = runtime_callables(
+    callables = collect_runtime_callables(
         SimpleNamespace(
-            env=environment,
-            resolved=SimpleNamespace(algorithm=algorithm),
+            environment=environment,
+            resolved=SimpleNamespace(
+                algorithm_definition=algorithm_definition
+            ),
         )
     )
 
@@ -1036,7 +1038,7 @@ def test_non_reconstructable_source_requires_exact_ordered_reasons():
         name="reward",
         module="conf.local",
         qualified_name="<lambda>",
-        source_path=None,
+        config_source_path=None,
         source_sha256="b" * 64,
         reconstructable=False,
         reason="lambda has no importable name",
