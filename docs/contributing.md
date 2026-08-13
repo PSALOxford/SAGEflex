@@ -196,17 +196,20 @@ uv lock --upgrade
 
 ### Upgrading JAX
 
-JAX releases frequently and Flax must be updated in lockstep — Flax pins tightly
-to specific JAX versions and will silently misbehave or error if the versions are
-mismatched.
+JAX releases frequently, so JAX and Flax compatibility must be verified
+together. Incompatible releases may fail during import, tracing, or compiled
+execution.
 
-`pyproject.toml` pins JAX with a minor-version constraint (e.g. `jax==0.9.*`).
+`pyproject.toml` pins JAX with a minor-version constraint (currently
+`jax==0.11.*`).
 When moving to a new minor version:
 
-1. Update the JAX constraint in `pyproject.toml` (e.g. `jax==0.10.*`).
+1. Update the base, CUDA, and TPU JAX constraints in `pyproject.toml` to the
+   same minor release family.
 2. Check the [Flax changelog](https://github.com/google/flax/blob/main/CHANGELOG.md)
-   for the minimum Flax version that supports the new JAX release, and add an
-   explicit lower-bound pin for Flax (e.g. `flax>=0.10.2`).
+   for a release that supports the new JAX version, then constrain Flax to that
+   compatible minor family. SAGEflex currently uses `flax>=0.12.8,<0.13` with
+   JAX 0.11.
 3. Regenerate the lockfile:
 
    ```shell
