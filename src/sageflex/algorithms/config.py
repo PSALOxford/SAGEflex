@@ -49,8 +49,8 @@ class BaseTrainingConfig:
     num_parallel_envs: int = 0
     """Number of vectorized environment instances executed simultaneously.
 
-    Every training instance contributes one rollout of
-    ``rollout_steps`` steps before the learner update begins.
+    Every training instance contributes
+    ``steps_per_environment_per_update`` steps before the learner update begins.
     """
 
     hours: float = 24.0

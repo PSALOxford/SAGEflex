@@ -56,7 +56,7 @@ must use the current names directly; the loader does not keep silent aliases.
 | environment constructor `mode` | `data_split` |
 | `profile_data` | `profile_assignments` |
 | `action_nbins` | `discrete_action_bins` |
-| `num_envstep_per_update` | `rollout_steps` |
+| `num_envstep_per_update` / `rollout_steps` | `steps_per_environment_per_update` |
 | `num_primal_steps` | `training_updates` |
 | `num_dual_iterations` | `dual_updates` |
 | `primal_steps_per_dual` | `policy_updates_per_dual_update` |

@@ -33,7 +33,7 @@ config = dict(
     # simultaneously for 96 steps; 500 updates collect 3,072,000 rows.
     num_parallel_envs=64,
     total_updates=500,
-    rollout_steps=96,
+    steps_per_environment_per_update=96,
     # Replay optimisation budget after each new collection. This is deliberately
     # separate from the number of newly collected environment transitions.
     gradient_steps_per_update=80,

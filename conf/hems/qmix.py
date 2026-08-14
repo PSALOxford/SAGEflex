@@ -63,7 +63,7 @@ config = dict(
     # One-step TD needs a shorter effective horizon than trajectory-based PPO.
     gamma=0.99,
     num_parallel_envs=128,
-    rollout_steps=96,
+    steps_per_environment_per_update=96,
     training_updates=1000,
     replay_capacity=196_608,
     replay_batch_size=4096,

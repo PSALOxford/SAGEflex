@@ -155,7 +155,7 @@ class _IPPOConfig(BaseTrainingConfig):
     network_name: str = "hems"
     """Environment network to load (e.g. ``"hems"``)."""
 
-    rollout_steps: int = 96
+    steps_per_environment_per_update: int = 96
     """Steps collected per environment before each policy update."""
 
     activation: str = "tanh"
@@ -485,19 +485,26 @@ class IPPOLearner:
                 "config.action_type must match the built environment: "
                 f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
-        if type(config.num_parallel_envs) is not int or config.num_parallel_envs <= 0:
+        if (
+            type(config.num_parallel_envs) is not int
+            or config.num_parallel_envs <= 0
+        ):
             raise ValueError("num_parallel_envs must be a positive integer.")
         if (
-            type(config.rollout_steps) is not int
-            or not 0 < config.rollout_steps <= env.episode_length
+            type(config.steps_per_environment_per_update) is not int
+            or not 0
+            < config.steps_per_environment_per_update
+            <= env.episode_length
         ):
             raise ValueError(
-                "rollout_steps must be a positive integer no larger "
-                "than the environment episode length."
+                "steps_per_environment_per_update must be a positive integer "
+                "no larger than the environment episode length."
             )
         if type(config.ppo_epochs) is not int or config.ppo_epochs <= 0:
             raise ValueError("ppo_epochs must be a positive integer.")
-        rollout_size = config.rollout_steps * config.num_parallel_envs
+        rollout_size = (
+            config.steps_per_environment_per_update * config.num_parallel_envs
+        )
         if (
             type(config.num_minibatches) is not int
             or config.num_minibatches <= 0
@@ -505,7 +512,7 @@ class IPPOLearner:
         ):
             raise ValueError(
                 "num_minibatches must be a positive divisor of "
-                "rollout_steps * num_parallel_envs."
+                "steps_per_environment_per_update * num_parallel_envs."
             )
 
         self.num_agents = len(self.metadata.agent_names)
@@ -563,7 +570,7 @@ class IPPOLearner:
         )
         return_metric = (
             "episode_return_mean"
-            if config.rollout_steps == env.episode_length
+            if config.steps_per_environment_per_update == env.episode_length
             else "rollout_return_mean"
         )
         self.metric_names = (
@@ -905,7 +912,7 @@ class IPPOLearner:
             return next_rollout_state, transition
 
         next_time_indices = episode_next_time_indices(
-            num_steps=int(self.config.rollout_steps),
+            num_steps=int(self.config.steps_per_environment_per_update),
             episode_length=int(self.env.episode_length),
         )
         final_rollout_state, trajectory_batch = jax.lax.scan(
@@ -1219,8 +1226,8 @@ class IPPOLearner:
         per_agent_batch_size = agent_batch[first_group].valid.shape[1]
         if per_agent_batch_size % self.config.num_minibatches != 0:
             raise ValueError(
-                "rollout_steps * num_parallel_envs must be divisible by "
-                "num_minibatches."
+                "steps_per_environment_per_update * num_parallel_envs must be "
+                "divisible by num_minibatches."
             )
         per_agent_minibatch_size = per_agent_batch_size // self.config.num_minibatches
         # All agents share one environment-validity mask, so a shared
@@ -1576,7 +1583,7 @@ def _build_learner(config: _IPPOConfig, env: Any) -> Learner:
     implementation = IPPOLearner(config, env)
     return Learner(
         total_updates=implementation.constraint_schedule.total_updates,
-        rollout_steps=config.rollout_steps,
+        steps_per_environment_per_update=config.steps_per_environment_per_update,
         metric_names=implementation.metric_names,
         initialize=implementation.initialize,
         update=implementation.update,

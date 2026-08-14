@@ -122,7 +122,7 @@ def _learner(total_updates: int = 3) -> Learner:
 
     return Learner(
         total_updates=total_updates,
-        rollout_steps=1,
+        steps_per_environment_per_update=1,
         metric_names=("value",),
         initialize=initialize,
         update=update,

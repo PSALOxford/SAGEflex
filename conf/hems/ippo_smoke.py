@@ -26,7 +26,7 @@ config = dict(
     },
     learning_rate=3e-4,
     num_parallel_envs=1,
-    rollout_steps=4,
+    steps_per_environment_per_update=4,
     training_updates=1,
     ppo_epochs=1,
     num_minibatches=1,

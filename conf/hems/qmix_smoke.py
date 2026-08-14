@@ -25,7 +25,7 @@ config = {
     "hours": 1,
     "dt": 0.25,
     "num_parallel_envs": 1,
-    "rollout_steps": 4,
+    "steps_per_environment_per_update": 4,
     "training_updates": 1,
     "replay_capacity": 4,
     "replay_batch_size": 4,

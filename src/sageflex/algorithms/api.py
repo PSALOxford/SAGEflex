@@ -161,7 +161,7 @@ class Learner:
     """Algorithm-local functions called at explicit experiment boundaries."""
 
     total_updates: int
-    rollout_steps: int
+    steps_per_environment_per_update: int
     metric_names: tuple[str, ...]
     initialize: Callable[[chex.PRNGKey], LearnerState]
     update: Callable[
@@ -177,10 +177,13 @@ class Learner:
         if type(self.total_updates) is not int or self.total_updates <= 0:
             raise ValueError("Learner.total_updates must be a positive integer.")
         if (
-            type(self.rollout_steps) is not int
-            or self.rollout_steps <= 0
+            type(self.steps_per_environment_per_update) is not int
+            or self.steps_per_environment_per_update <= 0
         ):
-            raise ValueError("Learner.rollout_steps must be a positive integer.")
+            raise ValueError(
+                "Learner.steps_per_environment_per_update must be a positive "
+                "integer."
+            )
         if not self.metric_names or len(set(self.metric_names)) != len(
             self.metric_names
         ):

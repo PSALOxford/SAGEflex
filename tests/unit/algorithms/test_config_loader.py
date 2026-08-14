@@ -52,7 +52,7 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
         },
     }
     if algorithm in {"ippo", "prdl-ippo"}:
-        config["rollout_steps"] = 4
+        config["steps_per_environment_per_update"] = 4
     if algorithm == "prdl-ippo":
         config["feasibility_tolerance"] = 1e-3
     return config
@@ -92,7 +92,7 @@ def test_hard_constraint_mode_rejects_fixed_penalties():
 
 def test_ippo_run_config_requires_complete_episode_rollouts():
     soft = _valid_raw_config()
-    soft["rollout_steps"] = 2
+    soft["steps_per_environment_per_update"] = 2
 
     with pytest.raises(ValueError, match="complete episodes"):
         _populate_dataclass(IPPOTrainingConfig, soft)
@@ -196,7 +196,7 @@ def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
     raw["seed"] = 99
     raw["hours"] = 24
     raw["dt"] = 0.25
-    raw["rollout_steps"] = 96
+    raw["steps_per_environment_per_update"] = 96
     raw["num_parallel_envs"] = 7
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
 
@@ -218,6 +218,14 @@ def test_populate_dataclass_requires_explicit_num_parallel_envs():
     with pytest.raises(
         ValueError,
         match="episodes_per_batch was renamed to config.num_parallel_envs",
+    ):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    del raw["episodes_per_batch"]
+    raw["rollout_steps"] = 4
+    with pytest.raises(
+        ValueError,
+        match="rollout_steps was renamed to.*steps_per_environment_per_update",
     ):
         _populate_dataclass(IPPOTrainingConfig, raw)
 
@@ -438,7 +446,7 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
         encoding="utf-8",
     )
     raw = _valid_raw_config("project_actor_critic")
-    raw.pop("rollout_steps", None)
+    raw.pop("steps_per_environment_per_update", None)
     raw.pop("environment")
     config_path = _write_config(
         tmp_path,

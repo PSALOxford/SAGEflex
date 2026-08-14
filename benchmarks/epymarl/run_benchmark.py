@@ -433,7 +433,7 @@ def _sageflex_config(
         ),
         num_parallel_envs=N_ENVS,
         training_updates=n_updates,
-        rollout_steps=N_STEPS,
+        steps_per_environment_per_update=N_STEPS,
         ppo_epochs=PPO_EPOCHS,
         seed=SEED,
         hidden_dim=HIDDEN_DIM,

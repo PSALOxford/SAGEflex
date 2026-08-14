@@ -65,7 +65,7 @@ class TrainingConfig(BaseTrainingConfig):
     constraint_mode: str | None = "soft"
     network_name: str = "hems"
     total_updates: int = 500
-    rollout_steps: int = 96
+    steps_per_environment_per_update: int = 96
     num_parallel_envs: int = 64
     gradient_steps_per_update: int = 80
     hidden_dim: int = 64
@@ -289,7 +289,7 @@ class MADDPGLearner:
     def _validate_config(self):
         positive_ints = (
             "total_updates",
-            "rollout_steps",
+            "steps_per_environment_per_update",
             "gradient_steps_per_update",
             "hidden_dim",
             "replay_capacity",
@@ -302,14 +302,17 @@ class MADDPGLearner:
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer.")
         transitions_per_rollout = (
-            self.config.rollout_steps * self.config.num_parallel_envs
+            self.config.steps_per_environment_per_update
+            * self.config.num_parallel_envs
         )
         if self.config.replay_capacity < transitions_per_rollout:
             raise ValueError(
                 "replay_capacity must hold at least one complete rollout."
             )
-        if self.config.n_step > self.config.rollout_steps:
-            raise ValueError("n_step cannot exceed rollout_steps.")
+        if self.config.n_step > self.config.steps_per_environment_per_update:
+            raise ValueError(
+                "n_step cannot exceed steps_per_environment_per_update."
+            )
         if (
             type(self.config.uniform_warmup_updates) is not int
             or self.config.uniform_warmup_updates < 0
@@ -611,13 +614,13 @@ class MADDPGLearner:
             return next_rollout, transition
 
         indices = episode_next_time_indices(
-            num_steps=self.config.rollout_steps,
+            num_steps=self.config.steps_per_environment_per_update,
             episode_length=self.env.episode_length,
         )
         return jax.lax.scan(step, rollout, indices)
 
     def _n_step_targets(self, trajectory):
-        num_steps = self.config.rollout_steps
+        num_steps = self.config.steps_per_environment_per_update
         rewards = jnp.zeros_like(trajectory.rewards)
         bootstrap_discounts = jnp.ones_like(
             trajectory.discounts, dtype=jnp.float32
@@ -669,7 +672,7 @@ class MADDPGLearner:
 
     def _replay_add(self, replay, trajectory):
         count = (
-            self.config.rollout_steps
+            self.config.steps_per_environment_per_update
             * self.config.num_parallel_envs
         )
         indices = (
@@ -922,7 +925,7 @@ def build_learner(config: TrainingConfig, env: Any) -> Learner:
     implementation = MADDPGLearner(config, env)
     return Learner(
         total_updates=config.total_updates,
-        rollout_steps=config.episode_length,
+        steps_per_environment_per_update=config.episode_length,
         metric_names=implementation.metric_names,
         initialize=implementation.initialize,
         update=implementation.update,

@@ -95,6 +95,12 @@ def _populate_dataclass(
             "config.episodes_per_batch was renamed to "
             "config.num_parallel_envs; use only num_parallel_envs."
         )
+    if "rollout_steps" in raw_config:
+        raise ValueError(
+            "config.rollout_steps was renamed to "
+            "config.steps_per_environment_per_update; use only the explicit "
+            "per-environment, per-update field."
+        )
     unknown_fields = sorted(set(raw_config) - field_names)
     if unknown_fields:
         raise ValueError(f"Unknown config fields: {unknown_fields}")
@@ -167,13 +173,13 @@ def _populate_dataclass(
         )
     if (
         algorithm_definition.capabilities.requires_full_episode_updates
-        and config.rollout_steps != config.episode_length
+        and config.steps_per_environment_per_update != config.episode_length
     ):
         raise ValueError(
             f"Algorithm {config.algorithm!r} requires "
-            "rollout_steps == episode_length: each update fresh-resets "
-            "its scenario, and published training metrics represent complete "
-            "episodes."
+            "steps_per_environment_per_update == episode_length: each update "
+            "fresh-resets its scenario, and published training metrics "
+            "represent complete episodes."
         )
 
     require_data_subpath(config.data_path)

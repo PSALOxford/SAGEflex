@@ -420,7 +420,7 @@ def _run_training_with_verified_config(
                     completed_updates += updates_completed_now
                     sample_count += (
                         updates_completed_now
-                        * learner.rollout_steps
+                        * learner.steps_per_environment_per_update
                         * config.num_parallel_envs
                     )
                     chunk_count += 1

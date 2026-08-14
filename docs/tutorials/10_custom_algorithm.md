@@ -412,7 +412,7 @@ replay_batch_size=256,
 exploration_decay_updates=4,
 ```
 
-Keep `hours=24`, `dt=0.25`, and `rollout_steps=96` unchanged so
+Keep `hours=24`, `dt=0.25`, and `steps_per_environment_per_update=96` unchanged so
 episode semantics remain valid, and keep `n_step=8` if you want the same
 learning equation. This quick configuration is an integration check, not a
 performance result.

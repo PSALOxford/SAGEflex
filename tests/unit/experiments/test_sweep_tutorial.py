@@ -23,7 +23,7 @@ def test_full_tutorial_config_uses_real_episodes_and_local_tracking(monkeypatch)
     config = load_config(str(BASE_CONFIG))
 
     assert config.episode_length == 96
-    assert config.rollout_steps == 96
+    assert config.steps_per_environment_per_update == 96
     assert config.hours == 24.0
     assert config.dt == 0.25
     assert config.environment_options == {}
@@ -42,7 +42,7 @@ def test_ci_tutorial_config_reduces_only_the_training_workload(monkeypatch):
     config = load_config(str(BASE_CONFIG))
 
     assert config.episode_length == 8
-    assert config.rollout_steps == 8
+    assert config.steps_per_environment_per_update == 8
     assert config.hours == 2.0
     assert config.dt == 0.25
     assert config.environment_options == {}

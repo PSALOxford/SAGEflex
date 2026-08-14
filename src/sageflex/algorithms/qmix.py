@@ -102,7 +102,7 @@ class _QMixConfig(BaseTrainingConfig):
     """Neural, exploration, replay, and target-network choices."""
 
     network_name: str = "hems"
-    rollout_steps: int = 96
+    steps_per_environment_per_update: int = 96
     hidden_dim: int = 64
     mixer_embedding_dim: int = 32
     mixer_hypernet_hidden_dim: int = 64
@@ -695,17 +695,19 @@ class QMixLearner:
         ):
             _validate_positive_int(getattr(config, name), name)
         transitions_per_rollout = (
-            config.num_parallel_envs * config.rollout_steps
+            config.num_parallel_envs * config.steps_per_environment_per_update
         )
         if transitions_per_rollout > config.replay_capacity:
             raise ValueError(
                 "replay_capacity must hold one complete rollout: "
-                "num_parallel_envs * rollout_steps."
+                "num_parallel_envs * steps_per_environment_per_update."
             )
         if config.learning_starts > config.replay_capacity:
             raise ValueError("learning_starts must not exceed replay_capacity.")
-        if config.n_step > config.rollout_steps:
-            raise ValueError("n_step must not exceed rollout_steps.")
+        if config.n_step > config.steps_per_environment_per_update:
+            raise ValueError(
+                "n_step must not exceed steps_per_environment_per_update."
+            )
         if config.action_type != "discrete":
             raise ValueError("QMIX requires config.action_type='discrete'.")
         _validate_probability(config.gamma, "gamma")
@@ -1045,7 +1047,7 @@ class QMixLearner:
             return next_rollout, transition
 
         next_indices = episode_next_time_indices(
-            num_steps=self.config.rollout_steps,
+            num_steps=self.config.steps_per_environment_per_update,
             episode_length=self.env.episode_length,
         )
         return jax.lax.scan(step_function, rollout_state, next_indices)
@@ -1437,7 +1439,7 @@ def _build_learner(config: _QMixConfig, env: Any) -> Learner:
     implementation = QMixLearner(config, env)
     return Learner(
         total_updates=implementation.constraint_schedule.total_updates,
-        rollout_steps=config.rollout_steps,
+        steps_per_environment_per_update=config.steps_per_environment_per_update,
         metric_names=implementation.metric_names,
         initialize=implementation.initialize,
         update=implementation.update,

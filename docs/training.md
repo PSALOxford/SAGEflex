@@ -42,10 +42,10 @@ The return dataclass is provisional. The versioned run format is documented in
 ## What one update means
 
 `num_parallel_envs=B` environment instances run simultaneously. Each collects
-`rollout_steps=T` steps, so an update sees `B×T` transitions before
-its algorithm-specific optimization. Increasing `B` increases work per update
-and may improve accelerator utilization; it does not make the same update
-budget scientifically equivalent.
+`steps_per_environment_per_update=T` steps, so an update sees `B×T`
+transitions before its algorithm-specific optimization. Increasing `B`
+increases work per update and may improve accelerator utilization; it does not
+make the same update budget scientifically equivalent.
 
 Current PPO and QMIX definitions require `T == episode_length` because every update
 fresh-resets its scenario. `hours` and `dt` define that horizon exactly. Static

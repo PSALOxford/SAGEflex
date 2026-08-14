@@ -531,7 +531,7 @@ def _sageflex_config(
         num_agents=len(agent_configs),
         num_parallel_envs=n_envs,
         training_updates=n_updates,
-        rollout_steps=n_steps,
+        steps_per_environment_per_update=n_steps,
         ppo_epochs=PPO_EPOCHS,
         seed=SEED,
         hidden_dim=HIDDEN_DIM,

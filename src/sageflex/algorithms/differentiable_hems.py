@@ -442,7 +442,7 @@ def _build_learner(config: TrainingConfig, env: Any) -> Learner:
     implementation = DifferentiableHEMSLearner(config, env)
     return Learner(
         total_updates=config.training_updates,
-        rollout_steps=config.episode_length,
+        steps_per_environment_per_update=config.episode_length,
         metric_names=implementation.metric_names,
         initialize=implementation.initialize,
         update=implementation.update,
