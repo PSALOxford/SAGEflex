@@ -1,8 +1,10 @@
 [project]
 name = "sageflex"
 version = "0.1.0"
-description = "Multi-agent reinforcement learning tool to manage elecric grid flexibility"
+description = "Scaling-up Agents-based Grid-Edge Flexibility with JAX-native multi-agent learning"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 authors = [
     { name = "Yihong Zhou", email = "yihong.zhou@eng.ox.ac.uk" },
     { name = "Dylan Cope", email = "dylan.cope@eng.ox.ac.uk"},
@@ -12,27 +14,26 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "chex==0.1.91",
-    "distrax==0.1.7",
-    "flax",
-    "gymnasium>=1.2.1",
-    "gymnax>=0.0.9",
-    "jax==0.9.*",
+    "flax>=0.12.8,<0.13",
+    "jax==0.11.*",
     "jsonschema>=4.25.1",
     "matplotlib>=3.10.6",
     "optax>=0.2.1",
     "pandas>=2.3.3",
-    "pydantic==2.*",
-    "pandas-stubs>=2.3.3",
+    "platformdirs>=4.3",
+    "rich>=14.0",
     "scipy>=1.16.2",
-    "scipy-stubs>=1.17.1.2",
-    "wandb>=0.22.1",
-    "referencing>=0.37.0",
     "grain>=0.2.16",
 ]
 
+[project.scripts]
+sageflex = "sageflex.cli:main"
+
 [project.optional-dependencies]
-cuda12 = ["jax[cuda12]==0.9.*"]
-tpu = ["jax[tpu]==0.9.*"]
+cuda12 = ["jax[cuda12]==0.11.*"]
+tpu = ["jax[tpu]==0.11.*"]
+tracking = ["wandb>=0.22.1"]
+benchmarks = ["gymnasium>=1.2.1"]
 
 [build-system]
 requires = ["uv_build>=0.8.19,<0.9.0"]
@@ -40,8 +41,14 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "gymnasium>=1.2.1",
+    "pandas-stubs>=2.3.3",
     "pytest>=9.0.2",
     "pytest-cov>=6.0",
+    "scipy-stubs>=1.17.1.2",
+]
+typing = [
+    "basedpyright>=1.39.9,<2",
 ]
 docs = [
     "myst-nb>=1.1",
@@ -68,6 +75,41 @@ exclude_lines = [
 ]
 
 [tool.basedpyright]
+include = [
+    "src/sageflex/algorithms/catalog.py",
+    "src/sageflex/algorithms/config.py",
+    "src/sageflex/algorithms/primal_dual.py",
+    "src/sageflex/algorithms/tools/rollout.py",
+    "src/sageflex/cli.py",
+    "src/sageflex/data/grain_sources.py",
+    "src/sageflex/data/profile_manifest.py",
+    "src/sageflex/data/profile_schema.py",
+    "src/sageflex/data/runner_support.py",
+    "src/sageflex/envs/device_catalog.py",
+    "src/sageflex/envs/networks/copper_plate.py",
+    "src/sageflex/envs/networks/profiles.py",
+    "src/sageflex/envs/tools/grid_runtime.py",
+    "src/sageflex/envs/tools/grid_validation.py",
+    "src/sageflex/envs/tools/hems.py",
+    "src/sageflex/envs/tools/interface.py",
+    "src/sageflex/envs/tools/logic.py",
+    "src/sageflex/envs/tools/numerics.py",
+    "src/sageflex/envs/tools/construction.py",
+    "src/sageflex/envs/types.py",
+    "src/sageflex/errors.py",
+    "src/sageflex/experiments/artifacts.py",
+    "src/sageflex/experiments/example_fleets.py",
+    "src/sageflex/experiments/provenance.py",
+    "src/sageflex/jaxmarl_util/spaces.py",
+    "src/sageflex/networks/precision.py",
+    "src/sageflex/tools/data_terminal.py",
+    "src/sageflex/utils/time.py",
+    "src/sageflex/viz/dispatch.py",
+]
+pythonVersion = "3.12"
+typeCheckingMode = "basic"
+venvPath = "."
+venv = ".venv"
 reportUnannotatedClassAttribute = "none"
 reportUnknownArgumentType = "none"
 reportUnknownVariableType = "none"

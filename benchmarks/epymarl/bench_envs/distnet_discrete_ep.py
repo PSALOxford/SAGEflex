@@ -7,7 +7,7 @@ This is a small CPU/Gymnasium mirror of the SAGEflex DistNet battery setup:
   - 5 discrete battery actions {-1, -0.5, 0, 0.5, 1.0} x max_power
   - Per-device power scales as 80 * 5 / N to keep total flexible load stable
 
-The NumPy power-flow module is imported by file path so the EPyMARL conda
+The NumPy power-flow module is imported by file path so the isolated EPyMARL
 environment does not need JAX or the full sageflex package import side effects.
 """
 from __future__ import annotations
@@ -20,10 +20,17 @@ from pathlib import Path
 import numpy as np
 from gymnasium.envs.registration import register
 
+from fleet_configs import (
+    BENCHMARK_CONSTRAINT_PENALTY,
+    DISTNET_BASE_N_AGENTS,
+    DISTNET_BATTERIES,
+    DISTNET_CAPACITY_SCALE,
+    DISTNET_NET_INDICES,
+)
+
 from .hems_discrete_ep import (
     ACTION_MULTS,
     CHARGE_EFF,
-    DATA_SIZE,
     DEG_COST_COEFF,
     DISCHARGE_EFF,
     DT,
@@ -34,31 +41,31 @@ from .hems_discrete_ep import (
 REPO_ROOT = Path(__file__).resolve().parents[3]
 NETWORK_PF_PATH = REPO_ROOT / "src" / "sageflex" / "networks" / "Network_3ph_pf.py"
 
-DEFAULT_NET_INDICES = [0, 5, 14, 23, 31]
+DEFAULT_NET_INDICES = DISTNET_NET_INDICES
 BASE_LOAD_SCALE = 0.2
-BASE_N_AGENTS = 5
-CAPACITY_SCALER = 80.0
+BASE_N_AGENTS = DISTNET_BASE_N_AGENTS
+CAPACITY_SCALE = DISTNET_CAPACITY_SCALE
 V_MIN = 0.95
 V_MAX = 1.05
 
-_BAT_5 = [
-    dict(capacity=8.0, max_power=3.5, end_soc_target=4.0, solar_scaler=0.8),
-    dict(capacity=9.0, max_power=4.0, end_soc_target=4.5, solar_scaler=1.0),
-    dict(capacity=7.5, max_power=3.2, end_soc_target=3.75, solar_scaler=1.1),
-    dict(capacity=8.5, max_power=3.7, end_soc_target=4.25, solar_scaler=0.9),
-    dict(capacity=10.0, max_power=4.4, end_soc_target=5.0, solar_scaler=1.2),
-]
+_BAT_5 = [dict(battery) for battery in DISTNET_BATTERIES]
 
-_CC = dict(soc_step=50.0, soc_end=50.0, voltage=50.0)
+_CC = {
+    "soc_step": BENCHMARK_CONSTRAINT_PENALTY,
+    "soc_end": BENCHMARK_CONSTRAINT_PENALTY,
+    "voltage": BENCHMARK_CONSTRAINT_PENALTY,
+}
 
 
-def _scale_batteries(bat_params: list[dict], capacity_scaler: float) -> list[dict]:
+def _scale_batteries(
+    battery_parameters: list[dict], capacity_scale: float
+) -> list[dict]:
     scaled = []
-    for bat in bat_params:
-        item = dict(bat)
-        item["capacity"] = float(item["capacity"]) * capacity_scaler
-        item["max_power"] = float(item["max_power"]) * capacity_scaler
-        item["end_soc_target"] = float(item["end_soc_target"]) * capacity_scaler
+    for battery_parameters_for_agent in battery_parameters:
+        item = dict(battery_parameters_for_agent)
+        item["capacity"] = float(item["capacity"]) * capacity_scale
+        item["max_power"] = float(item["max_power"]) * capacity_scale
+        item["end_soc_target"] = float(item["end_soc_target"]) * capacity_scale
         scaled.append(item)
     return scaled
 
@@ -74,8 +81,8 @@ def _tile_net_indices(n_agents: int) -> np.ndarray:
     )
 
 
-def _default_capacity_scaler(n_agents: int) -> float:
-    return CAPACITY_SCALER * BASE_N_AGENTS / max(int(n_agents), 1)
+def _default_capacity_scale(n_agents: int) -> float:
+    return CAPACITY_SCALE * BASE_N_AGENTS / max(int(n_agents), 1)
 
 
 def _load_network_cls():
@@ -105,8 +112,7 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
         v_min: float = V_MIN,
         v_max: float = V_MAX,
         base_load_scale: float = BASE_LOAD_SCALE,
-        capacity_scaler: float | None = None,
-        data_size: int = DATA_SIZE,
+        capacity_scale: float | None = None,
     ):
         self.net_indices = np.asarray(
             net_indices if net_indices is not None else _tile_net_indices(n_agents),
@@ -117,10 +123,10 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
         self.v_min = float(v_min)
         self.v_max = float(v_max)
         self.base_load_scale = float(base_load_scale)
-        self.capacity_scaler = (
-            float(capacity_scaler)
-            if capacity_scaler is not None
-            else _default_capacity_scaler(n_agents)
+        self.capacity_scale = (
+            float(capacity_scale)
+            if capacity_scale is not None
+            else _default_capacity_scale(n_agents)
         )
         self._v_local_pu = np.ones(int(n_agents), dtype=np.float32)
         raw_bat_params = bat_params if bat_params is not None else _tile_batteries(n_agents)
@@ -130,9 +136,8 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
             n_agents=n_agents,
             seed=seed,
             mode=mode,
-            bat_params=_scale_batteries(raw_bat_params, self.capacity_scaler),
+            bat_params=_scale_batteries(raw_bat_params, self.capacity_scale),
             perturb_init=True,
-            data_size=data_size,
         )
 
         network_cls = _load_network_cls()
@@ -248,12 +253,9 @@ class DistNetBatteryEnv(HEMSBatteryEnv):
         return obs_list, rewards.astype(np.float32), terminated, truncated, {}
 
 
-try:
-    _kws = json.loads(os.environ.get("DISTNET_BATTERY_KWARGS_JSON", "{}"))
-except Exception:
-    _kws = {}
-
-try:
-    register(id="DistNetBattery-v0", entry_point=__name__ + ":DistNetBatteryEnv", kwargs=_kws)
-except Exception:
-    pass
+_kws = json.loads(os.environ.get("DISTNET_BATTERY_KWARGS_JSON", "{}"))
+register(
+    id="DistNetBattery-v0",
+    entry_point=__name__ + ":DistNetBatteryEnv",
+    kwargs=_kws,
+)

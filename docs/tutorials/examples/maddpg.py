@@ -1,0 +1,985 @@
+"""Self-contained MADDPG used by the SAGEflex custom-algorithm tutorial."""
+
+from dataclasses import dataclass
+from typing import Any, ClassVar
+
+from flax import linen as nn
+from flax import serialization, struct
+import jax
+import jax.numpy as jnp
+import numpy as np
+import optax
+
+from sageflex.algorithms import (
+    AlgorithmCapabilities,
+    AlgorithmDefinition,
+    BaseTrainingConfig,
+    PolicyEpisodeContext,
+    EnvironmentMetadata,
+    EpisodeBatch,
+    Learner,
+    PolicyArtifact,
+    PolicyDiagnostics,
+    MetricsToTrack,
+    TrainingMetrics,
+    align_constraint_weights,
+    build_environment_metadata,
+    validate_capabilities,
+)
+from sageflex.algorithms.tools import (
+    episode_next_time_indices,
+    select_environment_rows,
+    slice_episode_step,
+)
+
+
+ALGORITHM_NAME = "tutorial_maddpg"
+
+CAPABILITIES = AlgorithmCapabilities(
+    action_types=("continuous",),
+    observation_rank=1,
+    action_rank=1,
+    requires_homogeneous_observations=True,
+    requires_homogeneous_actions=True,
+    constraint_mode="soft",
+    requires_full_episode_updates=True,
+)
+
+METRICS_TO_TRACK = MetricsToTrack(
+    required=(
+        "episode_return_mean",
+        "cost",
+        "normalized_constraint_violation_mean",
+        "actor_loss",
+        "critic_loss",
+        "replay_size",
+    )
+)
+
+
+@dataclass(frozen=True)
+class TrainingConfig(BaseTrainingConfig):
+    """MADDPG choices kept next to the equations that use them."""
+
+    algorithm: str = ALGORITHM_NAME
+    constraint_mode: str | None = "soft"
+    network_name: str = "hems"
+    total_updates: int = 500
+    steps_per_environment_per_update: int = 96
+    num_parallel_envs: int = 64
+    gradient_steps_per_update: int = 80
+    hidden_dim: int = 64
+    actor_learning_rate: float = 3e-4
+    critic_learning_rate: float = 1e-3
+    replay_capacity: int = 262_144
+    replay_batch_size: int = 1024
+    n_step: int = 8
+    uniform_warmup_updates: int = 1
+    exploration_initial_std: float = 0.10
+    exploration_final_std: float = 0.02
+    exploration_decay_updates: int = 200
+    target_tau: float = 0.005
+    gamma: float = 0.9999
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyConfig:
+    hidden_dim: int
+    exploration_std: float
+
+
+class Actor(nn.Module):
+    action_dim: int
+    hidden_dim: int
+
+    @nn.compact
+    def __call__(self, observation):
+        x = nn.tanh(nn.Dense(self.hidden_dim)(observation))
+        x = nn.tanh(nn.Dense(self.hidden_dim)(x))
+        return nn.tanh(nn.Dense(self.action_dim)(x)).astype(jnp.float32)
+
+
+class CentralCritic(nn.Module):
+    hidden_dim: int
+
+    @nn.compact
+    def __call__(self, joint_observation_action):
+        x = nn.relu(nn.Dense(self.hidden_dim)(joint_observation_action))
+        x = nn.relu(nn.Dense(self.hidden_dim)(x))
+        return nn.Dense(1)(x)[..., 0].astype(jnp.float32)
+
+
+@struct.dataclass
+class ReplayState:
+    observations: jax.Array  # float32 (R, A, O)
+    actions: jax.Array  # float32 (R, A, D)
+    rewards: jax.Array  # float32 (R, A)
+    bootstrap_discounts: jax.Array  # float32 (R,)
+    next_observations: jax.Array  # float32 (R, A, O)
+    valid: jax.Array  # bool (R,)
+    position: jax.Array  # int32 scalar
+    size: jax.Array  # int32 scalar
+
+
+@struct.dataclass
+class LearnerState:
+    actor_params: Any
+    critic_params: Any
+    target_actor_params: Any
+    target_critic_params: Any
+    actor_opt_state: Any
+    critic_opt_state: Any
+    replay: ReplayState
+    rng: jax.Array
+    update_count: jax.Array
+
+
+@struct.dataclass
+class RolloutState:
+    env_state: Any
+    observations: jax.Array  # float32 (B, A, O)
+    active: jax.Array  # bool (B,)
+    rng: jax.Array
+
+
+@struct.dataclass
+class Transition:
+    observations: jax.Array  # float32 (B, A, O)
+    actions: jax.Array  # float32 (B, A, D)
+    rewards: jax.Array  # float32 (B, A)
+    discounts: jax.Array  # float32 (B,)
+    next_observations: jax.Array  # float32 (B, A, O)
+    valid: jax.Array  # bool (B,)
+    cost: jax.Array  # float32 (B,)
+    violations: jax.Array  # float32 (B, C)
+
+
+def _stack_parameters(parameters):
+    return jax.tree.map(lambda *leaves: jnp.stack(leaves), *parameters)
+
+
+def _soft_update(target, online, tau):
+    return jax.tree.map(
+        lambda target_leaf, online_leaf: (
+            (jnp.float32(1.0) - tau) * target_leaf + tau * online_leaf
+        ),
+        target,
+        online,
+    )
+
+
+@struct.dataclass
+class MADDPGPolicy:
+    actor_params: Any
+    metadata: EnvironmentMetadata = struct.field(pytree_node=False)
+    hidden_dim: int = struct.field(pytree_node=False)
+    exploration_std: float = struct.field(pytree_node=False)
+    diagnostic_names: ClassVar[tuple[str, ...]] = ("mean_abs_action",)
+
+    def initial_state(self, batch_shape: tuple[int, ...]) -> tuple[()]:
+        del batch_shape
+        return ()
+
+    def prepare_episode(
+        self, policy_state: tuple[()], context: PolicyEpisodeContext
+    ) -> tuple[()]:
+        del context
+        return policy_state
+
+    def reset(
+        self, policy_state: tuple[()], episode_start: jax.Array
+    ) -> tuple[()]:
+        del episode_start
+        return policy_state
+
+    def act(
+        self,
+        policy_state: tuple[()],
+        time_step: Any,
+        key: jax.Array,
+        *,
+        deterministic: bool,
+    ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
+        observations = jnp.stack(
+            tuple(time_step.observations[name] for name in self.metadata.agent_names),
+            axis=-2,
+        )
+        actor = Actor(self.metadata.action_specs[0].shape[0], self.hidden_dim)
+        agent_major_observations = jnp.moveaxis(observations, -2, 0)
+        agent_major_actions = jax.vmap(actor.apply)(
+            self.actor_params, agent_major_observations
+        )
+        actions = jnp.moveaxis(agent_major_actions, 0, -2)
+        if not deterministic:
+            noise = jax.random.normal(key, actions.shape, dtype=jnp.float32)
+            actions = jnp.clip(
+                actions + jnp.float32(self.exploration_std) * noise,
+                -1.0,
+                1.0,
+            )
+        action_dict = {
+            name: actions[..., index, :]
+            for index, name in enumerate(self.metadata.agent_names)
+        }
+        mean_abs = jnp.mean(jnp.abs(actions), axis=-1, keepdims=True)
+        diagnostics = PolicyDiagnostics(
+            agent_diagnostics=jnp.moveaxis(mean_abs, -2, 0)
+        )
+        return action_dict, policy_state, diagnostics
+
+
+class MADDPGLearner:
+    """Networks -> rollout -> replay -> Bellman/actor losses -> update."""
+
+    def __init__(self, config: TrainingConfig, env: Any):
+        self.config = config
+        self.env = env
+        self.metadata = build_environment_metadata(env)
+        validate_capabilities(ALGORITHM_NAME, CAPABILITIES, self.metadata)
+        self.agent_names = self.metadata.agent_names
+        self.num_agents = len(self.agent_names)
+        self.observation_dim = self.metadata.observation_specs[0].shape[0]
+        self.action_dim = self.metadata.action_specs[0].shape[0]
+        self.agent_constraint_names = self.metadata.agent_constraint_names
+        self.global_constraint_names = self.metadata.global_constraint_names
+        self.all_constraint_names = (
+            *self.agent_constraint_names,
+            *self.global_constraint_names,
+        )
+        self.agent_constraint_count = len(self.agent_constraint_names)
+        self.constraint_penalties = jnp.asarray(
+            align_constraint_weights(
+                config.constraint_penalties,
+                self.all_constraint_names,
+                field_name="constraint_penalties",
+            ),
+            dtype=jnp.float32,
+        )
+        self.constraint_denoms = jnp.asarray(
+            [env.agent_constraint_denoms[name] for name in self.agent_constraint_names]
+            + [1.0] * len(self.global_constraint_names),
+            dtype=jnp.float32,
+        )
+        self.metric_names = (
+            "episode_return_mean",
+            "cost",
+            "normalized_constraint_violation_mean",
+            "actor_loss",
+            "critic_loss",
+            "replay_size",
+            "exploration_std",
+            "uniform_warmup",
+            *(f"vio_{name}" for name in self.all_constraint_names),
+        )
+        self.actor = Actor(self.action_dim, config.hidden_dim)
+        self.critic = CentralCritic(config.hidden_dim)
+        self.actor_optimizer = optax.chain(
+            optax.clip_by_global_norm(config.max_gradient_norm),
+            optax.adam(config.actor_learning_rate),
+        )
+        self.critic_optimizer = optax.chain(
+            optax.clip_by_global_norm(config.max_gradient_norm),
+            optax.adam(config.critic_learning_rate),
+        )
+        self.gamma = jnp.float32(config.gamma)
+        self.tau = jnp.float32(config.target_tau)
+        self._validate_config()
+        self._compiled_update = jax.jit(self._update)
+
+    def _validate_config(self):
+        positive_ints = (
+            "total_updates",
+            "steps_per_environment_per_update",
+            "gradient_steps_per_update",
+            "hidden_dim",
+            "replay_capacity",
+            "replay_batch_size",
+            "n_step",
+            "exploration_decay_updates",
+        )
+        for name in positive_ints:
+            value = getattr(self.config, name)
+            if type(value) is not int or value <= 0:
+                raise ValueError(f"{name} must be a positive integer.")
+        transitions_per_rollout = (
+            self.config.steps_per_environment_per_update
+            * self.config.num_parallel_envs
+        )
+        if self.config.replay_capacity < transitions_per_rollout:
+            raise ValueError(
+                "replay_capacity must hold at least one complete rollout."
+            )
+        if self.config.n_step > self.config.steps_per_environment_per_update:
+            raise ValueError(
+                "n_step cannot exceed steps_per_environment_per_update."
+            )
+        if (
+            type(self.config.uniform_warmup_updates) is not int
+            or self.config.uniform_warmup_updates < 0
+        ):
+            raise ValueError(
+                "uniform_warmup_updates must be a non-negative integer."
+            )
+        for name in (
+            "actor_learning_rate",
+            "critic_learning_rate",
+            "target_tau",
+            "max_gradient_norm",
+        ):
+            value = float(getattr(self.config, name))
+            if not np.isfinite(value) or value <= 0.0:
+                raise ValueError(f"{name} must be finite and positive.")
+        if float(self.config.target_tau) > 1.0:
+            raise ValueError("target_tau must be no larger than one.")
+        for name in ("exploration_initial_std", "exploration_final_std"):
+            value = float(getattr(self.config, name))
+            if not np.isfinite(value) or value < 0.0:
+                raise ValueError(f"{name} must be finite and non-negative.")
+        if (
+            self.config.exploration_initial_std
+            < self.config.exploration_final_std
+        ):
+            raise ValueError(
+                "exploration_initial_std must be at least exploration_final_std."
+            )
+
+    def _training_exploration_std(self, update_count):
+        decay_step = jnp.maximum(
+            update_count - self.config.uniform_warmup_updates,
+            jnp.asarray(0, dtype=jnp.int32),
+        )
+        decay_fraction = jnp.minimum(
+            decay_step.astype(jnp.float32)
+            / jnp.float32(self.config.exploration_decay_updates),
+            jnp.float32(1.0),
+        )
+        return (
+            jnp.float32(self.config.exploration_initial_std)
+            + decay_fraction
+            * (
+                jnp.float32(self.config.exploration_final_std)
+                - jnp.float32(self.config.exploration_initial_std)
+            )
+        )
+
+    def _actor_actions(self, params, observations):
+        agent_major_observations = jnp.swapaxes(observations, 0, 1)
+        agent_major_actions = jax.vmap(self.actor.apply)(
+            params, agent_major_observations
+        )
+        return jnp.swapaxes(agent_major_actions, 0, 1)
+
+    def _critic_values(self, params, observations, actions):
+        batch_size = observations.shape[0]
+        critic_input = jnp.concatenate(
+            (
+                observations.reshape(batch_size, -1),
+                actions.reshape(batch_size, -1),
+            ),
+            axis=-1,
+        )
+        return jnp.swapaxes(
+            jax.vmap(lambda p: self.critic.apply(p, critic_input))(params),
+            0,
+            1,
+        )
+
+    def initialize(self, key: jax.Array) -> LearnerState:
+        keys = jax.random.split(key, 2 * self.num_agents + 1)
+        actor_params = _stack_parameters(
+            tuple(
+                self.actor.init(
+                    keys[index],
+                    jnp.zeros((self.observation_dim,), dtype=jnp.float32),
+                )
+                for index in range(self.num_agents)
+            )
+        )
+        critic_input_dim = self.num_agents * (
+            self.observation_dim + self.action_dim
+        )
+        critic_params = _stack_parameters(
+            tuple(
+                self.critic.init(
+                    keys[self.num_agents + index],
+                    jnp.zeros((critic_input_dim,), dtype=jnp.float32),
+                )
+                for index in range(self.num_agents)
+            )
+        )
+        capacity = self.config.replay_capacity
+        replay = ReplayState(
+            observations=jnp.zeros(
+                (capacity, self.num_agents, self.observation_dim),
+                dtype=jnp.float32,
+            ),
+            actions=jnp.zeros(
+                (capacity, self.num_agents, self.action_dim), dtype=jnp.float32
+            ),
+            rewards=jnp.zeros((capacity, self.num_agents), dtype=jnp.float32),
+            bootstrap_discounts=jnp.zeros((capacity,), dtype=jnp.float32),
+            next_observations=jnp.zeros(
+                (capacity, self.num_agents, self.observation_dim),
+                dtype=jnp.float32,
+            ),
+            valid=jnp.zeros((capacity,), dtype=jnp.bool_),
+            position=jnp.asarray(0, dtype=jnp.int32),
+            size=jnp.asarray(0, dtype=jnp.int32),
+        )
+        return LearnerState(
+            actor_params=actor_params,
+            critic_params=critic_params,
+            target_actor_params=actor_params,
+            target_critic_params=critic_params,
+            actor_opt_state=self.actor_optimizer.init(actor_params),
+            critic_opt_state=self.critic_optimizer.init(critic_params),
+            replay=replay,
+            rng=keys[-1],
+            update_count=jnp.asarray(0, dtype=jnp.int32),
+        )
+
+    def _initial_rollout(self, key, episode_batch):
+        next_key, reset_key = jax.random.split(key)
+        reset_keys = jax.random.split(
+            reset_key, self.config.num_parallel_envs
+        )
+        initial_profiles = slice_episode_step(episode_batch, 0)
+        env_state, time_step = jax.vmap(self.env.reset)(
+            reset_keys, initial_profiles
+        )
+        observations = jnp.stack(
+            tuple(time_step.observations[name] for name in self.agent_names),
+            axis=1,
+        )
+        return RolloutState(
+            env_state=env_state,
+            observations=observations,
+            active=jnp.ones(
+                (self.config.num_parallel_envs,), dtype=jnp.bool_
+            ),
+            rng=next_key,
+        )
+
+    def _collect(self, actor_params, rollout, episode_batch, update_count):
+        exploration_std = self._training_exploration_std(update_count)
+        is_uniform_warmup = update_count < self.config.uniform_warmup_updates
+
+        def step(carry, next_time_index):
+            next_key, exploration_key, env_key = jax.random.split(
+                carry.rng, 3
+            )
+            action_shape = (
+                self.config.num_parallel_envs,
+                self.num_agents,
+                self.action_dim,
+            )
+
+            def uniform_actions(_):
+                return jax.random.uniform(
+                    exploration_key,
+                    action_shape,
+                    dtype=jnp.float32,
+                    minval=-1.0,
+                    maxval=1.0,
+                )
+
+            def noisy_policy_actions(_):
+                policy_actions = self._actor_actions(
+                    actor_params, carry.observations
+                )
+                noise = jax.random.normal(
+                    exploration_key, action_shape, dtype=jnp.float32
+                )
+                return jnp.clip(
+                    policy_actions + exploration_std * noise,
+                    -1.0,
+                    1.0,
+                )
+
+            actions = jax.lax.cond(
+                is_uniform_warmup,
+                uniform_actions,
+                noisy_policy_actions,
+                operand=None,
+            )
+            actions = jnp.where(carry.active[:, None, None], actions, 0.0)
+            action_dict = {
+                name: actions[:, index, :]
+                for index, name in enumerate(self.agent_names)
+            }
+            step_keys = jax.random.split(
+                env_key, self.config.num_parallel_envs
+            )
+            next_profiles = slice_episode_step(episode_batch, next_time_index)
+            candidate_state, time_step = jax.vmap(self.env.step)(
+                step_keys,
+                carry.env_state,
+                action_dict,
+                next_profiles,
+            )
+            candidate_observations = jnp.stack(
+                tuple(
+                    time_step.observations[name] for name in self.agent_names
+                ),
+                axis=1,
+            )
+            ended = time_step.terminated | time_step.truncated
+            continuing = carry.active & ~ended
+            next_observations = jnp.where(
+                carry.active[:, None, None],
+                candidate_observations,
+                carry.observations,
+            )
+            base_rewards = jnp.stack(
+                tuple(time_step.rewards[name] for name in self.agent_names),
+                axis=1,
+            )
+            agent_penalties = self.constraint_penalties[
+                : self.agent_constraint_count
+            ]
+            global_penalties = self.constraint_penalties[
+                self.agent_constraint_count :
+            ]
+            constraint_penalty = jnp.zeros_like(
+                time_step.costs.normalised_agent, dtype=jnp.float32
+            )
+            violation_parts = []
+            if self.agent_constraint_names:
+                agent_violations = jnp.stack(
+                    tuple(
+                        jnp.where(
+                            time_step.constraints.agent_applicability[name],
+                            time_step.constraints.normalised_agent_violations[name],
+                            jnp.float32(0.0),
+                        )
+                        for name in self.agent_constraint_names
+                    ),
+                    axis=-1,
+                ).astype(jnp.float32)
+                constraint_penalty = constraint_penalty + jnp.tensordot(
+                    agent_violations, agent_penalties, axes=([-1], [0])
+                )
+                violation_parts.append(jnp.sum(agent_violations, axis=1))
+            if self.global_constraint_names:
+                global_violations = jnp.stack(
+                    tuple(
+                        jnp.where(
+                            time_step.constraints.global_applicability[name],
+                            time_step.constraints.normalised_global_violations[name],
+                            jnp.float32(0.0),
+                        )
+                        for name in self.global_constraint_names
+                    ),
+                    axis=-1,
+                ).astype(jnp.float32)
+                constraint_penalty = constraint_penalty + (
+                    global_violations @ global_penalties
+                )[:, None]
+                violation_parts.append(global_violations)
+            rewards = jax.lax.stop_gradient(
+                base_rewards - constraint_penalty / jnp.float32(1000.0)
+            )
+            violations = (
+                jnp.concatenate(violation_parts, axis=-1)
+                if violation_parts
+                else jnp.zeros((base_rewards.shape[0], 0), dtype=jnp.float32)
+            )
+            rewards = jnp.where(carry.active[:, None], rewards, 0.0)
+            violations = jnp.where(carry.active[:, None], violations, 0.0)
+            discounts = jnp.where(carry.active, time_step.discount, 0.0)
+            cost = jnp.sum(
+                time_step.costs.raw_agent, axis=-1, dtype=jnp.float32
+            ) + jnp.asarray(
+                time_step.costs.raw_global_extra, dtype=jnp.float32
+            )
+            cost = jnp.where(carry.active, cost, 0.0)
+            transition = Transition(
+                observations=carry.observations,
+                actions=actions,
+                rewards=rewards,
+                discounts=discounts,
+                next_observations=next_observations,
+                valid=carry.active,
+                cost=cost,
+                violations=violations,
+            )
+            next_rollout = carry.replace(
+                env_state=select_environment_rows(
+                    carry.active, candidate_state, carry.env_state
+                ),
+                observations=next_observations,
+                active=continuing,
+                rng=next_key,
+            )
+            return next_rollout, transition
+
+        indices = episode_next_time_indices(
+            num_steps=self.config.steps_per_environment_per_update,
+            episode_length=self.env.episode_length,
+        )
+        return jax.lax.scan(step, rollout, indices)
+
+    def _n_step_targets(self, trajectory):
+        num_steps = self.config.steps_per_environment_per_update
+        rewards = jnp.zeros_like(trajectory.rewards)
+        bootstrap_discounts = jnp.ones_like(
+            trajectory.discounts, dtype=jnp.float32
+        )
+        next_observations = trajectory.next_observations
+
+        for offset in range(self.config.n_step):
+            available = (jnp.arange(num_steps) < num_steps - offset)[:, None]
+            if offset == 0:
+                shifted_rewards = trajectory.rewards
+                shifted_discounts = trajectory.discounts
+                shifted_next_observations = trajectory.next_observations
+            else:
+                shifted_rewards = jnp.concatenate(
+                    (
+                        trajectory.rewards[offset:],
+                        jnp.zeros_like(trajectory.rewards[:offset]),
+                    ),
+                    axis=0,
+                )
+                shifted_discounts = jnp.concatenate(
+                    (
+                        trajectory.discounts[offset:],
+                        jnp.zeros_like(trajectory.discounts[:offset]),
+                    ),
+                    axis=0,
+                )
+                shifted_next_observations = jnp.concatenate(
+                    (
+                        trajectory.next_observations[offset:],
+                        jnp.zeros_like(trajectory.next_observations[:offset]),
+                    ),
+                    axis=0,
+                )
+            rewards = rewards + bootstrap_discounts[..., None] * jnp.where(
+                available[..., None], shifted_rewards, jnp.float32(0.0)
+            )
+            next_observations = jnp.where(
+                available[..., None, None],
+                shifted_next_observations,
+                next_observations,
+            )
+            bootstrap_discounts = bootstrap_discounts * jnp.where(
+                available,
+                self.gamma * shifted_discounts,
+                jnp.float32(1.0),
+            )
+        return rewards, bootstrap_discounts, next_observations
+
+    def _replay_add(self, replay, trajectory):
+        count = (
+            self.config.steps_per_environment_per_update
+            * self.config.num_parallel_envs
+        )
+        indices = (
+            replay.position + jnp.arange(count, dtype=jnp.int32)
+        ) % self.config.replay_capacity
+
+        def flatten(values):
+            return values.reshape((count, *values.shape[2:]))
+
+        rewards, bootstrap_discounts, next_observations = self._n_step_targets(
+            trajectory
+        )
+
+        return replay.replace(
+            observations=replay.observations.at[indices].set(
+                flatten(trajectory.observations)
+            ),
+            actions=replay.actions.at[indices].set(flatten(trajectory.actions)),
+            rewards=replay.rewards.at[indices].set(flatten(rewards)),
+            bootstrap_discounts=replay.bootstrap_discounts.at[indices].set(
+                flatten(bootstrap_discounts)
+            ),
+            next_observations=replay.next_observations.at[indices].set(
+                flatten(next_observations)
+            ),
+            valid=replay.valid.at[indices].set(flatten(trajectory.valid)),
+            position=(replay.position + count) % self.config.replay_capacity,
+            size=jnp.minimum(
+                self.config.replay_capacity, replay.size + count
+            ).astype(jnp.int32),
+        )
+
+    def _replay_sample(self, replay, key):
+        indices = jax.random.randint(
+            key,
+            (self.config.replay_batch_size,),
+            0,
+            replay.size,
+        )
+        return ReplayState(
+            observations=replay.observations[indices],
+            actions=replay.actions[indices],
+            rewards=replay.rewards[indices],
+            bootstrap_discounts=replay.bootstrap_discounts[indices],
+            next_observations=replay.next_observations[indices],
+            valid=replay.valid[indices],
+            position=replay.position,
+            size=replay.size,
+        )
+
+    @staticmethod
+    def _masked_mean(values, valid):
+        mask = jnp.broadcast_to(valid[:, None], values.shape)
+        return jnp.sum(jnp.where(mask, values, 0.0)) / jnp.maximum(
+            jnp.sum(mask), 1
+        )
+
+    def _critic_loss(
+        self,
+        critic_params,
+        target_actor_params,
+        target_critic_params,
+        batch,
+    ):
+        next_actions = self._actor_actions(
+            target_actor_params, batch.next_observations
+        )
+        next_q = self._critic_values(
+            target_critic_params, batch.next_observations, next_actions
+        )
+        targets = jax.lax.stop_gradient(
+            batch.rewards
+            + batch.bootstrap_discounts[:, None] * next_q
+        )
+        q_values = self._critic_values(
+            critic_params, batch.observations, batch.actions
+        )
+        return self._masked_mean(jnp.square(q_values - targets), batch.valid)
+
+    def _actor_loss(self, actor_params, critic_params, batch):
+        policy_actions = self._actor_actions(actor_params, batch.observations)
+        other_agent_actions = jax.lax.stop_gradient(policy_actions)
+        losses = []
+        for agent_index in range(self.num_agents):
+            # Q_i sees every current actor. Only mu_i receives this gradient.
+            joint_actions = other_agent_actions.at[:, agent_index, :].set(
+                policy_actions[:, agent_index, :]
+            )
+            q_values = self._critic_values(
+                critic_params, batch.observations, joint_actions
+            )[:, agent_index]
+            numerator = jnp.sum(jnp.where(batch.valid, q_values, 0.0))
+            losses.append(-numerator / jnp.maximum(jnp.sum(batch.valid), 1))
+        return jnp.mean(jnp.stack(losses), dtype=jnp.float32)
+
+    def _optimise_replay(self, state, replay, key):
+        def gradient_step(carry, _):
+            (
+                actor_params,
+                critic_params,
+                target_actor_params,
+                target_critic_params,
+                actor_opt_state,
+                critic_opt_state,
+                rng,
+            ) = carry
+            next_rng, sample_key = jax.random.split(rng)
+            batch = self._replay_sample(replay, sample_key)
+
+            critic_loss, critic_grads = jax.value_and_grad(self._critic_loss)(
+                critic_params,
+                target_actor_params,
+                target_critic_params,
+                batch,
+            )
+            critic_updates, critic_opt_state = self.critic_optimizer.update(
+                critic_grads, critic_opt_state, critic_params
+            )
+            critic_params = optax.apply_updates(
+                critic_params, critic_updates
+            )
+
+            actor_loss, actor_grads = jax.value_and_grad(self._actor_loss)(
+                actor_params, critic_params, batch
+            )
+            actor_updates, actor_opt_state = self.actor_optimizer.update(
+                actor_grads, actor_opt_state, actor_params
+            )
+            actor_params = optax.apply_updates(actor_params, actor_updates)
+
+            target_actor_params = _soft_update(
+                target_actor_params, actor_params, self.tau
+            )
+            target_critic_params = _soft_update(
+                target_critic_params, critic_params, self.tau
+            )
+            next_carry = (
+                actor_params,
+                critic_params,
+                target_actor_params,
+                target_critic_params,
+                actor_opt_state,
+                critic_opt_state,
+                next_rng,
+            )
+            return next_carry, jnp.stack((actor_loss, critic_loss))
+
+        initial = (
+            state.actor_params,
+            state.critic_params,
+            state.target_actor_params,
+            state.target_critic_params,
+            state.actor_opt_state,
+            state.critic_opt_state,
+            key,
+        )
+        return jax.lax.scan(
+            gradient_step,
+            initial,
+            xs=None,
+            length=self.config.gradient_steps_per_update,
+        )
+
+    def _update(self, state, episode_batch):
+        rollout_key, optimisation_key = jax.random.split(state.rng)
+        rollout = self._initial_rollout(rollout_key, episode_batch)
+        _, trajectory = self._collect(
+            state.actor_params,
+            rollout,
+            episode_batch,
+            state.update_count,
+        )
+        replay = self._replay_add(state.replay, trajectory)
+        optimised, losses = self._optimise_replay(
+            state, replay, optimisation_key
+        )
+        (
+            actor_params,
+            critic_params,
+            target_actor_params,
+            target_critic_params,
+            actor_opt_state,
+            critic_opt_state,
+            next_key,
+        ) = optimised
+        actor_loss, critic_loss = jnp.mean(losses, axis=0)
+
+        valid = trajectory.valid.astype(jnp.float32)
+        episode_return = jnp.sum(
+            trajectory.rewards * valid[..., None], dtype=jnp.float32
+        ) / (self.config.num_parallel_envs * self.num_agents)
+        cost = jnp.sum(
+            trajectory.cost * valid, dtype=jnp.float32
+        ) / self.config.num_parallel_envs
+        mean_violations = jnp.mean(
+            jnp.sum(trajectory.violations, axis=0), axis=0
+        ) / self.constraint_denoms
+        metrics = jnp.stack(
+            (
+                episode_return,
+                cost,
+                jnp.sum(mean_violations),
+                actor_loss,
+                critic_loss,
+                replay.size.astype(jnp.float32),
+                self._training_exploration_std(state.update_count),
+                (state.update_count < self.config.uniform_warmup_updates).astype(
+                    jnp.float32
+                ),
+                *mean_violations,
+            )
+        ).astype(jnp.float32)
+        return state.replace(
+            actor_params=actor_params,
+            critic_params=critic_params,
+            target_actor_params=target_actor_params,
+            target_critic_params=target_critic_params,
+            actor_opt_state=actor_opt_state,
+            critic_opt_state=critic_opt_state,
+            replay=replay,
+            rng=next_key,
+            update_count=state.update_count + jnp.asarray(1, dtype=jnp.int32),
+        ), TrainingMetrics(metric_values=metrics)
+
+    def update(self, state, episode_batch):
+        return self._compiled_update(state, episode_batch)
+
+    def build_policy(self, state):
+        return MADDPGPolicy(
+            state.actor_params,
+            self.metadata,
+            self.config.hidden_dim,
+            self.config.exploration_final_std,
+        )
+
+    def export_policy(self, state, metadata):
+        if metadata != self.metadata:
+            raise ValueError("Policy metadata must match the learner environment.")
+        return PolicyArtifact(
+            algorithm=ALGORITHM_NAME,
+            parameter_bytes=serialization.to_bytes(state.actor_params),
+            policy_config=PolicyConfig(
+                hidden_dim=self.config.hidden_dim,
+                exploration_std=self.config.exploration_final_std,
+            ),
+        )
+
+
+def build_learner(config: TrainingConfig, env: Any) -> Learner:
+    implementation = MADDPGLearner(config, env)
+    return Learner(
+        total_updates=config.total_updates,
+        steps_per_environment_per_update=config.episode_length,
+        metric_names=implementation.metric_names,
+        initialize=implementation.initialize,
+        update=implementation.update,
+        build_policy=implementation.build_policy,
+        export_policy=implementation.export_policy,
+        serialize_state=serialization.to_bytes,
+        restore_state=serialization.from_bytes,
+    )
+
+
+def _actor_template(metadata: EnvironmentMetadata, policy_config: PolicyConfig):
+    actor = Actor(metadata.action_specs[0].shape[0], policy_config.hidden_dim)
+    keys = jax.random.split(jax.random.PRNGKey(0), len(metadata.agent_names))
+    return _stack_parameters(
+        tuple(
+            actor.init(
+                key,
+                jnp.zeros(metadata.observation_specs[index].shape, dtype=jnp.float32),
+            )
+            for index, key in enumerate(keys)
+        )
+    )
+
+
+def load_policy(artifact: PolicyArtifact, metadata: EnvironmentMetadata) -> MADDPGPolicy:
+    validate_capabilities(ALGORITHM_NAME, CAPABILITIES, metadata)
+    if artifact.algorithm != ALGORITHM_NAME:
+        raise ValueError(f"Expected algorithm={ALGORITHM_NAME!r}.")
+    if not isinstance(artifact.policy_config, PolicyConfig):
+        raise TypeError("Expected a MADDPG PolicyConfig artifact.")
+    actor_params = serialization.from_bytes(
+        _actor_template(metadata, artifact.policy_config), artifact.parameter_bytes
+    )
+    return MADDPGPolicy(
+        actor_params,
+        metadata,
+        artifact.policy_config.hidden_dim,
+        artifact.policy_config.exploration_std,
+    )
+
+
+def decode_policy_config(type_name: str, fields: dict[str, Any]) -> PolicyConfig:
+    expected = f"{PolicyConfig.__module__}:{PolicyConfig.__qualname__}"
+    if type_name != expected:
+        raise ValueError(f"Expected policy config type {expected!r}.")
+    return PolicyConfig(**fields)
+
+
+MADDPG_DEFINITION = AlgorithmDefinition(
+    name=ALGORITHM_NAME,
+    config_class=TrainingConfig,
+    capabilities=CAPABILITIES,
+    build_learner=build_learner,
+    load_policy=load_policy,
+    decode_policy_config=decode_policy_config,
+    metrics_to_track=METRICS_TO_TRACK,
+)

@@ -14,14 +14,23 @@ import time
 from pathlib import Path
 
 import matplotlib.pyplot as plt
+import jax
+import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 
-from sageflex.algorithms.primal_dual_marl import MARLTrainer, TrainingConfig
+from sageflex import build_environment
+from sageflex.algorithms.mappo import (
+    PRDL_MAPPO_DEFINITION,
+    PrimalDualTrainingConfig as TrainingConfig,
+)
+from sageflex.data.providers import BaseEpisodeProvider
+from sageflex.data.runner_support import build_episode_provider
+from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-BASE_CONFIG_PATH = REPO_ROOT / "conf" / "primal_dual_mappo_het_trans_distnet.py"
+BASE_CONFIG_PATH = REPO_ROOT / "conf" / "trans_distnet" / "prdl_mappo.py"
 
 
 def load_base_config() -> dict:
@@ -39,12 +48,11 @@ def load_base_config() -> dict:
 BASE_CONFIG = load_base_config()
 
 
-BASE_ENV_PARAMS = BASE_CONFIG["env_kwargs"]["env_params"]
-BASE_TEST_DAYS = int(round(BASE_CONFIG["data_size"] * BASE_CONFIG["test_prop"]))
+BASE_ENV_PARAMS = BASE_CONFIG["environment_options"]["environment_parameters"]
 BASE_LINE_MVA_LIMIT = float(BASE_ENV_PARAMS.transmission_line_mva_limit)
 BASE_TRANSMISSION_V_MIN = float(BASE_ENV_PARAMS.transmission_v_min)
 BASE_TRANSMISSION_V_MAX = float(BASE_ENV_PARAMS.transmission_v_max)
-BASE_TRANSMISSION_POWER_SCALE = BASE_CONFIG["env_kwargs"].get(
+BASE_TRANSMISSION_POWER_SCALE = BASE_CONFIG["environment_options"].get(
     "transmission_power_scale"
 )
 NETWORK_CONSTRAINT_NAMES = (
@@ -60,32 +68,26 @@ def parse_args():
     )
     parser.add_argument("--seed", type=int, default=BASE_CONFIG["seed"])
     parser.add_argument(
-        "--data-size",
-        type=int,
-        default=BASE_CONFIG["data_size"],
-        help="Number of profile episodes; defaults to the TransDistNet train config.",
-    )
-    parser.add_argument(
-        "--test-days",
-        type=int,
-        default=BASE_TEST_DAYS,
-        help="Number of held-out profile episodes for the train/test split.",
+        "--test-prop",
+        type=float,
+        default=BASE_CONFIG["test_fraction"],
+        help="Fraction of CSV episodes held out for testing.",
     )
     parser.add_argument(
         "--batch-size",
         type=int,
-        default=BASE_CONFIG["batch_size"],
+        default=BASE_CONFIG["num_parallel_envs"],
         help="Number of parallel rollout episodes per primal update.",
     )
     parser.add_argument(
         "--num-dual-iterations",
         type=int,
-        default=BASE_CONFIG["num_dual_iterations"],
+        default=BASE_CONFIG["dual_updates"],
     )
     parser.add_argument(
         "--primal-steps-per-dual",
         type=int,
-        default=BASE_CONFIG["primal_steps_per_dual"],
+        default=BASE_CONFIG["policy_updates_per_dual_update"],
     )
     parser.add_argument("--ppo-epochs", type=int, default=BASE_CONFIG["ppo_epochs"])
     parser.add_argument("--print-every", type=int, default=BASE_CONFIG["print_every"])
@@ -94,7 +96,7 @@ def parse_args():
         type=float,
         default=BASE_CONFIG["learning_rate"],
     )
-    parser.add_argument("--ent-coef", type=float, default=BASE_CONFIG["ent_coef"])
+    parser.add_argument("--ent-coef", type=float, default=BASE_CONFIG["entropy_coefficient"])
     parser.add_argument("--line-mva-limit", type=float, default=BASE_LINE_MVA_LIMIT)
     parser.add_argument(
         "--transmission-v-min",
@@ -132,55 +134,118 @@ def training_config_from_dict(raw_config: dict) -> TrainingConfig:
     return config
 
 
-def make_config(args, constraint_lrs: dict[str, float]) -> TrainingConfig:
+def make_config(args, dual_learning_rates: dict[str, float]) -> TrainingConfig:
     raw_config = deepcopy(BASE_CONFIG)
-    env_kwargs = deepcopy(raw_config["env_kwargs"])
-    env_kwargs["env_params"] = env_kwargs["env_params"].replace(
+    environment_options = deepcopy(raw_config["environment_options"])
+    environment_options["environment_parameters"] = environment_options["environment_parameters"].replace(
         transmission_v_min=args.transmission_v_min,
         transmission_v_max=args.transmission_v_max,
         transmission_line_mva_limit=args.line_mva_limit,
     )
     if args.transmission_power_scale is not None:
-        env_kwargs["transmission_power_scale"] = args.transmission_power_scale
+        environment_options["transmission_power_scale"] = args.transmission_power_scale
     raw_config.update(
         seed=args.seed,
-        data_size=args.data_size,
-        test_prop=args.test_days / args.data_size,
-        batch_size=args.batch_size,
-        num_dual_iterations=args.num_dual_iterations,
-        primal_steps_per_dual=args.primal_steps_per_dual,
+        test_fraction=args.test_fraction,
+        num_parallel_envs=args.batch_size,
+        dual_updates=args.dual_updates,
+        policy_updates_per_dual_update=args.policy_updates_per_dual_update,
         ppo_epochs=args.ppo_epochs,
         print_every=args.print_every,
         learning_rate=args.learning_rate,
-        ent_coef=args.ent_coef,
-        constraint_lrs=constraint_lrs,
-        env_kwargs=env_kwargs,
+        entropy_coefficient=args.entropy_coefficient,
+        dual_learning_rates=dual_learning_rates,
+        environment_options=environment_options,
     )
     return training_config_from_dict(raw_config)
 
 
-def disable_network_constraint_lrs(constraint_lrs: dict[str, float]) -> dict[str, float]:
-    updated = dict(constraint_lrs)
+def disable_network_dual_learning_rates(dual_learning_rates: dict[str, float]) -> dict[str, float]:
+    updated = dict(dual_learning_rates)
     for name in NETWORK_CONSTRAINT_NAMES:
         updated[name] = 0.0
     return updated
 
 
+def train_with_entry(
+    config: TrainingConfig,
+    provider: BaseEpisodeProvider,
+) -> dict[str, np.ndarray]:
+    """Run the algorithm boundary while keeping all update metrics on device."""
+    provider.set_split("train")
+    env = build_environment(config, data_split="train")
+    learner = PRDL_MAPPO_DEFINITION.build_learner(config, env)
+    learner_state = learner.initialize(jax.random.PRNGKey(config.seed))
+    episode_iterator = iter(provider)
+
+    # Compile without advancing the scientific learner state.
+    _, warmup_metrics = learner.update(
+        learner_state,
+        next(episode_iterator),
+    )
+    jax.block_until_ready(warmup_metrics)
+
+    metric_rows = []
+    for update_index in range(learner.total_updates):
+        learner_state, metrics = learner.update(
+            learner_state,
+            next(episode_iterator),
+        )
+        metric_rows.append(metrics.metric_values)  # float32 (M,)
+        if (
+            update_index == 0
+            or (update_index + 1) % learner.print_every == 0
+            or update_index + 1 == learner.total_updates
+        ):
+            values = " | ".join(
+                f"{name}={float(metrics.metric_values[index]):.4f}"
+                for index, name in enumerate(learner.metric_names)
+            )
+            print(f"  step={update_index} | {values}")
+
+    # float32 (U, M): one reduced row per completed learner update.
+    metric_matrix = jnp.stack(metric_rows, axis=0)
+    host_metrics = np.asarray(jax.device_get(metric_matrix), dtype=np.float32)
+    return {
+        name: host_metrics[:, metric_index]
+        for metric_index, name in enumerate(learner.metric_names)
+    }
+
+
 def run_training(args) -> pd.DataFrame:
     runs = {
-        "network_constraints_off": disable_network_constraint_lrs(
-            BASE_CONFIG["constraint_lrs"]
+        "network_constraints_off": disable_network_dual_learning_rates(
+            BASE_CONFIG["dual_learning_rates"]
         ),
-        "network_constraints_on": dict(BASE_CONFIG["constraint_lrs"]),
+        "network_constraints_on": dict(BASE_CONFIG["dual_learning_rates"]),
     }
     frames = []
 
-    for run_name, constraint_lrs in runs.items():
+    for run_name, dual_learning_rates in runs.items():
         print(f"\n=== {run_name} ===")
-        trainer = MARLTrainer(make_config(args, constraint_lrs))
-        start = time.time()
-        _, history = trainer.train()
-        elapsed = time.time() - start
+        config = make_config(args, dual_learning_rates)
+        provider = build_episode_provider(
+            agent_configs=config.agent_configs,
+            profile_requirements=build_profile_requirements(
+                config.agent_configs,
+                DEVICE_SPECS,
+            ),
+            profile_assignments=config.profile_assignments,
+            episode_length=config.episode_length,
+            num_parallel_envs=config.num_parallel_envs,
+            test_fraction=config.test_fraction,
+            validation_fraction=config.validation_fraction,
+            seed=config.seed,
+            purpose="training",
+            data_storage=config.data_storage,
+        )
+        config.episode_provider = provider
+        try:
+            start = time.time()
+            history = train_with_entry(config, provider)
+            elapsed = time.time() - start
+        finally:
+            provider.close()
 
         df = pd.DataFrame({k: np.asarray(v, dtype=float) for k, v in history.items()})
         df.insert(0, "step", np.arange(1, len(df) + 1))

@@ -1,80 +1,202 @@
-from flax import struct
-import jax.numpy as jnp
+"""Typed device physics blocks used by grid environment execution."""
+
+from dataclasses import dataclass
+from typing import Any, Mapping, Self
+
 import chex
+from flax import struct
 import jax
-from pathlib import Path
-from importlib.resources import files
+import jax.numpy as jnp
+import numpy as np
 
 from ..jaxmarl_util.spaces import Box, Discrete
-from ..networks.Network_3ph_pf_jax import Network_3ph_jax
-from ..networks.transmission_nr_sparse import (
-    TransmissionNRSparse,
-    _resolve_case_bus_idx,
-    make_pv_connection_case,
+from .tools.device_builders import (
+    _float32_product_upper_bound,
+    _generator_maximum_fuel_cost,
+    build_battery,
+    build_demand,
+    build_generator,
+    build_heat_pump,
+    build_solar,
 )
+from .types import EnvState
 
-# =============================================================================
-# Helper Struct for Clean Interface
-# =============================================================================
+@dataclass(frozen=True, slots=True)
+class ConstraintNumericBounds:
+    """Maximum non-negative violation for one named device constraint."""
+
+    name: str
+    raw_violation_max: np.float32
+    normalised_violation_max: np.float32
 
 
-@struct.dataclass
-class State:
-    episode_batch_idx: int
-    t: int
-    step_count: int
-    soc: jnp.ndarray
-    indoor_temp: jnp.ndarray
-    gen_p_prev: jnp.ndarray
-    outdoor_temp: jnp.ndarray
-    substation_power: jnp.ndarray
-    demand: jnp.ndarray
-    solar: jnp.ndarray
-    p_imp: jnp.ndarray
-    p_exp: jnp.ndarray
-    init_soc: jnp.ndarray
-    init_indoor_temp: jnp.ndarray
-    episode_length: int
-    soc_t_penalty_coeff: chex.Numeric = 0.01
-    soc_end_penalty_coeff: chex.Numeric = 0.5
-    ramp_penalty_coeff: chex.Numeric = 1.0
-    temp_t_penalty_coeff: chex.Numeric = 1.0
-    overflow_penalty_coeff: float = 0.0
+@dataclass(frozen=True, slots=True)
+class DeviceNumericBounds:
+    """Conservative one-step bounds for one configured device.
+
+    ``net_load_abs_kW`` bounds ``abs(net_load_contrib)``.
+    ``local_cost_abs`` bounds ``abs(raw_cost)`` after applying ``dt`` and uses
+    the same monetary unit as agent tariff accounting. ``constraints`` gives
+    the largest possible ``relu(margin)`` in the exact ``DeviceSpec`` order.
+    Every value is an exact float32 host scalar covering every valid state,
+    action, and profile value.
+    """
+
+    net_load_abs_kW: np.float32
+    local_cost_abs: np.float32
+    constraints: tuple[ConstraintNumericBounds, ...]
+
 
 @struct.dataclass
 class BlockStepResult:
-    """Standardized output from any agent's step function."""
-    next_phys_state: tuple[chex.Array, chex.Array, chex.Array] | chex.Array  # The new physical state value (e.g. SoC or Gen_P)
-    reward: chex.Array               # The calculated local reward
-    net_load_contrib: chex.Numeric = 0.0      # The power contribution to net load (+Cons, -Gen)
+    """Physical device outputs consumed by environment accounting."""
+    # Scalar or typed next state selected by the device specification.
+    next_phys_state: tuple[chex.Array, chex.Array, chex.Array] | chex.Array
+    # Import-positive scalar contribution in kW.
+    net_load_contrib: chex.Numeric = 0.0
     actual_power: chex.Numeric = 0.0
-    # Raw Violations (physical units) and Normalised Violations (dimensionless, ∈ [0,1])
     raw_cost: chex.Numeric = 0.0
-    raw_soc_vio: chex.Numeric = 0.0               # Step SoC violation (physical: kWh)
-    raw_end_soc_vio: chex.Numeric = 0.0           # End-of-episode SoC violation (physical: kWh)
-    raw_voltage_vio: chex.Numeric = 0.0               # Network voltage violation (physical: pu)
-    raw_substation_power_vio: chex.Numeric = 0.0      # Substation capacity violation (physical: kW)
-    raw_temp_vio: chex.Numeric = 0.0                  # Heat-pump comfort violation (physical: degC)
-    raw_end_temp_vio: chex.Numeric = 0.0          # Heat-pump terminal comfort violation (physical: degC)
-    raw_ramp_vio: chex.Numeric = 0.0              # Generator ramp-tracking violation (physical: kW)
-    normalised_soc_vio: chex.Numeric = 0.0        # Step SoC violation (normalised)
-    normalised_end_soc_vio: chex.Numeric = 0.0    # End-of-episode SoC violation (normalised)
-    normalised_voltage_vio: chex.Numeric = 0.0        # Network voltage violation (normalised)
-    normalised_substation_power_vio: chex.Numeric = 0.0  # Substation capacity violation (normalised)
-    normalised_temp_vio: chex.Numeric = 0.0       # Heat-pump comfort violation (normalised)
-    normalised_end_temp_vio: chex.Numeric = 0.0   # Heat-pump terminal comfort violation (normalised)
-    normalised_ramp_vio: chex.Numeric = 0.0       # Generator ramp-tracking violation (normalised)
-    slack_p_kw: chex.Numeric = 0.0
+    # Signed physical margins use one convention: positive means violated.
+    raw_soc_margin: chex.Numeric = 0.0
+    raw_end_soc_margin: chex.Numeric = 0.0
+    raw_temp_margin: chex.Numeric = 0.0
+    raw_end_temp_margin: chex.Numeric = 0.0
+    raw_ramp_margin: chex.Numeric = 0.0
+    normalised_soc_margin: chex.Numeric = 0.0
+    normalised_end_soc_margin: chex.Numeric = 0.0
+    normalised_temp_margin: chex.Numeric = 0.0
+    normalised_end_temp_margin: chex.Numeric = 0.0
+    normalised_ramp_margin: chex.Numeric = 0.0
+
+
+def _combine_two_sided_margin(
+    first_margin: chex.Array,
+    second_margin: chex.Array,
+) -> chex.Array:
+    """Combine lower/upper margins while preserving simultaneous violation."""
+    violation = jax.nn.relu(first_margin) + jax.nn.relu(second_margin)
+    return jnp.where(
+        violation > 0.0,
+        violation,
+        jnp.maximum(first_margin, second_margin),
+    )
+
+@dataclass(frozen=True, slots=True)
+class BlockNonControllableDemand:
+    """Stateless demand block with positive net-load convention."""
+
+    peak_power_kW: np.float32
+
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scale: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build one validated device from researcher configuration."""
+        return build_demand(
+            cls,
+            config,
+            dt=dt,
+            episode_length=episode_length,
+            capacity_scale=capacity_scale,
+            default_action_type=default_action_type,
+        )
+
+    @staticmethod
+    def metadata_values() -> tuple[float, float, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return 0.0, 0.0, 0.0, 1.0
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        """Bound the scaled unitless demand profile by its configured peak."""
+        return DeviceNumericBounds(
+            net_load_abs_kW=self.peak_power_kW,
+            local_cost_abs=np.float32(0.0),
+            constraints=(),
+        )
+
+    @staticmethod
+    def step_batch(
+        blocks: tuple["BlockNonControllableDemand", ...],
+        global_state: EnvState,
+        device_indices: chex.Array,
+        profile_values: Mapping[str, chex.Array],
+    ) -> jnp.ndarray:
+        """Return positive demand contributions as float32 shape ``(N,)``."""
+        del blocks, global_state, device_indices
+        return jnp.asarray(profile_values["demand"], dtype=jnp.float32)
+
+
+@dataclass(frozen=True, slots=True)
+class BlockNonControllableSolar:
+    """Stateless solar block with negative net-load convention."""
+
+    peak_power_kW: np.float32
+
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scale: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build one validated device from researcher configuration."""
+        return build_solar(
+            cls,
+            config,
+            dt=dt,
+            episode_length=episode_length,
+            capacity_scale=capacity_scale,
+            default_action_type=default_action_type,
+        )
+
+    @staticmethod
+    def metadata_values() -> tuple[float, float, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return 0.0, 0.0, 0.0, 1.0
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        """Bound the scaled unitless solar profile by its configured peak."""
+        return DeviceNumericBounds(
+            net_load_abs_kW=self.peak_power_kW,
+            local_cost_abs=np.float32(0.0),
+            constraints=(),
+        )
+
+    @staticmethod
+    def step_batch(
+        blocks: tuple["BlockNonControllableSolar", ...],
+        global_state: EnvState,
+        device_indices: chex.Array,
+        profile_values: Mapping[str, chex.Array],
+    ) -> jnp.ndarray:
+        """Return negative solar contributions as float32 shape ``(N,)``."""
+        del blocks, global_state, device_indices
+        return -jnp.asarray(profile_values["solar"], dtype=jnp.float32)
+
 
 # =============================================================================
 # Battery Block
 # =============================================================================
-def interpretable_efficiency_curve(x: chex.Array, eta_1: float, eta_0: float, k: float) -> chex.Array:
+def interpretable_efficiency_curve(
+    x: chex.Array,
+    eta_1: float,
+    eta_0: float,
+    k: float,
+) -> chex.Array:
     """
     Args:
         x: normalized power in [-1, 1]
-        eta_1: actual efficiency at full load (|x| = 1)
-        eta_0: actual efficiency close to zero power (|x| → 0)
+        eta_1: actual efficiency at full load (absolute x equals 1)
+        eta_0: actual efficiency close to zero power (absolute x approaches 0)
         k: decay-shape parameter; larger k keeps efficiency high over a wider range
 
     Returns:
@@ -84,29 +206,49 @@ def interpretable_efficiency_curve(x: chex.Array, eta_1: float, eta_0: float, k:
     x_abs = jnp.abs(x)
 
     # Apply the closed-form curve so x=1 maps to eta_1 and x=0 maps to eta_0.
-    numerator = 1 - jnp.exp(-k * x_abs)
-    denominator = 1 - jnp.exp(-k)
+    numerator = -jnp.expm1(-k * x_abs)
+    denominator = -jnp.expm1(-k)
 
-    eta = eta_0 + (eta_1 - eta_0) * (numerator / denominator)
-    return jnp.clip(eta, 0, 100) / 100  # Clip to [0, 1]
+    ratio = jnp.clip(numerator / denominator, 0.0, 1.0)
+    # Evaluate from the nearest endpoint. The equivalent single expression
+    # ``eta_0 + (eta_1 - eta_0) * ratio`` can cancel to zero when eta_1 is
+    # small and ratio is close to one.
+    eta_percent = jnp.where(
+        ratio <= 0.5,
+        eta_0 + (eta_1 - eta_0) * ratio,
+        eta_1 + (eta_0 - eta_1) * (1.0 - ratio),
+    )
+    percent_to_fraction = jnp.asarray(0.01, dtype=jnp.float32)
+    efficiency = (
+        jnp.clip(eta_percent, 0.0, 100.0) * percent_to_fraction
+    )
+    # The curve is an interpolation between its configured endpoints. This
+    # clamp makes that physical range exact after accelerator arithmetic.
+    lower = jnp.minimum(eta_0, eta_1) * percent_to_fraction
+    upper = jnp.maximum(eta_0, eta_1) * percent_to_fraction
+    return jnp.clip(efficiency, lower, upper)
 
 
 @struct.dataclass
 class BlockBattery:
-    """
-    Represents A SINGLE HEMS agent (Battery Storage).
-    """
+    """Battery-storage block with optional nonlinear efficiency."""
 
     # --- Physical Parameters (Arrays allow for M batteries per agent if needed) ---
     battery_capacity: chex.Array
     max_power: chex.Array
     end_soc_target: chex.Array
+    # Construction-only float32 vectors with shape (2,) in DeviceSpec order.
+    raw_violation_bounds: chex.Array
+    normalised_violation_bounds: chex.Array
     charge_eff: float = 0.95
     discharge_eff: float = 0.95
-    deg_cost_coeff: float = 0.005 # degradation cost proportional to energy throughput (based on OPLEM)
+    # Degradation cost per unit of energy throughput (based on OPLEM).
+    deg_cost_coeff: float = 0.005
 
     # --- Nonlinear Efficiency Mode ---
-    nonlinear_eff_mode: bool = struct.field(pytree_node=False, default=False)
+    use_nonlinear_efficiency: bool = struct.field(
+        pytree_node=False, default=False
+    )
     eta_1_chg: float = 90.0
     eta_0_chg: float = 30.0
     k_chg: float = 5.0
@@ -116,60 +258,141 @@ class BlockBattery:
 
     # --- Configuration ---
     dt: float = struct.field(pytree_node=False, default=0.5)
-    episode_length: float = struct.field(pytree_node=False, default=48.0)
+    episode_length: int = struct.field(pytree_node=False, default=48)
     action_dim: int = struct.field(pytree_node=False, default=1)
-    action_nbins: int = struct.field(pytree_node=False, default=5)
+    discrete_action_bins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
-    sim_real: str = struct.field(pytree_node=False, default="real")
+    # Adjust only the realised device transition; margins keep the request.
+    device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
+
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scale: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build one validated device from researcher configuration."""
+        return build_battery(
+            cls,
+            config,
+            dt=dt,
+            episode_length=episode_length,
+            capacity_scale=capacity_scale,
+            default_action_type=default_action_type,
+        )
+
+    def initial_state_bounds(
+        self,
+    ) -> tuple[chex.Array, chex.Array, chex.Array, chex.Array]:
+        """Return float32 scalar initial, bounds, and perturbation scale."""
+        initial = jnp.asarray(self.end_soc_target, dtype=jnp.float32)
+        lower = jnp.asarray(0.0, dtype=jnp.float32)
+        upper = jnp.asarray(self.battery_capacity, dtype=jnp.float32)
+        perturb_scale = jnp.asarray(0.5, dtype=jnp.float32)
+        return initial, lower, upper, perturb_scale
+
+    def observe(
+        self,
+        global_state: EnvState,
+        device_index: int,
+        remaining_steps: chex.Numeric,
+        profile_values: Mapping[str, chex.Array],
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return float32 scalar normalized resource and terminal urgency."""
+        del profile_values
+        soc = jnp.asarray(global_state.soc[device_index], dtype=jnp.float32)
+        capacity = jnp.asarray(self.battery_capacity, dtype=jnp.float32)
+        target = jnp.asarray(self.end_soc_target, dtype=jnp.float32)
+        remaining = jnp.asarray(remaining_steps, dtype=jnp.float32)
+        resource = soc / capacity
+        urgency = (target - soc) / remaining / (capacity / 2.0)
+        return resource.astype(jnp.float32), urgency.astype(jnp.float32)
+
+    def metadata_values(
+        self,
+    ) -> tuple[chex.Array, chex.Array, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return self.max_power, self.battery_capacity, 0.0, 1.0
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        """Return meter, local-cost, and named violation maxima."""
+        maximum_power = float(self.max_power)
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(maximum_power),
+            local_cost_abs=_float32_product_upper_bound(
+                "battery maximum local cost",
+                maximum_power,
+                self.deg_cost_coeff,
+                self.dt,
+            ),
+            constraints=(
+                ConstraintNumericBounds(
+                    "soc_step",
+                    np.float32(self.raw_violation_bounds[0]),
+                    np.float32(self.normalised_violation_bounds[0]),
+                ),
+                ConstraintNumericBounds(
+                    "soc_end",
+                    np.float32(self.raw_violation_bounds[1]),
+                    np.float32(self.normalised_violation_bounds[1]),
+                ),
+            ),
+        )
 
     def get_action_space(self):
         if self.action_type == "discrete":
-            return Discrete(self.action_nbins)
-        else:
+            return Discrete(self.discrete_action_bins)
+        if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
+        raise ValueError(f"Unsupported battery action_type={self.action_type!r}.")
 
     def decode_action(self, raw_action: chex.Array) -> chex.Array:
         if self.action_type == "continuous":
             control_signal = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
             act_float = raw_action.astype(jnp.float32)
-            control_signal = (act_float / (self.action_nbins - 1)) * 2.0 - 1.0
+            control_signal = (act_float / (self.discrete_action_bins - 1)) * 2.0 - 1.0
             control_signal = jnp.clip(control_signal, -1.0, 1.0)
         else:
-            control_signal = jnp.array(0.0)
+            raise ValueError(
+                f"Unsupported battery action_type={self.action_type!r}."
+            )
         return control_signal * self.max_power
 
-    def step(self,
-             global_state: State, # Current SoC (Sliced from Global State)
-             global_action: jnp.ndarray,         # Action
-             bat_idx: int,                # Battery index for context
-             ) -> BlockStepResult:
-        """
-        All-in-one step function.
-        Physics -> NetLoad -> Economy -> Penalty -> Result
-        """
+    def step(
+        self,
+        global_state: EnvState,
+        raw_action: jnp.ndarray,
+        device_index: int,
+        profile_values: Mapping[str, chex.Array],
+    ) -> BlockStepResult:
+        """Return physical state, meter contribution, cost, and margins."""
+        del profile_values
         # 1. Physics: Calculate Next SoC
-        soc = global_state.soc[bat_idx]
-        action = global_action[bat_idx]
-        ctx_demand = global_state.demand[bat_idx]
-        ctx_solar = global_state.solar[bat_idx]
-        soc_t_source = getattr(global_state, "soc_t_penalty_coeff", 0.01)
-        soc_end_source = getattr(global_state, "soc_end_penalty_coeff", 0.5)
-        soc_t_penalty_coeff = jnp.asarray(soc_t_source, dtype=jnp.float32)
-        soc_end_penalty_coeff = jnp.asarray(soc_end_source, dtype=jnp.float32)
-        if soc_t_penalty_coeff.ndim > 0:
-            soc_t_penalty_coeff = soc_t_penalty_coeff[bat_idx]
-        if soc_end_penalty_coeff.ndim > 0:
-            soc_end_penalty_coeff = soc_end_penalty_coeff[bat_idx]
+        soc = global_state.soc[device_index]
 
-        done = (global_state.t >= global_state.episode_length - 1)
+        done = global_state.t >= self.episode_length - 1
 
-        target_power = self.decode_action(action)
+        target_power = self.decode_action(raw_action)
 
-        if self.nonlinear_eff_mode:
+        if self.use_nonlinear_efficiency:
             x_normalized = target_power / self.max_power
-            chg_eff = interpretable_efficiency_curve(x_normalized, self.eta_1_chg, self.eta_0_chg, self.k_chg)
-            dis_eff = interpretable_efficiency_curve(x_normalized, self.eta_1_dis, self.eta_0_dis, self.k_dis)
+            chg_eff = interpretable_efficiency_curve(
+                x_normalized,
+                self.eta_1_chg,
+                self.eta_0_chg,
+                self.k_chg,
+            )
+            dis_eff = interpretable_efficiency_curve(
+                x_normalized,
+                self.eta_1_dis,
+                self.eta_0_dis,
+                self.k_dis,
+            )
             eff = jnp.where(target_power >= 0, chg_eff, 1.0 / dis_eff)
         else:
             eff = jnp.where(target_power >= 0, self.charge_eff, 1.0 / self.discharge_eff)
@@ -177,70 +400,72 @@ class BlockBattery:
 
         new_soc_unclipped = soc + energy_delta
 
-        if self.sim_real == "real":
-            new_soc = jnp.clip(new_soc_unclipped, 0.0, self.battery_capacity)
+        if self.device_safe_clipping:
+            # Clip the small energy delta before adding it to a potentially
+            # large SoC. Recovering power from two rounded state values can
+            # otherwise amplify float32 cancellation beyond ``max_power``.
+            accepted_energy_delta = jnp.clip(
+                energy_delta,
+                -soc,
+                self.battery_capacity - soc,
+            )
+            new_soc = jnp.clip(
+                soc + accepted_energy_delta,
+                0.0,
+                self.battery_capacity,
+            )
+            recovered_power = accepted_energy_delta / self.dt / eff
+            actual_power = jnp.clip(
+                recovered_power,
+                jnp.minimum(target_power, 0.0),
+                jnp.maximum(target_power, 0.0),
+            )
         else:
-            # Differentiable Environment Mode (Soft-Clipping by Next Layer, here we just pass through)
-            # Actually, standard practice for gradients is to allow 'virtual' state to go out of bounds
-            # and penalize it heavily in the loss.
+            # With device-local clipping disabled, the requested transition
+            # and commanded meter power are applied directly.
             new_soc = new_soc_unclipped
+            actual_power = target_power
 
-        # Back-calculate actual power (Consumption > 0)
-        actual_power = (new_soc - soc) / self.dt / eff
+        # Battery charging is positive net load; discharging is negative.
+        net_load_local = actual_power.sum()
 
-        # 2. Net Load Calculation (Battery adds load when charging)
-        net_load_local = ctx_demand - ctx_solar + actual_power.sum()
-
-        # 3. Reward Calculation
-        # 3.1 Local Device Cost
-        # Grid import/export is accounted for once at the logical-agent meter in DistNetEnv.
+        # Grid import/export is accounted for once at the logical-agent meter.
         deg_cost = jnp.abs(actual_power) * self.deg_cost_coeff * self.dt
 
-        # 3.2 Step Penalty (Constraints)
-        upper = jax.nn.relu(new_soc_unclipped - self.battery_capacity)
-        lower = jax.nn.relu(0.0 - new_soc_unclipped)
-        # raw_soc_vio for Lagrangian
-        raw_soc_vio = upper + lower
+        upper_margin = new_soc_unclipped - self.battery_capacity
+        lower_margin = -new_soc_unclipped
+        soc_margin = _combine_two_sided_margin(
+            upper_margin,
+            lower_margin,
+        )
 
-        step_penalty = jnp.sum(raw_soc_vio) * soc_t_penalty_coeff
-
-        # 3.3 End of Episode Penalty
-        # Penalize if final SoC is lower than initial SoC
-        # Only applied if done=True
-        soc_diff = self.end_soc_target - new_soc
-        end_diff = jax.nn.relu(soc_diff)
-
-        # raw_end_soc_vio for Lagrangian (only at last step)
-        raw_end_soc_vio = end_diff * done
-
-        end_penalty = end_diff * soc_end_penalty_coeff * done
-
-        total_reward = (-deg_cost - step_penalty - end_penalty).sum().astype(jnp.float32)
-
-        phys_soc_vio = raw_soc_vio.mean().astype(jnp.float32)
-        phys_end_soc_vio = raw_end_soc_vio.mean().astype(jnp.float32)
-        # normalise these violation so that 1 represents a 100% violation
-        norm_soc_vio = (raw_soc_vio / self.max_power / self.episode_length).mean().astype(jnp.float32)
-        norm_end_soc_vio = (raw_end_soc_vio / self.end_soc_target).mean().astype(jnp.float32)
+        # The terminal constraint is active only on the final transition.
+        end_soc_margin = (self.end_soc_target - new_soc) * done
+        # A zero end target is physically valid. Use capacity only for that
+        # exact case; positive targets retain the established normalization.
+        end_soc_scale = jnp.where(
+            self.end_soc_target > 0.0,
+            self.end_soc_target,
+            self.battery_capacity,
+        )
+        phys_soc_margin = soc_margin.mean().astype(jnp.float32)
+        phys_end_soc_margin = end_soc_margin.mean().astype(jnp.float32)
+        norm_soc_margin = (
+            soc_margin / self.max_power / self.episode_length
+        ).mean().astype(jnp.float32)
+        norm_end_soc_margin = (
+            end_soc_margin / end_soc_scale
+        ).mean().astype(jnp.float32)
 
         return BlockStepResult(
             next_phys_state=new_soc.squeeze(),
-            reward=total_reward,
             net_load_contrib=net_load_local,
-            actual_power=actual_power,
-            raw_cost=deg_cost.astype(jnp.float32),
-            raw_soc_vio=phys_soc_vio,
-            raw_end_soc_vio=phys_end_soc_vio,
-            raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_soc_vio=norm_soc_vio,
-            normalised_end_soc_vio=norm_end_soc_vio,
-            normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            actual_power=jnp.sum(actual_power, dtype=jnp.float32),
+            raw_cost=jnp.sum(deg_cost, dtype=jnp.float32),
+            raw_soc_margin=phys_soc_margin,
+            raw_end_soc_margin=phys_end_soc_margin,
+            normalised_soc_margin=norm_soc_margin,
+            normalised_end_soc_margin=norm_end_soc_margin,
         )
 
 
@@ -250,131 +475,211 @@ class BlockBattery:
 
 @struct.dataclass
 class BlockGen:
-    """
-    Represents a Dispatchable Generator (Diesel, Gas, etc.).
-    state_phys_val for this agent matches 'gen_p_prev'.
-    """
+    """Dispatchable generator with output and ramp dynamics."""
 
     # --- Physical Parameters ---
     p_min: chex.Array
     p_max: chex.Array
     ramp_up: chex.Array
     ramp_down: chex.Array
+    ramp_normalisation: chex.Array  # float32 scalar, precomputed on the host
+    # Construction-only float32 vectors with shape (1,) in DeviceSpec order.
+    raw_violation_bounds: chex.Array
+    normalised_violation_bounds: chex.Array
 
     # Economics
-    cost_coeff_linear: float = 0.0916 # set to the mean value of the Agile export price to make the results more interesting; otherwise the generator just always generating power
-    # TODO: check the impact of this coeff
+    # Near the mean Agile export price to avoid trivial always-on generation.
+    cost_coeff_linear: float = 0.0916
     cost_coeff_quad: float = 0.01
-    ramp_penalty_coeff: float = 5.0
 
     # --- Configuration ---
     dt: float = struct.field(pytree_node=False, default=0.5)
-    episode_length: float = struct.field(pytree_node=False, default=48.0)
+    episode_length: int = struct.field(pytree_node=False, default=48)
     action_dim: int = struct.field(pytree_node=False, default=1)
-    action_nbins: int = struct.field(pytree_node=False, default=5)
+    discrete_action_bins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
-    sim_real: str = struct.field(pytree_node=False, default="real")
+    # Adjust only the realised device transition; margins keep the request.
+    device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
+
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scale: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build one validated device from researcher configuration."""
+        return build_generator(
+            cls,
+            config,
+            dt=dt,
+            episode_length=episode_length,
+            capacity_scale=capacity_scale,
+            default_action_type=default_action_type,
+        )
+
+    def initial_state_bounds(
+        self,
+    ) -> tuple[chex.Array, chex.Array, chex.Array, chex.Array]:
+        """Return float32 scalar initial, bounds, and perturbation scale."""
+        lower = jnp.asarray(self.p_min, dtype=jnp.float32)
+        upper = jnp.asarray(self.p_max, dtype=jnp.float32)
+        perturb_scale = jnp.asarray(1.0, dtype=jnp.float32)
+        return lower, lower, upper, perturb_scale
+
+    def observe(
+        self,
+        global_state: EnvState,
+        device_index: int,
+        remaining_steps: chex.Numeric,
+        profile_values: Mapping[str, chex.Array],
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return float32 scalar normalized output and zero urgency."""
+        del remaining_steps, profile_values
+        current_power = jnp.asarray(
+            global_state.previous_generator_power[device_index],
+            dtype=jnp.float32,
+        )
+        p_max = jnp.asarray(self.p_max, dtype=jnp.float32)
+        resource = current_power / p_max
+        urgency = jnp.asarray(0.0, dtype=jnp.float32)
+        return resource.astype(jnp.float32), urgency
+
+    def metadata_values(
+        self,
+    ) -> tuple[chex.Array, chex.Array, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return self.p_max, self.p_max, 0.0, 1.0
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        """Return meter, local-cost, and named violation maxima."""
+        maximum_power = float(self.p_max)
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(maximum_power),
+            local_cost_abs=_generator_maximum_fuel_cost(
+                maximum_power,
+                self.cost_coeff_linear,
+                self.cost_coeff_quad,
+                self.dt,
+            ),
+            constraints=(
+                ConstraintNumericBounds(
+                    "gen_ramp",
+                    np.float32(self.raw_violation_bounds[0]),
+                    np.float32(self.normalised_violation_bounds[0]),
+                ),
+            ),
+        )
 
     def get_action_space(self):
         if self.action_type == "discrete":
-            return Discrete(self.action_nbins)
-        else:
+            return Discrete(self.discrete_action_bins)
+        if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
+        raise ValueError(
+            f"Unsupported generator action_type={self.action_type!r}."
+        )
 
     def decode_action(self, raw_action: chex.Array) -> chex.Array:
         if self.action_type == "continuous":
             sig = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
-            sig = (raw_action.astype(jnp.float32) / (self.action_nbins - 1)) * 2.0 - 1.0
+            sig = (
+                raw_action.astype(jnp.float32) / (self.discrete_action_bins - 1)
+            ) * 2.0 - 1.0
         else:
-            sig = 0.0
+            raise ValueError(
+                f"Unsupported generator action_type={self.action_type!r}."
+            )
 
         sig_01 = (sig + 1.0) / 2.0
         target_p = self.p_min + sig_01 * (self.p_max - self.p_min)
-        return target_p
+        # Preserve the configured endpoints despite float32 add/sub rounding.
+        return jnp.clip(target_p, self.p_min, self.p_max)
 
-    def step(self,
-            global_state: State,
-            global_action: jnp.ndarray,
-            gen_idx: int
-            ) -> BlockStepResult:
-
+    def step(
+        self,
+        global_state: EnvState,
+        raw_action: jnp.ndarray,
+        device_index: int,
+        profile_values: Mapping[str, chex.Array],
+    ) -> BlockStepResult:
+        del profile_values
         # 1. Physics: Calculate Next Power
-        current_power = global_state.gen_p_prev[gen_idx]
-        action = global_action[gen_idx]
-        ctx_demand = global_state.demand[gen_idx]
-        ctx_solar = global_state.solar[gen_idx]
-        ramp_source = getattr(global_state, "ramp_penalty_coeff", self.ramp_penalty_coeff)
-        ramp_penalty_coeff = jnp.asarray(ramp_source, dtype=jnp.float32)
-        if ramp_penalty_coeff.ndim > 0:
-            ramp_penalty_coeff = ramp_penalty_coeff[gen_idx]
+        current_power = global_state.previous_generator_power[device_index]
 
-        target_p = self.decode_action(action)
+        target_p = self.decode_action(raw_action)
 
         delta_req = target_p - current_power
 
-        if self.sim_real == "real":
-            delta_clipped = jnp.clip(delta_req, -self.ramp_down * self.p_max * self.dt, self.ramp_up * self.p_max * self.dt)
+        if self.device_safe_clipping:
+            delta_clipped = jnp.clip(
+                delta_req,
+                -self.ramp_down * self.p_max * self.dt,
+                self.ramp_up * self.p_max * self.dt,
+            )
             next_p_phys = current_power + delta_clipped
             next_p = jnp.clip(next_p_phys, self.p_min, self.p_max)
         else:
             next_p = target_p
 
-        # Unclipped logic for penalty (simplified)
-        next_p_desired = current_power + delta_req
-
         # 2. Net Load Calculation (Generator reduces load)
         actual_power_gen = next_p
-        # Net Load = Demand - Solar - Generation
-        # Note: actual_power_gen is positive, so we subtract it
-        net_load_local = ctx_demand - ctx_solar - actual_power_gen.sum()
+        # Generator output reduces net load.
+        net_load_local = -actual_power_gen.sum()
 
-        # 3. Reward Calculation
-        # 3.1 Fuel Cost
-        # Grid import/export is accounted for once at the logical-agent meter in DistNetEnv.
-        fuel_cost = (self.cost_coeff_linear * actual_power_gen + \
-                     self.cost_coeff_quad / self.p_max * (actual_power_gen**2)) * self.dt
-        # jax.debug.print("{}, {}, {}", self.cost_coeff_linear, self.cost_coeff_quad, fuel_cost)
+        # Grid import/export is accounted for once at the logical-agent meter.
+        # Multiply each coefficient by power before adding. This avoids both
+        # ``p**2`` overflow and overflow from adding two large coefficients
+        # when the reachable power itself is small.
+        # NVIDIA fast division can make the exact endpoint ``p_max / p_max``
+        # one ULP larger than one. The physical generation fraction is closed
+        # on [0, 1], so enforce that domain before evaluating quadratic cost.
+        normalised_power = jnp.clip(
+            actual_power_gen / self.p_max,
+            0.0,
+            1.0,
+        )
+        linear_cost = (
+            actual_power_gen * self.cost_coeff_linear * self.dt
+        )
+        quadratic_cost = (
+            actual_power_gen
+            * self.cost_coeff_quad
+            * normalised_power
+            * self.dt
+        )
+        fuel_cost = linear_cost + quadratic_cost
 
-        # 3.2 Ramp Penalty (Soft constraint violation)
-        # Penalize if physics prevented reaching the desired target
-        violation = jnp.abs(next_p_desired - actual_power_gen)
-        ramp_pen = violation * ramp_penalty_coeff
-
-        total_reward = (-fuel_cost - ramp_pen).sum().astype(jnp.float32)
-
-        phys_ramp_vio = violation.mean().astype(jnp.float32)
-        # normalise these violation so that 1 represents a 100% violation
-        norm_ramp_vio = (violation / ((self.ramp_up + self.ramp_down) / 2 * self.p_max * self.episode_length)).mean().astype(jnp.float32)
+        # Positive margin means the requested change exceeds either ramp limit.
+        # Monitoring is independent of device-local clipping: researchers can
+        # compare the requested ramp violation under either transition model.
+        ramp_margin = _combine_two_sided_margin(
+            delta_req - self.ramp_up * self.p_max * self.dt,
+            -delta_req - self.ramp_down * self.p_max * self.dt,
+        )
+        phys_ramp_margin = ramp_margin.mean().astype(jnp.float32)
+        norm_ramp_margin = (
+            ramp_margin / self.ramp_normalisation
+        ).mean().astype(jnp.float32)
 
         return BlockStepResult(
             next_phys_state=next_p.squeeze(),
-            reward=total_reward,
             net_load_contrib=net_load_local,
-            actual_power=actual_power_gen,
+            actual_power=jnp.sum(actual_power_gen, dtype=jnp.float32),
             raw_cost=jnp.sum(fuel_cost).astype(jnp.float32),
-            raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_ramp_vio=phys_ramp_vio,
-            normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_ramp_vio=norm_ramp_vio,
+            raw_ramp_margin=phys_ramp_margin,
+            normalised_ramp_margin=norm_ramp_margin,
         )
 
 
 
 @struct.dataclass
 class BlockHeatPump:
-    """
-    First-order discrete RC model for single-zone thermal dynamics.
-    state_phys_val for this agent matches indoor temperature.
-    """
+    """First-order discrete RC model for single-zone thermal dynamics."""
 
     # --- Thermal Parameters (defaults from the provided table) ---
     c_th: float = 2.0       # [kWh/degC], reference value at p_rated_ref
@@ -385,55 +690,153 @@ class BlockHeatPump:
     theta_r: float = 20   # [degC] comfort setpoint
     end_temp_target: float = 20 # [degC] end of episode comfort target
     deadband: float = 1   # [degC]
-    deg_cost_coeff: float = 0.005 # degradation cost proportional to energy throughput (based on OPLEM)
-
-    # --- Penalty ---
-    comfort_penalty_coeff: float = 1.0
+    # Degradation cost per unit of energy throughput (based on OPLEM).
+    deg_cost_coeff: float = 0.005
+    # Reachable electrical power after device-local clipping. This is a
+    # dynamic scalar because it varies with each device's RC parameters and
+    # must not split otherwise batch-compatible heat pumps.
+    max_actual_power: float = 5.6
+    # Precomputed float32 scalars for
+    # ``T_next = beta*T + alpha*T_out + power_gain*P``.
+    thermal_alpha: chex.Array = struct.field(
+        default_factory=lambda: jnp.asarray(0.125, dtype=jnp.float32)
+    )
+    thermal_beta: chex.Array = struct.field(
+        default_factory=lambda: jnp.asarray(0.875, dtype=jnp.float32)
+    )
+    power_to_temperature: chex.Array = struct.field(
+        default_factory=lambda: jnp.asarray(0.5625, dtype=jnp.float32)
+    )
+    # Construction-only float32 vectors with shape (2,) in DeviceSpec order.
+    raw_violation_bounds: chex.Array = struct.field(
+        default_factory=lambda: jnp.zeros((2,), dtype=jnp.float32)
+    )
+    normalised_violation_bounds: chex.Array = struct.field(
+        default_factory=lambda: jnp.zeros((2,), dtype=jnp.float32)
+    )
 
     # --- Configuration ---
     dt: float = struct.field(pytree_node=False, default=0.5)
-    episode_length: float = struct.field(pytree_node=False, default=48.0)
+    episode_length: int = struct.field(pytree_node=False, default=48)
     action_dim: int = struct.field(pytree_node=False, default=1)
-    action_nbins: int = struct.field(pytree_node=False, default=5)
+    discrete_action_bins: int = struct.field(pytree_node=False, default=5)
     action_type: str = struct.field(pytree_node=False, default="continuous")
-    sim_real: str = struct.field(pytree_node=False, default="real")
+    # Adjust only the realised device transition; margins keep the request.
+    device_safe_clipping: bool = struct.field(pytree_node=False, default=True)
 
-    def _scaled_rc(self):
-        """
-        Auto-scale R/C with rated power so normalized thermal dynamics are preserved:
-          - C_eff = C_ref * (P_rated / P_ref)
-          - R_eff = R_ref / (P_rated / P_ref)
-        This keeps:
-          - time constant tau = R*C unchanged
-          - heating gain from duty action unchanged
-        """
-        p_ref = jnp.maximum(jnp.asarray(self.p_rated_ref, dtype=jnp.float32), 1e-6)
-        p_rat = jnp.maximum(jnp.asarray(self.p_rated, dtype=jnp.float32), 1e-6)
-        scale = p_rat / p_ref
-        c_eff = jnp.asarray(self.c_th, dtype=jnp.float32) * scale
-        r_eff = jnp.asarray(self.r_th, dtype=jnp.float32) / scale
-        return r_eff, c_eff
+    @classmethod
+    def from_config(
+        cls,
+        config: Mapping[str, Any],
+        *,
+        dt: float,
+        episode_length: int,
+        capacity_scale: float,
+        default_action_type: str,
+    ) -> Self:
+        """Build one validated device from researcher configuration."""
+        return build_heat_pump(
+            cls,
+            config,
+            dt=dt,
+            episode_length=episode_length,
+            capacity_scale=capacity_scale,
+            default_action_type=default_action_type,
+        )
+
+    def initial_state_bounds(
+        self,
+    ) -> tuple[chex.Array, chex.Array, chex.Array, chex.Array]:
+        """Return float32 scalar initial, bounds, and perturbation scale."""
+        setpoint = jnp.asarray(self.theta_r, dtype=jnp.float32)
+        deadband = jnp.asarray(self.deadband, dtype=jnp.float32)
+        perturb_scale = jnp.asarray(0.5, dtype=jnp.float32)
+        return (
+            setpoint,
+            setpoint - deadband,
+            setpoint + deadband,
+            perturb_scale,
+        )
+
+    def observe(
+        self,
+        global_state: EnvState,
+        device_index: int,
+        remaining_steps: chex.Numeric,
+        profile_values: Mapping[str, chex.Array],
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return float32 scalar normalized temperature and terminal urgency."""
+        del profile_values
+        indoor_temp = jnp.asarray(
+            global_state.indoor_temp[device_index],
+            dtype=jnp.float32,
+        )
+        setpoint = jnp.asarray(self.theta_r, dtype=jnp.float32)
+        deadband = jnp.asarray(self.deadband, dtype=jnp.float32)
+        target = jnp.asarray(self.end_temp_target, dtype=jnp.float32)
+        remaining = jnp.asarray(remaining_steps, dtype=jnp.float32)
+        denominator = deadband
+        resource = (indoor_temp - setpoint) / denominator
+        urgency = (target - indoor_temp) / remaining / denominator
+        return resource.astype(jnp.float32), urgency.astype(jnp.float32)
+
+    def metadata_values(
+        self,
+    ) -> tuple[float, float, float, float]:
+        """Return max power, capacity, setpoint, and deadband metadata."""
+        return self.p_rated, self.p_rated, self.theta_r, self.deadband
+
+    def numeric_bounds(self) -> DeviceNumericBounds:
+        """Return meter, local-cost, and named violation maxima."""
+        maximum_power = float(self.max_actual_power)
+        return DeviceNumericBounds(
+            net_load_abs_kW=np.float32(maximum_power),
+            local_cost_abs=_float32_product_upper_bound(
+                "heat-pump maximum local cost",
+                maximum_power,
+                self.deg_cost_coeff,
+                self.dt,
+            ),
+            constraints=(
+                ConstraintNumericBounds(
+                    "temp_step",
+                    np.float32(self.raw_violation_bounds[0]),
+                    np.float32(self.normalised_violation_bounds[0]),
+                ),
+                ConstraintNumericBounds(
+                    "temp_end",
+                    np.float32(self.raw_violation_bounds[1]),
+                    np.float32(self.normalised_violation_bounds[1]),
+                ),
+            ),
+        )
 
     def get_action_space(self):
         if self.action_type == "discrete":
-            return Discrete(self.action_nbins)
-        else:
+            return Discrete(self.discrete_action_bins)
+        if self.action_type == "continuous":
             return Box(-1, 1, (self.action_dim,))
+        raise ValueError(
+            f"Unsupported heat-pump action_type={self.action_type!r}."
+        )
 
     def decode_action(self, raw_action: chex.Array) -> chex.Array:
         """
         Maps raw action to electrical heat-pump power in [0, p_rated].
         Continuous: raw in [-1, 1] -> duty in [0, 1]
-        Discrete:   bin in {0 ... action_nbins-1} -> duty in [0, 1]
+        Discrete:   bin in {0 ... discrete_action_bins-1} -> duty in [0, 1]
         """
         if self.action_type == "continuous":
             sig = jnp.clip(raw_action, -1.0, 1.0)
         elif self.action_type == "discrete":
-            denom = max(self.action_nbins - 1, 1)
-            sig = (raw_action.astype(jnp.float32) / denom) * 2.0 - 1.0
+            sig = (
+                raw_action.astype(jnp.float32) / (self.discrete_action_bins - 1)
+            ) * 2.0 - 1.0
             sig = jnp.clip(sig, -1.0, 1.0)
         else:
-            sig = jnp.array(-1.0, dtype=jnp.float32)
+            raise ValueError(
+                f"Unsupported heat-pump action_type={self.action_type!r}."
+            )
 
         duty = (sig + 1.0) / 2.0
         return jnp.clip(duty, 0.0, 1.0) * self.p_rated
@@ -443,648 +846,114 @@ class BlockHeatPump:
         indoor_temp: chex.Array,
         raw_action: chex.Array,
         outdoor_temp: chex.Array,
-        demand: chex.Numeric = 0.0,
-        solar: chex.Numeric = 0.0,
-        p_imp: chex.Numeric = 0.0,
-        p_exp: chex.Numeric = 0.0,
-        comfort_penalty_coeff: chex.Numeric | None = None,
-        comfort_end_penalty_coeff: chex.Numeric | None = None,
         done: chex.Numeric = 0.0,
     ) -> BlockStepResult:
         """
         One-step thermal update with the discrete RC model:
-            T[k+1] = T[k] + dt/C * ((T_out[k]-T[k])/R + COP * P_hp[k])
+
+        ``T[k+1] = T[k] + dt/C * ((T_out[k]-T[k])/R + COP * P_hp[k])``
         """
         indoor_temp = jnp.asarray(indoor_temp, dtype=jnp.float32)
         outdoor_temp = jnp.asarray(outdoor_temp, dtype=jnp.float32)
-        demand = jnp.asarray(demand, dtype=jnp.float32)
-        solar = jnp.asarray(solar, dtype=jnp.float32)
 
         power_cmd = self.decode_action(raw_action)
         power_cmd = jnp.asarray(power_cmd, dtype=jnp.float32).sum()
-        r_eff, c_eff = self._scaled_rc()
-        if comfort_penalty_coeff is None:
-            comfort_penalty_coeff = self.comfort_penalty_coeff
-        if comfort_end_penalty_coeff is None:
-            comfort_end_penalty_coeff = comfort_penalty_coeff
-        comfort_end_penalty_coeff = jnp.maximum(comfort_end_penalty_coeff, comfort_penalty_coeff)
         done = jnp.asarray(done, dtype=jnp.float32)
 
-        heat_gain = self.cop * power_cmd
-        temp_delta = (self.dt / c_eff) * ((outdoor_temp - indoor_temp) / r_eff + heat_gain)
-        next_temp_unclipped = indoor_temp + temp_delta # saved for violation signal for learning
+        ambient_temperature = (
+            self.thermal_beta * indoor_temp
+            + self.thermal_alpha * outdoor_temp
+        )
+        commanded_temperature_delta = self.power_to_temperature * power_cmd
+        next_temp_unclipped = (
+            ambient_temperature + commanded_temperature_delta
+        )
 
         comfort_lo = self.theta_r - self.deadband
         comfort_hi = self.theta_r + self.deadband
-        if self.sim_real == "real":
-            next_temp = jnp.clip(next_temp_unclipped, comfort_lo, comfort_hi)
+        if self.device_safe_clipping:
+            # A heating-only actuator can raise temperature but cannot provide
+            # implicit cooling when passive thermal dynamics exceed comfort.
+            minimum_heating_delta = jnp.maximum(
+                comfort_lo - ambient_temperature,
+                0.0,
+            )
+            maximum_heating_delta = jnp.maximum(
+                comfort_hi - ambient_temperature,
+                0.0,
+            )
+            realised_temperature_delta = jnp.clip(
+                commanded_temperature_delta,
+                minimum_heating_delta,
+                maximum_heating_delta,
+            )
+            actual_power = (
+                realised_temperature_delta / self.power_to_temperature
+            )
+            actual_power = jnp.clip(
+                actual_power,
+                0.0,
+                self.p_rated,
+            )
+            next_temp = (
+                ambient_temperature
+                + self.power_to_temperature * actual_power
+            )
         else:
             next_temp = next_temp_unclipped
+            actual_power = power_cmd
 
-        # Back-calculate realized HP power from the clipped temperature transition,
-        # matching the battery block's "state clip -> actual power" pattern.
-        cop_safe = jnp.maximum(jnp.asarray(self.cop, dtype=jnp.float32), 1e-6)
-        temp_delta_real = next_temp - indoor_temp
-        actual_power = (
-            (temp_delta_real * c_eff / self.dt) - ((outdoor_temp - indoor_temp) / r_eff)
-        ) / cop_safe
-
-        net_load_local = demand - solar + actual_power
-        # Grid import/export is accounted for once at the logical-agent meter in DistNetEnv.
+        net_load_local = actual_power
+        # Grid import/export is accounted for once at the logical-agent meter.
         # Keep only the local heat-pump degradation term here.
         deg_cost = jnp.abs(actual_power) * self.deg_cost_coeff * self.dt
 
         # Keep violation logic on unclipped dynamics for optimization signal.
-        comfort_vio = jax.nn.relu(comfort_lo - next_temp_unclipped) + jax.nn.relu(next_temp_unclipped - comfort_hi)
-        comfort_penalty = comfort_vio * comfort_penalty_coeff
-        end_comfort_vio = jax.nn.relu(self.end_temp_target - next_temp) * done
-        end_comfort_penalty = end_comfort_vio * comfort_end_penalty_coeff
-
-        reward = (-deg_cost - comfort_penalty - end_comfort_penalty).astype(jnp.float32)
-
-        phys_temp_vio = comfort_vio.astype(jnp.float32)
-        phys_end_temp_vio = end_comfort_vio.astype(jnp.float32)
-        # normalise these violation so that 1 represents a 100% violation
-        norm_temp_vio = (comfort_vio / self.deadband / self.episode_length).astype(jnp.float32)
-        norm_end_temp_vio = (end_comfort_vio / self.deadband).astype(jnp.float32)
+        comfort_margin = _combine_two_sided_margin(
+            comfort_lo - next_temp_unclipped,
+            next_temp_unclipped - comfort_hi,
+        )
+        end_temp_margin = (self.end_temp_target - next_temp) * done
+        raw_temp_margin = comfort_margin.astype(jnp.float32)
+        raw_end_temp_margin = end_temp_margin.astype(jnp.float32)
+        normalised_temp_margin = (
+            comfort_margin / self.deadband / self.episode_length
+        ).astype(jnp.float32)
+        normalised_end_temp_margin = (
+            end_temp_margin / self.deadband
+        ).astype(jnp.float32)
 
         return BlockStepResult(
             next_phys_state=next_temp.squeeze(),
-            reward=reward.squeeze(),
             net_load_contrib=net_load_local.astype(jnp.float32),
             actual_power=actual_power.astype(jnp.float32),
             raw_cost=deg_cost.astype(jnp.float32),
-            raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_temp_vio=phys_temp_vio,
-            raw_end_temp_vio=phys_end_temp_vio,
-            raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_voltage_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_temp_vio=norm_temp_vio,
-            normalised_end_temp_vio=norm_end_temp_vio,
-            normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
+            raw_temp_margin=raw_temp_margin,
+            raw_end_temp_margin=raw_end_temp_margin,
+            normalised_temp_margin=normalised_temp_margin,
+            normalised_end_temp_margin=normalised_end_temp_margin,
         )
 
     def step(
         self,
-        global_state: State,
-        global_action: jnp.ndarray,
-        hp_idx: int,
+        global_state: EnvState,
+        raw_action: jnp.ndarray,
+        device_index: int,
+        profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
         """
         Global-state wrapper for coordinator environments.
-        Expected state fields:
-          - indoor_temp, outdoor_temp, demand, solar, p_imp, p_exp
-          - temp_t_penalty_coeff
+
+        Household demand, solar, and tariff accounting belong to their own
+        blocks and the logical-agent meter.
         """
-        action = global_action[hp_idx]
-        indoor_temp = global_state.indoor_temp[hp_idx]
-        outdoor_temp = global_state.outdoor_temp[hp_idx]
-        demand = global_state.demand[hp_idx]
-        solar = global_state.solar[hp_idx]
-        p_imp = global_state.p_imp[hp_idx]
-        p_exp = global_state.p_exp[hp_idx]
-        done = (global_state.t >= global_state.episode_length - 1)
-        temp_source = getattr(global_state, "temp_t_penalty_coeff", self.comfort_penalty_coeff)
-        temp_end_source = getattr(global_state, "temp_end_penalty_coeff", temp_source)
-        temp_t_penalty_coeff = jnp.asarray(temp_source, dtype=jnp.float32)
-        temp_end_penalty_coeff = jnp.asarray(temp_end_source, dtype=jnp.float32)
-        if temp_t_penalty_coeff.ndim > 0:
-            temp_t_penalty_coeff = temp_t_penalty_coeff[hp_idx]
-        if temp_end_penalty_coeff.ndim > 0:
-            temp_end_penalty_coeff = temp_end_penalty_coeff[hp_idx]
-        temp_end_penalty_coeff = jnp.maximum(temp_end_penalty_coeff, temp_t_penalty_coeff)
+        indoor_temp = global_state.indoor_temp[device_index]
+        outdoor_temp = profile_values["outdoor_temp"]
+        done = global_state.t >= self.episode_length - 1
 
         return self.step_temperature(
             indoor_temp=indoor_temp,
-            raw_action=action,
+            raw_action=raw_action,
             outdoor_temp=outdoor_temp,
-            demand=demand,
-            solar=solar,
-            p_imp=p_imp,
-            p_exp=p_exp,
-            comfort_penalty_coeff=temp_t_penalty_coeff,
-            comfort_end_penalty_coeff=temp_end_penalty_coeff,
             done=done,
-        )
-
-
-def load_oxford_outdoor_temperature(
-    csv_path: str | None = None,
-    date: str | None = None,
-    time_col: str = "local_time",
-    temp_col: str = "t2m",
-) -> chex.Array:
-    """
-    Load Oxford outdoor temperature profile from Renewables.ninja CSV.
-    If `date` is provided (e.g. '2019-12-15'), returns only that day.
-    """
-    import pandas as pd
-
-    if csv_path is None:
-        csv_path = Path(files("sageflex.data")) / "envs" / "ninja_temp_oxford_2019_raw.csv"
-    assert isinstance(csv_path, Path)
-
-    df = pd.read_csv(csv_path, comment="#")
-    df[time_col] = pd.to_datetime(df[time_col])
-    if date is not None:
-        day = pd.Timestamp(date).date()
-        df = df[df[time_col].dt.date == day]
-
-    return jnp.asarray(df[temp_col].to_numpy(dtype="float32"))
-
-
-@struct.dataclass
-class BlockNetwork:
-    """
-    Represents the Distribution Network Environment.
-    Handles topology, power flow physics, and grid safety constraints.
-    """
-
-    # --- Static Config (Metadata) ---
-    network_name: str = struct.field(pytree_node=False, default='ieee13')
-
-    v_min: float = struct.field(pytree_node=False, default=0.95)
-    v_max: float = struct.field(pytree_node=False, default=1.05)
-    line_amp_limit: float = struct.field(pytree_node=False, default=300.0)
-    episode_length: float = struct.field(pytree_node=False, default=48.0)
-
-    # --- Internal Physics Model ---
-    pf_model: object = struct.field(pytree_node=False, default=None)
-
-    # Base Loads (Static background loads)
-    base_sl: chex.Array | None = None
-    base_sw: chex.Array | None = None
-    base_sd: chex.Array | None = None
-    v_slack: float = 1.0
-
-    # Topology Indices
-    agent_net_indices: chex.Array | list[int | None] | None = None
-    agent_is_wye: chex.Array | None = None
-    agent_is_del: chex.Array | None = None
-    agent_connection_type: chex.Array | None = None
-    agent_voltage_sensitivity: chex.Array | None = None
-    non_zero_idx: chex.Array | None = None
-
-    @classmethod
-    def create(cls, network_name: str, num_devices: int, seed: int = 42,
-               v_min: float = 0.95, v_max: float = 1.05, i_limit: float = 300.0,
-               vol_coeff: float = 1e4, cur_coeff: float = 1e3, episode_length: float = 48.0,
-               agent_net_indices: list[int | None] | None = None) -> "BlockNetwork":
-        """
-        Factory method to initialize the network and resolve agent placement.
-        Must be called OUTSIDE of jax.jit (on CPU) during env __init__.
-        """
-        # Use NumPy here because this one-time setup runs outside the JIT path.
-        import numpy as onp
-
-        # Build the feeder-specific three-phase power-flow model.
-        pf_model = Network_3ph_jax(network_name=network_name)
-        # Apply the requested voltage bounds to the network model.
-        pf_model.vmin = v_min
-        pf_model.vmax = v_max
-
-        # Read the base feeder load tensors from the network data.
-        s_loads, s_wye, s_del = pf_model.get_zbus_pf_inps_from_bus_df()
-
-        # Scale down the static background load so flexible devices remain visible in the experiments.
-        scale = 0.2
-        base_sl = jax.device_put(s_loads * scale)
-        base_sw = jax.device_put(s_wye * scale)
-        base_sd = jax.device_put(s_del * scale)
-
-        # Find the phase indices that correspond to physically connected phases.
-        Y_diag = pf_model.Y.diagonal()
-        valid_indices = onp.where(onp.abs(Y_diag) > 1e-5)[0].tolist()
-        if network_name == 'ieee123':
-            # Restrict placement to phases that also have non-trivial load on the fragile IEEE123 feeder.
-            valid_indices = [idx for idx in valid_indices if onp.abs(s_loads[idx]) > 1e-3]
-
-            print(f"Valid bus indices for agent placement: {valid_indices}, which has {len(valid_indices)} in total.")
-        # Read the bus connection type table used to derive wye/delta metadata.
-        connects = pf_model.bus_df['connect'].values
-
-        # Start from either user-provided placements or an all-random placeholder list.
-        if agent_net_indices is None:
-            requested_indices = [None] * num_devices
-        else:
-            # Copy the placement request so we can validate and fill it in place.
-            requested_indices = list(agent_net_indices)
-            if len(requested_indices) != num_devices:
-                raise ValueError(
-                    f"agent_net_indices must have length {num_devices}, got {len(requested_indices)}."
-                )
-
-        # Use a set for fast membership checks during explicit placement validation.
-        valid_index_set = {int(idx) for idx in valid_indices}
-        # Store the final resolved phase index for each agent/device.
-        chosen_indices: list[int | None] = [None] * num_devices
-        # Track only those positions that still need random sampling.
-        missing_positions = []
-        for agent_idx, net_idx in enumerate(requested_indices):
-            # Leave unspecified placements to the random sampler below.
-            if net_idx is None:
-                missing_positions.append(agent_idx)
-                continue
-            # Normalize any provided index to a Python int before validation.
-            net_idx = int(net_idx)
-            if net_idx not in valid_index_set:
-                raise ValueError(
-                    f"Invalid net_index={net_idx} for agent_{agent_idx} on network {network_name}. " +
-                    f"Valid indices are drawn from {valid_indices}."
-                )
-            # Accept explicit valid placements exactly as provided by the user.
-            chosen_indices[agent_idx] = net_idx
-
-        # Use the configured seed so partially random placements are reproducible.
-        rng = onp.random.RandomState(seed)
-        if missing_positions:
-            # Sample with replacement only if the feeder has fewer valid indices than missing agents/devices.
-            sample_replace = len(valid_indices) < len(missing_positions)
-            sampled_indices = rng.choice(valid_indices, size=len(missing_positions), replace=sample_replace)
-            for agent_idx, net_idx in zip(missing_positions, sampled_indices):
-                chosen_indices[agent_idx] = int(net_idx)
-
-        # Convert the resolved placements to a dense integer array for JAX.
-        chosen_indices: onp.ndarray = onp.asarray(chosen_indices, dtype=onp.int32)
-        agent_net_indices = jax.device_put(jnp.array(chosen_indices, dtype=jnp.int32))
-        # Build a lookup from flattened phase index to bus connection type.
-        conn_dict = {}
-        for i in range(1, len(pf_model.bus_df)):
-            c = connects[i]
-            b = (i-1)*3
-            for off in range(3):
-                conn_dict[b+off] = c
-
-        # Derive per-agent/device connection flags from the resolved placements.
-        is_wye = [conn_dict.get(idx, 'Y') == 'Y' for idx in chosen_indices]
-        is_del = [conn_dict.get(idx, 'Y') == 'D' for idx in chosen_indices]
-
-        # Move the connection flags onto the device/JAX side.
-        agent_is_wye = jax.device_put(jnp.array(is_wye, dtype=jnp.float32))
-        agent_is_del = jax.device_put(jnp.array(is_del, dtype=jnp.float32))
-
-        #####################################################
-        ### Extra voltage info
-        # Connection Type Feature (1=A-Wye, ..., 6=C-Delta) normalized to 1.0
-        # For Phase: A=1, B=2, C=3.
-        # is_del adds 3 to shift to 4,5,6
-        phase_offsets = onp.array([idx % 3 for idx in chosen_indices]) + 1
-        connection_type_raw = phase_offsets + 3 * onp.array(is_del)
-        agent_connection_type = jax.device_put(jnp.array(connection_type_raw / 6.0, dtype=jnp.float32))
-
-        # Compute Voltage Sensitivities using the Linear Model
-        # Flat start inputs
-        # oplem assumes v0 size includes slack bus, so len(bus_df) * 3 is correct.
-        # S0 should strictly be pf load phase length so (len(bus_df) - 1) * 3 is correct.
-        v0 = jnp.tile(pf_model.vs_pattern_jax, len(pf_model.bus_df))
-        S0 = jnp.zeros((len(pf_model.bus_df) - 1) * 3, dtype=jnp.complex128)
-
-        # Convert necessary components to numpy arrays for the underlying linear_model_setup
-        v0_np = onp.array(v0)
-        S0_np = onp.array(S0)
-
-        # Use underlying oplem network linear model methodology
-        pf_model.linear_model_setup(v0_np, S0_np, S0_np)
-
-        # K_wye and K_del are real [N_nodes, N_nodes*2]. The first N_nodes correspond to active power P.
-        # We need the sensitivity of node i voltage magnitude to active power P at node i.
-        # This is on the diagonal of the first half block of K_wye / K_del.
-        k_wye_diag = onp.diag(pf_model.K_wye[:, :pf_model.K_wye.shape[0]])
-        k_del_diag = onp.diag(pf_model.K_del[:, :pf_model.K_del.shape[0]])
-
-        agent_sensitivity_raw = onp.where(is_wye, k_wye_diag[chosen_indices], k_del_diag[chosen_indices])
-        agent_voltage_sensitivity = jax.device_put(jnp.array(agent_sensitivity_raw, dtype=jnp.float32))
-        #####################################################
-
-        non_zero_idx = jnp.where(jnp.abs(jnp.diag(pf_model.Y)) >= 1e-6)[0]
-
-        return cls(
-            network_name=network_name,
-            v_min=v_min,
-            v_max=v_max,
-            line_amp_limit=i_limit,
-            pf_model=pf_model,
-            base_sl=base_sl,
-            base_sw=base_sw,
-            base_sd=base_sd,
-            v_slack=pf_model.Vslack_ph,
-            agent_net_indices=agent_net_indices,
-            agent_is_wye=agent_is_wye,
-            agent_is_del=agent_is_del,
-            agent_connection_type=agent_connection_type,
-            agent_voltage_sensitivity=agent_voltage_sensitivity,
-            non_zero_idx=non_zero_idx
-        )
-
-    def step(self, state, agent_loads: chex.Array, pf_method: str | None = None):
-        """
-        Runs the Physics Engine.
-        Args:
-            agent_loads: Complex power (VA) consumption of each connected device. [N_devices]
-            pf_method: 'no_grad' (Standard ZBus), 'gmres_solver' (Implicit), 'direct_unfold' (Scan Unroll), or None (Default Imp).
-        Returns:
-            v_mag: Voltage magnitude vector (all nodes)
-            i_mag: Line current magnitude vector
-            v_agent: Voltage magnitudes at the selected device locations
-        """
-        voltage_penalty_coeff = state.voltage_penalty_coeff
-
-        # 1. Update Injections
-        S_L = self.base_sl.at[self.agent_net_indices].add(agent_loads).astype(jnp.complex128)
-        S_W = self.base_sw.at[self.agent_net_indices].add(agent_loads * self.agent_is_wye).astype(jnp.complex128)
-        S_D = self.base_sd.at[self.agent_net_indices].add(agent_loads * self.agent_is_del).astype(jnp.complex128)
-
-        # 2. Call Solver
-        if pf_method == 'no_grad':
-            # Use Standard Fast Power Flow (No gradients, while_loop)
-            (v_flat, _, _, _, S_slack, i_lines, _) = self.pf_model.zbus_pf_jax(S_L, S_W, S_D)
-        else:
-            # Use Differentiable Power Flow (Implicit or Direct Unfold)
-            # method can be passed through pf_method (e.g. 'direct_unfold') or None (use default)
-            (v_flat, _, _, _, S_slack, i_lines, _) = self.pf_model.zbus_pf_jax_imp(S_L, S_W, S_D, method=pf_method)
-
-        # 3. Process Results
-        v_mag = jnp.abs(v_flat[3:]) / self.v_slack
-        #
-        i_mag = jnp.abs(i_lines)
-        substation_power = jnp.sum(jnp.abs(S_slack))
-        slack_p_kw = jnp.sum(jnp.real(S_slack))
-        line_loading = jnp.max(i_mag)
-
-        v_agent_local = v_mag[self.agent_net_indices]
-
-        # convert to float32
-        v_mag = v_mag.astype(jnp.float32)
-        i_mag = i_mag.astype(jnp.float32)
-        v_agent_local = v_agent_local.astype(jnp.float32)
-
-        ### calculate safety reward ###
-        v_valid = v_mag[self.non_zero_idx]
-
-        v_lower_vio = jnp.max(jax.nn.relu(self.v_min - v_valid))
-        v_upper_vio = jnp.max(jax.nn.relu(v_valid - self.v_max))
-        total_v_vio = v_lower_vio + v_upper_vio
-
-        # Current Violations (Disabled/Zeroed if needed for stability, else ensure i_limit is correct)
-        i_vio = jnp.sum(jax.nn.relu(i_mag - self.line_amp_limit))
-        i_vio = 0.0 # currently skipped
-
-        penalty = (total_v_vio * voltage_penalty_coeff)
-                #   + (i_vio * self.current_penalty_coeff)
-
-        raw_v_vio = total_v_vio.astype(jnp.float32)
-        # normalise these violation so that 1 represents a 100% violation
-        normalised_v_vio = (total_v_vio / ((self.v_max - self.v_min)/2 * self.episode_length)).astype(jnp.float32)
-
-        return BlockStepResult(
-            next_phys_state=(v_mag, i_mag, v_agent_local),
-            reward=-penalty.astype(jnp.float32),
-            net_load_contrib=substation_power.astype(jnp.float32),
-            actual_power=line_loading.astype(jnp.float32),
-            raw_cost=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_voltage_vio=raw_v_vio,
-            raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_voltage_vio=normalised_v_vio,
-            normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            slack_p_kw=slack_p_kw.astype(jnp.float32),
-        )
-
-
-@struct.dataclass
-class BlockTransmissionNetwork:
-    """Transmission AC PF block coupled to one distribution feeder.
-
-    The feeder slack real-power import is scaled and applied at one transmission
-    bus. The connected bus is treated as PV: P is specified by the feeder, while
-    transmission-side Q remains part of the sparse Newton solve.
-    """
-
-    case_name: str = struct.field(pytree_node=False, default="case14")
-    connection_bus: int = struct.field(pytree_node=False, default=10)
-    connection_bus_idx: int = struct.field(pytree_node=False, default=9)
-    base_mva: float = struct.field(pytree_node=False, default=100.0)
-    fixed_load_mw: float = struct.field(pytree_node=False, default=0.0)
-    distribution_power_scale: float = struct.field(pytree_node=False, default=1.0)
-    v_min: float = struct.field(pytree_node=False, default=0.94)
-    v_max: float = struct.field(pytree_node=False, default=1.06)
-    line_mva_limit: float = struct.field(pytree_node=False, default=0.0)
-    episode_length: float = struct.field(pytree_node=False, default=48.0)
-    solver: object = struct.field(pytree_node=False, default=None)
-    branch_from: chex.Array | None = None
-    branch_to: chex.Array | None = None
-    branch_yff: chex.Array | None = None
-    branch_yft: chex.Array | None = None
-    branch_ytf: chex.Array | None = None
-    branch_ytt: chex.Array | None = None
-    p_inj_base: chex.Array | None = None
-    q_inj_base: chex.Array | None = None
-    pv_idx: chex.Array | None = None
-    pq_idx: chex.Array | None = None
-    voltage_constraint_idx: chex.Array | None = None
-
-    @classmethod
-    def create(
-        cls,
-        case_name: str = "case14",
-        connection_bus: int = 10,
-        distribution_base_p_mw: float = 1.0,
-        distribution_power_scale: float | None = None,
-        v_min: float = 0.94,
-        v_max: float = 1.06,
-        line_mva_limit: float | None = None,
-        episode_length: float = 48.0,
-    ) -> "BlockTransmissionNetwork":
-        case = make_pv_connection_case(case_name, int(connection_bus))
-        connection_bus_id = int(connection_bus)
-        connection_bus_idx = _resolve_case_bus_idx(case, connection_bus_id, str(case_name))
-        fixed_load_mw = float(case.bus[connection_bus_idx, 2])
-        if distribution_power_scale is None:
-            if distribution_base_p_mw <= 0:
-                raise ValueError("distribution_base_p_mw must be positive for automatic scaling.")
-            # Match the feeder baseline import to the fixed load originally at the bus.
-            distribution_power_scale = fixed_load_mw / float(distribution_base_p_mw)
-
-        # The sparse NR solver owns the transmission voltage solve; branch
-        # admittances are cached below for post-solve line-flow constraints.
-        solver = TransmissionNRSparse(
-            Ybus=case.ybus,
-            P_inj=case.p_inj,
-            Q_inj=case.q_inj,
-            slack_idx=case.slack_idx,
-            pv_idx=case.pv_idx,
-            pq_idx=case.pq_idx,
-            V_mag_init=case.v_mag_init,
-            Theta_init=case.theta_init,
-        )
-        line_limit = 0.0 if line_mva_limit is None else float(line_mva_limit)
-        return cls(
-            case_name=str(case_name),
-            connection_bus=connection_bus_id,
-            connection_bus_idx=connection_bus_idx,
-            base_mva=float(case.base_mva),
-            fixed_load_mw=fixed_load_mw,
-            distribution_power_scale=float(distribution_power_scale),
-            v_min=float(v_min),
-            v_max=float(v_max),
-            line_mva_limit=line_limit,
-            episode_length=float(episode_length),
-            solver=solver,
-            branch_from=jax.device_put(jnp.asarray(case.branch_from, dtype=jnp.int32)),
-            branch_to=jax.device_put(jnp.asarray(case.branch_to, dtype=jnp.int32)),
-            branch_yff=jax.device_put(jnp.asarray(case.branch_yff, dtype=jnp.complex128)),
-            branch_yft=jax.device_put(jnp.asarray(case.branch_yft, dtype=jnp.complex128)),
-            branch_ytf=jax.device_put(jnp.asarray(case.branch_ytf, dtype=jnp.complex128)),
-            branch_ytt=jax.device_put(jnp.asarray(case.branch_ytt, dtype=jnp.complex128)),
-            p_inj_base=jax.device_put(jnp.asarray(case.p_inj, dtype=jnp.float64)),
-            q_inj_base=jax.device_put(jnp.asarray(case.q_inj, dtype=jnp.float64)),
-            pv_idx=jax.device_put(jnp.asarray(case.pv_idx, dtype=jnp.int32)),
-            pq_idx=jax.device_put(jnp.asarray(case.pq_idx, dtype=jnp.int32)),
-            voltage_constraint_idx=jax.device_put(jnp.asarray(case.pq_idx, dtype=jnp.int32)),
-        )
-
-    def _branch_mva(self, v_mag: chex.Array, theta: chex.Array) -> chex.Array:
-        v_complex = v_mag * jnp.exp(1j * theta)
-        vf = v_complex[self.branch_from]
-        vt = v_complex[self.branch_to]
-        i_from = self.branch_yff * vf + self.branch_yft * vt
-        i_to = self.branch_ytf * vf + self.branch_ytt * vt
-        s_from = self.base_mva * vf * jnp.conj(i_from)
-        s_to = self.base_mva * vt * jnp.conj(i_to)
-        return jnp.maximum(jnp.abs(s_from), jnp.abs(s_to)).astype(jnp.float32)
-
-    def step(self, distribution_slack_p_kw: chex.Array, num_iterations: int = 10) -> BlockStepResult:
-        # Convert feeder slack import from kW to scaled MW before applying it to
-        # transmission P injection.
-        distribution_p_mw = jnp.asarray(distribution_slack_p_kw, dtype=jnp.float64) / 1000.0
-        scaled_distribution_p_mw = distribution_p_mw * self.distribution_power_scale
-        p_inj = self.p_inj_base
-        # Solver convention is P_inj = generation - load. The feeder replaces
-        # the selected fixed load, so first remove that fixed load from the base
-        # case, then subtract the dynamic feeder import.
-        p_inj = p_inj.at[self.connection_bus_idx].add(self.fixed_load_mw / self.base_mva)
-        p_inj = p_inj.at[self.connection_bus_idx].add(-scaled_distribution_p_mw / self.base_mva)
-
-        v_batch, theta_batch, _ = self.solver.solve_batch(
-            p_inj[jnp.newaxis, :],
-            self.q_inj_base[jnp.newaxis, :],
-            num_iterations=int(num_iterations),
-            use_vmap=True,
-        )
-        v_mag = v_batch[0]
-        theta = theta_batch[0]
-        branch_mva = self._branch_mva(v_mag, theta)
-        max_line_mva = jnp.max(branch_mva)
-
-        # PV/slack voltage magnitudes are fixed by transmission setpoints; only
-        # PQ buses contribute to the RL-facing voltage safety signal.
-        v_constraint = v_mag[self.voltage_constraint_idx]
-        voltage_vio = (
-            jnp.max(jax.nn.relu(self.v_min - v_constraint))
-            + jnp.max(jax.nn.relu(v_constraint - self.v_max))
-        ).astype(jnp.float32)
-        voltage_den = jnp.maximum(
-            jnp.asarray((self.v_max - self.v_min) / 2.0 * self.episode_length, dtype=jnp.float32),
-            jnp.asarray(1e-6, dtype=jnp.float32),
-        )
-        normalised_voltage_vio = (voltage_vio / voltage_den).astype(jnp.float32)
-
-        if self.line_mva_limit > 0:
-            # Lineflow violation is reported in MVA and normalised over one episode.
-            line_vio = jax.nn.relu(max_line_mva - self.line_mva_limit).astype(jnp.float32)
-            normalised_line_vio = (
-                line_vio
-                / jnp.asarray(self.line_mva_limit * self.episode_length, dtype=jnp.float32)
-            ).astype(jnp.float32)
-        else:
-            line_vio = jnp.asarray(0.0, dtype=jnp.float32)
-            normalised_line_vio = jnp.asarray(0.0, dtype=jnp.float32)
-
-        return BlockStepResult(
-            next_phys_state=(v_mag.astype(jnp.float32), theta.astype(jnp.float32), branch_mva),
-            reward=jnp.asarray(0.0, dtype=jnp.float32),
-            net_load_contrib=scaled_distribution_p_mw.astype(jnp.float32),
-            actual_power=max_line_mva.astype(jnp.float32),
-            raw_voltage_vio=voltage_vio,
-            raw_substation_power_vio=line_vio,
-            normalised_voltage_vio=normalised_voltage_vio,
-            normalised_substation_power_vio=normalised_line_vio,
-        )
-
-
-@struct.dataclass
-class BlockNetworkSimple:
-    """
-    Simplified network block for HEMS:
-    - no power-flow
-    - only aggregate active-power import/export at substation
-    - computes scalar substation capacity penalties
-    """
-    substation_cap: float = struct.field(pytree_node=False, default=0.0)
-    substation_cap_reverse: float = struct.field(pytree_node=False, default=0.0)
-    episode_length: float = struct.field(pytree_node=False, default=96.0)
-
-    @classmethod
-    def create(
-        cls,
-        substation_cap: float,
-        substation_cap_reverse: float,
-        episode_length: float = 96.0,
-    ):
-        return cls(
-            substation_cap=float(substation_cap),
-            substation_cap_reverse=float(substation_cap_reverse),
-            episode_length=float(episode_length),
-        )
-
-    def step(self, state, agent_loads: chex.Array) -> BlockStepResult:
-        """
-        Args:
-            state: HEMS env state (expects overflow_penalty_coeff field).
-            agent_loads: active net import of each agent (kW), shape [N_agents].
-        """
-        penalty_coeff = state.overflow_penalty_coeff
-        substation_net_import = jnp.sum(agent_loads, axis=0)
-        import_vio = jnp.maximum(0.0, substation_net_import - self.substation_cap)
-        export_vio = jnp.maximum(0.0, -substation_net_import - self.substation_cap_reverse)
-        raw_vio_kW = (import_vio + export_vio).astype(jnp.float32)
-
-        cap_scale = jnp.maximum(
-            jnp.asarray(max(self.substation_cap, self.substation_cap_reverse), dtype=jnp.float32),
-            jnp.asarray(1e-6, dtype=jnp.float32),
-        )
-        normalised_vio = (raw_vio_kW / cap_scale / self.episode_length).astype(jnp.float32)
-
-        substation_penalty = import_vio * penalty_coeff
-        substation_reverse_penalty = export_vio * penalty_coeff
-
-        return BlockStepResult(
-            next_phys_state=(substation_net_import, substation_penalty, substation_reverse_penalty),
-            reward=-(substation_penalty + substation_reverse_penalty).astype(jnp.float32),
-            net_load_contrib=substation_net_import.astype(jnp.float32),
-            actual_power=jnp.array(0.0, dtype=jnp.float32),
-            raw_cost=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_substation_power_vio=raw_vio_kW,
-            raw_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            raw_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_end_soc_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_substation_power_vio=normalised_vio,
-            normalised_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_end_temp_vio=jnp.asarray(0.0, dtype=jnp.float32),
-            normalised_ramp_vio=jnp.asarray(0.0, dtype=jnp.float32),
         )

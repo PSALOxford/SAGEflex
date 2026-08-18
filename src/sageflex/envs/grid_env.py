@@ -1,0 +1,527 @@
+"""Research-facing template for device-based grid-control environments."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import chex
+from flax import struct
+import jax
+import jax.numpy as jnp
+
+from ..jaxmarl_util.spaces import Space
+from .tools.env_base import SAGEflexBase, gather_profile_values
+from .tools.grid_runtime import (
+    aggregate_agent_metrics,
+    aggregate_agent_net_demand,
+    broadcast_agent_commands as broadcast_grid_agent_commands,
+    define_grid_action_spaces,
+    device_observation_features,
+    grid_telemetry,
+    grid_telemetry_schema,
+)
+from .tools.grid_validation import meter_bus_assignments, validate_grid_parameters
+from .tools.logic import (
+    AccountingOutput,
+    CoreTransition,
+    NetworkOutput,
+    TelemetryField,
+    TransitionContext,
+)
+from .networks.api import (
+    NetworkBlock,
+    NetworkStep,
+)
+from .types import (
+    AgentStepMetrics,
+    ConstraintValues,
+    DeviceStep,
+    EnvState,
+    EpisodeStep,
+    ProfileValues,
+    StepBuffers,
+    StepCosts,
+)
+
+
+@struct.dataclass
+class State(EnvState):
+    """Fixed-shape physical and network state for grid-control problems."""
+
+    substation_power: chex.Array  # float32 scalar, kW
+    v_min_A: chex.Array  # float32 scalar, pu
+    v_max_A: chex.Array  # float32 scalar, pu
+    v_min_B: chex.Array  # float32 scalar, pu
+    v_max_B: chex.Array  # float32 scalar, pu
+    v_min_C: chex.Array  # float32 scalar, pu
+    v_max_C: chex.Array  # float32 scalar, pu
+    max_line_loading: chex.Array  # float32 scalar, network-defined loading unit
+    network_state: Any  # network-specific fixed-shape PyTree
+
+
+class GridEnv(SAGEflexBase):
+    """Readable RL formulation shared by the built-in grid environments.
+
+    A new grid experiment normally overrides one of the methods in this class.
+    Construction, batching, JIT boundaries, horizon handling, validation, and
+    public ``TimeStep`` construction remain in ``SAGEflexBase``.
+    """
+
+    State = State
+
+    @staticmethod
+    def _validate_grid_parameters(environment_parameters: Any) -> Any:
+        """Validate parameters shared by the built-in grid problems."""
+        return validate_grid_parameters(environment_parameters)
+
+    # 1. State ---------------------------------------------------------------
+    def build_state(
+        self,
+        t: chex.Array,
+        soc: chex.Array,
+        indoor_temp: chex.Array,
+        previous_generator_power: chex.Array,
+        profile_values: ProfileValues,
+        substation_power: chex.Array,
+        v_min_A: chex.Array,
+        v_max_A: chex.Array,
+        v_min_B: chex.Array,
+        v_max_B: chex.Array,
+        v_min_C: chex.Array,
+        v_max_C: chex.Array,
+        max_line_loading: chex.Array,
+        user_state: Any,
+        network_state: Any,
+    ) -> State:
+        """Build the fixed-shape state carried by reset and transition."""
+        dtype = jnp.float32
+        return self.State(
+            t=jnp.asarray(t, dtype=jnp.int32),
+            soc=jnp.asarray(soc, dtype=dtype),
+            indoor_temp=jnp.asarray(indoor_temp, dtype=dtype),
+            previous_generator_power=jnp.asarray(previous_generator_power, dtype=dtype),
+            profile_values=profile_values,
+            substation_power=jnp.asarray(substation_power, dtype=dtype),
+            v_min_A=jnp.asarray(v_min_A, dtype=dtype),
+            v_max_A=jnp.asarray(v_max_A, dtype=dtype),
+            v_min_B=jnp.asarray(v_min_B, dtype=dtype),
+            v_max_B=jnp.asarray(v_max_B, dtype=dtype),
+            v_min_C=jnp.asarray(v_min_C, dtype=dtype),
+            v_max_C=jnp.asarray(v_max_C, dtype=dtype),
+            max_line_loading=jnp.asarray(max_line_loading, dtype=dtype),
+            user_state=user_state,
+            network_state=network_state,
+        )
+
+    def initial_user_state(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+    ) -> Any:
+        """Create optional fixed-structure research state at reset."""
+        del key, state
+        return ()
+
+    def update_user_state(
+        self,
+        key: chex.PRNGKey,
+        previous_state: EnvState,
+        actions: dict[str, chex.Array],
+        provisional_next_state: EnvState,
+    ) -> Any:
+        """Advance optional research state after the physical transition."""
+        del key, actions, provisional_next_state
+        return previous_state.user_state
+
+    # 2. Actions -------------------------------------------------------------
+    def define_action_spaces(self) -> dict[str, Space]:
+        """Expose one flat vector of owned device-action components per agent."""
+        return define_grid_action_spaces(self)
+
+    def apply_actions(
+        self,
+        actions: dict[str, chex.Array],
+    ) -> jnp.ndarray:
+        """Flatten agent controls into configured controllable-device order."""
+        return jnp.concatenate(
+            [actions[agent].astype(jnp.float32) for agent in self.agents],
+            axis=0,
+        )
+
+    def broadcast_agent_commands(
+        self,
+        actions: dict[str, chex.Array],
+    ) -> jnp.ndarray:
+        """Repeat one scalar command per agent across all owned components."""
+        return broadcast_grid_agent_commands(self, actions)
+
+    # 3. Observation ---------------------------------------------------------
+    def observe(
+        self,
+        state: EnvState,
+        voltage_observation: chex.Array,
+    ) -> dict[str, chex.Array]:
+        """Build time/resource/load/price/weather/urgency/voltage features."""
+        t_safe = jnp.minimum(state.t, self.episode_length - 1)
+        remaining_steps = (
+            jnp.maximum(
+                jnp.asarray(1.0, dtype=jnp.float32),
+                jnp.asarray(self.episode_length - t_safe, dtype=jnp.float32),
+            )
+            * self.inverse_episode_length
+        )
+
+        resource, urgency, outdoor_temperature = device_observation_features(
+            self,
+            state,
+            remaining_steps,
+        )
+
+        net_demand = aggregate_agent_net_demand(self, state)
+        net_demand_normalised = (
+            net_demand - self.net_demand_min
+        ) / self.net_demand_normalisation
+        agent_schema = self.agent_spec.profile_schema
+        import_price = self.profile_signal_values(
+            state, agent_schema, "import_price"
+        )
+        export_price = self.profile_signal_values(
+            state, agent_schema, "export_price"
+        )
+        agent_import_norm = (
+            import_price - self.import_price_min
+        ) / self.import_price_normalisation
+        agent_export_norm = (
+            export_price - self.export_price_min
+        ) / self.export_price_normalisation
+        control_indices = self.controllable_indices
+        control_owners = self.mapping.controllable_to_agent
+        t_norm = jnp.full(
+            (self.num_controllable_devices,),
+            jnp.asarray(t_safe, dtype=jnp.float32)
+            * self.inverse_episode_length,
+            dtype=jnp.float32,
+        )
+        voltage_half_band = jnp.maximum(
+            jnp.asarray(
+                (self.environment_parameters.v_max - self.environment_parameters.v_min) / 2.0,
+                dtype=jnp.float32,
+            ),
+            jnp.asarray(1e-6, dtype=jnp.float32),
+        )
+        voltage_norm = (
+            jnp.asarray(voltage_observation, dtype=jnp.float32)[control_indices]
+            - 1.0
+        ) / voltage_half_band
+
+        observations = jnp.stack(
+            [
+                t_norm,
+                resource,
+                net_demand_normalised[control_owners],
+                agent_import_norm[control_owners],
+                agent_export_norm[control_owners],
+                outdoor_temperature,
+                urgency,
+                voltage_norm,
+            ],
+            axis=1,
+        ).astype(jnp.float32)
+        grouped = self._build_agent_obs(observations)
+        return {agent: grouped[index] for index, agent in enumerate(self.agents)}
+
+    # 4. Network physics -----------------------------------------------------
+    def build_network(
+        self,
+        *,
+        network_name: str,
+        network_seed: int,
+        hours: int,
+        dt: float,
+        environment_parameters: Any,
+        network: NetworkBlock | None,
+    ) -> None:
+        """Build and install the physical network selected by a subclass."""
+        raise NotImplementedError(
+            "A GridEnv subclass must implement build_network()."
+        )
+
+    def interpret_network_step(
+        self,
+        network_step: NetworkStep,
+    ) -> NetworkOutput:
+        """Turn solved physics into state, observations, and constraints."""
+        raise NotImplementedError(
+            "A GridEnv subclass must implement interpret_network_step()."
+        )
+
+    def _meter_bus_assignments(self) -> list[int | None]:
+        """Resolve one requested network bus for each logical agent meter."""
+        return meter_bus_assignments(self)
+
+    # 5. Costs, constraints, and rewards ------------------------------------
+    @staticmethod
+    def _solver_failure_constraint(
+        converged: chex.Array,
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return violation and signed margin for solver convergence."""
+        violation = jnp.logical_not(converged).astype(jnp.float32)
+        margin = jnp.where(converged, -1.0, 1.0).astype(jnp.float32)
+        return violation, margin
+
+    @staticmethod
+    def _two_sided_constraint(
+        lower_margin: chex.Array,
+        upper_margin: chex.Array,
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return violation and worst signed margin for a bounded quantity."""
+        violation = (
+            jax.nn.relu(lower_margin) + jax.nn.relu(upper_margin)
+        ).astype(jnp.float32)
+        margin = jnp.where(
+            jnp.logical_or(lower_margin > 0.0, upper_margin > 0.0),
+            violation,
+            jnp.maximum(lower_margin, upper_margin),
+        ).astype(jnp.float32)
+        return violation, margin
+
+    def _aggregate_agent_metrics(
+        self,
+        state: EnvState,
+        buffers: StepBuffers,
+    ) -> AgentStepMetrics:
+        """Aggregate device outputs and apply the import/export tariff."""
+        return aggregate_agent_metrics(self, state, buffers)
+
+    def costs(
+        self,
+        previous_state: EnvState,
+        actions: dict[str, chex.Array],
+        device_step: DeviceStep,
+        agent_metrics: AgentStepMetrics,
+        network_output: NetworkOutput,
+        next_state: EnvState,
+    ) -> StepCosts:
+        """Return normalized and physical operating costs for this step."""
+        del previous_state, actions, device_step, next_state
+        normalised_agent = (
+            agent_metrics.raw_cost / self.mean_power_scale * 200
+        ).astype(jnp.float32)
+        network_failure = jnp.logical_not(
+            network_output.network_step.status.converged
+        ).astype(jnp.float32)
+        failure_penalty = (
+            network_failure * self.environment_parameters.solver_failure_penalty
+        ).astype(jnp.float32)
+        return StepCosts(
+            normalised_agent=normalised_agent,
+            raw_agent=agent_metrics.raw_cost.astype(jnp.float32),
+            normalised_global_extra=failure_penalty,
+            raw_global_extra=failure_penalty,
+        )
+
+    def constraints(
+        self,
+        previous_state: EnvState,
+        actions: dict[str, chex.Array],
+        device_step: DeviceStep,
+        agent_metrics: AgentStepMetrics,
+        network_output: NetworkOutput,
+        next_state: EnvState,
+    ) -> ConstraintValues:
+        """Return named device and network violations, margins, and masks."""
+        del previous_state, actions, device_step, next_state
+        normalised_violations, raw_violations = self._agent_constraint_infos(
+            agent_metrics
+        )
+        normalised_margins, raw_margins, applicability = (
+            self._agent_margin_infos(agent_metrics)
+        )
+        return ConstraintValues(
+            normalised_agent_violations=normalised_violations,
+            raw_agent_violations=raw_violations,
+            normalised_global_violations=network_output.normalised_constraints,
+            raw_global_violations=network_output.raw_constraints,
+            normalised_agent_margins=normalised_margins,
+            raw_agent_margins=raw_margins,
+            normalised_global_margins=(
+                network_output.normalised_constraint_margins
+            ),
+            raw_global_margins=network_output.raw_constraint_margins,
+            agent_applicability=applicability,
+            global_applicability=network_output.constraint_applicability,
+        )
+
+    def rewards(
+        self,
+        previous_state: EnvState,
+        actions: dict[str, chex.Array],
+        device_step: DeviceStep,
+        agent_metrics: AgentStepMetrics,
+        network_output: NetworkOutput,
+        next_state: EnvState,
+        costs: StepCosts,
+        constraints: ConstraintValues,
+    ) -> dict[str, chex.Array]:
+        """Reward low operating cost and penalize failed network solves.
+
+        Constraint signals remain separate for soft- or hard-constrained
+        learners; the built-in reward is ``-cost / 1000 - failure_penalty``.
+        """
+        del (
+            previous_state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_output,
+            next_state,
+            constraints,
+        )
+        values = (
+            -costs.normalised_agent / 1000.0
+            - costs.normalised_global_extra
+        ).astype(jnp.float32)
+        return {
+            agent: values[index]
+            for index, agent in enumerate(self.agents)
+        }
+
+    # 6. Transition ----------------------------------------------------------
+    def termination(
+        self,
+        previous_state: EnvState,
+        next_state: EnvState,
+        accounting: AccountingOutput,
+    ) -> chex.Array:
+        """Default grid episodes stop after a failed network solve."""
+        del previous_state, next_state
+        return jnp.logical_not(accounting.network_converged)
+
+    def transition(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        actions: dict[str, chex.Array],
+        next_episode_step: EpisodeStep,
+    ) -> CoreTransition:
+        """Run action → devices → network → state → signals → observation."""
+        device_step = self._step_devices(state, actions)
+        agent_metrics = self._aggregate_agent_metrics(
+            state, device_step.buffers
+        )
+        network_output = self._step_network(state, device_step, agent_metrics)
+        self._validate_network_output(network_output)
+
+        next_profiles = gather_profile_values(
+            next_episode_step,
+            self.episode_provider.profile_plan,
+        )
+        provisional_state = self._build_next_state(
+            state,
+            device_step,
+            network_output,
+            next_profiles,
+        )
+        user_state = self.update_user_state(
+            key,
+            state,
+            actions,
+            provisional_state,
+        )
+        self._validate_user_state_update(state.user_state, user_state)
+        next_state = provisional_state.replace(user_state=user_state)
+
+        costs = self.costs(
+            state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_output,
+            next_state,
+        )
+        constraints = self.constraints(
+            state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_output,
+            next_state,
+        )
+        rewards = self.rewards(
+            state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_output,
+            next_state,
+            costs,
+            constraints,
+        )
+        accounting = self._accounting_from_signals(
+            rewards,
+            costs,
+            constraints,
+            network_output,
+        )
+        self._validate_accounting(accounting)
+
+        terminated = self.termination(state, next_state, accounting)
+        self._require_bool_shape(terminated, "termination() result", ())
+        observations = self._validated_observations(
+            next_state,
+            network_output.voltage_observation,
+        )
+        return CoreTransition(
+            next_state=next_state,
+            observations=observations,
+            rewards=rewards,
+            costs=costs,
+            constraints=constraints,
+            terminated=terminated,
+            telemetry_context=TransitionContext(
+                key=key,
+                previous_state=state,
+                actions=actions,
+                device_step=device_step,
+                agent_metrics=agent_metrics,
+                network_output=network_output,
+                next_profile_values=next_profiles,
+            ),
+        )
+
+    # 7. Evaluation telemetry -----------------------------------------------
+    def telemetry_schema(self) -> tuple[TelemetryField, ...]:
+        """Describe physical and learning signals for grid diagnostics."""
+        return grid_telemetry_schema(self)
+
+    def _network_telemetry_schema(self) -> tuple[TelemetryField, ...]:
+        """Return network-specific diagnostics beyond the shared grid state."""
+        return ()
+
+    def telemetry(
+        self,
+        transition: CoreTransition,
+    ) -> dict[str, chex.Array]:
+        """Build telemetry from the already-computed grid transition."""
+        return grid_telemetry(self, transition)
+
+    # Legacy EnvLogic callbacks use these names to compose with the unchanged
+    # GridEnv formulation. New subclasses override the direct methods above.
+    standard_action_spaces = define_action_spaces
+    standard_map_actions = apply_actions
+    standard_observation = observe
+
+    def standard_network_output(
+        self,
+        network_step: NetworkStep,
+    ) -> NetworkOutput:
+        """Run the concrete network interpreter for a legacy callback."""
+        return self.interpret_network_step(network_step)
+
+    standard_termination = termination
+    standard_transition = transition
+    standard_telemetry_schema = telemetry_schema
+    standard_telemetry = telemetry
+
+
+__all__ = ("GridEnv", "State")

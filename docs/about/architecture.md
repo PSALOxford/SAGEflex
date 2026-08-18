@@ -1,0 +1,46 @@
+# Architecture decisions and history
+
+The concise current mental model is {doc}`../concepts/mental-model`. This page
+preserves design decisions and historical implementation evidence for
+contributors; it is not the first-run path.
+
+## Accepted decisions
+
+```{toctree}
+:maxdepth: 1
+
+../architecture/adr/001-environment-transition-protocol
+../architecture/adr/002-device-state-layout
+../architecture/adr/003-network-block-contract
+../architecture/adr/004-sibling-network-environments
+../architecture/adr/005-device-action-layout
+../architecture/adr/006-ippo-execution-and-parameter-groups
+../architecture/adr/007-independent-ippo-mappo-primal-dual
+../architecture/adr/008-qmix-and-primal-dual-qmix
+../architecture/adr/009-verified-reusable-profile-data
+../architecture/adr/010-project-local-environment-classes
+../architecture/adr/011-project-local-algorithm-entries
+../architecture/adr/012-direct-environment-class-selection
+../architecture/adr/template
+```
+
+## Certification records
+
+```{toctree}
+:maxdepth: 1
+
+../architecture/certifications/hems-copper-plate-action-v2
+../architecture/certifications/hems-v0-action-v1
+```
+
+## Historical roadmap
+
+{doc}`../architecture-roadmap` records the phased migration and its evidence.
+Sections describing pre-migration debt are historical and must not override the
+current source, accepted ADRs, or public reference.
+
+```{toctree}
+:hidden:
+
+../architecture-roadmap
+```

@@ -1,55 +1,99 @@
 from __future__ import annotations
 
-from importlib.resources import as_file, files
-import shutil
 from pathlib import Path
 
+import numpy as np
+
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.data.runner_support import build_episode_provider, resolve_validation_mode
-from sageflex.data.training_store import BuildTrainingStoreArgs, build_training_store
+from sageflex.data.runner_support import build_episode_provider
+from sageflex.envs.device_catalog import build_profile_requirements
 
 
-TOY_INDEX = files("sageflex.data.validation").joinpath("toy_data_index")
-
-
-def _copy_dataset(src_dir, tmp_path: Path, name: str) -> Path:
-    dst = tmp_path / name
-    with as_file(src_dir) as src_path:
-        shutil.copytree(src_path, dst)
-    return dst
-
-
-def test_grain_forces_validation_none_and_uses_artifact_manifest(tmp_path: Path):
-    dataset = _copy_dataset(TOY_INDEX, tmp_path, "runner_support_grain")
-    artifacts_dir = build_training_store(
-        BuildTrainingStoreArgs(dataset_dir=dataset, verify_samples=4)
-    )
-
-    assert resolve_validation_mode("basic", "grain") == "none"
-    assert resolve_validation_mode("full", "grain") == "none"
-    assert resolve_validation_mode("basic", "inmemory") == "basic"
+def test_build_episode_provider_returns_compact_grain_provider(
+    verified_profile_data: Path,
+) -> None:
+    agent_configs = [
+        {
+            "agent_name": f"home_{index}",
+            "devices": [
+                {"type": "battery", "device_name": "battery"},
+                {
+                    "type": "demand",
+                    "device_name": "demand",
+                    "peak_power_kW": 4.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar",
+                    "peak_power_kW": 3.0,
+                },
+                {"type": "heat_pump", "device_name": "heat_pump"},
+            ],
+        }
+        for index in range(2)
+    ]
 
     provider = build_episode_provider(
-        provider_name="grain",
-        data_path=tmp_path / "artifact_only_root",
-        episodes_per_batch=1,
-        num_devices=2,
-        episode_length=None,
-        artifacts_dir=artifacts_dir,
+        agent_configs=agent_configs,
+        profile_requirements=build_profile_requirements(agent_configs),
+        profile_assignments={
+            "path": verified_profile_data,
+            "assignment": {
+                "agents": "unique",
+                "devices": {
+                    "demand": "unique",
+                    "solar": "shared",
+                    "heat_pump": "shared",
+                },
+                "network": {},
+            },
+            "assignment_seed": 7,
+        },
+        episode_length=4,
+        num_parallel_envs=1,
+        test_fraction=0.0,
+        validation_fraction=0.0,
+        seed=7,
+        purpose="training",
+        data_storage="memory",
     )
+    try:
+        assert isinstance(provider, GrainEpisodeProvider)
+        assert provider.data_storage == "memory"
+        assert provider.num_agents == 2
+        assert provider.num_devices == 8
+        assert [
+            assignment["source_id"]
+            for assignment in provider.data_assignments
+        ] == [
+            "profile_0",
+            "profile_1",
+            "profile_0",
+            "profile_1",
+            "profile_0",
+            "profile_0",
+            "profile_0",
+            "profile_0",
+        ]
 
-    assert isinstance(provider, GrainEpisodeProvider)
-    assert provider.manifest["schema_version"] == "training-store-0.1"
-    assert provider.episode_length == int(
-        provider.manifest["episode_windows"]["episode_length"]
-    )
-    assert provider.num_devices == int(provider.manifest["num_devices"])
+        batch = next(iter(provider))
+        assert set(batch) == {"agent", "demand", "solar", "heat_pump"}
+        expected_shapes = {
+            ("agent", "import_price"): (1, 2, 4),
+            ("agent", "export_price"): (1, 2, 4),
+            ("demand", "demand"): (1, 2, 4),
+            ("solar", "solar"): (1, 1, 4),
+            ("heat_pump", "outdoor_temp"): (1, 1, 4),
+        }
+        for (group_name, signal_name), expected_shape in expected_shapes.items():
+            values = batch[group_name][signal_name]
+            assert values.dtype == np.float32
+            assert values.shape == expected_shape
 
-    batch = next(iter(provider))
-    assert set(batch.keys()) == {
-        "import_price",
-        "export_price",
-        "demand",
-        "solar",
-        "temperature",
-    }
+        # Static target/source mappings do not enter the episode batch tree.
+        assert all(
+            "source_indices" not in group_signals
+            for group_signals in batch.values()
+        )
+    finally:
+        provider.close()

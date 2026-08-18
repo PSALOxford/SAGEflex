@@ -5,9 +5,10 @@ on:
     branches: [ main ]
     paths:
     - '.github/workflows/tests.yml'
-    - 'src/train.py'
-    - 'src/test.py'
     - 'src/sageflex/**'
+    - 'benchmarks/epymarl/**'
+    - 'conf/**'
+    - 'ci/**'
     - 'tests/**'
     - 'docs/**'
     - 'docs/tutorials/**'
@@ -17,9 +18,10 @@ on:
     branches: [ main ]
     paths:
     - '.github/workflows/tests.yml'
-    - 'src/train.py'
-    - 'src/test.py'
     - 'src/sageflex/**'
+    - 'benchmarks/epymarl/**'
+    - 'conf/**'
+    - 'ci/**'
     - 'tests/**'
     - 'docs/**'
     - 'docs/tutorials/**'
@@ -28,6 +30,22 @@ on:
   workflow_dispatch:
 
 jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Check out code
+      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+    - name: Set up Python 3.12
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: "3.12"
+    - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+    - name: Install dependencies
+      run: uv sync --locked --no-dev --group typing
+    - name: Check the typed host boundary
+      run: uv run --no-sync basedpyright
+
   build:
     runs-on: ${{ matrix.os }}
     strategy:
@@ -44,27 +62,17 @@ jobs:
     - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
     - name: Install dependencies
       run: uv sync
+    - name: Prepare verified profile data for tests and smoke training
+      run: >-
+        uv run python ci/prepare_verified_data.py
+        conf/hems/ippo_smoke_2node.py
+        conf/hems/prdl_ippo_smoke_2node.py
     - name: Run tests
       run: bash ci/tests.sh
-    - name: Upload coverage report
-      if: always()
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-      with:
-        name: coverage-${{ matrix.os }}
-        path: htmlcov/
-        retention-days: 14
-    # - name: Run HEMS smoke training
-    #   run: uv run src/train.py --config conf/ippo_hems_smoke.py
-    - name: Run HEMS 2-node smoke training with validation
-      run: uv run src/train.py --config conf/ippo_hems_smoke_2node.py
-    - name: Build training-store artifacts for Grain smoke tests
-      run: uv run python src/sageflex/data/build_training_store.py src/sageflex/data/envs/example_2_nodes_csv
-    - name: Run HEMS 2-node Grain smoke training with validation
-      run: uv run src/train.py --config conf/ippo_hems_smoke_2node.py --episode-provider grain
-    - name: Run primal-dual HEMS 2-node smoke training with validation
-      run: uv run src/train.py --config conf/primal_dual_hems_smoke_2node.py
-    - name: Run primal-dual HEMS 2-node Grain smoke training with validation
-      run: uv run src/train.py --config conf/primal_dual_hems_smoke_2node.py --episode-provider grain
+    - name: Run installed HEMS 2-node smoke training
+      run: uv run sageflex train conf/hems/ippo_smoke_2node.py
+    - name: Run installed primal-dual smoke training
+      run: uv run sageflex train conf/hems/prdl_ippo_smoke_2node.py
 
   notebooks:
     runs-on: ubuntu-latest
@@ -79,5 +87,29 @@ jobs:
     - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
     - name: Install dependencies
       run: uv sync
+    - name: Prepare verified profile data required by executable tutorials
+      run: >-
+        uv run python ci/prepare_verified_data.py
+        conf/hems/differentiable_tutorial.py
+        conf/hems/ippo_validation_tutorial.py
+        conf/hems/ippo_quickstart.py
     - name: Run tutorial notebooks
       run: bash ci/run_notebooks.sh
+
+  docs:
+    runs-on: ubuntu-latest
+
+    steps:
+    - name: Check out code
+      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+    - name: Set up Python 3.12
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: "3.12"
+    - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+    - name: Install documentation dependencies
+      run: uv sync --group docs
+    - name: Run documented CPU golden path
+      run: bash ci/check_docs_quickstart.sh
+    - name: Build documentation with warnings as errors
+      run: bash ci/build_docs.sh

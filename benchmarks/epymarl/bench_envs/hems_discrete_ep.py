@@ -5,7 +5,7 @@ Design:
   - 3 agents, one battery per home
   - 5 discrete actions per agent: {-1, -0.5, 0, 0.5, 1.0} × max_power
   - obs_dim = 8 per agent (matches SAGEflex per-device feature layout)
-  - Uses real SAGEflex data files (.npy) for price / solar / temp profiles
+  - Uses the canonical SAGEflex manifest-backed CSV example
   - Reward: -(normalised_cost + constraint_penalties) / 1000
   - gymma/Gymnasium compatible: action_space = Tuple[Discrete(5) × 3]
 
@@ -21,90 +21,143 @@ Obs features (same order as SAGEflex distnet_env.get_obs per device):
 """
 from __future__ import annotations
 
+import json
 import os
-import numpy as np
-import gymnasium as gym
-from gymnasium import spaces
-from gymnasium.envs.registration import register
 from pathlib import Path
 from typing import Optional
 
+import gymnasium as gym
+import numpy as np
+import pandas as pd
+from gymnasium import spaces
+from gymnasium.envs.registration import register
+
+from fleet_configs import (
+    BENCHMARK_CONSTRAINT_PENALTY,
+    DEMAND_PEAK_POWER_KW as CANONICAL_DEMAND_PEAK_POWER_KW,
+    HEMS_BATTERIES,
+    HEMS_REVERSE_SUBSTATION_CAP_KW,
+    HEMS_SUBSTATION_CAP_KW,
+    SOLAR_PEAK_POWER_KW as CANONICAL_SOLAR_PEAK_POWER_KW,
+)
+
 # ---------------------------------------------------------------------------
-# Battery parameters (from conf/ippo_hems.py)
+# Battery parameters (from conf/hems/ippo.py)
 # ---------------------------------------------------------------------------
-_BAT = [
-    dict(capacity=8.0,  max_power=3.5, end_soc_target=4.0,  solar_scaler=0.8),
-    dict(capacity=9.0,  max_power=4.0, end_soc_target=4.5,  solar_scaler=1.0),
-    dict(capacity=7.5,  max_power=3.2, end_soc_target=3.75, solar_scaler=1.1),
-]
+_BAT = [dict(battery) for battery in HEMS_BATTERIES]
 MEAN_POWER_SCALE = float(np.mean([b["max_power"] for b in _BAT]))
 
 CHARGE_EFF   = DISCHARGE_EFF = 0.95
 DEG_COST_COEFF = 0.005
-SUBSTATION_CAP         = 10.0
-SUBSTATION_CAP_REVERSE = 8.0
+SUBSTATION_CAP = HEMS_SUBSTATION_CAP_KW
+SUBSTATION_CAP_REVERSE = HEMS_REVERSE_SUBSTATION_CAP_KW
 DT             = 0.25    # hours per step
 EPISODE_LENGTH = 96      # steps per episode (24 h / 0.25 h)
-DATA_SIZE      = 396
-TEST_PROP      = 31 / 396
+SHARED_PROFILE_ID = "profile_0"
+NUM_SHARED_EPISODES = 8
+NUM_TRAIN_EPISODES = 6
+DATA_SPLIT_SEED = 42
+DEMAND_PEAK_POWER_KW = np.float32(CANONICAL_DEMAND_PEAK_POWER_KW)
+SOLAR_PEAK_POWER_KW = np.float32(CANONICAL_SOLAR_PEAK_POWER_KW)
 
 # Action → power fraction mapping
 ACTION_MULTS = np.array([-1.0, -0.5, 0.0, 0.5, 1.0], dtype=np.float32)
 
-# Constraint penalty coefficients (from conf/ippo_hems.py)
-_CC = dict(soc_step=50.0, soc_end=50.0, substation=50.0)
+# Constraint penalty coefficients (from conf/hems/ippo.py)
+_CC = {
+    "soc_step": BENCHMARK_CONSTRAINT_PENALTY,
+    "soc_end": BENCHMARK_CONSTRAINT_PENALTY,
+    "substation": BENCHMARK_CONSTRAINT_PENALTY,
+}
 
 OBS_DIM = 8
 N_ACTIONS = 5
 
 # ---------------------------------------------------------------------------
-# Data loading helpers (same .npy files as SAGEflex)
+# Data loading helpers (same canonical CSV dataset as SAGEflex)
 # ---------------------------------------------------------------------------
 
-def _interp_to(arr: np.ndarray, n: int, axis: int = 1) -> np.ndarray:
-    src = np.arange(arr.shape[axis], dtype=np.float64)
-    tgt = np.linspace(0, arr.shape[axis] - 1, n, dtype=np.float64)
-    return np.apply_along_axis(lambda x: np.interp(tgt, src, x), axis, arr).astype(np.float32)
+
+def _shared_episode_signals(
+    path: Path,
+    id_column: str,
+    value_columns: tuple[str, ...],
+) -> dict[str, np.ndarray]:
+    """Read ``profile_0`` signals as float32 arrays shaped ``(8, 96)``."""
+    frame = pd.read_csv(path, usecols=("time_idx", id_column, *value_columns))
+    source_rows = frame.loc[
+        frame[id_column].astype(str) == SHARED_PROFILE_ID
+    ].sort_values("time_idx")
+    timeline = source_rows["time_idx"].to_numpy(dtype=np.int64)
+    expected_timeline = np.arange(
+        NUM_SHARED_EPISODES * EPISODE_LENGTH,
+        dtype=np.int64,
+    )
+    if not np.array_equal(timeline, expected_timeline):
+        raise ValueError(
+            f"{path} must contain the canonical {SHARED_PROFILE_ID!r} "
+            f"timeline 0..{expected_timeline[-1]}."
+        )
+    return {
+        column: source_rows[column]
+        .to_numpy(dtype=np.float32)
+        .reshape(NUM_SHARED_EPISODES, EPISODE_LENGTH)
+        for column in value_columns
+    }
+
+
+def _broadcast_shared_profile(values: np.ndarray, n_agents: int) -> np.ndarray:
+    """Broadcast float32 ``(8, 96)`` profiles to read-only ``(8, A, 96)``."""
+    return np.broadcast_to(
+        values[:, None, :],
+        (NUM_SHARED_EPISODES, n_agents, EPISODE_LENGTH),
+    )
 
 
 def _load_all_profiles(
     data_dir: Path,
     n_agents: int,
-    solar_scalers: np.ndarray,
-    max_powers: np.ndarray,
-    seed: int = 0,
-    data_size: int = DATA_SIZE,
-):
-    solar_rng = np.random.default_rng(seed + 303)
-    demand_rng = np.random.default_rng(seed + 202)
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    agent_signals = _shared_episode_signals(
+        data_dir / "agent.csv",
+        "agent_id",
+        ("import_price__GBP_per_kWh", "export_price__GBP_per_kWh"),
+    )
+    import_price = _broadcast_shared_profile(
+        agent_signals["import_price__GBP_per_kWh"], n_agents
+    )
+    export_price = _broadcast_shared_profile(
+        agent_signals["export_price__GBP_per_kWh"], n_agents
+    )
+    demand_signal = _shared_episode_signals(
+        data_dir / "demand.csv",
+        "device_id",
+        ("demand__unitless",),
+    )["demand__unitless"]
+    solar_signal = _shared_episode_signals(
+        data_dir / "solar.csv",
+        "device_id",
+        ("solar__unitless",),
+    )["solar__unitless"]
+    demand = (
+        _broadcast_shared_profile(demand_signal, n_agents)
+        * DEMAND_PEAK_POWER_KW
+    )
+    solar = (
+        _broadcast_shared_profile(solar_signal, n_agents)
+        * SOLAR_PEAK_POWER_KW
+    )
+    # Battery-only configs have no heat-pump profile, so this observation leaf
+    # is zero in SAGEflex for every controllable device.
+    outdoor_temp = np.zeros(
+        (NUM_SHARED_EPISODES, n_agents, EPISODE_LENGTH),
+        dtype=np.float32,
+    )
 
-    # price (2, D, 48)
-    raw = np.load(data_dir / "processed_reshaped_agile_data.npy")
-    imp = _interp_to(raw[0][:data_size], EPISODE_LENGTH)   # (D, 96)
-    exp = _interp_to(raw[1][:data_size], EPISODE_LENGTH)
-    import_price = np.broadcast_to(imp[:, None, :], (data_size, n_agents, EPISODE_LENGTH)).copy()
-    export_price = np.broadcast_to(exp[:, None, :], (data_size, n_agents, EPISODE_LENGTH)).copy()
-
-    # solar (D, 24) → scale per agent
-    raw_pv = np.load(data_dir / "processed_reshaped_pv_data.npy")
-    pv = _interp_to(raw_pv[:data_size], EPISODE_LENGTH)    # (D, 96)
-    pv /= (pv.max() + 1e-8)
-    solar = np.broadcast_to(pv[:, None, :], (data_size, n_agents, EPISODE_LENGTH)).copy()
-    solar = solar * max_powers[None, :, None] * solar_scalers[None, :, None]
-    solar = (solar * solar_rng.uniform(0.7, 1.3, solar.shape)).astype(np.float32)
-
-    # demand (proportional to price, scaled by solar peak)
-    p_max = import_price.max(axis=(0, 2), keepdims=True) + 1e-8
-    scaler = solar.max(axis=(0, 2)) * 0.3              # (n_agents,)
-    demand = ((import_price / p_max) * scaler[None, :, None]).astype(np.float32)
-    demand = (demand * demand_rng.uniform(0.7, 1.3, demand.shape)).astype(np.float32)
-
-    # outdoor temp (D, 24)
-    raw_tmp = np.load(data_dir / "processed_reshaped_temp_data.npy")
-    tmp = _interp_to(raw_tmp[:data_size], EPISODE_LENGTH)
-    outdoor_temp = np.broadcast_to(tmp[:, None, :], (data_size, n_agents, EPISODE_LENGTH)).copy().astype(np.float32)
-
-    return import_price, export_price, solar, demand, outdoor_temp
+    return tuple(
+        values.astype(np.float32, copy=False)
+        for values in (import_price, export_price, solar, demand, outdoor_temp)
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -128,12 +181,10 @@ class HEMSBatteryEnv(gym.Env):
         substation_cap: float = SUBSTATION_CAP,
         substation_cap_reverse: float = SUBSTATION_CAP_REVERSE,
         perturb_init: bool = True,
-        data_size: int = DATA_SIZE,
     ):
         super().__init__()
 
         self.n_agents = n_agents
-        self.data_size = int(data_size)
         self.n_actions = N_ACTIONS
         self.episode_limit = EPISODE_LENGTH
 
@@ -142,7 +193,6 @@ class HEMSBatteryEnv(gym.Env):
         self.bat_cap     = np.array([b["capacity"]       for b in bat], np.float32)
         self.bat_pmax    = np.array([b["max_power"]      for b in bat], np.float32)
         self.bat_esoc    = np.array([b["end_soc_target"] for b in bat], np.float32)
-        self.bat_scaler  = np.array([b["solar_scaler"]   for b in bat], np.float32)
         self.mean_power_scale = max(float(np.mean(self.bat_pmax)), 1e-6)
         self.perturb_init = perturb_init
 
@@ -161,9 +211,11 @@ class HEMSBatteryEnv(gym.Env):
         # data
         if data_dir is None:
             data_dir = os.environ.get("HEMS_DATA_DIR", "")
-        self._data_dir = Path(data_dir) if data_dir else None
+        if not data_dir:
+            raise ValueError("data_dir or HEMS_DATA_DIR must name the canonical dataset.")
+        self._data_dir = Path(data_dir)
 
-        self._load_data(seed, mode)
+        self._load_data(mode)
 
         # internal state
         self._t = 0
@@ -171,66 +223,43 @@ class HEMSBatteryEnv(gym.Env):
         self._episode_idx = 0
         self._rng = np.random.default_rng(seed)
 
-    def _load_data(self, seed: int, mode: str):
-        if self._data_dir is None or not self._data_dir.exists():
-            # fallback synthetic data
-            self._use_synthetic = True
-            return
-        self._use_synthetic = False
-
+    def _load_data(self, mode: str):
+        if not self._data_dir.is_dir():
+            raise FileNotFoundError(f"Canonical dataset does not exist: {self._data_dir}")
         imp, exp, solar, demand, temp = _load_all_profiles(
-            self._data_dir,
-            self.n_agents,
-            self.bat_scaler,
-            self.bat_pmax,
-            seed,
-            self.data_size,
+            self._data_dir, self.n_agents
         )
-        tr = self.data_size - round(TEST_PROP * self.data_size)
+        episode_ids = np.arange(NUM_SHARED_EPISODES, dtype=np.int32)
+        np.random.default_rng(DATA_SPLIT_SEED).shuffle(episode_ids)
+        train_ids = episode_ids[:NUM_TRAIN_EPISODES]
+        test_ids = episode_ids[NUM_TRAIN_EPISODES:]
         if mode == "train":
-            self.import_price = imp[:tr]
-            self.export_price = exp[:tr]
-            self.solar        = solar[:tr]
-            self.demand       = demand[:tr]
-            self.outdoor_temp = temp[:tr]
+            self._source_episode_ids = train_ids
+        elif mode == "test":
+            self._source_episode_ids = test_ids
         else:
-            self.import_price = imp[tr:]
-            self.export_price = exp[tr:]
-            self.solar        = solar[tr:]
-            self.demand       = demand[tr:]
-            self.outdoor_temp = temp[tr:]
+            raise ValueError("mode must be exactly 'train' or 'test'.")
 
-        tr_data = imp[:tr]
+        self.import_price = imp[self._source_episode_ids]
+        self.export_price = exp[self._source_episode_ids]
+        self.solar = solar[self._source_episode_ids]
+        self.demand = demand[self._source_episode_ids]
+        self.outdoor_temp = temp[self._source_episode_ids]
+
+        tr_data = imp[train_ids]
         self._imp_min = tr_data.min()
         self._imp_max = tr_data.max()
-        exp_tr = exp[:tr]
+        exp_tr = exp[train_ids]
         self._exp_min = exp_tr.min()
         self._exp_max = exp_tr.max()
-        nd_tr = demand[:tr] - solar[:tr]
+        nd_tr = demand[train_ids] - solar[train_ids]
         self._nd_min = nd_tr.min(axis=(0, 2))   # (n_agents,)
         self._nd_max = nd_tr.max(axis=(0, 2))
-        tmp_tr = temp[:tr]
+        tmp_tr = temp[train_ids]
         self._tmp_min = tmp_tr.min()
         self._tmp_max = tmp_tr.max()
 
         self._n_episodes = len(self.import_price)
-
-    def _synthetic_profiles(self):
-        """Minimal synthetic profiles when data dir is unavailable."""
-        base_price = np.array([0.2]*6 + [0.6]*2 + [0.9]*2 + [0.6]*2 + [0.2]*4 + [0.6]*2 + [0.9]*2 + [0.6]*2 + [0.2]*2, dtype=np.float32)
-        # tile to 96 steps
-        rep = EPISODE_LENGTH // len(base_price) + 1
-        p = np.tile(base_price, rep)[:EPISODE_LENGTH]
-        solar_base = np.zeros(EPISODE_LENGTH, np.float32)
-        solar_base[24:72] = np.sin(np.linspace(0, np.pi, 48)).astype(np.float32) * 2.0
-        demand_base = p * 1.5
-        temp_base = np.full(EPISODE_LENGTH, 8.0, np.float32)
-        imp = np.tile(p[None, :], (self.n_agents, 1))
-        exp = imp / 2.0
-        solar = np.outer(self.bat_pmax * self.bat_scaler, solar_base / (solar_base.max() + 1e-8)).astype(np.float32)
-        demand = np.outer(np.ones(self.n_agents), demand_base * 0.5).astype(np.float32)
-        temp = np.tile(temp_base[None, :], (self.n_agents, 1))
-        return imp, exp, solar, demand, temp
 
     def reset(self, *, seed: Optional[int] = None, options=None):
         if seed is not None:
@@ -247,21 +276,13 @@ class HEMSBatteryEnv(gym.Env):
                 self.bat_cap,
             ).astype(np.float32)
 
-        if self._use_synthetic:
-            imp, exp, solar, demand, temp = self._synthetic_profiles()
-            self._ep_imp   = imp
-            self._ep_exp   = exp
-            self._ep_solar = solar
-            self._ep_demand = demand
-            self._ep_temp  = temp
-        else:
-            idx = int(self._rng.integers(0, self._n_episodes))
-            self._episode_idx = idx
-            self._ep_imp    = self.import_price[idx]   # (n_agents, 96)
-            self._ep_exp    = self.export_price[idx]
-            self._ep_solar  = self.solar[idx]
-            self._ep_demand = self.demand[idx]
-            self._ep_temp   = self.outdoor_temp[idx]
+        idx = int(self._rng.integers(0, self._n_episodes))
+        self._episode_idx = idx
+        self._ep_imp = self.import_price[idx]  # float32 (A, 96)
+        self._ep_exp = self.export_price[idx]
+        self._ep_solar = self.solar[idx]
+        self._ep_demand = self.demand[idx]
+        self._ep_temp = self.outdoor_temp[idx]
 
         return self._get_obs_list(), {}
 
@@ -270,16 +291,10 @@ class HEMSBatteryEnv(gym.Env):
         ep_len = self.episode_limit
         t_norm = np.float32(t / ep_len)
 
-        if not self._use_synthetic:
-            imp_range = max(self._imp_max - self._imp_min, 1e-5)
-            exp_range = max(self._exp_max - self._exp_min, 1e-5)
-            tmp_range = max(self._tmp_max - self._tmp_min, 1e-5)
-            nd_range = np.maximum(self._nd_max - self._nd_min, 1e-5)
-        else:
-            imp_range = 1.0; exp_range = 1.0; tmp_range = 1.0
-            nd_range = np.ones(self.n_agents)
-            self._imp_min = 0.0; self._exp_min = 0.0; self._tmp_min = 0.0
-            self._nd_min = np.zeros(self.n_agents)
+        imp_range = max(self._imp_max - self._imp_min, 1e-5)
+        exp_range = max(self._exp_max - self._exp_min, 1e-5)
+        tmp_range = max(self._tmp_max - self._tmp_min, 1e-5)
+        nd_range = np.maximum(self._nd_max - self._nd_min, 1e-5)
 
         obs_list = []
         for i in range(self.n_agents):
@@ -388,13 +403,9 @@ class HEMSBatteryEnv(gym.Env):
 # ---------------------------------------------------------------------------
 # Register with gymnasium (env var to pass data_dir)
 # ---------------------------------------------------------------------------
-try:
-    import json as _json, os as _os
-    _kws = _json.loads(_os.environ.get("HEMS_BATTERY_KWARGS_JSON", "{}"))
-except Exception:
-    _kws = {}
-
-try:
-    register(id="HEMSBattery-v0", entry_point=__name__ + ":HEMSBatteryEnv", kwargs=_kws)
-except Exception:
-    pass
+_kws = json.loads(os.environ.get("HEMS_BATTERY_KWARGS_JSON", "{}"))
+register(
+    id="HEMSBattery-v0",
+    entry_point=__name__ + ":HEMSBatteryEnv",
+    kwargs=_kws,
+)

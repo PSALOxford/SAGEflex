@@ -1,0 +1,47 @@
+# Add an algorithm or policy network
+
+A project-local algorithm provides one `AlgorithmDefinition` containing config,
+learner, and inference-policy construction. The common runner never branches
+on the algorithm name.
+
+## Boundaries to implement
+
+Learner
+: Owns the mathematical update, JAX learner state, policy export, exact
+  serialization/restoration, and tracking metrics. It must not own run
+  directories, validation cadence, or W&B.
+
+Policy
+: Inference-only action application plus artifact serialization. Evaluation
+  does not rebuild trainer internals.
+
+AlgorithmDefinition
+: Names the method, validates its config/capabilities, builds the learner, and
+  reconstructs policies from saved artifacts.
+
+Keep the module reading order close to the mathematics: networks, rollout,
+targets/advantages, losses, update, definition. Reuse only genuinely common
+exact-shape and probability primitives from `sageflex.algorithms.tools`.
+
+## Complete MADDPG example
+
+Download {download}`maddpg.py <../tutorials/examples/maddpg.py>` and
+{download}`maddpg_experiment.py <../tutorials/examples/maddpg_experiment.py>`.
+Copy them into `projects/maddpg/`, then initialise data, verify it, and train:
+
+```shell
+mkdir -p projects/maddpg
+cp docs/tutorials/examples/maddpg.py projects/maddpg/maddpg.py
+cp docs/tutorials/examples/maddpg_experiment.py projects/maddpg/experiment.py
+uv run sageflex init-data --config projects/maddpg/experiment.py
+uv run sageflex verify-data data/tutorial_maddpg_24h \
+  --config projects/maddpg/experiment.py
+uv run sageflex train projects/maddpg/experiment.py
+```
+
+Test the real boundaries: one eager update, one jitted update, policy artifact
+round-trip, exact checkpoint resume, and common evaluator action shapes. Avoid
+testing every private helper.
+
+See {doc}`../tutorials/10_custom_algorithm` for the formal walkthrough and
+{doc}`../custom-algorithm` for the provisional interface details.

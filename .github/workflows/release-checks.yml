@@ -1,0 +1,25 @@
+name: Release checks
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+      - name: Install the locked development environment
+        run: uv sync
+      - name: Run the test suite
+        run: bash ci/tests.sh
+      - name: Build distributions without uploading them
+        run: uv build
+      - name: Install and import the wheel in an isolated environment
+        run: |
+          uv venv /tmp/sageflex-release-check
+          uv pip install --python /tmp/sageflex-release-check/bin/python dist/*.whl
+          /tmp/sageflex-release-check/bin/python -c "import sageflex; print(sageflex.__file__)"

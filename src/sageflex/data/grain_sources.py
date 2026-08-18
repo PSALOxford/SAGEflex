@@ -1,113 +1,120 @@
+"""Grain random-access source for compact agent and device episode data."""
+
 from __future__ import annotations
 
-import json
-from pathlib import Path
+import operator
+from typing import TypeAlias
 
 import grain
 import numpy as np
 
-from .artifacts_contract import (
-    TRAINING_STORE_MANIFEST_NAME,
-)
-from .training_store import (
-    load_and_validate_artifacts_manifest,
-)
+from .profile_source import CompactProfileData
+
+
+CompactEpisode: TypeAlias = dict[str, dict[str, np.ndarray]]
+
 
 class GrainEpisodeDataSource(grain.sources.RandomAccessDataSource):
-    """Random-access datasource over SAGEflex training artifacts.
+    """Read fixed-length compact episodes from ndarray or read-only memmap arrays."""
 
-    The source reads artifact arrays with ``mmap_mode='r'`` so episode data is fetched
-    lazily from disk-backed numpy arrays.
-    """
+    def __init__(
+        self,
+        *,
+        signal_data: CompactProfileData,
+        episode_length: int,
+        episode_ids: np.ndarray,
+    ) -> None:
+        self.signal_data = signal_data
+        if isinstance(episode_length, bool):
+            raise TypeError("episode_length must be an integer, not bool.")
+        try:
+            self.episode_length = operator.index(episode_length)
+        except TypeError as error:
+            raise TypeError("episode_length must be an integer.") from error
+        if self.episode_length <= 0:
+            raise ValueError("episode_length must be positive.")
+        if not self.signal_data:
+            raise ValueError("signal_data must contain at least one profile group.")
 
-    SIGNALS_WITH_DEVICE_AXIS = ("import_price", "export_price", "demand", "solar")
-    SCALAR_SIGNALS = ("temperature",)
-    ALL_SIGNALS = SIGNALS_WITH_DEVICE_AXIS + SCALAR_SIGNALS
-
-    def __init__(self, dataset_dir: Path, artifacts_dir: Path | None = None):
-        self.dataset_dir = Path(dataset_dir).resolve()
-        self.artifacts_dir = (
-            Path(artifacts_dir).resolve()
-            if artifacts_dir is not None
-            else self._resolve_artifacts_dir(self.dataset_dir)
-        )
-        self.manifest_path = self.artifacts_dir / TRAINING_STORE_MANIFEST_NAME
-        if not self.manifest_path.exists():
-            raise FileNotFoundError(
-                f"Artifacts manifest not found: [{self.manifest_path}]. "
-                "Generate artifacts with `uv run python src/sageflex/data/build_training_store.py <dataset_dir>`."
+        raw_episode_ids = np.asarray(episode_ids)
+        if raw_episode_ids.ndim != 1 or not np.issubdtype(
+            raw_episode_ids.dtype, np.integer
+        ):
+            raise ValueError("episode_ids must be a one-dimensional integer array.")
+        int32_max = np.iinfo(np.int32).max
+        if raw_episode_ids.size and (
+            int(raw_episode_ids.min()) < 0
+            or int(raw_episode_ids.max()) > int32_max
+        ):
+            raise ValueError(
+                "episode_ids must contain non-negative values representable as int32."
             )
-        self.manifest = load_and_validate_artifacts_manifest(self.manifest_path)
+        self.episode_ids = np.ascontiguousarray(raw_episode_ids, dtype=np.int32)
 
-        self.signal_arrays: dict[str, np.ndarray] = {}
-        for signal_name in self.ALL_SIGNALS:
-            try:
-                rel_path = self.manifest["signals"][signal_name]["path"]
-            except KeyError as exc:
-                raise KeyError(
-                    f"Artifacts manifest missing signal entry [{signal_name}] in [signals]. "
-                    f"Manifest: {self.manifest_path}"
-                ) from exc
-            signal_path = self.artifacts_dir / rel_path
-            try:
-                self.signal_arrays[signal_name] = np.load(
-                    signal_path,
-                    mmap_mode="r",
+        num_steps: int | None = None
+        for group_name, group_signals in self.signal_data.items():
+            if not group_signals:
+                raise ValueError(
+                    f"signal_data[{group_name!r}] must contain at least one signal."
                 )
-            except Exception as exc:
-                raise FileNotFoundError(
-                    f"Failed to load artifact signal [{signal_name}] from [{signal_path}]. "
-                    "Rebuild artifacts with "
-                    "`uv run python src/sageflex/data/build_training_store.py <dataset_dir>`."
-                ) from exc
+            num_sources: int | None = None
+            for signal_name, values in group_signals.items():
+                if values.dtype != np.float32 or values.ndim != 2:
+                    raise ValueError(
+                        f"signal_data[{group_name!r}][{signal_name!r}] must be "
+                        f"float32 with shape (P, L), got {values.dtype} {values.shape}."
+                    )
+                if values.shape[0] == 0 or values.shape[1] == 0:
+                    raise ValueError(
+                        f"signal_data[{group_name!r}][{signal_name!r}] must "
+                        "contain at least one source and timestep."
+                    )
+                if num_sources is None:
+                    num_sources = int(values.shape[0])
+                elif int(values.shape[0]) != num_sources:
+                    raise ValueError(
+                        f"All {group_name!r} signals must share source count P."
+                    )
+                if num_steps is None:
+                    num_steps = int(values.shape[1])
+                elif int(values.shape[1]) != num_steps:
+                    raise ValueError("All compact signal arrays must share length L.")
 
-        self.episode_windows = np.load(
-            self.artifacts_dir / self.manifest["episode_windows"]["path"],
-            mmap_mode="r",
-        )
-        self.episode_length = int(self.manifest["episode_windows"]["episode_length"])
-        self.num_devices = int(self.manifest["num_devices"])
-
-    @staticmethod
-    def _resolve_artifacts_dir(dataset_dir: Path) -> Path:
-        dataset_manifest_path = dataset_dir / "manifest.json"
-        if dataset_manifest_path.exists():
-            with dataset_manifest_path.open("r", encoding="utf-8") as f:
-                dataset_manifest = json.load(f)
-            artifacts_path = (
-                dataset_manifest.get("artifacts", {})
-                .get("training_store", {})
-                .get("path")
+        assert num_steps is not None
+        self.num_steps = num_steps
+        self.num_episode_blocks = self.num_steps // self.episode_length
+        if self.num_steps % self.episode_length != 0:
+            raise ValueError(
+                f"Dataset length {self.num_steps} must be divisible by "
+                f"episode_length={self.episode_length}."
             )
-            if artifacts_path:
-                candidate = Path(artifacts_path)
-                if not candidate.is_absolute():
-                    candidate = dataset_dir / candidate
-                return candidate.resolve()
-        return (dataset_dir / "artifacts").resolve()
+        if self.episode_ids.size and (
+            int(self.episode_ids.min()) < 0
+            or int(self.episode_ids.max()) >= self.num_episode_blocks
+        ):
+            raise IndexError("episode_ids contains an out-of-range episode block.")
 
     def __len__(self) -> int:
-        return int(self.episode_windows.shape[0])
+        return int(self.episode_ids.size)
 
-    def __getitem__(self, index: int) -> dict[str, np.ndarray]:
+    def __getitem__(self, index: int) -> CompactEpisode:
         if index < 0 or index >= len(self):
             raise IndexError(f"Episode index out of range: {index}")
-        start_pos, end_pos = self.episode_windows[index]
-        if int(end_pos - start_pos) != self.episode_length:
-            raise ValueError(
-                f"Episode window length mismatch at index {index}: "
-                f"expected {self.episode_length}, got {int(end_pos - start_pos)}"
-            )
 
-        episode: dict[str, np.ndarray] = {}
-        for signal_name in self.SIGNALS_WITH_DEVICE_AXIS:
-            episode[signal_name] = np.asarray(
-                self.signal_arrays[signal_name][start_pos:end_pos],
-                dtype=np.float32,
-            )
-        temp_1d = np.asarray(
-            self.signal_arrays["temperature"][start_pos:end_pos],
-            dtype=np.float32,
+        block_id = int(self.episode_ids[index])
+        start = block_id * self.episode_length
+        end = start + self.episode_length
+        return {
+            group_name: {
+                # Each record leaf is a float32 (P_group, T) ndarray or memmap view.
+                signal_name: values[:, start:end]
+                for signal_name, values in group_signals.items()
+            }
+            for group_name, group_signals in self.signal_data.items()
+        }
+
+    def __repr__(self) -> str:
+        return (
+            "GrainEpisodeDataSource("
+            f"episodes={len(self)}, episode_length={self.episode_length})"
         )
-        episode["temperature"] = np.tile(temp_1d[:, None], (1, self.num_devices))
-        return episode

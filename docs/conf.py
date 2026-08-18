@@ -4,48 +4,41 @@ author = "Yihong Zhou, Dylan Cope, Hongtai Zeng, James Briant, Abhishek Dasgupta
 release = "0.1.0"
 
 extensions = [
-    "autoapi.extension",
     "myst_nb",
     "sphinxcontrib.mermaid",
-    "sphinx.ext.intersphinx",
+    "sphinx.ext.autodoc",
+    "sphinx.ext.autosummary",
     "sphinx.ext.mathjax",
     "sphinx.ext.napoleon",
     "sphinx.ext.viewcode",
 ]
 
-exclude_patterns = ["_build", "**.ipynb_checkpoints"]
+exclude_patterns = ["_build", "**.ipynb_checkpoints", "_static/**/*.md"]
 
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
+html_css_files = ["sageflex.css"]
+html_favicon = "_static/brand/sageflex-favicon.png"
 
 html_theme_options = {
     "github_url": "https://github.com/PSALOxford/SAGEflex",
     "navigation_with_keys": False,
+    "logo": {
+        "image_light": "_static/brand/sageflex-logo-light.svg",
+        "image_dark": "_static/brand/sageflex-logo-dark.svg",
+        "alt_text": "SAGEflex",
+    },
 }
 
-# sphinx-autoapi: generate API docs from source without importing the package
-autoapi_dirs = ["../src"]
-autoapi_type = "python"
-autoapi_options = [
-    "members",
-    "undoc-members",
-    "show-inheritance",
-    "show-module-summary",
-]
-autoapi_own_page_level = "module"
-autoapi_ignore = [
-    "*/src/test.py",  # top-level script, not public API
-    "*/src/train.py",  # top-level script, not public API
-    "*/networks/*",  # internal power-flow implementation with cross-package relative imports
-    "*/envs/powerflow/*",  # wraps networks with deep relative imports autoapi can't resolve
-]
-
-# myst-nb: notebooks already have output, skip re-execution
+# CI executes every notebook with nbmake. The website renders only curated,
+# source-controlled results so local paths and compiler logs are not published.
 nb_execution_mode = "off"
 
 myst_enable_extensions = ["colon_fence", "dollarmath", "amsmath"]
+myst_heading_anchors = 3
+autodoc_typehints = "description"
+autosummary_generate = False
 
-intersphinx_mapping = {
-    "python": ("https://docs.python.org/3", None),
-    "jax": ("https://jax.readthedocs.io/en/latest/", None),
-}
+# Keep mathematical documentation reproducible and available offline.  The SVG
+# component contains the TeX input processor, renderer, and default font paths.
+mathjax_path = "vendor/mathjax/tex-svg.js"

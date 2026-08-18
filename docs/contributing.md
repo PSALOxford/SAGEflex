@@ -1,68 +1,78 @@
 # Developer guide
 
-## Project Structure
+## Project structure
 
-```
-conf/                          Python config files
-src/
-  train.py                     Training entry point
-  test.py                      Evaluation entry point
-  sageflex/
-    algorithms/
-      ippo.py                  Independent PPO trainer
-      primal_dual_marl.py      Primal-Dual MARL trainer
-      config.py                BaseTrainingConfig and shared fields
-      util.py                  Shared JAX utilities (GAE, Gaussian helpers, etc.)
-    data/
-      contracts/               Contracts specifying required signals for HEMS dataset
-      dependencies/
-        block_contracts.py     Registry, Env and JSON block contract parsing
-        resolver.py            Block contract dependency resolver
-        types.py               Dataclasses for block contracts
-      envs/
-      networks/
-      validation/
-        docs/                  Additional documentation on data validation
-        schemas/               JSON schemas for manifest and contract validation
-        toy_data_[...]/        Example datasets - passing and failing
-        default-manifest-v0.1.json  Manifest fallback
-        preprocessor.py        Preprocessing pipeline implementation
-        README.md              Data validation documentation and usage instructions
-        validator.py           Validation entry point
-      CHECKLIST.md             Data validation checklist for new datasets
-      providers.py             Episode batch providers
-    envs/
-      distnet_env.py           Distribution network environment (IEEE-13, etc.)
-      hems.py                  HEMS grouped-household environment
-      env_base.py              Base environment class
-      env_blocks.py            Device blocks (battery, heat pump, generator)
-      registry.py              Environment registry (@register_env)
-      interface.py             Environment interface validation
-    utils/
-      config_loader.py         Python config file loader
-      artifacts.py             Checkpoint save/load helpers
-      evaluate_consecutive_days.py  Multi-day evaluation with state carry-over
-    viz/
-      rollout_viz_tools.py     Rollout plotting
-      training_curves.py       Training curve plotting
-outputs/                       Generated training and evaluation outputs
-tests/                         pytest test suite
-pyproject.toml                 Project and dependency specification
-environment.yml                Conda environment specification
-```
+| Location | Responsibility |
+| --- | --- |
+| `conf/` | Maintained executable experiment configs. |
+| `src/sageflex/envs/` | Research-facing environment equations, devices, and network blocks; construction machinery stays under `envs/tools/`. |
+| `src/sageflex/algorithms/` | One self-contained module per learner plus genuinely shared execution tools. |
+| `src/sageflex/data/` | Profile schemas, strict manifests, verified sources, Grain providers, and scenarios. |
+| `src/sageflex/experiments/` | Build, train, evaluate, sweep, tracking, provenance, and versioned artifact shells. |
+| `src/sageflex/viz/` | Standard rollout, learning, dispatch, and grid visualizations. |
+| `docs/`, `ci/`, `tests/` | Public contracts and tutorials, reproducible automation, and focused executable evidence. |
+| `runs/`, `sweeps/` | Generated authoritative experiment artifacts; never implementation source. |
+
+`src/sageflex/api.py` and the CLI are the small public entry surfaces. Use the
+extension table below to choose an owner before opening internal construction
+files; the detailed ownership map remains canonical in
+`.agent/architecture.toml`.
+
+## Experiment lifecycle invariants
+
+Keep algorithm equations and experiment orchestration separate:
+
+- a learner owns JAX state, one compiled update, policy export, and exact state
+  serialization/restoration;
+- the runner owns chunk cadence, checkpoints, validation, metrics, provenance,
+  tracking, interruption, and resume;
+- evaluation loads an inference-only policy from a validated run directory and
+  never rebuilds trainer internals;
+- test data is unavailable to training/model selection;
+- local run/sweep artifacts are authoritative even when W&B mirroring is
+  enabled.
+
+When changing the runner or an algorithm, add a focused test for checkpoint
+compatibility and, where relevant, an interrupt/resume comparison against an
+uninterrupted run on the same network. Metrics are complete JSONL records;
+writers must preserve all complete lines after interruption. New artifact
+fields require a schema/version decision and hash/tamper tests rather than an
+unvalidated optional dictionary.
+
+Use `updates_per_chunk` for normal reporting. Do not add per-environment-step or
+per-update `device_get` calls to the production path; per-update synchronization
+belongs only behind `log_each_update=True`.
+
+## Where each extension belongs
+
+The table is a change-scope contract: a normal extension should touch the
+listed files and focused tests, not unrelated runner or environment layers.
+
+| Change | Expected implementation files | Evidence and documentation |
+| --- | --- | --- |
+| Experiment parameters only | one file under `conf/` | training/evaluation command and recorded run identity |
+| Manifest-backed dataset | dataset `manifest.json` and group CSVs; no Python when an existing schema fits | dataset-authoring guide and data schema tests |
+| Built-in device type | `envs/device_catalog.py`, its physical block in `envs/env_blocks.py`, and only the relevant standard environment method | device equation, layout, JIT, accounting, and tutorial tests |
+| Grid state, action, observation, cost, constraint, reward, or transition | `envs/grid_env.py` or one focused `GridEnv` subclass | focused environment-method test and customization guide |
+| Network block | one implementation under `envs/networks/`; construction helpers, if needed, stay under `envs/tools/` | network contract, trusted numerical case, config, and tutorial |
+| Algorithm | one module under `algorithms/` and one explicit definition in `algorithms/catalog.py` | learner/policy, checkpoint, resume, evaluation, guide, and executable tutorial |
+| Public artifact field | `experiments/artifacts.py`, its versioned JSON schema, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |
+
+Start with {doc}`custom-environment` or {doc}`custom-algorithm`; both show the
+exact contract before framework-level changes are needed.
 
 ## Setup
 
 Install the package with all development dependencies:
 
 ```shell
-uv sync --group dev --group docs
+uv sync --group dev --group docs --group typing
 ```
 
 Install the pre-commit hooks (runs automatically on every `git commit`):
 
 ```shell
-uv run pre-commit install
+uvx pre-commit install
 ```
 
 The hooks check for trailing whitespace, missing end-of-file newlines, valid YAML, and accidentally committed large files.
@@ -70,12 +80,14 @@ The hooks check for trailing whitespace, missing end-of-file newlines, valid YAM
 To run the hooks manually across the whole repository without committing:
 
 ```shell
-uv run pre-commit run --all-files
+uvx pre-commit run --all-files
 ```
 
 ## CI scripts
 
-All scripts live in `ci/` and can be run from any working directory.
+All scripts live in `ci/`. The commands below assume the repository root;
+`run_notebooks.sh` and `build_docs.sh` also locate that root when invoked by an
+absolute path, while `tests.sh` intentionally uses the caller's project.
 
 ### Tests
 
@@ -85,9 +97,28 @@ All scripts live in `ci/` and can be run from any working directory.
 
 Runs the unit test suite with `pytest -vv`. Tests are discovered from `tests/unit/`.
 
-Optional manual checks and longer benchmark experiments are documented in
-[`tests/manual/README.md`](../tests/manual/README.md). These scripts are not
-part of the default CI test suite.
+Optional manual checks and longer benchmark experiments are documented in the
+repository's
+[`tests/manual/README.md`](https://github.com/PSALOxford/SAGEflex/blob/main/tests/manual/README.md).
+These scripts are not part of the default CI test suite.
+
+### Static type checking
+
+```shell
+uv run --no-sync basedpyright
+```
+
+The checked files are listed under `[tool.basedpyright]` in `pyproject.toml`.
+The checked boundary covers the currently clean host-side contracts and
+runtime-support modules listed in that configuration. It grows by adding a
+module only when that module passes the configured basic-mode policy without a
+generated baseline or source-code ignores. JAX-, Flax-, Pandas-, and
+Matplotlib-heavy modules remain an explicit typing migration rather than being
+listed as checked. Static analysis complements runtime validation: it does not
+replace checks on user configuration, serialized data, researcher-authored
+components, array shapes and dtypes, or numerical domains. In particular, an
+``isinstance`` that looks redundant from an annotation may still protect a
+public Python constructor from callers that do not run a type checker.
 
 ### Notebook tests
 
@@ -97,8 +128,22 @@ part of the default CI test suite.
 
 Executes every tutorial notebook under `docs/tutorials/` using
 [nbmake](https://github.com/treebeardtech/nbmake) and fails if any cell raises
-an error. Timeout is 10 minutes per notebook. Requires the `nbmake` package
-(installed automatically via `uv run --with nbmake`).
+an error. Expensive GPU tutorials use an explicit reduced CPU budget in CI;
+that mode checks the public lifecycle, not scientific performance. The script
+also verifies that curated source-controlled outputs have not been stripped.
+Timeout is 30 minutes per notebook. Requires the `nbmake` package (installed
+automatically via `uv run --with nbmake`).
+
+To refresh published output after deliberately executing the full notebooks,
+write the executed copies to a separate directory and run:
+
+```shell
+uv run python ci/check_notebook_outputs.py --update-from PATH
+```
+
+Only declared cells are retained. The updater removes ANSI escapes, local
+paths, compiler warnings, and long training logs; CI rejects uncurated output
+or notebooks that lose their expected figures.
 
 ### Build docs
 
@@ -106,9 +151,9 @@ an error. Timeout is 10 minutes per notebook. Requires the `nbmake` package
 ./ci/build_docs.sh
 ```
 
-Runs a full Sphinx build (`sphinx-build -E`) and writes HTML output to
-`docs/_build/html/`. The `-E` flag forces a clean rebuild of the environment,
-so cached autoapi output is always regenerated.
+Runs a clean Sphinx build with warnings treated as errors and writes HTML to
+`docs/_build/html/`. Public API pages use explicit autodoc targets; internal
+module trees are not published as reference.
 
 Requires the `docs` dependency group:
 
@@ -133,39 +178,25 @@ The port can be overridden with the `PORT` environment variable:
 PORT=9000 ./ci/preview_docs.sh
 ```
 
-## Preparing a release
+## Release readiness
 
-1. Update the version in `pyproject.toml` and `docs/conf.py` to the new version
-   string (e.g. `0.2.0`).
+The `Release checks` workflow and the equivalent local commands validate a
+candidate without publishing it. They have no package-index credentials,
+release creation step, or artifact upload:
 
-2. Commit the version bump:
+```shell
+bash ci/tests.sh
+uv build
+```
 
-   ```shell
-   git commit -m "Bump version to 0.2.0"
-   ```
+Keep the version in `pyproject.toml` and `docs/conf.py` aligned when preparing a
+candidate. Creating a tag, release, or package upload is a separate explicit
+maintainer action, so running verification cannot publish by accident.
+The complete candidate and publication checklist is in {doc}`releasing`.
 
-3. Tag the commit and push both the commit and the tag:
-
-   ```shell
-   git tag v0.2.0
-   git push origin main --tags
-   ```
-
-   Pushing a `v*` tag triggers the **Publish to TestPyPI** workflow automatically.
-   Check the Actions tab to confirm it completes successfully and that the package
-   installs cleanly from TestPyPI before proceeding.
-
-4. Create a GitHub release from the tag:
-
-   ```shell
-   gh release create v0.2.0 --title "v0.2.0" --generate-notes
-   ```
-
-   `--generate-notes` populates the release body with an auto-generated changelog
-   based on merged pull requests since the previous release. Edit the release on
-   GitHub afterwards if you want to add a summary or highlight breaking changes.
-
-5. When ready to publish to PyPI, manually dispatch the **Publish to PyPI** workflow.
+`CITATION.cff`, `CHANGELOG.md`, contribution templates, and
+{doc}`newcomer-issue-drafts` provide the source material for a release and its
+follow-up contributor work.
 
 ## Updating dependencies
 
@@ -183,17 +214,20 @@ uv lock --upgrade
 
 ### Upgrading JAX
 
-JAX releases frequently and Flax must be updated in lockstep — Flax pins tightly
-to specific JAX versions and will silently misbehave or error if the versions are
-mismatched.
+JAX releases frequently, so JAX and Flax compatibility must be verified
+together. Incompatible releases may fail during import, tracing, or compiled
+execution.
 
-`pyproject.toml` pins JAX with a minor-version constraint (e.g. `jax==0.9.*`).
+`pyproject.toml` pins JAX with a minor-version constraint (currently
+`jax==0.11.*`).
 When moving to a new minor version:
 
-1. Update the JAX constraint in `pyproject.toml` (e.g. `jax==0.10.*`).
+1. Update the base, CUDA, and TPU JAX constraints in `pyproject.toml` to the
+   same minor release family.
 2. Check the [Flax changelog](https://github.com/google/flax/blob/main/CHANGELOG.md)
-   for the minimum Flax version that supports the new JAX release, and add an
-   explicit lower-bound pin for Flax (e.g. `flax>=0.10.2`).
+   for a release that supports the new JAX version, then constrain Flax to that
+   compatible minor family. SAGEflex currently uses `flax>=0.12.8,<0.13` with
+   JAX 0.11.
 3. Regenerate the lockfile:
 
    ```shell
@@ -204,13 +238,11 @@ When moving to a new minor version:
 
    ```shell
    bash ci/tests.sh
-   uv run src/train.py --config conf/ippo_hems_smoke.py
+   uv run sageflex train conf/hems/ippo_smoke_2node.py
    ```
 
 ```{toctree}
-:maxdepth: 1
 :hidden:
 
-custom-environment
-custom-algorithm
+newcomer-issue-drafts
 ```

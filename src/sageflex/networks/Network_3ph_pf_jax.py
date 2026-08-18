@@ -1,7 +1,6 @@
 import numpy as np
 import matplotlib.pyplot as plt
 import os
-import warnings
 from functools import partial  # Essential for performance
 
 import jax
@@ -10,18 +9,16 @@ from jax import custom_vjp
 from jax.scipy.sparse.linalg import bicgstab
 
 from .Network_3ph_pf import Network_3ph
-
-HIGH_PRECISION = True
-jax.config.update("jax_enable_x64", HIGH_PRECISION)
-DTYPE = jnp.complex128 if HIGH_PRECISION else jnp.complex64
-DTYPE_np = np.complex128 if HIGH_PRECISION else np.complex64
+from .precision import (
+    POWER_FLOW_COMPLEX_DTYPE,
+    POWER_FLOW_COMPLEX_NUMPY_DTYPE,
+    require_power_flow_x64,
+)
 
 try:
     from jaxopt import AndersonAcceleration
 except ImportError:
     AndersonAcceleration = None
-
-warnings.simplefilter(action='ignore', category=FutureWarning)
 
 def _safe_div(num, den):
     mask = jnp.abs(den) > 1e-6
@@ -211,12 +208,12 @@ def _zbus_pf_core(
     di_init = jnp.sum(jnp.abs(i_pq_init))
 
     # 2. Iteration Loop (lax.while_loop for early stopping)
-    def cond_fn(carry):
+    def condition(carry):
         k, _, _, dv_prev, di_prev = carry
         not_converged = (dv_prev > tol_v) | (di_prev > tol_i)
         return (k < N_iter) & not_converged
 
-    def body_fn(carry):
+    def body(carry):
         k, v_prev, i_pq_prev, _, _ = carry
         v_new = jnp.matmul(Z, i_pq_prev) + v0
         i_pq_new = _calc_current_injections(v_new, S_PQ_wye, S_PQ_del)
@@ -225,14 +222,23 @@ def _zbus_pf_core(
         return (k + 1, v_new, i_pq_new, dv_step, di_step)
 
     init_carry = (0, vs_initial, i_pq_init, dv_init, di_init)
-    _, v_final, _, dv_final, di_final = jax.lax.while_loop(
-        cond_fn, body_fn, init_carry
+    iterations, v_final, _, dv_final, di_final = jax.lax.while_loop(
+        condition, body, init_carry
     )
 
     v_total_flat, i_slack, S_slack, i_lines_res, S_lines_res = _finalize_pf_outputs(
         v_final, Ysn, Yss, vs_pattern, line_idx_from, line_idx_to, line_Yseries
     )
-    return v_total_flat, dv_final, di_final, i_slack, S_slack, i_lines_res, S_lines_res
+    return (
+        v_total_flat,
+        dv_final,
+        di_final,
+        i_slack,
+        S_slack,
+        i_lines_res,
+        S_lines_res,
+        jnp.asarray(iterations, dtype=jnp.int32),
+    )
 
 
 def _anderson_pf_core(
@@ -305,8 +311,8 @@ def _zbus_pf_core_scan(
     i_pq_init = _calc_current_injections(vs_initial, S_PQ_wye, S_PQ_del)
 
     # 2. Key difference: scan loop
-    def step_fn(carry, _):
-        v_prev, i_pq_prev = carry
+    def step_function(carry, _):
+        v_prev, i_pq_prev, _, _ = carry
         
         # v[k] = Z * I[k-1] + v0
         v_new = jnp.matmul(Z, i_pq_prev) + v0
@@ -318,26 +324,38 @@ def _zbus_pf_core_scan(
         dv_step = jnp.sum(jnp.abs(v_new - v_prev))
         di_step = jnp.sum(jnp.abs(i_pq_new - i_pq_prev))
         
-        return (v_new, i_pq_new), (v_new, dv_step, di_step)
+        return (v_new, i_pq_new, dv_step, di_step), None
 
-    init_carry = (vs_initial, i_pq_init)
-    
-    # Run loop
-    # We discard the trajectory (second output) to save memory if not needed, 
-    # but here we might take the final carry.
-    (v_final, i_pq_final), _ = jax.lax.scan(
-        step_fn, init_carry, None, length=min(N_iter, 20)
+    init_carry = (
+        vs_initial,
+        i_pq_init,
+        jnp.asarray(jnp.inf, dtype=vs_initial.real.dtype),
+        jnp.asarray(jnp.inf, dtype=vs_initial.real.dtype),
     )
     
-    # Metrics from final step (approx)
-    dv_final = 0.0 
-    di_final = 0.0
+    # Run loop
+    iteration_budget = min(N_iter, 20)
+    (v_final, _, dv_final, di_final), _ = jax.lax.scan(
+        step_function,
+        init_carry,
+        None,
+        length=iteration_budget,
+    )
 
     v_total_flat, i_slack, S_slack, i_lines_res, S_lines_res = _finalize_pf_outputs(
         v_final, Ysn, Yss, vs_pattern, line_idx_from, line_idx_to, line_Yseries
     )
     
-    return v_total_flat, dv_final, di_final, i_slack, S_slack, i_lines_res, S_lines_res
+    return (
+        v_total_flat,
+        dv_final,
+        di_final,
+        i_slack,
+        S_slack,
+        i_lines_res,
+        S_lines_res,
+        jnp.asarray(iteration_budget, dtype=jnp.int32),
+    )
 
 def _zbus_pf_imp_core_dscan(
     # Static Data (Baked in via partial)
@@ -391,7 +409,16 @@ def _zbus_pf_imp_core(
     S_d_detached = jax.lax.stop_gradient(S_PQ_del)
     
     # Use standard core function (with while_loop)
-    v_total_flat_original, dv_final, di_final, _, _, _, _ = _zbus_pf_core(
+    (
+        v_total_flat_original,
+        dv_final,
+        di_final,
+        _,
+        _,
+        _,
+        _,
+        iterations,
+    ) = _zbus_pf_core(
         Z, Yns, Ysn, Yss, vs_pattern, line_idx_from, line_idx_to, line_Yseries, line_Yshunt,
         N_iter, tol_v, tol_i, S_w_detached, S_d_detached
     )
@@ -430,8 +457,16 @@ def _zbus_pf_imp_core(
         line_Yseries
     )
     
-    return (v_total_flat, dv_final, di_final, i_slack, S_slack, 
-            i_lines_res, S_lines_res)
+    return (
+        v_total_flat,
+        dv_final,
+        di_final,
+        i_slack,
+        S_slack,
+        i_lines_res,
+        S_lines_res,
+        iterations,
+    )
 
 
 
@@ -440,6 +475,7 @@ def _zbus_pf_imp_core(
 # ==============================================================================
 class Network_3ph_jax(Network_3ph):
     def __init__(self, network_name='ieee13'):
+        require_power_flow_x64()
         # Default construction
         self.Vslack = 4.16e3
         self.Vslack_ph = self.Vslack/np.sqrt(3)
@@ -476,9 +512,13 @@ class Network_3ph_jax(Network_3ph):
         
         aaa = np.exp(1j*np.pi*2/3)
         self.vs_pattern_jax = jax.device_put(
-            jnp.array([1, aaa**2, aaa], dtype=DTYPE_np) * self.Vslack_ph
+            jnp.array(
+                [1, aaa**2, aaa], dtype=POWER_FLOW_COMPLEX_DTYPE
+            ) * self.Vslack_ph
         )
-        self.vs = np.array([1, aaa**2, aaa], dtype=DTYPE_np) * self.Vslack_ph
+        self.vs = np.array(
+            [1, aaa**2, aaa], dtype=POWER_FLOW_COMPLEX_NUMPY_DTYPE
+        ) * self.Vslack_ph
         
         # Placeholder for the compiled function
         self.fast_pf = None
@@ -655,7 +695,9 @@ class Network_3ph_jax(Network_3ph):
         qb = self.bus_df['Qb'].iloc[1:].values.astype(float) * 1e3
         qc = self.bus_df['Qc'].iloc[1:].values.astype(float) * 1e3
         
-        S_loads = np.zeros(len(pa)*3, dtype=DTYPE_np)
+        S_loads = np.zeros(
+            len(pa) * 3, dtype=POWER_FLOW_COMPLEX_NUMPY_DTYPE
+        )
         S_loads[0::3] = pa + 1j * qa
         S_loads[1::3] = pb + 1j * qb
         S_loads[2::3] = pc + 1j * qc
@@ -691,7 +733,16 @@ if __name__ == "__main__":
 
     # update environment (env step)
     S_loads, S_PQ_wye, S_PQ_del = network.get_zbus_pf_inps_from_bus_df()
-    v, dv, di, i_slack, S_slack, i_lines_res, S_lines_res = network.zbus_pf_jax(S_loads, S_PQ_wye, S_PQ_del)
+    (
+        v,
+        dv,
+        di,
+        i_slack,
+        S_slack,
+        i_lines_res,
+        S_lines_res,
+        _,
+    ) = network.zbus_pf_jax(S_loads, S_PQ_wye, S_PQ_del)
 
     '''
     The following content is for visualisation and analysis of the results.

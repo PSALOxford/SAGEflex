@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1050 200" role="img" aria-labelledby="title desc">
+  <title id="title">SAGEflex</title>
+  <desc id="desc">Four quiet grid-edge flexibility signals converge into one blue coordinated response beside the SAGEflex wordmark.</desc>
+  <style>
+    .signal,
+    .response,
+    .particle {
+      fill: none;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+    .signal { opacity: 0.5; stroke-width: 5; }
+    .individual { stroke: #94a3b8; }
+    .response {
+      stroke: #00a8ef;
+      stroke-width: 6;
+    }
+    .source {
+      fill: #ffffff;
+      stroke-width: 5;
+      animation: source-pulse 2.8s ease-in-out infinite;
+    }
+    .particle {
+      stroke-dasharray: 1 32;
+      stroke-width: 7;
+      animation: particle-flow 3s linear infinite;
+    }
+    .individual-particle { opacity: 0.42; }
+    .response-particle {
+      opacity: 0.98;
+      stroke: #00a8ef;
+      filter: url(#particle-glow);
+      animation-duration: 2.25s;
+      animation-delay: -0.4s;
+    }
+    @keyframes particle-flow { to { stroke-dashoffset: -66; } }
+    @keyframes source-pulse {
+      0%, 100% { opacity: 0.58; }
+      50% { opacity: 1; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .particle,
+      .source { animation: none; }
+    }
+  </style>
+  <defs>
+    <filter id="particle-glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="1.8" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <g id="word-sage">
+      <path d="M472.356 23.794 Q472.356 11.662 463.356 5.231 Q454.356 -1.181 436.956 -1.181 Q421.075 -1.181 412.056 4.444 Q403.038 10.088 400.450 21.506 L417.156 24.262 Q418.863 17.700 423.775 14.737 Q428.706 11.775 437.425 11.775 Q455.538 11.775 455.538 22.800 Q455.538 26.306 453.456 28.594 Q451.375 30.881 447.587 32.400 Q443.819 33.919 433.094 36.094 Q423.831 38.269 420.194 39.581 Q416.575 40.894 413.631 42.675 Q410.706 44.475 408.663 46.987 Q406.619 49.519 405.475 52.913 Q404.331 56.306 404.331 60.712 Q404.331 71.888 412.731 77.831 Q421.150 83.794 437.200 83.794 Q452.556 83.794 460.244 78.975 Q467.950 74.175 470.181 63.112 L453.419 60.825 Q452.144 66.150 448.188 68.850 Q444.231 71.550 436.844 71.550 Q421.150 71.550 421.150 61.706 Q421.150 58.481 422.819 56.419 Q424.488 54.375 427.769 52.913 Q431.050 51.450 441.062 49.331 Q452.950 46.819 458.069 44.681 Q463.206 42.544 466.188 39.694 Q469.188 36.862 470.762 32.906 Q472.356 28.950 472.356 23.794 Z"/>
+      <path transform="translate(-32 0)" d="M575.394 0.000 L568.062 21.094 L536.600 21.094 L529.269 0.000 L511.981 0.000 L542.112 82.556 L562.494 82.556 L592.494 0.000 L575.394 0.000 Z M564.200 34.106 L556.044 57.825 L552.294 69.844 Q551.356 66.450 550.531 63.750 Q549.725 61.050 540.462 34.106 L564.200 34.106 Z"/>
+      <path transform="translate(-63 0)" d="M670.231 12.356 Q676.962 12.356 683.281 14.325 Q689.619 16.294 693.087 19.331 L693.087 30.769 L672.931 30.769 L672.931 43.538 L708.894 43.538 L708.894 13.181 Q702.331 6.450 691.812 2.625 Q681.294 -1.181 669.763 -1.181 Q649.606 -1.181 638.769 9.975 Q627.931 21.150 627.931 41.663 Q627.931 62.044 638.825 72.919 Q649.719 83.794 670.175 83.794 Q699.237 83.794 707.150 62.287 L691.212 57.487 Q688.625 63.750 683.112 66.975 Q677.619 70.200 670.175 70.200 Q657.987 70.200 651.650 62.812 Q645.331 55.425 645.331 41.663 Q645.331 27.656 651.856 20.006 Q658.400 12.356 670.231 12.356 Z"/>
+      <path transform="translate(-102 0)" d="M759.025 0.000 L759.025 82.556 L823.956 82.556 L823.956 69.206 L776.312 69.206 L776.312 48.450 L820.375 48.450 L820.375 35.100 L776.312 35.100 L776.312 13.369 L826.356 13.369 L826.356 0.000 L759.025 0.000 Z"/>
+    </g>
+    <path id="word-flex" d="M838.730 52.010 L828.615 0.000 L818.780 0.000 L828.895 52.010 L820.582 52.010 L822.000 59.168 L830.312 59.168 L831.572 65.853 Q832.832 71.978 834.880 75.005 Q836.928 78.033 840.322 79.590 Q843.717 81.165 849.020 81.165 Q853.062 81.165 855.793 80.500 L854.375 73.010 L851.908 73.343 L849.405 73.448 Q845.957 73.448 844.120 71.663 Q842.283 69.895 841.197 64.470 L840.165 59.168 L851.697 59.168 L850.280 52.010 L838.730 52.010 Z M847.920 0.000 L863.670 81.165 L873.522 81.165 L857.720 0.000 L847.920 0.000 Z M885.000 27.510 Q884.668 25.603 884.510 21.333 Q884.510 14.053 888.150 10.168 Q891.790 6.283 899.105 6.283 Q904.408 6.283 908.730 8.908 Q913.053 11.533 915.467 16.083 L923.010 12.635 Q919.020 5.478 912.860 2.188 Q906.717 -1.103 897.967 -1.103 Q886.977 -1.103 880.870 4.988 Q874.780 11.095 874.780 22.155 Q874.780 33.145 878.648 41.860 Q882.533 50.593 889.585 55.423 Q896.655 60.270 905.457 60.270 Q916.658 60.270 922.888 54.635 Q929.135 49.000 929.135 38.728 Q929.135 32.970 927.822 27.510 L885.000 27.510 Z M919.125 35.053 L919.352 38.990 Q919.352 45.780 915.817 49.385 Q912.283 52.990 905.668 52.990 Q898.352 52.990 893.347 48.318 Q888.342 43.645 886.312 35.053 L919.125 35.053 Z M971.894 0.000 L960.467 24.290 L939.694 0.000 L928.809 0.000 L955.707 30.415 L941.269 59.168 L951.612 59.168 L962.164 36.155 L981.309 59.168 L992.579 59.168 L966.924 30.520 L982.289 0.000 L971.894 0.000 Z"/>
+  </defs>
+
+  <g aria-hidden="true">
+    <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 28H79C129 28 126 94 205 94"/>
+    <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 72H86C134 72 137 94 205 94"/>
+    <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 116H84C132 116 139 94 205 94"/>
+    <path class="signal individual" fill="none" stroke="#94a3b8" d="M24 160H78C128 160 125 94 205 94"/>
+    <path class="response" fill="none" stroke="#00a8ef" d="M205 94H233C247 94 247 57 261 57s14 75 29 75 14-38 29-38h43"/>
+
+    <circle class="source individual" cx="24" cy="28" r="10" fill="#ffffff" stroke="#94a3b8"/>
+    <circle class="source individual" cx="24" cy="72" r="10" fill="#ffffff" stroke="#94a3b8" style="animation-delay:-0.7s"/>
+    <circle class="source individual" cx="24" cy="116" r="10" fill="#ffffff" stroke="#94a3b8" style="animation-delay:-1.4s"/>
+    <circle class="source individual" cx="24" cy="160" r="10" fill="#ffffff" stroke="#94a3b8" style="animation-delay:-2.1s"/>
+
+    <path class="particle individual individual-particle" fill="none" stroke="#94a3b8" stroke-dasharray="1 32" d="M24 28H79C129 28 126 94 205 94"/>
+    <path class="particle individual individual-particle" fill="none" stroke="#94a3b8" stroke-dasharray="1 32" style="animation-delay:-0.7s" d="M24 72H86C134 72 137 94 205 94"/>
+    <path class="particle individual individual-particle" fill="none" stroke="#94a3b8" stroke-dasharray="1 32" style="animation-delay:-1.4s" d="M24 116H84C132 116 139 94 205 94"/>
+    <path class="particle individual individual-particle" fill="none" stroke="#94a3b8" stroke-dasharray="1 32" style="animation-delay:-2.1s" d="M24 160H78C128 160 125 94 205 94"/>
+    <path class="particle response-particle" fill="none" stroke="#00a8ef" stroke-dasharray="1 32" d="M205 94H233C247 94 247 57 261 57s14 75 29 75 14-38 29-38h43"/>
+  </g>
+
+  <g transform="translate(0 139) scale(1 -1)">
+    <use href="#word-sage" fill="#0b1d36"/>
+    <use href="#word-flex" fill="#00a8ef" transform="translate(-88 0)"/>
+  </g>
+</svg>

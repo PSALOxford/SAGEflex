@@ -1,0 +1,346 @@
+# Sweeps and optional W&B tracking
+
+SAGEflex sweeps are deterministic local orchestration over ordinary run
+bundles. A candidate/seed is not a special trial object: it calls the same
+`sageflex train` lifecycle, produces the same artifacts, and can be resumed or
+evaluated independently. The sweep directory records orchestration and
+selection; local run directories remain authoritative.
+
+## A small validation-selected sweep
+
+A sweep file defines exactly one `SweepSpec` named `sweep`:
+
+```python
+# conf/sweeps/hems/my_ippo_sweep.py
+from sageflex.experiments.sweeps import Grid, SweepSpec
+
+
+sweep = SweepSpec(
+    base_config_path="../../hems/ippo_validation_tutorial.py",
+    parameters={
+        "algorithm.learning_rate": Grid((3e-4, 6e-4)),
+    },
+    train_seeds=(3, 7, 11),
+    seed_aggregation="mean",
+    min_successful_seeds=3,
+    candidate_count=2,
+    sampler_seed=17,
+    execution="sequential",
+    final_fit_data="train_only",
+    failed_seed_treatment="exclude",
+    pruned_seed_treatment="exclude",
+    tie_break="candidate_id",
+)
+```
+
+The sweep selection rule and feasibility tolerance are derived from the base
+config's algorithm. Soft algorithms maximize validation return. Hard
+primal-dual algorithms use the base config's `feasibility_tolerance`, require
+all successful seed runs to be feasible, and then minimize cost; when none is
+feasible they minimize worst violation first.
+
+Parameter names are exact dotted config paths. The optional `algorithm.`
+prefix is removed before applying an override; nested config dictionaries use
+paths such as `constraint_penalties.soc_step`. Unknown paths fail. Alias collisions
+such as declaring both `learning_rate` and `algorithm.learning_rate` fail, as
+do runner-owned fields. The guard includes training/evaluation/data-order seeds,
+dataset and split protocol (`test_fraction`, `validation_fraction`, `hours`, `dt`, the
+derived `episode_length`, and `data_path`), run/tracking/storage/debug controls,
+and checkpoint or
+validation cadence. `profile_assignments.assignment.<owner>.<group>` and
+`profile_assignments.assignment_seed` remain valid scientific parameters because they
+change static source assignment without changing the parent's portable source
+data or split IDs. Every value in a grid spec is `Grid`, and
+`candidate_count` must equal the Cartesian product size.
+
+The base config fixes the dataset, chronological split proportions, and a positive
+`validation_fraction`; those are experiment protocol rather than hyperparameters.
+Before the first child starts, the parent locks the resolved non-swept
+scientific config, recursively captured config-local source, portable dataset
+content identity, and explicit train/validation/test episode IDs. Resume
+recomputes this context before scheduling, so source, data, or non-sweep config
+drift cannot mix children inside one sweep.
+
+For random search, use `Choice`, `Uniform`, `LogUniform`, or `IntUniform` for
+every parameter and set the number of sampled candidates explicitly. Grid and
+random distributions are not mixed in one spec. The recorded sampler seed and
+complete RNG state make candidate generation reproducible.
+
+The tracked reduced executable version is
+`conf/sweeps/hems/ippo_validation_tutorial.py`; {doc}`tutorials/08_validation_sweep`
+walks through every resulting artifact. Run its two candidates with:
+
+```bash
+sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py
+```
+
+The final line prints the sweep directory. Supply an explicit path when the
+directory needs a stable name:
+
+```bash
+sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
+  --output sweeps/ippo-validation-tutorial
+```
+
+Reuse the exact same spec and output path to resume. Every candidate/seed owns
+a deterministic run directory. A completed directory is opened and verified
+instead of being trained again, including when a process stopped after run
+publication but before the parent journal update. An interrupted published run
+resumes from its exact checkpoint; failed attempts remain explicit in the
+parent journal. A controller file lock prevents two processes from mutating one
+sweep concurrently:
+
+```bash
+sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
+  --output sweeps/ippo-validation-tutorial
+```
+
+## Validation discipline
+
+Sweep child configs must declare `selection_strategy="validation"`, a positive
+`validation_fraction`, and non-empty `validation_seeds`. Each validation boundary
+records one metric row per validation seed in `metrics.jsonl`; `selection.json`
+names that complete seed set and the mode-specific evidence. Every validation
+seed reuses the same chronological validation timeline and changes only the
+environment RNG. Soft selection averages returns; hard selection averages cost
+but uses the worst seed violation for feasibility. Across training seeds,
+SAGEflex applies the sweep's declared mean or median to return/cost, preserves
+worst-seed hard feasibility, requires
+`min_successful_seeds`, and breaks exact score ties by stable candidate ID.
+Failed and intentionally pruned seeds are listed separately and excluded from
+the aggregate; a candidate remains eligible only when its successful count
+reaches the declared minimum. The initial contract fixes these rules as
+`failed_seed_treatment="exclude"`, `pruned_seed_treatment="exclude"`, and
+`tie_break="candidate_id"` so they are part of the sweep identity rather than
+hidden controller behavior. A custom child runner may raise
+`PrunedChildRun("reason")` to write an explicit terminal `pruned` record. The
+built-in runner does not invent an automatic early-stopping rule.
+
+The controller writes and locks `selection.json` before any selected test split
+is opened. It then creates a fresh final-fit run for every declared training
+seed. The default `final_fit_data="train_only"` retains the locked training,
+validation, and test membership, so policy selection remains validation-only.
+A benchmark that explicitly declares
+`final_fit_data="train_plus_validation"` instead merges the original training
+and validation IDs into one training split, uses an empty validation split,
+records `selection_strategy="final"`, `validation_fraction=0`, and empty validation
+seeds, then refits normalization on the enlarged training set. In both modes
+the locked IDs—not a new proportional split—are
+authoritative, and the test IDs remain unchanged.
+
+All selected-seed final fits must finish before the controller opens any test
+episode. It then evaluates each final run without using test performance to
+alter the already locked candidate.
+
+The exact final-fit membership is stored in each run's `dataset.json`. Resume
+and evaluation inject those recorded IDs into the provider instead of sampling
+the proportions again.
+
+`final_evaluations.json` records every final-fit run and report plus the
+cross-run mean and population standard deviation of economic cost. These are
+new ordinary run bundles under `final_runs/`; validation-stage child policies
+are never reported as the final test result. To stop after locking validation
+selection, without final fitting or test access, use:
+
+```bash
+sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
+  --output sweeps/ippo-validation-selection-only \
+  --no-final-evaluation
+```
+
+This does not silently use test performance to change the selected candidate.
+
+## Sweep artifacts
+
+One sweep directory contains:
+
+```text
+sweeps/<sweep>/
+  sweep.json                 exact spec, base-config hash, source and sampler state
+  candidates.jsonl          cross-seed summaries and selected flag
+  child_runs.jsonl          completed/failed/pruned children and GPU assignment
+  selection.json            locked validation choice and final status
+  final_evaluations.json    final-fit test reports and aggregate, when requested
+  compilation_groups.json  compile and steady timings grouped by JAX structure
+  configs/                   deterministic validation-stage config sources
+  runs/                      validation-stage ordinary run bundles
+  final_configs/             selected final-fit config sources
+  final_runs/                fresh final-fit ordinary run bundles
+```
+
+Append-only child records keep complete lines readable after interruption.
+Resume validates the exact sweep spec, base config, recursively captured source
+context, parent resolved-intent fingerprint, portable dataset and explicit
+splits, child run identities, per-candidate resolved config fingerprints,
+validation objective, and locked selection. Changing scientific intent
+requires a new sweep directory.
+
+Every completed child records a compilation signature derived from algorithm,
+environment, exact shapes, structural hyperparameters, backend, accelerator
+kind, JAX/JAXLIB versions, x64 and precision settings, PRNG implementation, and
+platform runtime. A physical device ID is deliberately excluded, so identical
+GPUs remain one group while CPU/GPU or materially different compiler runtimes
+cannot be mixed. The report groups compile time separately from steady training
+time so a sweep does not hide recompilation behind a single throughput number.
+
+## One process per GPU
+
+For local multi-GPU execution, change only the resource fields:
+
+```python
+sweep = SweepSpec(
+    # ...the same scientific fields...
+    execution="one-process-per-gpu",
+    gpu_devices=(0, 1),
+)
+```
+
+SAGEflex starts one spawned worker process per listed GPU, sets that process's
+`CUDA_VISIBLE_DEVICES` before it imports JAX, and assigns candidate/seed tasks
+round-robin. Each worker runs one child at a time, avoiding several independent
+JAX clients competing for one device. The completed run metadata must report a
+GPU backend and exactly one visible JAX device; a CPU fallback or lost physical
+assignment fails the child. `execution="sequential"` requires an empty GPU list
+and also works on CPU.
+
+This is deliberately local research orchestration, not a distributed actor or
+cluster scheduler.
+
+## Local-first tracking modes
+
+Tracking is configured on an ordinary experiment config:
+
+```python
+config = dict(
+    # ...scientific experiment fields...
+    tracking_mode="disabled",
+    tracking_entity=None,
+    tracking_project="sageflex",
+)
+```
+
+For local W&B-format capture without credentials, change both fields
+explicitly:
+
+```python
+tracking_mode = "offline"
+tracking_entity = "local-research"
+```
+
+The modes have exact meanings:
+
+- `disabled` is the default, never imports W&B, and retains every required
+  artifact locally;
+- `offline` writes a W&B mirror inside the run directory without credentials;
+- `online` requires the W&B dependency and `WANDB_API_KEY` or an existing
+  `wandb login` session.
+
+Both enabled modes require an explicit `tracking_entity` user or organization.
+Together, `tracking_entity`, `tracking_project`, and the per-run stable local
+tracking ID define the remote identity. SAGEflex allocates that opaque ID once,
+records it in the run directory, and supplies it again on resume and sync
+instead of depending on a machine's current default account. Offline capture
+still needs no credentials.
+
+Install the optional dependency only when needed:
+
+```bash
+uv sync --extra tracking
+```
+
+Both offline and online modes mirror only resolved config, local run/sweep IDs,
+chunk-level training scalars, validation/test summaries, and small artifact
+metadata. Datasets, checkpoints, source trees/patches, and figures are not
+uploaded by default. `tracking.json` records this policy and
+`tracking-events.jsonl` records the local mirror events. The same state file
+stores an ordered `pending_mirrors` list containing only small W&B log calls
+(payload plus explicit step, or `null` when the call had no step) and finish
+calls that still require replay.
+
+Training and in-training validation use the training update as their W&B step.
+A test evaluation is appended after that training history with W&B's next
+available step, because a resumed W&B run rejects the already-completed
+training step as out of order. Every test summary also carries its original
+`training_step` scalar, while the authoritative step remains recorded in the
+local evaluation report and `tracking-events.jsonl`.
+
+At each established tracking boundary, the authoritative local metric, checkpoint,
+or artifact publication occurs first. The intended mirror call is then written
+ahead to `pending_mirrors` before the optional tracking event and W&B call, and
+is acknowledged locally only after the SDK call returns. A synchronous SDK
+failure warns without rewriting the scientific artifact, while a process
+interruption inside that call leaves it recoverable. W&B remains responsible
+for retrying failures inside its own background service after an SDK call has
+returned. All later mirror calls queue behind pending work so their W&B step
+order cannot change. Missing dependencies, online credentials, or a failure to
+initialize the requested tracker fail explicitly; the mode never silently changes.
+
+## Optional authenticated W&B sync
+
+The commands in this section send experiment summaries to an external service.
+They are not part of normal credential-free CI. Run them explicitly from an
+authenticated account when the selected experiment is intended to be mirrored.
+
+After an offline run completes, authenticate and synchronize it:
+
+```bash
+wandb login
+sageflex sync runs/<run> --wandb
+```
+
+Training, resume, and later evaluation may create several W&B offline segments
+for the same authoritative local run. `tracking.json` records every segment and
+which segments have already synced. The command uploads only pending segments,
+creates the first remote run once, appends later segments to that same run,
+then resumes that exact remote run to replay any ordered `pending_mirrors`.
+Segment and mirror-call acknowledgements are published atomically after each
+successful operation. The pending flag clears only when both collections are
+complete. Repeating the command returns the recorded remote ID instead of
+creating a duplicate remote run or uploading work that already has a local
+acknowledgement. If a process dies after W&B accepts an operation but before
+that acknowledgement is persisted, the operation is deliberately replayed at
+least once against the same remote run. SAGEflex does not claim an impossible
+exactly-once transaction across the local filesystem and W&B.
+
+Each fresh local run directory receives its own opaque tracking run ID, even
+when another run has the same scientific identity, resolved configuration, and
+seeds. Reopening, resuming, or evaluating that directory reuses the ID recorded
+in its `tracking.json`. Scientific identity remains in the authoritative run
+bundle fingerprints; it is not used as the remote W&B run ID.
+
+An online run can also become pending if a remote log or finish call fails.
+After credentials or connectivity recover, use the same command. It resumes
+the recorded remote run ID with no offline-segment upload, replays payloads at
+their original steps in order, and finishes that resumed run. A replay failure
+leaves the failed call and every later call pending for the next invocation.
+
+The same command on a sweep directory finds every unique completed
+validation-stage and final-fit offline run without repeating locally
+acknowledged work, and writes
+`wandb-sync.json`:
+
+```bash
+sageflex sync sweeps/<sweep> --wandb
+```
+
+W&B is a view and transport for small summaries. It is never the source of
+truth for candidate generation, validation selection, checkpoints, or
+reconstruction. Formal soft-RL runs use complete episodes and send one
+`episode_return_mean` scalar at each logged training boundary with no return
+standard deviation; enable smoothing on that line in the W&B UI to display a
+rolling-window mean.
+
+Each validation boundary mirrors one three-scalar aggregate only. Soft RL sends
+return, cost, and mean normalized violation; hard RL sends cost, worst-seed
+normalized violation, and feasibility. Complete per-seed constraint and solver
+diagnostics remain in the local `metrics.jsonl`.
+
+Built-in RL training mirrors keep the outcome curves small while retaining the
+PPO signals needed to debug learning. IPPO sends episode return, cost, and total
+normalized violation; primal-dual MARL sends cost and total normalized
+violation. Both also send actor loss, critic loss, entropy, approximate KL, and
+the fraction of samples outside the PPO clipping interval. Continuous policies
+add mean policy standard deviation. The less actionable mean importance ratio,
+per-constraint violations, and dual multipliers remain in local
+`metrics.jsonl`. W&B's separate automatic system telemetry remains enabled for
+GPU, memory, and performance diagnosis.

@@ -1,55 +1,66 @@
-"""Environment exports and factory helpers."""
+"""Public environment exports loaded without importing numerical solvers."""
 
-from sageflex.envs.distnet_env import DistNetEnv
-from sageflex.envs.hems import HEMS
-from sageflex.envs.interface import EnvInterfaceError, validate_env
-from sageflex.envs.registry import ENVS, register_env
-from sageflex.envs.trans_distnet_env import TransDistNetEnv
+from __future__ import annotations
 
-
-def make_training_env(config, mode: str):
-    env_name = getattr(config, "env_name", None)
-    network_name = str(config.network_name).strip()
-    if not network_name:
-        raise ValueError("config.network_name must be provided.")
-
-    if env_name is None:
-        env_key = network_name.lower()
-        env_cls = ENVS.get(env_key, DistNetEnv)
-    else:
-        env_key = str(env_name).strip().lower()
-        if not env_key:
-            raise ValueError("config.env_name must not be empty when provided.")
-        if env_key not in ENVS:
-            registered = ", ".join(sorted(ENVS))
-            raise ValueError(
-                f"Unknown config.env_name={env_name!r}. Registered environments: {registered}"
-            )
-        env_cls = ENVS[env_key]
-
-    common_kwargs = dict(
-        agent_configs=config.agent_configs,
-        mode=mode,
-        network_name=network_name,
-        data_size=config.data_size,
-        test_prop=config.test_prop,
-        action_type=config.action_type,
-        action_nbins=config.action_nbins,
-        episode_provider=getattr(config, "episode_provider", None),
-    )
-    common_kwargs.update(dict(getattr(config, "env_kwargs", {}) or {}))
-
-    env = env_cls(**common_kwargs)
-    validate_env(env)
-    return env
+from importlib import import_module
+from typing import Any
 
 
-__all__ = [
-    "DistNetEnv",
-    "HEMS",
-    "TransDistNetEnv",
-    "make_training_env",
-    "EnvInterfaceError",
-    "validate_env",
-    "register_env",
-]
+_EXPORT_MODULES = {
+    "AccountingOutput": ".tools.logic",
+    "AgentSpec": ".device_catalog",
+    "AgentDeviceMapping": ".tools.layout",
+    "ArraySpec": ".types",
+    "ConstraintSpec": ".device_catalog",
+    "ConstraintNumericBounds": ".env_blocks",
+    "ConstraintValues": ".types",
+    "CopperPlateNetwork": ".networks",
+    "CoreTransition": ".tools.logic",
+    "DEFAULT_ENV_LOGIC": ".tools.logic",
+    "DISTNET_V0_DIFFERENTIABILITY": ".tools.differentiability",
+    "DeviceSpec": ".device_catalog",
+    "DeviceNumericBounds": ".env_blocks",
+    "DifferentiabilitySignature": ".tools.differentiability",
+    "DistNetEnv": ".distnet_env",
+    "EnvInterfaceError": ".tools.interface",
+    "EnvLogic": ".tools.logic",
+    "EnvState": ".types",
+    "GridEnv": ".grid_env",
+    "HEMS": ".hems",
+    "HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY": ".tools.differentiability",
+    "NetworkBlock": ".networks",
+    "NetworkNumericBounds": ".networks",
+    "NetworkOutput": ".tools.logic",
+    "NetworkStateUpdate": ".tools.logic",
+    "NetworkStep": ".networks",
+    "ProfileTelemetry": ".device_catalog",
+    "ProfileValues": ".types",
+    "SAGEflexBase": ".tools.env_base",
+    "SAGEflexEnv": ".tools.interface",
+    "SolverStatus": ".networks",
+    "StateTelemetry": ".device_catalog",
+    "StepCosts": ".types",
+    "TRANSDISTNET_V0_DIFFERENTIABILITY": ".tools.differentiability",
+    "TelemetryField": ".tools.logic",
+    "TimeStep": ".types",
+    "TransDistNetEnv": ".trans_distnet_env",
+    "TransitionContext": ".tools.logic",
+    "array_spec": ".types",
+    "build_profile_requirements": ".device_catalog",
+    "gather_profile_values": ".tools.env_base",
+    "build_environment": ".tools.construction",
+    "tree_specs": ".types",
+    "validate_env": ".tools.interface",
+}
+
+__all__ = tuple(_EXPORT_MODULES)
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve one public symbol and cache it after the first access."""
+    module_name = _EXPORT_MODULES.get(name)
+    if module_name is None:
+        raise AttributeError(name)
+    value = getattr(import_module(module_name, __name__), name)
+    globals()[name] = value
+    return value

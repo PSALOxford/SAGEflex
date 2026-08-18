@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+message: >-
+  If you use SAGEflex in research, cite the software using this metadata.
+title: SAGEflex
+type: software
+authors:
+  - family-names: Zhou
+    given-names: Yihong
+    email: yihong.zhou@eng.ox.ac.uk
+  - family-names: Cope
+    given-names: Dylan
+    email: dylan.cope@eng.ox.ac.uk
+  - family-names: Dasgupta
+    given-names: Abhishek
+    email: abhishek.dasgupta@dtc.ox.ac.uk
+  - family-names: Morstyn
+    given-names: Thomas
+    email: thomas.morstyn@eng.ox.ac.uk
+repository-code: https://github.com/PSALOxford/SAGEflex
+license: Apache-2.0

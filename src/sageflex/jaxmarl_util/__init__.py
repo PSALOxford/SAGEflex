@@ -1,4 +1,9 @@
-from .multi_agent_env import MultiAgentEnv
-from .wrappers import LogWrapper
+"""Small space definitions retained from JaxMARL.
 
-__all__ = ["MultiAgentEnv", "LogWrapper"]
+SAGEflex owns its environment transition protocol.  This package therefore
+contains no environment base class or auto-reset wrapper.
+"""
+
+from .spaces import Box, Dict, Discrete, MultiDiscrete, Space, Tuple
+
+__all__ = ["Box", "Dict", "Discrete", "MultiDiscrete", "Space", "Tuple"]

@@ -1,0 +1,448 @@
+"""Focused tests for evaluation artifact publication lifecycle."""
+
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from sageflex.experiments import evaluation
+from sageflex.experiments.artifacts import read_metrics
+
+
+class _RecordingBundle:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.identity = SimpleNamespace(
+            fingerprint="local-run",
+            to_document=lambda: {"fingerprint": "local-run"},
+        )
+        self.details: dict[str, object] = {}
+
+    def update_details(self, details) -> None:
+        self.details.update(details)
+
+
+class _RecordingTracker:
+    def __init__(self) -> None:
+        self.finished = False
+        self.evaluations = []
+        self.artifacts = []
+
+    def log_chunk(self, step, scalars) -> None:
+        del step, scalars
+
+    def log_evaluation(
+        self,
+        step,
+        split,
+        scalars,
+        *,
+        seed,
+        evaluation_id=None,
+        scope="seed",
+    ) -> None:
+        self.evaluations.append((step, split, scalars, seed, evaluation_id, scope))
+
+    def log_artifact_metadata(self, name, metadata) -> None:
+        self.artifacts.append((name, metadata))
+
+    def finish(self) -> None:
+        self.finished = True
+
+
+def _episode(source_block_id: int, episode_index: int) -> SimpleNamespace:
+    timeline_start = source_block_id * 4
+    return SimpleNamespace(
+        episode_index=episode_index,
+        source_block_id=source_block_id,
+        timeline_start=timeline_start,
+        timeline_end=timeline_start + 3,
+        manifest_step=1,
+    )
+
+
+def _result(
+    *,
+    mode: str = "independent",
+    deterministic: bool = True,
+    episode_ids: tuple[int, ...] = (1,),
+) -> SimpleNamespace:
+    episodes = tuple(
+        _episode(source_block_id, index)
+        for index, source_block_id in enumerate(episode_ids)
+    )
+    step_count = 4 * len(episodes)
+    seed_result = SimpleNamespace(
+        seed=3,
+        aggregate=SimpleNamespace(step_count=step_count),
+        episodes=episodes,
+        wall_time_seconds=0.2,
+    )
+    return SimpleNamespace(
+        mode=mode,
+        constraint_mode="soft",
+        deterministic=deterministic,
+        information_set="current_observation",
+        evaluation_seeds=(3,),
+        per_seed=(seed_result,),
+        aggregate=SimpleNamespace(
+            episode_count=len(episodes),
+            economic_cost_mean=1.0,
+        ),
+        wall_time_seconds=0.5,
+    )
+
+
+def _prepare_evaluation_shell(
+    tmp_path: Path,
+    monkeypatch,
+) -> tuple[Path, _RecordingBundle, _RecordingTracker, list[SimpleNamespace]]:
+    run_directory = tmp_path / "run"
+    run_directory.mkdir()
+    (run_directory / "policy").write_bytes(b"fixture-policy-v1")
+    (run_directory / "config.py").write_text("config = {}\n", encoding="utf-8")
+    (run_directory / "dataset.json").write_text(
+        json.dumps(
+            {
+                "dataset": {
+                    "local_path": "/local/data",
+                    "split_episode_ids": {
+                        "train": [0],
+                        "validation": [],
+                        "test": [1, 2],
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (run_directory / "tracking.json").write_text(
+        json.dumps(
+            {
+                "mode": "disabled",
+                "local_sweep_id": None,
+                "entity": None,
+                "project": "sageflex-tests",
+            }
+        ),
+        encoding="utf-8",
+    )
+    bundle = _RecordingBundle(run_directory)
+    tracker = _RecordingTracker()
+    current_result = [_result()]
+    config = SimpleNamespace(
+        evaluation_seed=0,
+        training_episode_order_seed=1,
+        constraint_mode="soft",
+        constraint_penalties={},
+    )
+    algorithm = SimpleNamespace(
+        name="toy",
+        decode_policy_config=lambda *args: None,
+        load_policy=lambda policy, metadata: object(),
+    )
+    runtime = SimpleNamespace(
+        resolved=SimpleNamespace(algorithm_definition=algorithm),
+        environment_metadata=object(),
+        environment=object(),
+        episode_provider=object(),
+    )
+
+    @contextmanager
+    def experiment(*args, **kwargs):
+        del args, kwargs
+        yield runtime
+
+    monkeypatch.setattr(evaluation.RunBundle, "open", staticmethod(lambda path: bundle))
+    monkeypatch.setattr(evaluation, "load_config", lambda path: config)
+    monkeypatch.setattr(evaluation, "build_experiment", experiment)
+    monkeypatch.setattr(evaluation, "_verify_run_compatibility", lambda *args: None)
+    def load_policy_artifact(path, **kwargs):
+        del kwargs
+        artifact_bytes = Path(path).read_bytes()
+        return SimpleNamespace(
+            policy=object(),
+            artifact_sha256=hashlib.sha256(artifact_bytes).hexdigest(),
+        )
+
+    monkeypatch.setattr(evaluation, "load_policy_artifact", load_policy_artifact)
+    monkeypatch.setattr(
+        evaluation, "environment_metadata_document", lambda metadata: {}
+    )
+    monkeypatch.setattr(
+        evaluation, "_selected_policy_path", lambda path: path / "policy"
+    )
+    monkeypatch.setattr(
+        evaluation,
+        "evaluate_policy",
+        lambda *args, **kwargs: current_result[0],
+    )
+    monkeypatch.setattr(evaluation, "_completed_updates", lambda path: 4)
+    monkeypatch.setattr(
+        evaluation, "create_experiment_tracker", lambda *args, **kwargs: tracker
+    )
+    monkeypatch.setattr(evaluation, "resolved_config_document", lambda config: {})
+    monkeypatch.setattr(
+        evaluation, "aggregate_metrics", lambda aggregate: {"cost": 1.0}
+    )
+    monkeypatch.setattr(
+        evaluation,
+        "to_json_value",
+        lambda value, path: {
+            "mode": value.mode,
+            "deterministic": value.deterministic,
+            "economic_cost_mean": value.aggregate.economic_cost_mean,
+            "wall_time_seconds": value.wall_time_seconds,
+        },
+    )
+    return run_directory, bundle, tracker, current_result
+
+
+def test_metric_publication_failure_is_recorded_and_finishes_tracking(
+    tmp_path, monkeypatch
+) -> None:
+    run_directory, bundle, tracker, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
+
+    def fail_metric_publication(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("metric publication failed")
+
+    monkeypatch.setattr(
+        evaluation, "replace_evaluation_metrics", fail_metric_publication
+    )
+
+    with pytest.raises(RuntimeError, match="metric publication failed"):
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+
+    failure = bundle.details["last_evaluation"]
+    assert failure["status"] == "failed"
+    assert failure["failure_stage"] == "metric_publication"
+    assert failure["error_type"] == "RuntimeError"
+    assert len(failure["evaluation_id"]) == 64
+    assert tracker.finished
+
+
+def test_rollout_failure_is_recorded_before_tracking_exists(
+    tmp_path, monkeypatch
+) -> None:
+    run_directory, bundle, tracker, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
+
+    def fail_rollout(*args, **kwargs):
+        del args, kwargs
+        raise RuntimeError("rollout failed")
+
+    monkeypatch.setattr(evaluation, "evaluate_policy", fail_rollout)
+
+    with pytest.raises(RuntimeError, match="rollout failed"):
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+
+    assert bundle.details["last_evaluation"] == {
+        "status": "failed",
+        "failure_stage": "rollout",
+        "error_type": "RuntimeError",
+    }
+    assert not tracker.finished
+
+
+def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
+    def identity(shape_fingerprint: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            algorithm="toy",
+            environment_fingerprint="environment",
+            shape_fingerprint=shape_fingerprint,
+            source_fingerprint="source",
+            dataset_fingerprint="dataset",
+            normalization_fingerprint="normalization",
+            config_fingerprint="config",
+        )
+
+    bundle = SimpleNamespace(identity=identity("stored-shape"))
+    runtime = SimpleNamespace(
+        environment_metadata=object(),
+        environment=object(),
+        episode_provider=object(),
+        resolved=SimpleNamespace(
+            algorithm_definition=SimpleNamespace(
+                name="toy", capabilities=object()
+            ),
+            config=SimpleNamespace(num_parallel_envs=8),
+            config_path=None,
+        ),
+    )
+    monkeypatch.setattr(
+        evaluation, "collect_runtime_callables", lambda runtime: {}
+    )
+    monkeypatch.setattr(
+        evaluation,
+        "capture_source_provenance",
+        lambda *args, **kwargs: (object(), None, {}),
+    )
+    monkeypatch.setattr(evaluation, "environment_document", lambda *args: {})
+    monkeypatch.setattr(evaluation, "shape_document", lambda *args: {})
+    monkeypatch.setattr(
+        evaluation, "normalization_provenance", lambda scenarios: object()
+    )
+    monkeypatch.setattr(evaluation, "resolved_config_document", lambda config: {})
+    monkeypatch.setattr(evaluation, "dataset_provenance", lambda scenarios: object())
+    monkeypatch.setattr(
+        evaluation,
+        "build_run_identity",
+        lambda *args: identity("current-shape"),
+    )
+
+    with pytest.raises(ValueError, match="shape_fingerprint"):
+        evaluation._verify_run_compatibility(bundle, runtime)
+
+
+def test_metric_records_preserve_each_seed_operation_duration(
+    tmp_path, monkeypatch
+) -> None:
+    run_directory, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    episodes = (_episode(1, 0),)
+    seed_results = (
+        SimpleNamespace(
+            seed=3,
+            aggregate=SimpleNamespace(step_count=4),
+            episodes=episodes,
+            wall_time_seconds=0.2,
+        ),
+        SimpleNamespace(
+            seed=7,
+            aggregate=SimpleNamespace(step_count=4),
+            episodes=episodes,
+            wall_time_seconds=0.7,
+        ),
+    )
+    current_result[0] = SimpleNamespace(
+        mode="independent",
+        constraint_mode="soft",
+        deterministic=True,
+        information_set="current_observation",
+        evaluation_seeds=(3, 7),
+        per_seed=seed_results,
+        aggregate=SimpleNamespace(
+            episode_count=2,
+            economic_cost_mean=1.0,
+        ),
+        wall_time_seconds=1.5,
+    )
+
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3, 7))
+
+    records = read_metrics(run_directory / "metrics.jsonl")
+    assert {record.seed: record.wall_time_seconds for record in records} == {
+        3: 0.2,
+        7: 0.7,
+    }
+
+
+def test_distinct_protocols_coexist_and_same_protocol_is_idempotent(
+    tmp_path, monkeypatch
+) -> None:
+    run_directory, bundle, tracker, current_result = _prepare_evaluation_shell(
+        tmp_path, monkeypatch
+    )
+    requests = (
+        (_result(episode_ids=(1, 2)), {}),
+        (_result(episode_ids=(1,)), {"max_episodes": 1}),
+        (
+            _result(mode="chronological_carry", episode_ids=(1, 2)),
+            {"mode": "chronological_carry"},
+        ),
+        (
+            _result(deterministic=False, episode_ids=(1, 2)),
+            {"deterministic": False},
+        ),
+    )
+    evaluation_ids = []
+    for result, options in requests:
+        current_result[0] = result
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,), **options)
+        evaluation_ids.append(bundle.details["last_evaluation"]["evaluation_id"])
+
+    assert len(set(evaluation_ids)) == 4
+    reports = tuple((run_directory / "evaluations").glob("*.json"))
+    assert len(reports) == 4
+    assert {path.stem for path in reports} == set(evaluation_ids)
+    records = read_metrics(run_directory / "metrics.jsonl")
+    assert {record.evaluation_id for record in records} == set(evaluation_ids)
+    assert len(records) == 4
+
+    immutable_report = run_directory / "evaluations" / f"{evaluation_ids[0]}.json"
+    immutable_bytes = immutable_report.read_bytes()
+    current_result[0] = requests[0][0]
+    current_result[0].wall_time_seconds = 9.0
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    assert len(tuple((run_directory / "evaluations").glob("*.json"))) == 4
+    assert len(read_metrics(run_directory / "metrics.jsonl")) == 4
+    assert immutable_report.read_bytes() == immutable_bytes
+
+    scopes_by_id = {
+        evaluation_id: {
+            scope
+            for _, _, _, _, tracked_id, scope in tracker.evaluations
+            if tracked_id == evaluation_id
+        }
+        for evaluation_id in evaluation_ids
+    }
+    assert all(scopes == {"seed", "aggregate"} for scopes in scopes_by_id.values())
+    assert bundle.details["last_evaluation"]["status"] == "completed"
+    assert tracker.finished
+
+
+def test_policy_bytes_are_part_of_evaluation_identity(tmp_path, monkeypatch) -> None:
+    run_directory, bundle, _, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    policy = run_directory / "policy"
+
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    first_id = bundle.details["last_evaluation"]["evaluation_id"]
+    first_report = json.loads((run_directory / "evaluation.json").read_text())
+    assert first_report["protocol"]["selected_policy_sha256"] == hashlib.sha256(
+        b"fixture-policy-v1"
+    ).hexdigest()
+
+    policy.write_bytes(b"fixture-policy-v2")
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    second_id = bundle.details["last_evaluation"]["evaluation_id"]
+
+    assert second_id != first_id
+    assert len(tuple((run_directory / "evaluations").glob("*.json"))) == 2
+
+
+def test_policy_change_during_rollout_prevents_publication(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    run_directory, bundle, tracker, current_result = _prepare_evaluation_shell(
+        tmp_path, monkeypatch
+    )
+
+    def mutate_policy_during_rollout(*args, **kwargs):
+        del args, kwargs
+        (run_directory / "policy").write_bytes(b"mutated-during-rollout")
+        return current_result[0]
+
+    monkeypatch.setattr(evaluation, "evaluate_policy", mutate_policy_during_rollout)
+
+    with pytest.raises(ValueError, match="changed while evaluation was running"):
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+
+    assert bundle.details["last_evaluation"]["failure_stage"] == "protocol_identity"
+    assert not (run_directory / "evaluation.json").exists()
+    assert not (run_directory / "metrics.jsonl").exists()
+    assert not tracker.finished
+
+
+def test_immutable_report_rejects_changed_result_for_same_protocol(
+    tmp_path,
+    monkeypatch,
+) -> None:
+    run_directory, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    current_result[0].aggregate.economic_cost_mean = 2.0
+
+    with pytest.raises(ValueError, match="immutable evaluation report differs"):
+        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))

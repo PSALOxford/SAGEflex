@@ -1,74 +1,167 @@
-# SAGEflex
+---
+html_theme.sidebar_secondary.remove: true
+---
 
-SAGEflex is a multi-agent reinforcement learning (MARL) research project focused
-on the coordination of grid-edge flexibility across system scales. Built on top
-of [JaxMARL](https://jaxmarl.foersterlab.com), the project explores how distributed energy resources can be
-controlled cooperatively using modern reinforcement learning methods, with an
-emphasis on scalability, composability, and reproducibility.
+<!-- # SAGEflex -->
 
-The core motivation behind SAGEflex is to study how decisions made at the grid
-edge (e.g. households, devices, or aggregations of flexible loads) can be
-coordinated effectively to achieve system-level objectives such as reliability,
-efficiency, and cost reduction, while respecting local constraints and partial
-observability.
+```{raw} html
+<section class="sf-hero" aria-labelledby="sf-hero-title">
+  <div class="sf-hero-copy">
+    <div class="sf-hero-brand" role="img" aria-label="SAGEflex">
+      <img class="sf-brand-light" src="_static/brand/sageflex-logo-light.svg" alt="">
+      <img class="sf-brand-dark" src="_static/brand/sageflex-logo-dark.svg" alt="">
+    </div>
+    <div class="sf-eyebrow"><span></span> JAX-native multi-agent research</div>
+    <a class="sf-maturity" href="api-stability.html">Pre-1.0 · research software</a>
+    <h1 id="sf-hero-title">Control and coordination<br><em>from homes to grids.</em></h1>
+    <p class="sf-hero-lead">
+      <strong>SAGEflex</strong> — Scaling-up Agents-based Grid-Edge
+      Flexibility — is a research-first, JAX-native platform for studying how
+      multi-agent learning coordinates grid-edge flexibility.
+    </p>
+    <div class="sf-actions">
+      <a class="sf-button sf-button-primary" href="quickstart.html">Run the CPU quickstart <span>→</span></a>
+      <a class="sf-button sf-button-secondary" href="tutorials/04_training_tutorial_1.html">See a trained GPU run</a>
+    </div>
+    <nav class="sf-hero-links" aria-label="Research documentation">
+      <a href="installation.html">Installation</a>
+      <a href="concepts/index.html">Concepts</a>
+      <a href="reference/index.html">Reference</a>
+      <a href="reproducibility/index.html">Benchmarks</a>
+    </nav>
+  </div>
 
-## Environments
+  <div class="sf-grid-visual">
+    <img
+      class="sf-grid-animation"
+      src="_static/brand/sageflex-grid-animation.svg"
+      alt="SAGEflex simulating and coordinating large populations of grid-edge agents across distribution and transmission networks"
+    >
+  </div>
+</section>
+```
 
-SAGEflex provides customized JaxMARL environment blocks that can be composed to
-create your own environment. Currently, the following environments are provided
-to capture different levels of abstraction and control granularity:
+```{raw} html
+<section class="sf-section sf-quickstart" aria-labelledby="sf-quickstart-title">
+  <div class="sf-section-copy">
+    <div class="sf-kicker">Verified first run</div>
+    <h2 id="sf-quickstart-title">Prove the complete workflow on CPU.</h2>
+    <p>
+      Initialize and verify bundled profiles, run one small IPPO update,
+      evaluate the saved policy, and create a dispatch figure. This smoke run
+      checks the interface; it is not evidence that the policy has converged.
+    </p>
+    <a class="sf-text-link" href="quickstart.html">Follow the measured quickstart <span>→</span></a>
+    <a class="sf-text-link" href="tutorials/04_training_tutorial_1.html">Inspect the full GPU training run <span>→</span></a>
+  </div>
+  <div class="sf-terminal" role="region" aria-label="Quickstart commands">
+    <div class="sf-terminal-bar"><i></i><i></i><i></i><span>terminal</span></div>
+    <pre><code><b>$</b> uv run sageflex init-data \
+    --config conf/hems/ippo_smoke_2node.py
+<b>$</b> uv run sageflex verify-data data/hems \
+    --config conf/hems/ippo_smoke_2node.py
+<b>$</b> uv run sageflex train \
+    conf/hems/ippo_smoke_2node.py</code></pre>
+    <div class="sf-terminal-output"><span>✓</span> versioned run bundle ready for evaluation</div>
+  </div>
+</section>
+```
 
-1. **Distribution network environments**: These model grid-level interactions and
-   constraints using power flow representations.
-2. **HEMS - Home Energy Management System**: These model individual households
-   with flexible assets (e.g. storage, controllable loads) and can be used to
-   study decentralised decision-making and coordination across many homes. There
-   are two versions of this environment: `hems_discrete` with a discrete action
-   space and `hems_continuous` with a realistic continuous action space.
+```{raw} html
+<section class="sf-section sf-rollout" aria-labelledby="sf-rollout-title">
+  <div class="sf-section-copy">
+    <div class="sf-kicker">Executable grid rollout</div>
+    <h2 id="sf-rollout-title">Inspect dispatch in its physical context.</h2>
+    <p>
+      This animation is generated from one seeded 24-step DistNet rollout.
+      It combines device net load, bus voltage, line loading, and substation
+      power without running a second simulation.
+    </p>
+    <p class="sf-rollout-note">
+      The tutorial uses random actions to exercise the environment; this is a
+      visualization example, not a trained-policy result.
+    </p>
+    <a class="sf-text-link" href="tutorials/03_distnet_tutorial.html">Reproduce the animation in Tutorial 3 <span>→</span></a>
+  </div>
+  <figure class="sf-rollout-figure">
+    <img
+      src="_static/tutorials/distnet-rollout.gif"
+      alt="Animated IEEE 13-bus rollout showing device net load, bus voltage, line loading, and substation power"
+      loading="lazy"
+    >
+    <figcaption>One rollout, shown as synchronized network state and telemetry.</figcaption>
+  </figure>
+</section>
+```
 
-## Algorithms
+```{raw} html
+<section class="sf-section sf-surface" aria-labelledby="sf-surface-title">
+  <div class="sf-section-heading">
+    <div class="sf-kicker">Experiment structure</div>
+    <h2 id="sf-surface-title">Three parts you configure explicitly.</h2>
+  </div>
+  <div class="sf-surface-grid">
+    <article>
+      <span class="sf-number">01</span>
+      <h3>Environment</h3>
+      <p><code>hems</code> · <code>distnet</code> · <code>trans_distnet</code></p>
+      <a href="how-to/add-environment.html">Customize observations and rewards →</a>
+    </article>
+    <article>
+      <span class="sf-number">02</span>
+      <h3>Algorithm</h3>
+      <p><code>ippo</code> · <code>mappo</code> · <code>qmix</code> · <code>prdl-*</code></p>
+      <a href="how-to/add-algorithm.html">Bring a project-local algorithm →</a>
+    </article>
+    <article>
+      <span class="sf-number">03</span>
+      <h3>Data</h3>
+      <p>Default profiles · verified CSV · shared, sampled, or unique assignment</p>
+      <a href="how-to/manage-data.html">Author a reusable dataset →</a>
+    </article>
+  </div>
+</section>
+```
 
-SAGEflex is currently focused on a small, well-defined set of algorithms to ensure clarity and reproducibility.
-
-1. **Independent Proximal Policy Optimisation (IPPO)**: Each agent learns its own policy using PPO, treating other agents as part of the environment. Agents maintain independent actor and critic networks and are trained in parallel via JAX vectorisation.
-
-2. **Multi-Agent PPO (MAPPO)**: A centralised-critic variant of PPO available in two flavours:
-   - `mappo_homo` — a single shared critic that receives the concatenated global observation and broadcasts one value estimate to all agents.
-   - `mappo_het` — a shared-weight critic that receives a per-agent view of the global observation (concatenation of the full state, local observation, and a device-type one-hot encoding), enabling heterogeneous agents to be handled with a single network.
-
-3. **Primal-Dual MARL** (`primal_dual_marl`): A constrained MARL trainer that wraps either IPPO or MAPPO (selectable via `policy_variant`) and adds explicit constraint handling through Lagrangian relaxation. Dual variables (Lagrange multipliers) are updated by projected subgradient ascent after each outer iteration, driving constraint violations towards zero over training. The algorithm supports:
-   - Per-agent constraints (e.g. device operating limits) with per-type dual variables.
-   - Global constraints (e.g. network-level voltage or power limits) with a single dual variable per constraint.
-   - A `dual` mode where multipliers are learned online, and a `fixed` mode where penalty coefficients are held constant throughout training.
-   - Configurable learning rates per constraint, allowing selective enforcement of individual constraints.
-
-## Project Goals
-
-The main goals of SAGEflex are to:
-
-- Provide a flexible research platform for MARL applied to grid-edge coordination
-- Enable systematic comparison between different environment abstractions and control formulations
-- Support reproducible experimentation using modern JAX-based tooling
-- Bridge the gap between theoretical MARL research and applied energy system problems
-
-## Status
-
-SAGEflex is under active development. APIs, environments, and experiment configurations may change as the project evolves.
-
-If you want to create your own dataset for training, start with the [Dataset Authoring Guide](tutorials/06_dataset_authoring.md) and then check the [Data Validation](data-validation.md) page for the runner modes.
-
-```{toctree}
-:maxdepth: 1
-:caption: Getting Started
-:hidden:
-
-installation
-training
-data-validation
+```{raw} html
+<section class="sf-section sf-paths" aria-labelledby="sf-paths-title">
+  <div class="sf-section-heading">
+    <div class="sf-kicker">Documentation</div>
+    <h2 id="sf-paths-title">Choose a starting point.</h2>
+  </div>
+  <div class="sf-path-grid">
+    <a class="sf-path-card" href="tutorials/01_env_blocks_tutorial.html">
+      <span>New to the system</span>
+      <h3>Understand devices, meters, and network blocks</h3>
+      <p>Follow one power flow from a home to the grid before touching training code.</p>
+      <strong>Begin Tutorial 1 →</strong>
+    </a>
+    <a class="sf-path-card sf-path-featured" href="tutorials/04_training_tutorial_1.html">
+      <span>Ready to train</span>
+      <h3>Train, validate, evaluate, and plot dispatch</h3>
+      <p>Run the complete lifecycle while preserving an untouched chronological test split.</p>
+      <strong>Begin Tutorial 4 →</strong>
+    </a>
+    <a class="sf-path-card" href="tutorials/10_custom_algorithm.html">
+      <span>Building new methods</span>
+      <h3>Map your own algorithm directly to its equations</h3>
+      <p>Use the formal project-local MADDPG example as a complete extension path.</p>
+      <strong>Begin Tutorial 10 →</strong>
+    </a>
+  </div>
+</section>
 ```
 
 ```{toctree}
-:maxdepth: 1
+:maxdepth: 2
+:caption: Start Here
+:hidden:
+
+start-here/index
+```
+
+```{toctree}
+:maxdepth: 2
 :caption: Tutorials
 :hidden:
 
@@ -76,17 +169,49 @@ tutorials/index
 ```
 
 ```{toctree}
-:maxdepth: 1
-:caption: Developer Guide
+:maxdepth: 2
+:caption: How-to Guides
+:hidden:
+
+how-to/index
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Concepts
+:hidden:
+
+concepts/index
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Reference
+:hidden:
+
+reference/index
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Benchmarks and Reproducibility
+:hidden:
+
+reproducibility/index
+```
+
+```{toctree}
+:maxdepth: 2
+:caption: Contributing
 :hidden:
 
 contributing
 ```
 
 ```{toctree}
-:maxdepth: 1
-:caption: API Reference
+:maxdepth: 2
+:caption: About
 :hidden:
 
-autoapi/index
+about/index
 ```

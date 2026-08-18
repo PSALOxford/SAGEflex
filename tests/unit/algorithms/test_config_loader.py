@@ -1,16 +1,20 @@
 import textwrap
 from pathlib import Path
+import sys
 
 import pytest
 
 from sageflex.utils.config_loader import (
-    _normalize_algorithm_name,
     _load_raw_config,
     _populate_dataclass,
     load_config,
 )
-from sageflex.algorithms.ippo import TrainingConfig as IPPOTrainingConfig
-from sageflex.algorithms.primal_dual_marl import TrainingConfig as PrimalDualTrainingConfig
+from sageflex.algorithms.ippo import (
+    PrimalDualTrainingConfig,
+    TrainingConfig as IPPOTrainingConfig,
+)
+from sageflex.envs import HEMS
+from sageflex.experiments.provenance import resolved_config_document
 
 
 def _write_config(tmp_path: Path, body: str) -> Path:
@@ -19,13 +23,92 @@ def _write_config(tmp_path: Path, body: str) -> Path:
     return p
 
 
-# ==============================================================================
-# _normalize_algorithm_name
-# ==============================================================================
+def _valid_raw_config(algorithm: str = "ippo") -> dict:
+    config = {
+        "data_path": "test",
+        "algorithm": algorithm,
+        "environment": HEMS,
+        "selection_strategy": "final",
+        "agent_configs": [
+            {
+                "agent_name": "home_0",
+                "devices": [
+                    {"type": "battery", "device_name": "battery_main"},
+                    {"type": "demand", "device_name": "demand_main", "peak_power_kW": 4.0},
+                    {"type": "solar", "device_name": "solar_main", "peak_power_kW": 3.0},
+                ],
+            }
+        ],
+        "hours": 1,
+        "dt": 0.25,
+        "num_parallel_envs": 1,
+        "profile_assignments": {
+            "assignment": {
+                "agents": "unique",
+                "devices": {"demand": "unique", "solar": "unique"},
+                "network": {},
+            },
+            "assignment_seed": 42,
+        },
+    }
+    if algorithm in {"ippo", "prdl-ippo"}:
+        config["steps_per_environment_per_update"] = 4
+    if algorithm == "prdl-ippo":
+        config["feasibility_tolerance"] = 1e-3
+    return config
 
-def test_normalize_algorithm_name_strips_whitespace_and_lowercases():
-    assert _normalize_algorithm_name("  IPPO  ") == "ippo"
-    assert _normalize_algorithm_name("Primal_Dual_MARL") == "primal_dual_marl"
+
+def test_constraint_mode_is_derived_from_algorithm():
+    assert _populate_dataclass(
+        IPPOTrainingConfig, _valid_raw_config()
+    ).constraint_mode == "soft"
+    assert _populate_dataclass(
+        PrimalDualTrainingConfig, _valid_raw_config("prdl-ippo")
+    ).constraint_mode == "hard"
+
+
+def test_user_config_cannot_override_derived_constraint_mode():
+    raw = _valid_raw_config()
+    raw["constraint_mode"] = "hard"
+    with pytest.raises(ValueError, match="derived from config.algorithm"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_data_path_is_only_a_repository_data_subpath():
+    for invalid in ("/tmp/profiles", "data/hems", "../hems"):
+        raw = _valid_raw_config()
+        raw["data_path"] = invalid
+        with pytest.raises((TypeError, ValueError), match="data_path"):
+            _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_hard_constraint_mode_rejects_fixed_penalties():
+    hard = _valid_raw_config("prdl-ippo")
+    hard["constraint_penalties"] = {"soc_step": 1.0}
+
+    with pytest.raises(ValueError, match="does not use constraint_penalties"):
+        _populate_dataclass(PrimalDualTrainingConfig, hard)
+
+
+def test_ippo_run_config_requires_complete_episode_rollouts():
+    soft = _valid_raw_config()
+    soft["steps_per_environment_per_update"] = 2
+
+    with pytest.raises(ValueError, match="complete episodes"):
+        _populate_dataclass(IPPOTrainingConfig, soft)
+
+
+def _write_config_dict(tmp_path: Path, config: dict) -> Path:
+    serializable = dict(config)
+    environment_class = serializable.pop("environment", None)
+    if environment_class is not HEMS:
+        raise ValueError("This config fixture supports only the built-in HEMS class.")
+    return _write_config(
+        tmp_path,
+        "from sageflex.envs import HEMS\n\n"
+        f"config = {serializable!r}\n"
+        "config['environment'] = HEMS\n",
+    )
 
 
 # ==============================================================================
@@ -41,6 +124,41 @@ def test_load_raw_config_returns_config_dict(tmp_path):
     assert raw["seed"] == 7
 
 
+def test_load_config_selects_one_config_local_environment_file(tmp_path):
+    environment_module = tmp_path / "my_environment.py"
+    environment_module.write_text(
+        textwrap.dedent(
+            """
+            from sageflex.envs import HEMS
+
+
+            class MyEnvironment(HEMS):
+                pass
+            """
+        )
+    )
+    raw = _valid_raw_config()
+    raw.pop("environment")
+    config_path = _write_config(
+        tmp_path,
+        f"""
+        from my_environment import MyEnvironment
+
+        config = {raw!r}
+        config["environment"] = MyEnvironment
+        """,
+    )
+
+    config = load_config(str(config_path))
+    document = resolved_config_document(config)
+
+    assert config.environment.__name__ == "MyEnvironment"
+    assert document["environment"] == {
+        "callable": "my_environment:MyEnvironment"
+    }
+    assert "my_environment" not in sys.modules
+
+
 def test_load_raw_config_nonexistent_path_raises(tmp_path):
     with pytest.raises((ImportError, Exception)):
         _load_raw_config(str(tmp_path / "does_not_exist.py"))
@@ -51,107 +169,320 @@ def test_load_raw_config_nonexistent_path_raises(tmp_path):
 # ==============================================================================
 
 def test_populate_dataclass_missing_agent_configs_raises():
+    raw = _valid_raw_config("prdl-ippo")
+    del raw["agent_configs"]
     with pytest.raises(ValueError, match="agent_configs must be provided"):
-        _populate_dataclass(PrimalDualTrainingConfig, {"algorithm": "primal_dual_marl"})
+        _populate_dataclass(PrimalDualTrainingConfig, raw)
 
 
-def test_populate_dataclass_sets_fields_and_normalizes_algorithm():
-    raw = {
-        "algorithm": "  PRIMAL_DUAL_MARL  ",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "episodes_per_batch": 1,
-        "seed": 99,
-    }
+def test_populate_dataclass_requires_explicit_environment():
+    raw = _valid_raw_config()
+    del raw["environment"]
+
+    with pytest.raises(TypeError, match="config.environment"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_rejects_non_environment_class():
+    raw = _valid_raw_config()
+    raw["environment"] = object
+
+    with pytest.raises(TypeError, match="must inherit"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
+    raw = _valid_raw_config("prdl-ippo")
+    raw["seed"] = 99
+    raw["hours"] = 24
+    raw["dt"] = 0.25
+    raw["steps_per_environment_per_update"] = 96
+    raw["num_parallel_envs"] = 7
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
-    assert config.algorithm == "primal_dual_marl"
+
+    assert config.algorithm == "prdl-ippo"
     assert config.seed == 99
+    assert config.episode_length == 96
+    assert config.num_parallel_envs == 7
+    assert config.profile_assignments == raw["profile_assignments"]
 
 
-def test_populate_dataclass_maps_batch_size_alias():
-    raw = {
-        "algorithm": "primal_dual_marl",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "batch_size": 7,
-    }
-    config = _populate_dataclass(PrimalDualTrainingConfig, raw)
-    assert config.episodes_per_batch == 7
+def test_populate_dataclass_requires_explicit_num_parallel_envs():
+    raw = _valid_raw_config()
+    del raw["num_parallel_envs"]
+
+    with pytest.raises(ValueError, match="num_parallel_envs must be set"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    raw["episodes_per_batch"] = 1
+    with pytest.raises(
+        ValueError,
+        match="episodes_per_batch was renamed to config.num_parallel_envs",
+    ):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    del raw["episodes_per_batch"]
+    raw["rollout_steps"] = 4
+    with pytest.raises(
+        ValueError,
+        match="rollout_steps was renamed to.*steps_per_environment_per_update",
+    ):
+        _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_populate_dataclass_maps_num_envs_alias():
-    raw = {
-        "algorithm": "ippo",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "num_envs": 11,
-    }
+def test_populate_dataclass_derives_episode_length_from_required_hours_and_dt():
+    raw = _valid_raw_config()
     config = _populate_dataclass(IPPOTrainingConfig, raw)
-    assert config.episodes_per_batch == 11
+
+    assert config.hours == 1.0
+    assert config.dt == 0.25
+    assert config.episode_length == 4
+    assert resolved_config_document(config)["episode_length"] == 4
+
+    raw["episode_length"] = 4
+    with pytest.raises(ValueError, match="episode_length is derived"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    del raw["episode_length"]
+    del raw["dt"]
+    with pytest.raises(ValueError, match="top-level hours and dt"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    raw["dt"] = 0.3
+    with pytest.raises(ValueError, match="hours / dt must be a positive integer"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
 
 
-def test_populate_dataclass_normalizes_policy_variant():
-    raw = {
-        "algorithm": "primal_dual_marl",
-        "policy_variant": "  MAPPO_HET  ",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "episodes_per_batch": 1,
-    }
-    config = _populate_dataclass(PrimalDualTrainingConfig, raw)
-    assert config.policy_variant == "mappo_het"
+def test_populate_dataclass_rejects_duplicate_env_horizon_fields():
+    raw = _valid_raw_config()
+    raw["environment_options"] = {"dt": 0.25}
+
+    with pytest.raises(ValueError, match="top-level fields"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_requires_explicit_profile_data():
+    raw = _valid_raw_config()
+    del raw["profile_assignments"]
+
+    with pytest.raises(ValueError, match="explicitly define profile assignments"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_requires_explicit_selection_strategy():
+    raw = _valid_raw_config()
+    del raw["selection_strategy"]
+
+    with pytest.raises(ValueError, match="selection_strategy must be declared"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_validation_selection_requires_split_and_seeds():
+    raw = _valid_raw_config()
+    raw["selection_strategy"] = "validation"
+
+    with pytest.raises(ValueError, match="validation_fraction > 0"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+    raw["validation_fraction"] = 0.25
+    with pytest.raises(ValueError, match="validation_seeds"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_validation_selection_accepts_multiple_unique_seeds():
+    raw = _valid_raw_config()
+    raw.update(
+        selection_strategy="validation",
+        validation_fraction=0.25,
+        validation_seeds=(3, 7, 11),
+    )
+
+    config = _populate_dataclass(IPPOTrainingConfig, raw)
+
+    assert config.validation_seeds == (3, 7, 11)
+
+
+@pytest.mark.parametrize("validation_seeds", [(3, 3), [3, 7], (-1,)])
+def test_validation_selection_rejects_invalid_seeds(validation_seeds):
+    raw = _valid_raw_config()
+    raw.update(
+        selection_strategy="validation",
+        validation_fraction=0.25,
+        validation_seeds=validation_seeds,
+    )
+
+    with pytest.raises((TypeError, ValueError), match="validation_seeds"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_final_selection_rejects_reserved_validation_data():
+    raw = _valid_raw_config()
+    raw["validation_fraction"] = 0.25
+
+    with pytest.raises(ValueError, match="requires config.validation_fraction=0"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_rejects_non_dict_profile_data():
+    raw = _valid_raw_config()
+    raw["profile_assignments"] = []
+
+    with pytest.raises(ValueError, match="explicitly define profile assignments"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
 
 
 def test_populate_dataclass_counts_agents_from_agent_configs():
-    agents = [{"agent_name": f"a{i}", "devices": []} for i in range(3)]
-    config = _populate_dataclass(
-        IPPOTrainingConfig,
-        {"algorithm": "ippo", "agent_configs": agents, "episodes_per_batch": 1},
-    )
+    raw = _valid_raw_config()
+    raw["agent_configs"] = [
+        {
+            "agent_name": f"home_{index}",
+            "devices": [
+                {"type": "battery", "device_name": "battery_main"},
+            ],
+        }
+        for index in range(3)
+    ]
+    config = _populate_dataclass(IPPOTrainingConfig, raw)
+
     assert config.num_agents == 3
 
 
-def test_populate_dataclass_ignores_unknown_keys():
-    raw = {
-        "algorithm": "ippo",
-        "agent_configs": [{"agent_name": "a", "devices": []}],
-        "episodes_per_batch": 1,
-        "nonexistent_field": "ignored",
-    }
+def test_populate_dataclass_rejects_removed_environment_type_alias():
+    raw = _valid_raw_config()
+    raw["environment_type"] = raw.pop("environment")
+
+    with pytest.raises(ValueError, match="Unknown config fields.*environment_type"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_populate_dataclass_validates_data_storage():
+    raw = _valid_raw_config()
+    raw["data_storage"] = "cache"
+
+    with pytest.raises(ValueError, match="data_storage"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+@pytest.mark.parametrize("mode", ["offline", "online"])
+def test_enabled_tracking_requires_an_explicit_entity(mode):
+    raw = _valid_raw_config()
+    raw["tracking_mode"] = mode
+
+    with pytest.raises(ValueError, match="tracking_entity"):
+        _populate_dataclass(IPPOTrainingConfig, raw)
+
+
+def test_enabled_tracking_accepts_an_explicit_entity():
+    raw = _valid_raw_config()
+    raw["tracking_mode"] = "offline"
+    raw["tracking_entity"] = "research-group"
+
     config = _populate_dataclass(IPPOTrainingConfig, raw)
-    assert not hasattr(config, "nonexistent_field")
+
+    assert config.tracking_entity == "research-group"
 
 
 # ==============================================================================
 # load_config
 # ==============================================================================
 
-def test_load_config_dispatches_to_primal_dual(tmp_path):
-    cfg = _write_config(tmp_path, """
-        config = {
-            "algorithm": "primal_dual_marl",
-            "agent_configs": [{"agent_name": "a", "devices": []}],
-            "episodes_per_batch": 1,
-        }
-    """)
+def test_load_config_dispatches_to_primal_dual_ippo(tmp_path):
+    cfg = _write_config_dict(tmp_path, _valid_raw_config("prdl-ippo"))
     assert isinstance(load_config(str(cfg)), PrimalDualTrainingConfig)
 
 
 def test_load_config_dispatches_to_ippo(tmp_path):
-    cfg = _write_config(tmp_path, """
-        config = {
-            "algorithm": "ippo",
-            "agent_configs": [{"agent_name": "a", "devices": []}],
-            "episodes_per_batch": 1,
-        }
-    """)
-    assert isinstance(load_config(str(cfg)), IPPOTrainingConfig)
+    cfg = _write_config_dict(tmp_path, _valid_raw_config())
+    config = load_config(str(cfg))
+    assert isinstance(config, IPPOTrainingConfig)
+    assert config.config_source_path == str(cfg.resolve())
 
 
-def test_load_config_mappo_variant_raises_helpful_error(tmp_path):
+def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
+    algorithm_module = tmp_path / "project_algorithm.py"
+    algorithm_module.write_text(
+        textwrap.dedent(
+            """
+            from dataclasses import dataclass
+
+            from sageflex.algorithms import (
+                AlgorithmCapabilities,
+                AlgorithmDefinition,
+                BaseTrainingConfig,
+            )
+
+            ALGORITHM_NAME = "project_actor_critic"
+
+            @dataclass(frozen=True)
+            class ProjectConfig(BaseTrainingConfig):
+                algorithm: str = ALGORITHM_NAME
+                total_updates: int = 1
+
+            def build(config, env):
+                raise NotImplementedError
+
+            def load_policy(artifact, metadata):
+                raise NotImplementedError
+
+            def decode_policy_config(type_name, fields):
+                raise NotImplementedError
+
+            DEFINITION = AlgorithmDefinition(
+                name=ALGORITHM_NAME,
+                config_class=ProjectConfig,
+                capabilities=AlgorithmCapabilities(
+                    action_types=("continuous",),
+                    observation_rank=1,
+                    action_rank=1,
+                    requires_homogeneous_observations=True,
+                    requires_homogeneous_actions=True,
+                ),
+                build_learner=build,
+                load_policy=load_policy,
+                decode_policy_config=decode_policy_config,
+            )
+            """
+        ),
+        encoding="utf-8",
+    )
+    raw = _valid_raw_config("project_actor_critic")
+    raw.pop("steps_per_environment_per_update", None)
+    raw.pop("environment")
+    config_path = _write_config(
+        tmp_path,
+        "from project_algorithm import DEFINITION\n"
+        "from sageflex.envs import HEMS\n\n"
+        "algorithm_definition = DEFINITION\n"
+        f"config = {raw!r}\n"
+        "config['environment'] = HEMS\n",
+    )
+
+    config = load_config(str(config_path))
+
+    assert type(config).__name__ == "ProjectConfig"
+    assert config.algorithm == "project_actor_critic"
+    assert config.algorithm_definition is not None
+    assert config.algorithm_definition.name == config.algorithm
+    assert "project_algorithm" not in sys.modules
+
+
+def test_source_path_is_loader_owned_and_not_a_config_field(tmp_path):
+    raw = _valid_raw_config()
+    raw["config_source_path"] = "/tmp/injected.py"
+    cfg = _write_config_dict(tmp_path, raw)
+
+    with pytest.raises(ValueError, match="Unknown config fields.*config_source_path"):
+        load_config(str(cfg))
+
+
+def test_load_config_rejects_policy_variant_as_algorithm(tmp_path):
     cfg = _write_config(tmp_path, """
         config = {
             "algorithm": "mappo_het",
             "agent_configs": [{"agent_name": "a", "devices": []}],
         }
     """)
-    with pytest.raises(ValueError, match="policy_variant"):
+    with pytest.raises(ValueError, match="Available algorithms"):
         load_config(str(cfg))
 
 
@@ -162,5 +493,13 @@ def test_load_config_unknown_algorithm_raises(tmp_path):
             "agent_configs": [{"agent_name": "a", "devices": []}],
         }
     """)
-    with pytest.raises(ValueError, match="Unsupported algorithm"):
+    with pytest.raises(ValueError, match="Unknown algorithm"):
+        load_config(str(cfg))
+
+
+@pytest.mark.parametrize("algorithm", ["IPPO", " ippo", "ippo "])
+def test_load_config_requires_exact_algorithm_name(tmp_path, algorithm):
+    cfg = _write_config_dict(tmp_path, _valid_raw_config(algorithm))
+
+    with pytest.raises(ValueError, match="Unknown algorithm"):
         load_config(str(cfg))

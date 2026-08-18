@@ -1,246 +1,333 @@
-# Dataset Authoring Guide
+# Dataset authoring guide
 
-This guide explains how to create a dataset that works with `src/train.py` and the `BaseEpisodeProvider` loading path.
+SAGEflex separates two questions:
 
-Use this when you want to:
+1. **What data exists?** A reusable directory of time-series profiles.
+2. **Who uses each profile?** An experiment config that maps profile IDs to
+   agents, devices, and network loads.
 
-- build your own CSV dataset
-- validate it against the current schema and contract system
-- train with `--episode-provider inmemory` or `--episode-provider grain`
+This separation means that one verified dataset can be reused with different
+agent counts, device layouts, distribution feeders, and transmission cases.
 
-For low-level schema details, see [Data Validation](../data-validation.md) and the validator reference under `src/sageflex/data/validation/docs/`.
+## Start with the guided command
 
-## 1. What `src/train.py` expects
+Start from the experiment config that you intend to run. Every config names one
+initialized package explicitly; SAGEflex never falls back to a bundled runtime
+dataset. For example, `conf/hems/ippo.py` points to `data/hems`, so run:
 
-The training runner does three things with your dataset:
-
-1. loads a Python config file
-2. reads `config.agent_configs` to determine how many devices the run expects
-3. loads the dataset through an episode provider
-
-The important command-line arguments are:
-
-```bash
-uv run src/train.py \
-  --config conf/ippo_hems_smoke_2node.py \
-  --data-path /path/to/dataset \
-  --validation basic \
-  --episode-provider inmemory
+```console
+sageflex init-data --config conf/hems/ippo.py
 ```
 
-Key behavior:
+The command resolves top-level `data_path` below repository `data/` and shows
+the resulting absolute package location before asking about the timeline. You
+do not type or pass a second, potentially inconsistent path.
 
-- `--data-path` points at the dataset folder containing `manifest.json` and the CSV files.
-- `--validation basic` runs the fast raw-CSV checks before training.
-- `--validation full` adds the slower row-by-row schema scan.
-- `--episode-provider inmemory` validates and loads the raw CSV data directly.
-- `--episode-provider grain` skips raw CSV validation and reads the training-store artifacts instead.
+You may run `sageflex init-data` without a config when authoring a reusable
+pool before any experiment exists. It then asks for a subpath below repository
+`data/` (for example, `oxford-homes`), but
+every later experiment config must still point to that initialized and verified
+directory explicitly.
 
-The runner uses `manifest.json` to discover:
+In an interactive terminal, SAGEflex opens a compact sequential UI with its
+logo, numbered sections, inline guidance, retryable input errors, transformation
+warnings, and a final package table. Redirected or scripted invocations retain
+plain text so logs and automation remain stable.
 
-- `episode_length`
-- file names
-- signal column mappings
-- preprocessing settings
-- the block contract variant
+Every free-form question includes an `Example answer:` line. Every finite-choice
+question lists all accepted `Options:` and then shows an example. Verification
+ends with an explicit green `✓ VERIFICATION PASSED` banner or a red
+`✗ VERIFICATION FAILED` banner and a concise reason.
 
-It also checks that the dataset device count matches the configured `agent_configs`.
+Every prompt explains its accepted answer. You may enter lists such as `1,2,5`,
+ranges such as `1-5` or `1--5`, and indexed counts such as `1:100,2:50`. Press
+Esc and then Enter to cancel before files are written.
 
-## 2. Recommended dataset layout
-
-Keep one folder per dataset:
+The conversation looks like this:
 
 ```text
-my_dataset/
-  manifest.json
-  import_price.csv
-  export_price.csv
+  _____    _    ____ _____ ____ _
+ / ___/   / \  / ___| ____|  _| | _____  __
+ \___ \  / _ \| |  _|  _| | |_| |/ _ \ \/ /
+  ___) |/ ___ \ |_| | |___|  _| |  __/>  <
+ /____//_/   \_\____|_____|_| |_|\___/_/\_\
+
+Reusable Data Setup
+
+1  Package location
+Using config.data_path: /project/data/hems
+
+2  Experiment timeline
+How many hours are in one episode? Example: 24
+> 24
+
+What is your data time resolution in minutes? Example: 15
+> 15
+
+How many chronological episodes should this package contain?
+> 30
+
+3  Data sources
+Do you want to provide any custom agent, device, or network data? [y/N]
+Answer no to use all compatible bundled defaults and skip the detailed data menus.
+> yes
+
+Provide your own agent-level price data? [y/N]
+> no
+
+Which data-backed devices may appear in future experiments?
+  0. None
+  1. demand
+  2. solar
+  3. heat_pump
+> 1-3
+
+Use bundled default data for all selected device profiles?
+Answer yes, no (all custom), or mix.
+> mix
+
+Which network-owned fixed-demand profiles should be included?
+  0. None
+  1. distribution_demand
+  2. transmission_demand
+> 1,2
+```
+
+If you answer `no` to the first data question, SAGEflex selects every
+compatible bundled-default group and skips all three detailed menus. If a
+configured custom schema has no matching default, it tells you which group
+requires user data instead of creating an unusable package.
+
+For the config above, the command creates:
+
+```text
+data/hems/
+  manifest.json       # machine-readable columns and time resolution
+  data-plan.json      # origins, requested duration, and transformations
+  README.md           # exact rows, columns, units, bounds, and next command
+  agent.csv
   demand.csv
   solar.csv
-  temperature.csv
-  agent_config.py
+  heat_pump.csv
+  distribution_demand.csv
+  transmission_demand.csv
 ```
 
-If you use the Grain provider, the folder also needs a built training-store artifact directory, usually:
+Default groups are filled in. User groups contain a header-only template that
+you replace with your processed data.
 
-```text
-my_dataset/
-  artifacts/
-    artifacts.manifest.json
-    ...
-```
+## Schemas come from the model
 
-The exact artifact contents are produced by `src/sageflex/data/build_training_store.py`.
+`init-data` does not maintain a second list of allowed columns. It reads:
 
-## 3. Write the manifest first
+- the agent `ProfileSchema` from `AgentSpec`;
+- each device `ProfileSchema` from `DeviceSpec.profile_schema`;
+- each configured network `ProfileSchema` from the same profile requirement
+  definition installed on the network block.
 
-`manifest.json` is the control plane for the dataset. It tells the validator how to interpret the CSV files and how to align them with the contract system.
-
-Minimum fields to define:
-
-- `schema_version`
-- `dataset_id`
-- `episode_length`
-- `time_axis`
-- `block_contract_variant`
-- `signal_units`
-- `files`
-- `signal_mappings`
-
-Use this page as the authoring checklist, and keep the exact field meanings in sync with the schema reference.
-
-### Time axis
-
-Choose one of the two supported modes:
-
-- `datetime`
-  - set `timezone`
-  - set `time_axis.frequency_minutes`
-- `index`
-  - set `time_axis.step`
-
-Use `datetime` when your source data has real timestamps.
-Use `index` when the data is already an ordered step index.
-
-### Files and mappings
-
-The file section binds signal names to filenames. The mappings section tells the validator which source CSV columns should be treated as canonical fields.
-
-The dataset validator expects mappings for the active signals resolved from the contract and `agent_configs`.
-
-Example shape:
-
-```json
-{
-  "files": {
-    "import_price": "import_price.csv",
-    "export_price": "export_price.csv",
-    "demand": "demand.csv",
-    "solar": "solar.csv",
-    "temperature": "temperature.csv"
-  },
-  "signal_mappings": {
-    "import_price": {
-      "time_col": "time_idx",
-      "device_id_col": "device_id",
-      "import_price_col": "import_price"
-    }
-  }
-}
-```
-
-## 4. Define `agent_configs` separately
-
-`agent_configs` does not live in the manifest. It belongs in the external Python config file passed to training and validation.
-
-That config is what `src/train.py` reads before it constructs the provider.
-
-Use `agent_configs` to describe:
-
-- how many grouped agents exist
-- which devices each agent owns
-- what device types the contract resolver should expect
-
-For example, a simple HEMS-style dataset might look like:
+Therefore, a new time-series-backed device must define its schema next to the
+device definition. The schema states the group name, signal names, units,
+numeric bounds, and optional static scale parameter.
 
 ```python
-config = {
-    "agent_configs": [
-        {
-            "agent_name": "home_0",
-            "devices": [
-                {"type": "battery", "device_name": "battery_main"},
-                {"type": "heat_pump", "device_name": "heat_pump_main"},
-            ],
+from sageflex.data import ProfileSchema, ProfileSignal
+from sageflex.envs import DeviceSpec
+
+
+FLEXIBLE_LOAD_SCHEMA = ProfileSchema(
+    group="flexible_load",
+    signals=(
+        ProfileSignal(
+            "availability",
+            "unitless",
+            minimum=0.0,
+            maximum=1.0,
+        ),
+    ),
+)
+
+FLEXIBLE_LOAD_SPEC = DeviceSpec(
+    type_name="flexible_load",
+    # block_class, state, constraints, and other physical fields omitted here
+    profile_schema=FLEXIBLE_LOAD_SCHEMA,
+    ...,
+)
+```
+
+For a custom environment or device catalog, register the environment class
+explicitly and put its immutable `agent_spec` / `device_specs` on the class.
+Then use a config selecting that environment as the schema source:
+
+```console
+sageflex init-data --config conf/my_custom_env.py
+sageflex verify-data data/my-study --config conf/my_custom_env.py
+```
+
+The commands resolve the same class-level specs that environment construction
+uses. `EnvLogic` remains only the compatibility fallback for older configs; do
+not duplicate a new device's schema inside the CLI.
+
+A static device such as a battery does not need a profile schema. A device that
+needs external time-series data but omits `profile_schema` is not scaffolded and
+cannot receive profile values at runtime. See {doc}`../custom-environment` for
+the complete custom-device boundary.
+
+## Agent, device, and network data are different owners
+
+The three owners remain visible:
+
+```text
+agent
+  import/export prices used at the agent meter
+
+device
+  demand shape, solar shape, outdoor temperature, or a custom device signal
+
+network
+  fixed feeder or transmission demand that belongs to no agent
+```
+
+Network demand is not represented as a fake home or fake device. The exact-size
+network profile vector scales the fixed loads in the network power-flow model.
+It does not enter an agent observation unless a researcher explicitly adds it.
+
+## Prepare each CSV
+
+Every source ID is one continuous trajectory. For example:
+
+```text
+time_idx,device_id,demand__unitless
+0,demand_0,0.70
+1,demand_0,0.60
+2,demand_0,0.55
+0,demand_1,0.84
+1,demand_1,0.76
+2,demand_1,0.71
+```
+
+For every ID:
+
+- `time_idx` is integer, chronological, and has no gaps;
+- every signal is numeric, finite, and inside its schema bounds;
+- all IDs and all CSV groups use the same complete timeline;
+- one row is one environment transition;
+- the physical interval is declared by `time_axis.interval_seconds`.
+
+Do not create a new source ID for every episode. Do not shuffle rows inside a
+trajectory. SAGEflex splits complete episodes chronologically later.
+
+The filename and column mapping live in `manifest.json`. Signal columns use
+`<signal>__<unit>`, for example `outdoor_temp__degC`. SAGEflex does not guess
+aliases, units, missing values, or bounds.
+
+## Understand bundled defaults
+
+Bundled data is convenient for learning the software, but it has finite real
+diversity. `init-data` measures the files instead of assuming a fixed number:
+
+- unique-ID capacity comes from the IDs actually present;
+- unique episode count is
+  `floor(total_duration / requested_episode_duration)`;
+- a resolution mismatch is transformed by deterministic linear interpolation;
+- a longer requested horizon repeats the continuous default trajectory in
+  sequential order.
+
+Interpolation does not create new measurements. Repetition does not create new
+independent episodes and can leak temporal patterns between train, validation,
+and test. The command prints a prominent warning and asks for confirmation.
+These transformations apply only to bundled defaults. User data is never
+silently interpolated or repeated.
+
+Default and user groups may be mixed. This is useful for testing one new data
+source while retaining bundled prices or weather, but scientific conclusions
+then inherit the limitations of every default group.
+
+## Verify before training
+
+After filling the templates, run:
+
+```console
+sageflex verify-data data/hems --config conf/hems/ippo.py
+```
+
+On success, SAGEflex writes `verification.json`. The certificate is bound to
+the manifest, preparation plan, every CSV byte, and the schemas used for
+verification. The report states, per group:
+
+```text
+shared                    target count is not limited by source count
+sample_with_replacement   target count is not limited by source count
+unique                    at most N targets for N verified source IDs
+```
+
+If any covered file changes, the certificate becomes stale. Training,
+evaluation, resume, sweep, and dispatch replay reject missing, stale,
+schema-incompatible, resolution-incompatible, or capacity-incompatible data
+before JAX compilation. Run `verify-data` again after an intentional edit.
+
+`data-plan.json` is the proof that the directory came through `init-data`.
+`verify-data` deliberately rejects a directory without it, including the
+bundled CSV source directories under `src/sageflex/data/envs/`. Those files are
+starter material consumed by `init-data`, not training-ready packages.
+
+## Map the verified pool in an experiment
+
+The data package does not decide agent count. The experiment does:
+
+```python
+data_path = "oxford-homes"  # repository data/oxford-homes
+profile_assignments = {
+    "assignment": {
+        "agents": "sample_with_replacement",
+        "devices": {
+            "demand": "sample_with_replacement",
+            "solar": "shared",
+            "heat_pump": "unique",
         },
-        {
-            "agent_name": "home_1",
-            "devices": [
-                {"type": "battery", "device_name": "battery_main"},
-                {"type": "heat_pump", "device_name": "heat_pump_main"},
-            ],
+        "network": {
+            "distribution_demand": "sample_with_replacement",
         },
-    ]
+    },
+    "assignment_seed": 1001,
 }
 ```
 
-The total number of concrete devices must match the dataset columns that are supposed to vary by device.
+The modes mean:
 
-## 5. Pick the contract variant
+- `shared`: every target uses the first sorted source ID;
+- `unique`: sorted source IDs map once to targets in config/network order;
+- `sample_with_replacement`: one source ID is sampled for every target once
+  when the experiment is built.
 
-The dataset manifest declares `block_contract_variant`, and the validation path uses that variant together with `agent_configs` to decide which `(signal, device)` pairs are required.
+`sample_with_replacement` does **not** resample at the start of each episode.
+The target-to-source mapping stays fixed across the entire dataset timeline and
+every episode in the run. `assignment_seed` is separate from learner, split,
+validation, and evaluation seeds; exact resume recreates the same mapping.
 
-Practical rule:
+The three ownership sections must exactly match the schemas required by the
+configured agents, devices, and network. A HEMS config uses an empty `network`
+dictionary. A transmission-distribution config normally has both distribution
+and transmission demand groups.
 
-- keep the dataset manifest and the external config aligned
-- if the contract changes, update both the dataset expectations and the validation config
+## Compact runtime shapes
 
-This is the main place where a dataset can be structurally valid but still fail validation: the files exist, but the active contract requires different signals than the dataset supplies.
+The verified CSV data becomes compact arrays:
 
-## 6. Decide whether you need preprocessing
+| stage | shape | dtype |
+|---|---|---|
+| one stored signal | `(P_group, L)` | `float32` |
+| one episode | `(P_group, T)` | `float32` |
+| one Grain batch | `(B, P_group, T)` | `float32` |
+| current values after static mapping | `(N_target,)` | `float32` |
 
-If your raw CSV cadence already matches the target `episode_length`, keep preprocessing minimal.
+Profiles are not padded to the total number of devices. Assignment rows stay
+outside episode batches, and the compiled step performs only fixed-shape array
+gathers. File I/O, schema lookup, certificate checks, and source-ID sampling
+remain host-side build work.
 
-If your source cadence is different, declare it in `manifest.preprocessing.pipeline` and let validation perform the transformation before loading.
+## Migration
 
-The current built-in examples use this pattern:
-
-- resample raw cadence to `episode_length`
-- synthesize demand from price + solar where needed
-- clip generated demand to stay non-negative
-
-That is the right shape when you want to store raw source cadence but still train on a fixed episode length.
-
-## 7. Validate before training
-
-Use the standalone validator first when you are iterating on a new dataset:
-
-```bash
-uv run python src/sageflex/data/validation/validator.py \
-  /path/to/dataset \
-  --config /path/to/agent_config.py
-```
-
-Then run training with the in-memory provider:
-
-```bash
-uv run src/train.py \
-  --config conf/ippo_hems_smoke_2node.py \
-  --data-path /path/to/dataset \
-  --episode-provider inmemory
-```
-
-If you want artifact-backed loading:
-
-```bash
-uv run python src/sageflex/data/build_training_store.py /path/to/dataset
-uv run src/train.py \
-  --config conf/ippo_hems_smoke_2node.py \
-  --data-path /path/to/dataset \
-  --episode-provider grain
-```
-
-When `grain` is selected, the runner validates the artifact manifest instead of the raw CSV files.
-
-## 8. Common failure modes
-
-Most dataset issues fall into one of these buckets:
-
-- `num_devices mismatch`
-  - the config expects a different number of concrete devices than the dataset supplies
-- missing `manifest.json`
-  - the runner cannot determine `episode_length` or file mappings
-- missing signal mapping
-  - the manifest file exists, but one of the required canonical columns is not mapped
-- stale or missing training-store artifacts
-  - the `grain` provider needs an artifact directory built from the same source dataset
-- contract mismatch
-  - the chosen contract variant requires signals that the dataset does not provide
-
-## 9. Where to look next
-
-- [Data Validation](../data-validation.md)
-- `src/sageflex/data/CHECKLIST.md`
-- `src/sageflex/data/validation/docs/schema-reference.md`
-- `src/sageflex/data/validation/docs/workflow.md`
-- `src/train.py`
+The current manifest version is `0.3.0`. A v0.2 dataset must add the correct
+positive integer `time_axis.interval_seconds` and update `schema_version` to
+`0.3.0`. Old Boolean `profile_assignments.shared` configs must be replaced by the
+three ownership-aware `assignment` sections and an explicit `assignment_seed`.
