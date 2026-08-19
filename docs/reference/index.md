@@ -8,6 +8,7 @@ use {doc}`../tutorials/index` to learn a workflow.
 | --- | --- |
 | Invoke SAGEflex | {doc}`cli` and {doc}`python-api` |
 | Configure an experiment | {doc}`configuration` |
+| Compare built-in learners | {doc}`algorithms` |
 | Author or relocate data | {doc}`data` |
 | Interpret an environment | {doc}`environments` and {doc}`environment-contract` |
 | Interpret physical models | {doc}`devices` and {doc}`networks` |
@@ -20,6 +21,7 @@ use {doc}`../tutorials/index` to learn a workflow.
 cli
 python-api
 configuration
+algorithms
 data
 environment-contract
 environments

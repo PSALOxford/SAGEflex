@@ -7,7 +7,9 @@ objects, telemetry, provider internals, and concrete solver measurements remain
 provisional.
 
 The standard built-in learners are IPPO, MAPPO, QMIX and their named
-primal-dual variants. `differentiable_hems` is experimental and intentionally
+primal-dual variants. GradMA and GradMAP are experimental continuous-action
+learners restricted to the certified implicit DistNet path.
+`differentiable_hems` is experimental and intentionally
 restricted to the certified one-agent, four-step differentiable HEMS example;
 its presence in the algorithm catalogue does not imply general environment or
 network support.
@@ -48,6 +50,12 @@ recorded source to evaluate or resume a pre-migration run.
 
 The same cleanup replaced abbreviated or misleading names elsewhere. Configs
 must use the current names directly; the loader does not keep silent aliases.
+
+The experimental differentiable learners now follow the same identity rule as
+IPPO, MAPPO, and QMIX: `gradma` and `gradmap` mean fixed penalties, while
+`prdl-gradma` and `prdl-gradmap` mean projected dual ascent. Pre-split run
+bundles remain evaluable only with their recorded source snapshot; they are not
+silently reinterpreted under the new names.
 
 | Previous name | Current name |
 |---|---|

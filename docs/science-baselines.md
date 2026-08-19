@@ -30,7 +30,7 @@ A normal horizon ending is reported as `truncated`; `terminated` records an earl
 
 ## Protocol and certification boundary
 
-All records use deterministic independent evaluation with seed `314159`, the current-observation information set, legacy shuffled split seed `20260801`, training seeds `3`, `7`, and `11`, and `train_only` final fits. These historical split semantics are not the current chronological protocol. HEMS gradients are certified only for the dedicated fixture named by its evidence; the HEMS RL fleet does not inherit that certificate. Distribution and coupled network differentiability remain pending certification.
+All records use deterministic independent evaluation with seed `314159`, the current-observation information set, legacy shuffled split seed `20260801`, training seeds `3`, `7`, and `11`, and `train_only` final fits. These historical split semantics are not the current chronological protocol. HEMS gradients are certified only for the dedicated fixture named by its evidence; the HEMS RL fleet does not inherit that certificate. The distribution record remains pending at its pinned source commit; the later `distnet-implicit/action-v1` certificate does not apply retroactively. Coupled transmission-distribution differentiability remains pending.
 
 ## Exact replay commands
 

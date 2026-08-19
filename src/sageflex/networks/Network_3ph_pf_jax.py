@@ -20,6 +20,12 @@ try:
 except ImportError:
     AndersonAcceleration = None
 
+
+_IMPLICIT_ADJOINT_RELATIVE_TOLERANCE = 1.0e-10
+_IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE = 1.0e-12
+_IMPLICIT_ADJOINT_MAX_ITERATIONS = 500
+_IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE = 1.0e-9
+
 def _safe_div(num, den):
     mask = jnp.abs(den) > 1e-6
     safe_den = jnp.where(mask, den, 1.0 + 0j)  # Already done this, ✓
@@ -86,88 +92,117 @@ def _fixed_point_map_implicit(v_curr, Z, v0, S_PQ_wye, S_PQ_del):
     return jnp.matmul(Z, i_inj) + v0
 
 
-# --- The Identity Function with Custom Gradient ---
+def _complex_primal_to_real(complex_vector):
+    return jnp.concatenate([complex_vector.real, complex_vector.imag])
+
+
+def _real_to_complex_primal(real_vector):
+    vector_length = real_vector.shape[0] // 2
+    return real_vector[:vector_length] + 1j * real_vector[vector_length:]
+
+
+# --- Real-valued identity with an implicit custom gradient ---
 
 @custom_vjp
-def _inject_implicit_gradient(v_star, Z, v0, S_PQ_wye, S_PQ_del):
+def _inject_implicit_gradient_real(
+    v_star_real,
+    Z,
+    v0,
+    S_PQ_wye,
+    S_PQ_del,
+):
     """
-    Forward: Returns v_star as is (Identity).
-    Backward: Ignores how v_star was calculated, computes dV/dS using Fixed Point Theorem.
+    Return the converged real-imaginary voltage vector unchanged.
+
+    The backward pass applies the fixed-point theorem in an explicitly real
+    coordinate system. This avoids relying on JAX's conjugated complex
+    cotangent representation for the non-holomorphic load-flow map.
     """
-    return v_star
+    return v_star_real
 
-def _inject_implicit_gradient_fwd(v_star, Z, v0, S_PQ_wye, S_PQ_del):
-    # Save inputs for backward pass
-    # Z and v0 are Tracers here, so we pass them along
-    return v_star, (v_star, Z, v0, S_PQ_wye, S_PQ_del)
+def _inject_implicit_gradient_real_fwd(
+    v_star_real,
+    Z,
+    v0,
+    S_PQ_wye,
+    S_PQ_del,
+):
+    return v_star_real, (v_star_real, Z, v0, S_PQ_wye, S_PQ_del)
 
-def _inject_implicit_gradient_bwd(res, g):
-    v_star, Z, v0, S_PQ_wye, S_PQ_del = res
+def _inject_implicit_gradient_real_bwd(res, output_cotangent):
+    v_star_real, Z, v0, S_PQ_wye, S_PQ_del = res
 
-    # --- Helper functions: complex <-> real conversion ---
-    # GMRES must run in the real domain, because Power Flow (with conj) is not linear in the complex domain
-    def to_real_flat(c_vec):
-        return jnp.concatenate([c_vec.real, c_vec.imag])
+    def fixed_point_real(voltage_real):
+        voltage = _real_to_complex_primal(voltage_real)
+        updated_voltage = _fixed_point_map_implicit(
+            voltage,
+            Z,
+            v0,
+            S_PQ_wye,
+            S_PQ_del,
+        )
+        return _complex_primal_to_real(updated_voltage)
 
-    def to_complex(r_vec):
-        n = r_vec.shape[0] // 2
-        return r_vec[:n] + 1j * r_vec[n:]
-
-    # 2. Perform complex VJP computation inside JAX
-    # JAX's vjp correctly handles real gradient flow for non-holomorphic functions
-    _, vjp_fun = jax.vjp(
-        lambda v: _fixed_point_map_implicit(v, Z, v0, S_PQ_wye, S_PQ_del), 
-        v_star
+    _, fixed_point_vjp = jax.vjp(
+        fixed_point_real,
+        v_star_real,
     )
 
-    # --- Define the linear operator on the real domain A(x) = x - J^T x ---
+    # A(x) = (I - J_real^T)x for the real-imaginary fixed-point map.
     def apply_transpose_jacobian_real(vec_real):
-        # 1. 还原为复数向量
-        vec_c = to_complex(vec_real)
-        
-        j_t_vec_c = vjp_fun(vec_c)[0] # this computes (dF/dV)^H * vec
-        
-        # 3. 计算残差并转回实数
-        out_c = vec_c - j_t_vec_c
-        
-        return to_real_flat(out_c) + 1e-5 * vec_real # for numerical stability
+        return vec_real - fixed_point_vjp(vec_real)[0]
 
-    # --- Solve the linear equation (I - J^T) * lambda = g ---
-    g_real = to_real_flat(g)
-    
-    # Increase maxiter and use restart to improve robustness
-    lambda_real, info = bicgstab(
-        apply_transpose_jacobian_real, 
-        g_real, 
-        tol=1e-2, # can be lower for more accuracy, but for learning this is not necessary
-        maxiter=100, 
-        # restart=20
+    lambda_real, _ = bicgstab(
+        apply_transpose_jacobian_real,
+        output_cotangent,
+        tol=_IMPLICIT_ADJOINT_RELATIVE_TOLERANCE,
+        atol=_IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
+        maxiter=_IMPLICIT_ADJOINT_MAX_ITERATIONS,
+    )
+
+    adjoint_residual = (
+        apply_transpose_jacobian_real(lambda_real) - output_cotangent
+    )
+    residual_scale = jnp.maximum(jnp.linalg.norm(output_cotangent), 1.0)
+    adjoint_is_valid = jnp.logical_and(
+        jnp.all(jnp.isfinite(lambda_real)),
+        jnp.linalg.norm(adjoint_residual)
+        <= _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE * residual_scale,
+    )
+    # A failed adjoint must remain observable to callers. Gradient-based
+    # learners may count and exclude invalid samples, but the solver itself
+    # never turns a failed derivative into a plausible zero gradient.
+    lambda_real = jnp.where(
+        adjoint_is_valid,
+        lambda_real,
+        jnp.full_like(lambda_real, jnp.nan),
     )
     
-    # If you are in debug mode, you can uncomment to view info (0 means success)
-    # jax.debug.print("GMRES info: {}", info)
+    fixed_voltage = _real_to_complex_primal(v_star_real)
 
-    # NaN Check for GMRES solution
-    idx_nan = jnp.isnan(lambda_real)
-    lambda_real = jnp.where(idx_nan, 0.0, lambda_real)
-    
-    # If info != 0 (failed to converge), we might want to mask gradients too, 
-    # but GMRES often gives a usable approximate. 
-    # However, let's zero out if it completely failed (NaNs).
-    
-    lambda_adj = to_complex(lambda_real)
-    
-    # --- Compute downstream gradients w.r.t. Input S ---
+    def fixed_point_inputs(wye_power, delta_power):
+        updated_voltage = _fixed_point_map_implicit(
+            fixed_voltage,
+            Z,
+            v0,
+            wye_power,
+            delta_power,
+        )
+        return _complex_primal_to_real(updated_voltage)
+
     _, vjp_fun_inputs = jax.vjp(
-        lambda s_w, s_d: _fixed_point_map_implicit(v_star, Z, v0, s_w, s_d),
-        S_PQ_wye, S_PQ_del
+        fixed_point_inputs,
+        S_PQ_wye,
+        S_PQ_del,
     )
-    d_S_wye, d_S_del = vjp_fun_inputs(lambda_adj)
-    
-    # Z and v0 are treated as constant w.r.t the loop (for now), so None gradient
+    d_S_wye, d_S_del = vjp_fun_inputs(lambda_real)
+
     return (None, None, None, d_S_wye, d_S_del)
 
-_inject_implicit_gradient.defvjp(_inject_implicit_gradient_fwd, _inject_implicit_gradient_bwd)
+_inject_implicit_gradient_real.defvjp(
+    _inject_implicit_gradient_real_fwd,
+    _inject_implicit_gradient_real_bwd,
+)
 
 # ==============================================================================
 # 1. PURE FUNCTION: The Core Mathematical Logic
@@ -436,12 +471,16 @@ def _zbus_pf_imp_core(
     # But for clarity and explicit correctness for `_inject_implicit_gradient` contract:
     v_ns_fixed = v_ns_original # Already no-grad
     
-    # ATTACH the new implicit gradient
-    # This function returns v_ns_fixed value-wise, but computes analytic gradients 
-    # in the backward pass using ORIGINAL inputs (S_PQ_wye, S_PQ_del).
-    v_ns_imp = _inject_implicit_gradient(
-        v_ns_fixed, Z, v0, S_PQ_wye, S_PQ_del
+    # Attach the implicit gradient through an explicitly real identity. The
+    # returned complex voltage is value-wise identical to the converged solve.
+    v_ns_imp_real = _inject_implicit_gradient_real(
+        _complex_primal_to_real(v_ns_fixed),
+        Z,
+        v0,
+        S_PQ_wye,
+        S_PQ_del,
     )
+    v_ns_imp = _real_to_complex_primal(v_ns_imp_real)
     
     # 4. Reconstruct Outputs (Differentiable Post-Processing)
     # We must recalculate line currents/powers using 'v_ns_imp' 
@@ -483,7 +522,7 @@ class Network_3ph_jax(Network_3ph):
         self.tol_v = 1e-3 # this is generally enough because the unit is in V and A
         self.tol_i = 1e-3
         self.anderson_history = 8
-        self.diff_method = 'gmres_solver' # Default method: 'gmres_solver' or 'direct_unfold'
+        self.diff_method = "implicit_bicgstab"
         
         self.setup_network_ieee13()
         if network_name == 'ieee13':
@@ -662,7 +701,7 @@ class Network_3ph_jax(Network_3ph):
         Runs differentiable power flow.
         
         Args:
-            method: 'gmres_solver' (Implicit Diff) or 'direct_unfold' (Scan Unrolling).
+            method: ``"implicit_bicgstab"`` or ``"direct_unfold"``.
                     If None, uses self.diff_method.
         """
         # Ensure inputs are present (handling optional arguments if needed)
@@ -672,14 +711,17 @@ class Network_3ph_jax(Network_3ph):
         if method is None:
             method = self.diff_method
             
-        if method == 'gmres_solver':
+        if method == "implicit_bicgstab":
             # Call the compiled implicitly differentiated function
             return self.fast_pf_imp(S_PQ_wye, S_PQ_del)
-        elif method == 'direct_unfold':
+        elif method == "direct_unfold":
              # Call the compiled directly unrolled function
             return self.fast_pf_dscan(S_PQ_wye, S_PQ_del)
         else:
-            raise ValueError(f"Unknown method details: {method}. Use 'gmres_solver' or 'direct_unfold'.")
+            raise ValueError(
+                f"Unknown method details: {method}. Use "
+                "'implicit_bicgstab' or 'direct_unfold'."
+            )
 
 
     def get_zbus_pf_inps_from_bus_df(self):

@@ -1,0 +1,109 @@
+# Algorithm contracts
+
+Built-in names select one exact learner and artifact decoder. All learners use
+the same runner, chronological profile splits, environment interface, policy
+artifact, evaluator, and dispatch path. The implementations and configuration
+dataclasses remain **provisional research interfaces** before SAGEflex 1.0.
+
+| Name | Actions | Learning signal | Constraint method |
+| --- | --- | --- | --- |
+| `ippo` | continuous or discrete | clipped policy gradient, local critic | fixed penalties |
+| `mappo` | continuous or discrete | clipped policy gradient, centralized critic | fixed penalties |
+| `qmix` | discrete | replayed TD error and monotonic mixer | fixed penalties |
+| `prdl-ippo`, `prdl-mappo`, `prdl-qmix` | as base method | as base method | projected dual ascent |
+| `gradma` | continuous | fresh differentiable-environment action gradient | fixed penalties |
+| `gradmap` | continuous | cached action gradient with proximal policy updates | fixed penalties |
+| `prdl-gradma`, `prdl-gradmap` | continuous | as base method | projected dual ascent |
+| `differentiable_hems` | continuous | direct fixture-specific gradient | weighted margins |
+
+No algorithm is a formal safety mechanism. A learned multiplier or a low
+sample violation rate is empirical evidence under the recorded test protocol,
+not a hard guarantee.
+
+## GradMA
+
+GradMA uses independent, exact-shape Gaussian policies. For agent {math}`i`,
+
+```{math}
+a_i = \operatorname{clip}(\mu_i(o_i) + \sigma_i\epsilon_i, -1, 1),
+\qquad \epsilon_i \sim \mathcal N(0,I).
+```
+
+Every learner update resets a batch of complete episodes, differentiates the
+constrained environment objective with respect to the sampled action sequence,
+and makes one policy update. If {math}`g_a=\partial L/\partial a`, reparameterisation
+gives {math}`g_\mu=g_a` and {math}`g_\sigma=g_a\epsilon`. There is no padded
+learner state and no parameter sharing: agents with compatible tensor
+signatures execute together, but retain independent parameter rows.
+
+`GridEnv` presents each agent's normalized operating cost in reward units as
+`-cost / 1000`. GradMA and GradMAP reverse that presentation scale before
+forming their physical objective, so their operating-cost gradient,
+constraint gradient, and entropy coefficient retain the intended relative
+magnitudes. This does not change the environment's public reward.
+
+The constraint penalty matches the summed independent-agent PPO objective.
+Agent-specific violations are summed over applicable agents; a global network
+violation is broadcast to all agents. `gradma` and `gradmap` use fixed
+`constraint_penalties`; `prdl-gradma` and `prdl-gradmap` use the current dual
+multipliers. Dual ascent uses the mean violation for each agent constraint and
+one copy of each global violation.
+
+## GradMAP
+
+GradMAP runs the same expensive differentiable rollout as GradMA, then reuses
+the resulting output-space gradients for `proximal_updates` policy steps. For
+new and rollout policy outputs, its local surrogate is
+
+```{math}
+\widehat L =
+g_\mu^\top(\mu-\mu_0)
++g_\sigma^\top(\sigma-\sigma_0)
++\frac{\beta}{2}
+\left(\lVert\mu-\mu_0\rVert^2+
+\lVert\sigma-\sigma_0\rVert^2\right)
+-\alpha_H\,\mathcal H(\pi).
+```
+
+The reported `trust_region_rms` is derived from the mean output displacement
+across the cached-gradient update sequence. The proximal coefficient increases
+when this exceeds `trust_region_radius`, decreases below half the radius, and
+stays within its configured bounds. The cached derivative is an explicit
+approximation; a new environment gradient is computed on the next learner
+update.
+
+The two files are standalone algorithm implementations: `gradmap.py` does not
+inherit from or import `gradma.py`. Their common equations are repeated so a
+researcher can read either file from policy network through update without
+jumping across an algorithm hierarchy.
+
+The primal-dual variants follow the equations and defaults in [GradMAP: Improving
+the Scalability of Gradient-Based Multi-Agent Reinforcement Learning for
+Large-Scale Grid-Edge Control](https://arxiv.org/abs/2604.24549). The maintained
+IEEE-13 configs adapt that experimental structure to the current SAGEflex data,
+artifact, and evaluation contracts. They do not by themselves reproduce the
+paper's dataset or published numbers.
+
+## Differentiability boundary
+
+All four GradMA/GradMAP identities build only when the resolved environment advertises all
+required derivative directions. The current built-in path is the exact
+continuous-action `DistNetEnv` with `DistributionNetwork`,
+`distribution_pf_mode="implicit_bicgstab"`, default environment logic, safe
+device clipping, and linear battery efficiency. See
+{doc}`../architecture/certifications/distnet-implicit-action-v1`.
+
+The forward and unrolled solver modes, custom networks, nonlinear battery
+efficiency, discrete actions, and `TransDistNetEnv` do not inherit this
+certificate. The learner accepts an environment row only when every active
+forward power-flow step converged and every implicit action gradient is finite.
+It reports rejected rows through `invalid_environment_gradient_fraction` and
+never turns a failed solve or adjoint into an apparently valid physics gradient.
+
+Configuration defaults and field documentation are generated in
+{doc}`configuration`. The maintained comparison configs select the
+primal-dual identities used by the reference implementation:
+
+- `conf/distnet/prdl_gradmap_ieee13.py`;
+- `conf/distnet/prdl_gradma_ieee13.py`;
+- `conf/distnet/prdl_ippo_ieee13.py`.

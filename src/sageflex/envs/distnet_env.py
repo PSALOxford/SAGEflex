@@ -17,7 +17,7 @@ from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
-from .tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
+from .tools.differentiability import distnet_differentiability_signature
 from .tools.feeder import (
     require_distribution_network,
     resolve_distribution_parameters,
@@ -100,7 +100,10 @@ class DistNetEnv(GridEnv):
             env_logic=env_logic,
             network=network,
         )
-        self.differentiability_signature = DISTNET_V0_DIFFERENTIABILITY
+        self.differentiability_signature = distnet_differentiability_signature(
+            self,
+            expected_environment_type=DistNetEnv,
+        )
 
     def _resolve_environment_parameters(
         self,

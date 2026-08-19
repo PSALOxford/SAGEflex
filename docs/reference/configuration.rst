@@ -81,8 +81,39 @@ Their meanings are:
    Epsilon used only when evaluation requests stochastic actions; deterministic
    evaluation remains greedy.
 
+GradMA
+~~~~~~
+
+.. autoclass:: sageflex.algorithms.gradma.TrainingConfig
+   :members:
+   :inherited-members: BaseTrainingConfig
+
+.. autoclass:: sageflex.algorithms.gradma.PrimalDualTrainingConfig
+   :members:
+   :inherited-members: BaseTrainingConfig
+
+Every GradMA learner update differentiates one complete episode batch and makes
+one policy update. For ``prdl-gradma``,
+``policy_updates_per_dual_update`` therefore counts fresh environment gradients,
+not cheap optimizer epochs.
+
+GradMAP
+~~~~~~~
+
+.. autoclass:: sageflex.algorithms.gradmap.TrainingConfig
+   :members:
+   :inherited-members: BaseTrainingConfig
+
+.. autoclass:: sageflex.algorithms.gradmap.PrimalDualTrainingConfig
+   :members:
+   :inherited-members: BaseTrainingConfig
+
+Every GradMAP learner update differentiates one complete episode batch once,
+then performs ``proximal_updates`` policy updates using that cached action
+gradient. See :doc:`algorithms` for the surrogate and trust-region semantics.
+
 Primal-dual variants use distinct algorithm names (``prdl-ippo``,
-``prdl-mappo``, and ``prdl-qmix``) and their corresponding
+``prdl-mappo``, ``prdl-qmix``, ``prdl-gradma``, and ``prdl-gradmap``) and their corresponding
 ``PrimalDualTrainingConfig``. They add projected dual-ascent fields; they do
 not turn empirical constraint performance into a formal safety guarantee.
 
@@ -108,10 +139,24 @@ below; all common and learner-specific fields above still apply.
      - ``int = 20``
      - ``int = 25``
      - ``dict[str, float] = {}``
+   * - ``prdl-gradma``
+     - ``int = 20``
+     - ``int = 60``
+     - ``dict[str, float] = {}``
+   * - ``prdl-gradmap``
+     - ``int = 20``
+     - ``int = 10``
+     - ``dict[str, float] = {}``
 
 ``dual_learning_rates`` maps exact named constraints to projected dual-ascent
 learning rates. The algorithm fixes ``constraint_mode="hard"``; users do
 not author that field independently.
+
+``gradma`` and ``gradmap`` fix ``constraint_mode="soft"`` and use
+``constraint_penalties``. The ``prdl-`` variants fix
+``constraint_mode="hard"`` and use the named projected dual update. Every
+variant requires a zero coefficient for ``network_failure`` because binary
+convergence status is not a certified differentiable output.
 
 Differentiable HEMS
 ~~~~~~~~~~~~~~~~~~~

@@ -19,7 +19,7 @@ def _record(
     cost: float,
     *,
     seed: int = 7,
-    episode_return: float = -0.25,
+    episode_return: float | None = -0.25,
     normalized_violation: float = 0.1,
     evaluation_id: str | None = None,
 ) -> MetricRecord:
@@ -28,12 +28,13 @@ def _record(
     if kind == "evaluation":
         metrics.update(
             {
-                "episode_return_mean": episode_return,
                 "normalized_constraint_violation_mean": normalized_violation,
                 "agent/soc_step/frequency": 0.25,
                 "global/substation/frequency": 0.0,
             }
         )
+        if episode_return is not None:
+            metrics["episode_return_mean"] = episode_return
     return MetricRecord(
         kind=kind,
         split=split,
@@ -96,7 +97,8 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
             10,
             5.0,
             seed=7,
-            episode_return=-0.2,
+            episode_return=None,
+            normalized_violation=0.1,
         ),
     )
     append_metric(
@@ -107,18 +109,20 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
             10,
             6.0,
             seed=8,
-            episode_return=-0.3,
+            episode_return=None,
+            normalized_violation=0.2,
         ),
     )
     (tmp_path / "selection.json").write_text(
         json.dumps(
             {
                 "split": "validation",
-                "constraint_mode": "soft",
-                "metric": "episode_return_mean",
+                "constraint_mode": "hard",
                 "step": 10,
-                "score": -0.25,
+                "score": 5.5,
                 "economic_cost_mean": 5.5,
+                "normalized_constraint_violation": 0.2,
+                "feasibility_tolerance": 0.01,
                 "policy": "policies/validation_00000010.msgpack",
             }
         ),
@@ -141,6 +145,8 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
             "test",
             20,
             5.7,
+            episode_return=None,
+            normalized_violation=0.15,
             evaluation_id=evaluation_id,
         ),
     )
@@ -154,14 +160,12 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    (tmp_path / "resolved_config.json").write_text(
+    (tmp_path / "metadata.json").write_text(
         json.dumps(
             {
-                "config": {
-                    "constraint_penalties": {
-                        "soc_step": 1.0,
-                        "substation": 1.0,
-                    }
+                "environment": {
+                    "agent_constraint_names": ["soc_step"],
+                    "global_constraint_names": ["substation"],
                 }
             }
         ),
@@ -213,8 +217,15 @@ def test_plot_run_costs_rejects_unbound_test_evidence(
         ),
         encoding="utf-8",
     )
-    (tmp_path / "resolved_config.json").write_text(
-        json.dumps({"config": {"constraint_penalties": {"soc_step": 1.0}}}),
+    (tmp_path / "metadata.json").write_text(
+        json.dumps(
+            {
+                "environment": {
+                    "agent_constraint_names": ["soc_step"],
+                    "global_constraint_names": [],
+                }
+            }
+        ),
         encoding="utf-8",
     )
     policy_path = tmp_path / "policies" / "validation_00000010.msgpack"

@@ -236,9 +236,7 @@ class DistributionNetworkCore:
                 total_load,
                 wye_load,
                 delta_load,
-                # The raw solver retains this historical private selector;
-                # its custom-VJP linear solve uses BiCGSTAB.
-                method="gmres_solver",
+                method="implicit_bicgstab",
             )
         elif distribution_pf_mode == "unrolled":
             outputs = self.pf_model.zbus_pf_jax_imp(

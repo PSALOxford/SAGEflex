@@ -364,8 +364,11 @@ def render(records: list[tuple[Path, str, dict[str, Any]]]) -> str:
                 "`train_only` final fits. These historical split semantics are not "
                 "the current chronological protocol. HEMS gradients are certified "
                 "only for the dedicated fixture named by its evidence; the HEMS RL "
-                "fleet does not inherit that certificate. Distribution and coupled "
-                "network differentiability remain pending certification."
+                "fleet does not inherit that certificate. The distribution record "
+                "remains pending at its pinned source commit; the later "
+                "`distnet-implicit/action-v1` certificate does not apply "
+                "retroactively. Coupled transmission-distribution differentiability "
+                "remains pending."
             ),
             "",
             "## Exact replay commands",
@@ -430,12 +433,30 @@ def main() -> None:
     )
     parser.add_argument("--results-dir", type=Path, default=RESULTS_DIRECTORY)
     parser.add_argument("--output", type=Path, default=DOCUMENTATION_OUTPUT)
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Fail when the committed documentation differs from generated output.",
+    )
     args = parser.parse_args()
 
     records = load_records(args.results_dir.resolve())
     output = args.output.resolve()
+    rendered_document = render(records)
+    if args.check:
+        if (
+            not output.is_file()
+            or output.read_text(encoding="utf-8") != rendered_document
+        ):
+            raise SystemExit(
+                "Science baseline documentation is out of date; run "
+                "`uv run python benchmarks/science/render_baseline_docs.py`."
+            )
+        print(f"Science baseline documentation is current: {output}")
+        return
+
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(render(records), encoding="utf-8")
+    output.write_text(rendered_document, encoding="utf-8")
     print(f"Science baseline documentation: {output}")
 
 

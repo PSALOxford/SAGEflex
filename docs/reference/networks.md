@@ -48,6 +48,15 @@ Distribution solver modes are `forward`, `implicit_bicgstab`, and `unrolled`.
 The implicit name reflects the actual BiCGSTAB adjoint solve. Choose a mode as
 an explicit experiment parameter and record it with the run.
 
+Only the exact built-in `DistNetEnv` + `DistributionNetwork` path in
+`implicit_bicgstab` mode currently has an action-gradient certificate. Its
+backward pass solves the fixed-point adjoint in real/imaginary coordinates and
+returns non-finite cotangents when the checked adjoint residual is invalid. The
+scope, tolerances, non-smooth operations, and excluded outputs are recorded in
+{doc}`../architecture/certifications/distnet-implicit-action-v1`. Selecting
+`unrolled` or implementing a custom JAX network does not inherit that
+certificate.
+
 ## Model provenance and validation
 
 The three-phase network implementation descends from the Apache-2.0

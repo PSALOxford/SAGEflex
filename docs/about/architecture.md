@@ -21,6 +21,7 @@ contributors; it is not the first-run path.
 ../architecture/adr/010-project-local-environment-classes
 ../architecture/adr/011-project-local-algorithm-entries
 ../architecture/adr/012-direct-environment-class-selection
+../architecture/adr/013-gradma-gradmap
 ../architecture/adr/template
 ```
 
@@ -30,6 +31,7 @@ contributors; it is not the first-run path.
 :maxdepth: 1
 
 ../architecture/certifications/hems-copper-plate-action-v2
+../architecture/certifications/distnet-implicit-action-v1
 ../architecture/certifications/hems-v0-action-v1
 ```
 
