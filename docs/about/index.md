@@ -11,7 +11,8 @@ local experiments.
 Current built-ins cover HEMS, distribution, and one-way coupled
 transmission-distribution environments; battery, heat-pump, demand, solar, and
 generator devices; IPPO, MAPPO, QMIX, and their projected primal-dual variants.
-The platform does not claim formal safety, universal grid-model validity,
+Experimental GradMA and GradMAP learners target the certified implicit DistNet
+path. The platform does not claim formal safety, universal grid-model validity,
 bitwise accelerator reproducibility, or a distributed training service.
 
 ## Cite and identify

@@ -80,18 +80,33 @@ def _evaluation_cost_series(
         ],
         dtype=np.float32,
     )
-    validation_returns = np.asarray(
-        [
-            np.mean(
-                [
-                    record.metrics["episode_return_mean"]
-                    for record in records_by_step[step]
-                ]
-            )
-            for step in ordered_steps
-        ],
-        dtype=np.float32,
+    validation_return_presence = tuple(
+        "episode_return_mean" in record.metrics
+        for record in validation_records
     )
+    if any(validation_return_presence) and not all(validation_return_presence):
+        raise ValueError(
+            "Validation metrics inconsistently record episode_return_mean."
+        )
+    if all(validation_return_presence):
+        validation_returns = np.asarray(
+            [
+                np.mean(
+                    [
+                        record.metrics["episode_return_mean"]
+                        for record in records_by_step[step]
+                    ]
+                )
+                for step in ordered_steps
+            ],
+            dtype=np.float32,
+        )
+    else:
+        validation_returns = np.full(
+            validation_steps.shape,
+            np.nan,
+            dtype=np.float32,
+        )
     validation_worst_violations = np.asarray(
         [
             np.max(
@@ -108,10 +123,18 @@ def _evaluation_cost_series(
         [record.metrics["economic_cost_mean"] for record in test_records],
         dtype=np.float32,
     )
-    test_returns = np.asarray(
-        [record.metrics["episode_return_mean"] for record in test_records],
-        dtype=np.float32,
+    test_return_presence = tuple(
+        "episode_return_mean" in record.metrics for record in test_records
     )
+    if any(test_return_presence) and not all(test_return_presence):
+        raise ValueError("Test metrics inconsistently record episode_return_mean.")
+    if all(test_return_presence):
+        test_returns = np.asarray(
+            [record.metrics["episode_return_mean"] for record in test_records],
+            dtype=np.float32,
+        )
+    else:
+        test_returns = np.full(test_costs.shape, np.nan, dtype=np.float32)
     test_violations = np.asarray(
         [
             record.metrics["normalized_constraint_violation_mean"]
@@ -143,6 +166,8 @@ def _evaluation_cost_series(
                     for record in records_by_step[selected_step]
                 ]
             )
+            if all(validation_return_presence)
+            else np.nan
         ),
         selected_worst_violation=float(
             np.max(
@@ -244,10 +269,27 @@ def plot_run_costs(
     )
     selected_policy_sha256 = file_sha256(selected_policy)
 
-    resolved = json.loads(
-        (run_path / "resolved_config.json").read_text(encoding="utf-8")
+    metadata = json.loads(
+        (run_path / "metadata.json").read_text(encoding="utf-8")
     )
-    constraint_names = tuple(resolved["config"]["constraint_penalties"])
+    environment_metadata = metadata.get("environment")
+    if not isinstance(environment_metadata, dict):
+        raise ValueError("metadata.json must contain environment metadata.")
+    agent_constraint_names = environment_metadata.get("agent_constraint_names")
+    global_constraint_names = environment_metadata.get("global_constraint_names")
+    if not isinstance(agent_constraint_names, list) or not all(
+        isinstance(name, str) and name for name in agent_constraint_names
+    ):
+        raise ValueError(
+            "metadata.json environment.agent_constraint_names must be strings."
+        )
+    if not isinstance(global_constraint_names, list) or not all(
+        isinstance(name, str) and name for name in global_constraint_names
+    ):
+        raise ValueError(
+            "metadata.json environment.global_constraint_names must be strings."
+        )
+    constraint_names = (*agent_constraint_names, *global_constraint_names)
     selected_validation = tuple(
         record
         for record in records

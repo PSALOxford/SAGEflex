@@ -51,6 +51,10 @@ def test_catalog_keys_are_the_definition_names() -> None:
         "qmix",
         "prdl-qmix",
         "differentiable_hems",
+        "gradma",
+        "prdl-gradma",
+        "gradmap",
+        "prdl-gradmap",
     )
     assert all(
         name == definition.name

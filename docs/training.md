@@ -47,10 +47,10 @@ transitions before its algorithm-specific optimization. Increasing `B`
 increases work per update and may improve accelerator utilization; it does not
 make the same update budget scientifically equivalent.
 
-Current PPO and QMIX definitions require `T == episode_length` because every update
-fresh-resets its scenario. `hours` and `dt` define that horizon exactly. Static
-shapes, profile assignments, device batches, and neural execution groups are
-resolved before compilation.
+Current PPO, QMIX, GradMA, and GradMAP definitions require
+`T == episode_length` because every update fresh-resets its scenario. `hours`
+and `dt` define that horizon exactly. Static shapes, profile assignments,
+device batches, and neural execution groups are resolved before compilation.
 
 `updates_per_chunk` controls how many learner updates run before normal host
 logging, validation, and checkpoint boundaries. Keep
@@ -98,6 +98,9 @@ and training-episode cursor. A policy file is not resumable. See
 | `mappo` | local actor | centralized critic | fixed penalties |
 | `qmix` | local Q values | monotonic mixer with global observation | fixed penalties |
 | `prdl-*` | corresponding base method | corresponding base method | projected dual ascent |
+| `gradma` | local Gaussian policy | differentiable DistNet rollout | fixed penalties |
+| `gradmap` | local Gaussian policy | cached-gradient proximal updates | fixed penalties |
+| `prdl-gradma`, `prdl-gradmap` | as base method | as base method | projected dual ascent |
 
 IPPO/MAPPO parameters are independent per agent unless
 `agent_parameter_groups` explicitly assigns compatible agents the same label.
@@ -106,6 +109,14 @@ not device type. MAPPO additionally chooses
 `joint_obs_plus_local` or `global_state_plus_local` for its critic. QMIX accepts
 discrete actions only and owns replay, epsilon, target-network, and n-step
 fields.
+
+GradMA and GradMAP accept continuous actions only and require a certified
+differentiable environment. GradMA recomputes the environment action gradient
+for every policy update. GradMAP computes that gradient once per learner update
+and reuses it for several output-space proximal updates. Both retain independent
+agent parameters in their current built-in form. Their `prdl-` identities add
+projected dual ascent; the base identities use fixed constraint penalties. See
+{doc}`reference/algorithms` for the equations and exact certification boundary.
 
 Primal-dual optimization is a constraint-handling framework, not a formal
 safety shield. Report held-out physical-unit violations and applicability,
