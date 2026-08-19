@@ -961,7 +961,8 @@ The initial certification scope is deliberately narrow:
 | Environment path | Certification scope | Status |
 | --- | --- | --- |
 | exact `HEMS-v0 + CopperPlateNetwork` differentiability signature | fixed-length action VJPs to cumulative reward and every signed continuous constraint margin; one policy integration test is reported separately | Phase 3 `action-v2` recertification; the Phase 0 baseline was `action-v1` over `BlockNetworkSimple`, and network changes never inherit it |
-| distribution-network environment | no differentiability claim yet | pending certification |
+| exact built-in implicit distribution-network signature | action VJPs to rewards, normalized agent violations, and normalized voltage violation on IEEE-13, EULV-reduced, and IEEE-123 | `distnet-implicit/action-v1` |
+| other distribution-network modes or custom blocks | no inherited differentiability claim | pending their own certification |
 | transmission-distribution environment | no differentiability claim yet | pending certification |
 | new device or network block | inherits no certification automatically | pending its own capability report |
 

@@ -47,8 +47,10 @@ environment_parameters = EnvironmentParameters(
 case's fixed base injections. It does not scale agent devices; the separate
 `capacity_scale` does that. `distribution_pf_mode` is exactly `"forward"`,
 `"implicit_bicgstab"`, or `"unrolled"`. Training and evaluation use the same
-configured mode. The differentiable modes expose derivative implementations
-but do not give DistNet or TransDistNet a differentiability certificate.
+configured mode. Only the exact built-in `DistNetEnv` with the exact built-in
+`DistributionNetwork` in `implicit_bicgstab` mode has the scoped certificate
+described in {doc}`architecture/certifications/distnet-implicit-action-v1`.
+Custom blocks and `TransDistNetEnv` do not inherit it.
 
 For `TransDistNetEnv`, `transmission_power_scale=None` keeps automatic
 calibration: the coupling gain is derived from the scaled feeder's zero-device

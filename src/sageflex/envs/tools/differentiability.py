@@ -104,6 +104,41 @@ DISTNET_V0_DIFFERENTIABILITY = DifferentiabilitySignature(
     reason="The nonlinear distribution power-flow derivative path is pending.",
 )
 
+DISTNET_IMPLICIT_ACTION_DIFFERENTIABILITY = DifferentiabilitySignature(
+    certification_id="distnet-implicit/action-v1",
+    status="certified",
+    environment="DistNet-v0",
+    network="DistributionNetwork[implicit_bicgstab]",
+    action_type="continuous",
+    environment_logic="DEFAULT_ENV_LOGIC",
+    supported_device_types=("demand", "solar", "battery", "heat_pump", "gen"),
+    device_modes=(
+        "battery:device_safe_clipping=True,use_nonlinear_efficiency=False",
+        "heat_pump:device_safe_clipping=True",
+        "gen:device_safe_clipping=True",
+    ),
+    derivative_inputs=("continuous_actions",),
+    derivative_outputs=(
+        "TimeStep.rewards[*]",
+        "TimeStep.constraints.normalised_agent_violations[*]",
+        "TimeStep.constraints.normalised_global_violations['voltage']",
+    ),
+    derivative_directions=(
+        "continuous_actions->rewards",
+        "continuous_actions->normalised_continuous_constraint_violations",
+    ),
+    input_domain=(
+        "finite actions within each continuous action space",
+        "verified finite profile data within each declared schema domain",
+        "converged built-in IEEE13, EULV-reduced, or IEEE123 power flow",
+        "implicit adjoint residual norm no larger than "
+        "1e-9 * max(cotangent norm, 1)",
+    ),
+    reset_domain=("states produced by the built-in DistNet reset path",),
+    dtype="float32 environment boundary; float64/complex128 power flow and adjoint",
+    nonsmooth_operations=("abs", "clip", "maximum", "relu", "max"),
+)
+
 TRANSDISTNET_V0_DIFFERENTIABILITY = DifferentiabilitySignature(
     certification_id="TransDistNet-v0/pending",
     status="pending",
@@ -359,3 +394,58 @@ def hems_differentiability_signature(
         status="pending",
         reason="; ".join(dict.fromkeys(reasons)),
     )
+
+
+def distnet_differentiability_signature(
+    env: Any,
+    *,
+    expected_environment_type: type[Any],
+) -> DifferentiabilitySignature:
+    """Certify only the tested built-in implicit distribution path."""
+    from ..networks.distribution import DistributionNetwork
+
+    reasons: list[str] = []
+    if type(env) is not expected_environment_type:
+        reasons.append("environment class is not the built-in DistNet-v0")
+    if type(env.network) is not DistributionNetwork:
+        reasons.append("network block is not exactly DistributionNetwork")
+    else:
+        if env.network.distribution_pf_mode != "implicit_bicgstab":
+            reasons.append("distribution_pf_mode is not implicit_bicgstab")
+        if env.network.feeder.network_name not in (
+            "ieee13",
+            "eulv_reduced",
+            "ieee123",
+        ):
+            reasons.append(
+                "feeder topology is outside the certified IEEE13, "
+                "EULV-reduced, and IEEE123 set"
+            )
+    if env.action_type != "continuous":
+        reasons.append("action_type is not continuous")
+    if env.env_logic is not DEFAULT_ENV_LOGIC:
+        reasons.append("environment logic is not DEFAULT_ENV_LOGIC")
+    if not math.isfinite(env.dt) or env.dt <= 0:
+        reasons.append("environment dt must be finite and > 0")
+    if env.episode_length <= 0:
+        reasons.append("episode_length must be > 0")
+
+    for block_index, block in enumerate(env.all_device_instances):
+        block_name = f"device[{block_index}] {type(block).__name__}"
+        if isinstance(block, (BlockBattery, BlockHeatPump, BlockGen)):
+            reasons.extend(_numeric_field_reasons(block_name, block))
+            if block.action_type != "continuous":
+                reasons.append("every controllable device must use continuous actions")
+            if not block.device_safe_clipping:
+                reasons.append(
+                    "every controllable device must enable device_safe_clipping"
+                )
+        if isinstance(block, BlockBattery) and block.use_nonlinear_efficiency:
+            reasons.append("nonlinear battery efficiency is outside the certified scope")
+
+    if reasons:
+        return replace(
+            DISTNET_V0_DIFFERENTIABILITY,
+            reason="; ".join(dict.fromkeys(reasons)),
+        )
+    return DISTNET_IMPLICIT_ACTION_DIFFERENTIABILITY
