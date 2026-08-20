@@ -29,6 +29,9 @@ if TYPE_CHECKING:
 
 
 PLAN_FILENAME = "data-plan.json"
+REALISTIC_DEFAULT_PROFILE_ROOT = (
+    Path(__file__).parent / "envs" / "realistic_default_data"
+)
 CERTIFICATE_FILENAME = "verification.json"
 CERTIFICATE_SCHEMA_VERSION = "1.0.0"
 
@@ -287,8 +290,7 @@ def _choose_profile_sources(
 
 
 def _default_group_available(group: ProfileDataGroup) -> bool:
-    default_root = Path(__file__).parent / "envs" / "example_device_data"
-    manifest = load_profile_manifest(default_root)
+    manifest = load_profile_manifest(REALISTIC_DEFAULT_PROFILE_ROOT)
     source_group = manifest["groups"].get(group.name)
     if source_group is None:
         return False
@@ -509,12 +511,25 @@ def _default_frame(
     episode_steps: int,
     episode_count: int,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    default_root = Path(__file__).parent / "envs" / "example_device_data"
-    manifest = load_profile_manifest(default_root)
+    manifest = load_profile_manifest(REALISTIC_DEFAULT_PROFILE_ROOT)
     source_group = manifest["groups"][group.name]
     source = pd.read_csv(source_group["path"], dtype={source_group["id_column"]: str})
     source_ids = sorted(source[source_group["id_column"]].unique())
     source_interval = manifest["interval_seconds"]
+    independent_segment_seconds = manifest["independent_segment_seconds"]
+    episode_seconds = episode_steps * interval_seconds
+    if (
+        independent_segment_seconds is not None
+        and independent_segment_seconds % episode_seconds != 0
+    ):
+        segment_hours = independent_segment_seconds / 3600
+        episode_hours = episode_seconds / 3600
+        raise ValueError(
+            f"Bundled {group.name} data contains independent "
+            f"{segment_hours:g}-hour segments, so a {episode_hours:g}-hour "
+            "episode would cross a source boundary. Choose an episode duration "
+            f"that divides {segment_hours:g} hours or provide custom data."
+        )
     requested_steps = episode_steps * episode_count
     output_rows: list[pd.DataFrame] = []
     unique_episode_count: int | None = None
@@ -524,9 +539,50 @@ def _default_frame(
             manifest["time_column"]
         )
         values = rows[list(signal_columns)].to_numpy(dtype=np.float64)
-        source_duration = len(rows) * source_interval
-        target_available_steps = source_duration // interval_seconds
-        available_episodes = int(target_available_steps // episode_steps)
+        source_segment_seconds = (
+            len(rows) * source_interval
+            if independent_segment_seconds is None
+            else independent_segment_seconds
+        )
+        source_steps_per_segment = source_segment_seconds // source_interval
+        if len(rows) % source_steps_per_segment != 0:
+            raise ValueError(
+                f"Bundled {group.name} data does not contain complete "
+                f"{source_segment_seconds / 3600:g}-hour source segments."
+            )
+        target_steps_per_segment = source_segment_seconds // interval_seconds
+        segment_count = len(rows) // source_steps_per_segment
+        available_episodes = int(
+            segment_count * target_steps_per_segment // episode_steps
+        )
+        source_times = (
+            np.arange(source_steps_per_segment, dtype=np.float64) * source_interval
+        )
+        source_times = np.append(source_times, source_segment_seconds)
+        target_times = (
+            np.arange(target_steps_per_segment, dtype=np.float64) * interval_seconds
+        )
+        segmented_values = values.reshape(
+            segment_count,
+            source_steps_per_segment,
+            len(signal_columns),
+        )
+        resampled = np.concatenate(
+            [
+                np.column_stack(
+                    [
+                        np.interp(
+                            target_times,
+                            source_times,
+                            np.append(column, column[-1]),
+                        )
+                        for column in segment.T
+                    ]
+                )
+                for segment in segmented_values
+            ],
+            axis=0,
+        )
         if available_episodes == 0:
             raise ValueError(
                 f"Bundled {group.name} data is shorter than one requested episode."
@@ -538,15 +594,7 @@ def _default_frame(
                 f"Bundled {group.name} source IDs have different durations."
             )
         unique_steps = available_episodes * episode_steps
-        source_times = np.arange(len(rows), dtype=np.float64) * source_interval
-        source_times = np.append(source_times, source_duration)
-        target_times = np.arange(unique_steps, dtype=np.float64) * interval_seconds
-        resampled = np.column_stack(
-            [
-                np.interp(target_times, source_times, np.append(column, column[-1]))
-                for column in values.T
-            ]
-        )
+        resampled = resampled[:unique_steps]
         repeats = math.ceil(requested_steps / unique_steps)
         prepared = np.tile(resampled, (repeats, 1))[:requested_steps]
         prepared_frame = pd.DataFrame(prepared, columns=signal_columns)
@@ -580,8 +628,8 @@ def _default_warnings(
     if metadata["repeated"]:
         warnings.append(
             f"{name}: bundled data has only {metadata['unique_episode_count']} "
-            f"unique episodes; {episode_count} were requested, so its continuous "
-            "trajectory was repeated sequentially. This can cause temporal leakage."
+            f"unique episodes; {episode_count} were requested, so its prepared "
+            "episode sequence was repeated. This can cause temporal leakage."
         )
     return warnings
 
@@ -719,6 +767,12 @@ def initialise_data_package(
         input_fn=input_fn,
         print_fn=print_fn,
     )
+    if "default" in selected_sources.values():
+        data_terms_path = REALISTIC_DEFAULT_PROFILE_ROOT / "DATA_LICENSES.md"
+        print_fn(
+            "Bundled profiles have source-specific data terms, including "
+            f"non-commercial solar/weather data. See {data_terms_path}."
+        )
 
     custom_groups = tuple(
         name
@@ -783,14 +837,20 @@ def initialise_data_package(
             "Writing the exact manifest, plan, instructions, and CSV files.",
         )
     destination.mkdir(parents=True, exist_ok=True)
+    time_axis = {
+        "column": "time_idx",
+        "step": 1,
+        "interval_seconds": interval_seconds,
+    }
+    if "default" in selected_sources.values():
+        source_manifest = load_profile_manifest(REALISTIC_DEFAULT_PROFILE_ROOT)
+        source_segment_seconds = source_manifest["independent_segment_seconds"]
+        if source_segment_seconds is not None:
+            time_axis["independent_segment_seconds"] = source_segment_seconds
     manifest = {
         "schema_version": "0.3.0",
         "dataset_id": destination.name,
-        "time_axis": {
-            "column": "time_idx",
-            "step": 1,
-            "interval_seconds": interval_seconds,
-        },
+        "time_axis": time_axis,
         "groups": {
             name: _manifest_group(data_groups[name]) for name in selected_sources
         },
@@ -1135,6 +1195,15 @@ def verify_data_package(
     )
 
     content_sha256, file_hashes = _content_sha256(dataset_root)
+    certificate_time_axis = {
+        "step": manifest["time_step"],
+        "interval_seconds": manifest["interval_seconds"],
+        "num_steps": int(shared_timeline.size),
+    }
+    if manifest["independent_segment_seconds"] is not None:
+        certificate_time_axis["independent_segment_seconds"] = manifest[
+            "independent_segment_seconds"
+        ]
     certificate = {
         "schema_version": CERTIFICATE_SCHEMA_VERSION,
         "status": "passed",
@@ -1142,11 +1211,7 @@ def verify_data_package(
         "dataset_id": manifest["dataset_id"],
         "content_sha256": content_sha256,
         "files": file_hashes,
-        "time_axis": {
-            "step": manifest["time_step"],
-            "interval_seconds": manifest["interval_seconds"],
-            "num_steps": int(shared_timeline.size),
-        },
+        "time_axis": certificate_time_axis,
         "groups": group_reports,
     }
     if write_certificate:

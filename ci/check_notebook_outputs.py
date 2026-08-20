@@ -26,6 +26,7 @@ CURATED_OUTPUT_CELLS = {
     "07_differentiable_hems.ipynb": (3, 5, 6, 8, 9),
     "08_validation_sweep.ipynb": (3, 7, 8, 10, 12),
     "09_custom_network_block.ipynb": (5, 7, 8, 10),
+    "11_hedge_profile_generation.ipynb": (3, 4, 6, 8, 10, 12),
 }
 
 FIGURE_NOTEBOOKS = {

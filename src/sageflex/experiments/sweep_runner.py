@@ -1178,6 +1178,7 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         agent_configs=config.agent_configs,
         profile_assignments=profile_assignments,
         profile_requirements=requirements,
+        episode_length=config.episode_length,
     )
     signal_data = cached["profile_data"][1]
     try:

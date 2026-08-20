@@ -701,7 +701,7 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(agent_configs),
-        profile_assignments=_profile_data(verified_profile_data),
+        profile_assignments=_shared_profile_data(verified_profile_data),
         episode_length=96,
         num_parallel_envs=1,
     )
@@ -715,7 +715,7 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         ppo_epochs=1,
         test_fraction=1 / 5,
         agent_configs=agent_configs,
-        profile_assignments=_profile_data(verified_profile_data),
+        profile_assignments=_shared_profile_data(verified_profile_data),
     )
     try:
         env = build_environment(config, data_split="test", episode_provider=provider)

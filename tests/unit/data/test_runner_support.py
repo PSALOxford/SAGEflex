@@ -39,7 +39,7 @@ def test_build_episode_provider_returns_compact_grain_provider(
         profile_assignments={
             "path": verified_profile_data,
             "assignment": {
-                "agents": "unique",
+                "agents": "shared",
                 "devices": {
                     "demand": "unique",
                     "solar": "shared",
@@ -66,21 +66,21 @@ def test_build_episode_provider_returns_compact_grain_provider(
             assignment["source_id"]
             for assignment in provider.data_assignments
         ] == [
-            "profile_0",
-            "profile_1",
-            "profile_0",
-            "profile_1",
-            "profile_0",
-            "profile_0",
-            "profile_0",
-            "profile_0",
+            "octopus_agile_2025",
+            "octopus_agile_2025",
+            "clnr_home_00",
+            "clnr_home_01",
+            "oxford_pv_2023",
+            "oxford_pv_2023",
+            "oxford_weather_2023",
+            "oxford_weather_2023",
         ]
 
         batch = next(iter(provider))
         assert set(batch) == {"agent", "demand", "solar", "heat_pump"}
         expected_shapes = {
-            ("agent", "import_price"): (1, 2, 4),
-            ("agent", "export_price"): (1, 2, 4),
+            ("agent", "import_price"): (1, 1, 4),
+            ("agent", "export_price"): (1, 1, 4),
             ("demand", "demand"): (1, 2, 4),
             ("solar", "solar"): (1, 1, 4),
             ("heat_pump", "outdoor_temp"): (1, 1, 4),

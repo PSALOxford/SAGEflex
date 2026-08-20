@@ -439,6 +439,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             agent_configs=agent_configs,
             profile_assignments=profile_assignments,
             profile_requirements=profile_requirements,
+            episode_length=episode_length,
         )
         (
             self.timeline,

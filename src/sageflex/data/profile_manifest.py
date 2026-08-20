@@ -59,7 +59,28 @@ class DatasetManifest(TypedDict):
     time_column: str
     time_step: int
     interval_seconds: int
+    independent_segment_seconds: int | None
     groups: dict[str, ManifestGroup]
+
+
+def require_episode_within_profile_segment(
+    manifest: DatasetManifest,
+    episode_length: int,
+) -> None:
+    """Prevent one runtime episode from joining independent source segments."""
+    segment_seconds = manifest["independent_segment_seconds"]
+    if segment_seconds is None:
+        return
+    episode_seconds = episode_length * manifest["interval_seconds"]
+    if segment_seconds % episode_seconds != 0:
+        raise ValueError(
+            "Profile data contains independent "
+            f"{segment_seconds / 3600:g}-hour segments; episode_length="
+            f"{episode_length} at {manifest['interval_seconds'] / 60:g}-minute "
+            f"resolution ({episode_seconds / 3600:g} hours) would cross a "
+            "source boundary. Choose an episode duration that divides the "
+            "source segment or use continuous custom data."
+        )
 
 
 def _repository_root(config_path: str | Path | None) -> Path:
@@ -192,11 +213,21 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
         f"{manifest_path} dataset_id",
     )
 
-    time_axis = require_exact_keys(
-        manifest["time_axis"],
-        {"column", "step", "interval_seconds"},
-        f"{manifest_path} time_axis",
-    )
+    time_axis_value = manifest["time_axis"]
+    if not isinstance(time_axis_value, dict):
+        raise TypeError(f"{manifest_path} time_axis must be a dict.")
+    required_time_axis_keys = {"column", "step", "interval_seconds"}
+    allowed_time_axis_keys = required_time_axis_keys | {
+        "independent_segment_seconds"
+    }
+    missing_time_axis_keys = sorted(required_time_axis_keys - set(time_axis_value))
+    unknown_time_axis_keys = sorted(set(time_axis_value) - allowed_time_axis_keys)
+    if missing_time_axis_keys or unknown_time_axis_keys:
+        raise ValueError(
+            f"{manifest_path} time_axis has invalid keys; "
+            f"missing={missing_time_axis_keys}, unknown={unknown_time_axis_keys}."
+        )
+    time_axis = time_axis_value
     time_column = require_non_empty_string(
         time_axis["column"],
         f"{manifest_path} time_axis.column",
@@ -213,6 +244,26 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
         raise ValueError(
             f"{manifest_path} time_axis.interval_seconds must fit in int64."
         )
+    independent_segment_seconds = time_axis.get("independent_segment_seconds")
+    if independent_segment_seconds is not None:
+        if (
+            type(independent_segment_seconds) is not int
+            or independent_segment_seconds <= 0
+        ):
+            raise TypeError(
+                f"{manifest_path} time_axis.independent_segment_seconds must "
+                "be a positive integer."
+            )
+        if independent_segment_seconds > 2**63 - 1:
+            raise ValueError(
+                f"{manifest_path} time_axis.independent_segment_seconds must "
+                "fit in int64."
+            )
+        if independent_segment_seconds % interval_seconds != 0:
+            raise ValueError(
+                f"{manifest_path} time_axis.independent_segment_seconds must "
+                "contain a whole number of source intervals."
+            )
 
     raw_groups = manifest["groups"]
     if not isinstance(raw_groups, dict) or not raw_groups:
@@ -303,6 +354,7 @@ def load_profile_manifest(dataset_root: Path) -> DatasetManifest:
         "time_column": time_column,
         "time_step": time_step,
         "interval_seconds": interval_seconds,
+        "independent_segment_seconds": independent_segment_seconds,
         "groups": groups,
     }
 

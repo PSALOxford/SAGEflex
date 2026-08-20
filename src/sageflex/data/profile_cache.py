@@ -17,6 +17,7 @@ from .profile_manifest import (
     DatasetManifest,
     reject_duplicate_json_keys,
     require_exact_keys,
+    require_episode_within_profile_segment,
 )
 from .profile_schema import (
     ProfileRequirement,
@@ -610,6 +611,7 @@ def load_cached_profile_data(
     agent_configs: list[dict[str, Any]],
     profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
+    episode_length: int | None = None,
 ) -> LoadedProfileCache:
     """Load compact NPY data and its portable and local source identities.
 
@@ -628,6 +630,8 @@ def load_cached_profile_data(
         profile_assignments=profile_assignments,
         profile_requirements=profile_requirements,
     )
+    if episode_length is not None:
+        require_episode_within_profile_segment(manifest, episode_length)
     cache_key = _profile_cache_key(
         dataset_root=dataset_root,
         manifest=manifest,

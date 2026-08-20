@@ -13,7 +13,7 @@ html_theme.sidebar_secondary.remove: true
     </div>
     <div class="sf-eyebrow"><span></span> JAX-native multi-agent research</div>
     <a class="sf-maturity" href="api-stability.html">Pre-1.0 · research software</a>
-    <h1 id="sf-hero-title">Control and coordination<br><em>from homes to grids.</em></h1>
+    <h1 id="sf-hero-title">Control and coordination of<br><em>grid-edge flexibility.</em></h1>
     <p class="sf-hero-lead">
       <strong>SAGEflex</strong> — Scaling-up Agents-based Grid-Edge
       Flexibility — is a research-first, JAX-native platform for studying how
@@ -44,12 +44,14 @@ html_theme.sidebar_secondary.remove: true
 ```{raw} html
 <section class="sf-section sf-quickstart" aria-labelledby="sf-quickstart-title">
   <div class="sf-section-copy">
-    <div class="sf-kicker">Verified first run</div>
-    <h2 id="sf-quickstart-title">Prove the complete workflow on CPU.</h2>
+    <div class="sf-kicker">Verified real-world data</div>
+    <h2 id="sf-quickstart-title">Run the complete workflow on traceable real-world profiles.</h2>
     <p>
-      Initialize and verify bundled profiles, run one small IPPO update,
-      evaluate the saved policy, and create a dispatch figure. This smoke run
-      checks the interface; it is not evidence that the policy has converged.
+      Start from a <a href="reference/data.html">traceable composite</a> of 20
+      CLNR residential-demand traces, Oxford solar and temperature series from
+      Renewables.ninja, and Octopus Agile prices; then verify, train, evaluate,
+      and plot dispatch. The sources span different years, and the smoke run
+      checks the workflow rather than policy convergence.
     </p>
     <a class="sf-text-link" href="quickstart.html">Follow the measured quickstart <span>→</span></a>
     <a class="sf-text-link" href="tutorials/04_training_tutorial_1.html">Inspect the full GPU training run <span>→</span></a>
@@ -116,7 +118,7 @@ html_theme.sidebar_secondary.remove: true
     <article>
       <span class="sf-number">03</span>
       <h3>Data</h3>
-      <p>Default profiles · verified CSV · shared, sampled, or unique assignment</p>
+      <p>Traceable real-world defaults · verified CSV · shared, sampled, or unique assignment</p>
       <a href="how-to/manage-data.html">Author a reusable dataset →</a>
     </article>
   </div>

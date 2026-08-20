@@ -30,7 +30,8 @@ The top-level object has exactly:
   "time_axis": {
     "column": "time",
     "step": 1,
-    "interval_seconds": 900
+    "interval_seconds": 900,
+    "independent_segment_seconds": 86400
   },
   "groups": {
     "demand": {
@@ -42,9 +43,18 @@ The top-level object has exactly:
 }
 ```
 
-Unknown or missing keys are rejected. `interval_seconds` is a positive Python
-integer and is part of dataset identity. `step` describes the integer source
-coordinate increment; it does not set the physical timestep.
+Unknown keys and missing required keys are rejected. `interval_seconds` is a
+positive Python integer and is part of dataset identity. `step` describes the
+integer source coordinate increment; it does not set the physical timestep.
+
+`independent_segment_seconds` is optional. Set it when the rows are a sequence
+of independently reset source segments rather than one continuous trajectory.
+`init-data` then resamples each segment separately and requires the requested
+episode duration to divide one segment, so it cannot interpolate or construct
+an episode across a segment boundary. A materialized package keeps this field,
+and the runtime provider repeats the check if a later experiment reuses the
+package with a different episode length. Omit the field only for a genuinely
+continuous source timeline.
 
 ## CSV contract
 
@@ -84,6 +94,38 @@ Agent, device, and network owners may use different modes. Bundled defaults may
 be mixed with custom groups, but their limited unique IDs and episodes can
 force sharing or chronological repetition; `init-data` reports those tradeoffs.
 
+The current realistic default contains 365 complete daily profiles at
+15-minute resolution. Its unique capacities are 20 residential demand profiles
+and one regional profile for each of tariff, solar, and outdoor temperature.
+It is a non-contemporaneous composite. The residential profiles are
+chronologically ordered but omit six incomplete source dates, so they are for
+independently reset daily episodes rather than chronological state carry. Its
+manifest declares 86,400-second independent segments; `init-data` therefore
+accepts episode durations that divide 24 hours and rejects episodes that would
+join separate source days. Some source files also have non-Apache,
+non-commercial data terms. Exact provenance and licensing ship beside the
+bundled files; use custom data when those assumptions or terms do not fit a
+study.
+
+The bundled values are derived from the following sources; their calendar
+periods remain separate rather than being presented as one observed year:
+
+- Residential demand uses 365 complete days selected from a
+  2012-01-01--2013-01-05 CLNR observation span: R. Wardle et al., “Dataset
+  (TC1a): basic profiling of domestic smart meter customers,” accessed
+  September 27, 2020.
+- Solar availability and outdoor temperature use hourly 2023 Oxford point
+  series from S. Pfenninger and I. Staffell,
+  [Renewables.ninja](https://www.renewables.ninja/).
+- Import and export prices use the calendar-year 2025 records obtained from
+  Octopus Energy's [Agile historical data
+  portal](https://agile.octopushome.net/historical-data), accessed March 26,
+  2026.
+
+The distributed files retain exact input hashes, selected and omitted dates,
+transformations, units, and source-specific terms in their adjacent
+`provenance.json` and `DATA_LICENSES.md`.
+
 ## Runtime shapes and splits
 
 Compact source arrays are `float32 (P_group, T_total)`. Provider batches are
@@ -91,7 +133,12 @@ Compact source arrays are `float32 (P_group, T_total)`. Provider batches are
 rows without copying a universally padded physical state.
 
 Train/validation/test membership is chronological and independent of seeds.
-Only complete training episodes may change iteration order. Normalization is
-fit on training episodes only. For the full authoring workflow, interpolation
-rules, and verification diagnostics, see
+Only complete training episodes may change iteration order. Runtime
+normalization and learned preprocessing are fit on training episodes only. A
+dataset author may separately create a unitless shape library with a recorded
+source calibration; that fixed, declared source transform is part of the
+dataset identity rather than train-fitted preprocessing. Preserving the
+source's physical scale also requires the corresponding static scale in the
+experiment config. For the full authoring workflow, interpolation rules, and
+verification diagnostics, see
 {doc}`../tutorials/06_dataset_authoring`.
