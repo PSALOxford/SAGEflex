@@ -7,6 +7,17 @@ figure. It requires no external account and keeps optional W&B tracking off.
 The smoke budget checks that the software works. It is deliberately too small
 to support a claim about policy quality.
 
+```{admonition} Real-world data is the default
+:class: important
+Choosing `no` when `init-data` asks about custom data creates a reusable package
+from 20 CLNR residential-demand traces, Oxford solar and temperature series
+from Renewables.ninja, and Octopus Agile price records. These sources come from
+different calendar periods, so the library is a documented non-contemporaneous
+composite, not a synchronized measurement campaign. See {doc}`reference/data`
+for the exact dates, transformations, checksums, capacity limits, and
+source-specific terms.
+```
+
 ```{admonition} Want to see a trained policy?
 :class: tip
 This page intentionally stops at a CPU smoke run. Continue with
