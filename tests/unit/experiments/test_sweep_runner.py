@@ -989,14 +989,7 @@ def test_parent_preflight_rejects_dataset_drift_before_resume_scheduling(
     }
 
     demand = dataset / "demand.csv"
-    demand.write_text(
-        demand.read_text(encoding="utf-8").replace(
-            "0,profile_0,0.0",
-            "0,profile_0,0.01",
-            1,
-        ),
-        encoding="utf-8",
-    )
+    demand.write_bytes(demand.read_bytes() + b"\n")
     calls = []
     with pytest.raises(ValueError, match="changed after verification"):
         run_sweep(

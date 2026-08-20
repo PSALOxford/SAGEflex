@@ -308,7 +308,7 @@ def test_new_data_backed_spec_loads_from_initialized_custom_package(
         profile_assignments={
             "path": dataset,
             "assignment": {
-                "agents": "unique",
+                "agents": "shared",
                 "devices": {"example_profile_load": "unique"},
                 "network": {},
             },

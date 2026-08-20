@@ -222,14 +222,37 @@ aliases, units, missing values, or bounds.
 
 ## Understand bundled defaults
 
-Bundled data is convenient for learning the software, but it has finite real
+The bundled default is a 365-complete-day, 15-minute composite research
+library: 20 normalized CLNR residential-load trajectories, one 2025 Octopus
+Agile tariff, and one 2023 Oxford solar/weather trajectory. These sources are
+**not contemporaneous**. The residential sequence preserves day order but
+omits six incomplete source dates within its observation span; use it for
+independently reset daily episodes, not chronological state carry. The library
+does not represent an observed joint demand-weather-price year. Exact hashes,
+selected and omitted dates, transformations, attribution, and source-specific
+data terms ship beside the source files in
+`src/sageflex/data/envs/realistic_default_data/`.
+
+The 20 demand IDs can support 20 unique demand targets. Price, solar, and
+weather each have one regional trajectory and should normally be shared or
+sampled with replacement. Duplicating them under new IDs would not create
+independent information.
+
+The default's unitless demand/PV shapes use recorded source-period maxima as a
+fixed dataset-authoring factorization. That declared source transform is not a
+statistic fitted by an experiment. Preserving a source's original physical
+scale also requires its static scale in the experiment config; choosing a
+different `peak_power_kW` defines a different scenario. Any runtime
+normalization or learned preprocessing still fits training membership only.
+
+Bundled data is convenient for learning the software, but it still has finite
 diversity. `init-data` measures the files instead of assuming a fixed number:
 
 - unique-ID capacity comes from the IDs actually present;
 - unique episode count is
   `floor(total_duration / requested_episode_duration)`;
 - a resolution mismatch is transformed by deterministic linear interpolation;
-- a longer requested horizon repeats the continuous default trajectory in
+- a longer requested horizon repeats the materialized default sequence in
   sequential order.
 
 Interpolation does not create new measurements. Repetition does not create new
