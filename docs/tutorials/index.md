@@ -19,6 +19,7 @@ flow before starting.
 | 8 | Compare candidates without test leakage | Tutorial 4 |
 | 9 | Replace the electrical network block | Tutorial 3 |
 | 10 | Download and run a project-local MADDPG algorithm | Tutorial 4 |
+| 11 | Generate, convert, inspect, and verify HEDGE profiles | Tutorial 5 |
 
 New readers should follow 1–3 in order, then choose the row matching their
 research task. The tutorial track assumes a Linux CUDA GPU is available;
@@ -41,4 +42,5 @@ execution and proves only that a code path runs—not that a policy converged.
 08_validation_sweep
 09_custom_network_block
 10_custom_algorithm
+11_hedge_profile_generation
 ```

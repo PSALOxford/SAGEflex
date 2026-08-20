@@ -21,6 +21,7 @@ uv run sageflex verify-data data/hems --config conf/hems/ippo_500.py
 uv run sageflex train conf/hems/ippo_500.py
 uv run sageflex train conf/hems/qmix.py
 uv run sageflex train conf/hems/prdl_qmix.py
+uv run sageflex train conf/hems/ippo_hedge_smoke.py
 ```
 
 Every runnable config starts with its required `data_path`, a subpath below the
@@ -38,3 +39,7 @@ Names containing `smoke` are intentionally tiny integration checks. The
 updates. The old flat config paths are not aliases: use the environment
 directory explicitly so a saved command identifies both the environment and
 algorithm.
+
+`conf/hems/ippo_hedge_smoke.py` is the executable companion to Tutorial 11.
+It expects the tutorial's verified `data/hedge-study` package and retains the
+four sample homes' converted demand and solar peak powers.
