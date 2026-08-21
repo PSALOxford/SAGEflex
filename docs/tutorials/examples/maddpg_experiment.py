@@ -4,13 +4,10 @@ from sageflex.envs import HEMS
 
 from maddpg import MADDPG_DEFINITION
 
-
-algorithm_definition = MADDPG_DEFINITION
-
 config = dict(
     # Prepare this package with init-data and verify-data before training.
     data_path="tutorial_maddpg_24h",
-    algorithm="tutorial_maddpg",
+    algorithm=MADDPG_DEFINITION,
     environment=HEMS,
     network_name="hems",
     # MADDPG requires continuous actions. The maintained IPPO config currently

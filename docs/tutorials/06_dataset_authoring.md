@@ -164,8 +164,8 @@ sageflex verify-data data/my-study --config conf/my_custom_env.py
 ```
 
 The commands resolve the same class-level specs that environment construction
-uses. `EnvLogic` remains only the compatibility fallback for older configs; do
-not duplicate a new device's schema inside the CLI.
+uses. Do not duplicate a new device's schema inside the CLI or a second
+callback/configuration layer.
 
 A static device such as a battery does not need a profile schema. A device that
 needs external time-series data but omits `profile_schema` is not scaffolded and

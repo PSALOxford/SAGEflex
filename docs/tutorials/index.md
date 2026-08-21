@@ -15,7 +15,7 @@ flow before starting.
 | 4 | Train, select, evaluate, and plot one policy | Tutorial 2 |
 | 5 | Convert a raw time series into a verified package | Tutorial 2 |
 | 6 | Run a readable project-local environment subclass | Tutorials 1–2 |
-| 7 | Differentiate certified HEMS reward and margins | Tutorial 2 |
+| 7 | Differentiate HEMS reward and margins directly | Tutorial 2 |
 | 8 | Compare candidates without test leakage | Tutorial 4 |
 | 9 | Replace the electrical network block | Tutorial 3 |
 | 10 | Download and run a project-local MADDPG algorithm | Tutorial 4 |

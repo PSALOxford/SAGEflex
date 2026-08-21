@@ -25,8 +25,8 @@ never replaced by stale successful physics.
 | Block | State | Profiles | Outputs | Important approximation |
 | --- | --- | --- | --- | --- |
 | Copper plate | stateless | none | summed P/Q, unit voltage | no topology or losses |
-| Distribution | stateless public wrapper | fixed feeder demand | phase/bus voltage pu, line current A, meter voltage pu | named feeder and selected PF mode |
-| Transmission-distribution | feeder + transmission state | both fixed-demand groups | feeder measurements plus transmission voltage, angle rad, line flow MVA | one-way active-P coupling |
+| Distribution | stateless public wrapper | fixed distribution demand | phase/bus voltage pu, line current A, meter voltage pu | named distribution, Z-bus power flow, and derivative mode |
+| Transmission-distribution | distribution + transmission state | both fixed-demand groups | distribution measurements plus transmission voltage, angle rad, line flow MVA | one-way active-P coupling |
 
 The public P/Q and measurement boundary is float32 for all three blocks.
 Copper-plate arithmetic is float32 throughout. Distribution and
@@ -44,18 +44,24 @@ Likewise, voltage and line-flow limits are interpreted by the environment. A
 network reports physics and status; the research task decides which outputs
 become observations or constraints.
 
-Distribution solver modes are `forward`, `implicit_bicgstab`, and `unrolled`.
-The implicit name reflects the actual BiCGSTAB adjoint solve. Choose a mode as
-an explicit experiment parameter and record it with the run.
+Distribution experiments use the built-in Z-bus forward solver and choose the
+derivative implementation with `distribution_derivative`: `implicit` or
+`unrolled`. The implicit derivative solves the converged fixed-point adjoint.
+The unrolled option executes and differentiates the original fixed trace of at
+most 20 Z-bus iterations, and reports the residual and iteration count from
+that trace. It is numerical comparison evidence rather than a global guarantee
+about root sensitivity.
 
-Only the exact built-in `DistNetEnv` + `DistributionNetwork` path in
-`implicit_bicgstab` mode currently has an action-gradient certificate. Its
-backward pass solves the fixed-point adjoint in real/imaginary coordinates and
+The built-in `DistNetEnv` + `DistributionNetwork` implicit path has retained
+physical-action gradient evidence. Its backward pass solves the fixed-point
+adjoint in real/imaginary coordinates and
 returns non-finite cotangents when the checked adjoint residual is invalid. The
 scope, tolerances, non-smooth operations, and excluded outputs are recorded in
 {doc}`../architecture/certifications/distnet-implicit-action-v1`. Selecting
-`unrolled` or implementing a custom JAX network does not inherit that
-certificate.
+`unrolled` and custom JAX networks are not blocked by a signature; they need
+their own convergence checks and evidence for the study's operating domain.
+The coupled case14 path has separate evidence at
+{doc}`../architecture/certifications/trans-distnet-implicit-action-v1`.
 
 ## Model provenance and validation
 
@@ -69,10 +75,12 @@ These sources establish test-case provenance; they do not certify SAGEflex for
 operational planning or prove agreement for arbitrary injections.
 
 Focused executable checks cover eager/JIT consistency, solver status and
-failure propagation, typed measurements, bounds, and coupled-environment
-semantics. The repository does not currently record an independent external
-validation campaign for the JAX wrappers. Report the named case, solver mode,
-tolerances, source commit, and residuals with any result.
+failure propagation, typed measurements, bounds, coupled-environment
+semantics, and implicit/unrolled/finite-difference gradients on the maintained
+feeders. This is representative numerical evidence, not validation against an
+external production power-flow package or a proof of global convergence.
+Report the named case, derivative mode, tolerances, source commit, and
+residuals with any result.
 
 Follow {doc}`../how-to/add-network` for a minimal implementation. Network-owned
 profiles are distinct from agent/device profiles and must be declared by the

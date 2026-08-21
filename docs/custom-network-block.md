@@ -39,18 +39,19 @@ from sageflex.envs.distnet_env import EnvironmentParameters
 
 environment_parameters = EnvironmentParameters(
     feeder_base_load_scale=0.2,
-    distribution_pf_mode="forward",
+    distribution_derivative="implicit",
 )
 ```
 
 `feeder_base_load_scale` is a finite non-negative multiplier on the feeder
 case's fixed base injections. It does not scale agent devices; the separate
-`capacity_scale` does that. `distribution_pf_mode` is exactly `"forward"`,
-`"implicit_bicgstab"`, or `"unrolled"`. Training and evaluation use the same
-configured mode. Only the exact built-in `DistNetEnv` with the exact built-in
-`DistributionNetwork` in `implicit_bicgstab` mode has the scoped certificate
-described in {doc}`architecture/certifications/distnet-implicit-action-v1`.
-Custom blocks and `TransDistNetEnv` do not inherit it.
+`capacity_scale` does that. The built-in network uses Z-bus power flow;
+`distribution_derivative` is `"implicit"` or `"unrolled"`. Training and
+evaluation use the same configured choice. The
+built-in DistNet implicit path has scoped numerical evidence described in
+{doc}`architecture/certifications/distnet-implicit-action-v1`. A custom block
+is not rejected by an allowlist, but it needs its own convergence and gradient
+checks before those results can be claimed for it.
 
 For `TransDistNetEnv`, `transmission_power_scale=None` keeps automatic
 calibration: the coupling gain is derived from the scaled feeder's zero-device
@@ -305,6 +306,7 @@ At minimum, test:
 7. compilation time, steady-state throughput, and peak memory on a
    representative experiment.
 
-The network is not differentiability-certified merely because it uses JAX.
-Claim gradients only after a versioned certificate fixes the environment,
-network, logic, allowed inputs, requested outputs, and numerical evidence.
+The network is not known to have useful gradients merely because it uses JAX.
+Claim gradients only after versioned numerical evidence records the
+environment, network, tested inputs, requested outputs, convergence, and
+derivative comparisons.

@@ -8,11 +8,8 @@ provisional.
 
 The standard built-in learners are IPPO, MAPPO, QMIX and their named
 primal-dual variants. GradMA and GradMAP are experimental continuous-action
-learners restricted to the certified implicit DistNet path.
-`differentiable_hems` is experimental and intentionally
-restricted to the certified one-agent, four-step differentiable HEMS example;
-its presence in the algorithm catalogue does not imply general environment or
-network support.
+learners that require finite environment gradients and converged forward
+power-flow steps.
 
 The complete authoritative classification is {doc}`../api-stability`. In
 short:
@@ -48,6 +45,13 @@ This applies equally to built-in and project-local environments. Existing run
 bundles remain bound to the exact source revision that created them; use that
 recorded source to evaluate or resume a pre-migration run.
 
+The former `EnvLogic` callback bundle was also removed. Put agent/device specs
+on the environment class and override the named `GridEnv` methods directly.
+Runtime differentiability signatures and the special `differentiable_hems`
+learner were removed with them: use the ordinary physical-action transition,
+validate derivatives numerically, and check actual solver convergence and
+finite gradients. Tutorial 7 shows that direct JAX path.
+
 The same cleanup replaced abbreviated or misleading names elsewhere. Configs
 must use the current names directly; the loader does not keep silent aliases.
 
@@ -56,6 +60,18 @@ IPPO, MAPPO, and QMIX: `gradma` and `gradmap` mean fixed penalties, while
 `prdl-gradma` and `prdl-gradmap` mean projected dual ascent. Pre-split run
 bundles remain evaluable only with their recorded source snapshot; they are not
 silently reinterpreted under the new names.
+
+Distribution power flow now uses one maintained Z-bus implementation. Replace
+the former compound derivative field as follows:
+
+| Previous `distribution_pf_mode` | Current field |
+|---|---|
+| `"forward"` | `distribution_derivative="implicit"` |
+| `"implicit_bicgstab"` | `distribution_derivative="implicit"` |
+| `"unrolled"` | `distribution_derivative="unrolled"` |
+
+The first mapping preserves Z-bus forward values while attaching the default
+implicit VJP; solver reports and convergence semantics are unchanged.
 
 | Previous name | Current name |
 |---|---|
@@ -95,8 +111,8 @@ silently reinterpreted under the new names.
 | `PolicyInfo.info_names` / `values` | `PolicyDiagnostics.diagnostic_names` / `agent_diagnostics` |
 | checkpoint header `scenario` | `episode_schedule` |
 
-Project-local algorithms now expose an `AlgorithmDefinition` named
-`algorithm_definition`. Its main fields are `config_class`, `build_learner`,
+Project-local algorithms put an imported `AlgorithmDefinition` directly in
+`config["algorithm"]`. Its main fields are `config_class`, `build_learner`,
 `load_policy`, and `decode_policy_config`. A `Learner` follows the direct
 `initialize → update → build_policy` lifecycle.
 `ExperimentRuntime.environment` replaces the ambiguous `env` field.

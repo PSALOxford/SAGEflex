@@ -1,6 +1,6 @@
 # Algorithm contracts
 
-Built-in names select one exact learner and artifact decoder. All learners use
+Each imported algorithm definition selects one exact learner and artifact decoder. All learners use
 the same runner, chronological profile splits, environment interface, policy
 artifact, evaluator, and dispatch path. The implementations and configuration
 dataclasses remain **provisional research interfaces** before SAGEflex 1.0.
@@ -14,7 +14,6 @@ dataclasses remain **provisional research interfaces** before SAGEflex 1.0.
 | `gradma` | continuous | fresh differentiable-environment action gradient | fixed penalties |
 | `gradmap` | continuous | cached action gradient with proximal policy updates | fixed penalties |
 | `prdl-gradma`, `prdl-gradmap` | continuous | as base method | projected dual ascent |
-| `differentiable_hems` | continuous | direct fixture-specific gradient | weighted margins |
 
 No algorithm is a formal safety mechanism. A learned multiplier or a low
 sample violation rate is empirical evidence under the recorded test protocol,
@@ -86,19 +85,24 @@ paper's dataset or published numbers.
 
 ## Differentiability boundary
 
-All four GradMA/GradMAP identities build only when the resolved environment advertises all
-required derivative directions. The current built-in path is the exact
-continuous-action `DistNetEnv` with `DistributionNetwork`,
-`distribution_pf_mode="implicit_bicgstab"`, default environment logic, safe
-device clipping, and linear battery efficiency. See
-{doc}`../architecture/certifications/distnet-implicit-action-v1`.
-
-The forward and unrolled solver modes, custom networks, nonlinear battery
-efficiency, discrete actions, and `TransDistNetEnv` do not inherit this
-certificate. The learner accepts an environment row only when every active
-forward power-flow step converged and every implicit action gradient is finite.
+GradMA and GradMAP differentiate from decoded requested physical power through
+the ordinary environment transition. This coordinate does not depend on
+whether another policy exposes continuous or discrete action IDs;
+GradMA/GradMAP themselves currently require continuous policy actions. The
+learner differentiates the complete
+`Gaussian sample -> [-1, 1] clip -> action decode -> requested kW -> environment`
+composition. The learner accepts an environment row only when every active
+forward network solve reported by
+`step_from_requested_power_with_solver_status()` converged and every implicit
+action gradient is finite. Constraint names do not encode solver status.
 It reports rejected rows through `invalid_environment_gradient_fraction` and
 never turns a failed solve or adjoint into an apparently valid physics gradient.
+
+The numerical evidence pages compare the implicit VJP with finite differences,
+readable unrolled equations, and independent forward equations at representative
+operating points. They validate implementations but are not runtime topology
+allowlists or formal guarantees over every operating point. See
+{doc}`../architecture/certifications/distnet-implicit-action-v1`.
 
 Configuration defaults and field documentation are generated in
 {doc}`configuration`. The maintained comparison configs select the

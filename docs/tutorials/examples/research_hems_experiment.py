@@ -1,11 +1,13 @@
 """Short IPPO experiment for the custom-environment tutorial."""
 
+from sageflex.algorithms.ippo import IPPO_DEFINITION
+
 from research_hems import StartupLockoutHEMS
 
 
 config = dict(
     data_path="tutorial_custom_env",
-    algorithm="ippo",
+    algorithm=IPPO_DEFINITION,
     environment=StartupLockoutHEMS,
     network_name="hems",
     action_type="continuous",

@@ -17,9 +17,7 @@ CSV files.
 
 Start with
 [Tutorial 6: Customize a Research Environment](tutorials/06_training_tutorial_3.md)
-for a short example using direct class methods. `EnvLogic` remains supported
-for existing function-bundle configs, but it is not the preferred authoring
-surface for new work.
+for a short example using direct class methods.
 
 ## Read and modify the grid RL formulation
 
@@ -59,8 +57,8 @@ telemetry is the only additional hook. For example, reward shaping stays local
 and does not require a new task object:
 
 Researcher-facing formulations and physical blocks stay directly under
-`sageflex/envs/`. Host-side construction, batching, validation, telemetry
-assembly, and recorded-callback compatibility live under
+`sageflex/envs/`. Host-side construction, batching, validation, and telemetry
+assembly live under
 `sageflex/envs/tools/`. Put a new equation in the environment or block that
 owns its scientific meaning; put repeated execution machinery in `tools/`.
 
@@ -108,12 +106,13 @@ truncation, discount, shape checks, and `TimeStep` construction stay in
 Python configs import the exact environment class they use:
 
 ```python
+from sageflex.algorithms.ippo import IPPO_DEFINITION
 from sageflex.envs import HEMS
 
 
 config = dict(
     data_path="myenv",
-    algorithm="ippo",
+    algorithm=IPPO_DEFINITION,
     environment=HEMS,
     network_name="hems",
     action_type="continuous",
@@ -212,11 +211,12 @@ class MyEnvironment(HEMS):
 ```python
 # conf/myenv/ippo.py
 from env import MyEnvironment
+from sageflex.algorithms.ippo import IPPO_DEFINITION
 
 
 config = dict(
     environment=MyEnvironment,
-    algorithm="ippo",
+    algorithm=IPPO_DEFINITION,
     # ordinary experiment fields...
 )
 ```
@@ -372,151 +372,18 @@ beyond a truncated finite-data episode.
 This is an intentional pre-1.0 breaking change. The old `(observations, state)`
 reset result and five-value `step_env` result have no compatibility aliases.
 
-## Compatibility: compose behavior with `EnvLogic`
+## Customize behavior with class methods
 
-Existing experiments may keep an immutable `EnvLogic` in `environment_options`. The
-built-in class methods invoke a bundle function only when that callback differs
-from `DEFAULT_ENV_LOGIC`, so old configs retain their exact behavior without
-hiding the default scientific path. New subclasses may declare `agent_spec`
-and `device_specs` directly as immutable class attributes; when absent, the
-values from `EnvLogic` remain the default catalogue.
-
-The `standard_*` names used below are legacy composition helpers grouped at the
-end of `GridEnv`; `standard_accounting` is the adapter from direct
-cost/constraint/reward methods to the old combined record. They are not part of
-the new researcher-facing authoring surface.
-
-The standard transition is a fixed, readable pipeline:
-
-```text
-exact device batches
-    -> network
-    -> next exogenous values and provisional physical state
-    -> user_state
-    -> costs, constraints, and rewards
-    -> termination
-    -> observation
-```
-
-The environment instance and its frozen logic bundle are static JIT arguments.
-The selected pure functions are therefore expanded while JAX traces
-`step`; there is no registry lookup or Python callback dispatch at every
-timestep.
-
-Use `dataclasses.replace` to change only the components an experiment needs.
-The following logic bundle is valid in a Python config. It adds fixed-shape user
-state, broadcasts one scalar agent command to all controllable devices owned by
-that agent, appends one observation feature, adjusts the reward, and declares
-one evaluation-only telemetry field:
-
-```python
-from dataclasses import replace
-
-import jax.numpy as jnp
-
-from sageflex.envs import DEFAULT_ENV_LOGIC, TelemetryField
-from sageflex.jaxmarl_util.spaces import Box
-
-
-def init_user_state(env, key, state):
-    del key, state
-    return {
-        "elapsed_steps": jnp.zeros((env.num_agents,), dtype=jnp.float32),
-    }
-
-
-def update_user_state(env, key, previous_state, actions, provisional_next_state):
-    del key, actions, provisional_next_state
-    return {
-        "elapsed_steps": previous_state.user_state["elapsed_steps"]
-        + jnp.ones((env.num_agents,), dtype=jnp.float32),
-    }
-
-
-def action_spaces(env):
-    return {agent: Box(-1.0, 1.0, (1,)) for agent in env.agents}
-
-
-def map_actions(env, actions):
-    # Each action leaf is float32 (1,); repeat it over owned action components.
-    return env.broadcast_agent_commands(actions)
-
-
-def observation(env, state, voltage_observation):
-    base = env.standard_observation(state, voltage_observation)
-    elapsed = state.user_state["elapsed_steps"]
-    return {
-        agent: jnp.concatenate([base[agent], elapsed[index : index + 1]]).astype(
-            jnp.float32
-        )
-        for index, agent in enumerate(env.agents)
-    }
-
-
-def accounting(
-    env,
-    previous_state,
-    actions,
-    device_step,
-    agent_metrics,
-    network_output,
-    next_state,
-):
-    result = env.standard_accounting(
-        previous_state,
-        actions,
-        device_step,
-        agent_metrics,
-        network_output,
-        next_state,
-    )
-    elapsed_penalty = (
-        next_state.user_state["elapsed_steps"]
-        * jnp.asarray(1e-5, dtype=jnp.float32)
-    )
-    return result._replace(rewards=result.rewards - elapsed_penalty)
-
-
-def termination(env, previous_state, next_state, accounting_output):
-    del env, previous_state, accounting_output
-    # This example ends the task when every agent reaches its custom limit.
-    return jnp.all(next_state.user_state["elapsed_steps"] >= 48.0)
-
-
-def telemetry_schema(env):
-    return (
-        *env.standard_telemetry_schema(),
-        TelemetryField("elapsed_steps", ("agent",), "step"),
-    )
-
-
-def telemetry(env, transition):
-    return {
-        **env.standard_telemetry(transition),
-        "elapsed_steps": transition.next_state.user_state["elapsed_steps"],
-    }
-
-
-MY_LOGIC = replace(
-    DEFAULT_ENV_LOGIC,
-    init_user_state=init_user_state,
-    update_user_state=update_user_state,
-    action_spaces=action_spaces,
-    map_actions=map_actions,
-    observation=observation,
-    accounting=accounting,
-    termination=termination,
-    telemetry_schema=telemetry_schema,
-    telemetry=telemetry,
-)
-```
+Override only the scientific method your experiment changes. Call `super()`
+when retaining the built-in equation, as in the reward example above. Declare
+custom `agent_spec` and `device_specs` as immutable class attributes so
+`init-data`, construction, and runtime all read the same schema.
 
 `user_state` may be any JAX-compatible PyTree, but its PyTree definition, leaf
 shapes, and leaf dtypes must remain exact across transitions. Observations must
 have exactly the configured agent keys, and every value must be a rank-one
-`float32` array. The standard typed-device path maps actions to one flat
-`float32 (K,)` component vector, where `K` is the sum of the configured
-controllable-device action dimensions.
+`float32` array. The typed-device path maps actions to one flat `float32 (K,)`
+component vector, where `K` is the sum of controllable-device action dimensions.
 
 ### Agent/device mapping toolkit
 
@@ -561,9 +428,7 @@ traced; they add no per-step Python dispatch.
 
 `GridEnv.costs`, `constraints`, and `rewards` return the three public signal
 groups directly. The transition writes them to `TimeStep.costs`,
-`TimeStep.constraints`, and `TimeStep.rewards`. `AccountingOutput` is retained
-only to replay recorded `EnvLogic.accounting` callbacks; new subclasses should
-not use it as their authoring interface.
+`TimeStep.constraints`, and `TimeStep.rewards`.
 
 Override `transition` only when the model order cannot use the standard
 pipeline. It receives `(key, state, actions, next_episode_step)` and must return
@@ -572,15 +437,13 @@ must remain fixed. A full transition owns device/network execution, state
 construction, costs, constraints, rewards, task termination, observations, and
 the opaque `telemetry_context`. The base still owns time
 progression, horizon truncation, discount, and construction of the public
-`TimeStep`; a custom method cannot bypass that boundary. Existing bundles may
-make the equivalent change through `EnvLogic.transition`.
+`TimeStep`; a custom method cannot bypass that boundary.
 
 There is intentionally no plugin registry, behavior DSL, optional callback, or
-runtime fallback in this path. Each logic bundle is an explicit immutable Python
-value.
+runtime fallback in this path.
 
-The run bundle records every runtime callable used by the selected logic,
-device catalog, and network block. Keep custom logic in a Git-tracked source
+The run bundle records every runtime callable used by the environment class,
+device catalogue, and network block. Keep custom code in a Git-tracked source
 module, or define it directly in the copied config file. Untracked modules,
 closures, lambdas, and source outside the recorded checkout/package are rejected
 before training because another run could not reconstruct them. There is no
@@ -703,7 +566,7 @@ profile_values["demand"]["demand"]:             float32 (N_demand,)
 profile_values["solar"]["solar"]:               float32 (N_solar,)
 profile_values["heat_pump"]["outdoor_temp"]:    float32 (N_heat_pump,)
 policy-observation rows:                          sized by C
-physical action components:                      sized by K = sum(action_dim)
+device-command components before block decode:   sized by K = sum(action_dim)
 ```
 
 Full `(P_group, T)` histories remain outside state and `jax.lax.scan`. The
@@ -715,9 +578,8 @@ If a custom environment requires another time series, extend the exact schema,
 compact batch, and explicit block profile use together. Do not read an optional
 column or provide a runtime default.
 
-A `GridEnv` subclass may declare `agent_spec` and `device_specs` as immutable
-class attributes; an existing `EnvLogic` catalogue is the compatibility
-fallback. The built-in grid aggregation requires the canonical `import_price`
+A `GridEnv` subclass declares `agent_spec` and `device_specs` as immutable
+class attributes. The built-in grid aggregation requires the canonical `import_price`
 and `export_price` signals. A custom environment may add exact signals such as
 carbon intensity and consume them directly in `observe`, `costs`, or `rewards`.
 Removing either tariff is not a supported fallback path.
@@ -930,7 +792,8 @@ width, and make `get_action_space()` report the same width. The standard agent
 action concatenates owned device vectors in config order. `define_action_spaces`
 and `apply_actions` may expose a different flat policy interface, but
 `apply_actions` must map it to `float32 (K,)`, where `K` is the total number of
-physical action components. The built-in battery, generator, and heat pump
+device-command components. Each block's `decode_action()` then maps its command
+to the requested physical setpoint. The built-in battery, generator, and heat pump
 remain scalar because their present equations each define one control.
 
 The standard transition always keeps float32 `(D,)` arrays named `soc`,
@@ -1029,7 +892,7 @@ Construction or stepping should fail if:
 - a controllable block is not a registered JAX PyTree or has a non-array leaf;
 - custom user state changes PyTree structure, leaf shape, or dtype;
 - observations are not same-key rank-one `float32` arrays;
-- mapped physical actions are not exactly `float32 (K,)`;
+- mapped device commands are not exactly `float32 (K,)`;
 - `DeviceNumericBounds` is missing, malformed, or understates any net-load,
   local-cost, or named raw/normalised violation maximum;
 - a device-to-owner or network-wide bound plus its float32 reduction guard is

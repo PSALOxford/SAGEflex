@@ -110,13 +110,14 @@ not device type. MAPPO additionally chooses
 discrete actions only and owns replay, epsilon, target-network, and n-step
 fields.
 
-GradMA and GradMAP accept continuous actions only and require a certified
-differentiable environment. GradMA recomputes the environment action gradient
+GradMA and GradMAP accept continuous actions only and differentiate the
+environment's public physical-action transition. GradMA recomputes that action gradient
 for every policy update. GradMAP computes that gradient once per learner update
 and reuses it for several output-space proximal updates. Both retain independent
 agent parameters in their current built-in form. Their `prdl-` identities add
 projected dual ascent; the base identities use fixed constraint penalties. See
-{doc}`reference/algorithms` for the equations and exact certification boundary.
+{doc}`reference/algorithms` for the equations, numerical evidence, and dynamic
+failure checks.
 
 Primal-dual optimization is a constraint-handling framework, not a formal
 safety shield. Report held-out physical-unit violations and applicability,

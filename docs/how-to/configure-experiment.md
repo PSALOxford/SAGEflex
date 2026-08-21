@@ -10,8 +10,8 @@ Start by copying the commented reference config for the intended environment:
 
 Keep the config as a module-level Python dictionary named `config`. Every
 config imports its environment class and assigns `environment`; a
-project-local algorithm exposes `algorithm_definition` as a separate module-level
-value.
+maintained or project-local algorithm imports one `AlgorithmDefinition` and
+assigns that object directly as `algorithm`.
 
 :::{warning}
 Configuration files are trusted Python code, not passive data. `load_config`

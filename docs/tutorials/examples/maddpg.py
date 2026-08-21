@@ -11,7 +11,6 @@ import numpy as np
 import optax
 
 from sageflex.algorithms import (
-    AlgorithmCapabilities,
     AlgorithmDefinition,
     BaseTrainingConfig,
     PolicyEpisodeContext,
@@ -24,7 +23,6 @@ from sageflex.algorithms import (
     TrainingMetrics,
     align_constraint_weights,
     build_environment_metadata,
-    validate_capabilities,
 )
 from sageflex.algorithms.tools import (
     episode_next_time_indices,
@@ -34,16 +32,6 @@ from sageflex.algorithms.tools import (
 
 
 ALGORITHM_NAME = "tutorial_maddpg"
-
-CAPABILITIES = AlgorithmCapabilities(
-    action_types=("continuous",),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=True,
-    requires_homogeneous_actions=True,
-    constraint_mode="soft",
-    requires_full_episode_updates=True,
-)
 
 METRICS_TO_TRACK = MetricsToTrack(
     required=(
@@ -61,8 +49,6 @@ METRICS_TO_TRACK = MetricsToTrack(
 class TrainingConfig(BaseTrainingConfig):
     """MADDPG choices kept next to the equations that use them."""
 
-    algorithm: str = ALGORITHM_NAME
-    constraint_mode: str | None = "soft"
     network_name: str = "hems"
     total_updates: int = 500
     steps_per_environment_per_update: int = 96
@@ -80,6 +66,30 @@ class TrainingConfig(BaseTrainingConfig):
     exploration_decay_updates: int = 200
     target_tau: float = 0.005
     gamma: float = 0.9999
+
+
+def _validate_environment(metadata: EnvironmentMetadata) -> None:
+    """Reject environments that do not match this MADDPG implementation."""
+    if metadata.action_type != "continuous":
+        raise ValueError("tutorial_maddpg requires continuous actions.")
+    observation_shapes = tuple(
+        specification.shape for specification in metadata.observation_specs
+    )
+    action_shapes = tuple(
+        specification.shape for specification in metadata.action_specs
+    )
+    if any(len(shape) != 1 for shape in observation_shapes):
+        raise ValueError("tutorial_maddpg requires flat observations.")
+    if any(len(shape) != 1 for shape in action_shapes):
+        raise ValueError("tutorial_maddpg requires flat action vectors.")
+    if len(set(observation_shapes)) != 1:
+        raise ValueError(
+            "tutorial_maddpg requires equal observation shapes across agents."
+        )
+    if len(set(action_shapes)) != 1:
+        raise ValueError(
+            "tutorial_maddpg requires equal action shapes across agents."
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -235,7 +245,7 @@ class MADDPGLearner:
         self.config = config
         self.env = env
         self.metadata = build_environment_metadata(env)
-        validate_capabilities(ALGORITHM_NAME, CAPABILITIES, self.metadata)
+        _validate_environment(self.metadata)
         self.agent_names = self.metadata.agent_names
         self.num_agents = len(self.agent_names)
         self.observation_dim = self.metadata.observation_specs[0].shape[0]
@@ -951,7 +961,7 @@ def _actor_template(metadata: EnvironmentMetadata, policy_config: PolicyConfig):
 
 
 def load_policy(artifact: PolicyArtifact, metadata: EnvironmentMetadata) -> MADDPGPolicy:
-    validate_capabilities(ALGORITHM_NAME, CAPABILITIES, metadata)
+    _validate_environment(metadata)
     if artifact.algorithm != ALGORITHM_NAME:
         raise ValueError(f"Expected algorithm={ALGORITHM_NAME!r}.")
     if not isinstance(artifact.policy_config, PolicyConfig):
@@ -977,9 +987,9 @@ def decode_policy_config(type_name: str, fields: dict[str, Any]) -> PolicyConfig
 MADDPG_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
-    capabilities=CAPABILITIES,
     build_learner=build_learner,
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,
+    constraint_mode="soft",
     metrics_to_track=METRICS_TO_TRACK,
 )

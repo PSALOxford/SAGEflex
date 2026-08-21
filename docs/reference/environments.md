@@ -6,9 +6,9 @@ below records only the scientific differences.
 
 | Environment | System boundary | Network order | Global constraints |
 | --- | --- | --- | --- |
-| `HEMS` | Agent meters behind one aggregate connection | Sum meter P/Q in a copper plate | forward/reverse substation capacity; network failure |
-| `DistNetEnv` | Agent meters placed on one unbalanced three-phase feeder | Feeder power flow | worst bus-voltage excursion; network failure |
-| `TransDistNetEnv` | The feeder embedded at one transmission bus | Distribution first, then transmission | distribution voltage; transmission voltage; optional line flow; network failure |
+| `HEMS` | Agent meters behind one aggregate connection | Sum meter P/Q in a copper plate | forward/reverse substation capacity |
+| `DistNetEnv` | Agent meters placed on one unbalanced three-phase feeder | Feeder power flow | worst bus-voltage excursion |
+| `TransDistNetEnv` | The feeder embedded at one transmission bus | Distribution first, then transmission | distribution voltage; transmission voltage; optional line flow |
 
 ## Shared agent and device boundary
 
@@ -17,10 +17,12 @@ adds positive load; solar and generators reduce net load; battery charging and
 heat-pump consumption add load. Tariffs are applied once at the agent meter.
 Every agent must own at least one controllable device.
 
-The environment reward is normalized operating cost with a separate network-
+The environment reward is normalized operating cost with an optional solver-
 failure penalty; named constraint signals are not folded into that reward.
 Algorithms may form their own objective with fixed penalties or projected
 primal-dual multipliers. Neither is a hard real-world safety mechanism.
+Solver convergence is reported separately through status, termination,
+telemetry, and evaluation solver KPIs; it is not a trainable constraint signal.
 
 ### Global constraint scales
 
@@ -41,16 +43,16 @@ for the violation, and divides both by the same learner scale:
 | TransDistNet `distribution_voltage` | the same $B$ expression over feeder voltages and bounds, in pu | $L(v_{max}^{D}-v_{min}^{D})/2$ |
 | TransDistNet `transmission_voltage` | the same $B$ expression over constrained transmission buses and bounds, in pu | $L(v_{max}^{T}-v_{min}^{T})/2$ |
 | TransDistNet `transmission_lineflow` | $F_{max,observed}-F_{limit}$ in MVA | $\max(LF_{limit},10^{-6}\ \mathrm{MVA})$ |
-| every `network_failure` | `+1` after solver failure and `-1` after success | `1` |
 
 The normalized signed margin is $m/s$ and the normalized violation is
 $[m]_+/s$. Thus simultaneous under- and over-voltage at different buses adds
 the two positive excursions. The line-flow row is applicable only when
 $F_{limit}>0$ and the
 transmission solve converges; when disabled, its margin and violation are zero.
-Voltage constraints are inapplicable after the corresponding failed solve,
-while `network_failure` remains applicable. These scales are optimization
-choices rather than changes of physical unit.
+Voltage constraints are inapplicable after the corresponding failed solve.
+The separate solver report remains available even when no solver-failure
+penalty is configured. These scales are optimization choices rather than
+changes of physical unit.
 
 ## HEMS
 
@@ -80,7 +82,7 @@ Limitation
 | `substation_import_limit` | `10.0` | kW | Maximum import before `substation_kW` becomes positive. |
 | `substation_export_limit` | `8.0` | kW | Maximum export magnitude before violation. |
 | `capacity_scale` | `1.0` | dimensionless | Multiplies controllable-device power and energy ratings at build time. |
-| `solver_failure_penalty` | `1.0` | normalized cost | Cost added if the network reports non-convergence. The built-in copper plate converges for finite validated input. |
+| `solver_failure_penalty` | `0.0` | normalized reward penalty | Optional dimensionless penalty subtracted from reward after non-convergence. It is not added to physical/economic cost. The built-in copper plate converges for finite validated input. |
 | `v_min`, `v_max` | `0.95`, `1.05` | pu | Common-interface fields; HEMS does not solve bus voltages. |
 | `line_amp_limit` | `300.0` | A | Common-interface field; HEMS has no line-current constraint. |
 
@@ -92,13 +94,14 @@ Purpose
 
 Physics
 : An unbalanced three-phase feeder receives each meter's active and reactive
-  injection. `distribution_pf_mode` is `forward`, `implicit_bicgstab`, or
-  `unrolled`; the choice affects differentiation and numerical execution.
+  injection. The built-in network uses Z-bus power flow;
+  `distribution_derivative` selects `implicit` or `unrolled` differentiation.
 
 Constraint
 : `voltage_pu` is the worst excursion outside `[v_min, v_max]` over valid bus
   phases. It is applicable only when the feeder solve converges. Solver failure
-  remains a separate always-applicable flag.
+  remains visible through status, termination, telemetry, and evaluation KPIs,
+  not through the learning constraint dictionary.
 
 Telemetry only
 : Line currents are reported in A and `line_amp_limit` is available to custom
@@ -116,9 +119,9 @@ Limitation
 | `v_min`, `v_max` | `0.95`, `1.05` | pu | Inclusive feeder-voltage operating band. |
 | `line_amp_limit` | `300.0` | A | Telemetry/customization reference only; it does not activate a built-in constraint. |
 | `feeder_base_load_scale` | `0.2` | dimensionless | Multiplier on the feeder's fixed base injections. |
-| `distribution_pf_mode` | `"forward"` | — | `forward`, `implicit_bicgstab`, or `unrolled`; see {doc}`networks`. |
+| `distribution_derivative` | `"implicit"` | — | Reverse-mode implementation: converged-root `implicit` VJP or fixed-step `unrolled` differentiation. |
 | `capacity_scale` | `None` | dimensionless | `None` selects the named feeder's registered device-capacity scale; otherwise a positive explicit multiplier. |
-| `solver_failure_penalty` | `1.0` | normalized cost | Cost added when the feeder solve fails. Failure is also exposed as a named constraint/status. |
+| `solver_failure_penalty` | `0.0` | normalized reward penalty | Optional dimensionless penalty subtracted from reward when the feeder solve fails; it is not physical/economic cost. Failure remains visible through status, termination, telemetry, and evaluation solver KPIs. |
 
 ## TransDistNetEnv
 
@@ -136,7 +139,7 @@ Constraints
 : Distribution voltage and transmission PQ-bus voltage use their own pu
   bounds. Transmission line flow uses MVA and is applicable only when a
   positive `transmission_line_mva_limit` is configured and the transmission
-  solve converges. Overall network failure exposes either solver failure.
+  solve converges. The overall solver status reports failure of either solve.
 
 Limitation
 : This is one-way active-power coupling, not a co-simulation fixed point or a
@@ -166,7 +169,7 @@ The constructor also accepts static network-build arguments through
 ## Randomness and precision
 
 Reset keys perturb supported initial device states. Data membership and held-
-out ordering do not depend on those keys. Public runtime arrays use float32
-(and complex64 inside the feeder) unless a documented solver boundary states
-otherwise. GPU reductions and compiler choices can produce statistically
+out ordering do not depend on those keys. Public runtime arrays use float32;
+the distribution and transmission solvers use declared float64/complex128
+internals. GPU reductions and compiler choices can produce statistically
 meaningful run-to-run variation; see {doc}`../reproducibility/hardware-variation`.

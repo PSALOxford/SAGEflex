@@ -39,7 +39,6 @@ import jax
 import jax.numpy as jnp
 
 from sageflex.algorithms import (
-    AlgorithmCapabilities,
     AlgorithmDefinition,
     PolicyEpisodeContext,
     EnvironmentMetadata,
@@ -49,29 +48,17 @@ from sageflex.algorithms import (
     PolicyDiagnostics,
     TrainingMetrics,
     build_environment_metadata,
-    validate_capabilities,
     BaseTrainingConfig,
 )
 
 
 ALGORITHM_NAME = "my_algorithm"
 
-MY_CAPABILITIES = AlgorithmCapabilities(
-    action_types=("continuous",),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=True,
-    requires_homogeneous_actions=True,
-    constraint_mode="soft",
-)
-
-
 @dataclass(frozen=True)
 class TrainingConfig(BaseTrainingConfig):
-    algorithm: str = ALGORITHM_NAME
-    constraint_mode: str | None = "soft"
     network_name: str = "hems"
     total_updates: int = 100
+    steps_per_environment_per_update: int = 96
 
 
 @struct.dataclass
@@ -264,13 +251,33 @@ episode batch iterator cursor.
 
 ## 3. Define one `AlgorithmDefinition`
 
-The definition performs capability checks before JIT compilation, builds the
-small `Learner` value, and decodes only its own policy parameters:
+Keep compatibility checks beside the equations that need them. The definition
+then builds the small `Learner` value and decodes only its own policy
+parameters:
 
 ```python
+def _validate_environment(metadata: EnvironmentMetadata) -> None:
+    if metadata.action_type != "continuous":
+        raise ValueError("my_algorithm requires continuous actions.")
+    observation_shapes = tuple(
+        specification.shape for specification in metadata.observation_specs
+    )
+    action_shapes = tuple(
+        specification.shape for specification in metadata.action_specs
+    )
+    if any(len(shape) != 1 for shape in observation_shapes):
+        raise ValueError("my_algorithm requires flat observations.")
+    if any(len(shape) != 1 for shape in action_shapes):
+        raise ValueError("my_algorithm requires flat action vectors.")
+    if len(set(observation_shapes)) != 1:
+        raise ValueError("my_algorithm requires equal observation shapes.")
+    if len(set(action_shapes)) != 1:
+        raise ValueError("my_algorithm requires equal action shapes.")
+
+
 def _build_learner(config: TrainingConfig, env: Any) -> Learner:
     metadata = build_environment_metadata(env)
-    validate_capabilities(ALGORITHM_NAME, MY_CAPABILITIES, metadata)
+    _validate_environment(metadata)
     implementation = MyLearner(config, metadata)
     return Learner(
         total_updates=config.total_updates,
@@ -289,7 +296,7 @@ def _load_policy(
     artifact: PolicyArtifact,
     metadata: EnvironmentMetadata,
 ) -> MyPolicy:
-    validate_capabilities(ALGORITHM_NAME, MY_CAPABILITIES, metadata)
+    _validate_environment(metadata)
     if artifact.algorithm != ALGORITHM_NAME:
         raise ValueError(
             f"my_algorithm cannot load algorithm={artifact.algorithm!r}."
@@ -318,44 +325,39 @@ def _decode_policy_config(type_name, fields) -> MyPolicyConfig:
 MY_ALGORITHM_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
-    capabilities=MY_CAPABILITIES,
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
+    constraint_mode="soft",
 )
 ```
 
-If an algorithm differentiates through environment rewards, raw constraint
-margins, actions, inputs, or selected parameters, declare those exact paths in
-`AlgorithmCapabilities.differentiability`. The builder rejects an environment
-whose `DifferentiabilitySignature` does not certify them before tracing. See
-`differentiable_hems.py` for the smallest complete example; it uses the public
-environment transition and signed raw margins directly rather than passing
-through PPO.
+If an algorithm differentiates through the environment, state the derivative
+coordinate and scalarized outputs in the algorithm documentation, then compare
+autodiff with finite differences at representative operating points. During
+training, reject non-finite gradients and power-flow steps that did not
+converge. SAGEflex does not maintain a topology allowlist: a converged solve and
+the documented equations, not a case name, determine whether the derivative is
+mathematically meaningful.
 
 ## 4. Select the project-local definition explicitly
 
-Keep the definition in the algorithm module and import it from the ordinary
-Python config. The definition is a module variable outside the serializable `config`
-dictionary:
+Keep the definition in the algorithm module and put that object directly in the
+ordinary Python config:
 
 ```python
 # projects/my_study/experiment.py
 from my_algorithm import MY_ALGORITHM_DEFINITION
-
-algorithm_definition = MY_ALGORITHM_DEFINITION
 ```
 
-The config loader reads `algorithm_definition.config_class`; training calls
-`algorithm_definition.build_learner`; evaluation calls
-`algorithm_definition.load_policy`. The imported algorithm file is captured
+The config loader reads `config["algorithm"].config_class`; training calls its
+`build_learner`; evaluation calls its `load_policy`. The imported algorithm file is captured
 under the run bundle's `local_source/` directory and participates in source
 identity. Resume and evaluation therefore reconstruct the same definition.
 
-Project-local definitions cannot replace maintained built-in names. There is
-no decorator, mutable registry, directory scan, or entry-point discovery. Add
-a definition to `src/sageflex/algorithms/catalog.py` only when contributing a new
-maintained built-in to SAGEflex itself.
+There is no decorator, mutable registry, directory scan, or entry-point
+discovery. A maintained built-in exports its definition from its own algorithm
+module; a project-local algorithm follows the same rule.
 
 The repository ignores `projects/` intentionally. Your working algorithm and
 experiment config remain local, while every run captures the imported source
@@ -370,11 +372,9 @@ Create a normal Python config. The exact `algorithm` value selects the definitio
 from my_algorithm import MY_ALGORITHM_DEFINITION
 from sageflex.envs import HEMS
 
-algorithm_definition = MY_ALGORITHM_DEFINITION
-
 config = dict(
     data_path="hems",
-    algorithm="my_algorithm",
+    algorithm=MY_ALGORITHM_DEFINITION,
     environment=HEMS,
     network_name="hems",
     action_type="continuous",
@@ -455,8 +455,8 @@ Place tests under `tests/unit/algorithms/`. A useful minimum is:
 
 1. config loading resolves `MY_ALGORITHM_DEFINITION` and creates
    `TrainingConfig`;
-2. capability validation reports incompatible observation/action shapes before
-   JIT;
+2. the algorithm's local checks report incompatible observation/action shapes
+   before JIT;
 3. one small `update` returns the declared `float32 (M,)` metrics and
    increments the complete learner state;
 4. `serialize_state -> restore_state` preserves every optimizer/RNG/update leaf;

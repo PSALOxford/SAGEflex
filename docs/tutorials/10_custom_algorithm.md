@@ -303,17 +303,17 @@ The common runner needs one explicit module-level definition:
 MADDPG_DEFINITION = AlgorithmDefinition(
     name="tutorial_maddpg",
     config_class=TrainingConfig,
-    capabilities=CAPABILITIES,
     build_learner=build_learner,
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,
+    constraint_mode="soft",
     metrics_to_track=TRACKING_METRICS,
 )
 ```
 
 This is not decorator registration. The experiment config imports this exact
-object and exposes it as `algorithm_definition`. The built-in catalog remains
-unchanged.
+object and assigns it directly to `config["algorithm"]`. Built-in and
+project-local algorithms use the same path; there is no catalogue.
 
 ## 8. Download the algorithm module
 
@@ -342,15 +342,15 @@ Download {download}`maddpg_experiment.py <examples/maddpg_experiment.py>` and
 save it as `projects/maddpg/experiment.py`. The complete config is not printed
 on this page.
 
-The downloaded config imports `MADDPG_DEFINITION`, exposes it as
-`algorithm_definition`, and names the algorithm `tutorial_maddpg`. It also contains
+The downloaded config imports `MADDPG_DEFINITION` and assigns it directly as
+`algorithm`. Its stable artifact name is `tutorial_maddpg`. It also contains
 the complete three-home fleet, data assignment, 500-update training protocol,
 and validation settings described above.
 
 Check both files before preparing data:
 
 ```bash
-uv run python -c "from sageflex import load_config; c = load_config('projects/maddpg/experiment.py'); print(type(c).__name__, c.algorithm, c.episode_length, c.total_updates)"
+uv run python -c "from sageflex import load_config; c = load_config('projects/maddpg/experiment.py'); print(type(c).__name__, c.algorithm_name, c.episode_length, c.total_updates)"
 ```
 
 Expected output ends with:

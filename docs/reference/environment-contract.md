@@ -64,8 +64,9 @@ A reset timestep has `first=True`, zero reward/cost/constraint values, and
 data boundary. They are not aliases.
 
 Signed margins are positive when violated and non-positive when feasible.
-Violations are non-negative. A solver-failure constraint stays applicable even
-when voltage or line constraints are not meaningful.
+Violations are non-negative. Solver failure is not a learning constraint: it
+remains visible through `SolverStatus`, termination, telemetry, and evaluation
+KPIs, while affected voltage or line constraints become inapplicable.
 
 ## Actions
 
@@ -76,6 +77,15 @@ concatenated in configured device order. Device execution uses exact
 `(N_group, action_dim)` batches; built-in controllable devices currently have
 `action_dim=1`, while the public layout supports fixed multidimensional device
 actions.
+
+`env.step()` accepts those policy-facing actions. Algorithms that differentiate
+the physical transition use this explicit boundary:
+`decode_actions_to_requested_power()` returns float32 `(K,)` requested device
+power in kW, and `step_from_requested_power()` advances the transition from
+that vector. `step_from_requested_power_with_solver_status()` returns the same
+state and `TimeStep` plus the Boolean convergence result from that network
+solve, without inferring it from a constraint name. A discrete action ID is
+not itself differentiable.
 
 ## Observation features
 

@@ -55,7 +55,7 @@ listed files and focused tests, not unrelated runner or environment layers.
 | Built-in device type | `envs/device_catalog.py`, its physical block in `envs/env_blocks.py`, and only the relevant standard environment method | device equation, layout, JIT, accounting, and tutorial tests |
 | Grid state, action, observation, cost, constraint, reward, or transition | `envs/grid_env.py` or one focused `GridEnv` subclass | focused environment-method test and customization guide |
 | Network block | one implementation under `envs/networks/`; construction helpers, if needed, stay under `envs/tools/` | network contract, trusted numerical case, config, and tutorial |
-| Algorithm | one module under `algorithms/` and one explicit definition in `algorithms/catalog.py` | learner/policy, checkpoint, resume, evaluation, guide, and executable tutorial |
+| Algorithm | one readable module exporting an `AlgorithmDefinition`; the experiment imports that object directly | learner/policy, checkpoint, resume, evaluation, guide, and executable tutorial |
 | Public artifact field | `experiments/artifacts.py`, its versioned JSON schema, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |
 
 Start with {doc}`custom-environment` or {doc}`custom-algorithm`; both show the

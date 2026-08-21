@@ -2,7 +2,7 @@
 
 **Status:** repository architecture implementation and verification complete;
 the first versioned release is a normal pending maintainer launch
-**Last reviewed:** 2026-08-02
+**Last reviewed:** 2026-08-20
 **Target:** a widely adopted, research-first JAX platform for multi-agent grid-flexibility experiments
 
 ## Executive decision
@@ -12,9 +12,14 @@ fast, well-explained research platform with a stable outer shell and a hackable
 JAX core.
 
 The current typed-device execution model, exact-size JAX batches, compact
-profile data, and composable environment logic are the right foundations. The
+profile data, and direct environment classes are the right foundations. The
 next architecture phase should protect those strengths while making the system
 easy to enter, extend, benchmark, and reproduce.
+
+Dated phase-completion paragraphs below record the source state that produced
+their measurements. ADR 015 defines the current direct environment/algorithm
+authoring path and supersedes their former callback, catalogue, and runtime
+derivative-signature recommendations.
 
 The central architecture decision is to separate three layers:
 
@@ -641,10 +646,9 @@ The public authoring surface follows the RL problem. `GridEnv` shows state,
 actions, observation, separate costs/constraints/rewards, and transition in one
 readable template. Concrete subclasses add only their network physics.
 `SAGEflexBase` keeps numerical helpers, reset/step, horizon semantics, and shape
-validation fixed. `EnvLogic` remains as the default immutable catalogue and a
-pre-1.0 compatibility bundle for recorded callbacks;
-new environment work should not add another task object, registry, or dispatch
-layer.
+validation fixed. Agent/device schemas and scientific methods live on the
+environment class itself; new environment work should not add another task
+object, callback bundle, registry, or dispatch layer.
 
 ### 4. Device extension contract
 
@@ -768,10 +772,12 @@ measurements into network state/constraints, and `GridEnv` derives explicit
 costs, constraints, and rewards. Non-convergence is never silently
 replaced by a previous solution or hidden through NaN coercion. The standard
 policy preserves the network's returned residual and measurements for
-diagnostics, exposes an always-applicable named failure constraint, adds one
-finite failure cost, terminates the episode, and marks physics-dependent
-network constraints and KPIs inapplicable for that transition. It does not
-cache or reuse an undeclared earlier iterate. Non-finite output is always a
+diagnostics, adds one explicit normalized reward penalty when configured,
+terminates the episode,
+and marks physics-dependent network constraints and KPIs inapplicable for that
+transition. Failure itself remains a status/telemetry/evaluation KPI rather
+than a learning constraint. The implementation does not cache or reuse an
+undeclared earlier iterate. Non-finite output is always a
 failed step, and evaluation reports failure counts plus KPI applicability.
 
 Initial networks should be:
@@ -797,9 +803,9 @@ compiled learner bundle:
 class AlgorithmDefinition:
     name: str
     config_class: type
-    capabilities: AlgorithmCapabilities
     build_learner: Callable[[TrainingConfig, SAGEflexEnv], Learner]
     load_policy: Callable[[PolicyArtifact, EnvironmentMetadata], Policy]
+    constraint_mode: Literal["soft", "hard"]
 
 @dataclass(frozen=True)
 class Learner:
@@ -863,26 +869,12 @@ rebuilds the algorithm's `LearnerState`, after which `Learner.build_policy`
 creates or exports the policy. The evaluator never guesses which checkpoint
 kind it was given.
 
-`AlgorithmCapabilities` declares supported observation/action shape families,
-centralized inputs, recurrence, and discrete/continuous control. `build_learner` checks
-those claims against `EnvironmentMetadata` before JIT compilation and reports every
-offending agent and exact shape. Bundled algorithms that currently require
-homogeneous agent observation/action dimensions must say so explicitly rather
-than failing later during stacking or tracing.
-
-A small explicit mapping is sufficient:
-
-```python
-ALGORITHMS = {
-    "ippo": IPPO,
-    "mappo": MAPPO,
-    "prdl-ippo": PRDL_IPPO,
-    "prdl-mappo": PRDL_MAPPO,
-}
-```
-
-This is not a third-party plugin system. Local research code can pass an
-`AlgorithmDefinition` directly without registration.
+Each algorithm's `build_learner` checks the concrete observation/action shapes
+and control type required by its equations before JIT compilation, reporting
+every offending agent and exact shape. Requirements stay next to the selected
+algorithm rather than in a universal capability matrix. Python configs import
+the intended `AlgorithmDefinition` directly; there is no mapping or third-party
+plugin system.
 
 Shared utilities should be limited to exact execution layouts, masking,
 time-indexing, distributions, checkpoint encoding, and standard metric types.
@@ -942,49 +934,39 @@ stacks rewards as `float32 (B, A)`, local margins as
 `float32 (B, K_global)`. Certification checks every output leaf before a
 learner applies its explicitly declared agent/output scalarisation.
 
-Differentiability is a tested capability, not an implication of using JAX. A
-`DifferentiabilitySignature` identifies the exact environment class and method
-sources, compatibility logic when present, device kernels and static modes,
-continuous action mapping, network, dtype, certified parameter domain, and
-supported derivative directions. The report also records known non-smooth
-operations and excluded variables. Any custom environment method, device mode,
-action mapping, or parameter domain outside that signature is pending or
-experimental even if it still uses the HEMS class. Discrete
-topology, device IDs, integer events, data selection, and termination decisions
-are not claimed to be differentiable. `relu`, `min`, `max`, and clipping may
-provide JAX's defined almost-everywhere subgradient, but certification must test
-meaningful interior operating points and document regions with zero or
-undefined useful gradient.
+Differentiability is tested numerical behavior, not an implication of using
+JAX and not a runtime class-name allowlist. Evidence records the environment,
+device kernels, physical-action mapping, network, dtype, tested operating
+points, known non-smooth operations, and excluded variables. Categorical
+policy IDs, discrete topology, device IDs, integer events, data selection, and
+termination decisions are not claimed derivative inputs. `relu`, `min`, `max`,
+and clipping may provide JAX's defined almost-everywhere subgradient, but
+validation must test meaningful interior operating points and document regions
+with zero or undefined useful gradient.
 
-The initial certification scope is deliberately narrow:
+The retained evidence is deliberately scoped:
 
-| Environment path | Certification scope | Status |
+| Environment path | Numerical evidence | Status |
 | --- | --- | --- |
-| exact `HEMS-v0 + CopperPlateNetwork` differentiability signature | fixed-length action VJPs to cumulative reward and every signed continuous constraint margin; one policy integration test is reported separately | Phase 3 `action-v2` recertification; the Phase 0 baseline was `action-v1` over `BlockNetworkSimple`, and network changes never inherit it |
-| exact built-in implicit distribution-network signature | action VJPs to rewards, normalized agent violations, and normalized voltage violation on IEEE-13, EULV-reduced, and IEEE-123 | `distnet-implicit/action-v1` |
-| other distribution-network modes or custom blocks | no inherited differentiability claim | pending their own certification |
-| transmission-distribution environment | no differentiability claim yet | pending certification |
-| new device or network block | inherits no certification automatically | pending its own capability report |
+| built-in HEMS with `CopperPlateNetwork` | decoded physical-action VJPs to cumulative reward and every signed continuous constraint margin | retained representative tests |
+| built-in implicit distribution network | action VJPs to rewards, normalized agent violations, and normalized voltage violation on IEEE-13, EULV-reduced, and IEEE-123 | retained multi-case tests |
+| built-in one-way transmission-distribution path | decoded physical-action VJPs through feeder slack active-power coupling to rewards and applicable continuous constraints | retained case14 test |
+| new device, topology, or network block | no automatic numerical evidence | validate the operating domain used by the study |
 
-For HEMS, the certification fixture must include the passive demand and solar
-blocks plus representative battery, heat-pump, and generator dynamics. Episode
-profiles are treated as fixed inputs. The first certificate covers finite
-continuous actions to every reward/constraint output; profiles, initial state,
-and static device/environment parameters remain fixed and are not certified
-derivative inputs. Selected parameter derivatives require their own later
-signature and tests. A separate algorithm-integration test differentiates a
-small policy through `jax.lax.scan`; changing that policy does not invalidate
-the environment certificate.
+For HEMS, the validation fixture includes passive demand and solar blocks plus
+representative battery, heat-pump, and generator dynamics. Episode profiles,
+initial state, and static parameters remain fixed inputs. Selected parameter
+derivatives require their own tests. A separate algorithm-integration test
+differentiates a small policy through `jax.lax.scan`.
 
-Network blocks expose a small build-time differentiability report with
-capabilities such as action/input gradients, selected parameter gradients, and
-reverse-mode support. A power-flow network may later qualify through fixed
-iterations, implicit differentiation, or an explicit `custom_vjp`; a dynamic
-convergence loop, non-JAX solver, host callback, silent previous-solution
-fallback, or non-finite coercion cannot be certified without a declared
-derivative rule and failure semantics.
+A power-flow network may differentiate through fixed iterations, implicit
+differentiation, or an explicit `custom_vjp`. A dynamic convergence loop,
+non-JAX solver, host callback, silent previous-solution fallback, or non-finite
+coercion requires an explicit derivative and failure rule. Runtime learners
+check actual convergence and finite gradients rather than consulting topology
+names.
 
-Certification tests must include:
+Numerical derivative tests should include:
 
 1. finite gradients at documented representative interior points;
 2. reward and every continuous constraint path tested separately at a fixture
@@ -998,19 +980,11 @@ Certification tests must include:
 7. failure-path tests proving that non-convergence or non-finite physics does
    not silently produce a plausible gradient.
 
-The run metadata records the environment's certification identifier and the
-actual differentiability capabilities used by the algorithm. The experiment
-builder rejects a differentiable algorithm before compilation by default when
-the resolved environment, device set, network, or requested derivative direction
-is not certified. Researchers may explicitly opt into an uncertified local
-prototype, but its run is labelled `differentiability_status: experimental`
-and cannot be presented as a certified benchmark result.
-
-Certification is versioned against the resolved transition, device catalog,
-task logic, and network implementation. A material change to any of them makes
-the previous report stale until its gradient suite passes again; moving HEMS
-behind `CopperPlateNetwork` therefore preserves no certification merely by
-claiming numerical equivalence.
+Evidence is versioned against the tested transition, device catalogue, and
+network implementation. A material equation change makes the previous report
+stale until the relevant numerical suite passes again. This affects what a
+researcher may claim from the retained evidence; it does not introduce a
+runtime permission token.
 
 ### 8. Unified runner
 
@@ -1095,8 +1069,7 @@ At minimum, metadata records:
 - normalization parameters and the training episode IDs used to fit them;
 - agent/device/layout signature and array shape summary;
 - exact algorithm name and algorithm-specific policy configuration;
-- environment differentiability certification ID, requested derivative
-  directions, and whether the run used certified or experimental mode;
+- selected derivative modes and numerical precision declarations;
 - compilation and steady-state training time separately;
 - checkpoint format version.
 
@@ -1391,14 +1364,14 @@ reason or a boundary fix.
 
 | Extension | Expected changes | Files that must not need algorithm-specific edits |
 | --- | --- | --- |
-| New task logic | config or user module, tests/tutorial | device catalog, data provider, trainers, CLI |
+| New task logic | one `GridEnv` subclass or focused method override, tests/tutorial | device catalog, data provider, trainers, CLI |
 | New passive device | one device module/catalog entry, optional manifest signal declaration, tests/docs | environment subclasses, algorithms, evaluator |
 | New scalar-action controllable device | one device module/catalog entry, action/constraint metadata, tests/docs | runner, each network environment, each trainer |
 | First new action shape (for example inverter P/Q) | action-layout ADR/prototype plus affected policy contract and tests | no claim of zero core changes until the new contract is accepted |
-| New network block | one network module, one explicit mapping entry, contract tests | devices, algorithms, data loader |
-| New algorithm | one algorithm module/package, one definition in the built-in mapping, tests/docs | train CLI, evaluator, artifact naming |
-| New differentiable algorithm | one algorithm module/package plus declared derivative requirements and tests | environment core when an existing certified capability suffices |
-| Certify an additional environment/network | capability report plus gradient/numerical/failure tests | unrelated algorithms, data loader, runner |
+| New network block | one network module, explicit injection in a config, contract tests | devices, algorithms, data loader |
+| New algorithm | one readable algorithm module exporting a definition, tests/docs | train CLI, evaluator, artifact naming |
+| New differentiable algorithm | one algorithm module plus an explicit derivative coordinate and numerical tests | environment core when the required JAX path already exists |
+| Validate another environment/network derivative | gradient/numerical/failure evidence | unrelated algorithms, data loader, runner |
 | New dataset | manifest plus CSV source files; NPY remains generated cache | Python runtime code when existing signals suffice |
 | New visualization | one visualization module consuming standard telemetry | environment hot path, algorithms |
 | New sweep strategy or tracker | one orchestration/logging adapter plus artifact tests | learners, environment hot path, evaluation semantics |
@@ -1593,8 +1566,8 @@ Deliverables:
 3. Move compatibility behavior into opt-in adapters.
 4. Split Python build work from the compiled transition kernel.
 5. Expose the grid RL problem directly through named `GridEnv` methods, while
-   `SAGEflexBase` retains execution and validation tools; keep `EnvLogic` only
-   as a pre-1.0 compatibility path for recorded configs.
+   `SAGEflexBase` retains execution and validation tools; environment classes
+   own the scientific methods directly.
 6. Make terminated, truncated, discount, and no-auto-reset semantics explicit.
 7. Lock the `x_t -> observation_t -> action_t -> reward_t -> x_{t+1}` table,
    final-sample sentinel, and bootstrap behavior in contract tests.
@@ -1984,8 +1957,8 @@ known.
 - device-to-agent accounting preserves power sign and units;
 - network blocks return the same named result fields;
 - algorithm definitions can train, checkpoint, load a policy, and evaluate;
-- differentiable algorithms declare required derivative directions, and the
-  builder accepts certified HEMS combinations while rejecting pending ones;
+- differentiable algorithms state their derivative coordinate and reject
+  non-converged or non-finite rows at runtime;
 - sweep child runs resolve through the ordinary experiment builder and cannot read
   test objectives during search;
 - run metadata validates against its versioned JSON schema;
@@ -2046,8 +2019,8 @@ Examples that deserve ADRs:
 - network block result contract;
 - run artifact schema;
 - checkpoint versioning;
-- differentiability certification scope and derivative rules for a new network
-  solver family;
+- derivative coordinates, failure rules, and validation protocol for a new
+  network solver family;
 - heterogeneous per-device action representation;
 - adding an asynchronous or non-JAX execution architecture.
 
@@ -2069,7 +2042,7 @@ The exact commit may change, but the roadmap should converge on these outcomes:
 | empty `mappo.py` placeholder | implement completely or delete until needed |
 | unreferenced `models/actor_critic.py` and old `types/*` models | delete after a final import/reference audit |
 | duplicate unreferenced three-phase JAX power-flow implementation | retain one authoritative numerical kernel |
-| algorithm-specific branches in train/test/config loader | replace with `AlgorithmDefinition` lookup |
+| algorithm-specific branches in train/test/config loader | replace with one directly selected `AlgorithmDefinition` |
 | evaluator reconstruction of trainer networks | replace with saved policy loading contract |
 | network-specific environment shells | reduce to network selection where transition structure is shared |
 | mutable config fields holding providers/derived dimensions | move to resolved/runtime types |
@@ -2096,12 +2069,12 @@ following are true:
    ecosystem APIs only through adapters.
 3. Devices run in exact-size typed batches and network physics is selected by a
    first-class network without per-step discovery.
-4. Task logic remains replaceable through direct pure functions.
+4. Environment logic remains replaceable through direct class methods.
 5. Algorithms expose compiled learner chunks and policy-loading entries, and
    the runner/evaluator have no algorithm-specific branches.
-6. HEMS has an executable, versioned differentiability certification for
-   reward and signed constraint margins; every other environment/network is
-   clearly certified or pending rather than inheriting the claim from JAX.
+6. HEMS, distribution, and coupled paths retain executable derivative evidence;
+   runtime uses actual convergence and finite-gradient checks rather than a
+   certification allowlist.
 7. Every run is a versioned, self-describing artifact with raw metrics and data
    identity.
 8. Sweeps are reproducible collections of ordinary runs, select on validation,

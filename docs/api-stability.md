@@ -173,18 +173,16 @@ an environment-only test needs explicit lifecycle control.
 
 ## Current provisional interfaces
 
-- `EnvLogic` catalogue/default compatibility bundles, concrete catalogue
-  contents, and layout helpers. A subclass may instead declare `agent_spec`
-  and `device_specs` as class attributes. Stable specification types do not
-  make a particular catalogue membership stable.
+- Environment class methods, class-level `agent_spec` / `device_specs`, and
+  layout helpers. Stable specification types do not make a particular device
+  catalogue membership stable.
 - `GrainEpisodeProvider`, `build_episode_provider`, split selection,
   normalization statistics, and provider memory accounting.
 - `TimeStep.costs`, signed raw/normalised constraint margins, non-negative
   violations, and their applicability masks under `TimeStep.constraints`.
-- `AlgorithmDefinition`, `Learner`, `Policy`, algorithm capability declarations,
-  algorithm configuration dataclasses, explicit project-local
-  `algorithm_definition`, and the documented exact-shape/rollout/distribution
-  helpers under `sageflex.algorithms.tools`.
+- `AlgorithmDefinition`, `Learner`, `Policy`, algorithm configuration
+  dataclasses, direct `config["algorithm"]` references, and the documented
+  exact-shape/rollout/distribution helpers under `sageflex.algorithms.tools`.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
 - `SweepSpec`, its distribution classes, parent sweep record details, and W&B
   tracker implementations. The CLI semantics and local-authority rule

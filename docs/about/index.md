@@ -11,8 +11,9 @@ local experiments.
 Current built-ins cover HEMS, distribution, and one-way coupled
 transmission-distribution environments; battery, heat-pump, demand, solar, and
 generator devices; IPPO, MAPPO, QMIX, and their projected primal-dual variants.
-Experimental GradMA and GradMAP learners target the certified implicit DistNet
-path. The platform does not claim formal safety, universal grid-model validity,
+Experimental GradMA and GradMAP learners differentiate the implicit DistNet
+path and reject non-converged or non-finite gradient rows. The platform does
+not claim formal safety, universal grid-model validity,
 bitwise accelerator reproducibility, or a distributed training service.
 
 ## Cite and identify
@@ -24,7 +25,7 @@ identify a dirty patch, dataset, or resolved configuration.
 ## Project records
 
 - {doc}`../api-stability` — public, provisional, and internal interfaces.
-- {doc}`architecture` — accepted ADRs, certification records, and historical
+- {doc}`architecture` — accepted ADRs, numerical validation records, and historical
   architecture roadmap.
 - {doc}`../releasing` — verification and publication boundary.
 - {doc}`documentation-audit` — why this website is organized as a research

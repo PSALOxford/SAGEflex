@@ -154,36 +154,9 @@ not author that field independently.
 
 ``gradma`` and ``gradmap`` fix ``constraint_mode="soft"`` and use
 ``constraint_penalties``. The ``prdl-`` variants fix
-``constraint_mode="hard"`` and use the named projected dual update. Every
-variant requires a zero coefficient for ``network_failure`` because binary
-convergence status is not a certified differentiable output.
-
-Differentiable HEMS
-~~~~~~~~~~~~~~~~~~~
-
-``differentiable_hems`` is an **experimental, special-purpose example**. It
-directly differentiates constant actions through the certified one-agent,
-four-step HEMS path and requires ``num_parallel_envs=1``. It is not a general
-replacement for IPPO, MAPPO, or QMIX.
-
-.. list-table:: Differentiable-HEMS-specific fields
-   :header-rows: 1
-
-   * - Field
-     - Type/default
-     - Meaning
-   * - ``network_name``
-     - ``str = "hems"``
-     - Required certified network boundary.
-   * - ``training_updates``
-     - ``int = 20``
-     - Direct-gradient optimization steps.
-   * - ``reward_coefficient``
-     - ``float = 1.0``
-     - Weight on the built-in reward objective.
-   * - ``margin_coefficients``
-     - ``dict[str, float] = {}``
-     - Weights for exact named signed margins.
+``constraint_mode="hard"`` and use the named projected dual update. Solver
+convergence is not a named constraint: environments expose it separately as
+status, termination, telemetry, and evaluation solver KPIs.
 
 Structured fields
 -----------------

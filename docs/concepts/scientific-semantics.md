@@ -109,10 +109,11 @@ physical interpretation.
 
 The maintained device constraints are battery state-of-charge step/end,
 heat-pump temperature step/end, and generator ramp. HEMS adds substation
-capacity and network-failure signals. DistNet adds voltage and network failure.
-TransDistNet adds distribution voltage, transmission voltage, optional
-transmission line flow, and coupled-solver failure. Distribution line current
-is telemetry available to custom research logic, not a built-in constraint.
+capacity. DistNet adds voltage. TransDistNet adds distribution voltage,
+transmission voltage, and optional transmission line flow. Solver failure is a
+separate status, termination, telemetry, and evaluation KPI rather than a
+trainable constraint. Distribution line current is telemetry available to
+custom research logic, not a built-in constraint.
 
 ## Transition and episode boundaries
 

@@ -16,7 +16,7 @@ Policy
   does not rebuild trainer internals.
 
 AlgorithmDefinition
-: Names the method, validates its config/capabilities, builds the learner, and
+: Names the method and config class, builds the learner, and
   reconstructs policies from saved artifacts.
 
 Keep the module reading order close to the mathematics: networks, rollout,
