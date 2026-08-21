@@ -90,7 +90,14 @@ NUMERICAL_RUNTIME_ENV_VARS = (
     "NUMEXPR_NUM_THREADS",
     "OMP_NUM_THREADS",
     "OPENBLAS_NUM_THREADS",
+    "PF_NR_BLOCK_REG",
+    "PF_NR_DAMPING",
+    "PF_NR_GMRES_ATOL",
+    "PF_NR_GMRES_MAXITER",
+    "PF_NR_GMRES_RESTART",
+    "PF_NR_GMRES_TOL",
     "PYTHONPATH",
+    "SPINEAX_FACTOR_CACHE",
     "TF_GPU_ALLOCATOR",
     "TF_NUM_INTEROP_THREADS",
     "TF_NUM_INTRAOP_THREADS",
@@ -140,7 +147,9 @@ REFERENCE_RUNTIME_ENV_PREFIXES = (
     "OMP_",
     "OPENBLAS_",
     "PJRT_",
+    "PF_",
     "ROCM_",
+    "SPINEAX_",
     "TF_",
     "VECLIB_",
     "XLA_",
@@ -155,7 +164,13 @@ CORE_NUMERICAL_PACKAGES = (
     "sageflex",
 )
 ACCELERATOR_PACKAGES = {
-    "gpu": ("jax-cuda12-pjrt", "jax-cuda12-plugin"),
+    "gpu": (
+        "jax-cuda12-pjrt",
+        "jax-cuda12-plugin",
+        "jax-cuda13-pjrt",
+        "jax-cuda13-plugin",
+        "spineax",
+    ),
     "tpu": ("libtpu",),
 }
 

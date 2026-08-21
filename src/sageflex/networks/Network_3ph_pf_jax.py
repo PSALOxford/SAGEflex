@@ -4,10 +4,13 @@ import os
 from functools import partial  # Essential for performance
 
 import jax
+import jax.experimental.sparse as jsparse
 import jax.numpy as jnp
-from jax import custom_vjp
-from jax.scipy.sparse.linalg import bicgstab
+from jax.scipy.sparse.linalg import bicgstab, gmres
+import scipy.sparse as scipy_sparse
 
+from sageflex.numerics.implicit import attach_implicit_vjp
+from sageflex.numerics.linear_solvers import load_spineax_cudss
 from .Network_3ph_pf import Network_3ph
 from .precision import (
     POWER_FLOW_COMPLEX_DTYPE,
@@ -25,6 +28,9 @@ _IMPLICIT_ADJOINT_RELATIVE_TOLERANCE = 1.0e-10
 _IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE = 1.0e-12
 _IMPLICIT_ADJOINT_MAX_ITERATIONS = 500
 _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE = 1.0e-9
+_SPARSE_Y_RELATIVE_TOLERANCE = 1.0e-10
+_SPARSE_Y_ABSOLUTE_TOLERANCE = 1.0e-12
+_SPARSE_Y_MAX_ITERATIONS = 500
 
 def _safe_div(num, den):
     mask = jnp.abs(den) > 1e-6
@@ -101,9 +107,6 @@ def _real_to_complex_primal(real_vector):
     return real_vector[:vector_length] + 1j * real_vector[vector_length:]
 
 
-# --- Attach a real-valued implicit VJP to the solved voltage ---
-
-@custom_vjp
 def _attach_implicit_vjp(
     v_star_real,
     Z,
@@ -111,107 +114,78 @@ def _attach_implicit_vjp(
     S_PQ_wye,
     S_PQ_del,
     is_forward_converged,
+    linear_solver,
 ):
-    """
-    Return the solved voltage unchanged and attach an implicit backward rule.
-
-    The custom forward rule carries ``is_forward_converged`` to the backward
-    rule. The backward rule then applies the fixed-point theorem in real
-    coordinates and rejects gradients from a failed forward solve.
-    """
-    return v_star_real
-
-def _attach_implicit_vjp_fwd(
-    v_star_real,
-    Z,
-    v0,
-    S_PQ_wye,
-    S_PQ_del,
-    is_forward_converged,
-):
-    return v_star_real, (
-        v_star_real, Z, v0, S_PQ_wye, S_PQ_del, is_forward_converged
+    """Attach the checked fixed-point IFT used by explicit Z-bus."""
+    transpose_solve = (
+        _solve_transpose_gmres
+        if linear_solver == "native_gmres"
+        else _solve_transpose_bicgstab
     )
-
-def _attach_implicit_vjp_bwd(res, output_cotangent):
-    (
-        v_star_real, Z, v0, S_PQ_wye, S_PQ_del, is_forward_converged
-    ) = res
-
-    def fixed_point_real(voltage_real):
-        voltage = _real_to_complex_primal(voltage_real)
-        updated_voltage = _fixed_point_map_implicit(
-            voltage,
-            Z,
-            v0,
-            S_PQ_wye,
-            S_PQ_del,
-        )
-        return _complex_primal_to_real(updated_voltage)
-
-    _, fixed_point_vjp = jax.vjp(
-        fixed_point_real,
+    return attach_implicit_vjp(
+        _explicit_zbus_residual,
+        transpose_solve,
         v_star_real,
+        (S_PQ_wye, S_PQ_del),
+        (Z, v0),
+        (),
+        is_forward_converged,
+        _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE,
+        _IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
     )
 
-    # A(x) = (I - J_real^T)x for the real-imaginary fixed-point map.
-    def apply_transpose_jacobian_real(vec_real):
-        return vec_real - fixed_point_vjp(vec_real)[0]
 
-    lambda_real, _ = bicgstab(
-        apply_transpose_jacobian_real,
+def _explicit_zbus_residual(voltage_real, powers, model_context):
+    """Real fixed-point residual for the explicit dense-Z formulation."""
+    wye_power, delta_power = powers
+    Z, v0 = model_context
+    voltage = _real_to_complex_primal(voltage_real)
+    updated_voltage = _fixed_point_map_implicit(
+        voltage,
+        Z,
+        v0,
+        wye_power,
+        delta_power,
+    )
+    return voltage_real - _complex_primal_to_real(updated_voltage)
+
+
+def _solve_transpose_bicgstab(
+    apply_transpose_jacobian,
+    output_cotangent,
+    root,
+    parameters,
+    model_context,
+    solver_context,
+):
+    del root, parameters, model_context, solver_context
+    solution, _ = bicgstab(
+        apply_transpose_jacobian,
         output_cotangent,
         tol=_IMPLICIT_ADJOINT_RELATIVE_TOLERANCE,
         atol=_IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
         maxiter=_IMPLICIT_ADJOINT_MAX_ITERATIONS,
     )
+    return solution
 
-    adjoint_residual = (
-        apply_transpose_jacobian_real(lambda_real) - output_cotangent
+
+def _solve_transpose_gmres(
+    apply_transpose_jacobian,
+    output_cotangent,
+    root,
+    parameters,
+    model_context,
+    solver_context,
+):
+    del root, parameters, model_context, solver_context
+    solution, _ = gmres(
+        apply_transpose_jacobian,
+        output_cotangent,
+        tol=_IMPLICIT_ADJOINT_RELATIVE_TOLERANCE,
+        atol=_IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
+        maxiter=_IMPLICIT_ADJOINT_MAX_ITERATIONS,
     )
-    residual_scale = jnp.maximum(jnp.linalg.norm(output_cotangent), 1.0)
-    adjoint_is_valid = jnp.logical_and(
-        is_forward_converged,
-        jnp.logical_and(
-            jnp.all(jnp.isfinite(lambda_real)),
-            jnp.linalg.norm(adjoint_residual)
-            <= _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE * residual_scale,
-        ),
-    )
-    # A failed adjoint must remain observable to callers. Gradient-based
-    # learners may count and exclude invalid samples, but the solver itself
-    # never turns a failed derivative into a plausible zero gradient.
-    lambda_real = jnp.where(
-        adjoint_is_valid,
-        lambda_real,
-        jnp.full_like(lambda_real, jnp.nan),
-    )
-    
-    fixed_voltage = _real_to_complex_primal(v_star_real)
-
-    def fixed_point_inputs(wye_power, delta_power):
-        updated_voltage = _fixed_point_map_implicit(
-            fixed_voltage,
-            Z,
-            v0,
-            wye_power,
-            delta_power,
-        )
-        return _complex_primal_to_real(updated_voltage)
-
-    _, vjp_fun_inputs = jax.vjp(
-        fixed_point_inputs,
-        S_PQ_wye,
-        S_PQ_del,
-    )
-    d_S_wye, d_S_del = vjp_fun_inputs(lambda_real)
-
-    return (None, None, None, d_S_wye, d_S_del, None)
-
-_attach_implicit_vjp.defvjp(
-    _attach_implicit_vjp_fwd,
-    _attach_implicit_vjp_bwd,
-)
+    return solution
 
 # ==============================================================================
 # 1. PURE FUNCTION: The Core Mathematical Logic
@@ -436,6 +410,7 @@ def _zbus_pf_imp_core(
     N_iter,
     tol_v,
     tol_i,
+    linear_solver,
     # Dynamic Inputs (Arguments at runtime)
     S_PQ_wye, 
     S_PQ_del,
@@ -489,6 +464,7 @@ def _zbus_pf_imp_core(
         S_PQ_wye,
         S_PQ_del,
         is_forward_converged,
+        linear_solver,
     )
     v_ns_imp = _real_to_complex_primal(v_ns_imp_real)
     
@@ -518,12 +494,359 @@ def _zbus_pf_imp_core(
     )
 
 
+def _solve_sparse_y_native(y_sparse, right_hand_side, linear_solver):
+    """Solve one fixed sparse-Y system with a JAX-native Krylov method."""
+    matvec = lambda voltage: y_sparse @ voltage
+    if linear_solver == "native_gmres":
+        voltage, _ = gmres(
+            matvec,
+            right_hand_side,
+            tol=_SPARSE_Y_RELATIVE_TOLERANCE,
+            atol=_SPARSE_Y_ABSOLUTE_TOLERANCE,
+            maxiter=_SPARSE_Y_MAX_ITERATIONS,
+        )
+    else:
+        voltage, _ = bicgstab(
+            matvec,
+            right_hand_side,
+            tol=_SPARSE_Y_RELATIVE_TOLERANCE,
+            atol=_SPARSE_Y_ABSOLUTE_TOLERANCE,
+            maxiter=_SPARSE_Y_MAX_ITERATIONS,
+        )
+    return voltage
+
+
+def _implicit_y_fixed_point_core(
+    solve_y,
+    y_sparse,
+    Yns,
+    Ysn,
+    Yss,
+    vs_pattern,
+    line_idx_from,
+    line_idx_to,
+    line_Yseries,
+    N_iter,
+    tol_v,
+    tol_i,
+    S_PQ_wye,
+    S_PQ_del,
+):
+    """Z-bus fixed point evaluated by sparse solves with ``Y``."""
+    n_buses_ns = S_PQ_wye.shape[0] // 3
+    initial_voltage = jnp.tile(vs_pattern, n_buses_ns)
+    initial_current = _calc_current_injections(
+        initial_voltage,
+        S_PQ_wye,
+        S_PQ_del,
+    )
+    slack_current = jnp.matmul(Yns, vs_pattern)
+
+    def should_continue(carry):
+        iteration, _, _, voltage_change, current_change = carry
+        has_not_converged = (
+            (voltage_change > tol_v) | (current_change > tol_i)
+        )
+        return (iteration < N_iter) & has_not_converged
+
+    def iteration_step(carry):
+        iteration, previous_voltage, previous_current, _, _ = carry
+        voltage = solve_y(previous_current - slack_current)
+        current = _calc_current_injections(
+            voltage,
+            S_PQ_wye,
+            S_PQ_del,
+        )
+        voltage_change = jnp.sum(jnp.abs(voltage - previous_voltage))
+        current_change = jnp.sum(jnp.abs(current - previous_current))
+        return (
+            iteration + 1,
+            voltage,
+            current,
+            voltage_change,
+            current_change,
+        )
+
+    iteration, voltage, current, voltage_change, current_change = jax.lax.while_loop(
+        should_continue,
+        iteration_step,
+        (
+            jnp.asarray(0, dtype=jnp.int32),
+            initial_voltage,
+            initial_current,
+            jnp.sum(jnp.abs(initial_voltage)),
+            jnp.sum(jnp.abs(initial_current)),
+        ),
+    )
+    outputs = _finalize_pf_outputs(
+        voltage,
+        Ysn,
+        Yss,
+        vs_pattern,
+        line_idx_from,
+        line_idx_to,
+        line_Yseries,
+    )
+    kcl_residual = jnp.max(
+        jnp.abs(y_sparse @ voltage + slack_current - current)
+    )
+    current_residual = jnp.maximum(current_change, kcl_residual)
+    return (
+        outputs[0],
+        voltage_change,
+        current_residual,
+        outputs[1],
+        outputs[2],
+        outputs[3],
+        outputs[4],
+        iteration,
+    )
+
+
+def _implicit_y_fixed_trace_core(
+    solve_y,
+    y_sparse,
+    Yns,
+    Ysn,
+    Yss,
+    vs_pattern,
+    line_idx_from,
+    line_idx_to,
+    line_Yseries,
+    N_iter,
+    S_PQ_wye,
+    S_PQ_del,
+):
+    """Readable fixed nonlinear trace used by direct unrolling."""
+    iteration_count = min(N_iter, 20)
+    n_buses_ns = S_PQ_wye.shape[0] // 3
+    initial_voltage = jnp.tile(vs_pattern, n_buses_ns)
+    initial_current = _calc_current_injections(
+        initial_voltage,
+        S_PQ_wye,
+        S_PQ_del,
+    )
+    slack_current = jnp.matmul(Yns, vs_pattern)
+
+    def iteration_step(carry, _):
+        previous_voltage, previous_current, _, _ = carry
+        voltage = solve_y(previous_current - slack_current)
+        current = _calc_current_injections(
+            voltage,
+            S_PQ_wye,
+            S_PQ_del,
+        )
+        voltage_change = jnp.sum(jnp.abs(voltage - previous_voltage))
+        current_change = jnp.sum(jnp.abs(current - previous_current))
+        return (voltage, current, voltage_change, current_change), None
+
+    (voltage, current, voltage_change, current_change), _ = jax.lax.scan(
+        iteration_step,
+        (
+            initial_voltage,
+            initial_current,
+            jnp.sum(jnp.abs(initial_voltage)),
+            jnp.sum(jnp.abs(initial_current)),
+        ),
+        None,
+        length=iteration_count,
+    )
+    outputs = _finalize_pf_outputs(
+        voltage,
+        Ysn,
+        Yss,
+        vs_pattern,
+        line_idx_from,
+        line_idx_to,
+        line_Yseries,
+    )
+    kcl_residual = jnp.max(
+        jnp.abs(y_sparse @ voltage + slack_current - current)
+    )
+    current_residual = jnp.maximum(current_change, kcl_residual)
+    return (
+        outputs[0],
+        voltage_change,
+        current_residual,
+        outputs[1],
+        outputs[2],
+        outputs[3],
+        outputs[4],
+        iteration_count,
+    )
+
+
+def _solve_ybus_transpose_cudss(
+    apply_transpose_jacobian,
+    output_cotangent,
+    root,
+    parameters,
+    model_context,
+    solver_context,
+):
+    """Solve the KCL adjoint by repeated direct ``Y.H`` solves."""
+    wye_power, delta_power = parameters
+    cudss = load_spineax_cudss()
+
+    def current_from_voltage(voltage_real):
+        return _complex_primal_to_real(
+            _calc_current_injections(
+                _real_to_complex_primal(voltage_real),
+                wye_power,
+                delta_power,
+            )
+        )
+
+    _, current_pullback = jax.vjp(current_from_voltage, root)
+
+    def should_continue(carry):
+        iteration, _, relative_change = carry
+        return (
+            (iteration < _IMPLICIT_ADJOINT_MAX_ITERATIONS)
+            & (relative_change > _IMPLICIT_ADJOINT_RELATIVE_TOLERANCE)
+        )
+
+    def iteration_step(carry):
+        iteration, previous_adjoint, _ = carry
+        right_hand_side = output_cotangent + current_pullback(
+            previous_adjoint
+        )[0]
+        adjoint = _complex_primal_to_real(
+            cudss.solve(
+                solver_context,
+                _real_to_complex_primal(right_hand_side),
+            )
+        )
+        relative_change = jnp.linalg.norm(
+            adjoint - previous_adjoint
+        ) / jnp.maximum(jnp.linalg.norm(adjoint), 1.0)
+        return iteration + 1, adjoint, relative_change
+
+    _, adjoint, _ = jax.lax.while_loop(
+        should_continue,
+        iteration_step,
+        (
+            jnp.asarray(0, dtype=jnp.int32),
+            jnp.zeros_like(output_cotangent),
+            jnp.asarray(jnp.inf, dtype=output_cotangent.dtype),
+        ),
+    )
+    return adjoint
+
+
+def _implicit_y_vjp_core(
+    solve_y,
+    transpose_solve,
+    solver_context,
+    y_sparse,
+    Yns,
+    Ysn,
+    Yss,
+    vs_pattern,
+    line_idx_from,
+    line_idx_to,
+    line_Yseries,
+    N_iter,
+    tol_v,
+    tol_i,
+    S_PQ_wye,
+    S_PQ_del,
+):
+    """Sparse-Y forward solve with a checked converged-root VJP."""
+    detached_wye = jax.lax.stop_gradient(S_PQ_wye)
+    detached_delta = jax.lax.stop_gradient(S_PQ_del)
+    (
+        full_voltage,
+        voltage_change,
+        current_residual,
+        _,
+        _,
+        _,
+        _,
+        iterations,
+    ) = _implicit_y_fixed_point_core(
+        solve_y,
+        y_sparse,
+        Yns,
+        Ysn,
+        Yss,
+        vs_pattern,
+        line_idx_from,
+        line_idx_to,
+        line_Yseries,
+        N_iter,
+        tol_v,
+        tol_i,
+        detached_wye,
+        detached_delta,
+    )
+    solved_voltage = full_voltage[3:]
+    forward_is_converged = (
+        jnp.isfinite(voltage_change)
+        & jnp.isfinite(current_residual)
+        & (voltage_change <= tol_v)
+        & (current_residual <= tol_i)
+    )
+    slack_current = jnp.matmul(Yns, vs_pattern)
+
+    voltage_real = attach_implicit_vjp(
+        _implicit_y_kcl_residual,
+        transpose_solve,
+        _complex_primal_to_real(solved_voltage),
+        (S_PQ_wye, S_PQ_del),
+        (y_sparse, slack_current),
+        solver_context,
+        forward_is_converged,
+        _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE,
+        _IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
+    )
+    outputs = _finalize_pf_outputs(
+        _real_to_complex_primal(voltage_real),
+        Ysn,
+        Yss,
+        vs_pattern,
+        line_idx_from,
+        line_idx_to,
+        line_Yseries,
+    )
+    return (
+        outputs[0],
+        voltage_change,
+        current_residual,
+        outputs[1],
+        outputs[2],
+        outputs[3],
+        outputs[4],
+        iterations,
+    )
+
+
+def _implicit_y_kcl_residual(voltage_real, powers, model_context):
+    """Real KCL residual for an implicit sparse-Y Z-bus solve."""
+    wye_power, delta_power = powers
+    y_sparse, slack_current = model_context
+    voltage = _real_to_complex_primal(voltage_real)
+    current = _calc_current_injections(
+        voltage,
+        wye_power,
+        delta_power,
+    )
+    return _complex_primal_to_real(
+        y_sparse @ voltage + slack_current - current
+    )
+
+
 
 # ==============================================================================
 # 2. CLASS WRAPPER: Manages State and Compiles the Function
 # ==============================================================================
 class Network_3ph_jax(Network_3ph):
-    def __init__(self, network_name='ieee13'):
+    def __init__(
+        self,
+        network_name='ieee13',
+        power_flow='explicit_zbus',
+        linear_solver='native_bicgstab',
+    ):
         require_power_flow_x64()
         # Default construction
         self.Vslack = 4.16e3
@@ -533,6 +856,8 @@ class Network_3ph_jax(Network_3ph):
         self.tol_i = 1e-3
         self.anderson_history = 8
         self.diff_method = "implicit"
+        self.power_flow = power_flow
+        self.linear_solver = linear_solver
         
         self.setup_network_ieee13()
         if network_name == 'ieee13':
@@ -554,10 +879,71 @@ class Network_3ph_jax(Network_3ph):
         # --- OPTIMIZATION START ---
         # Move static matrices to JAX Device (GPU) immediately
         # This prevents CPU-GPU data transfer overhead during the loop
-        self.Z_jax = jax.device_put(jnp.array(self.Z))
+        self.Z_jax = (
+            jax.device_put(jnp.array(self.Z))
+            if power_flow == "explicit_zbus"
+            else None
+        )
         self.Yns_jax = jax.device_put(jnp.array(self.Yns))
         self.Ysn_jax = jax.device_put(jnp.array(self.Ysn))
         self.Yss_jax = jax.device_put(jnp.array(self.Yss))
+        self.Y_sparse_jax = None
+        self.y_factor = None
+        self.yh_factor = None
+        if power_flow == "implicit_zbus":
+            y_csr = scipy_sparse.csr_matrix(np.asarray(self.Y))
+            y_csr.eliminate_zeros()
+            y_csr.sort_indices()
+            self.Y_sparse_jax = jsparse.BCSR(
+                (
+                    jax.device_put(
+                        jnp.asarray(y_csr.data, dtype=jnp.complex128)
+                    ),
+                    jax.device_put(
+                        jnp.asarray(y_csr.indices, dtype=jnp.int32)
+                    ),
+                    jax.device_put(
+                        jnp.asarray(y_csr.indptr, dtype=jnp.int32)
+                    ),
+                ),
+                shape=y_csr.shape,
+            )
+        if power_flow == "implicit_zbus" and linear_solver == "spineax_cudss":
+            cudss = load_spineax_cudss()
+            self.y_factor = cudss.factorize(
+                cudss.analyze(
+                    self.Y_sparse_jax.data,
+                    self.Y_sparse_jax.indptr,
+                    self.Y_sparse_jax.indices,
+                    mtype_id="general",
+                    mview_id="full",
+                ),
+                self.Y_sparse_jax.data,
+            )
+            y_hermitian_csr = scipy_sparse.csr_matrix(
+                np.asarray(self.Y).conj().T
+            )
+            y_hermitian_csr.eliminate_zeros()
+            y_hermitian_csr.sort_indices()
+            yh_values = jax.device_put(
+                jnp.asarray(y_hermitian_csr.data, dtype=jnp.complex128)
+            )
+            yh_offsets = jax.device_put(
+                jnp.asarray(y_hermitian_csr.indptr, dtype=jnp.int32)
+            )
+            yh_columns = jax.device_put(
+                jnp.asarray(y_hermitian_csr.indices, dtype=jnp.int32)
+            )
+            self.yh_factor = cudss.factorize(
+                cudss.analyze(
+                    yh_values,
+                    yh_offsets,
+                    yh_columns,
+                    mtype_id="general",
+                    mview_id="full",
+                ),
+                yh_values,
+            )
         
         aaa = np.exp(1j*np.pi*2/3)
         self.vs_pattern_jax = jax.device_put(
@@ -612,6 +998,76 @@ class Network_3ph_jax(Network_3ph):
         
         # 'Partial' freezes the static arguments (network topology & impedance)
         # JAX will treat these as constants, enabling heavy optimization.
+        if self.power_flow == "implicit_zbus":
+            if self.linear_solver == "spineax_cudss":
+                cudss = load_spineax_cudss()
+                solve_y = lambda right_hand_side: cudss.solve(
+                    self.y_factor,
+                    right_hand_side,
+                )
+                transpose_solve = _solve_ybus_transpose_cudss
+                solver_context = self.yh_factor
+            else:
+                solve_y = lambda right_hand_side: _solve_sparse_y_native(
+                    self.Y_sparse_jax,
+                    right_hand_side,
+                    self.linear_solver,
+                )
+                transpose_solve = (
+                    _solve_transpose_gmres
+                    if self.linear_solver == "native_gmres"
+                    else _solve_transpose_bicgstab
+                )
+                solver_context = ()
+            common_y_arguments = (
+                solve_y,
+                self.Y_sparse_jax,
+                self.Yns_jax,
+                self.Ysn_jax,
+                self.Yss_jax,
+                self.vs_pattern_jax,
+                self.line_idx_from,
+                self.line_idx_to,
+                self.line_Yseries,
+            )
+            self.fast_pf = jax.jit(
+                partial(
+                    _implicit_y_fixed_point_core,
+                    *common_y_arguments,
+                    self.N_iter,
+                    self.tol_v,
+                    self.tol_i,
+                )
+            )
+            self.fast_pf_dscan = jax.jit(
+                partial(
+                    _implicit_y_fixed_trace_core,
+                    *common_y_arguments,
+                    self.N_iter,
+                )
+            )
+            self.fast_pf_imp = jax.jit(
+                partial(
+                    _implicit_y_vjp_core,
+                    solve_y,
+                    transpose_solve,
+                    solver_context,
+                    self.Y_sparse_jax,
+                    self.Yns_jax,
+                    self.Ysn_jax,
+                    self.Yss_jax,
+                    self.vs_pattern_jax,
+                    self.line_idx_from,
+                    self.line_idx_to,
+                    self.line_Yseries,
+                    self.N_iter,
+                    self.tol_v,
+                    self.tol_i,
+                )
+            )
+            self.fast_pf_anderson = None
+            return
+
         pf_with_constants = partial(
             _zbus_pf_core,
             self.Z_jax, 
@@ -644,6 +1100,7 @@ class Network_3ph_jax(Network_3ph):
             self.N_iter,
             self.tol_v,
             self.tol_i,
+            self.linear_solver,
         )
         self.fast_pf_imp = jax.jit(pf_imp_with_constants)
 
@@ -686,6 +1143,11 @@ class Network_3ph_jax(Network_3ph):
 
         else:
             self.fast_pf_anderson = None
+
+    def release_dense_impedance(self):
+        """Discard the build-only dense impedance in implicit-Y mode."""
+        if self.power_flow == "implicit_zbus" and hasattr(self, "Z"):
+            del self.Z
 
     def zbus_pf_jax(self, S_loads=None, S_PQ_wye=None, S_PQ_del=None):
         """

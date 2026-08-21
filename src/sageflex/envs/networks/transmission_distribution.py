@@ -14,7 +14,6 @@ from .api import (
     NetworkNumericPrecision,
     NetworkStep,
     SolverStatus,
-    StatelessNetworkState,
 )
 from ..tools.network_validation import (
     require_positive_float,
@@ -67,7 +66,7 @@ class TransmissionDistributionState:
     """Fixed coupled state retaining each inner network's dynamic state."""
 
     distribution: Any
-    transmission: StatelessNetworkState
+    transmission: Any
 
 
 @struct.dataclass
@@ -98,6 +97,7 @@ class TransmissionDistributionNetwork:
         transmission_v_max: float,
         transmission_line_mva_limit: float | None,
         transmission_tolerance: float,
+        transmission_linear_solver: str = "native_gmres",
     ) -> "TransmissionDistributionNetwork":
         transmission_connection_bus = require_positive_integer(
             transmission_connection_bus,
@@ -149,6 +149,7 @@ class TransmissionDistributionNetwork:
             v_min=transmission_v_min,
             v_max=transmission_v_max,
             line_mva_limit=transmission_line_mva_limit,
+            transmission_linear_solver=transmission_linear_solver,
         )
         return cls(
             distribution=distribution,
@@ -171,7 +172,7 @@ class TransmissionDistributionNetwork:
     def initial_state(self) -> TransmissionDistributionState:
         return TransmissionDistributionState(
             distribution=self.distribution.initial_state(),
-            transmission=StatelessNetworkState(),
+            transmission=self.transmission.initial_state(),
         )
 
     @property
@@ -236,6 +237,7 @@ class TransmissionDistributionNetwork:
         transmission_result = self.transmission.step(
             distribution_slack_p_kW=distribution_step.substation_p_kW,
             fixed_demand_scale=transmission_demand,
+            solver_state=state.transmission,
             num_iterations=self.transmission_iterations,
             convergence_tolerance=self.transmission_tolerance,
         )
@@ -293,7 +295,10 @@ class TransmissionDistributionNetwork:
             ),
         )
         return NetworkStep(
-            state=state.replace(distribution=distribution_step.state),
+            state=state.replace(
+                distribution=distribution_step.state,
+                transmission=transmission_result.solver_state,
+            ),
             substation_p_kW=distribution_step.substation_p_kW,
             substation_q_kVAr=distribution_step.substation_q_kVAr,
             status=status,

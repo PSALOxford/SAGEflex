@@ -388,10 +388,15 @@ class FixedTransmissionCore:
         default_factory=lambda: jnp.zeros((0,), dtype=jnp.int32)
     )
 
+    @staticmethod
+    def initial_state():
+        return StatelessNetworkState()
+
     def step(
         self,
         distribution_slack_p_kW,
         fixed_demand_scale=None,
+        solver_state=None,
         *,
         num_iterations,
         convergence_tolerance,
@@ -405,6 +410,7 @@ class FixedTransmissionCore:
             ),
             residual=jnp.asarray(0.0, dtype=jnp.float32),
             iterations=jnp.asarray(num_iterations, dtype=jnp.int32),
+            solver_state=solver_state,
         )
 
 

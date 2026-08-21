@@ -66,9 +66,15 @@ class DistributionNetworkCore:
         episode_length: int,
         feeder_base_load_scale: float,
         agent_net_indices: list[int | None],
+        distribution_power_flow: str = "explicit_zbus",
+        distribution_linear_solver: str = "native_bicgstab",
     ) -> "DistributionNetworkCore":
         """Build feeder arrays and resolve meter placement outside JIT."""
-        pf_model = Network_3ph_jax(network_name=network_name)
+        pf_model = Network_3ph_jax(
+            network_name=network_name,
+            power_flow=distribution_power_flow,
+            linear_solver=distribution_linear_solver,
+        )
         pf_model.vmin = v_min
         pf_model.vmax = v_max
         s_loads, s_wye, s_del = pf_model.get_zbus_pf_inps_from_bus_df()
@@ -163,6 +169,7 @@ class DistributionNetworkCore:
         k_wye = np.diag(pf_model.K_wye[:, : pf_model.K_wye.shape[0]])
         k_del = np.diag(pf_model.K_del[:, : pf_model.K_del.shape[0]])
         sensitivity = np.where(is_wye_np, k_wye[chosen], k_del[chosen])
+        pf_model.release_dense_impedance()
 
         energised_phase_indices = jnp.flatnonzero(
             jnp.abs(jnp.diag(pf_model.Y)) >= 1.0e-6

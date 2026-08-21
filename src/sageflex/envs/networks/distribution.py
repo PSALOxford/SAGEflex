@@ -7,6 +7,7 @@ from flax import struct
 import jax.numpy as jnp
 import numpy as np
 
+from ...numerics.linear_solvers import require_sparse_linear_solver
 from .api import (
     NetworkNumericBounds,
     NetworkNumericPrecision,
@@ -41,6 +42,10 @@ DISTRIBUTION_DERIVATIVES = (
     "implicit",
     "unrolled",
 )
+DISTRIBUTION_POWER_FLOWS = (
+    "explicit_zbus",
+    "implicit_zbus",
+)
 
 _DISTRIBUTION_NUMERIC_PRECISION = NetworkNumericPrecision(
     boundary_input_dtype="float32",
@@ -66,6 +71,38 @@ def require_distribution_derivative(value: object) -> str:
     return value
 
 
+def require_distribution_power_flow(value: object) -> str:
+    """Require one explicit distribution power-flow representation."""
+    if type(value) is not str:
+        raise TypeError("distribution_power_flow must be a string.")
+    if value not in DISTRIBUTION_POWER_FLOWS:
+        expected = ", ".join(repr(name) for name in DISTRIBUTION_POWER_FLOWS)
+        raise ValueError(
+            "distribution_power_flow must be one of "
+            f"{expected}; received {value!r}."
+        )
+    return value
+
+
+def require_distribution_solver_configuration(
+    power_flow: object,
+    linear_solver: object,
+) -> tuple[str, str]:
+    """Validate a distribution representation and its linear solver."""
+    power_flow = require_distribution_power_flow(power_flow)
+    linear_solver = require_sparse_linear_solver(
+        linear_solver,
+        "distribution_linear_solver",
+    )
+    if power_flow == "explicit_zbus" and linear_solver == "spineax_cudss":
+        raise ValueError(
+            "distribution_linear_solver='spineax_cudss' requires "
+            "distribution_power_flow='implicit_zbus'; explicit_zbus already "
+            "stores and applies the dense inverse directly."
+        )
+    return power_flow, linear_solver
+
+
 @struct.dataclass
 class DistributionMeasurements:
     """Physical feeder outputs without task-specific padded placeholders."""
@@ -83,6 +120,14 @@ class DistributionNetwork:
     distribution_derivative: str = struct.field(
         pytree_node=False,
         default="implicit",
+    )
+    distribution_power_flow: str = struct.field(
+        pytree_node=False,
+        default="explicit_zbus",
+    )
+    distribution_linear_solver: str = struct.field(
+        pytree_node=False,
+        default="native_bicgstab",
     )
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
@@ -105,10 +150,18 @@ class DistributionNetwork:
         feeder_base_load_scale: float,
         meter_to_bus: list[int | None],
         distribution_derivative: str,
+        distribution_power_flow: str = "explicit_zbus",
+        distribution_linear_solver: str = "native_bicgstab",
     ) -> "DistributionNetwork":
         require_power_flow_x64()
         distribution_derivative = require_distribution_derivative(
             distribution_derivative
+        )
+        distribution_power_flow, distribution_linear_solver = (
+            require_distribution_solver_configuration(
+                distribution_power_flow,
+                distribution_linear_solver,
+            )
         )
         num_meters = require_positive_integer(num_meters, "num_meters")
         seed = require_non_negative_integer(seed, "seed")
@@ -136,10 +189,14 @@ class DistributionNetwork:
             episode_length=episode_length,
             feeder_base_load_scale=feeder_base_load_scale,
             agent_net_indices=meter_to_bus,
+            distribution_power_flow=distribution_power_flow,
+            distribution_linear_solver=distribution_linear_solver,
         )
         return cls(
             feeder=feeder,
             distribution_derivative=distribution_derivative,
+            distribution_power_flow=distribution_power_flow,
+            distribution_linear_solver=distribution_linear_solver,
             profile_requirements=(
                 distribution_profile_requirement_from_indices(
                     tuple(

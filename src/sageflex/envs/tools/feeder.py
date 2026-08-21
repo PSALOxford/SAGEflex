@@ -85,9 +85,18 @@ def resolve_distribution_parameters(
     network_name: str,
 ) -> Any:
     """Validate and resolve distribution parameters before device build."""
-    from ..networks.distribution import require_distribution_derivative
+    from ..networks.distribution import (
+        require_distribution_derivative,
+        require_distribution_solver_configuration,
+    )
 
     environment_parameters = env._validate_grid_parameters(environment_parameters)
+    distribution_power_flow, distribution_linear_solver = (
+        require_distribution_solver_configuration(
+            environment_parameters.distribution_power_flow,
+            environment_parameters.distribution_linear_solver,
+        )
+    )
     environment_parameters = environment_parameters.replace(
         feeder_base_load_scale=require_non_negative_float(
             environment_parameters.feeder_base_load_scale,
@@ -96,6 +105,8 @@ def resolve_distribution_parameters(
         distribution_derivative=require_distribution_derivative(
             environment_parameters.distribution_derivative
         ),
+        distribution_power_flow=distribution_power_flow,
+        distribution_linear_solver=distribution_linear_solver,
     )
     return resolve_capacity_scale(
         environment_parameters,
@@ -130,6 +141,22 @@ def require_distribution_network(
         raise ValueError(
             "Injected DistributionNetwork distribution_derivative must match "
             "the environment parameters."
+        )
+    if (
+        network.distribution_power_flow
+        != environment_parameters.distribution_power_flow
+    ):
+        raise ValueError(
+            "Injected DistributionNetwork distribution_power_flow must match "
+            "the environment parameters."
+        )
+    if (
+        network.distribution_linear_solver
+        != environment_parameters.distribution_linear_solver
+    ):
+        raise ValueError(
+            "Injected DistributionNetwork distribution_linear_solver must "
+            "match the environment parameters."
         )
     return network
 

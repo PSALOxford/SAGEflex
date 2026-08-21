@@ -48,9 +48,12 @@ class TransmissionEnvironmentParameters(Protocol):
 
     feeder_base_load_scale: float
     distribution_derivative: str
+    distribution_power_flow: str
+    distribution_linear_solver: str
     transmission_v_min: float
     transmission_v_max: float
     transmission_line_mva_limit: float | None
+    transmission_linear_solver: str
 
     def replace(self, **updates: object) -> Self: ...
 
@@ -84,6 +87,8 @@ def resolve_transmission_setup(
     tolerance: float,
 ) -> ResolvedTransmissionSetup:
     """Validate transmission construction inputs before environment build."""
+    from ...numerics.linear_solvers import require_sparse_linear_solver
+
     connection_bus = require_positive_integer(
         connection_bus,
         "transmission_connection_bus",
@@ -116,6 +121,10 @@ def resolve_transmission_setup(
         transmission_v_min=transmission_v_min,
         transmission_v_max=transmission_v_max,
         transmission_line_mva_limit=line_mva_limit,
+        transmission_linear_solver=require_sparse_linear_solver(
+            environment_parameters.transmission_linear_solver,
+            "transmission_linear_solver",
+        ),
     )
     return ResolvedTransmissionSetup(
         environment_parameters=environment_parameters,
@@ -140,6 +149,14 @@ def require_transmission_distribution_network(
             "TransDistNetEnv requires a TransmissionDistributionNetwork."
         )
     require_distribution_network(network.distribution, environment_parameters)
+    if (
+        network.transmission.transmission_linear_solver
+        != environment_parameters.transmission_linear_solver
+    ):
+        raise ValueError(
+            "Injected TransmissionDistributionNetwork transmission solver "
+            "must match environment_parameters.transmission_linear_solver."
+        )
     return network
 
 

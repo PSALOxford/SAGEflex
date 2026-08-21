@@ -57,11 +57,23 @@ class EnvironmentParameters:
         pytree_node=False,
         default="implicit",
     )
+    distribution_power_flow: str = struct.field(
+        pytree_node=False,
+        default="explicit_zbus",
+    )
+    distribution_linear_solver: str = struct.field(
+        pytree_node=False,
+        default="native_bicgstab",
+    )
     capacity_scale: float | None = None  # multiplier on controllable devices
     solver_failure_penalty: float = 0.0
     transmission_v_min: float = 0.94  # pu; PQ-bus lower voltage bound
     transmission_v_max: float = 1.06  # pu; PQ-bus upper voltage bound
     transmission_line_mva_limit: float | None = None  # MVA; None disables it
+    transmission_linear_solver: str = struct.field(
+        pytree_node=False,
+        default="native_gmres",
+    )
 
 
 class TransDistNetEnv(GridEnv):
@@ -201,6 +213,12 @@ class TransDistNetEnv(GridEnv):
                     "distribution_derivative": (
                         environment_parameters.distribution_derivative
                     ),
+                    "distribution_power_flow": (
+                        environment_parameters.distribution_power_flow
+                    ),
+                    "distribution_linear_solver": (
+                        environment_parameters.distribution_linear_solver
+                    ),
                 },
                 transmission_case=self.transmission_case,
                 transmission_connection_bus=self.transmission_connection_bus,
@@ -212,6 +230,9 @@ class TransDistNetEnv(GridEnv):
                     environment_parameters.transmission_line_mva_limit
                 ),
                 transmission_tolerance=self.transmission_tolerance,
+                transmission_linear_solver=(
+                    environment_parameters.transmission_linear_solver
+                ),
             )
         coupled_grid = require_transmission_distribution_network(
             network,

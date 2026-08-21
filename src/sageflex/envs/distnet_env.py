@@ -46,6 +46,14 @@ class EnvironmentParameters:
         pytree_node=False,
         default="implicit",
     )
+    distribution_power_flow: str = struct.field(
+        pytree_node=False,
+        default="explicit_zbus",
+    )
+    distribution_linear_solver: str = struct.field(
+        pytree_node=False,
+        default="native_bicgstab",
+    )
     capacity_scale: float | None = None  # multiplier on controllable devices
     solver_failure_penalty: float = 0.0
 
@@ -135,6 +143,12 @@ class DistNetEnv(GridEnv):
                 meter_to_bus=self._meter_bus_assignments(),
                 distribution_derivative=(
                     environment_parameters.distribution_derivative
+                ),
+                distribution_power_flow=(
+                    environment_parameters.distribution_power_flow
+                ),
+                distribution_linear_solver=(
+                    environment_parameters.distribution_linear_solver
                 ),
             )
         feeder = require_distribution_network(network, environment_parameters)

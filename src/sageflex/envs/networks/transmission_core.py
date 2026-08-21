@@ -8,6 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from ...numerics.linear_solvers import require_sparse_linear_solver
 from ...networks.transmission_nr_sparse import (
     TransmissionNRSparse,
     _resolve_case_bus_index,
@@ -24,6 +25,7 @@ class TransmissionSolve:
     line_flow_MVA: chex.Array  # float32 (N_line,)
     residual: chex.Array  # float32 scalar
     iterations: chex.Array  # int32 scalar
+    solver_state: object
 
 
 @struct.dataclass
@@ -39,6 +41,10 @@ class TransmissionNetworkCore:
     v_min: float = struct.field(pytree_node=False, default=0.94)
     v_max: float = struct.field(pytree_node=False, default=1.06)
     line_mva_limit: float = struct.field(pytree_node=False, default=0.0)
+    transmission_linear_solver: str = struct.field(
+        pytree_node=False,
+        default="native_gmres",
+    )
     solver: object = struct.field(pytree_node=False, default=None)
     branch_from: chex.Array | None = None
     branch_to: chex.Array | None = None
@@ -66,7 +72,12 @@ class TransmissionNetworkCore:
         v_min: float = 0.94,
         v_max: float = 1.06,
         line_mva_limit: float | None = None,
+        transmission_linear_solver: str = "native_gmres",
     ) -> "TransmissionNetworkCore":
+        transmission_linear_solver = require_sparse_linear_solver(
+            transmission_linear_solver,
+            "transmission_linear_solver",
+        )
         case = make_pv_connection_case(case_name, connection_bus)
         connection_bus_index = _resolve_case_bus_index(
             case, connection_bus, case_name
@@ -109,6 +120,7 @@ class TransmissionNetworkCore:
             pq_idx=case.pq_idx,
             V_mag_init=case.v_mag_init,
             Theta_init=case.theta_init,
+            linear_solver=transmission_linear_solver,
         )
         return cls(
             case_name=case_name,
@@ -122,6 +134,7 @@ class TransmissionNetworkCore:
             line_mva_limit=(
                 0.0 if line_mva_limit is None else line_mva_limit
             ),
+            transmission_linear_solver=transmission_linear_solver,
             solver=solver,
             branch_from=jax.device_put(
                 jnp.asarray(case.branch_from, dtype=jnp.int32)
@@ -163,6 +176,10 @@ class TransmissionNetworkCore:
             ),
         )
 
+    def initial_state(self):
+        """Return the transmission solver's persistent numerical state."""
+        return self.solver.initial_state()
+
     def _branch_mva(
         self,
         voltage: chex.Array,
@@ -187,6 +204,7 @@ class TransmissionNetworkCore:
         self,
         distribution_slack_p_kW: chex.Array,
         fixed_demand_scale: chex.Array | None = None,
+        solver_state: object | None = None,
         *,
         num_iterations: int = 10,
         convergence_tolerance: float = 1.0e-5,
@@ -213,19 +231,20 @@ class TransmissionNetworkCore:
         p_inj = p_inj.at[self.connection_bus_index].add(
             -feeder_p_mw / self.base_mva
         )
-        voltage_batch, angle_batch, residual_history = self.solver.solve_batch(
-            p_inj[jnp.newaxis, :],
-            q_inj[jnp.newaxis, :],
-            num_iterations=num_iterations,
-            use_vmap=True,
-            convergence_tolerance=convergence_tolerance,
+        voltage, angle, residual_history, solver_state = (
+            self.solver.solve_with_state(
+                p_inj,
+                q_inj,
+                solver_state,
+                num_iterations=num_iterations,
+                convergence_tolerance=convergence_tolerance,
+            )
         )
-        voltage = voltage_batch[0]
-        angle = angle_batch[0]
         return TransmissionSolve(
             bus_voltage_pu=voltage.astype(jnp.float32),
             bus_angle_rad=angle.astype(jnp.float32),
             line_flow_MVA=self._branch_mva(voltage, angle),
-            residual=jnp.asarray(residual_history[0, -1], dtype=jnp.float32),
+            residual=jnp.asarray(residual_history[-1], dtype=jnp.float32),
             iterations=jnp.asarray(num_iterations, dtype=jnp.int32),
+            solver_state=solver_state,
         )

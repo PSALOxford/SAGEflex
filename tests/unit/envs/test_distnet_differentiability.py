@@ -125,6 +125,69 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
     )
 
 
+def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
+    """Protect the alternative Y-only representation and its root VJP."""
+    common_arguments = {
+        "network_name": "ieee13",
+        "num_meters": 1,
+        "seed": 42,
+        "v_min": 0.90,
+        "v_max": 1.10,
+        "i_limit": 300.0,
+        "episode_length": 1,
+        "feeder_base_load_scale": 0.2,
+        "meter_to_bus": [None],
+        "distribution_derivative": "implicit",
+    }
+    explicit_network = DistributionNetwork.create(**common_arguments)
+    implicit_y_network = DistributionNetwork.create(
+        **common_arguments,
+        distribution_power_flow="implicit_zbus",
+        distribution_linear_solver="native_gmres",
+    )
+    state = explicit_network.initial_state()
+
+    def objective(network, active_power_kW):
+        active_power = jnp.reshape(active_power_kW, (1,)).astype(jnp.float32)
+        network_step = network.step(
+            state,
+            active_power,
+            jnp.float32(0.2) * active_power,
+        )
+        value = network_step.substation_p_kW + jnp.float32(100.0) * jnp.mean(
+            network_step.measurements.bus_voltage_pu
+        )
+        return value, network_step.status.converged
+
+    operating_point = jnp.float32(25.0)
+    explicit_value, explicit_converged = objective(
+        explicit_network,
+        operating_point,
+    )
+    implicit_y_value, implicit_y_converged = objective(
+        implicit_y_network,
+        operating_point,
+    )
+    explicit_gradient = jax.grad(
+        lambda power: objective(explicit_network, power)[0]
+    )(operating_point)
+    implicit_y_gradient = jax.grad(
+        lambda power: objective(implicit_y_network, power)[0]
+    )(operating_point)
+
+    assert bool(explicit_converged)
+    assert bool(implicit_y_converged)
+    assert implicit_y_network.feeder.pf_model.Z_jax is None
+    assert not hasattr(implicit_y_network.feeder.pf_model, "Z")
+    np.testing.assert_allclose(implicit_y_value, explicit_value, rtol=2.0e-5)
+    np.testing.assert_allclose(
+        implicit_y_gradient,
+        explicit_gradient,
+        rtol=2.0e-4,
+        atol=2.0e-5,
+    )
+
+
 def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
     """Protect the certified public action-to-TimeStep derivative path."""
     agent_configs = [
