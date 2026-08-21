@@ -425,7 +425,6 @@ def _sageflex_config(
     return replace(
         base_config,
         agent_configs=agent_configs,
-        num_agents=len(agent_configs),
         environment_options=environment_options,
         constraint_penalties=build_benchmark_constraint_penalties(
             base_config.constraint_penalties,

@@ -528,7 +528,6 @@ def _sageflex_config(
     return replace(
         base_config,
         agent_configs=agent_configs,
-        num_agents=len(agent_configs),
         num_parallel_envs=n_envs,
         training_updates=n_updates,
         steps_per_environment_per_update=n_steps,
