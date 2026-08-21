@@ -32,9 +32,16 @@ sageflex = "sageflex.cli:main"
 
 [project.optional-dependencies]
 cuda12 = ["jax[cuda12]==0.11.*"]
+cuda13-spineax = [
+    "jax[cuda13]==0.11.*",
+    "spineax==0.0.5",
+]
 tpu = ["jax[tpu]==0.11.*"]
 tracking = ["wandb>=0.22.1"]
-benchmarks = ["gymnasium>=1.2.1"]
+benchmarks = [
+    "gymnasium>=1.2.1",
+    "pypower>=5.1.19,<6",
+]
 
 [build-system]
 requires = ["uv_build>=0.8.19,<0.9.0"]
@@ -102,6 +109,8 @@ include = [
     "src/sageflex/experiments/example_fleets.py",
     "src/sageflex/experiments/provenance.py",
     "src/sageflex/jaxmarl_util/spaces.py",
+    "src/sageflex/numerics/implicit.py",
+    "src/sageflex/numerics/linear_solvers.py",
     "src/sageflex/networks/precision.py",
     "src/sageflex/tools/data_terminal.py",
     "src/sageflex/utils/time.py",
