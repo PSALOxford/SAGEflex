@@ -15,11 +15,8 @@ from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
-from .tools.differentiability import hems_differentiability_signature
 from .tools.hems import copper_plate_constraint_scale, resolve_hems_parameters
-from .tools.logic import (
-    DEFAULT_ENV_LOGIC,
-    EnvLogic,
+from .tools.transition import (
     NetworkOutput,
     NetworkStateUpdate,
 )
@@ -40,7 +37,7 @@ class EnvironmentParameters:
     capacity_scale: float | None = 1.0
     substation_import_limit: float = 10.0
     substation_export_limit: float = 8.0
-    solver_failure_penalty: float = 1.0
+    solver_failure_penalty: float = 0.0
 
 
 class HEMS(GridEnv):
@@ -84,7 +81,6 @@ class HEMS(GridEnv):
         action_type: str = "continuous",
         discrete_action_bins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
-        env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network: NetworkBlock | None = None,
     ):
         """Build the grouped-agent HEMS variant."""
@@ -99,12 +95,7 @@ class HEMS(GridEnv):
             action_type=action_type,
             discrete_action_bins=discrete_action_bins,
             episode_provider=episode_provider,
-            env_logic=env_logic,
             network=network,
-        )
-        self.differentiability_signature = hems_differentiability_signature(
-            self,
-            expected_environment_type=HEMS,
         )
 
     def build_network(
@@ -117,14 +108,13 @@ class HEMS(GridEnv):
         environment_parameters: EnvironmentParameters,
         network: NetworkBlock | None,
     ) -> None:
-        """Build the copper plate and its two explicit global constraints."""
+        """Build the copper plate and its substation constraint."""
         from .networks.copper_plate import CopperPlateNetwork
 
         del network_name, network_seed, hours, dt
-        self.global_constraint_names = ["substation", "network_failure"]
+        self.global_constraint_names = ["substation"]
         self.global_constraint_raw_names = {
             "substation": "substation_kW",
-            "network_failure": "network_failure_flag",
         }
         if network is None:
             network = CopperPlateNetwork.create(
@@ -165,9 +155,6 @@ class HEMS(GridEnv):
         ).astype(jnp.float32)
         normalisation = self.substation_constraint_normalisation
         converged = network_step.status.converged
-        failure_violation, failure_margin = self._solver_failure_constraint(
-            converged
-        )
         dtype = jnp.float32
         v_const = jnp.asarray(1.0, dtype=dtype)
         return NetworkOutput(
@@ -189,25 +176,20 @@ class HEMS(GridEnv):
                 "substation": jnp.asarray(
                     raw_violation / normalisation, dtype=dtype
                 ),
-                "network_failure": failure_violation,
             },
             raw_constraints={
                 "substation_kW": jnp.asarray(raw_violation, dtype=dtype),
-                "network_failure_flag": failure_violation,
             },
             normalised_constraint_margins={
                 "substation": jnp.asarray(
                     raw_margin / normalisation, dtype=dtype
                 ),
-                "network_failure": failure_margin,
             },
             raw_constraint_margins={
                 "substation_kW": jnp.asarray(raw_margin, dtype=dtype),
-                "network_failure_flag": failure_margin,
             },
             constraint_applicability={
                 "substation": converged,
-                "network_failure": jnp.asarray(True, dtype=jnp.bool_),
             },
             telemetry={},
         )

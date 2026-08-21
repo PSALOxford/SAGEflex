@@ -47,7 +47,7 @@ class TransmissionEnvironmentParameters(Protocol):
     """Parameter fields required by coupled-network construction checks."""
 
     feeder_base_load_scale: float
-    distribution_pf_mode: str
+    distribution_derivative: str
     transmission_v_min: float
     transmission_v_max: float
     transmission_line_mva_limit: float | None

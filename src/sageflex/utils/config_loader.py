@@ -10,7 +10,7 @@ from pathlib import Path
 import sys
 from typing import Any, TypeVar
 
-from sageflex.algorithms.catalog import resolve_algorithm_definition
+from sageflex.algorithms.api import require_algorithm_definition
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.data.profile_manifest import require_data_subpath
 from sageflex.envs.tools.construction import require_environment_class
@@ -20,7 +20,7 @@ ConfigT = TypeVar("ConfigT")
 
 def _load_config_source(
     config_path: str,
-) -> tuple[dict[str, Any], Any | None]:
+) -> dict[str, Any]:
     path = Path(config_path).resolve()
     local_source = path.parent / "local_source"
     import_root = local_source if local_source.is_dir() else path.parent
@@ -41,11 +41,12 @@ def _load_config_source(
             )
         config_module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(config_module)
-        return dict(config_module.config), getattr(
-            config_module,
-            "algorithm_definition",
-            None,
-        )
+        if hasattr(config_module, "algorithm_definition"):
+            raise ValueError(
+                "Module-level algorithm_definition was removed. Put the "
+                "AlgorithmDefinition directly in config['algorithm']."
+            )
+        return dict(config_module.config)
     finally:
         sys.path.pop(0)
         sys.dont_write_bytecode = previous_dont_write_bytecode
@@ -56,8 +57,7 @@ def _load_config_source(
 
 def _load_raw_config(config_path: str) -> dict[str, Any]:
     """Load only the serializable config mapping for tooling and sweeps."""
-    raw_config, _ = _load_config_source(config_path)
-    return raw_config
+    return _load_config_source(config_path)
 
 
 def _local_source_module_names(local_source: Path) -> tuple[str, ...]:
@@ -78,12 +78,11 @@ def _populate_dataclass(
     raw_config: dict[str, Any],
     *,
     config_source_path: str | None = None,
-    project_algorithm_definition: Any | None = None,
 ) -> ConfigT:
     field_names = {
         field.name
         for field in fields(config_class)
-        if field.init and field.metadata.get("artifact", True)
+        if field.init and field.name != "config_source_path"
     }
     if "episode_length" in raw_config:
         raise ValueError(
@@ -101,6 +100,11 @@ def _populate_dataclass(
             "config.steps_per_environment_per_update; use only the explicit "
             "per-environment, per-update field."
         )
+    if "constraint_mode" in raw_config:
+        raise ValueError(
+            "config.constraint_mode is derived from config.algorithm; remove "
+            "it from the config file."
+        )
     unknown_fields = sorted(set(raw_config) - field_names)
     if unknown_fields:
         raise ValueError(f"Unknown config fields: {unknown_fields}")
@@ -117,9 +121,7 @@ def _populate_dataclass(
             "Config files must declare top-level hours and dt; missing="
             f"{missing_horizon}. episode_length is derived as hours / dt."
         )
-    algorithm_definition = resolve_algorithm_definition(
-        raw_config.get("algorithm"), project_algorithm_definition
-    )
+    algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
     if not issubclass(algorithm_definition.config_class, BaseTrainingConfig):
         raise TypeError(
             "AlgorithmDefinition.config_class must inherit BaseTrainingConfig."
@@ -130,30 +132,20 @@ def _populate_dataclass(
             f"{config_class.__name__} != "
             f"{algorithm_definition.config_class.__name__}."
         )
-    constraint_mode = algorithm_definition.capabilities.constraint_mode
-    if "constraint_mode" in raw_config:
-        raise ValueError(
-            "config.constraint_mode is derived from config.algorithm; remove "
-            "it from the config file."
-        )
-    if constraint_mode not in (None, "soft", "hard"):
-        raise ValueError(
-            f"algorithm {algorithm_definition.name!r} declares invalid "
-            "constraint_mode="
-            f"{constraint_mode!r}."
-        )
-    values = deepcopy(raw_config)
-    values["constraint_mode"] = constraint_mode
+    values = deepcopy({
+        name: value
+        for name, value in raw_config.items()
+        if name != "algorithm"
+    })
+    values["algorithm"] = algorithm_definition
     agent_configs = values.get("agent_configs")
     if agent_configs is None:
         raise ValueError("config.agent_configs must be provided in the config file.")
     if not isinstance(agent_configs, list) or not agent_configs:
         raise ValueError("config.agent_configs must be a non-empty list.")
-    values["num_agents"] = len(agent_configs)
     config = config_class(
         **values,
         config_source_path=config_source_path,
-        algorithm_definition=project_algorithm_definition,
     )
 
     require_environment_class(config)
@@ -172,11 +164,11 @@ def _populate_dataclass(
             f"environment_options entries: {horizon_overrides}."
         )
     if (
-        algorithm_definition.capabilities.requires_full_episode_updates
+        algorithm_definition.requires_complete_episodes
         and config.steps_per_environment_per_update != config.episode_length
     ):
         raise ValueError(
-            f"Algorithm {config.algorithm!r} requires "
+            f"Algorithm {config.algorithm_name!r} requires "
             "steps_per_environment_per_update == episode_length: each update "
             "fresh-resets its scenario, and published training metrics "
             "represent complete episodes."
@@ -260,12 +252,8 @@ def _populate_dataclass(
             "config.selection_strategy='final' requires empty "
             "config.validation_seeds."
         )
-    if constraint_mode is not None:
-        if config.constraint_mode != constraint_mode:
-            raise ValueError(
-                f"algorithm {config.algorithm!r} requires constraint_mode="
-                f"{constraint_mode!r}."
-            )
+    constraint_mode = algorithm_definition.constraint_mode
+    if constraint_mode in ("soft", "hard"):
         if config.constraint_mode == "soft":
             if config.feasibility_tolerance is not None:
                 raise ValueError(
@@ -286,10 +274,6 @@ def _populate_dataclass(
                     "Hard-constrained RL requires a finite non-negative "
                     "feasibility_tolerance."
                 )
-    elif config.constraint_mode is not None or config.feasibility_tolerance is not None:
-        raise ValueError(
-            f"algorithm {config.algorithm!r} does not use an RL constraint mode."
-        )
     if not isinstance(config.runs_directory, str) or not config.runs_directory:
         raise ValueError("config.runs_directory must be a non-empty string.")
     if config.run_name is not None and (
@@ -322,14 +306,10 @@ def _populate_dataclass(
 
 def load_config(config_path: str) -> Any:
     config_source_path = str(Path(config_path).resolve())
-    raw_config, project_algorithm_definition = _load_config_source(config_source_path)
-    algorithm_definition = resolve_algorithm_definition(
-        raw_config.get("algorithm"),
-        project_algorithm_definition,
-    )
+    raw_config = _load_config_source(config_source_path)
+    algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
     return _populate_dataclass(
         algorithm_definition.config_class,
         raw_config,
         config_source_path=config_source_path,
-        project_algorithm_definition=project_algorithm_definition,
     )

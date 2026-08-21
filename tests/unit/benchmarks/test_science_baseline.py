@@ -144,7 +144,7 @@ def _network_kpis(
 
 
 def _aggregate(cost: float, observation_count: int) -> dict[str, Any]:
-    network_failure, solver = _network_kpis(observation_count)
+    _, solver = _network_kpis(observation_count)
     return {
         "episode_return_mean": -cost,
         "economic_cost_total": 2.0 * cost,
@@ -164,13 +164,20 @@ def _aggregate(cost: float, observation_count: int) -> dict[str, Any]:
                 "violation_events": 0,
             }
         },
-        "global_constraints": {"network_failure": network_failure},
+        "global_constraints": {
+            "substation": {
+                "applicable_events": observation_count,
+                "frequency": 0.0,
+                "mean_episode_magnitude": 0.0,
+                "violation_events": 0,
+            }
+        },
         "solvers": {"network": solver},
     }
 
 
 def _episode(cost: float, source_block_id: int, episode_index: int) -> dict[str, Any]:
-    network_failure, solver = _network_kpis(96, episode=True)
+    _, solver = _network_kpis(96, episode=True)
     return {
         "evaluation_seed": 314159,
         "episode_index": episode_index,
@@ -192,7 +199,14 @@ def _episode(cost: float, source_block_id: int, episode_index: int) -> dict[str,
                 "violation_events": 0,
             }
         },
-        "global_constraints": {"network_failure": network_failure},
+        "global_constraints": {
+            "substation": {
+                "applicable_events": 96,
+                "frequency": 0.0,
+                "cumulative_magnitude": 0.0,
+                "violation_events": 0,
+            }
+        },
         "solvers": {"network": solver},
     }
 
@@ -692,7 +706,7 @@ def test_science_configs_declare_practical_pilot_intent(
         "differentiability": differentiability,
     }
     assert config.environment is ENVIRONMENT_CLASSES[environment_id]
-    assert config.algorithm == algorithm
+    assert config.algorithm.name == algorithm
     assert config.learning_rate == learning_rate
     assert config.training_episode_order_seed == 20260801
     assert config.validation_fraction == 0.25
@@ -702,7 +716,7 @@ def test_science_configs_declare_practical_pilot_intent(
     if environment_id == "trans_distnet":
         environment_parameters = config.environment_options["environment_parameters"]
         assert environment_parameters.feeder_base_load_scale == 0.2
-        assert environment_parameters.distribution_pf_mode == "forward"
+        assert environment_parameters.distribution_derivative == "implicit"
 
 
 @pytest.mark.parametrize(("_baseline_id", "filename", "_env", "_algorithm", "learning_rate", "_diff"), BASELINE_CASES)
@@ -800,8 +814,10 @@ def test_exporter_preserves_raw_seed_rows_and_population_statistics(
         for row in document["rows"]
     )
     assert all("soc_step" in row["agent_constraints"] for row in document["rows"])
+    assert all("substation" in row["global_constraints"] for row in document["rows"])
     assert all(
-        "network_failure" in row["global_constraints"] for row in document["rows"]
+        "network_failure" not in row["global_constraints"]
+        for row in document["rows"]
     )
     for run in bundle.glob("final_runs/*"):
         assert RunBundle.open(run).identity.fingerprint in {
@@ -1013,12 +1029,17 @@ def test_exporter_rejects_mixed_datasets_and_splits(tmp_path):
 def test_exporter_rejects_any_network_failure(tmp_path):
     bundle = _make_sweep_bundle(tmp_path)
     evaluation = bundle / "final_runs" / "final-candidate-0000-pilot-seed-3" / "evaluation.json"
-    _mutate_json(
-        evaluation,
-        lambda document: document["aggregate"]["global_constraints"][
+
+    def add_legacy_network_failure(document):
+        network_failure, _ = _network_kpis(
+            document["aggregate"]["step_count"]
+        )
+        network_failure["violation_events"] = 1
+        document["aggregate"]["global_constraints"][
             "network_failure"
-        ].update(violation_events=1),
-    )
+        ] = network_failure
+
+    _mutate_json(evaluation, add_legacy_network_failure)
 
     with pytest.raises(ValueError, match="contains a network failure"):
         _export(bundle)

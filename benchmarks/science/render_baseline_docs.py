@@ -221,7 +221,10 @@ def _constraint_peak(constraints: dict[str, dict[str, Any]]) -> str:
 
 def _reliability(rows: list[dict[str, Any]]) -> str:
     network_failures = sum(
-        row["global_constraints"]["network_failure"]["violation_events"]
+        row["global_constraints"].get(
+            "network_failure",
+            {"violation_events": row["solvers"]["network"]["failure_count"]},
+        )["violation_events"]
         for row in rows
     )
     # `network` is the authoritative aggregate; component entries are details.
@@ -367,8 +370,10 @@ def render(records: list[tuple[Path, str, dict[str, Any]]]) -> str:
                 "fleet does not inherit that certificate. The distribution record "
                 "remains pending at its pinned source commit; the later "
                 "`distnet-implicit/action-v1` certificate does not apply "
-                "retroactively. Coupled transmission-distribution differentiability "
-                "remains pending."
+                "retroactively. The coupled record likewise remains pending at "
+                "its pinned source commit; the later "
+                "`trans-distnet-implicit/action-v1` certificate does not apply "
+                "retroactively."
             ),
             "",
             "## Exact replay commands",

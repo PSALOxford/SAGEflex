@@ -369,7 +369,6 @@ def _verify_run_compatibility(
         environment_document(
             runtime.environment_metadata,
             runtime.environment,
-            runtime.resolved.algorithm_definition.capabilities,
         ),
         shape_document(
             runtime.environment_metadata,

@@ -101,36 +101,42 @@ def _real_to_complex_primal(real_vector):
     return real_vector[:vector_length] + 1j * real_vector[vector_length:]
 
 
-# --- Real-valued identity with an implicit custom gradient ---
+# --- Attach a real-valued implicit VJP to the solved voltage ---
 
 @custom_vjp
-def _inject_implicit_gradient_real(
+def _attach_implicit_vjp(
     v_star_real,
     Z,
     v0,
     S_PQ_wye,
     S_PQ_del,
+    is_forward_converged,
 ):
     """
-    Return the converged real-imaginary voltage vector unchanged.
+    Return the solved voltage unchanged and attach an implicit backward rule.
 
-    The backward pass applies the fixed-point theorem in an explicitly real
-    coordinate system. This avoids relying on JAX's conjugated complex
-    cotangent representation for the non-holomorphic load-flow map.
+    The custom forward rule carries ``is_forward_converged`` to the backward
+    rule. The backward rule then applies the fixed-point theorem in real
+    coordinates and rejects gradients from a failed forward solve.
     """
     return v_star_real
 
-def _inject_implicit_gradient_real_fwd(
+def _attach_implicit_vjp_fwd(
     v_star_real,
     Z,
     v0,
     S_PQ_wye,
     S_PQ_del,
+    is_forward_converged,
 ):
-    return v_star_real, (v_star_real, Z, v0, S_PQ_wye, S_PQ_del)
+    return v_star_real, (
+        v_star_real, Z, v0, S_PQ_wye, S_PQ_del, is_forward_converged
+    )
 
-def _inject_implicit_gradient_real_bwd(res, output_cotangent):
-    v_star_real, Z, v0, S_PQ_wye, S_PQ_del = res
+def _attach_implicit_vjp_bwd(res, output_cotangent):
+    (
+        v_star_real, Z, v0, S_PQ_wye, S_PQ_del, is_forward_converged
+    ) = res
 
     def fixed_point_real(voltage_real):
         voltage = _real_to_complex_primal(voltage_real)
@@ -165,9 +171,12 @@ def _inject_implicit_gradient_real_bwd(res, output_cotangent):
     )
     residual_scale = jnp.maximum(jnp.linalg.norm(output_cotangent), 1.0)
     adjoint_is_valid = jnp.logical_and(
-        jnp.all(jnp.isfinite(lambda_real)),
-        jnp.linalg.norm(adjoint_residual)
-        <= _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE * residual_scale,
+        is_forward_converged,
+        jnp.logical_and(
+            jnp.all(jnp.isfinite(lambda_real)),
+            jnp.linalg.norm(adjoint_residual)
+            <= _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE * residual_scale,
+        ),
     )
     # A failed adjoint must remain observable to callers. Gradient-based
     # learners may count and exclude invalid samples, but the solver itself
@@ -197,11 +206,11 @@ def _inject_implicit_gradient_real_bwd(res, output_cotangent):
     )
     d_S_wye, d_S_del = vjp_fun_inputs(lambda_real)
 
-    return (None, None, None, d_S_wye, d_S_del)
+    return (None, None, None, d_S_wye, d_S_del, None)
 
-_inject_implicit_gradient_real.defvjp(
-    _inject_implicit_gradient_real_fwd,
-    _inject_implicit_gradient_real_bwd,
+_attach_implicit_vjp.defvjp(
+    _attach_implicit_vjp_fwd,
+    _attach_implicit_vjp_bwd,
 )
 
 # ==============================================================================
@@ -434,7 +443,7 @@ def _zbus_pf_imp_core(
     """
     Implicit Differentiation version of Z-Bus PF.
     Runs forward pass (Adaptive while_loop), stops gradient on INPUTS to allow while_loop, 
-    injects implicit gradient, and reconstructs outputs.
+    attaches the implicit VJP, and reconstructs outputs.
     """
     # 1. Run Original Solver (Black Box Forward Pass)
     # CRITICAL OPTIMIZATION: Stop gradients on INPUTS passed to the solver.
@@ -462,23 +471,24 @@ def _zbus_pf_imp_core(
     
     # 2. Prepare Constants for Jacobian
     v0 = jnp.matmul(-Z, jnp.matmul(Yns, vs_pattern))
+    is_forward_converged = (
+        jnp.isfinite(dv_final)
+        & jnp.isfinite(di_final)
+        & (dv_final <= tol_v)
+        & (di_final <= tol_i)
+    )
     
-    # 3. Detach and Reattach Gradient
-    # Extract Non-Slack Voltages
-    v_ns_original = v_total_flat_original[3:]
-    
-    # Although inputs were detached, the output is technically detached too. 
-    # But for clarity and explicit correctness for `_inject_implicit_gradient` contract:
-    v_ns_fixed = v_ns_original # Already no-grad
-    
+    # 3. Attach the implicit VJP to the solved non-slack voltage.
+    solved_voltage = v_total_flat_original[3:]
     # Attach the implicit gradient through an explicitly real identity. The
     # returned complex voltage is value-wise identical to the converged solve.
-    v_ns_imp_real = _inject_implicit_gradient_real(
-        _complex_primal_to_real(v_ns_fixed),
+    v_ns_imp_real = _attach_implicit_vjp(
+        _complex_primal_to_real(solved_voltage),
         Z,
         v0,
         S_PQ_wye,
         S_PQ_del,
+        is_forward_converged,
     )
     v_ns_imp = _real_to_complex_primal(v_ns_imp_real)
     
@@ -522,7 +532,7 @@ class Network_3ph_jax(Network_3ph):
         self.tol_v = 1e-3 # this is generally enough because the unit is in V and A
         self.tol_i = 1e-3
         self.anderson_history = 8
-        self.diff_method = "implicit_bicgstab"
+        self.diff_method = "implicit"
         
         self.setup_network_ieee13()
         if network_name == 'ieee13':
@@ -701,7 +711,7 @@ class Network_3ph_jax(Network_3ph):
         Runs differentiable power flow.
         
         Args:
-            method: ``"implicit_bicgstab"`` or ``"direct_unfold"``.
+            method: ``"implicit"`` or ``"unrolled"``.
                     If None, uses self.diff_method.
         """
         # Ensure inputs are present (handling optional arguments if needed)
@@ -711,16 +721,16 @@ class Network_3ph_jax(Network_3ph):
         if method is None:
             method = self.diff_method
             
-        if method == "implicit_bicgstab":
+        if method == "implicit":
             # Call the compiled implicitly differentiated function
             return self.fast_pf_imp(S_PQ_wye, S_PQ_del)
-        elif method == "direct_unfold":
+        elif method == "unrolled":
              # Call the compiled directly unrolled function
             return self.fast_pf_dscan(S_PQ_wye, S_PQ_del)
         else:
             raise ValueError(
                 f"Unknown method details: {method}. Use "
-                "'implicit_bicgstab' or 'direct_unfold'."
+                "'implicit' or 'unrolled'."
             )
 
 

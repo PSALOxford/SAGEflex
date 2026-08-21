@@ -17,7 +17,6 @@ from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
-from .tools.differentiability import distnet_differentiability_signature
 from .tools.feeder import (
     require_distribution_network,
     resolve_distribution_parameters,
@@ -25,9 +24,7 @@ from .tools.feeder import (
     voltage_constraint_scale,
 )
 from .grid_env import GridEnv, State
-from .tools.logic import (
-    DEFAULT_ENV_LOGIC,
-    EnvLogic,
+from .tools.transition import (
     NetworkOutput,
     NetworkStateUpdate,
 )
@@ -45,12 +42,12 @@ class EnvironmentParameters:
     v_min: float = 0.95  # pu; built-in lower voltage bound
     v_max: float = 1.05  # pu; built-in upper voltage bound
     feeder_base_load_scale: float = 0.2  # multiplier on fixed feeder injections
-    distribution_pf_mode: str = struct.field(
+    distribution_derivative: str = struct.field(
         pytree_node=False,
-        default="forward",
+        default="implicit",
     )
     capacity_scale: float | None = None  # multiplier on controllable devices
-    solver_failure_penalty: float = 1.0
+    solver_failure_penalty: float = 0.0
 
 
 class DistNetEnv(GridEnv):
@@ -82,7 +79,6 @@ class DistNetEnv(GridEnv):
         action_type: str = "continuous",
         discrete_action_bins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
-        env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network: NetworkBlock | None = None,
     ):
         """Build the grouped device layout, typed batches, and feeder."""
@@ -97,12 +93,7 @@ class DistNetEnv(GridEnv):
             action_type=action_type,
             discrete_action_bins=discrete_action_bins,
             episode_provider=episode_provider,
-            env_logic=env_logic,
             network=network,
-        )
-        self.differentiability_signature = distnet_differentiability_signature(
-            self,
-            expected_environment_type=DistNetEnv,
         )
 
     def _resolve_environment_parameters(
@@ -124,13 +115,12 @@ class DistNetEnv(GridEnv):
         environment_parameters: EnvironmentParameters,
         network: NetworkBlock | None,
     ) -> None:
-        """Build the feeder and its voltage/failure constraints."""
+        """Build the feeder and its voltage constraint."""
         from .networks.distribution import DistributionNetwork
 
-        self.global_constraint_names = ["voltage", "network_failure"]
+        self.global_constraint_names = ["voltage"]
         self.global_constraint_raw_names = {
             "voltage": "voltage_pu",
-            "network_failure": "network_failure_flag",
         }
         if network is None:
             network = DistributionNetwork.create(
@@ -143,7 +133,9 @@ class DistNetEnv(GridEnv):
                 episode_length=int(round(hours / dt)),
                 feeder_base_load_scale=environment_parameters.feeder_base_load_scale,
                 meter_to_bus=self._meter_bus_assignments(),
-                distribution_pf_mode=environment_parameters.distribution_pf_mode,
+                distribution_derivative=(
+                    environment_parameters.distribution_derivative
+                ),
             )
         feeder = require_distribution_network(network, environment_parameters)
         self.set_network(feeder)
@@ -194,9 +186,6 @@ class DistNetEnv(GridEnv):
         )
 
         converged = feeder.network_step.status.converged
-        failure_violation, failure_margin = self._solver_failure_constraint(
-            converged
-        )
         voltage_scale = self.distribution_voltage_normalisation
 
         return NetworkOutput(
@@ -205,23 +194,18 @@ class DistNetEnv(GridEnv):
             voltage_observation=voltage_observation,
             normalised_constraints={
                 "voltage": (voltage_violation / voltage_scale).astype(dtype),
-                "network_failure": failure_violation,
             },
             raw_constraints={
                 "voltage_pu": voltage_violation.astype(dtype),
-                "network_failure_flag": failure_violation,
             },
             normalised_constraint_margins={
                 "voltage": (voltage_margin / voltage_scale).astype(dtype),
-                "network_failure": failure_margin,
             },
             raw_constraint_margins={
                 "voltage_pu": voltage_margin.astype(dtype),
-                "network_failure_flag": failure_margin,
             },
             constraint_applicability={
                 "voltage": converged,
-                "network_failure": jnp.asarray(True, dtype=jnp.bool_),
             },
             telemetry={},
         )

@@ -1,12 +1,13 @@
 """Complete 500-update primal-dual MAPPO experiment for HEMS."""
 
+from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
 from mappo_500 import config as mappo_config
 
 
 config = {
     "data_path": "hems",
     **mappo_config,
-    "algorithm": "prdl-mappo",
+    "algorithm": PRDL_MAPPO_DEFINITION,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {
         # Required: create and verify this package before training.
@@ -28,7 +29,6 @@ config = {
         "temp_end": 150.0,
         "gen_ramp": 0.0,
         "substation": 150.0,
-        "network_failure": 0.0,
     },
     # 20 dual updates x 25 policy updates = 500 policy updates.
     "dual_updates": 20,

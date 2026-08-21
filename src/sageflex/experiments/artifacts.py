@@ -283,7 +283,6 @@ def environment_metadata_document(metadata: EnvironmentMetadata) -> dict[str, An
         ],
         "agent_constraint_names": list(metadata.agent_constraint_names),
         "global_constraint_names": list(metadata.global_constraint_names),
-        "differentiability": asdict(metadata.differentiability),
     }
 
 

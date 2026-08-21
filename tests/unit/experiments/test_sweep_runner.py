@@ -99,12 +99,10 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
     algorithm_source.write_text(
         "from dataclasses import dataclass\n"
         "from sageflex.algorithms import AlgorithmDefinition\n"
-        "from sageflex.algorithms.ippo import (\n"
-        "    IPPO_CAPABILITIES, TrainingConfig as IPPOConfig,\n"
-        ")\n\n"
+        "from sageflex.algorithms.ippo import TrainingConfig as IPPOConfig\n\n"
         "@dataclass(frozen=True)\n"
         "class ProjectConfig(IPPOConfig):\n"
-        "    algorithm: str = 'project_ippo'\n\n"
+        "    pass\n\n"
         "def build(config, env):\n"
         "    raise NotImplementedError\n\n"
         "def load_policy(artifact, metadata):\n"
@@ -114,20 +112,22 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
         "DEFINITION = AlgorithmDefinition(\n"
         "    name='project_ippo',\n"
         "    config_class=ProjectConfig,\n"
-        "    capabilities=IPPO_CAPABILITIES,\n"
         "    build_learner=build,\n"
         "    load_policy=load_policy,\n"
         "    decode_policy_config=decode_policy_config,\n"
+        "    constraint_mode='soft',\n"
         ")\n",
         encoding="utf-8",
     )
     base_config = project_directory / "experiment.py"
     base_config.write_text(
-        "from algorithm import DEFINITION\n\n"
-        "algorithm_definition = DEFINITION\n\n"
-        + BASE_CONFIG.read_text(encoding="utf-8").replace(
-            'algorithm="ippo"', 'algorithm="project_ippo"', 1
-        ),
+        BASE_CONFIG.read_text(encoding="utf-8")
+        .replace(
+            "from sageflex.algorithms.ippo import IPPO_DEFINITION",
+            "from algorithm import DEFINITION",
+            1,
+        )
+        .replace("algorithm=IPPO_DEFINITION", "algorithm=DEFINITION", 1),
         encoding="utf-8",
     )
 
@@ -143,8 +143,8 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
     copied_source = generated_path.parent / "local_source" / "algorithm.py"
     assert copied_source.read_bytes() == algorithm_source.read_bytes()
     generated_config = load_config(str(generated_path))
-    assert generated_config.algorithm == "project_ippo"
-    assert generated_config.algorithm_definition.name == "project_ippo"
+    assert generated_config.algorithm.name == "project_ippo"
+    assert generated_config.algorithm_name == "project_ippo"
 
 
 @pytest.mark.parametrize("symlink_kind", ("parent", "file"))

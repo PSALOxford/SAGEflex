@@ -10,6 +10,8 @@ from sageflex.utils.config_loader import (
     load_config,
 )
 from sageflex.algorithms.ippo import (
+    IPPO_DEFINITION,
+    PRDL_IPPO_DEFINITION,
     PrimalDualTrainingConfig,
     TrainingConfig as IPPOTrainingConfig,
 )
@@ -23,7 +25,7 @@ def _write_config(tmp_path: Path, body: str) -> Path:
     return p
 
 
-def _valid_raw_config(algorithm: str = "ippo") -> dict:
+def _valid_raw_config(algorithm=IPPO_DEFINITION) -> dict:
     config = {
         "data_path": "test",
         "algorithm": algorithm,
@@ -51,9 +53,9 @@ def _valid_raw_config(algorithm: str = "ippo") -> dict:
             "assignment_seed": 42,
         },
     }
-    if algorithm in {"ippo", "prdl-ippo"}:
+    if algorithm.name in {"ippo", "prdl-ippo"}:
         config["steps_per_environment_per_update"] = 4
-    if algorithm == "prdl-ippo":
+    if algorithm.name == "prdl-ippo":
         config["feasibility_tolerance"] = 1e-3
     return config
 
@@ -63,7 +65,7 @@ def test_constraint_mode_is_derived_from_algorithm():
         IPPOTrainingConfig, _valid_raw_config()
     ).constraint_mode == "soft"
     assert _populate_dataclass(
-        PrimalDualTrainingConfig, _valid_raw_config("prdl-ippo")
+        PrimalDualTrainingConfig, _valid_raw_config(PRDL_IPPO_DEFINITION)
     ).constraint_mode == "hard"
 
 
@@ -83,7 +85,7 @@ def test_data_path_is_only_a_repository_data_subpath():
 
 
 def test_hard_constraint_mode_rejects_fixed_penalties():
-    hard = _valid_raw_config("prdl-ippo")
+    hard = _valid_raw_config(PRDL_IPPO_DEFINITION)
     hard["constraint_penalties"] = {"soc_step": 1.0}
 
     with pytest.raises(ValueError, match="does not use constraint_penalties"):
@@ -103,10 +105,22 @@ def _write_config_dict(tmp_path: Path, config: dict) -> Path:
     environment_class = serializable.pop("environment", None)
     if environment_class is not HEMS:
         raise ValueError("This config fixture supports only the built-in HEMS class.")
+    algorithm = serializable.pop("algorithm")
+    definitions = {
+        "ippo": "IPPO_DEFINITION",
+        "prdl-ippo": "PRDL_IPPO_DEFINITION",
+    }
+    definition_name = definitions.get(getattr(algorithm, "name", None))
+    if definition_name is None:
+        raise ValueError("This fixture supports the two built-in IPPO definitions.")
     return _write_config(
         tmp_path,
+        "from sageflex.algorithms.ippo import (\n"
+        "    IPPO_DEFINITION, PRDL_IPPO_DEFINITION,\n"
+        ")\n"
         "from sageflex.envs import HEMS\n\n"
         f"config = {serializable!r}\n"
+        f"config['algorithm'] = {definition_name}\n"
         "config['environment'] = HEMS\n",
     )
 
@@ -117,10 +131,12 @@ def _write_config_dict(tmp_path: Path, config: dict) -> Path:
 
 def test_load_raw_config_returns_config_dict(tmp_path):
     cfg = _write_config(tmp_path, """
-        config = {"algorithm": "ippo", "seed": 7}
+        from sageflex.algorithms.ippo import IPPO_DEFINITION
+
+        config = {"algorithm": IPPO_DEFINITION, "seed": 7}
     """)
     raw = _load_raw_config(str(cfg))
-    assert raw["algorithm"] == "ippo"
+    assert raw["algorithm"] is IPPO_DEFINITION
     assert raw["seed"] == 7
 
 
@@ -139,12 +155,15 @@ def test_load_config_selects_one_config_local_environment_file(tmp_path):
     )
     raw = _valid_raw_config()
     raw.pop("environment")
+    raw.pop("algorithm")
     config_path = _write_config(
         tmp_path,
         f"""
+        from sageflex.algorithms.ippo import IPPO_DEFINITION
         from my_environment import MyEnvironment
 
         config = {raw!r}
+        config["algorithm"] = IPPO_DEFINITION
         config["environment"] = MyEnvironment
         """,
     )
@@ -169,7 +188,7 @@ def test_load_raw_config_nonexistent_path_raises(tmp_path):
 # ==============================================================================
 
 def test_populate_dataclass_missing_agent_configs_raises():
-    raw = _valid_raw_config("prdl-ippo")
+    raw = _valid_raw_config(PRDL_IPPO_DEFINITION)
     del raw["agent_configs"]
     with pytest.raises(ValueError, match="agent_configs must be provided"):
         _populate_dataclass(PrimalDualTrainingConfig, raw)
@@ -192,7 +211,7 @@ def test_populate_dataclass_rejects_non_environment_class():
 
 
 def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
-    raw = _valid_raw_config("prdl-ippo")
+    raw = _valid_raw_config(PRDL_IPPO_DEFINITION)
     raw["seed"] = 99
     raw["hours"] = 24
     raw["dt"] = 0.25
@@ -200,7 +219,8 @@ def test_populate_dataclass_sets_fields_without_rewriting_algorithm():
     raw["num_parallel_envs"] = 7
     config = _populate_dataclass(PrimalDualTrainingConfig, raw)
 
-    assert config.algorithm == "prdl-ippo"
+    assert config.algorithm is PRDL_IPPO_DEFINITION
+    assert config.algorithm_name == "prdl-ippo"
     assert config.seed == 99
     assert config.episode_length == 96
     assert config.num_parallel_envs == 7
@@ -387,7 +407,10 @@ def test_enabled_tracking_accepts_an_explicit_entity():
 # ==============================================================================
 
 def test_load_config_dispatches_to_primal_dual_ippo(tmp_path):
-    cfg = _write_config_dict(tmp_path, _valid_raw_config("prdl-ippo"))
+    cfg = _write_config_dict(
+        tmp_path,
+        _valid_raw_config(PRDL_IPPO_DEFINITION),
+    )
     assert isinstance(load_config(str(cfg)), PrimalDualTrainingConfig)
 
 
@@ -406,7 +429,6 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
             from dataclasses import dataclass
 
             from sageflex.algorithms import (
-                AlgorithmCapabilities,
                 AlgorithmDefinition,
                 BaseTrainingConfig,
             )
@@ -415,8 +437,8 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
 
             @dataclass(frozen=True)
             class ProjectConfig(BaseTrainingConfig):
-                algorithm: str = ALGORITHM_NAME
                 total_updates: int = 1
+                steps_per_environment_per_update: int = 4
 
             def build(config, env):
                 raise NotImplementedError
@@ -430,39 +452,33 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
             DEFINITION = AlgorithmDefinition(
                 name=ALGORITHM_NAME,
                 config_class=ProjectConfig,
-                capabilities=AlgorithmCapabilities(
-                    action_types=("continuous",),
-                    observation_rank=1,
-                    action_rank=1,
-                    requires_homogeneous_observations=True,
-                    requires_homogeneous_actions=True,
-                ),
                 build_learner=build,
                 load_policy=load_policy,
                 decode_policy_config=decode_policy_config,
+                constraint_mode="soft",
             )
             """
         ),
         encoding="utf-8",
     )
-    raw = _valid_raw_config("project_actor_critic")
+    raw = _valid_raw_config()
+    raw.pop("algorithm")
     raw.pop("steps_per_environment_per_update", None)
     raw.pop("environment")
     config_path = _write_config(
         tmp_path,
         "from project_algorithm import DEFINITION\n"
         "from sageflex.envs import HEMS\n\n"
-        "algorithm_definition = DEFINITION\n"
         f"config = {raw!r}\n"
+        "config['algorithm'] = DEFINITION\n"
         "config['environment'] = HEMS\n",
     )
 
     config = load_config(str(config_path))
 
     assert type(config).__name__ == "ProjectConfig"
-    assert config.algorithm == "project_actor_critic"
-    assert config.algorithm_definition is not None
-    assert config.algorithm_definition.name == config.algorithm
+    assert config.algorithm.name == "project_actor_critic"
+    assert config.algorithm_name == "project_actor_critic"
     assert "project_algorithm" not in sys.modules
 
 
@@ -475,31 +491,16 @@ def test_source_path_is_loader_owned_and_not_a_config_field(tmp_path):
         load_config(str(cfg))
 
 
-def test_load_config_rejects_policy_variant_as_algorithm(tmp_path):
-    cfg = _write_config(tmp_path, """
-        config = {
-            "algorithm": "mappo_het",
-            "agent_configs": [{"agent_name": "a", "devices": []}],
-        }
-    """)
-    with pytest.raises(ValueError, match="Available algorithms"):
-        load_config(str(cfg))
-
-
-def test_load_config_unknown_algorithm_raises(tmp_path):
-    cfg = _write_config(tmp_path, """
-        config = {
-            "algorithm": "unknown_algo",
-            "agent_configs": [{"agent_name": "a", "devices": []}],
-        }
-    """)
-    with pytest.raises(ValueError, match="Unknown algorithm"):
-        load_config(str(cfg))
-
-
-@pytest.mark.parametrize("algorithm", ["IPPO", " ippo", "ippo "])
-def test_load_config_requires_exact_algorithm_name(tmp_path, algorithm):
-    cfg = _write_config_dict(tmp_path, _valid_raw_config(algorithm))
-
-    with pytest.raises(ValueError, match="Unknown algorithm"):
+def test_load_config_rejects_string_algorithm_names(tmp_path):
+    raw = _valid_raw_config()
+    raw.pop("algorithm")
+    raw.pop("environment")
+    cfg = _write_config(
+        tmp_path,
+        "from sageflex.envs import HEMS\n\n"
+        f"config = {raw!r}\n"
+        "config['algorithm'] = 'ippo'\n"
+        "config['environment'] = HEMS\n",
+    )
+    with pytest.raises(TypeError, match="AlgorithmDefinition"):
         load_config(str(cfg))

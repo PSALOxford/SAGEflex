@@ -1,4 +1,4 @@
-"""Grid-specific execution, telemetry, and legacy compatibility tools."""
+"""Grid-specific execution and telemetry tools."""
 
 from __future__ import annotations
 
@@ -7,18 +7,15 @@ import jax
 import jax.numpy as jnp
 
 from ...jaxmarl_util.spaces import Box, Discrete, MultiDiscrete, Space
-from .logic import (
+from .transition import (
     CoreTransition,
-    DEFAULT_ENV_LOGIC,
     TelemetryField,
     TransitionContext,
 )
 from ..types import (
     AgentStepMetrics,
     EnvState,
-    EpisodeStep,
     StepBuffers,
-    StepCosts,
 )
 
 
@@ -346,144 +343,3 @@ def grid_telemetry(
         "v_max_C_pu": next_state.v_max_C,
     }
     return {**telemetry, **context.network_output.telemetry}
-
-
-def legacy_grid_transition(
-    env,
-    key: chex.PRNGKey,
-    state: EnvState,
-    actions: dict[str, chex.Array],
-    next_episode_step: EpisodeStep,
-) -> CoreTransition:
-    """Replay recorded EnvLogic callbacks outside the authoring surface."""
-    from .env_base import gather_profile_values
-
-    device_step = env._step_devices(state, actions)
-    agent_metrics = env._aggregate_agent_metrics(
-        state, device_step.buffers
-    )
-    network_output = env._step_network(state, device_step, agent_metrics)
-    env._validate_network_output(network_output)
-    next_profiles = gather_profile_values(
-        next_episode_step,
-        env.episode_provider.profile_plan,
-    )
-    provisional_state = env._build_next_state(
-        state,
-        device_step,
-        network_output,
-        next_profiles,
-    )
-    if (
-        env.env_logic.update_user_state
-        is DEFAULT_ENV_LOGIC.update_user_state
-    ):
-        user_state = env.update_user_state(
-            key,
-            state,
-            actions,
-            provisional_state,
-        )
-    else:
-        user_state = env.env_logic.update_user_state(
-            env,
-            key,
-            state,
-            actions,
-            provisional_state,
-        )
-    env._validate_user_state_update(state.user_state, user_state)
-    next_state = provisional_state.replace(user_state=user_state)
-
-    if env.env_logic.accounting is DEFAULT_ENV_LOGIC.accounting:
-        costs = env.costs(
-            state,
-            actions,
-            device_step,
-            agent_metrics,
-            network_output,
-            next_state,
-        )
-        constraints = env.constraints(
-            state,
-            actions,
-            device_step,
-            agent_metrics,
-            network_output,
-            next_state,
-        )
-        rewards = env.rewards(
-            state,
-            actions,
-            device_step,
-            agent_metrics,
-            network_output,
-            next_state,
-            costs,
-            constraints,
-        )
-        accounting = env._accounting_from_signals(
-            rewards,
-            costs,
-            constraints,
-            network_output,
-        )
-    else:
-        accounting = env.env_logic.accounting(
-            env,
-            state,
-            actions,
-            device_step,
-            agent_metrics,
-            network_output,
-            next_state,
-        )
-        costs = StepCosts(
-            normalised_agent=accounting.normalised_agent_costs,
-            raw_agent=accounting.raw_agent_costs,
-            normalised_global_extra=(
-                accounting.normalised_global_cost_extra
-            ),
-            raw_global_extra=accounting.raw_global_cost_extra,
-        )
-        constraints = env._build_constraint_values(
-            accounting,
-            agent_metrics,
-            network_output,
-        )
-        rewards = {
-            agent: accounting.rewards[index]
-            for index, agent in enumerate(env.agents)
-        }
-    env._validate_accounting(accounting)
-    if env.env_logic.termination is DEFAULT_ENV_LOGIC.termination:
-        terminated = env.termination(state, next_state, accounting)
-    else:
-        terminated = env.env_logic.termination(
-            env,
-            state,
-            next_state,
-            accounting,
-        )
-    env._require_bool_shape(terminated, "termination() result", ())
-    observations = env._validated_observations(
-        next_state,
-        network_output.voltage_observation,
-    )
-    return CoreTransition(
-        next_state=next_state,
-        observations=observations,
-        rewards=rewards,
-        costs=costs,
-        constraints=constraints,
-        terminated=terminated,
-        telemetry_context=TransitionContext(
-            key=key,
-            previous_state=state,
-            actions=actions,
-            device_step=device_step,
-            agent_metrics=agent_metrics,
-            network_output=network_output,
-            next_profile_values=next_profiles,
-        ),
-    )

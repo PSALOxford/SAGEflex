@@ -19,10 +19,8 @@ from ...data.profile_schema import (
 from .builder import EnvironmentBuilder
 from ..device_catalog import DeviceSpec
 from .layout import DeviceBatchPlan
-from .logic import (
-    AccountingOutput,
+from .transition import (
     CoreTransition,
-    DEFAULT_ENV_LOGIC,
     NetworkOutput,
     NetworkStateUpdate,
     TelemetryField,
@@ -253,10 +251,13 @@ class SAGEflexBase(EnvironmentBuilder):
         self,
         previous_state: EnvState,
         next_state: EnvState,
-        accounting: AccountingOutput,
+        rewards: dict[str, chex.Array],
+        costs: StepCosts,
+        constraints: ConstraintValues,
+        network_output: NetworkOutput,
     ) -> chex.Array:
         """Return task termination; the base retains horizon truncation."""
-        del previous_state, next_state, accounting
+        del previous_state, next_state, rewards, costs, constraints, network_output
         raise NotImplementedError(
             "A concrete SAGEflexBase subclass must implement termination()."
         )
@@ -362,8 +363,6 @@ class SAGEflexBase(EnvironmentBuilder):
                 )
             )
         )
-        if self.env_logic.network is not DEFAULT_ENV_LOGIC.network:
-            return self.env_logic.network(self, network_step)
         return self.interpret_network_step(network_step)
 
     def action_space(self, agent: str) -> Any:
@@ -408,7 +407,7 @@ class SAGEflexBase(EnvironmentBuilder):
         self,
         actions: dict[str, chex.Array],
     ) -> jnp.ndarray:
-        """Map public agent actions to the flat physical component layout."""
+        """Map public agent actions to the flat device-command layout."""
         if set(actions) != set(self.agents):
             raise ValueError(
                 "Actions must have exactly the configured agent keys; "
@@ -423,10 +422,7 @@ class SAGEflexBase(EnvironmentBuilder):
                     f"Action for {agent!r} must have dtype {spec.dtype} and "
                     f"shape {spec.shape}; received {dtype} {shape}."
                 )
-        if self.env_logic.map_actions is DEFAULT_ENV_LOGIC.map_actions:
-            action_components = self.apply_actions(actions)
-        else:
-            action_components = self.env_logic.map_actions(self, actions)
+        action_components = self.apply_actions(actions)
         expected_shape = (self.num_action_components,)
         if (
             action_components.shape != expected_shape
@@ -438,6 +434,77 @@ class SAGEflexBase(EnvironmentBuilder):
                 f"{action_components.shape}."
             )
         return action_components
+
+    def _require_requested_power(
+        self,
+        requested_power_kW: chex.Array,
+    ) -> chex.Array:
+        """Require the flat requested-device-power boundary used by certificates."""
+        expected_shape = (self.num_action_components,)
+        dtype = getattr(requested_power_kW, "dtype", None)
+        shape = getattr(requested_power_kW, "shape", None)
+        if dtype != jnp.float32 or shape != expected_shape:
+            raise ValueError(
+                "requested_power_kW must be float32 with shape "
+                f"{expected_shape}; received {dtype} {shape}."
+            )
+        return requested_power_kW
+
+    def decode_actions_to_requested_power(
+        self,
+        actions: dict[str, chex.Array],
+    ) -> jnp.ndarray:
+        """Decode policy actions to flat requested device power in kW.
+
+        The result is float32 ``(K,)`` in configured controllable-device and
+        component order. This explicit boundary separates policy encoding
+        from the physical device equations used by differentiability
+        certificates.
+        """
+        action_components = self._agent_actions_to_control_components(actions)
+        requested_power_kW = jnp.zeros(
+            (self.num_action_components,), dtype=jnp.float32
+        )
+        for plan in self.controllable_device_batch_plans:
+            decoded_power_kW = jax.vmap(
+                plan.spec.block_class.decode_action,
+                in_axes=(0, 0),
+            )(
+                plan.batched_blocks,
+                action_components[plan.action_positions],
+            )
+            expected_shape = tuple(plan.action_positions.shape)
+            if (
+                decoded_power_kW.dtype != jnp.float32
+                or decoded_power_kW.shape != expected_shape
+            ):
+                raise ValueError(
+                    f"{plan.spec.type_name}.decode_action() must return "
+                    f"float32 with shape {expected_shape}; received "
+                    f"{decoded_power_kW.dtype} {decoded_power_kW.shape}."
+                )
+            requested_power_kW = requested_power_kW.at[
+                plan.action_positions
+            ].set(decoded_power_kW)
+        return requested_power_kW
+
+    def _requested_power_by_agent(
+        self,
+        requested_power_kW: chex.Array,
+    ) -> dict[str, chex.Array]:
+        """Split flat physical controls for built-in signal methods and telemetry."""
+        requested_power_kW = self._require_requested_power(requested_power_kW)
+        requested_by_agent: dict[str, chex.Array] = {}
+        start = 0
+        for agent, action_dim in zip(
+            self.agents,
+            self.agent_action_dims,
+            strict=True,
+        ):
+            end = start + action_dim
+            requested_by_agent[agent] = requested_power_kW[start:end]
+            start = end
+        return requested_by_agent
 
     @staticmethod
     def _batch_profile_values(
@@ -577,8 +644,10 @@ class SAGEflexBase(EnvironmentBuilder):
     def _run_controllable_blocks(
         self,
         state: EnvState,
-        action_components: jnp.ndarray,
+        control_components: jnp.ndarray,
         buffers: StepBuffers,
+        *,
+        uses_requested_power: bool = False,
     ) -> DeviceStep:
         """Run static typed batches; every block reads the same current state."""
         state_updates = {
@@ -596,13 +665,18 @@ class SAGEflexBase(EnvironmentBuilder):
 
         for plan in self.controllable_device_batch_plans:
             batch_size = int(plan.device_indices.shape[0])
+            block_step = (
+                plan.spec.block_class.step_from_requested_power
+                if uses_requested_power
+                else plan.spec.block_class.step
+            )
             device_batch_step = jax.vmap(
-                plan.spec.block_class.step,
+                block_step,
                 in_axes=(0, None, 0, 0, 0),
             )(
                 plan.batched_blocks,
                 state,
-                action_components[plan.action_positions],
+                control_components[plan.action_positions],
                 plan.device_indices,
                 self._batch_profile_values(state, plan),
             )
@@ -701,6 +775,21 @@ class SAGEflexBase(EnvironmentBuilder):
         buffers = self._run_non_controllable_blocks(state)
         action_components = self._agent_actions_to_control_components(actions)
         return self._run_controllable_blocks(state, action_components, buffers)
+
+    def _step_devices_from_requested_power(
+        self,
+        state: EnvState,
+        requested_power_kW: chex.Array,
+    ) -> DeviceStep:
+        """Execute device physics from decoded requested powers in kW."""
+        buffers = self._run_non_controllable_blocks(state)
+        requested_power_kW = self._require_requested_power(requested_power_kW)
+        return self._run_controllable_blocks(
+            state,
+            requested_power_kW,
+            buffers,
+            uses_requested_power=True,
+        )
 
     def _agent_constraint_infos(
         self,
@@ -840,72 +929,6 @@ class SAGEflexBase(EnvironmentBuilder):
                 f"{name} must have dtype int32 and shape {shape}; received "
                 f"{dtype} {received_shape}."
             )
-
-    def _validate_accounting(self, accounting: AccountingOutput) -> None:
-        """Validate the fixed trainer-facing cost and constraint schema."""
-        if not isinstance(accounting, AccountingOutput):
-            raise TypeError(
-                "A legacy accounting callback must return AccountingOutput."
-            )
-        agent_shape = (self.num_agents,)
-        self._require_float32_shape(accounting.rewards, "rewards", agent_shape)
-        self._require_float32_shape(
-            accounting.normalised_agent_costs,
-            "normalised_agent_costs",
-            agent_shape,
-        )
-        self._require_float32_shape(
-            accounting.raw_agent_costs, "raw_agent_costs", agent_shape
-        )
-
-        expected_agent_keys = set(self.agent_constraint_names)
-        expected_raw_agent_keys = {
-            constraint.raw_name for constraint in self.agent_constraint_specs
-        }
-        if set(accounting.normalised_agent_constraints) != expected_agent_keys:
-            raise ValueError(
-                "normalised_agent_constraints must match "
-                f"{tuple(self.agent_constraint_names)} exactly."
-            )
-        if set(accounting.raw_agent_constraints) != expected_raw_agent_keys:
-            raise ValueError(
-                "raw_agent_constraints must match "
-                f"{tuple(sorted(expected_raw_agent_keys))} exactly."
-            )
-        for name, value in accounting.normalised_agent_constraints.items():
-            self._require_float32_shape(value, name, agent_shape)
-        for name, value in accounting.raw_agent_constraints.items():
-            self._require_float32_shape(value, name, agent_shape)
-
-        expected_global_keys = set(self.global_constraint_names)
-        expected_raw_global_keys = set(
-            self.global_constraint_raw_names.values()
-        )
-        if set(accounting.normalised_global_constraints) != expected_global_keys:
-            raise ValueError(
-                "normalised_global_constraints must match "
-                f"{tuple(self.global_constraint_names)} exactly."
-            )
-        if set(accounting.raw_global_constraints) != expected_raw_global_keys:
-            raise ValueError(
-                "raw_global_constraints must match "
-                f"{tuple(sorted(expected_raw_global_keys))} exactly."
-            )
-        self._require_float32_shape(
-            accounting.normalised_global_cost_extra,
-            "normalised_global_cost_extra",
-            (),
-        )
-        self._require_float32_shape(
-            accounting.raw_global_cost_extra, "raw_global_cost_extra", ()
-        )
-        for name, value in accounting.normalised_global_constraints.items():
-            self._require_float32_shape(value, name, ())
-        for name, value in accounting.raw_global_constraints.items():
-            self._require_float32_shape(value, name, ())
-        self._require_bool_shape(
-            accounting.network_converged, "network_converged", ()
-        )
 
     def _validate_physical_network_step(
         self,
@@ -1139,74 +1162,6 @@ class SAGEflexBase(EnvironmentBuilder):
             tuple(observations[agent] for agent in self.agents), axis=0
         )
 
-    def _accounting_from_signals(
-        self,
-        rewards: dict[str, chex.Array],
-        costs: StepCosts,
-        constraints: ConstraintValues,
-        network_output: NetworkOutput,
-    ) -> AccountingOutput:
-        """Adapt explicit signals to the legacy accounting callback boundary."""
-        return AccountingOutput(
-            rewards=jnp.stack([rewards[agent] for agent in self.agents]),
-            normalised_agent_costs=costs.normalised_agent,
-            raw_agent_costs=costs.raw_agent,
-            normalised_agent_constraints=(
-                constraints.normalised_agent_violations
-            ),
-            raw_agent_constraints=constraints.raw_agent_violations,
-            normalised_global_cost_extra=costs.normalised_global_extra,
-            raw_global_cost_extra=costs.raw_global_extra,
-            normalised_global_constraints=(
-                constraints.normalised_global_violations
-            ),
-            raw_global_constraints=constraints.raw_global_violations,
-            network_converged=network_output.network_step.status.converged,
-        )
-
-    def standard_accounting(
-        self,
-        previous_state: EnvState,
-        actions: dict[str, chex.Array],
-        device_step: DeviceStep,
-        agent_metrics: AgentStepMetrics,
-        network_output: NetworkOutput,
-        next_state: EnvState,
-    ) -> AccountingOutput:
-        """Build the legacy combined result from explicit signal methods."""
-        costs = self.costs(
-            previous_state,
-            actions,
-            device_step,
-            agent_metrics,
-            network_output,
-            next_state,
-        )
-        constraints = self.constraints(
-            previous_state,
-            actions,
-            device_step,
-            agent_metrics,
-            network_output,
-            next_state,
-        )
-        rewards = self.rewards(
-            previous_state,
-            actions,
-            device_step,
-            agent_metrics,
-            network_output,
-            next_state,
-            costs,
-            constraints,
-        )
-        return self._accounting_from_signals(
-            rewards,
-            costs,
-            constraints,
-            network_output,
-        )
-
     def _build_next_state(
         self,
         state: EnvState,
@@ -1233,37 +1188,6 @@ class SAGEflexBase(EnvironmentBuilder):
             max_line_loading=update.max_line_loading,
             user_state=state.user_state,
             network_state=network_output.network_step.state,
-        )
-
-    def _build_constraint_values(
-        self,
-        accounting: AccountingOutput,
-        agent_metrics: AgentStepMetrics,
-        network_output: NetworkOutput,
-    ) -> ConstraintValues:
-        """Build the typed learner constraint payload for one transition."""
-        (
-            normalised_agent_margins,
-            raw_agent_margins,
-            agent_applicability,
-        ) = self._agent_margin_infos(agent_metrics)
-        return ConstraintValues(
-            normalised_agent_violations=(
-                accounting.normalised_agent_constraints
-            ),
-            raw_agent_violations=accounting.raw_agent_constraints,
-            normalised_global_violations=(
-                accounting.normalised_global_constraints
-            ),
-            raw_global_violations=accounting.raw_global_constraints,
-            normalised_agent_margins=normalised_agent_margins,
-            raw_agent_margins=raw_agent_margins,
-            normalised_global_margins=(
-                network_output.normalised_constraint_margins
-            ),
-            raw_global_margins=network_output.raw_constraint_margins,
-            agent_applicability=agent_applicability,
-            global_applicability=network_output.constraint_applicability,
         )
 
     def _zero_constraint_values(self) -> ConstraintValues:
@@ -1344,59 +1268,6 @@ class SAGEflexBase(EnvironmentBuilder):
         )
         return time_step
 
-    def _run_transition(
-        self,
-        key: chex.PRNGKey,
-        state: EnvState,
-        actions: dict[str, chex.Array],
-        next_episode_step: EpisodeStep,
-    ) -> CoreTransition:
-        """Select direct or recorded transition logic before JAX tracing."""
-        if self.env_logic.transition is not DEFAULT_ENV_LOGIC.transition:
-            return self.env_logic.transition(
-                self,
-                key,
-                state,
-                actions,
-                next_episode_step,
-            )
-        uses_recorded_callbacks = any(
-            (
-                self.env_logic.update_user_state
-                is not DEFAULT_ENV_LOGIC.update_user_state,
-                self.env_logic.accounting is not DEFAULT_ENV_LOGIC.accounting,
-                self.env_logic.termination
-                is not DEFAULT_ENV_LOGIC.termination,
-            )
-        )
-        if uses_recorded_callbacks:
-            from .grid_runtime import legacy_grid_transition
-
-            return legacy_grid_transition(
-                self,
-                key,
-                state,
-                actions,
-                next_episode_step,
-            )
-        return self.transition(key, state, actions, next_episode_step)
-
-    def _selected_telemetry_schema(self) -> tuple[TelemetryField, ...]:
-        if (
-            self.env_logic.telemetry_schema
-            is DEFAULT_ENV_LOGIC.telemetry_schema
-        ):
-            return self.telemetry_schema()
-        return self.env_logic.telemetry_schema(self)
-
-    def _selected_telemetry(
-        self,
-        transition: CoreTransition,
-    ) -> dict[str, chex.Array]:
-        if self.env_logic.telemetry is DEFAULT_ENV_LOGIC.telemetry:
-            return self.telemetry(transition)
-        return self.env_logic.telemetry(self, transition)
-
     @partial(jax.jit, static_argnums=(0,))
     def step(
         self,
@@ -1406,7 +1277,7 @@ class SAGEflexBase(EnvironmentBuilder):
         next_episode_step: EpisodeStep,
     ) -> tuple[EnvState, TimeStep]:
         """Execute one transition without automatic reset or telemetry."""
-        transition = self._run_transition(key, state, actions, next_episode_step)
+        transition = self.transition(key, state, actions, next_episode_step)
         transition = self._finalize_transition(state, transition)
         return transition.next_state, self._time_step_from_transition(
             state, transition
@@ -1421,16 +1292,16 @@ class SAGEflexBase(EnvironmentBuilder):
         next_episode_step: EpisodeStep,
     ) -> tuple[EnvState, TimeStep, dict[str, chex.Array]]:
         """Execute one transition and create its declared telemetry once."""
-        transition = self._run_transition(key, state, actions, next_episode_step)
+        transition = self.transition(key, state, actions, next_episode_step)
         transition = self._finalize_transition(state, transition)
-        telemetry = self._selected_telemetry(transition)
+        telemetry = self.telemetry(transition)
         self._validate_telemetry(telemetry)
         time_step = self._time_step_from_transition(state, transition)
         return transition.next_state, time_step, telemetry
 
     def _validate_telemetry(self, telemetry: dict[str, chex.Array]) -> None:
         """Require telemetry to match its declared static key/shape/dtype schema."""
-        schema = self._selected_telemetry_schema()
+        schema = self.telemetry_schema()
         expected_names = tuple(field.name for field in schema)
         if len(set(expected_names)) != len(expected_names):
             raise ValueError("Telemetry schema field names must be unique.")
@@ -1567,14 +1438,7 @@ class SAGEflexBase(EnvironmentBuilder):
             user_state=(),
             network_state=self.network.initial_state(),
         )
-        if self.env_logic.init_user_state is DEFAULT_ENV_LOGIC.init_user_state:
-            user_state = self.initial_user_state(user_state_key, state)
-        else:
-            user_state = self.env_logic.init_user_state(
-                self,
-                user_state_key,
-                state,
-            )
+        user_state = self.initial_user_state(user_state_key, state)
         self._tree_signature(user_state, "initial user_state")
         state = state.replace(user_state=user_state)
         voltage = jnp.ones((self.num_devices,), dtype=jnp.float32)
@@ -1719,14 +1583,7 @@ class SAGEflexBase(EnvironmentBuilder):
         state: EnvState,
         voltage_observation: chex.Array,
     ) -> dict[str, chex.Array]:
-        """Apply and validate the statically selected observation model."""
-        if self.env_logic.observation is DEFAULT_ENV_LOGIC.observation:
-            observations = self.observe(state, voltage_observation)
-        else:
-            observations = self.env_logic.observation(
-                self,
-                state,
-                voltage_observation,
-            )
+        """Apply and validate the environment's observation model."""
+        observations = self.observe(state, voltage_observation)
         self._validate_observations(observations)
         return observations

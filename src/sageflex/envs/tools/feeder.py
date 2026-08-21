@@ -85,7 +85,7 @@ def resolve_distribution_parameters(
     network_name: str,
 ) -> Any:
     """Validate and resolve distribution parameters before device build."""
-    from ..networks.distribution import require_distribution_pf_mode
+    from ..networks.distribution import require_distribution_derivative
 
     environment_parameters = env._validate_grid_parameters(environment_parameters)
     environment_parameters = environment_parameters.replace(
@@ -93,8 +93,8 @@ def resolve_distribution_parameters(
             environment_parameters.feeder_base_load_scale,
             "feeder_base_load_scale",
         ),
-        distribution_pf_mode=require_distribution_pf_mode(
-            environment_parameters.distribution_pf_mode
+        distribution_derivative=require_distribution_derivative(
+            environment_parameters.distribution_derivative
         ),
     )
     return resolve_capacity_scale(
@@ -123,9 +123,12 @@ def require_distribution_network(
             "Injected DistributionNetwork feeder_base_load_scale must match "
             "the environment parameters."
         )
-    if network.distribution_pf_mode != environment_parameters.distribution_pf_mode:
+    if (
+        network.distribution_derivative
+        != environment_parameters.distribution_derivative
+    ):
         raise ValueError(
-            "Injected DistributionNetwork distribution_pf_mode must match "
+            "Injected DistributionNetwork distribution_derivative must match "
             "the environment parameters."
         )
     return network

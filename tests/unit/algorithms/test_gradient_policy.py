@@ -22,11 +22,8 @@ from sageflex.algorithms.gradmap import (
     TrainingConfig as GradMAPConfig,
 )
 from sageflex.algorithms.tools.rollout import slice_episode_step
-from sageflex.envs import DistNetEnv
+from sageflex.envs import DistNetEnv, HEMS
 from sageflex.envs.distnet_env import EnvironmentParameters
-from sageflex.envs.tools.differentiability import (
-    DISTNET_IMPLICIT_ACTION_DIFFERENTIABILITY,
-)
 from envs.test_distnet_env import _provider_for
 
 
@@ -72,7 +69,7 @@ def _agent_configs() -> list[dict]:
         (PRDL_GRADMAP_DEFINITION, PrimalDualGradMAPConfig),
     ),
 )
-def test_gradient_policy_updates_and_reloads_on_certified_distnet(
+def test_gradient_policy_updates_and_reloads_on_distnet(
     algorithm_definition,
     config_factory: Callable,
 ) -> None:
@@ -89,15 +86,10 @@ def test_gradient_policy_updates_and_reloads_on_certified_distnet(
         dt=1.0,
         episode_provider=provider,
         environment_parameters=EnvironmentParameters(
-            distribution_pf_mode="implicit_bicgstab",
+            distribution_derivative="implicit",
             capacity_scale=1.0,
         ),
     )
-    assert (
-        environment.differentiability_signature
-        == DISTNET_IMPLICIT_ACTION_DIFFERENTIABILITY
-    )
-
     algorithm_options = (
         {"proximal_updates": 2}
         if algorithm_definition.name.endswith("gradmap")
@@ -116,7 +108,7 @@ def test_gradient_policy_updates_and_reloads_on_certified_distnet(
         }
     )
     config = config_factory(
-        algorithm=algorithm_definition.name,
+        algorithm=algorithm_definition,
         environment=DistNetEnv,
         network_name="ieee13",
         action_type="continuous",
@@ -167,7 +159,7 @@ def test_gradient_policy_updates_and_reloads_on_certified_distnet(
 
 
 def test_gradma_excludes_forward_power_flow_failures() -> None:
-    """A finite derivative at a failed fixed point is not a usable gradient."""
+    """A failed fixed point is not a usable environment gradient."""
     agent_configs = [
         {
             "agent_name": "generator_agent",
@@ -195,12 +187,12 @@ def test_gradma_excludes_forward_power_flow_failures() -> None:
         dt=1.0,
         episode_provider=provider,
         environment_parameters=EnvironmentParameters(
-            distribution_pf_mode="implicit_bicgstab",
+            distribution_derivative="implicit",
             capacity_scale=1.0,
         ),
     )
     config = GradMAConfig(
-        algorithm="gradma",
+        algorithm=GRADMA_DEFINITION,
         environment=DistNetEnv,
         network_name="ieee13",
         action_type="continuous",
@@ -228,6 +220,45 @@ def test_gradma_excludes_forward_power_flow_failures() -> None:
         zip(learner.metric_names, np.asarray(metrics.metric_values), strict=True)
     )
 
-    assert metrics_by_name["vio_network_failure"] == 1.0
+    assert "vio_network_failure" not in metrics_by_name
     assert metrics_by_name["invalid_environment_gradient_fraction"] == 1.0
     assert metrics_by_name["environment_gradient_norm"] == 0.0
+
+
+def test_gradma_reads_solver_status_without_a_named_voltage_constraint() -> None:
+    """HEMS gradients use the network result, not a constraint-name convention."""
+    agent_configs = _agent_configs()
+    provider = _provider_for(
+        agent_configs,
+        episode_length=2,
+        num_parallel_envs=2,
+        network_requirements=(),
+    )
+    environment = HEMS(
+        agent_configs=agent_configs,
+        hours=2,
+        dt=1.0,
+        episode_provider=provider,
+    )
+    config = GradMAConfig(
+        algorithm=GRADMA_DEFINITION,
+        environment=HEMS,
+        network_name="hems",
+        action_type="continuous",
+        num_parallel_envs=2,
+        hours=2,
+        dt=1.0,
+        steps_per_environment_per_update=2,
+        training_updates=1,
+        constraint_penalties={"substation": 1.0},
+        agent_configs=agent_configs,
+        profile_assignments={},
+    )
+    learner = GRADMA_DEFINITION.build_learner(config, environment)
+    learner_state = learner.initialize(jax.random.PRNGKey(0))
+    _, metrics = learner.update(learner_state, next(provider))
+    metrics_by_name = dict(
+        zip(learner.metric_names, np.asarray(metrics.metric_values), strict=True)
+    )
+
+    assert metrics_by_name["invalid_environment_gradient_fraction"] == 0.0

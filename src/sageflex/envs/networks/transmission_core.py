@@ -189,6 +189,7 @@ class TransmissionNetworkCore:
         fixed_demand_scale: chex.Array | None = None,
         *,
         num_iterations: int = 10,
+        convergence_tolerance: float = 1.0e-5,
     ) -> TransmissionSolve:
         """Apply feeder import at the connection bus and solve fixed NR steps."""
         feeder_p_mw = (
@@ -217,6 +218,7 @@ class TransmissionNetworkCore:
             q_inj[jnp.newaxis, :],
             num_iterations=num_iterations,
             use_vmap=True,
+            convergence_tolerance=convergence_tolerance,
         )
         voltage = voltage_batch[0]
         angle = angle_batch[0]

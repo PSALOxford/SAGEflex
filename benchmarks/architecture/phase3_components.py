@@ -8,6 +8,7 @@ the clean-clone end-to-end HEMS benchmark in ``benchmark_runtime.py``.
 from __future__ import annotations
 
 import argparse
+from copy import deepcopy
 from dataclasses import fields
 from datetime import datetime, timezone
 import json
@@ -30,11 +31,18 @@ from .benchmark_runtime import (
 )
 from sageflex import build_experiment, load_config
 from sageflex.algorithms.tools.rollout import slice_episode_step
+from sageflex.data.profile_manifest import (
+    parse_profile_config,
+    resolve_config_data_path,
+)
 from sageflex.data.profile_schema import resolve_profile_plan
 from sageflex.envs.device_catalog import build_profile_requirements
-from sageflex.envs.env_base import gather_profile_values
-from sageflex.envs.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.networks import CopperPlateNetwork
+from sageflex.envs.tools.construction import (
+    require_environment_class,
+    resolve_environment_profile_specs,
+)
+from sageflex.envs.tools.env_base import gather_profile_values
 
 
 ROOT = Path(__file__).parents[2]
@@ -191,20 +199,35 @@ def phase2_state_bytes(num_agents: int, num_devices: int) -> dict[str, Any]:
 def hems_fixture() -> dict[str, Any]:
     """Build one real HEMS reset plus its compact batch and resolved plan."""
     config = load_config(str(HEMS_CONFIG))
-    logic = config.env_kwargs.get("env_logic", DEFAULT_ENV_LOGIC)
+    environment_class = require_environment_class(config)
+    agent_spec, device_specs = resolve_environment_profile_specs(
+        config,
+        environment_class,
+    )
     start = time.perf_counter()
     requirements = build_profile_requirements(
         config.agent_configs,
-        logic.device_specs,
-        logic.agent_spec,
+        device_specs,
+        agent_spec,
     )
     requirement_seconds = time.perf_counter() - start
+    profile_assignments = deepcopy(config.profile_assignments)
+    profile_assignments["path"] = str(
+        resolve_config_data_path(
+            config.data_path,
+            config_path=config.config_source_path,
+        )
+    )
+    _, assignment_by_group, assignment_seed = parse_profile_config(
+        profile_assignments,
+        requirements,
+    )
     with build_experiment(
         config,
         purpose="training",
     ) as runtime:
-        provider = runtime.scenarios
-        env = runtime.env
+        provider = runtime.episode_provider
+        env = runtime.environment
         episode_batch = jax.tree.map(np.asarray, next(iter(provider)))
         initial_steps = slice_episode_step(episode_batch, 0)
         first_step = jax.tree.map(lambda values: values[0], initial_steps)
@@ -213,12 +236,16 @@ def hems_fixture() -> dict[str, Any]:
         source_ids = {
             group.group: group.source_ids for group in provider.profile_plan.groups
         }
-        shared_by_group = dict(config.profile_data["shared"])
+        shared_by_group = {
+            group_name: mode == "shared"
+            for group_name, mode in assignment_by_group.items()
+        }
         start = time.perf_counter()
         plan = resolve_profile_plan(
             requirements,
             source_ids_by_group=source_ids,
-            shared_by_group=shared_by_group,
+            assignment_by_group=assignment_by_group,
+            assignment_seed=assignment_seed,
         )
         resolve_seconds = time.perf_counter() - start
         return {
@@ -437,8 +464,8 @@ def measure_network(sizes: dict[str, Any], iterations: int) -> dict[str, Any]:
     )
     network = CopperPlateNetwork.create(
         num_meters=A,
-        substation_cap_kW=15.0,
-        substation_reverse_cap_kW=15.0,
+        substation_import_limit_kW=15.0,
+        substation_export_limit_kW=15.0,
     )
     state = network.initial_state()
     p = np.linspace(-1.0, 2.0, A, dtype=np.float32)

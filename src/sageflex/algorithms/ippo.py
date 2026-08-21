@@ -13,7 +13,6 @@ from flax import serialization, struct
 from flax.linen.initializers import constant, orthogonal
 
 from sageflex.algorithms.api import (
-    AlgorithmCapabilities,
     AlgorithmDefinition,
     PolicyEpisodeContext,
     EnvironmentMetadata,
@@ -24,7 +23,6 @@ from sageflex.algorithms.api import (
     MetricsToTrack,
     TrainingMetrics,
     build_environment_metadata,
-    validate_capabilities,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.primal_dual import (
@@ -59,28 +57,6 @@ from .tools.rollout import (
 
 ALGORITHM_NAME = "ippo"
 PRIMAL_DUAL_ALGORITHM_NAME = "prdl-ippo"
-
-IPPO_CAPABILITIES = AlgorithmCapabilities(
-    action_types=("continuous", "discrete"),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=False,
-    requires_homogeneous_actions=False,
-    constraint_mode="soft",
-    # Each update fresh-resets its scenario, so a published episode return is
-    # only meaningful when the rollout spans the whole episode.
-    requires_full_episode_updates=True,
-)
-
-PRDL_IPPO_CAPABILITIES = AlgorithmCapabilities(
-    action_types=("continuous", "discrete"),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=False,
-    requires_homogeneous_actions=False,
-    constraint_mode="hard",
-    requires_full_episode_updates=True,
-)
 
 IPPO_METRICS_TO_TRACK = MetricsToTrack(
     required=(
@@ -158,6 +134,30 @@ class _IPPOConfig(BaseTrainingConfig):
     steps_per_environment_per_update: int = 96
     """Steps collected per environment before each policy update."""
 
+    num_minibatches: int = 1
+    """Number of environment minibatches per PPO epoch."""
+
+    ppo_epochs: int = 4
+    """Optimisation passes over each collected rollout."""
+
+    gamma: float = 0.9999
+    """Reward discount factor."""
+
+    gae_lambda: float = 0.95
+    """Generalised Advantage Estimation trace factor."""
+
+    clip_epsilon: float = 0.2
+    """PPO probability-ratio clipping radius."""
+
+    entropy_coefficient: float = 0.003
+    """Entropy bonus coefficient."""
+
+    value_loss_coefficient: float = 0.25
+    """Value-loss coefficient."""
+
+    initial_log_std: float = 0.0
+    """Initial Gaussian policy log standard deviation."""
+
     activation: str = "tanh"
     """Activation function for hidden layers — ``"tanh"`` or ``"relu"``."""
 
@@ -180,8 +180,6 @@ class _IPPOConfig(BaseTrainingConfig):
 class TrainingConfig(_IPPOConfig):
     """Fixed-penalty IPPO experiment configuration."""
 
-    algorithm: str = ALGORITHM_NAME
-    constraint_mode: str | None = "soft"
     training_updates: int = 10
     """Number of PPO updates."""
 
@@ -190,8 +188,6 @@ class TrainingConfig(_IPPOConfig):
 class PrimalDualTrainingConfig(_IPPOConfig):
     """IPPO policy optimisation with projected dual-ascent constraints."""
 
-    algorithm: str = PRIMAL_DUAL_ALGORITHM_NAME
-    constraint_mode: str | None = "hard"
     dual_updates: int = 40
     """Number of projected dual-ascent steps."""
 
@@ -463,23 +459,7 @@ class IPPOLearner:
         self.config = config
         self.env = env
         self.metadata = build_environment_metadata(env)
-        if config.algorithm == ALGORITHM_NAME:
-            capabilities = IPPO_CAPABILITIES
-            expected_constraint_mode = "soft"
-        elif config.algorithm == PRIMAL_DUAL_ALGORITHM_NAME:
-            capabilities = PRDL_IPPO_CAPABILITIES
-            expected_constraint_mode = "hard"
-        else:
-            raise ValueError(
-                "IPPOLearner expects algorithm='ippo' or 'prdl-ippo', "
-                f"got {config.algorithm!r}."
-            )
-        if config.constraint_mode != expected_constraint_mode:
-            raise ValueError(
-                f"algorithm={config.algorithm!r} requires "
-                f"constraint_mode={expected_constraint_mode!r}."
-            )
-        validate_capabilities(config.algorithm, capabilities, self.metadata)
+        self.algorithm_name = config.algorithm_name
         if config.action_type != self.metadata.action_type:
             raise ValueError(
                 "config.action_type must match the built environment: "
@@ -1426,7 +1406,7 @@ class IPPOLearner:
         if metadata != self.metadata:
             raise ValueError("Policy export metadata must match the learner environment.")
         return PolicyArtifact(
-            algorithm=self.config.algorithm,
+            algorithm=self.algorithm_name,
             parameter_bytes=serialization.to_bytes(learner_state.params),
             policy_config=_policy_config(
                 self.config,
@@ -1599,12 +1579,6 @@ def _load_policy_for_algorithm(
     metadata: EnvironmentMetadata,
     expected_algorithm: str,
 ) -> IPPOInferencePolicy:
-    capabilities = (
-        IPPO_CAPABILITIES
-        if expected_algorithm == ALGORITHM_NAME
-        else PRDL_IPPO_CAPABILITIES
-    )
-    validate_capabilities(expected_algorithm, capabilities, metadata)
     if artifact.algorithm != expected_algorithm:
         raise ValueError(
             f"{expected_algorithm} cannot load algorithm={artifact.algorithm!r}."
@@ -1662,19 +1636,19 @@ def _load_primal_dual_policy(
 IPPO_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
-    capabilities=IPPO_CAPABILITIES,
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
+    constraint_mode="soft",
     metrics_to_track=IPPO_METRICS_TO_TRACK,
 )
 
 PRDL_IPPO_DEFINITION = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
-    capabilities=PRDL_IPPO_CAPABILITIES,
     build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
+    constraint_mode="hard",
     metrics_to_track=IPPO_METRICS_TO_TRACK,
 )

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from copy import copy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +17,7 @@ from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
 )
-from sageflex.envs.tools.logic import TelemetryField, TransitionContext
+from sageflex.envs.tools.transition import TransitionContext
 from sageflex.envs.networks.distribution import (
     DistributionNetwork,
     DistributionMeasurements,
@@ -68,58 +67,44 @@ def _distribution_measurements(transition: Any) -> DistributionMeasurements:
     return measurements
 
 
-def _with_distribution_telemetry(env: Any) -> Any:
-    """Return a shallow visualization shell that records the original solve."""
+def _require_distribution_network(env: Any) -> None:
+    """Reject grid-detail requests for environments without a feeder solve."""
     network = env.network
-    if isinstance(network, TransmissionDistributionNetwork):
-        distribution = network.distribution
-    elif isinstance(network, DistributionNetwork):
-        distribution = network
-    else:
-        raise TypeError(
-            "include_grid_telemetry=True requires a distribution or "
-            "transmission-distribution network block."
-        )
-
-    base_logic = env.env_logic
-    network = distribution.feeder
-    num_phases = int(network.base_sl.shape[0])
-    num_lines = int(network.pf_model.line_Yseries.shape[0])
-
-    def telemetry_schema(runtime_environment: Any) -> tuple[TelemetryField, ...]:
-        return (
-            *base_logic.telemetry_schema(runtime_environment),
-            TelemetryField("distribution_bus_voltage_pu", (num_phases,), "pu"),
-            TelemetryField(
-                "distribution_line_current_A",
-                (num_lines, 3),
-                "A",
-            ),
-            TelemetryField(
-                "distribution_meter_voltage_pu",
-                ("agent",),
-                "pu",
-            ),
-        )
-
-    def telemetry(
-        runtime_environment: Any, transition: Any
-    ) -> dict[str, jnp.ndarray]:
-        measurements = _distribution_measurements(transition)
-        return {
-            **base_logic.telemetry(runtime_environment, transition),
-            "distribution_bus_voltage_pu": measurements.bus_voltage_pu,
-            "distribution_line_current_A": measurements.line_current_A,
-            "distribution_meter_voltage_pu": measurements.meter_voltage_pu,
-        }
-
-    rollout_env = copy(env)
-    rollout_env.env_logic = replace(
-        base_logic,
-        telemetry_schema=telemetry_schema,
-        telemetry=telemetry,
+    if isinstance(
+        network,
+        (DistributionNetwork, TransmissionDistributionNetwork),
+    ):
+        return
+    raise TypeError(
+        "include_grid_telemetry=True requires a distribution or "
+        "transmission-distribution network block."
     )
-    return rollout_env
+
+
+def _step_with_distribution_telemetry(
+    env: Any,
+    key: jax.Array,
+    state: Any,
+    actions: dict[str, jax.Array],
+    next_episode_step: Any,
+) -> tuple[Any, Any, dict[str, jax.Array]]:
+    """Step once and append full feeder arrays from that same network solve."""
+    transition = env.transition(key, state, actions, next_episode_step)
+    transition = env._finalize_transition(state, transition)
+    telemetry = env.telemetry(transition)
+    env._validate_telemetry(telemetry)
+    measurements = _distribution_measurements(transition)
+    telemetry = {
+        **telemetry,
+        "distribution_bus_voltage_pu": measurements.bus_voltage_pu,
+        "distribution_line_current_A": measurements.line_current_A,
+        "distribution_meter_voltage_pu": measurements.meter_voltage_pu,
+    }
+    return (
+        transition.next_state,
+        env._time_step_from_transition(state, transition),
+        telemetry,
+    )
 
 
 def _host_time_slice(tree: Any, num_steps: int) -> Any:
@@ -187,15 +172,12 @@ def collect_rollout(
     )
     if init_state_arrays is not None:
         init_state_arrays = env._validate_initial_state_arrays(init_state_arrays)
-    rollout_env = (
-        _with_distribution_telemetry(env)
-        if include_grid_telemetry
-        else env
-    )
+    if include_grid_telemetry:
+        _require_distribution_network(env)
 
     def collect(rollout_key: jax.Array, episode_batch: Any) -> dict[str, Any]:
         rollout_key, reset_key = jax.random.split(rollout_key)
-        state, time_step = rollout_env._reset_impl(
+        state, time_step = env._reset_impl(
             reset_key,
             episode_step=slice_episode_step(episode_batch, 0),
             init_state_arrays=init_state_arrays,
@@ -230,14 +212,25 @@ def collect_rollout(
                 step_key,
             )
             step_key, environment_key = jax.random.split(step_key)
-            candidate_state, candidate_time_step, telemetry = (
-                rollout_env.step_with_telemetry(
-                    environment_key,
-                    current_state,
-                    actions,
-                    slice_episode_step(episode_batch, next_time_index),
+            if include_grid_telemetry:
+                candidate_state, candidate_time_step, telemetry = (
+                    _step_with_distribution_telemetry(
+                        env,
+                        environment_key,
+                        current_state,
+                        actions,
+                        slice_episode_step(episode_batch, next_time_index),
+                    )
                 )
-            )
+            else:
+                candidate_state, candidate_time_step, telemetry = (
+                    env.step_with_telemetry(
+                        environment_key,
+                        current_state,
+                        actions,
+                        slice_episode_step(episode_batch, next_time_index),
+                    )
+                )
             next_state = jax.tree.map(
                 lambda new, old: jnp.where(active, new, old),
                 candidate_state,

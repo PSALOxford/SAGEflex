@@ -16,16 +16,20 @@ class BaseTrainingConfig:
     from this value.
     """
 
+    algorithm: AlgorithmDefinition | None = field(
+        default=None,
+        repr=False,
+        compare=False,
+        metadata={"artifact": False},
+    )
+    """Direct algorithm definition selected by the Python config."""
+
     data_path: str | None = None
     """Required package subpath below the repository ``data/`` directory.
 
     For example, ``"hems"`` resolves to ``<repository>/data/hems``. Absolute
     paths, ``data/`` prefixes, and parent traversal are not accepted.
     """
-
-    num_agents: int = 0
-    """Number of agents. Derived automatically from the length of
-    ``agent_configs`` by the config loader; does not need to be set explicitly."""
 
     action_type: str = "continuous"
     """Action space type — ``"continuous"`` or ``"discrete"``."""
@@ -62,12 +66,6 @@ class BaseTrainingConfig:
     episode_length: int = field(init=False, metadata={"resolved": True})
     """Resolved number of timesteps, derived exactly as ``hours / dt``."""
 
-    num_minibatches: int = 1
-    """Number of minibatches per PPO epoch."""
-
-    ppo_epochs: int = 4
-    """Number of PPO optimisation epochs per rollout."""
-
     updates_per_chunk: int = 10
     """Learner updates between normal host logging/checkpoint boundaries."""
 
@@ -87,9 +85,6 @@ class BaseTrainingConfig:
 
     validation_seeds: tuple[int, ...] = ()
     """Environment RNG seeds averaged on the same fixed validation timeline."""
-
-    constraint_mode: str | None = None
-    """RL constraint protocol derived from the selected algorithm."""
 
     feasibility_tolerance: float | None = None
     """Maximum validation violation accepted by hard-constrained RL."""
@@ -113,46 +108,14 @@ class BaseTrainingConfig:
     rejects it for every executable experiment.
     """
 
-    algorithm_definition: AlgorithmDefinition | None = field(
-        default=None,
-        repr=False,
-        compare=False,
-        metadata={"artifact": False},
-    )
-    """Loader-owned project-local algorithm definition.
-
-    Config modules expose this as a separate module variable named
-    ``algorithm_definition``. It is excluded from scientific config identity
-    because callable provenance records its exact imported source instead.
-    """
-
     environment_options: dict = field(default_factory=dict)
     """Optional environment-specific arguments; ``hours`` and ``dt`` are top-level."""
 
     constraint_penalties: dict = field(default_factory=dict)
     """Fixed soft-constraint penalty coefficients keyed by constraint name."""
 
-    gamma: float = 0.9999
-    """Discount factor for future rewards."""
-
-    gae_lambda: float = 0.95
-    """Lambda parameter for Generalised Advantage Estimation."""
-
-    clip_epsilon: float = 0.2
-    """PPO clipping parameter controlling the size of policy updates."""
-
-    entropy_coefficient: float = 0.003
-    """Entropy regularisation coefficient."""
-
-    value_loss_coefficient: float = 0.25
-    """Weight of the value function loss term."""
-
     max_gradient_norm: float = 0.5
     """Maximum norm for gradient clipping."""
-
-    initial_log_std: float = 0.0
-    """Initial log standard deviation for Gaussian policies. Only relevant for
-    continuous action spaces."""
 
     agent_configs: list[dict[str, Any]] | None = None
     """Required list of per-agent configuration dictionaries. Each entry must
@@ -200,3 +163,22 @@ class BaseTrainingConfig:
         object.__setattr__(self, "hours", hours)
         object.__setattr__(self, "dt", dt)
         object.__setattr__(self, "episode_length", episode_length)
+
+    @property
+    def algorithm_name(self) -> str:
+        """Stable artifact label of the selected algorithm definition."""
+        if self.algorithm is None:
+            raise ValueError("config.algorithm must be an AlgorithmDefinition.")
+        return self.algorithm.name
+
+    @property
+    def constraint_mode(self) -> str:
+        """Constraint protocol owned by the selected algorithm definition."""
+        if self.algorithm is None:
+            raise ValueError("config.algorithm must be an AlgorithmDefinition.")
+        return self.algorithm.constraint_mode
+
+    @property
+    def num_agents(self) -> int:
+        """Number of configured agents."""
+        return 0 if self.agent_configs is None else len(self.agent_configs)

@@ -4,6 +4,7 @@ This uses the default coupled-network task, not the manually stressed demo
 case. The budget calibrates the protocol and does not claim convergence.
 """
 
+from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
 from sageflex.envs import TransDistNetEnv
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
@@ -19,7 +20,7 @@ SCIENCE_INTENT = {
 
 config = dict(
     data_path="trans_distnet",
-    algorithm="prdl-mappo",
+    algorithm=PRDL_MAPPO_DEFINITION,
     critic_input_mode="global_state_plus_local",
     feasibility_tolerance=1e-3,
     environment=TransDistNetEnv,
@@ -64,7 +65,6 @@ config = dict(
         "distribution_voltage": 150.0,
         "transmission_voltage": 150.0,
         "transmission_lineflow": 150.0,
-        "network_failure": 0.0,
     },
     gamma=0.9999,
     gae_lambda=0.95,
@@ -76,7 +76,7 @@ config = dict(
     environment_options={
         "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
-            distribution_pf_mode="forward",
+            distribution_derivative="implicit",
         ),
     },
     agent_configs=heterogeneous_grid_agent_configs(),

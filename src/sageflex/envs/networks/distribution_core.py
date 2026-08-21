@@ -203,7 +203,7 @@ class DistributionNetworkCore:
         meter_loads_va: chex.Array,
         fixed_demand_scale: chex.Array | None = None,
         *,
-        distribution_pf_mode: str,
+        distribution_derivative: str,
     ) -> DistributionSolve:
         """Solve complex import-positive meter loads, shape ``complex64 (A,)``."""
         if fixed_demand_scale is None:
@@ -214,9 +214,6 @@ class DistributionNetworkCore:
         base_multiplier = jnp.ones(self.base_sl.shape, dtype=jnp.float32).at[
             self.fixed_demand_indices
         ].set(fixed_demand_scale)
-        total_load = (self.base_sl * base_multiplier).at[
-            self.agent_net_indices
-        ].add(meter_loads_va)
         wye_load = (self.base_sw * base_multiplier).at[self.agent_net_indices].add(
             meter_loads_va * self.agent_is_wye
         )
@@ -225,31 +222,11 @@ class DistributionNetworkCore:
         ].add(
             meter_loads_va * self.agent_is_del
         )
-        if distribution_pf_mode == "forward":
-            outputs = self.pf_model.zbus_pf_jax(
-                total_load,
-                wye_load,
-                delta_load,
-            )
-        elif distribution_pf_mode == "implicit_bicgstab":
-            outputs = self.pf_model.zbus_pf_jax_imp(
-                total_load,
-                wye_load,
-                delta_load,
-                method="implicit_bicgstab",
-            )
-        elif distribution_pf_mode == "unrolled":
-            outputs = self.pf_model.zbus_pf_jax_imp(
-                total_load,
-                wye_load,
-                delta_load,
-                method="direct_unfold",
-            )
-        else:  # Construction validates the static mode before tracing.
-            raise ValueError(
-                "distribution_pf_mode must be 'forward', 'implicit_bicgstab', "
-                "or 'unrolled'."
-            )
+        outputs = self.pf_model.zbus_pf_jax_imp(
+            S_PQ_wye=wye_load,
+            S_PQ_del=delta_load,
+            method=distribution_derivative,
+        )
         (
             flat_voltage,
             voltage_residual,

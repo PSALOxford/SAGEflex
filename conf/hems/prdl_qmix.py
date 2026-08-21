@@ -1,12 +1,13 @@
 """Complete 500-update primal-dual QMIX experiment for discrete HEMS."""
 
+from sageflex.algorithms.qmix import PRDL_QMIX_DEFINITION
 from qmix import config as qmix_config
 
 
 config = {
     "data_path": "hems",
     **qmix_config,
-    "algorithm": "prdl-qmix",
+    "algorithm": PRDL_QMIX_DEFINITION,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {
         # Required: create and verify this package before training.
@@ -28,7 +29,6 @@ config = {
         "temp_end": 150.0,
         "gen_ramp": 0.0,
         "substation": 150.0,
-        "network_failure": 0.0,
     },
     # 20 dual updates x 50 QMIX updates = 1000 policy updates.
     "dual_updates": 20,

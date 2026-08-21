@@ -77,7 +77,7 @@ exclude_lines = [
 
 [tool.basedpyright]
 include = [
-    "src/sageflex/algorithms/catalog.py",
+    "src/sageflex/algorithms/api.py",
     "src/sageflex/algorithms/config.py",
     "src/sageflex/algorithms/primal_dual.py",
     "src/sageflex/algorithms/tools/rollout.py",
@@ -93,7 +93,7 @@ include = [
     "src/sageflex/envs/tools/grid_validation.py",
     "src/sageflex/envs/tools/hems.py",
     "src/sageflex/envs/tools/interface.py",
-    "src/sageflex/envs/tools/logic.py",
+    "src/sageflex/envs/tools/transition.py",
     "src/sageflex/envs/tools/numerics.py",
     "src/sageflex/envs/tools/construction.py",
     "src/sageflex/envs/types.py",

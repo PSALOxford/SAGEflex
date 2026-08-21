@@ -21,7 +21,6 @@ from sageflex.envs.device_catalog import (
 )
 from sageflex.envs.hems import HEMS, EnvironmentParameters
 from sageflex.envs.tools.interface import validate_env
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.types import tree_specs
 from sageflex.jaxmarl_util.spaces import MultiDiscrete
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
@@ -241,11 +240,13 @@ def _params(
     capacity_scale: float = 1.0,
     substation_import_limit: float = 10.0,
     substation_export_limit: float = 8.0,
+    solver_failure_penalty: float = 0.0,
 ) -> EnvironmentParameters:
     return EnvironmentParameters(
         capacity_scale=capacity_scale,
         substation_import_limit=substation_import_limit,
         substation_export_limit=substation_export_limit,
+        solver_failure_penalty=solver_failure_penalty,
     )
 
 def _episode_step(
@@ -328,7 +329,11 @@ def _solar_cfg(
     }
 
 
-def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
+def _single_agent_env(
+    n_batteries: int = 1,
+    environment_parameters: EnvironmentParameters | None = None,
+    **kwargs,
+) -> HEMS:
     configs = [
         {
             "agent_name": "home_0",
@@ -341,7 +346,11 @@ def _single_agent_env(n_batteries: int = 1, **kwargs) -> HEMS:
     env = HEMS(
         agent_configs=configs,
         dt=1.0,
-        environment_parameters=_params(),
+        environment_parameters=(
+            _params()
+            if environment_parameters is None
+            else environment_parameters
+        ),
         episode_provider=_provider_for(
             configs,
             network_requirements=getattr(
@@ -717,16 +726,16 @@ def test_reactive_power_product_must_remain_finite() -> None:
         else spec
         for spec in DEVICE_SPECS
     )
+    class HighReactivePowerHEMS(HEMS):
+        pass
+
+    HighReactivePowerHEMS.device_specs = high_q_specs
     with pytest.raises(ValueError, match="reactive-power contribution"):
-        HEMS(
+        HighReactivePowerHEMS(
             agent_configs=configs,
             dt=1.0,
             environment_parameters=_params(),
             episode_provider=_provider_for(configs),
-            env_logic=replace(
-                DEFAULT_ENV_LOGIC,
-                device_specs=high_q_specs,
-            ),
         )
 
 
@@ -1666,7 +1675,7 @@ def test_step_infos_use_substation_constraint_namespace():
     raw = time_step.constraints.raw_global_violations
     assert "substation" in normalised
     assert np.isfinite(float(normalised["substation"]))
-    assert set(raw) == {"substation_kW", "network_failure_flag"}
+    assert set(raw) == {"substation_kW"}
     assert np.isfinite(float(next(iter(raw.values()))))
 
 

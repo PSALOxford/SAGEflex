@@ -1,22 +1,18 @@
-"""Certification tests for the continuous HEMS copper-plate derivative path."""
-
-from dataclasses import replace
+"""Numerical tests for the HEMS physical-action derivative path."""
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.envs.tools.differentiability import (
-    DISTNET_V0_DIFFERENTIABILITY,
-    HEMS_CERTIFIED_INITIAL_STATE,
-    HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
-    TRANSDISTNET_V0_DIFFERENTIABILITY,
-)
-from sageflex.envs.hems import HEMS
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
-
 from .test_device_batch_plans import _battery, _hems, _reset
-from .test_env_base import _episode_step, _params, _provider_for
+from .test_env_base import _episode_step
+
+
+HEMS_NUMERICAL_INITIAL_STATE = (
+    (0.0, 0.0, 5.0, 0.0, 0.0),
+    (0.0, 0.0, 0.0, 20.0, 0.0),
+    (0.0, 0.0, 0.0, 0.0, 0.0),
+)
 
 
 def _two_battery_env():
@@ -70,25 +66,13 @@ def _full_fleet_configs():
     ]
 
 
-def _full_fleet_env():
+def _full_fleet_env(action_type: str = "continuous"):
     return _hems(
         _full_fleet_configs(),
         hours=4,
         split_episode_count=1,
+        action_type=action_type,
     )
-
-
-def test_pending_environments_advertise_no_derivative_capabilities():
-    for signature in (
-        DISTNET_V0_DIFFERENTIABILITY,
-        TRANSDISTNET_V0_DIFFERENTIABILITY,
-    ):
-        assert signature.status == "pending"
-        assert signature.derivative_inputs == ()
-        assert signature.derivative_outputs == ()
-        assert signature.derivative_directions == ()
-        assert signature.derivative_parameters == ()
-        assert signature.reset_domain == ()
 
 
 def test_agent_margin_is_worst_case_without_changing_violation_sum():
@@ -197,15 +181,15 @@ def test_unclipped_margin_keeps_gradient_when_physical_state_is_clipped():
     assert float(jnp.abs(margin_gradient)) > 0.0
 
 
-def _rollout_outputs(env, initial_state, actions):
+def _rollout_outputs(env, initial_state, requested_power_kW):
     """Return float32 (T, 13): reward and every raw/normalised margin."""
     next_step = _episode_step(env.episode_provider, 1)
 
-    def step(state, action):
-        next_state, time_step = env.step(
+    def step(state, requested_step_power_kW):
+        next_state, time_step = env.step_from_requested_power(
             jax.random.PRNGKey(2),
             state,
-            {"home": action},
+            requested_step_power_kW,
             next_step,
         )
         raw_margins = time_step.constraints.raw_agent_margins
@@ -229,35 +213,40 @@ def _rollout_outputs(env, initial_state, actions):
         ).astype(jnp.float32)
         return next_state, values
 
-    _, outputs = jax.lax.scan(step, initial_state, actions)
+    _, outputs = jax.lax.scan(step, initial_state, requested_power_kW)
     return outputs
 
 
 def test_action_jacobian_matches_jit_and_finite_difference():
     env = _full_fleet_env()
-    assert (
-        env.differentiability_signature
-        == HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY
-    )
+    discrete_env = _full_fleet_env(action_type="discrete")
     initial_state, _ = env.reset_from_state(
         jax.random.PRNGKey(0),
         _episode_step(env.episode_provider, 0),
         tuple(
             jnp.asarray(values, dtype=jnp.float32)
-            for values in HEMS_CERTIFIED_INITIAL_STATE
+            for values in HEMS_NUMERICAL_INITIAL_STATE
         ),
     )
     # Columns follow the configured controllable order: battery, HP, generator.
-    actions = jnp.tile(
-        jnp.asarray([[0.1, -0.6, 0.0]], dtype=jnp.float32),
+    requested_power_kW = jnp.tile(
+        jnp.asarray([[0.5, 0.8, 2.5]], dtype=jnp.float32),
         (4, 1),
-    )  # float32 (T, C)
-    rollout = lambda x: _rollout_outputs(env, initial_state, x)
+    )  # float32 (T, K), decoded requested power
+    np.testing.assert_allclose(
+        env.decode_actions_to_requested_power(
+            {"home": jnp.asarray([0.1, -0.6, 0.0], dtype=jnp.float32)}
+        ),
+        requested_power_kW[0],
+    )
+    rollout = lambda power: _rollout_outputs(env, initial_state, power)
 
-    eager_outputs = rollout(actions)
-    compiled_outputs = jax.jit(rollout)(actions)
-    eager_jacobian = jax.jacrev(rollout)(actions)  # float32 (T, 13, T, C)
-    compiled_jacobian = jax.jit(jax.jacrev(rollout))(actions)
+    eager_outputs = rollout(requested_power_kW)
+    compiled_outputs = jax.jit(rollout)(requested_power_kW)
+    eager_jacobian = jax.jacrev(rollout)(
+        requested_power_kW
+    )  # float32 (T, 13, T, K)
+    compiled_jacobian = jax.jit(jax.jacrev(rollout))(requested_power_kW)
     assert eager_outputs.shape == (4, 13)
     assert eager_outputs.dtype == jnp.float32
     assert eager_jacobian.shape == (4, 13, 4, 3)
@@ -272,12 +261,16 @@ def test_action_jacobian_matches_jit_and_finite_difference():
     np.testing.assert_allclose(compiled_jacobian, eager_jacobian, rtol=1e-5, atol=1e-6)
 
     epsilon = jnp.asarray(1e-3, dtype=jnp.float32)
-    flat_actions = actions.reshape(-1)
-    basis = jnp.eye(flat_actions.size, dtype=jnp.float32) * epsilon
+    flat_power = requested_power_kW.reshape(-1)
+    basis = jnp.eye(flat_power.size, dtype=jnp.float32) * epsilon
 
     def central_difference(direction):
-        positive = rollout((flat_actions + direction).reshape(actions.shape))
-        negative = rollout((flat_actions - direction).reshape(actions.shape))
+        positive = rollout(
+            (flat_power + direction).reshape(requested_power_kW.shape)
+        )
+        negative = rollout(
+            (flat_power - direction).reshape(requested_power_kW.shape)
+        )
         return (positive - negative) / (2.0 * epsilon)
 
     finite_difference = jax.vmap(central_difference)(basis)
@@ -288,6 +281,25 @@ def test_action_jacobian_matches_jit_and_finite_difference():
         finite_difference,
         rtol=3e-2,
         atol=3e-3,
+    )
+
+    discrete_initial_state, _ = discrete_env.reset_from_state(
+        jax.random.PRNGKey(0),
+        _episode_step(discrete_env.episode_provider, 0),
+        tuple(
+            jnp.asarray(values, dtype=jnp.float32)
+            for values in HEMS_NUMERICAL_INITIAL_STATE
+        ),
+    )
+    np.testing.assert_allclose(
+        _rollout_outputs(
+            discrete_env,
+            discrete_initial_state,
+            requested_power_kW,
+        ),
+        eager_outputs,
+        rtol=1e-6,
+        atol=1e-6,
     )
 
 
@@ -319,7 +331,16 @@ def test_policy_parameter_gradient_is_a_separate_integration_check():
     def policy_objective(parameters):
         # This policy composition is outside the environment certificate itself.
         actions = jnp.tanh(parameters)[:, None]  # float32 (T, C)
-        return _rollout_outputs(env, initial_state, actions)[:, 0].sum()
+        requested_power_kW = jax.vmap(
+            lambda action: env.decode_actions_to_requested_power(
+                {"home": action}
+            )
+        )(actions)
+        return _rollout_outputs(
+            env,
+            initial_state,
+            requested_power_kW,
+        )[:, 0].sum()
 
     parameters = jnp.full((4,), 0.2, dtype=jnp.float32)
     gradient = jax.grad(policy_objective)(parameters)
@@ -327,110 +348,3 @@ def test_policy_parameter_gradient_is_a_separate_integration_check():
     assert gradient.dtype == jnp.float32
     assert bool(jnp.all(jnp.isfinite(gradient)))
     assert float(jnp.linalg.norm(gradient)) > 0.0
-
-
-def test_custom_environment_logic_does_not_inherit_the_certificate():
-    custom_logic = replace(DEFAULT_ENV_LOGIC)
-    env = _hems(
-        [{"agent_name": "home", "devices": [_battery("battery")]}],
-        hours=4,
-        env_logic=custom_logic,
-    )
-    assert env.differentiability_signature.status == "pending"
-    assert "DEFAULT_ENV_LOGIC" in env.differentiability_signature.reason
-
-
-def test_other_fleet_and_static_parameters_do_not_inherit_certificate():
-    two_battery_env = _two_battery_env()
-    assert two_battery_env.differentiability_signature.status == "pending"
-
-    changed_configs = _full_fleet_configs()
-    changed_configs[0]["devices"][2]["capacity"] = 21.0
-    changed_env = _hems(changed_configs, hours=4)
-    assert changed_env.differentiability_signature.status == "pending"
-    assert "certified fixture" in changed_env.differentiability_signature.reason
-
-    scaled_env = _hems(
-        _full_fleet_configs(),
-        hours=4,
-        capacity_scale=0.5,
-        split_episode_count=1,
-    )
-    assert scaled_env.differentiability_signature.status == "pending"
-    assert "certified fixture" in scaled_env.differentiability_signature.reason
-
-
-def test_unsafe_finite_profile_does_not_inherit_certificate():
-    configs = _full_fleet_configs()
-    provider = _provider_for(
-        configs,
-        episode_length=4,
-        split_episode_count=1,
-    )
-    provider._batch["agent"]["import_price"] = jnp.full(
-        (1, 1, 4),
-        3.0e38,
-        dtype=jnp.float32,
-    )
-    env = HEMS(
-        agent_configs=configs,
-        hours=4,
-        dt=1.0,
-        environment_parameters=_params(capacity_scale=1.0),
-        episode_provider=provider,
-    )
-
-    assert env.differentiability_signature.status == "pending"
-    assert "certified fixture" in env.differentiability_signature.reason
-
-
-def test_later_unsafe_episode_does_not_inherit_fixture_certificate():
-    configs = _full_fleet_configs()
-    provider = _provider_for(
-        configs,
-        episode_length=4,
-        split_episode_count=2,
-    )
-    original_get_episode_profiles = provider.get_episode_profiles
-
-    def get_episode_profiles(split_index: int, split: str = "train"):
-        episode = original_get_episode_profiles(split_index, split)
-        if split_index == 1:
-            episode["agent"]["import_price"] = np.full(
-                (1, 4),
-                3.0e38,
-                dtype=np.float32,
-            )
-        return episode
-
-    provider.get_episode_profiles = get_episode_profiles
-    env = HEMS(
-        agent_configs=configs,
-        hours=4,
-        dt=1.0,
-        environment_parameters=_params(capacity_scale=1.0),
-        episode_provider=provider,
-    )
-
-    assert env.differentiability_signature.status == "pending"
-    assert "certified fixture" in env.differentiability_signature.reason
-
-
-def test_zero_normalisation_denominator_is_pending():
-    env = _hems(
-        [
-            {
-                "agent_name": "home",
-                "devices": [
-                    _battery(
-                        "battery",
-                        capacity=10.0,
-                        end_soc_target=0.0,
-                    )
-                ],
-            }
-        ],
-        hours=4,
-    )
-    assert env.differentiability_signature.status == "pending"
-    assert "end_soc_target must be > 0" in env.differentiability_signature.reason

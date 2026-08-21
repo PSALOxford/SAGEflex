@@ -40,7 +40,6 @@ from sageflex.experiments.artifacts import (
     write_json_document,
 )
 from sageflex.experiments.provenance import collect_runtime_callables
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.utils.config_loader import _load_raw_config
 
 
@@ -221,11 +220,10 @@ def test_public_json_writer_is_canonical_atomic_and_finite(tmp_path, monkeypatch
     assert path.read_bytes() == b'{"a":1,"z":2}\n'
 
 
-def test_environment_metadata_document_records_specs_and_certificate():
+def test_environment_metadata_document_records_specs():
     import numpy as np
 
     from sageflex.algorithms.api import EnvironmentMetadata
-    from sageflex.envs.tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
     from sageflex.envs.types import ArraySpec
 
     metadata = EnvironmentMetadata(
@@ -239,13 +237,11 @@ def test_environment_metadata_document_records_specs_and_certificate():
         action_cardinalities=((),),
         agent_constraint_names=("soc",),
         global_constraint_names=("voltage",),
-        differentiability=DISTNET_V0_DIFFERENTIABILITY,
     )
 
     document = environment_metadata_document(metadata)
 
     assert document["observation_specs"] == [{"shape": [7], "dtype": "float32"}]
-    assert document["differentiability"]["status"] == "pending"
 
 
 def test_run_bundle_is_published_with_versioned_canonical_documents(tmp_path):
@@ -822,7 +818,7 @@ def test_source_capture_copies_an_untracked_config_local_callable(
     monkeypatch.setattr(artifacts, "_git_tracks", lambda *_args: True)
 
     source, patch, local_sources = capture_source_provenance(
-        Path.cwd(), {"env_logic.reward": reward}, config_path=config_path
+        Path.cwd(), {"environment.reward": reward}, config_path=config_path
     )
 
     assert source.reconstructable
@@ -852,7 +848,7 @@ def test_source_capture_copies_an_untracked_config_local_callable(
     restored_reward = _load_raw_config(str(bundle.path / "config.py"))["reward"]
     restored_source, _, restored_files = capture_source_provenance(
         Path.cwd(),
-        {"env_logic.reward": restored_reward},
+        {"environment.reward": restored_reward},
         config_path=bundle.path / "config.py",
     )
 
@@ -965,7 +961,6 @@ def test_config_source_capture_skips_checkout_local_site_packages(
 
 def test_runtime_callables_records_the_environment_resolved_device_specs():
     environment = SimpleNamespace(
-        env_logic=DEFAULT_ENV_LOGIC,
         network=SimpleNamespace(),
         device_specs=(
             SimpleNamespace(

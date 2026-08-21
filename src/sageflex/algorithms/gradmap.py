@@ -19,9 +19,7 @@ import numpy as np
 import optax
 
 from sageflex.algorithms.api import (
-    AlgorithmCapabilities,
     AlgorithmDefinition,
-    DifferentiabilityRequirements,
     EnvironmentMetadata,
     EpisodeBatch,
     Learner,
@@ -31,7 +29,6 @@ from sageflex.algorithms.api import (
     PolicyEpisodeContext,
     TrainingMetrics,
     build_environment_metadata,
-    validate_capabilities,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.primal_dual import (
@@ -58,41 +55,6 @@ from sageflex.algorithms.tools.rollout import (
 
 ALGORITHM_NAME = "gradmap"
 PRIMAL_DUAL_ALGORITHM_NAME = "prdl-gradmap"
-
-_DIFFERENTIABLE_OUTPUTS = (
-    "TimeStep.rewards[*]",
-    "TimeStep.constraints.normalised_agent_violations[*]",
-    "TimeStep.constraints.normalised_global_violations['voltage']",
-)
-
-GRADMAP_CAPABILITIES = AlgorithmCapabilities(
-    action_types=("continuous",),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=False,
-    requires_homogeneous_actions=False,
-    constraint_mode="soft",
-    differentiability=DifferentiabilityRequirements(
-        directions=(
-            "continuous_actions->rewards",
-            "continuous_actions->normalised_continuous_constraint_violations",
-        ),
-        inputs=("continuous_actions",),
-        outputs=_DIFFERENTIABLE_OUTPUTS,
-    ),
-    requires_full_episode_updates=True,
-)
-
-PRDL_GRADMAP_CAPABILITIES = AlgorithmCapabilities(
-    action_types=("continuous",),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=False,
-    requires_homogeneous_actions=False,
-    constraint_mode="hard",
-    differentiability=GRADMAP_CAPABILITIES.differentiability,
-    requires_full_episode_updates=True,
-)
 
 GRADMAP_METRICS_TO_TRACK = MetricsToTrack(
     required=(
@@ -141,8 +103,6 @@ def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
 class _GradMAPConfig(BaseTrainingConfig):
     """Policy, rollout, and proximal choices shared by both constraint modes."""
 
-    algorithm: str = ""
-    constraint_mode: str | None = None
     network_name: str = "ieee13"
     learning_rate: float = 5.0e-4
     """Adam learning rate for each cached-gradient proximal update."""
@@ -185,8 +145,6 @@ class _GradMAPConfig(BaseTrainingConfig):
 class TrainingConfig(_GradMAPConfig):
     """GradMAP with fixed differentiable constraint penalties."""
 
-    algorithm: str = ALGORITHM_NAME
-    constraint_mode: str | None = "soft"
     training_updates: int = 200
     """Number of fresh gradients followed by cached proximal updates."""
 
@@ -195,8 +153,6 @@ class TrainingConfig(_GradMAPConfig):
 class PrimalDualTrainingConfig(_GradMAPConfig):
     """GradMAP with projected dual-ascent constraints."""
 
-    algorithm: str = PRIMAL_DUAL_ALGORITHM_NAME
-    constraint_mode: str | None = "hard"
     dual_updates: int = 20
     """Number of projected dual-ascent steps."""
 
@@ -353,23 +309,10 @@ class GradMAPLearner:
         self.config = config
         self.env = env
         self.metadata = build_environment_metadata(env)
-        if config.algorithm == ALGORITHM_NAME:
-            capabilities = GRADMAP_CAPABILITIES
-            expected_constraint_mode = "soft"
-        elif config.algorithm == PRIMAL_DUAL_ALGORITHM_NAME:
-            capabilities = PRDL_GRADMAP_CAPABILITIES
-            expected_constraint_mode = "hard"
-        else:
+        self.algorithm_name = config.algorithm_name
+        if self.metadata.action_type != "continuous":
             raise ValueError(
-                "GradMAPLearner expects algorithm='gradmap' or 'prdl-gradmap', "
-                f"got {config.algorithm!r}."
-            )
-        self.algorithm_name = config.algorithm
-        validate_capabilities(self.algorithm_name, capabilities, self.metadata)
-        if config.constraint_mode != expected_constraint_mode:
-            raise ValueError(
-                f"algorithm={self.algorithm_name!r} requires "
-                f"constraint_mode={expected_constraint_mode!r}."
+                f"{self.algorithm_name} requires a continuous-action environment."
             )
         if config.action_type != self.metadata.action_type:
             raise ValueError(
@@ -415,22 +358,6 @@ class GradMAPLearner:
             config,
             self.all_constraint_names,
         )
-        constraint_gradient_weights = np.asarray(
-            self.constraint_schedule.fixed_penalties
-            if self.constraint_schedule.mode == "soft"
-            else self.constraint_schedule.dual_learning_rates,
-            dtype=np.float32,
-        )
-        for constraint_name in self.global_constraint_names:
-            if constraint_name == "voltage":
-                continue
-            constraint_index = self.all_constraint_names.index(constraint_name)
-            if constraint_gradient_weights[constraint_index] != 0.0:
-                raise ValueError(
-                    f"{self.algorithm_name} differentiates only the continuous "
-                    "DistNet voltage constraint; its configured coefficient "
-                    f"for {constraint_name!r} must be 0.0."
-                )
         self.entropy_coefficient = jnp.asarray(
             config.entropy_coefficient,
             dtype=jnp.float32,
@@ -749,14 +676,19 @@ class GradMAPLearner:
                 clipped_actions,
                 self.execution_groups,
             )
+            requested_power_kW = jax.vmap(
+                self.env.decode_actions_to_requested_power
+            )(actions_by_agent)
             next_episode_steps = slice_episode_step(
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, time_step = jax.vmap(self.env.step)(
+            candidate_state, time_step, network_step_converged = jax.vmap(
+                self.env.step_from_requested_power_with_solver_status
+            )(
                 environment_keys,
                 current_state,
-                actions_by_agent,
+                requested_power_kW,
                 next_episode_steps,
             )
             next_state = select_environment_rows(
@@ -791,9 +723,6 @@ class GradMAPLearner:
             continuing = current_active & ~(
                 time_step.terminated | time_step.truncated
             )
-            network_step_converged = time_step.constraints.global_applicability[
-                "voltage"
-            ]
             all_steps_converged = previous_steps_converged & (
                 ~current_active | network_step_converged
             )
@@ -1255,12 +1184,8 @@ def _load_policy_for_algorithm(
     metadata: EnvironmentMetadata,
     expected_algorithm: str,
 ) -> GradMAPInferencePolicy:
-    capabilities = (
-        GRADMAP_CAPABILITIES
-        if expected_algorithm == ALGORITHM_NAME
-        else PRDL_GRADMAP_CAPABILITIES
-    )
-    validate_capabilities(expected_algorithm, capabilities, metadata)
+    if metadata.action_type != "continuous":
+        raise ValueError(f"{expected_algorithm} requires continuous actions.")
     if artifact.algorithm != expected_algorithm:
         raise ValueError(
             f"{expected_algorithm} cannot load algorithm={artifact.algorithm!r}."
@@ -1335,19 +1260,19 @@ def _decode_policy_config(
 GRADMAP_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
-    capabilities=GRADMAP_CAPABILITIES,
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
+    constraint_mode="soft",
     metrics_to_track=GRADMAP_METRICS_TO_TRACK,
 )
 
 PRDL_GRADMAP_DEFINITION = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
-    capabilities=PRDL_GRADMAP_CAPABILITIES,
     build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
+    constraint_mode="hard",
     metrics_to_track=GRADMAP_METRICS_TO_TRACK,
 )

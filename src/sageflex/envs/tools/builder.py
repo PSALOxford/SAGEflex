@@ -29,7 +29,6 @@ from ..device_catalog import (
 )
 from ..env_blocks import ConstraintNumericBounds, DeviceNumericBounds
 from .layout import AgentDeviceLayout, AgentDeviceMapping, DeviceBatchPlan
-from .logic import DEFAULT_ENV_LOGIC, EnvLogic
 from ..networks.api import NetworkBlock, NetworkNumericBounds
 from .network_validation import (
     require_non_negative_integer,
@@ -195,14 +194,12 @@ class EnvironmentBuilder:
         action_type: str = "continuous",
         discrete_action_bins: int = 5,
         episode_provider: BaseEpisodeProvider | None = None,
-        env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network: NetworkBlock | None = None,
     ):
         if agent_configs is None:
             raise ValueError(
                 f"{type(self).__name__} requires explicit `agent_configs`. Use "
-                "a Python config file such as "
-                "configs/gradmap_agent_mapping_example.py."
+                "a Python config file such as conf/hems/ippo.py."
             )
         if episode_provider is None:
             raise ValueError(
@@ -219,16 +216,13 @@ class EnvironmentBuilder:
         network_name = require_non_empty_string(network_name, "network_name")
         action_type = require_non_empty_string(action_type, "action_type")
         data_split = self._validate_data_split(data_split)
-        device_specs = (
-            env_logic.device_specs
-            if self.device_specs is None
-            else self.device_specs
-        )
-        agent_spec = (
-            env_logic.agent_spec
-            if self.agent_spec is None
-            else self.agent_spec
-        )
+        device_specs = self.device_specs
+        agent_spec = self.agent_spec
+        if device_specs is None or agent_spec is None:
+            raise TypeError(
+                f"{type(self).__name__} must declare class-level agent_spec "
+                "and device_specs. GridEnv provides the built-in catalogue."
+            )
         self.device_specs = device_specs
         self.agent_spec = agent_spec
         layout = self._build_agent_device_layout(
@@ -246,7 +240,6 @@ class EnvironmentBuilder:
         self.profile_seed = network_seed
         self._install_agent_device_layout(layout)
 
-        self.env_logic = env_logic
         self.environment_parameters = self._resolve_environment_parameters(environment_parameters, network_name)
         self.dt = dt
         self.data_split = data_split
@@ -475,7 +468,7 @@ class EnvironmentBuilder:
         specs_by_type = {spec.type_name: spec for spec in device_specs}
         if len(specs_by_type) != len(device_specs):
             raise ValueError(
-                "EnvLogic.device_specs type names must be unique."
+                "device_specs type names must be unique."
             )
 
         complete_agent_configs: list[dict[str, Any]] = []
@@ -776,10 +769,7 @@ class EnvironmentBuilder:
             ],
             dtype=jnp.float32,
         )
-        if self.env_logic.action_spaces is DEFAULT_ENV_LOGIC.action_spaces:
-            self.action_spaces = self.define_action_spaces()
-        else:
-            self.action_spaces = self.env_logic.action_spaces(self)
+        self.action_spaces = self.define_action_spaces()
         if set(self.action_spaces) != set(self.agents):
             raise ValueError(
                 "Action spaces must have exactly the configured agent keys; "

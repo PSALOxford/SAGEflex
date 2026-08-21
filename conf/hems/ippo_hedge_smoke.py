@@ -1,5 +1,6 @@
 """One-update IPPO smoke using the four-home Tutorial 11 HEDGE sample."""
 
+from sageflex.algorithms.ippo import IPPO_DEFINITION
 from sageflex.envs import HEMS
 
 
@@ -17,7 +18,7 @@ HEDGE_SAMPLE_PEAK_POWER_KW = (
 config = dict(
     # Tutorial 11 creates and verifies this package below repository data/.
     data_path="hedge-study",
-    algorithm="ippo",
+    algorithm=IPPO_DEFINITION,
     environment=HEMS,
     network_name="hems",
     action_type="discrete",

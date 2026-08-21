@@ -16,7 +16,7 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
     network_name: str,
 ) -> None:
     """Protect the three certified feeder topologies and the JIT VJP path."""
-    implicit_network = DistributionNetwork.create(
+    network = DistributionNetwork.create(
         network_name=network_name,
         num_meters=1,
         seed=42,
@@ -26,12 +26,14 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
         episode_length=1,
         feeder_base_load_scale=0.2,
         meter_to_bus=[None],
-        distribution_pf_mode="implicit_bicgstab",
+        distribution_derivative="implicit",
     )
-    unrolled_network = implicit_network.replace(distribution_pf_mode="unrolled")
-    network_state = implicit_network.initial_state()
+    network_state = network.initial_state()
 
-    def objective(network: DistributionNetwork, active_power_kW: jax.Array):
+    def network_outputs(
+        network: DistributionNetwork,
+        active_power_kW: jax.Array,
+    ):
         active_power = jnp.reshape(active_power_kW, (1,)).astype(jnp.float32)
         reactive_power = jnp.float32(0.2) * active_power
         network_step = network.step(
@@ -39,13 +41,31 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
             active_power,
             reactive_power,
         )
-        objective_value = network_step.substation_p_kW + jnp.float32(100.0) * (
-            jnp.mean(network_step.measurements.bus_voltage_pu)
+        return (
+            network_step.substation_p_kW,
+            network_step.measurements.bus_voltage_pu,
+            network_step.status.converged,
         )
-        return objective_value, network_step.status.converged
+
+    def objective(network: DistributionNetwork, active_power_kW: jax.Array):
+        slack_power_kW, bus_voltage_pu, converged = network_outputs(
+            network,
+            active_power_kW,
+        )
+        objective_value = slack_power_kW + jnp.float32(100.0) * jnp.mean(
+            bus_voltage_pu
+        )
+        return objective_value, converged
 
     operating_point = jnp.float32(25.0)
+    difference_step = jnp.float32(0.25)
+    implicit_network = network
+    unrolled_network = network.replace(distribution_derivative="unrolled")
     implicit_value, implicit_converged = objective(
+        implicit_network,
+        operating_point,
+    )
+    implicit_slack_power, implicit_voltage, _ = network_outputs(
         implicit_network,
         operating_point,
     )
@@ -53,14 +73,18 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
         unrolled_network,
         operating_point,
     )
+    unrolled_slack_power, unrolled_voltage, _ = network_outputs(
+        unrolled_network,
+        operating_point,
+    )
     implicit_gradient = jax.jit(
-        jax.grad(lambda power: objective(implicit_network, power)[0])
-    )(operating_point)
+        jax.vmap(
+            jax.grad(lambda power: objective(implicit_network, power)[0])
+        )
+    )(operating_point[None])[0]
     unrolled_gradient = jax.grad(
         lambda power: objective(unrolled_network, power)[0]
     )(operating_point)
-
-    difference_step = jnp.float32(0.25)
     upper_value, _ = objective(
         implicit_network,
         operating_point + difference_step,
@@ -75,6 +99,17 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
 
     assert bool(implicit_converged)
     assert bool(unrolled_converged)
+    np.testing.assert_allclose(
+        implicit_slack_power,
+        unrolled_slack_power,
+        rtol=2e-5,
+    )
+    np.testing.assert_allclose(
+        implicit_voltage,
+        unrolled_voltage,
+        rtol=2e-5,
+        atol=1e-7,
+    )
     np.testing.assert_allclose(implicit_value, unrolled_value, rtol=2e-5)
     np.testing.assert_allclose(
         implicit_gradient,
@@ -176,7 +211,10 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
         num_parallel_envs=1,
     )
 
-    def make_environment(power_flow_mode: str) -> DistNetEnv:
+    def make_environment(
+        distribution_derivative: str,
+        action_type: str = "continuous",
+    ) -> DistNetEnv:
         return DistNetEnv(
             agent_configs=agent_configs,
             hours=2,
@@ -186,13 +224,18 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
             environment_parameters=EnvironmentParameters(
                 v_min=1.01,
                 v_max=1.011,
-                distribution_pf_mode=power_flow_mode,
+                distribution_derivative=distribution_derivative,
                 capacity_scale=1.0,
             ),
+            action_type=action_type,
         )
 
-    implicit_environment = make_environment("implicit_bicgstab")
+    implicit_environment = make_environment("implicit")
     unrolled_environment = make_environment("unrolled")
+    discrete_environment = make_environment(
+        "implicit",
+        action_type="discrete",
+    )
     initial_profiles = _episode_step(provider, 0)
     transition_profiles = _episode_step(provider, 1)
     implicit_state, _ = implicit_environment.reset(
@@ -203,10 +246,14 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
         jax.random.PRNGKey(0),
         initial_profiles,
     )
+    discrete_state, _ = discrete_environment.reset(
+        jax.random.PRNGKey(0),
+        initial_profiles,
+    )
     agent_names = tuple(implicit_environment.agents)
     constraint_names = tuple(implicit_environment.agent_constraint_names)
 
-    def episode_objective(environment, initial_state, actions):
+    def episode_objective(environment, initial_state, requested_power_kW):
         state = initial_state
         objective = jnp.float32(0.0)
         all_network_steps_converged = jnp.asarray(True)
@@ -215,14 +262,10 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
             dtype=jnp.float32,
         )
         for time_index in range(2):
-            actions_by_agent = {
-                agent_name: actions[time_index, agent_index : agent_index + 1]
-                for agent_index, agent_name in enumerate(agent_names)
-            }
-            state, time_step = environment.step(
+            state, time_step = environment.step_from_requested_power(
                 jax.random.PRNGKey(time_index + 1),
                 state,
-                actions_by_agent,
+                requested_power_kW[time_index],
                 transition_profiles,
             )
             agent_violations = jnp.asarray(
@@ -249,19 +292,24 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
             )
         return objective, all_network_steps_converged, violation_totals
 
-    actions = jnp.asarray(
-        [[0.7, 0.6, 0.8], [-0.8, -0.7, -0.9]],
+    requested_power_kW = jnp.asarray(
+        [[3.5, 3.2, 4.5], [-4.0, 0.6, 0.25]],
         dtype=jnp.float32,
     )
     implicit_value, implicit_converged, violation_totals = episode_objective(
         implicit_environment,
         implicit_state,
-        actions,
+        requested_power_kW,
     )
     unrolled_value, unrolled_converged, _ = episode_objective(
         unrolled_environment,
         unrolled_state,
-        actions,
+        requested_power_kW,
+    )
+    discrete_value, discrete_converged, _ = episode_objective(
+        discrete_environment,
+        discrete_state,
+        requested_power_kW,
     )
     implicit_gradient = jax.jit(
         jax.grad(
@@ -271,14 +319,21 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
                 action,
             )[0]
         )
-    )(actions)
+    )(requested_power_kW)
     unrolled_gradient = jax.grad(
         lambda action: episode_objective(
             unrolled_environment,
             unrolled_state,
             action,
         )[0]
-    )(actions)
+    )(requested_power_kW)
+    discrete_gradient = jax.grad(
+        lambda power: episode_objective(
+            discrete_environment,
+            discrete_state,
+            power,
+        )[0]
+    )(requested_power_kW)
 
     direction = jnp.asarray(
         [[0.3, -0.4, 0.5], [-0.2, 0.1, -0.6]],
@@ -289,12 +344,12 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
     upper_value = episode_objective(
         implicit_environment,
         implicit_state,
-        actions + difference_step * direction,
+        requested_power_kW + difference_step * direction,
     )[0]
     lower_value = episode_objective(
         implicit_environment,
         implicit_state,
-        actions - difference_step * direction,
+        requested_power_kW - difference_step * direction,
     )[0]
     directional_finite_difference = (upper_value - lower_value) / (
         jnp.float32(2.0) * difference_step
@@ -302,11 +357,19 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
 
     assert bool(implicit_converged)
     assert bool(unrolled_converged)
+    assert bool(discrete_converged)
     assert np.all(np.asarray(violation_totals) > 0.0)
     np.testing.assert_allclose(implicit_value, unrolled_value, rtol=2e-5)
+    np.testing.assert_allclose(implicit_value, discrete_value, rtol=2e-5)
     np.testing.assert_allclose(
         implicit_gradient,
         unrolled_gradient,
+        rtol=2e-4,
+        atol=2e-5,
+    )
+    np.testing.assert_allclose(
+        implicit_gradient,
+        discrete_gradient,
         rtol=2e-4,
         atol=2e-5,
     )

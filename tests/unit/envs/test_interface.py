@@ -1,19 +1,16 @@
 """Tests for the small public SAGEflex environment protocol."""
 
-from dataclasses import replace
 from types import SimpleNamespace
 
 from flax.core import freeze
 import numpy as np
 import pytest
 
-from sageflex.envs.tools.differentiability import DISTNET_V0_DIFFERENTIABILITY
 from sageflex.envs.tools.interface import (
     EnvInterfaceError,
     SAGEflexEnv,
     validate_env,
 )
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.types import (
     ArraySpec,
     ConstraintValues,
@@ -88,9 +85,8 @@ class _Env:
     agent_constraint_names = ["soc"]
     global_constraint_names = []
     agent_constraint_denoms = {"soc": 1.0}
-    env_logic = DEFAULT_ENV_LOGIC
     action_type = "continuous"
-    differentiability_signature = DISTNET_V0_DIFFERENTIABILITY
+    network_name = "test"
 
     def reset(self, key, episode_step):
         del key, episode_step
@@ -131,9 +127,7 @@ def test_runtime_protocol_rejects_missing_step_method():
         agent_constraint_names = _Env.agent_constraint_names
         global_constraint_names = _Env.global_constraint_names
         agent_constraint_denoms = _Env.agent_constraint_denoms
-        env_logic = DEFAULT_ENV_LOGIC
         action_type = _Env.action_type
-        differentiability_signature = _Env.differentiability_signature
 
         reset = _Env.reset
         step_with_telemetry = _Env.step_with_telemetry
@@ -149,7 +143,6 @@ def test_runtime_protocol_rejects_missing_step_method():
         ("agents", ["agent_0", "agent_0"], "agents"),
         ("num_agents", 2, "num_agents"),
         ("action_spaces", {}, "action_spaces"),
-        ("env_logic", object(), "env_logic"),
         ("agent_constraint_names", "soc", "agent_constraint_names"),
         ("global_constraint_names", "voltage", "global_constraint_names"),
         ("agent_constraint_denoms", {}, "agent_constraint_denoms"),
@@ -181,9 +174,7 @@ def test_runtime_protocol_rejects_stub_without_specs():
         agent_constraint_names = _Env.agent_constraint_names
         global_constraint_names = _Env.global_constraint_names
         agent_constraint_denoms = _Env.agent_constraint_denoms
-        env_logic = DEFAULT_ENV_LOGIC
         action_type = _Env.action_type
-        differentiability_signature = _Env.differentiability_signature
 
         reset = _Env.reset
         step = _Env.step
@@ -191,15 +182,6 @@ def test_runtime_protocol_rejects_stub_without_specs():
 
     with pytest.raises(EnvInterfaceError, match="reset/step/spec protocol"):
         validate_env(MissingSpecs())
-
-
-def test_validator_rejects_non_callable_logic_before_specs():
-    env = _Env()
-    env.env_logic = replace(DEFAULT_ENV_LOGIC, termination=None)
-    env.action_spec = lambda: pytest.fail("spec validation ran too early")
-
-    with pytest.raises(EnvInterfaceError, match="termination"):
-        validate_env(env)
 
 
 @pytest.mark.parametrize(

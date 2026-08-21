@@ -1,10 +1,8 @@
 """Small public contracts for project-local SAGEflex algorithms."""
 
 from .api import (
-    AlgorithmCapabilities,
     AlgorithmDefinition,
     PolicyEpisodeContext,
-    DifferentiabilityRequirements,
     EnvironmentMetadata,
     EpisodeBatch,
     Learner,
@@ -15,7 +13,7 @@ from .api import (
     TrainingMetrics,
     align_constraint_weights,
     build_environment_metadata,
-    validate_capabilities,
+    require_algorithm_definition,
 )
 from .config import BaseTrainingConfig
 from .primal_dual import (
@@ -26,12 +24,10 @@ from .primal_dual import (
 )
 
 __all__ = (
-    "AlgorithmCapabilities",
     "AlgorithmDefinition",
     "BaseTrainingConfig",
     "ConstraintSchedule",
     "PolicyEpisodeContext",
-    "DifferentiabilityRequirements",
     "EnvironmentMetadata",
     "EpisodeBatch",
     "Learner",
@@ -42,8 +38,8 @@ __all__ = (
     "TrainingMetrics",
     "align_constraint_weights",
     "build_environment_metadata",
+    "require_algorithm_definition",
     "resolve_constraint_schedule",
     "reward_penalties",
     "update_multipliers",
-    "validate_capabilities",
 )

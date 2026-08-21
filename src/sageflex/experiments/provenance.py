@@ -14,7 +14,7 @@ from typing import Any
 import jax
 import numpy as np
 
-from sageflex.algorithms.api import AlgorithmCapabilities, EnvironmentMetadata
+from sageflex.algorithms.api import EnvironmentMetadata
 from sageflex.data.providers import GrainEpisodeProvider
 
 from .artifacts import (
@@ -82,17 +82,16 @@ def resolved_config_document(config: Any) -> dict[str, Any]:
     document = to_json_value(config, path="config")
     if not isinstance(document, dict):
         raise TypeError("The resolved experiment config must be a dataclass object.")
+    document["algorithm"] = config.algorithm_name
+    document["constraint_mode"] = config.constraint_mode
     return document
 
 
 def environment_document(
     metadata: EnvironmentMetadata,
     env: Any,
-    algorithm_capabilities: AlgorithmCapabilities,
 ) -> dict[str, Any]:
     """Describe the policy/environment compatibility boundary."""
-    signature = metadata.differentiability
-    requirements = algorithm_capabilities.differentiability
     mapping = env.mapping
     network_precision = getattr(env.network, "numeric_precision", None)
     precision_document = (
@@ -144,14 +143,6 @@ def environment_document(
         },
         "agent_constraint_names": list(metadata.agent_constraint_names),
         "global_constraint_names": list(metadata.global_constraint_names),
-        "differentiability": to_json_value(signature, path="differentiability"),
-        "algorithm_derivative_requirements": to_json_value(
-            requirements,
-            path="algorithm_derivative_requirements",
-        ),
-        "differentiability_mode": (
-            "certified" if requirements.is_required else "not_required"
-        ),
     }
 
 
@@ -232,7 +223,6 @@ def normalization_provenance(
 
 def collect_runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
     """Collect every Python callable that changes compiled experiment logic."""
-    logic = runtime.environment.env_logic
     callables: dict[str, Callable[..., Any]] = {
         "algorithm.build_learner": runtime.resolved.algorithm_definition.build_learner,
         "algorithm.load_policy": runtime.resolved.algorithm_definition.load_policy,
@@ -242,10 +232,6 @@ def collect_runtime_callables(runtime: Any) -> dict[str, Callable[..., Any]]:
         "environment.type": type(runtime.environment),
         "network.type": type(runtime.environment.network),
     }
-    for field in fields(logic):
-        value = getattr(logic, field.name)
-        if callable(value):
-            callables[f"env_logic.{field.name}"] = value
     for spec in runtime.environment.device_specs:
         callables[f"device.{spec.type_name}"] = spec.block_class
     return callables

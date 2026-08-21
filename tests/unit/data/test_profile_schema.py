@@ -32,11 +32,14 @@ from sageflex.envs.device_catalog import (
 )
 from sageflex.envs import HEMS
 from sageflex.envs.tools.env_base import gather_profile_values
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 
 
 class _ExampleProfileBlock:
     """Placeholder block: this test exercises build/data locality only."""
+
+
+class _CustomProfileHEMS(HEMS):
+    """Module-level test environment with one replaceable profile schema."""
 
 
 EXAMPLE_PROFILE_SPEC = DeviceSpec(
@@ -219,16 +222,12 @@ def _initialise_custom_package(
         "[project]\nname = 'sageflex-custom-data-test'\n",
         encoding="utf-8",
     )
+    _CustomProfileHEMS.device_specs = (*DEVICE_SPECS, spec)
     config = SimpleNamespace(
         data_path="profiles",
         config_source_path=str(root / "config.py"),
-        environment=HEMS,
-        environment_options={
-            "env_logic": replace(
-                DEFAULT_ENV_LOGIC,
-                device_specs=(*DEVICE_SPECS, spec),
-            )
-        },
+        environment=_CustomProfileHEMS,
+        environment_options={},
     )
     answers = iter(
         (

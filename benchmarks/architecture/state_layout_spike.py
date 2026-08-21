@@ -647,14 +647,14 @@ def _primitive_histogram(closed_jaxpr: Any) -> Counter[str]:
     histogram: Counter[str] = Counter()
 
     def visit(value: Any) -> None:
-        if hasattr(value, "jaxpr"):
-            visit(value.jaxpr)
-            return
         if hasattr(value, "eqns"):
             for equation in value.eqns:
                 histogram[equation.primitive.name] += 1
                 for parameter in equation.params.values():
                     visit(parameter)
+            return
+        if hasattr(value, "jaxpr"):
+            visit(value.jaxpr)
             return
         if isinstance(value, (tuple, list)):
             for item in value:

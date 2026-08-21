@@ -101,7 +101,7 @@ def load_sweep_spec(path: str | Path) -> SweepSpec:
     base_config = load_config(str(base))
     if base_config.constraint_mode not in ("soft", "hard"):
         raise ValueError(
-            f"Algorithm {base_config.algorithm!r} has no sweep constraint mode."
+            f"Algorithm {base_config.algorithm_name!r} has no sweep constraint mode."
         )
     return replace(
         sweep,

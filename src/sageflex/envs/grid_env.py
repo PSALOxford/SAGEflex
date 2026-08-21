@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any
 
 import chex
@@ -10,6 +11,7 @@ import jax
 import jax.numpy as jnp
 
 from ..jaxmarl_util.spaces import Space
+from .device_catalog import AGENT_SPEC, DEVICE_SPECS
 from .tools.env_base import SAGEflexBase, gather_profile_values
 from .tools.grid_runtime import (
     aggregate_agent_metrics,
@@ -21,8 +23,7 @@ from .tools.grid_runtime import (
     grid_telemetry_schema,
 )
 from .tools.grid_validation import meter_bus_assignments, validate_grid_parameters
-from .tools.logic import (
-    AccountingOutput,
+from .tools.transition import (
     CoreTransition,
     NetworkOutput,
     TelemetryField,
@@ -41,6 +42,7 @@ from .types import (
     ProfileValues,
     StepBuffers,
     StepCosts,
+    TimeStep,
 )
 
 
@@ -68,6 +70,8 @@ class GridEnv(SAGEflexBase):
     """
 
     State = State
+    agent_spec = AGENT_SPEC
+    device_specs = DEVICE_SPECS
 
     @staticmethod
     def _validate_grid_parameters(environment_parameters: Any) -> Any:
@@ -261,15 +265,6 @@ class GridEnv(SAGEflexBase):
 
     # 5. Costs, constraints, and rewards ------------------------------------
     @staticmethod
-    def _solver_failure_constraint(
-        converged: chex.Array,
-    ) -> tuple[chex.Array, chex.Array]:
-        """Return violation and signed margin for solver convergence."""
-        violation = jnp.logical_not(converged).astype(jnp.float32)
-        margin = jnp.where(converged, -1.0, 1.0).astype(jnp.float32)
-        return violation, margin
-
-    @staticmethod
     def _two_sided_constraint(
         lower_margin: chex.Array,
         upper_margin: chex.Array,
@@ -307,17 +302,20 @@ class GridEnv(SAGEflexBase):
         normalised_agent = (
             agent_metrics.raw_cost / self.mean_power_scale * 200
         ).astype(jnp.float32)
-        network_failure = jnp.logical_not(
+        has_solver_failure = jnp.logical_not(
             network_output.network_step.status.converged
         ).astype(jnp.float32)
         failure_penalty = (
-            network_failure * self.environment_parameters.solver_failure_penalty
+            has_solver_failure
+            * self.environment_parameters.solver_failure_penalty
         ).astype(jnp.float32)
         return StepCosts(
             normalised_agent=normalised_agent,
             raw_agent=agent_metrics.raw_cost.astype(jnp.float32),
             normalised_global_extra=failure_penalty,
-            raw_global_extra=failure_penalty,
+            # The optional failure penalty is dimensionless. It affects reward
+            # but must not be reported as physical/economic cost.
+            raw_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
         )
 
     def constraints(
@@ -363,10 +361,12 @@ class GridEnv(SAGEflexBase):
         costs: StepCosts,
         constraints: ConstraintValues,
     ) -> dict[str, chex.Array]:
-        """Reward low operating cost and penalize failed network solves.
+        """Reward low operating cost and optionally penalize failed solves.
 
         Constraint signals remain separate for soft- or hard-constrained
-        learners; the built-in reward is ``-cost / 1000 - failure_penalty``.
+        learners. The reward is ``-cost / 1000 - failure_penalty``; the
+        built-in failure penalty defaults to zero and is an explicit
+        experiment choice when nonzero.
         """
         del (
             previous_state,
@@ -391,11 +391,14 @@ class GridEnv(SAGEflexBase):
         self,
         previous_state: EnvState,
         next_state: EnvState,
-        accounting: AccountingOutput,
+        rewards: dict[str, chex.Array],
+        costs: StepCosts,
+        constraints: ConstraintValues,
+        network_output: NetworkOutput,
     ) -> chex.Array:
         """Default grid episodes stop after a failed network solve."""
-        del previous_state, next_state
-        return jnp.logical_not(accounting.network_converged)
+        del previous_state, next_state, rewards, costs, constraints
+        return jnp.logical_not(network_output.network_step.status.converged)
 
     def transition(
         self,
@@ -403,9 +406,17 @@ class GridEnv(SAGEflexBase):
         state: EnvState,
         actions: dict[str, chex.Array],
         next_episode_step: EpisodeStep,
+        *,
+        requested_power_kW: chex.Array | None = None,
     ) -> CoreTransition:
         """Run action → devices → network → state → signals → observation."""
-        device_step = self._step_devices(state, actions)
+        if requested_power_kW is None:
+            device_step = self._step_devices(state, actions)
+        else:
+            device_step = self._step_devices_from_requested_power(
+                state,
+                requested_power_kW,
+            )
         agent_metrics = self._aggregate_agent_metrics(
             state, device_step.buffers
         )
@@ -457,15 +468,14 @@ class GridEnv(SAGEflexBase):
             costs,
             constraints,
         )
-        accounting = self._accounting_from_signals(
+        terminated = self.termination(
+            state,
+            next_state,
             rewards,
             costs,
             constraints,
             network_output,
         )
-        self._validate_accounting(accounting)
-
-        terminated = self.termination(state, next_state, accounting)
         self._require_bool_shape(terminated, "termination() result", ())
         observations = self._validated_observations(
             next_state,
@@ -489,6 +499,76 @@ class GridEnv(SAGEflexBase):
             ),
         )
 
+    def _transition_from_requested_power(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        requested_power_kW: chex.Array,
+        next_episode_step: EpisodeStep,
+    ) -> CoreTransition:
+        """Build one finalized transition from decoded device power in kW."""
+        requested_power_kW = self._require_requested_power(requested_power_kW)
+        requested_power_by_agent = self._requested_power_by_agent(
+            requested_power_kW
+        )
+        transition = self.transition(
+            key,
+            state,
+            requested_power_by_agent,
+            next_episode_step,
+            requested_power_kW=requested_power_kW,
+        )
+        return self._finalize_transition(state, transition)
+
+    @partial(jax.jit, static_argnums=(0,))
+    def step_from_requested_power(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        requested_power_kW: chex.Array,
+        next_episode_step: EpisodeStep,
+    ) -> tuple[EnvState, TimeStep]:
+        """Execute one built-in transition from decoded device power in kW.
+
+        Gradient-based algorithms use this explicit physical coordinate.
+        Normal policy execution continues to call :meth:`step`, which performs
+        action decoding first.
+        """
+        transition = self._transition_from_requested_power(
+            key,
+            state,
+            requested_power_kW,
+            next_episode_step,
+        )
+        return transition.next_state, self._time_step_from_transition(
+            state,
+            transition,
+        )
+
+    @partial(jax.jit, static_argnums=(0,))
+    def step_from_requested_power_with_solver_status(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        requested_power_kW: chex.Array,
+        next_episode_step: EpisodeStep,
+    ) -> tuple[EnvState, TimeStep, chex.Array]:
+        """Execute a physical step and also return network convergence."""
+        transition = self._transition_from_requested_power(
+            key,
+            state,
+            requested_power_kW,
+            next_episode_step,
+        )
+        network_solver_converged = (
+            transition.telemetry_context.network_output.network_step.status.converged
+        )
+        return (
+            transition.next_state,
+            self._time_step_from_transition(state, transition),
+            network_solver_converged,
+        )
+
     # 7. Evaluation telemetry -----------------------------------------------
     def telemetry_schema(self) -> tuple[TelemetryField, ...]:
         """Describe physical and learning signals for grid diagnostics."""
@@ -504,24 +584,5 @@ class GridEnv(SAGEflexBase):
     ) -> dict[str, chex.Array]:
         """Build telemetry from the already-computed grid transition."""
         return grid_telemetry(self, transition)
-
-    # Legacy EnvLogic callbacks use these names to compose with the unchanged
-    # GridEnv formulation. New subclasses override the direct methods above.
-    standard_action_spaces = define_action_spaces
-    standard_map_actions = apply_actions
-    standard_observation = observe
-
-    def standard_network_output(
-        self,
-        network_step: NetworkStep,
-    ) -> NetworkOutput:
-        """Run the concrete network interpreter for a legacy callback."""
-        return self.interpret_network_step(network_step)
-
-    standard_termination = termination
-    standard_transition = transition
-    standard_telemetry_schema = telemetry_schema
-    standard_telemetry = telemetry
-
 
 __all__ = ("GridEnv", "State")

@@ -4,6 +4,7 @@ The ordinary IEEE13 task is used without a synthetic stress modification.
 This budget calibrates the science protocol; it is not a convergence claim.
 """
 
+from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
 from sageflex.envs import DistNetEnv
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.distnet_env import EnvironmentParameters
@@ -19,7 +20,7 @@ SCIENCE_INTENT = {
 
 config = dict(
     data_path="distnet",
-    algorithm="prdl-mappo",
+    algorithm=PRDL_MAPPO_DEFINITION,
     critic_input_mode="global_state_plus_local",
     feasibility_tolerance=1e-3,
     environment=DistNetEnv,
@@ -62,7 +63,6 @@ config = dict(
         "temp_end": 150.0,
         "gen_ramp": 150.0,
         "voltage": 150.0,
-        "network_failure": 0.0,
     },
     gamma=0.9999,
     gae_lambda=0.95,
@@ -74,7 +74,7 @@ config = dict(
     environment_options={
         "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
-            distribution_pf_mode="forward",
+            distribution_derivative="implicit",
         ),
     },
     agent_configs=heterogeneous_grid_agent_configs(),

@@ -6,13 +6,13 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from numbers import Real
 from pathlib import Path
-from typing import Any, Literal, Protocol, TypeAlias
+import re
+from typing import Any, Literal, Protocol, TypeAlias, cast
 
 import chex
 from flax import struct
 import numpy as np
 
-from ..envs.tools.differentiability import DifferentiabilitySignature
 from ..envs.tools.interface import SAGEflexEnv, validate_env
 from ..envs.types import ArraySpec, TimeStep
 
@@ -21,44 +21,6 @@ EpisodeBatch: TypeAlias = Mapping[str, Mapping[str, chex.Array]]
 AgentActions: TypeAlias = dict[str, chex.Array]
 LearnerState: TypeAlias = Any
 PolicyState: TypeAlias = Any
-
-
-@dataclass(frozen=True, slots=True)
-class DifferentiabilityRequirements:
-    """Certified derivative paths required before building a learner."""
-
-    directions: tuple[str, ...] = ()
-    inputs: tuple[str, ...] = ()
-    outputs: tuple[str, ...] = ()
-    parameters: tuple[str, ...] = ()
-
-    @property
-    def is_required(self) -> bool:
-        """Whether the learner differentiates through the environment."""
-        return bool(
-            self.directions or self.inputs or self.outputs or self.parameters
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class AlgorithmCapabilities:
-    """Static environment shapes and modes supported by one algorithm."""
-
-    action_types: tuple[str, ...]
-    observation_rank: int
-    action_rank: int
-    requires_homogeneous_observations: bool
-    requires_homogeneous_actions: bool
-    uses_global_observation: bool = False
-    uses_recurrent_policy: bool = False
-    max_discrete_action_components: int | None = None
-    constraint_mode: Literal["soft", "hard"] | None = None
-    differentiability: DifferentiabilityRequirements = (
-        DifferentiabilityRequirements()
-    )
-    # An update that must cover exactly one episode cannot report partial
-    # returns, so the config resolver rejects a shorter rollout before build.
-    requires_full_episode_updates: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,7 +37,6 @@ class EnvironmentMetadata:
     action_cardinalities: tuple[tuple[int, ...], ...]
     agent_constraint_names: tuple[str, ...]
     global_constraint_names: tuple[str, ...]
-    differentiability: DifferentiabilitySignature
 
 
 @struct.dataclass
@@ -233,20 +194,30 @@ class AlgorithmDefinition:
 
     name: str
     config_class: type[Any]
-    capabilities: AlgorithmCapabilities
     build_learner: Callable[[Any, SAGEflexEnv], Learner]
     load_policy: Callable[[PolicyArtifact, EnvironmentMetadata], Policy]
     decode_policy_config: Callable[[str, Mapping[str, Any]], Any]
+    constraint_mode: Literal["soft", "hard"]
+    requires_complete_episodes: bool = True
     metrics_to_track: MetricsToTrack = MetricsToTrack()
 
     def __post_init__(self) -> None:
-        if not isinstance(self.name, str) or not self.name:
-            raise ValueError("AlgorithmDefinition.name must be non-empty text.")
+        if (
+            not isinstance(self.name, str)
+            or re.fullmatch(r"[a-z][a-z0-9_-]*", self.name) is None
+        ):
+            raise ValueError(
+                "AlgorithmDefinition.name must match '[a-z][a-z0-9_-]*'."
+            )
         if not isinstance(self.config_class, type):
             raise TypeError("AlgorithmDefinition.config_class must be a class.")
-        if not isinstance(self.capabilities, AlgorithmCapabilities):
+        if self.constraint_mode not in ("soft", "hard"):
+            raise ValueError(
+                "AlgorithmDefinition.constraint_mode must be 'soft' or 'hard'."
+            )
+        if type(self.requires_complete_episodes) is not bool:
             raise TypeError(
-                "AlgorithmDefinition.capabilities must be AlgorithmCapabilities."
+                "AlgorithmDefinition.requires_complete_episodes must be bool."
             )
         for field_name in (
             "build_learner",
@@ -259,6 +230,27 @@ class AlgorithmDefinition:
             raise TypeError(
                 "AlgorithmDefinition.metrics_to_track must be MetricsToTrack."
             )
+
+
+def require_algorithm_definition(value: Any) -> AlgorithmDefinition:
+    """Validate one directly referenced, reproducible algorithm definition."""
+    if not isinstance(value, AlgorithmDefinition):
+        raise TypeError("config.algorithm must be an AlgorithmDefinition.")
+    for field_name in (
+        "config_class",
+        "build_learner",
+        "load_policy",
+        "decode_policy_config",
+    ):
+        callable_value = getattr(value, field_name)
+        module = getattr(callable_value, "__module__", "")
+        qualified_name = getattr(callable_value, "__qualname__", "")
+        if not module or not qualified_name or "<locals>" in qualified_name:
+            raise TypeError(
+                f"config.algorithm.{field_name} must be defined at module "
+                "level so its source can be reproduced."
+            )
+    return value
 
 
 def align_constraint_weights(
@@ -292,8 +284,6 @@ def align_constraint_weights(
 def build_environment_metadata(env: SAGEflexEnv) -> EnvironmentMetadata:
     """Freeze ordered public specs without resetting or sampling the env."""
     validate_env(env)
-    signature = env.differentiability_signature
-
     agent_names = tuple(env.agents)
     observation_by_name = env.observation_spec()
     action_by_name = env.action_spec()
@@ -315,19 +305,21 @@ def build_environment_metadata(env: SAGEflexEnv) -> EnvironmentMetadata:
         )
 
     return EnvironmentMetadata(
-        environment_name=signature.environment,
-        network_name=signature.network,
+        environment_name=type(env).__name__,
+        network_name=env.network_name,
         agent_names=agent_names,
         observation_specs=tuple(
             observation_by_name[name] for name in agent_names
         ),
         action_specs=tuple(action_by_name[name] for name in agent_names),
-        global_observation_spec=env.time_step_spec().global_observation,
+        global_observation_spec=cast(
+            ArraySpec,
+            env.time_step_spec().global_observation,
+        ),
         action_type=env.action_type,
         action_cardinalities=action_cardinalities,
         agent_constraint_names=tuple(env.agent_constraint_names),
         global_constraint_names=tuple(env.global_constraint_names),
-        differentiability=signature,
     )
 
 
@@ -354,175 +346,3 @@ def _discrete_cardinalities(
             f"Discrete action categories for {agent_name!r} must be >= 2."
         )
     return cardinalities
-
-
-def validate_capabilities(
-    algorithm_name: str,
-    capabilities: AlgorithmCapabilities,
-    metadata: EnvironmentMetadata,
-) -> None:
-    """Reject unsupported specs and derivative paths before model tracing."""
-    errors: list[str] = []
-    if metadata.action_type not in capabilities.action_types:
-        errors.append(
-            f"action_type={metadata.action_type!r} is unsupported; expected "
-            f"one of {capabilities.action_types}"
-        )
-
-    for name, spec in zip(
-        metadata.agent_names,
-        metadata.observation_specs,
-        strict=True,
-    ):
-        if len(spec.shape) != capabilities.observation_rank:
-            errors.append(
-                f"agent {name!r} observation shape {spec.shape} has rank "
-                f"{len(spec.shape)}, expected {capabilities.observation_rank}"
-            )
-        if np.dtype(spec.dtype) != np.dtype(np.float32):
-            errors.append(
-                f"agent {name!r} observation dtype is {spec.dtype}, expected float32"
-            )
-
-    for name, spec in zip(
-        metadata.agent_names,
-        metadata.action_specs,
-        strict=True,
-    ):
-        if len(spec.shape) != capabilities.action_rank:
-            errors.append(
-                f"agent {name!r} action shape {spec.shape} has rank "
-                f"{len(spec.shape)}, expected {capabilities.action_rank}"
-            )
-        expected_dtype = (
-            np.float32
-            if metadata.action_type == "continuous"
-            else np.int32
-        )
-        if np.dtype(spec.dtype) != np.dtype(expected_dtype):
-            errors.append(
-                f"agent {name!r} action dtype is {spec.dtype}, expected "
-                f"{np.dtype(expected_dtype)}"
-            )
-
-    if capabilities.uses_global_observation:
-        global_spec = metadata.global_observation_spec
-        if len(global_spec.shape) != 1:
-            errors.append(
-                "global observation must be rank one, got "
-                f"shape {global_spec.shape}"
-            )
-        if np.dtype(global_spec.dtype) != np.dtype(np.float32):
-            errors.append(
-                "global observation dtype is "
-                f"{global_spec.dtype}, expected float32"
-            )
-
-    observation_shapes = tuple(spec.shape for spec in metadata.observation_specs)
-    action_descriptors = tuple(
-        (
-            spec.shape,
-            np.dtype(spec.dtype).name,
-            cardinalities,
-        )
-        for spec, cardinalities in zip(
-            metadata.action_specs,
-            metadata.action_cardinalities,
-            strict=True,
-        )
-    )
-    if capabilities.requires_homogeneous_observations and len(set(observation_shapes)) > 1:
-        errors.append(
-            "homogeneous observations are required: "
-            + _format_agent_shapes(metadata.agent_names, observation_shapes)
-        )
-    if capabilities.requires_homogeneous_actions and len(set(action_descriptors)) > 1:
-        errors.append(
-            "homogeneous action specifications are required: "
-            + ", ".join(
-                f"{name}={descriptor}"
-                for name, descriptor in zip(
-                    metadata.agent_names,
-                    action_descriptors,
-                    strict=True,
-                )
-            )
-        )
-
-    max_components = capabilities.max_discrete_action_components
-    if metadata.action_type == "discrete" and max_components is not None:
-        offending = tuple(
-            f"{name}={spec.shape[0]}"
-            for name, spec in zip(
-                metadata.agent_names,
-                metadata.action_specs,
-                strict=True,
-            )
-            if len(spec.shape) == 1 and spec.shape[0] > max_components
-        )
-        if offending:
-            errors.append(
-                f"discrete action components exceed {max_components}: "
-                + ", ".join(offending)
-            )
-
-    requirements = capabilities.differentiability
-    if requirements.is_required:
-        signature = metadata.differentiability
-        if signature.status != "certified":
-            errors.append(
-                f"differentiability certificate {signature.certification_id!r} "
-                f"is pending: {signature.reason}"
-            )
-        _append_missing_derivative_requirements(
-            errors,
-            "directions",
-            requirements.directions,
-            signature.derivative_directions,
-        )
-        _append_missing_derivative_requirements(
-            errors,
-            "inputs",
-            requirements.inputs,
-            signature.derivative_inputs,
-        )
-        _append_missing_derivative_requirements(
-            errors,
-            "outputs",
-            requirements.outputs,
-            signature.derivative_outputs,
-        )
-        _append_missing_derivative_requirements(
-            errors,
-            "parameters",
-            requirements.parameters,
-            signature.derivative_parameters,
-        )
-
-    if errors:
-        details = "\n".join(f"- {error}" for error in errors)
-        raise ValueError(
-            f"Algorithm {algorithm_name!r} is incompatible with environment "
-            f"{metadata.environment_name!r}:\n{details}"
-        )
-
-
-def _append_missing_derivative_requirements(
-    errors: list[str],
-    requirement_kind: str,
-    required: tuple[str, ...],
-    available: tuple[str, ...],
-) -> None:
-    missing = tuple(name for name in required if name not in available)
-    if missing:
-        errors.append(f"missing derivative {requirement_kind} {missing}")
-
-
-def _format_agent_shapes(
-    names: tuple[str, ...],
-    shapes: tuple[tuple[int, ...], ...],
-) -> str:
-    return ", ".join(
-        f"{name}={shape}"
-        for name, shape in zip(names, shapes, strict=True)
-    )

@@ -58,22 +58,11 @@ def test_concrete_environments_are_sibling_grid_subclasses() -> None:
     }
     assert "State" in GridEnv.__dict__
     assert problem_methods <= GridEnv.__dict__.keys()
-    assert {
-        "standard_action_spaces",
-        "standard_map_actions",
-        "standard_observation",
-        "standard_network_output",
-        "standard_termination",
-        "standard_transition",
-        "standard_telemetry_schema",
-        "standard_telemetry",
-    } <= GridEnv.__dict__.keys()
     for env_type in (HEMS, DistNetEnv, TransDistNetEnv):
         assert {
             "build_network",
             "interpret_network_step",
         } <= env_type.__dict__.keys()
-        assert "standard_network_output" not in env_type.__dict__
 
 
 def test_environment_modules_form_an_acyclic_import_graph() -> None:

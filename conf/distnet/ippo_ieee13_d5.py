@@ -1,5 +1,6 @@
 """IPPO config for 5-agent discrete IEEE13 DistNet batteries."""
 
+from sageflex.algorithms.ippo import IPPO_DEFINITION
 from sageflex.envs import DistNetEnv
 from sageflex.envs.distnet_env import EnvironmentParameters
 
@@ -17,7 +18,7 @@ config = dict(
     # Required subpath below repository data/. Examples: "distnet" or
     # "case-studies/ieee13". Absolute paths and ".." are rejected.
     data_path="distnet",
-    algorithm="ippo",
+    algorithm=IPPO_DEFINITION,
     environment=DistNetEnv,
     network_name="ieee13",
     action_type="discrete",
@@ -67,7 +68,7 @@ config = dict(
     environment_options={
         "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
-            distribution_pf_mode="forward",
+            distribution_derivative="implicit",
         ),
     },
     agent_configs=[
@@ -98,7 +99,7 @@ config = dict(
 # action_type: "continuous" or "discrete"; this example uses five bins.
 # assignment: "shared", "unique", or "sample_with_replacement" independently
 # for agents, agent-owned devices, and network-owned distribution demand.
-# EnvironmentParameters exposes experiment physics such as feeder_base_load_scale and
-# distribution_pf_mode ("forward" or "implicit_bicgstab").
+# EnvironmentParameters exposes experiment physics such as
+# feeder_base_load_scale and distribution_derivative.
 # Replace _BATTERIES to change agent count, placement, and device ratings.
 # The "ippo" algorithm automatically selects the soft-constraint protocol.

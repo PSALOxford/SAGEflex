@@ -19,13 +19,13 @@ from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.setup import initialise_data_package, verify_data_package
 from sageflex.envs.device_catalog import (
+    DEVICE_SPECS,
     AgentSpec,
     DeviceSpec,
     build_profile_requirements,
 )
 from sageflex.envs.env_blocks import BlockStepResult, DeviceNumericBounds
 from sageflex.envs.hems import HEMS
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.jaxmarl_util.spaces import Box
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
@@ -179,10 +179,42 @@ AGENT_SPEC_WITH_CARBON = AgentSpec(
 )
 
 
+class ProfiledLoadHEMS(HEMS):
+    """HEMS extension with one profile-backed controllable load."""
+
+    device_specs = (*DEVICE_SPECS, PROFILED_LOAD_SPEC)
+
+
+class AuxiliaryDemandHEMS(HEMS):
+    """HEMS extension whose profiled load also carries passive demand."""
+
+    device_specs = (*DEVICE_SPECS, PROFILED_LOAD_WITH_AUX_SPEC)
+
+
+class CarbonAwareHEMS(ProfiledLoadHEMS):
+    """HEMS extension that appends carbon intensity to observations."""
+
+    agent_spec = AGENT_SPEC_WITH_CARBON
+
+    def observe(self, state, voltage_observation):
+        standard = super().observe(state, voltage_observation)
+        carbon = self.profile_signal_values(
+            state,
+            self.agent_spec.profile_schema,
+            "carbon_intensity",
+        )
+        return {
+            agent: jnp.concatenate(
+                (standard[agent], carbon[agent_index : agent_index + 1])
+            ).astype(jnp.float32)
+            for agent_index, agent in enumerate(self.agents)
+        }
+
+
 def _write_dataset(
     root: Path,
     *,
-    env_logic,
+    environment: type[HEMS],
     include_carbon: bool = False,
 ) -> dict[str, object]:
     (root / "src" / "sageflex").mkdir(parents=True)
@@ -193,8 +225,8 @@ def _write_dataset(
     config = SimpleNamespace(
         data_path="profiles",
         config_source_path=str(root / "config.py"),
-        environment=HEMS,
-        environment_options={"env_logic": env_logic},
+        environment=environment,
+        environment_options={},
     )
     answers = ["2", "60", "2", "yes"]
     if not include_carbon:
@@ -240,22 +272,6 @@ def _write_dataset(
     }
 
 
-def _observation_with_carbon(env, state, voltage_observation):
-    """Append the selected agent carbon signal to each standard observation."""
-    standard = env.standard_observation(state, voltage_observation)
-    carbon = env.profile_signal_values(
-        state,
-        env.env_logic.agent_spec.profile_schema,
-        "carbon_intensity",
-    )  # float32 (A,)
-    return {
-        agent: jnp.concatenate(
-            (standard[agent], carbon[agent_index : agent_index + 1])
-        ).astype(jnp.float32)
-        for agent_index, agent in enumerate(env.agents)
-    }
-
-
 def test_profile_backed_device_changes_physics_without_core_edits(
     tmp_path: Path,
 ) -> None:
@@ -271,27 +287,27 @@ def test_profile_backed_device_changes_physics_without_core_edits(
             ],
         }
     ]
-    device_specs = (*DEFAULT_ENV_LOGIC.device_specs, PROFILED_LOAD_SPEC)
-    env_logic = replace(DEFAULT_ENV_LOGIC, device_specs=device_specs)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(
             agent_configs,
-            device_specs,
+            ProfiledLoadHEMS.device_specs,
         ),
-        profile_assignments=_write_dataset(tmp_path, env_logic=env_logic),
+        profile_assignments=_write_dataset(
+            tmp_path,
+            environment=ProfiledLoadHEMS,
+        ),
         episode_length=2,
         num_parallel_envs=1,
         test_fraction=0.0,
         data_storage="memory",
     )
     try:
-        env = HEMS(
+        env = ProfiledLoadHEMS(
             agent_configs=agent_configs,
             hours=2,
             dt=1.0,
             episode_provider=provider,
-            env_logic=env_logic,
         )
         episode = next(iter(provider))
         current_step = jax.tree.map(lambda values: values[0, :, 0], episode)
@@ -336,15 +352,16 @@ def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
             ],
         }
     ]
-    device_specs = (*DEFAULT_ENV_LOGIC.device_specs, PROFILED_LOAD_SPEC)
-    env_logic = replace(DEFAULT_ENV_LOGIC, device_specs=device_specs)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(
             agent_configs,
-            device_specs,
+            ProfiledLoadHEMS.device_specs,
         ),
-        profile_assignments=_write_dataset(tmp_path, env_logic=env_logic),
+        profile_assignments=_write_dataset(
+            tmp_path,
+            environment=ProfiledLoadHEMS,
+        ),
         episode_length=2,
         num_parallel_envs=1,
         test_fraction=0.0,
@@ -352,18 +369,17 @@ def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
     )
     try:
         with pytest.raises(ValueError, match="interval_seconds=3600.*dt=0.5 h"):
-            HEMS(
+            ProfiledLoadHEMS(
                 agent_configs=agent_configs,
                 hours=1,
                 dt=0.5,
                 episode_provider=provider,
-                env_logic=env_logic,
             )
     finally:
         provider.close()
 
 
-def test_env_logic_agent_schema_reaches_provider_state_and_observation(
+def test_class_level_agent_schema_reaches_provider_state_and_observation(
     tmp_path: Path,
 ) -> None:
     """An additive agent signal needs only one schema and observation hook."""
@@ -379,23 +395,16 @@ def test_env_logic_agent_schema_reaches_provider_state_and_observation(
             ],
         }
     ]
-    device_specs = (*DEFAULT_ENV_LOGIC.device_specs, PROFILED_LOAD_SPEC)
-    env_logic = replace(
-        DEFAULT_ENV_LOGIC,
-        agent_spec=AGENT_SPEC_WITH_CARBON,
-        device_specs=device_specs,
-        observation=_observation_with_carbon,
-    )
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(
             agent_configs,
-            env_logic.device_specs,
-            env_logic.agent_spec,
+            CarbonAwareHEMS.device_specs,
+            CarbonAwareHEMS.agent_spec,
         ),
         profile_assignments=_write_dataset(
             tmp_path,
-            env_logic=env_logic,
+            environment=CarbonAwareHEMS,
             include_carbon=True,
         ),
         episode_length=2,
@@ -404,12 +413,11 @@ def test_env_logic_agent_schema_reaches_provider_state_and_observation(
         data_storage="memory",
     )
     try:
-        env = HEMS(
+        env = CarbonAwareHEMS(
             agent_configs=agent_configs,
             hours=2,
             dt=1.0,
             episode_provider=provider,
-            env_logic=env_logic,
         )
         episode = provider.get_episode_profiles(0, split="train")
         episode_step = jax.tree.map(lambda values: values[:, 0], episode)
@@ -449,31 +457,28 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
             ],
         }
     ]
-    device_specs = (
-        *DEFAULT_ENV_LOGIC.device_specs,
-        PROFILED_LOAD_WITH_AUX_SPEC,
-    )
-    env_logic = replace(DEFAULT_ENV_LOGIC, device_specs=device_specs)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(
             agent_configs,
-            env_logic.device_specs,
-            env_logic.agent_spec,
+            AuxiliaryDemandHEMS.device_specs,
+            AuxiliaryDemandHEMS.agent_spec,
         ),
-        profile_assignments=_write_dataset(tmp_path, env_logic=env_logic),
+        profile_assignments=_write_dataset(
+            tmp_path,
+            environment=AuxiliaryDemandHEMS,
+        ),
         episode_length=2,
         num_parallel_envs=1,
         test_fraction=0.5,
         data_storage="memory",
     )
     try:
-        env = HEMS(
+        env = AuxiliaryDemandHEMS(
             agent_configs=agent_configs,
             hours=2,
             dt=1.0,
             episode_provider=provider,
-            env_logic=env_logic,
         )
 
         def full_action(time_step, state, key):

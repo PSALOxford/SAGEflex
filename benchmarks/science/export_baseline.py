@@ -516,20 +516,24 @@ def _network_kpis(
     magnitude_name: str = "mean_episode_magnitude",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     try:
-        network_failure = aggregate["global_constraints"]["network_failure"]
+        global_constraints = aggregate["global_constraints"]
         solvers = aggregate["solvers"]
         solver = solvers["network"]
     except (KeyError, TypeError) as error:
-        raise ValueError(f"{label} has no network-failure/solver KPIs.") from error
+        raise ValueError(f"{label} has no constraint/solver KPIs.") from error
+    network_failure = global_constraints.get("network_failure")
     if (
-        not isinstance(network_failure, dict)
+        not isinstance(global_constraints, dict)
         or not isinstance(solvers, dict)
         or not all(isinstance(value, dict) for value in solvers.values())
     ):
-        raise ValueError(f"{label} has invalid network-failure/solver KPIs.")
-    for name in ("violation_events", "frequency", magnitude_name):
-        if network_failure.get(name) != 0:
-            raise ValueError(f"{label} contains a network failure ({name}).")
+        raise ValueError(f"{label} has invalid constraint/solver KPIs.")
+    if network_failure is not None:
+        if not isinstance(network_failure, dict):
+            raise ValueError(f"{label} has an invalid legacy network-failure KPI.")
+        for name in ("violation_events", "frequency", magnitude_name):
+            if network_failure.get(name) != 0:
+                raise ValueError(f"{label} contains a network failure ({name}).")
     for solver_name, solver_values in solvers.items():
         for name in (
             "failure_count",
@@ -540,7 +544,10 @@ def _network_kpis(
                 raise ValueError(
                     f"{label} contains a {solver_name} solver failure ({name})."
                 )
-    return dict(network_failure), dict(solver)
+    return (
+        {} if network_failure is None else dict(network_failure),
+        dict(solver),
+    )
 
 
 def _validate_all_network_records(evaluation: dict[str, Any], label: str) -> None:

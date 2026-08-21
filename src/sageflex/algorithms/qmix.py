@@ -1,7 +1,7 @@
 """Feed-forward QMIX with exact-shape local policies and JAX replay.
 
 Reading order: local Q networks and monotonic mixer, rollout, replay, Bellman
-loss, update, inference policy, and catalog entries.
+loss, update, inference policy, and algorithm definitions.
 """
 
 from __future__ import annotations
@@ -21,7 +21,6 @@ from flax import serialization, struct
 from flax.linen.initializers import constant, orthogonal
 
 from sageflex.algorithms.api import (
-    AlgorithmCapabilities,
     AlgorithmDefinition,
     PolicyEpisodeContext,
     EnvironmentMetadata,
@@ -32,7 +31,6 @@ from sageflex.algorithms.api import (
     MetricsToTrack,
     TrainingMetrics,
     build_environment_metadata,
-    validate_capabilities,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.algorithms.primal_dual import (
@@ -62,28 +60,6 @@ from .tools.rollout import (
 ALGORITHM_NAME = "qmix"
 PRIMAL_DUAL_ALGORITHM_NAME = "prdl-qmix"
 
-QMIX_CAPABILITIES = AlgorithmCapabilities(
-    action_types=("discrete",),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=False,
-    requires_homogeneous_actions=False,
-    uses_global_observation=True,
-    constraint_mode="soft",
-    requires_full_episode_updates=True,
-)
-
-PRDL_QMIX_CAPABILITIES = AlgorithmCapabilities(
-    action_types=("discrete",),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=False,
-    requires_homogeneous_actions=False,
-    uses_global_observation=True,
-    constraint_mode="hard",
-    requires_full_episode_updates=True,
-)
-
 QMIX_METRICS_TO_TRACK = MetricsToTrack(
     required=(
         "episode_return_mean",
@@ -103,6 +79,8 @@ class _QMixConfig(BaseTrainingConfig):
 
     network_name: str = "hems"
     steps_per_environment_per_update: int = 96
+    gamma: float = 0.9999
+    """Bellman-target discount factor."""
     hidden_dim: int = 64
     mixer_embedding_dim: int = 32
     mixer_hypernet_hidden_dim: int = 64
@@ -125,8 +103,6 @@ class _QMixConfig(BaseTrainingConfig):
 class TrainingConfig(_QMixConfig):
     """Fixed-penalty QMIX experiment configuration."""
 
-    algorithm: str = ALGORITHM_NAME
-    constraint_mode: str | None = "soft"
     training_updates: int = 500
 
 
@@ -134,8 +110,6 @@ class TrainingConfig(_QMixConfig):
 class PrimalDualTrainingConfig(_QMixConfig):
     """QMIX with projected dual-ascent constraint multipliers."""
 
-    algorithm: str = PRIMAL_DUAL_ALGORITHM_NAME
-    constraint_mode: str | None = "hard"
     dual_updates: int = 20
     policy_updates_per_dual_update: int = 25
     dual_learning_rates: dict[str, float] = field(default_factory=dict)
@@ -595,22 +569,15 @@ class QMixLearner:
         self.config = config
         self.env = env
         self.metadata = build_environment_metadata(env)
-        if config.algorithm == ALGORITHM_NAME:
-            capabilities = QMIX_CAPABILITIES
-            expected_constraint_mode = "soft"
-        elif config.algorithm == PRIMAL_DUAL_ALGORITHM_NAME:
-            capabilities = PRDL_QMIX_CAPABILITIES
-            expected_constraint_mode = "hard"
-        else:
+        self.algorithm_name = config.algorithm_name
+        if self.metadata.action_type != "discrete":
             raise ValueError(
-                "QMixLearner expects algorithm='qmix' or 'prdl-qmix', "
-                f"got {config.algorithm!r}."
+                f"{self.algorithm_name} requires a discrete-action environment."
             )
-        validate_capabilities(config.algorithm, capabilities, self.metadata)
-        if config.constraint_mode != expected_constraint_mode:
+        if config.action_type != self.metadata.action_type:
             raise ValueError(
-                f"algorithm={config.algorithm!r} requires "
-                f"constraint_mode={expected_constraint_mode!r}."
+                "config.action_type must match the built environment: "
+                f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
         self._validate_config()
 
@@ -1320,7 +1287,7 @@ class QMixLearner:
         if metadata != self.metadata:
             raise ValueError("QMIX export metadata must match the built environment.")
         return PolicyArtifact(
-            algorithm=self.config.algorithm,
+            algorithm=self.algorithm_name,
             parameter_bytes=serialization.to_bytes(learner_state.params["agents"]),
             policy_config=QMixPolicyConfig(
                 hidden_dim=self.config.hidden_dim,
@@ -1455,12 +1422,8 @@ def _load_policy_for_algorithm(
     metadata: EnvironmentMetadata,
     expected_algorithm: str,
 ) -> QMixInferencePolicy:
-    capabilities = (
-        QMIX_CAPABILITIES
-        if expected_algorithm == ALGORITHM_NAME
-        else PRDL_QMIX_CAPABILITIES
-    )
-    validate_capabilities(expected_algorithm, capabilities, metadata)
+    if metadata.action_type != "discrete":
+        raise ValueError(f"{expected_algorithm} requires discrete actions.")
     if artifact.algorithm != expected_algorithm:
         raise ValueError(
             f"{expected_algorithm} cannot load algorithm={artifact.algorithm!r}."
@@ -1524,19 +1487,19 @@ def _validate_probability(value: Any, name: str) -> None:
 QMIX_DEFINITION = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
-    capabilities=QMIX_CAPABILITIES,
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
+    constraint_mode="soft",
     metrics_to_track=QMIX_METRICS_TO_TRACK,
 )
 
 PRDL_QMIX_DEFINITION = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
-    capabilities=PRDL_QMIX_CAPABILITIES,
     build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
+    constraint_mode="hard",
     metrics_to_track=QMIX_METRICS_TO_TRACK,
 )

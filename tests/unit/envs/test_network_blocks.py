@@ -394,8 +394,9 @@ class FixedTransmissionCore:
         fixed_demand_scale=None,
         *,
         num_iterations,
+        convergence_tolerance,
     ):
-        del distribution_slack_p_kW, fixed_demand_scale
+        del distribution_slack_p_kW, fixed_demand_scale, convergence_tolerance
         return TransmissionSolve(
             bus_voltage_pu=jnp.ones_like(self.p_inj_base),
             bus_angle_rad=jnp.zeros_like(self.p_inj_base),
@@ -554,7 +555,7 @@ def test_environment_rejects_malformed_network_step(
         ("i_limit", -1.0, ValueError),
         ("i_limit", 1.0e300, ValueError),
         ("feeder_base_load_scale", -1.0, ValueError),
-        ("distribution_pf_mode", "no_grad", ValueError),
+        ("distribution_derivative", "no_grad", ValueError),
     ),
 )
 def test_distribution_network_rejects_invalid_parameters(
@@ -572,7 +573,7 @@ def test_distribution_network_rejects_invalid_parameters(
         "episode_length": 4,
         "feeder_base_load_scale": 0.2,
         "meter_to_bus": [0],
-        "distribution_pf_mode": "forward",
+        "distribution_derivative": "implicit",
     }
     kwargs[field] = value
 
@@ -590,7 +591,7 @@ def test_feeder_base_load_scale_changes_only_base_injections() -> None:
         "i_limit": 300.0,
         "episode_length": 4,
         "meter_to_bus": [0],
-        "distribution_pf_mode": "forward",
+        "distribution_derivative": "implicit",
     }
     lower = DistributionNetwork.create(
         **common,
@@ -635,7 +636,7 @@ def _one_step_distribution_env(
         episode_length=1,
         feeder_base_load_scale=0.2,
         meter_to_bus=[0],
-        distribution_pf_mode="forward",
+        distribution_derivative="implicit",
     )
     return DistNetEnv(
         agent_configs=configs,
@@ -893,7 +894,7 @@ def test_copper_plate_marks_finite_input_sum_overflow_as_failed() -> None:
         )
 
 
-def test_direct_unfold_reports_finite_nonconvergence_and_actual_budget() -> None:
+def test_unrolled_derivative_reports_fixed_step_failure_status() -> None:
     network = DistributionNetwork.create(
         network_name="ieee13",
         num_meters=1,
@@ -904,7 +905,7 @@ def test_direct_unfold_reports_finite_nonconvergence_and_actual_budget() -> None
         episode_length=4,
         feeder_base_load_scale=0.2,
         meter_to_bus=[0],
-        distribution_pf_mode="unrolled",
+        distribution_derivative="unrolled",
     )
     result = network.step(
         network.initial_state(),
@@ -922,6 +923,19 @@ def test_direct_unfold_reports_finite_nonconvergence_and_actual_budget() -> None
         network.feeder.pf_model.N_iter,
         20,
     )
+
+    implicit_network = network.replace(distribution_derivative="implicit")
+
+    def failed_slack_power(active_power_kW):
+        failed_step = implicit_network.step(
+            implicit_network.initial_state(),
+            jnp.reshape(active_power_kW, (1,)).astype(jnp.float32),
+            jnp.zeros((1,), dtype=jnp.float32),
+        )
+        return failed_step.substation_p_kW
+
+    failed_gradient = jax.grad(failed_slack_power)(jnp.float32(1.0e5))
+    assert bool(jnp.isnan(failed_gradient))
 
 
 def test_new_network_block_requires_no_new_environment_class():
@@ -1022,7 +1036,7 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
         episode_length=24,
         feeder_base_load_scale=0.2,
         meter_to_bus=[0],
-        distribution_pf_mode="forward",
+        distribution_derivative="implicit",
     )
     configs = [
         {
@@ -1065,7 +1079,7 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
     np.testing.assert_allclose(trace.line_currents, 7.0)
 
 
-def test_failed_solver_terminates_penalises_and_excludes_physics_kpi():
+def test_failed_solver_reports_failure_and_applies_only_explicit_penalty():
     network = FailedCopperNetwork(
         meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
     )
@@ -1082,18 +1096,34 @@ def test_failed_solver_terminates_penalises_and_excludes_physics_kpi():
     )
 
     assert bool(time_step.terminated)
-    assert float(time_step.rewards["home_0"]) <= -1.0
-    assert float(time_step.costs.normalised_global_extra) == 1.0
-    assert float(
-        time_step.constraints.normalised_global_violations["network_failure"]
-    ) == 1.0
-    assert not bool(time_step.constraints.global_applicability["substation"])
-    assert bool(
-        time_step.constraints.global_applicability["network_failure"]
+    assert float(time_step.rewards["home_0"]) == 0.0
+    assert float(time_step.costs.normalised_global_extra) == 0.0
+    assert (
+        "network_failure"
+        not in time_step.constraints.normalised_global_violations
     )
+    assert not bool(time_step.constraints.global_applicability["substation"])
     assert not bool(telemetry["network_solver_converged"])
     assert float(telemetry["network_solver_residual"]) == 2.0
     assert int(telemetry["network_solver_iterations"]) == 3
+
+    penalised_env = _single_agent_env(
+        network=network,
+        environment_parameters=_params(solver_failure_penalty=1.0),
+    )
+    penalised_state, _ = penalised_env.reset(
+        jax.random.PRNGKey(0),
+        _episode_step(penalised_env.episode_provider, 0),
+    )
+    _, penalised_step = penalised_env.step(
+        jax.random.PRNGKey(1),
+        penalised_state,
+        {"home_0": jnp.asarray([0.0], dtype=jnp.float32)},
+        _episode_step(penalised_env.episode_provider, 1),
+    )
+    assert float(penalised_step.rewards["home_0"]) <= -1.0
+    assert float(penalised_step.costs.normalised_global_extra) == 1.0
+    assert float(penalised_step.costs.raw_global_extra) == 0.0
 
 
 def test_hems_rejects_normalised_substation_overflow_before_tracing():

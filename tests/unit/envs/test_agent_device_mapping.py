@@ -8,9 +8,9 @@ import numpy as np
 import pytest
 
 from sageflex.envs import (
-    DEFAULT_ENV_LOGIC,
     AgentDeviceMapping,
 )
+from sageflex.envs.device_catalog import DEVICE_SPECS
 from sageflex.envs.hems import HEMS
 from sageflex.jaxmarl_util.spaces import Box
 
@@ -246,12 +246,14 @@ def test_mapping_transforms_compile_with_static_selected_indices(
     np.testing.assert_array_equal(summed[:, 0], [4.0, 5.0])
 
 
-def _scalar_action_spaces(env):
-    return {agent: Box(-1.0, 1.0, (1,)) for agent in env.agents}
+class ScalarCommandHEMS(HEMS):
+    """Test environment with one broadcast command per agent."""
 
+    def define_action_spaces(self):
+        return {agent: Box(-1.0, 1.0, (1,)) for agent in self.agents}
 
-def _broadcast_actions(env, actions):
-    return env.broadcast_agent_commands(actions)
+    def apply_actions(self, actions):
+        return self.broadcast_agent_commands(actions)
 
 
 def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
@@ -274,32 +276,26 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
             ],
         },
     ]
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        action_spaces=_scalar_action_spaces,
-        map_actions=_broadcast_actions,
-    )
-    layout = HEMS._build_agent_device_layout(
+    layout = ScalarCommandHEMS._build_agent_device_layout(
         configs,
         "continuous",
         5,
-        logic.device_specs,
+        DEVICE_SPECS,
     )
     assert not hasattr(layout, "agent_device_indices")
     assert not hasattr(layout, "agent_controllable_device_indices")
     assert not hasattr(layout, "device_to_agent")
     monkeypatch.setattr(
-        HEMS,
+        ScalarCommandHEMS,
         "_build_agent_device_layout",
         staticmethod(lambda *_args: layout),
     )
-    env = HEMS(
+    env = ScalarCommandHEMS(
         agent_configs=configs,
         hours=4,
         dt=1.0,
         environment_parameters=_params(),
         episode_provider=_provider_for(configs, episode_length=4),
-        env_logic=logic,
     )
 
     assert env.mapping is layout.mapping
@@ -362,7 +358,7 @@ def test_device_construction_rejects_controllable_order_mismatch(monkeypatch):
         configs,
         "continuous",
         5,
-        DEFAULT_ENV_LOGIC.device_specs,
+        DEVICE_SPECS,
     )
     mismatched_mapping = AgentDeviceMapping(
         agent_names=layout.mapping.agent_names,
@@ -408,7 +404,7 @@ def test_standard_action_mapping_uses_controllable_component_order():
         environment_parameters=_params(),
         episode_provider=_provider_for(configs, episode_length=4),
     )
-    mapped = env.standard_map_actions(
+    mapped = env.apply_actions(
         {
             "alpha": jnp.asarray([0.1, 0.2], dtype=jnp.float32),
             "beta": jnp.asarray([0.3], dtype=jnp.float32),

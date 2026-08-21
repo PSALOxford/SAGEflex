@@ -8,7 +8,6 @@ from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.device_catalog import AgentSpec, DeviceSpec
 from sageflex.envs.tools.env_base import SAGEflexBase
 from sageflex.envs.tools.interface import validate_env
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC, EnvLogic
 
 
 _REQUIRED_CONFIG_FIELDS = (
@@ -63,19 +62,18 @@ def resolve_environment_profile_specs(
     environment_options = getattr(config, "environment_options", None)
     if not isinstance(environment_options, dict):
         raise TypeError("config.environment_options must be a dict.")
-    env_logic = environment_options.get("env_logic", DEFAULT_ENV_LOGIC)
-    if not isinstance(env_logic, EnvLogic):
-        raise TypeError("config.environment_options['env_logic'] must be an EnvLogic.")
-    agent_spec = (
-        env_logic.agent_spec
-        if environment_class.agent_spec is None
-        else environment_class.agent_spec
-    )
-    device_specs = (
-        env_logic.device_specs
-        if environment_class.device_specs is None
-        else environment_class.device_specs
-    )
+    if "env_logic" in environment_options:
+        raise ValueError(
+            "environment_options['env_logic'] was removed. Define a module-level "
+            "GridEnv subclass and override its class methods directly."
+        )
+    agent_spec = environment_class.agent_spec
+    device_specs = environment_class.device_specs
+    if agent_spec is None or device_specs is None:
+        raise TypeError(
+            "The configured environment class must declare class-level "
+            "agent_spec and device_specs, or inherit them from GridEnv."
+        )
     return agent_spec, device_specs
 
 

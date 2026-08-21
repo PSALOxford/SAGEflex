@@ -1,11 +1,12 @@
-"""Certified four-step HEMS fixture for the differentiability tutorial."""
+"""Four-step HEMS fixture for the direct autodiff tutorial."""
 
+from sageflex.algorithms.ippo import IPPO_DEFINITION
 from sageflex.envs import HEMS
 
 
 config = dict(
     data_path="hems_differentiable",
-    algorithm="differentiable_hems",
+    algorithm=IPPO_DEFINITION,
     environment=HEMS,
     network_name="hems",
     action_type="continuous",
@@ -15,22 +16,26 @@ config = dict(
     hours=4,
     dt=1.0,
     profile_assignments={
-        # Required: create and verify this package before the tutorial.
         "assignment": {
             "agents": "unique",
-            "devices": {"demand": "unique", "solar": "unique", "heat_pump": "unique"},
+            "devices": {
+                "demand": "unique",
+                "solar": "unique",
+                "heat_pump": "unique",
+            },
             "network": {},
         },
         "assignment_seed": 42,
     },
     data_storage="memory",
     num_parallel_envs=1,
+    steps_per_environment_per_update=4,
+    training_updates=1,
+    ppo_epochs=1,
+    num_minibatches=1,
     test_fraction=0.0,
     validation_fraction=0.0,
-    training_updates=80,
-    learning_rate=2e-2,
-    reward_coefficient=1.0,
-    margin_coefficients={"substation_kW": 0.25},
+    constraint_penalties={},
     agent_configs=[
         dict(
             agent_name="home",

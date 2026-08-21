@@ -20,15 +20,12 @@ from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
-from .tools.differentiability import TRANSDISTNET_V0_DIFFERENTIABILITY
 from .tools.feeder import (
     resolve_distribution_parameters,
     voltage_constraint_scale,
 )
 from .grid_env import GridEnv, State
-from .tools.logic import (
-    DEFAULT_ENV_LOGIC,
-    EnvLogic,
+from .tools.transition import (
     NetworkOutput,
     NetworkStateUpdate,
     TelemetryField,
@@ -56,12 +53,12 @@ class EnvironmentParameters:
     v_min: float = 0.95  # pu; distribution lower voltage bound
     v_max: float = 1.05  # pu; distribution upper voltage bound
     feeder_base_load_scale: float = 0.2  # multiplier on fixed feeder injections
-    distribution_pf_mode: str = struct.field(
+    distribution_derivative: str = struct.field(
         pytree_node=False,
-        default="forward",
+        default="implicit",
     )
     capacity_scale: float | None = None  # multiplier on controllable devices
-    solver_failure_penalty: float = 1.0
+    solver_failure_penalty: float = 0.0
     transmission_v_min: float = 0.94  # pu; PQ-bus lower voltage bound
     transmission_v_max: float = 1.06  # pu; PQ-bus upper voltage bound
     transmission_line_mva_limit: float | None = None  # MVA; None disables it
@@ -112,7 +109,6 @@ class TransDistNetEnv(GridEnv):
         transmission_num_iterations: int = 10,
         transmission_power_scale: float | None = None,
         transmission_tolerance: float = 1e-5,
-        env_logic: EnvLogic = DEFAULT_ENV_LOGIC,
         network: NetworkBlock | None = None,
     ):
         """Build the grouped device layout and one-way coupled network."""
@@ -147,14 +143,12 @@ class TransDistNetEnv(GridEnv):
             action_type=action_type,
             discrete_action_bins=discrete_action_bins,
             episode_provider=episode_provider,
-            env_logic=env_logic,
             network=network,
         )
         network = self.network
         self.transmission_connection_bus = network.transmission.connection_bus
         self.transmission_num_iterations = network.transmission_iterations
         self.transmission_tolerance = network.transmission_tolerance
-        self.differentiability_signature = TRANSDISTNET_V0_DIFFERENTIABILITY
 
     def _resolve_environment_parameters(
         self,
@@ -175,7 +169,7 @@ class TransDistNetEnv(GridEnv):
         environment_parameters: EnvironmentParameters,
         network: NetworkBlock | None,
     ) -> None:
-        """Build the coupled grid and its four global constraints."""
+        """Build the coupled grid and its three continuous constraints."""
         from .networks.transmission_distribution import (
             TransmissionDistributionNetwork,
         )
@@ -184,13 +178,11 @@ class TransDistNetEnv(GridEnv):
             "distribution_voltage",
             "transmission_voltage",
             "transmission_lineflow",
-            "network_failure",
         ]
         self.global_constraint_raw_names = {
             "distribution_voltage": "distribution_voltage_pu",
             "transmission_voltage": "transmission_voltage_pu",
             "transmission_lineflow": "transmission_lineflow_mva",
-            "network_failure": "network_failure_flag",
         }
         if network is None:
             network = TransmissionDistributionNetwork.create(
@@ -206,7 +198,9 @@ class TransDistNetEnv(GridEnv):
                         environment_parameters.feeder_base_load_scale
                     ),
                     "meter_to_bus": self._meter_bus_assignments(),
-                    "distribution_pf_mode": environment_parameters.distribution_pf_mode,
+                    "distribution_derivative": (
+                        environment_parameters.distribution_derivative
+                    ),
                 },
                 transmission_case=self.transmission_case,
                 transmission_connection_bus=self.transmission_connection_bus,
@@ -276,9 +270,6 @@ class TransDistNetEnv(GridEnv):
             self.device_to_agent
         ].astype(jnp.float32)
 
-        failure_violation, failure_margin = self._solver_failure_constraint(
-            overall_converged
-        )
         distribution = self.network.distribution.feeder
         distribution_lower_margin = jnp.max(
             distribution.v_min - feeder.valid_bus_voltage_pu
@@ -346,7 +337,6 @@ class TransDistNetEnv(GridEnv):
                 "transmission_lineflow": (
                     line_flow_violation / transmission_line_scale
                 ).astype(jnp.float32),
-                "network_failure": failure_violation,
             },
             raw_constraints={
                 "distribution_voltage_pu": (
@@ -356,7 +346,6 @@ class TransDistNetEnv(GridEnv):
                     transmission_voltage_violation.astype(jnp.float32)
                 ),
                 "transmission_lineflow_mva": line_flow_violation,
-                "network_failure_flag": failure_violation,
             },
             normalised_constraint_margins={
                 "distribution_voltage": (
@@ -368,7 +357,6 @@ class TransDistNetEnv(GridEnv):
                 "transmission_lineflow": (
                     line_flow_margin / transmission_line_scale
                 ).astype(jnp.float32),
-                "network_failure": failure_margin,
             },
             raw_constraint_margins={
                 "distribution_voltage_pu": (
@@ -378,7 +366,6 @@ class TransDistNetEnv(GridEnv):
                     transmission_voltage_margin.astype(jnp.float32)
                 ),
                 "transmission_lineflow_mva": line_flow_margin,
-                "network_failure_flag": failure_margin,
             },
             constraint_applicability={
                 "distribution_voltage": (
@@ -392,17 +379,16 @@ class TransDistNetEnv(GridEnv):
                     ),
                     dtype=jnp.bool_,
                 ),
-                "network_failure": jnp.asarray(True, dtype=jnp.bool_),
             },
             telemetry={
                 "distribution_slack_p_kW": network_step.substation_p_kW,
-                "distribution_solver_converged": (
+                "distribution_power_flow_converged": (
                     coupled_step.distribution_status.converged
                 ),
-                "distribution_solver_residual": (
+                "distribution_power_flow_residual": (
                     coupled_step.distribution_status.residual
                 ),
-                "distribution_solver_iterations": (
+                "distribution_power_flow_iterations": (
                     coupled_step.distribution_status.iterations
                 ),
                 "transmission_solver_converged": (
@@ -428,10 +414,14 @@ class TransDistNetEnv(GridEnv):
         """Declare transmission diagnostics kept out of training TimeSteps."""
         return (
             TelemetryField("distribution_slack_p_kW", (), "kW"),
-            TelemetryField("distribution_solver_converged", (), "bool", "bool"),
-            TelemetryField("distribution_solver_residual", (), "solver residual"),
             TelemetryField(
-                "distribution_solver_iterations", (), "count", "int32"
+                "distribution_power_flow_converged", (), "bool", "bool"
+            ),
+            TelemetryField(
+                "distribution_power_flow_residual", (), "solver residual"
+            ),
+            TelemetryField(
+                "distribution_power_flow_iterations", (), "count", "int32"
             ),
             TelemetryField("transmission_solver_converged", (), "bool", "bool"),
             TelemetryField("transmission_solver_residual", (), "solver residual"),

@@ -15,8 +15,8 @@ from sageflex.utils.config_loader import load_config
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
-DIFFERENTIABLE_TUTORIAL_CONFIG = (
-    REPOSITORY_ROOT / "conf" / "hems" / "differentiable_tutorial.py"
+DIFFERENTIABILITY_TUTORIAL_CONFIG = (
+    REPOSITORY_ROOT / "conf" / "hems" / "differentiability_tutorial.py"
 )
 CERTIFIED_HEMS_SOURCE = (
     REPOSITORY_ROOT
@@ -69,12 +69,12 @@ def main() -> None:
             )
         uses_certified_hems_fixture = any(
             Path(config.config_source_path).resolve()
-            == DIFFERENTIABLE_TUTORIAL_CONFIG
+            == DIFFERENTIABILITY_TUTORIAL_CONFIG
             for config in configs
         )
         if uses_certified_hems_fixture and len(configs) != 1:
             raise ValueError(
-                "The differentiability tutorial must own its certified data "
+                "The differentiability tutorial must own its numerical fixture "
                 "package without sharing that destination with another config."
             )
         if not destination.exists() or not any(destination.iterdir()):
@@ -83,8 +83,8 @@ def main() -> None:
                     (
                         str(int(episode_hours)),
                         str(int(interval_minutes)),
-                        "1",  # The certificate covers exactly one episode.
-                        "yes",  # Use the retained certification source.
+                        "1",  # The numerical fixture covers exactly one episode.
+                        "yes",  # Use the retained derivative-check source.
                         "yes",  # Agent tariffs are custom.
                         "1-3",  # Demand, solar, and heat-pump groups.
                         "no",  # All selected device profiles are custom.

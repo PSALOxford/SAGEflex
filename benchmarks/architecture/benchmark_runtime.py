@@ -24,8 +24,8 @@ from sageflex.experiments.artifacts import (
     NUMERICAL_RUNTIME_ENV_VARS,
     REFERENCE_REPLAY_CLEAR_ENV_VARS,
     canonical_json,
+    capture_numerical_environment,
     fingerprint_json,
-    numerical_runtime_environment,
     validate_run_bundle_core_documents,
 )
 
@@ -183,7 +183,7 @@ def _captured_reference_environment(
     environment: dict[str, str],
 ) -> dict[str, str]:
     """Reject unrecorded runtime controls and return the captured subset."""
-    audit = numerical_runtime_environment(environment)
+    audit = capture_numerical_environment(environment)
     forbidden = audit["forbidden_environment_variables"]
     if forbidden:
         raise ValueError(
@@ -1167,7 +1167,7 @@ def _run_training_benchmark(
         raise RuntimeError(
             "Run metadata did not preserve the benchmark numerical environment."
         )
-    if numerical_runtime_environment(os.environ) != expected_environment_audit:
+    if capture_numerical_environment(os.environ) != expected_environment_audit:
         raise RuntimeError(
             "The benchmark numerical environment changed during training."
         )

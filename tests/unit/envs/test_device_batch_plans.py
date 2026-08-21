@@ -13,7 +13,6 @@ from sageflex.envs import ConstraintNumericBounds, DeviceNumericBounds
 from sageflex.envs.device_catalog import DEVICE_SPECS, ConstraintSpec, DeviceSpec
 from sageflex.envs.env_blocks import BlockStepResult
 from sageflex.envs.hems import HEMS
-from sageflex.envs.tools.logic import DEFAULT_ENV_LOGIC
 from sageflex.envs.networks import (
     CopperPlateMeasurements,
     NetworkNumericBounds,
@@ -72,15 +71,14 @@ def _hems(
     capacity_scale: float = 1.0,
     split_episode_count: int = 3,
     action_type: str = "continuous",
-    env_logic=DEFAULT_ENV_LOGIC,
+    device_specs=DEVICE_SPECS,
 ) -> HEMS:
     episode_length = int(round(hours / dt))
+    environment_class = _hems_class(device_specs)
     profile_device_specs = (
-        env_logic.device_specs
-        if isinstance(env_logic.device_specs, tuple)
-        else DEVICE_SPECS
+        device_specs if isinstance(device_specs, tuple) else DEVICE_SPECS
     )
-    return HEMS(
+    return environment_class(
         agent_configs=agent_configs,
         hours=hours,
         dt=dt,
@@ -92,8 +90,19 @@ def _hems(
             device_specs=profile_device_specs,
         ),
         action_type=action_type,
-        env_logic=env_logic,
     )
+
+
+def _hems_class(device_specs):
+    """Create a test environment whose class owns the requested device schema."""
+    if device_specs is DEVICE_SPECS:
+        return HEMS
+
+    class ConfiguredHEMS(HEMS):
+        pass
+
+    ConfiguredHEMS.device_specs = device_specs
+    return ConfiguredHEMS
 
 
 def _reset(env: HEMS, *, soc: float | None = None):
@@ -445,11 +454,8 @@ def test_new_passive_spec_batches_and_steps_without_coordinator_changes():
             ],
         }
     ]
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, _FIXED_LOAD_SPEC),
-    )
-    env = _hems(configs, env_logic=logic)
+    device_specs = (*DEVICE_SPECS, _FIXED_LOAD_SPEC)
+    env = _hems(configs, device_specs=device_specs)
 
     assert env.action_space("home").shape == (1,)
     assert tuple(plan.spec.type_name for plan in env.device_batch_plans) == (
@@ -492,23 +498,19 @@ def test_custom_passive_net_load_bound_is_aggregated_without_core_changes() -> N
             ],
         }
     ]
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, _FIXED_LOAD_SPEC),
-    )
-    provider = _provider_for(configs, device_specs=logic.device_specs)
+    device_specs = (*DEVICE_SPECS, _FIXED_LOAD_SPEC)
+    provider = _provider_for(configs, device_specs=device_specs)
     provider.passive_net_max_abs_by_agent = np.zeros((1,), dtype=np.float32)
     provider.tariff_max_abs_by_agent = np.asarray(
         [1.0e37], dtype=np.float32
     )
 
     with pytest.raises(ValueError, match="local plus energy cost"):
-        HEMS(
+        _hems_class(device_specs)(
             agent_configs=configs,
             dt=1.0,
             environment_parameters=_params(),
             episode_provider=provider,
-            env_logic=logic,
         )
 
 
@@ -630,13 +632,7 @@ def test_passive_batch_result_requires_exact_float32_vector() -> None:
         _FIXED_LOAD_SPEC,
         block_class=BlockIntegerFixedLoad,
     )
-    env = _hems(
-        configs,
-        env_logic=replace(
-            DEFAULT_ENV_LOGIC,
-            device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
-        ),
-    )
+    env = _hems(configs, device_specs=(*DEVICE_SPECS, invalid_spec))
     state = _reset(env, soc=5.0)
 
     with pytest.raises(ValueError, match="must be float32 with shape"):
@@ -646,7 +642,7 @@ def test_passive_batch_result_requires_exact_float32_vector() -> None:
 def test_catalog_rejects_different_constraints_with_the_same_raw_name():
     battery_spec = next(
         spec
-        for spec in DEFAULT_ENV_LOGIC.device_specs
+        for spec in DEVICE_SPECS
         if spec.type_name == "battery"
     )
     conflicting_constraint = ConstraintSpec(
@@ -696,11 +692,7 @@ def test_agent_and_global_constraint_names_must_be_disjoint(
         env._validate_constraint_interface()
 
 
-def test_catalog_requires_an_explicit_device_spec_tuple():
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=list(DEFAULT_ENV_LOGIC.device_specs),
-    )
+def test_device_specs_require_an_explicit_tuple():
     configs = [
         {
             "agent_name": "home",
@@ -709,18 +701,14 @@ def test_catalog_requires_an_explicit_device_spec_tuple():
     ]
 
     with pytest.raises(TypeError, match="must be an explicit tuple"):
-        _hems(configs, env_logic=logic)
+        _hems(configs, device_specs=list(DEVICE_SPECS))
 
 
-def test_catalog_subset_keeps_the_standard_state_shape():
+def test_device_spec_subset_keeps_the_standard_state_shape():
     generator_spec = next(
         spec
-        for spec in DEFAULT_ENV_LOGIC.device_specs
+        for spec in DEVICE_SPECS
         if spec.type_name == "gen"
-    )
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(generator_spec,),
     )
     configs = [
         {
@@ -728,7 +716,7 @@ def test_catalog_subset_keeps_the_standard_state_shape():
             "devices": [_generator("generator")],
         }
     ]
-    env = _hems(configs, env_logic=logic)
+    env = _hems(configs, device_specs=(generator_spec,))
     state = _reset(env)
 
     assert env.physical_state_fields == (
@@ -750,15 +738,11 @@ def test_catalog_subset_keeps_the_standard_state_shape():
     assert next_state.previous_generator_power.shape == (1,)
 
 
-def test_standard_transition_rejects_an_unknown_physical_state_field():
+def test_grid_transition_rejects_an_unknown_physical_state_field():
     battery_spec = next(
         spec
-        for spec in DEFAULT_ENV_LOGIC.device_specs
+        for spec in DEVICE_SPECS
         if spec.type_name == "battery"
-    )
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(replace(battery_spec, state_field="custom_energy"),),
     )
     configs = [
         {
@@ -768,7 +752,10 @@ def test_standard_transition_rejects_an_unknown_physical_state_field():
     ]
 
     with pytest.raises(ValueError, match="Put additional experiment state"):
-        _hems(configs, env_logic=logic)
+        _hems(
+            configs,
+            device_specs=(replace(battery_spec, state_field="custom_energy"),),
+        )
 
 
 def test_constraint_buffers_preserve_legacy_values_and_info_keys():
@@ -1279,13 +1266,8 @@ def test_custom_device_numeric_bounds_are_aggregated_without_core_changes() -> N
         _VECTOR_CONTROL_SPEC,
         block_class=BlockCostlyVectorControl,
     )
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, costly_spec),
-    )
-
     with pytest.raises(ValueError, match="aggregated device-local cost"):
-        _hems(configs, env_logic=logic)
+        _hems(configs, device_specs=(*DEVICE_SPECS, costly_spec))
 
 
 @pytest.mark.parametrize(
@@ -1316,13 +1298,8 @@ def test_custom_device_numeric_bounds_are_exactly_validated(
         }
     ]
     invalid_spec = replace(_VECTOR_CONTROL_SPEC, block_class=block_class)
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
-    )
-
     with pytest.raises(error_type, match=message):
-        _hems(configs, env_logic=logic)
+        _hems(configs, device_specs=(*DEVICE_SPECS, invalid_spec))
 
 
 @pytest.mark.parametrize(
@@ -1362,13 +1339,8 @@ def test_custom_constraint_numeric_bounds_are_exactly_validated(
         block_class=block_class,
         constraints=(constraint,),
     )
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
-    )
-
     with pytest.raises(error_type, match=message):
-        _hems(configs, env_logic=logic)
+        _hems(configs, device_specs=(*DEVICE_SPECS, invalid_spec))
 
 
 def test_heat_pumps_with_different_rc_parameters_share_one_batch_plan() -> None:
@@ -1431,14 +1403,11 @@ def test_exact_multidimensional_actions_split_plans_and_step(
             ],
         }
     ]
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(
-            *DEFAULT_ENV_LOGIC.device_specs,
-            _VECTOR_CONTROL_SPEC,
-        ),
+    env = _hems(
+        configs,
+        action_type=action_type,
+        device_specs=(*DEVICE_SPECS, _VECTOR_CONTROL_SPEC),
     )
-    env = _hems(configs, action_type=action_type, env_logic=logic)
 
     plans = env.device_plans_by_type["vector_control"]
     assert len(plans) == 2
@@ -1495,13 +1464,7 @@ def test_controllable_batch_result_requires_exact_float32_vector() -> None:
         _VECTOR_CONTROL_SPEC,
         block_class=BlockIntegerControl,
     )
-    env = _hems(
-        configs,
-        env_logic=replace(
-            DEFAULT_ENV_LOGIC,
-            device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
-        ),
-    )
+    env = _hems(configs, device_specs=(*DEVICE_SPECS, invalid_spec))
     state = _reset(env, soc=0.0)
 
     with pytest.raises(ValueError, match="actual_power must be float32"):
@@ -1525,13 +1488,7 @@ def test_controllable_observation_requires_exact_float32_vector() -> None:
         _VECTOR_CONTROL_SPEC,
         block_class=BlockIntegerObserveControl,
     )
-    env = _hems(
-        configs,
-        env_logic=replace(
-            DEFAULT_ENV_LOGIC,
-            device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
-        ),
-    )
+    env = _hems(configs, device_specs=(*DEVICE_SPECS, invalid_spec))
 
     with pytest.raises(ValueError, match="observe resource must be float32"):
         _reset(env, soc=0.0)
@@ -1563,13 +1520,7 @@ def test_custom_block_static_metadata_is_validated_at_build_time(
     invalid_spec = replace(_VECTOR_CONTROL_SPEC, block_class=block_class)
 
     with pytest.raises(ValueError, match=message):
-        _hems(
-            configs,
-            env_logic=replace(
-                DEFAULT_ENV_LOGIC,
-                device_specs=(*DEFAULT_ENV_LOGIC.device_specs, invalid_spec),
-            ),
-        )
+        _hems(configs, device_specs=(*DEVICE_SPECS, invalid_spec))
 
 
 @dataclass(frozen=True, slots=True)
@@ -1630,15 +1581,8 @@ def test_plain_controllable_dataclass_requires_registered_jax_pytree():
         }
     ]
 
-    logic = replace(
-        DEFAULT_ENV_LOGIC,
-        device_specs=(
-            *DEFAULT_ENV_LOGIC.device_specs,
-            _PLAIN_CONTROL_SPEC,
-        ),
-    )
     with pytest.raises(TypeError) as error:
-        _hems(configs, env_logic=logic)
+        _hems(configs, device_specs=(*DEVICE_SPECS, _PLAIN_CONTROL_SPEC))
     message = str(error.value)
     assert "plain_control" in message
     assert "registered JAX PyTree" in message
@@ -1716,7 +1660,7 @@ class ReactiveProbeNetwork:
 
 _HIGH_Q_SPECS = tuple(
     replace(spec, q_over_p=0.75) if spec.type_name == "battery" else spec
-    for spec in DEFAULT_ENV_LOGIC.device_specs
+    for spec in DEVICE_SPECS
 )
 
 
@@ -1730,16 +1674,12 @@ def test_custom_q_over_p_reaches_typed_network_boundary():
     network = ReactiveProbeNetwork(
         meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
     )
-    env = HEMS(
+    env = _hems_class(_HIGH_Q_SPECS)(
         agent_configs=configs,
         hours=24,
         dt=1.0,
         environment_parameters=_params(capacity_scale=1.0),
         episode_provider=_provider_for(configs),
-        env_logic=replace(
-            DEFAULT_ENV_LOGIC,
-            device_specs=_HIGH_Q_SPECS,
-        ),
         network=network,
     )
     np.testing.assert_allclose(

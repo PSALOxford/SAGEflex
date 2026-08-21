@@ -4,6 +4,7 @@ The sibling GradMA and primal-dual IPPO configs import the same environment
 definition from this file so that only the learning algorithm changes.
 """
 
+from sageflex.algorithms.gradmap import PRDL_GRADMAP_DEFINITION
 from sageflex.envs import DistNetEnv
 from sageflex.envs.distnet_env import EnvironmentParameters
 
@@ -147,7 +148,7 @@ def _comparison_config() -> dict:
                 v_min=0.95,
                 v_max=1.05,
                 feeder_base_load_scale=0.2,
-                distribution_pf_mode="implicit_bicgstab",
+                distribution_derivative="implicit",
                 capacity_scale=_CAPACITY_SCALE,
             ),
         },
@@ -158,7 +159,7 @@ def _comparison_config() -> dict:
 
 config = {
     **_comparison_config(),
-    "algorithm": "prdl-gradmap",
+    "algorithm": PRDL_GRADMAP_DEFINITION,
     "learning_rate": 5e-4,
     "entropy_coefficient": 0.01,
     "initial_log_std": -2.0,
@@ -171,7 +172,6 @@ config = {
         "temp_end": 150.0,
         "gen_ramp": 150.0,
         "voltage": 150.0,
-        "network_failure": 0.0,
     },
     "proximal_updates": 80,
     "initial_proximal_coefficient": 50.0,

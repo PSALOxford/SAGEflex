@@ -1,12 +1,13 @@
 """Minimal primal-dual MAPPO smoke config for HEMS."""
 
+from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
 from mappo_smoke import config as mappo_config
 
 
 config = {
     "data_path": "hems",
     **mappo_config,
-    "algorithm": "prdl-mappo",
+    "algorithm": PRDL_MAPPO_DEFINITION,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {
         # Required: create and verify this package before training.

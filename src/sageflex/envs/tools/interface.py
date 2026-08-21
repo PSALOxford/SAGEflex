@@ -8,8 +8,6 @@ import chex
 import jax
 import numpy as np
 
-from .differentiability import DifferentiabilitySignature
-from .logic import EnvLogic
 from ..types import ArraySpec, ConstraintValues, EnvState, StepCosts, TimeStep
 
 
@@ -27,9 +25,8 @@ class SAGEflexEnv(Protocol):
     agent_constraint_names: list[str]
     global_constraint_names: list[str]
     agent_constraint_denoms: dict[str, float]
-    env_logic: EnvLogic
     action_type: str
-    differentiability_signature: DifferentiabilitySignature
+    network_name: str
 
     def reset(
         self,
@@ -67,21 +64,6 @@ class SAGEflexEnv(Protocol):
     def state_spec(self) -> Any: ...
 
     def time_step_spec(self) -> TimeStep: ...
-
-
-_ENV_LOGIC_CALLBACKS = (
-    "init_user_state",
-    "update_user_state",
-    "action_spaces",
-    "map_actions",
-    "observation",
-    "network",
-    "accounting",
-    "termination",
-    "transition",
-    "telemetry_schema",
-    "telemetry",
-)
 
 
 def _require_array_spec(
@@ -324,29 +306,10 @@ def validate_env(env: Any) -> None:
         raise EnvInterfaceError(
             "action_type must be exactly 'continuous' or 'discrete'."
         )
-    if not isinstance(
-        env.differentiability_signature,
-        DifferentiabilitySignature,
-    ):
-        raise EnvInterfaceError(
-            "differentiability_signature must be a DifferentiabilitySignature."
-        )
     if not isinstance(env.action_spaces, dict) or set(env.action_spaces) != set(
         agents
     ):
         raise EnvInterfaceError("action_spaces must match agents exactly.")
-
-    if not isinstance(env.env_logic, EnvLogic):
-        raise EnvInterfaceError("env_logic must be an immutable EnvLogic.")
-    invalid_callbacks = [
-        name
-        for name in _ENV_LOGIC_CALLBACKS
-        if not callable(getattr(env.env_logic, name))
-    ]
-    if invalid_callbacks:
-        raise EnvInterfaceError(
-            f"EnvLogic callbacks must be callable: {invalid_callbacks}."
-        )
 
     agent_constraints = env.agent_constraint_names
     global_constraints = env.global_constraint_names
@@ -376,7 +339,16 @@ def validate_env(env: Any) -> None:
     action_specs = _require_agent_specs(
         env.action_spec(), agents, "action_spec"
     )
+    expected_action_dtype = (
+        np.float32 if env.action_type == "continuous" else np.int32
+    )
     for agent, spec in action_specs.items():
+        _require_array_spec(
+            spec,
+            f"action_spec[{agent!r}]",
+            dtype=expected_action_dtype,
+            ndim=1,
+        )
         space = env.action_spaces[agent]
         if not isinstance(getattr(space, "shape", None), tuple):
             raise EnvInterfaceError(

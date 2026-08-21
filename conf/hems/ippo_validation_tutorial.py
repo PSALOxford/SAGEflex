@@ -1,5 +1,6 @@
 """Small HEMS config for the validation-selected sweep tutorial."""
 
+from sageflex.algorithms.ippo import IPPO_DEFINITION
 import os
 
 from sageflex.envs import HEMS
@@ -39,7 +40,7 @@ else:
 
 config = dict(
     data_path="hems",
-    algorithm="ippo",
+    algorithm=IPPO_DEFINITION,
     environment=HEMS,
     network_name="hems",
     action_type="discrete",

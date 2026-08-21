@@ -1,12 +1,13 @@
 """Complete local MAPPO/HEMS run with a centralized value function."""
 
+from sageflex.algorithms.mappo import MAPPO_DEFINITION
 from ippo import config as base_config
 
 
 config = {
     "data_path": "hems",
     **base_config,
-    "algorithm": "mappo",
+    "algorithm": MAPPO_DEFINITION,
     "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {

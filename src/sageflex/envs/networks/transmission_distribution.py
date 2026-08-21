@@ -137,7 +137,7 @@ class TransmissionDistributionNetwork:
                 (int(distribution.feeder.fixed_demand_indices.shape[0]),),
                 dtype=jnp.float32,
             ),
-            distribution_pf_mode="forward",
+            distribution_derivative=distribution.distribution_derivative,
         )
         # With no explicit transmission scale, this scaled feeder baseline
         # calibrates the coupling gain used by the transmission core.
@@ -237,6 +237,7 @@ class TransmissionDistributionNetwork:
             distribution_slack_p_kW=distribution_step.substation_p_kW,
             fixed_demand_scale=transmission_demand,
             num_iterations=self.transmission_iterations,
+            convergence_tolerance=self.transmission_tolerance,
         )
         transmission = TransmissionMeasurements(
             bus_voltage_pu=transmission_result.bus_voltage_pu,

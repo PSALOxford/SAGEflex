@@ -1,5 +1,6 @@
 """Compact prdl-mappo config for three heterogeneous IEEE13 agents."""
 
+from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
 from sageflex.envs import DistNetEnv
 from sageflex.envs.distnet_env import EnvironmentParameters
 
@@ -8,7 +9,7 @@ enable_voltage_penalty = False
 
 config = dict(
     data_path="distnet",
-    algorithm="prdl-mappo",
+    algorithm=PRDL_MAPPO_DEFINITION,
     critic_input_mode="global_state_plus_local",
     feasibility_tolerance=1e-3,
     environment=DistNetEnv,
@@ -56,7 +57,7 @@ config = dict(
     environment_options={
         "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
-            distribution_pf_mode="forward",
+            distribution_derivative="implicit",
         ),
     },
     agent_configs=[

@@ -1261,7 +1261,6 @@ def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
         environment=environment_document(
             runtime.environment_metadata,
             runtime.environment,
-            runtime.resolved.algorithm_definition.capabilities,
         ),
         shapes=shape_document(
             runtime.environment_metadata,
@@ -1295,7 +1294,7 @@ def _create_bundle(
     config = runtime.resolved.config
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     label = config.run_name or (
-        f"{config.algorithm}_{config.environment.__name__}"
+        f"{config.algorithm_name}_{config.environment.__name__}"
     )
     path = (
         Path(config.runs_directory) / f"{timestamp}_{label}"

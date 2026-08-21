@@ -523,6 +523,7 @@ def test_ippo_discrete_sampling_stays_int32_with_x64_enabled() -> None:
 def test_ippo_policy_builds_for_grouped_hems_env(verified_profile_data: Path):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
+        algorithm=IPPO_DEFINITION,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -600,6 +601,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
         num_parallel_envs=1,
     )
     config = TrainingConfig(
+        algorithm=IPPO_DEFINITION,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -706,6 +708,7 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         num_parallel_envs=1,
     )
     config = TrainingConfig(
+        algorithm=IPPO_DEFINITION,
         environment=HEMS,
         network_name="hems",
         action_type=action_type,
@@ -756,6 +759,7 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
+        algorithm=IPPO_DEFINITION,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -804,6 +808,7 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
+        algorithm=IPPO_DEFINITION,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -839,6 +844,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
+        algorithm=IPPO_DEFINITION,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -871,6 +877,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
 def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
+        algorithm=IPPO_DEFINITION,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -907,7 +914,7 @@ def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
                 trainer.agent_constraint_count :
             ]
         ),
-        np.array([5.5, 0.0], dtype=np.float32),
+            np.array([5.5], dtype=np.float32),
     )
     state = trainer.initialize(jax.random.PRNGKey(config.seed))
     iterator = iter(provider)
@@ -934,6 +941,7 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls(
 ):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
+        algorithm=IPPO_DEFINITION,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,

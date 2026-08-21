@@ -370,6 +370,22 @@ class BlockBattery:
         device_index: int,
         profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
+        """Decode one policy action, then execute the physical battery model."""
+        requested_power_kW = self.decode_action(raw_action)
+        return self.step_from_requested_power(
+            global_state,
+            requested_power_kW,
+            device_index,
+            profile_values,
+        )
+
+    def step_from_requested_power(
+        self,
+        global_state: EnvState,
+        requested_power_kW: jnp.ndarray,
+        device_index: int,
+        profile_values: Mapping[str, chex.Array],
+    ) -> BlockStepResult:
         """Return physical state, meter contribution, cost, and margins."""
         del profile_values
         # 1. Physics: Calculate Next SoC
@@ -377,7 +393,7 @@ class BlockBattery:
 
         done = global_state.t >= self.episode_length - 1
 
-        target_power = self.decode_action(raw_action)
+        target_power = requested_power_kW
 
         if self.use_nonlinear_efficiency:
             x_normalized = target_power / self.max_power
@@ -607,11 +623,28 @@ class BlockGen:
         device_index: int,
         profile_values: Mapping[str, chex.Array],
     ) -> BlockStepResult:
+        """Decode one policy action, then execute the physical generator model."""
+        requested_power_kW = self.decode_action(raw_action)
+        return self.step_from_requested_power(
+            global_state,
+            requested_power_kW,
+            device_index,
+            profile_values,
+        )
+
+    def step_from_requested_power(
+        self,
+        global_state: EnvState,
+        requested_power_kW: jnp.ndarray,
+        device_index: int,
+        profile_values: Mapping[str, chex.Array],
+    ) -> BlockStepResult:
+        """Execute the generator model from its requested electrical power."""
         del profile_values
         # 1. Physics: Calculate Next Power
         current_power = global_state.previous_generator_power[device_index]
 
-        target_p = self.decode_action(raw_action)
+        target_p = requested_power_kW
 
         delta_req = target_p - current_power
 
@@ -853,11 +886,26 @@ class BlockHeatPump:
 
         ``T[k+1] = T[k] + dt/C * ((T_out[k]-T[k])/R + COP * P_hp[k])``
         """
+        requested_power_kW = self.decode_action(raw_action)
+        return self.step_temperature_from_requested_power(
+            indoor_temp,
+            requested_power_kW,
+            outdoor_temp,
+            done,
+        )
+
+    def step_temperature_from_requested_power(
+        self,
+        indoor_temp: chex.Array,
+        requested_power_kW: chex.Array,
+        outdoor_temp: chex.Array,
+        done: chex.Numeric = 0.0,
+    ) -> BlockStepResult:
+        """Advance the RC model from requested heat-pump power in kW."""
         indoor_temp = jnp.asarray(indoor_temp, dtype=jnp.float32)
         outdoor_temp = jnp.asarray(outdoor_temp, dtype=jnp.float32)
 
-        power_cmd = self.decode_action(raw_action)
-        power_cmd = jnp.asarray(power_cmd, dtype=jnp.float32).sum()
+        power_cmd = jnp.asarray(requested_power_kW, dtype=jnp.float32).sum()
         done = jnp.asarray(done, dtype=jnp.float32)
 
         ambient_temperature = (
@@ -954,6 +1002,25 @@ class BlockHeatPump:
         return self.step_temperature(
             indoor_temp=indoor_temp,
             raw_action=raw_action,
+            outdoor_temp=outdoor_temp,
+            done=done,
+        )
+
+    def step_from_requested_power(
+        self,
+        global_state: EnvState,
+        requested_power_kW: jnp.ndarray,
+        device_index: int,
+        profile_values: Mapping[str, chex.Array],
+    ) -> BlockStepResult:
+        """Execute the heat-pump model from requested electrical power."""
+        indoor_temp = global_state.indoor_temp[device_index]
+        outdoor_temp = profile_values["outdoor_temp"]
+        done = global_state.t >= self.episode_length - 1
+
+        return self.step_temperature_from_requested_power(
+            indoor_temp=indoor_temp,
+            requested_power_kW=requested_power_kW,
             outdoor_temp=outdoor_temp,
             done=done,
         )

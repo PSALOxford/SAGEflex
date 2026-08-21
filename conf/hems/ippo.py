@@ -1,5 +1,6 @@
 """Compact IPPO config for the grouped-agent HEMS environment."""
 
+from sageflex.algorithms.ippo import IPPO_DEFINITION
 from sageflex.envs import HEMS
 
 
@@ -7,7 +8,7 @@ config = dict(
     # Required subpath below repository data/. Examples: "hems" or
     # "case-studies/hems". Run `sageflex init-data --config <this file>`.
     data_path="hems",
-    algorithm="ippo",
+    algorithm=IPPO_DEFINITION,
     environment=HEMS,
     network_name="hems",
     action_type="discrete",  # 'continuous' or 'discrete'

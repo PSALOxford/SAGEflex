@@ -37,9 +37,8 @@ _SUCCESSFUL_COMPONENT_ABS_LIMIT = np.nextafter(
     dtype=np.float32,
 )
 
-DISTRIBUTION_PF_MODES = (
-    "forward",
-    "implicit_bicgstab",
+DISTRIBUTION_DERIVATIVES = (
+    "implicit",
     "unrolled",
 )
 
@@ -52,14 +51,16 @@ _DISTRIBUTION_NUMERIC_PRECISION = NetworkNumericPrecision(
 )
 
 
-def require_distribution_pf_mode(value: object) -> str:
-    """Require one explicit distribution solver path."""
+def require_distribution_derivative(value: object) -> str:
+    """Require one explicit distribution derivative implementation."""
     if type(value) is not str:
-        raise TypeError("distribution_pf_mode must be a string.")
-    if value not in DISTRIBUTION_PF_MODES:
-        expected = ", ".join(repr(mode) for mode in DISTRIBUTION_PF_MODES)
+        raise TypeError("distribution_derivative must be a string.")
+    if value not in DISTRIBUTION_DERIVATIVES:
+        expected = ", ".join(
+            repr(name) for name in DISTRIBUTION_DERIVATIVES
+        )
         raise ValueError(
-            f"distribution_pf_mode must be one of {expected}; received "
+            f"distribution_derivative must be one of {expected}; received "
             f"{value!r}."
         )
     return value
@@ -76,12 +77,12 @@ class DistributionMeasurements:
 
 @struct.dataclass
 class DistributionNetwork:
-    """Three-phase power flow with explicit base loading and solver mode."""
+    """Three-phase Z-bus power flow with one derivative choice."""
 
     feeder: DistributionNetworkCore
-    distribution_pf_mode: str = struct.field(
+    distribution_derivative: str = struct.field(
         pytree_node=False,
-        default="forward",
+        default="implicit",
     )
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
@@ -103,11 +104,11 @@ class DistributionNetwork:
         episode_length: int,
         feeder_base_load_scale: float,
         meter_to_bus: list[int | None],
-        distribution_pf_mode: str,
+        distribution_derivative: str,
     ) -> "DistributionNetwork":
         require_power_flow_x64()
-        distribution_pf_mode = require_distribution_pf_mode(
-            distribution_pf_mode
+        distribution_derivative = require_distribution_derivative(
+            distribution_derivative
         )
         num_meters = require_positive_integer(num_meters, "num_meters")
         seed = require_non_negative_integer(seed, "seed")
@@ -138,7 +139,7 @@ class DistributionNetwork:
         )
         return cls(
             feeder=feeder,
-            distribution_pf_mode=distribution_pf_mode,
+            distribution_derivative=distribution_derivative,
             profile_requirements=(
                 distribution_profile_requirement_from_indices(
                     tuple(
@@ -214,7 +215,7 @@ class DistributionNetwork:
         feeder_step = self.feeder.step(
             loads_va,
             fixed_demand_scale,
-            distribution_pf_mode=self.distribution_pf_mode,
+            distribution_derivative=self.distribution_derivative,
         )
         measurements = DistributionMeasurements(
             bus_voltage_pu=feeder_step.bus_voltage_pu,

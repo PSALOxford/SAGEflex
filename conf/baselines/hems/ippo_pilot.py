@@ -4,6 +4,7 @@ This budget exercises the complete multi-seed science protocol. It is not a
 claim of convergence and must not be presented as a canonical HEMS result.
 """
 
+from sageflex.algorithms.ippo import IPPO_DEFINITION
 from sageflex.envs import HEMS
 
 
@@ -17,7 +18,7 @@ SCIENCE_INTENT = {
 
 config = dict(
     data_path="hems",
-    algorithm="ippo",
+    algorithm=IPPO_DEFINITION,
     environment=HEMS,
     network_name="hems",
     action_type="continuous",

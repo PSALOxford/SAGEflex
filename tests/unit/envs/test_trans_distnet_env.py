@@ -185,6 +185,9 @@ def _env(
     transmission_line_mva_limit: float | None = None,
     transmission_v_min: float = 0.94,
     transmission_v_max: float = 1.06,
+    distribution_v_min: float = 0.95,
+    distribution_v_max: float = 1.05,
+    solver_failure_penalty: float = 0.0,
     **kwargs,
 ):
     return TransDistNetEnv(
@@ -194,9 +197,12 @@ def _env(
         data_split="test",
         environment_parameters=EnvironmentParameters(
             capacity_scale=capacity_scale,
+            v_min=distribution_v_min,
+            v_max=distribution_v_max,
             transmission_line_mva_limit=transmission_line_mva_limit,
             transmission_v_min=transmission_v_min,
             transmission_v_max=transmission_v_max,
+            solver_failure_penalty=solver_failure_penalty,
         ),
         episode_provider=_DummyEpisodeProvider(),
         **kwargs,
@@ -359,13 +365,11 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
         "distribution_voltage",
         "transmission_voltage",
         "transmission_lineflow",
-        "network_failure",
     }
     assert env.global_constraint_raw_names == {
         "distribution_voltage": "distribution_voltage_pu",
         "transmission_voltage": "transmission_voltage_pu",
         "transmission_lineflow": "transmission_lineflow_mva",
-        "network_failure": "network_failure_flag",
     }
     original_global = time_step.constraints.raw_global_violations
     assert "distribution_voltage_pu" in original_global
@@ -425,7 +429,10 @@ def test_partial_solver_failure_uses_overall_status_and_local_kpi_masks(
     expected_transmission_applicable: bool,
     expected_residual: float,
 ):
-    env = _env(transmission_line_mva_limit=1_000.0)
+    env = _env(
+        transmission_line_mva_limit=1_000.0,
+        solver_failure_penalty=1.0,
+    )
     _force_solver_status(
         env,
         distribution_converged=distribution_converged,
@@ -442,9 +449,7 @@ def test_partial_solver_failure_uses_overall_status_and_local_kpi_masks(
 
     constraints = time_step.constraints
     assert bool(time_step.terminated)
-    assert float(constraints.normalised_global_violations["network_failure"]) == 1.0
-    assert float(constraints.normalised_global_margins["network_failure"]) == 1.0
-    assert bool(constraints.global_applicability["network_failure"])
+    assert "network_failure" not in constraints.normalised_global_violations
     assert (
         bool(constraints.global_applicability["distribution_voltage"])
         is expected_distribution_applicable
@@ -458,11 +463,12 @@ def test_partial_solver_failure_uses_overall_status_and_local_kpi_masks(
         is expected_transmission_applicable
     )
     assert float(time_step.costs.normalised_global_extra) == 1.0
+    assert float(time_step.costs.raw_global_extra) == 0.0
     assert bool(jnp.isfinite(time_step.rewards["home_0"]))
     assert not bool(telemetry["network_solver_converged"])
     assert float(telemetry["network_solver_residual"]) == expected_residual
     assert (
-        bool(telemetry["distribution_solver_converged"])
+        bool(telemetry["distribution_power_flow_converged"])
         is distribution_converged
     )
     assert (
@@ -472,7 +478,10 @@ def test_partial_solver_failure_uses_overall_status_and_local_kpi_masks(
 
 
 def test_nonfinite_transmission_result_keeps_declared_failure_penalty_finite():
-    env = _env(transmission_line_mva_limit=1_000.0)
+    env = _env(
+        transmission_line_mva_limit=1_000.0,
+        solver_failure_penalty=1.0,
+    )
     _force_solver_status(
         env,
         distribution_converged=True,
@@ -492,7 +501,7 @@ def test_nonfinite_transmission_result_keeps_declared_failure_penalty_finite():
     assert bool(time_step.terminated)
     assert float(time_step.costs.normalised_global_extra) == 1.0
     assert bool(jnp.isfinite(time_step.rewards["home_0"]))
-    assert float(constraints.normalised_global_violations["network_failure"]) == 1.0
+    assert "network_failure" not in constraints.normalised_global_violations
     assert not bool(constraints.global_applicability["transmission_voltage"])
     assert not bool(constraints.global_applicability["transmission_lineflow"])
     assert not bool(

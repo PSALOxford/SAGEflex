@@ -1,6 +1,6 @@
 """Contract tests for the static algorithm boundary."""
 
-from dataclasses import FrozenInstanceError, replace
+from dataclasses import FrozenInstanceError
 from types import SimpleNamespace
 
 import jax
@@ -10,31 +10,54 @@ import pytest
 
 from sageflex.algorithms import api as algorithm_api
 from sageflex.algorithms.api import (
-    AlgorithmCapabilities,
+    AlgorithmDefinition,
     PolicyEpisodeContext,
-    DifferentiabilityRequirements,
     EnvironmentMetadata,
+    MetricsToTrack,
     PolicyArtifact,
     PolicyDiagnostics,
     TrainingMetrics,
     align_constraint_weights,
     build_environment_metadata,
-    validate_capabilities,
-)
-from sageflex.envs.tools.differentiability import (
-    DISTNET_V0_DIFFERENTIABILITY,
-    HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY,
+    require_algorithm_definition,
 )
 from sageflex.envs.types import ArraySpec
 
 
-STANDARD_CAPABILITIES = AlgorithmCapabilities(
-    action_types=("continuous", "discrete"),
-    observation_rank=1,
-    action_rank=1,
-    requires_homogeneous_observations=True,
-    requires_homogeneous_actions=True,
+class _ExampleAlgorithmConfig:
+    pass
+
+
+def _build_example_learner(config, environment):
+    del config, environment
+    return None
+
+
+def _load_example_policy(artifact, metadata):
+    del artifact, metadata
+    return None
+
+
+def _decode_example_policy_config(version, document):
+    del version
+    return dict(document)
+
+
+EXAMPLE_ALGORITHM = AlgorithmDefinition(
+    name="example",
+    config_class=_ExampleAlgorithmConfig,
+    build_learner=_build_example_learner,
+    load_policy=_load_example_policy,
+    decode_policy_config=_decode_example_policy_config,
+    constraint_mode="soft",
+    metrics_to_track=MetricsToTrack(required=("cost",)),
 )
+
+
+def test_algorithm_definition_is_a_direct_reproducible_reference() -> None:
+    assert require_algorithm_definition(EXAMPLE_ALGORITHM) is EXAMPLE_ALGORITHM
+    with pytest.raises(TypeError, match="config.algorithm"):
+        require_algorithm_definition("example")
 
 
 def test_constraint_weights_are_exact_finite_and_non_negative() -> None:
@@ -64,7 +87,6 @@ def _metadata(
     action_shapes: tuple[tuple[int, ...], ...] = ((2,), (2,)),
     action_dtypes: tuple[np.dtype, ...] | None = None,
     action_cardinalities: tuple[tuple[int, ...], ...] | None = None,
-    differentiability=DISTNET_V0_DIFFERENTIABILITY,
 ) -> EnvironmentMetadata:
     names = tuple(f"agent_{index}" for index in range(len(action_shapes)))
     if action_dtypes is None:
@@ -100,11 +122,11 @@ def _metadata(
         action_cardinalities=action_cardinalities,
         agent_constraint_names=("soc_step",),
         global_constraint_names=("substation",),
-        differentiability=differentiability,
     )
 
 
 class _MetadataEnv:
+    network_name = "example_network"
     agents = ["home_0", "home_1"]
     action_type = "continuous"
     action_spaces = {
@@ -113,7 +135,6 @@ class _MetadataEnv:
     }
     agent_constraint_names = ["soc"]
     global_constraint_names = ["substation"]
-    differentiability_signature = DISTNET_V0_DIFFERENTIABILITY
 
     def observation_spec(self):
         return {
@@ -166,165 +187,6 @@ def test_build_environment_metadata_records_discrete_cardinalities(monkeypatch):
     metadata = build_environment_metadata(env)
 
     assert metadata.action_cardinalities == ((5,), (3, 7))
-
-
-def test_standard_capabilities_accept_flat_homogeneous_specs() -> None:
-    validate_capabilities("example", STANDARD_CAPABILITIES, _metadata())
-
-
-def test_capability_error_names_every_heterogeneous_agent_shape() -> None:
-    metadata = _metadata(
-        observation_shapes=((4,), (6,)),
-        action_shapes=((1,), (2,)),
-    )
-
-    with pytest.raises(ValueError) as error:
-        validate_capabilities("example", STANDARD_CAPABILITIES, metadata)
-
-    message = str(error.value)
-    assert "agent_0=(4,)" in message
-    assert "agent_1=(6,)" in message
-    assert "agent_0=((1,), 'float32', ())" in message
-    assert "agent_1=((2,), 'float32', ())" in message
-
-
-def test_homogeneous_actions_include_dtype_and_discrete_cardinality() -> None:
-    metadata = _metadata(
-        action_type="discrete",
-        action_dtypes=(np.dtype(np.int32), np.dtype(np.int64)),
-        action_cardinalities=((5, 5), (5, 7)),
-    )
-
-    with pytest.raises(
-        ValueError,
-        match="homogeneous action specifications",
-    ):
-        validate_capabilities("example", STANDARD_CAPABILITIES, metadata)
-
-
-def test_discrete_component_limit_fails_before_model_build() -> None:
-    capabilities = replace(
-        STANDARD_CAPABILITIES,
-        max_discrete_action_components=1,
-    )
-    metadata = _metadata(action_type="discrete", action_shapes=((1,), (2,)))
-
-    with pytest.raises(ValueError, match="agent_1=2"):
-        validate_capabilities("scalar_discrete", capabilities, metadata)
-
-
-def test_discrete_rank_error_is_not_hidden_by_component_validation() -> None:
-    capabilities = replace(
-        STANDARD_CAPABILITIES,
-        max_discrete_action_components=1,
-    )
-    metadata = _metadata(
-        action_type="discrete",
-        action_shapes=((), ()),
-        action_cardinalities=((), ()),
-    )
-
-    with pytest.raises(ValueError, match="has rank 0"):
-        validate_capabilities("scalar_discrete", capabilities, metadata)
-
-
-def test_scalar_discrete_metadata_reaches_capability_validation(
-    monkeypatch,
-) -> None:
-    monkeypatch.setattr(algorithm_api, "validate_env", lambda env: None)
-    env = _MetadataEnv()
-    env.action_type = "discrete"
-    env.action_spaces = {
-        name: SimpleNamespace(
-            num_categories=np.asarray(5, dtype=np.int32)
-        )
-        for name in env.agents
-    }
-    env.action_spec = lambda: {
-        name: ArraySpec((), np.dtype(np.int32)) for name in env.agents
-    }
-
-    metadata = build_environment_metadata(env)
-    capabilities = replace(
-        STANDARD_CAPABILITIES,
-        max_discrete_action_components=1,
-    )
-
-    assert metadata.action_cardinalities == ((5,), (5,))
-    with pytest.raises(ValueError, match="has rank 0"):
-        validate_capabilities("scalar_discrete", capabilities, metadata)
-
-
-def test_differentiable_algorithm_rejects_pending_environment_by_name() -> None:
-    capabilities = replace(
-        STANDARD_CAPABILITIES,
-        action_types=("continuous",),
-        differentiability=DifferentiabilityRequirements(
-            directions=(
-                "continuous_actions->raw_signed_constraint_margins",
-            ),
-            inputs=("continuous_actions",),
-            outputs=(
-                "TimeStep.rewards['home']",
-                "TimeStep.constraints.raw_global_margins['substation_kW']",
-            ),
-        ),
-    )
-
-    with pytest.raises(ValueError) as error:
-        validate_capabilities(
-            "differentiable_hems",
-            capabilities,
-            _metadata(differentiability=DISTNET_V0_DIFFERENTIABILITY),
-        )
-
-    message = str(error.value)
-    assert "DistNet-v0/pending" in message
-    assert "missing derivative inputs ('continuous_actions',)" in message
-    assert "continuous_actions->raw_signed_constraint_margins" in message
-
-
-def test_differentiable_algorithm_accepts_certified_paths() -> None:
-    capabilities = replace(
-        STANDARD_CAPABILITIES,
-        action_types=("continuous",),
-        differentiability=DifferentiabilityRequirements(
-            directions=(
-                "continuous_actions->raw_signed_constraint_margins",
-            ),
-            inputs=("continuous_actions",),
-            outputs=(
-                "TimeStep.rewards['home']",
-                "TimeStep.constraints.raw_global_margins['substation_kW']",
-            ),
-        ),
-    )
-
-    validate_capabilities(
-        "differentiable_hems",
-        capabilities,
-        _metadata(
-            differentiability=HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY
-        ),
-    )
-
-
-def test_unknown_parameter_derivative_is_reported_exactly() -> None:
-    capabilities = replace(
-        STANDARD_CAPABILITIES,
-        differentiability=DifferentiabilityRequirements(
-            parameters=("battery.capacity",),
-        ),
-    )
-
-    with pytest.raises(ValueError, match="battery.capacity"):
-        validate_capabilities(
-            "parameter_learner",
-            capabilities,
-            _metadata(
-                differentiability=HEMS_COPPER_PLATE_ACTION_DIFFERENTIABILITY
-            ),
-        )
 
 
 def test_context_policy_diagnostics_and_metrics_are_small_jittable_pytrees() -> None:

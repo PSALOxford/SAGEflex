@@ -1,11 +1,12 @@
 """Standalone-comparable IEEE-123 primal-dual GradMA experiment."""
 
+from sageflex.algorithms.gradma import PRDL_GRADMA_DEFINITION
 from prdl_gradmap_ieee123 import _standalone_comparison_config
 
 
 config = {
     **_standalone_comparison_config(),
-    "algorithm": "prdl-gradma",
+    "algorithm": PRDL_GRADMA_DEFINITION,
     "learning_rate": 2e-3,
     "entropy_coefficient": 0.01,
     "initial_log_std": -2.0,
@@ -18,7 +19,6 @@ config = {
         "temp_end": 150.0,
         "gen_ramp": 150.0,
         "voltage": 150.0,
-        "network_failure": 0.0,
     },
     "hidden_dim": 16,
     "activation": "tanh",
