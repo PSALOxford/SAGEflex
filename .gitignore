@@ -215,6 +215,11 @@ outputs/
 models/
 outputs/
 
+# Retained, machine-readable numerical benchmark evidence.
+!benchmarks/numerics/spineax/results/
+!benchmarks/numerics/spineax/results/**/
+!benchmarks/numerics/spineax/results/**/*.json
+
 # User profile-data packages created by sageflex init-data.
 /data/
 
