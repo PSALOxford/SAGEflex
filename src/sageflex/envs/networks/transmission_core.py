@@ -206,10 +206,10 @@ class TransmissionNetworkCore:
         fixed_demand_scale: chex.Array | None = None,
         solver_state: object | None = None,
         *,
-        num_iterations: int = 10,
+        max_iterations: int = 20,
         convergence_tolerance: float = 1.0e-5,
     ) -> TransmissionSolve:
-        """Apply feeder import at the connection bus and solve fixed NR steps."""
+        """Apply feeder import and solve NR until convergence or its limit."""
         feeder_p_mw = (
             jnp.asarray(distribution_slack_p_kW, dtype=jnp.float64) / 1000.0
         )
@@ -231,12 +231,12 @@ class TransmissionNetworkCore:
         p_inj = p_inj.at[self.connection_bus_index].add(
             -feeder_p_mw / self.base_mva
         )
-        voltage, angle, residual_history, solver_state = (
+        voltage, angle, residual, iterations, solver_state = (
             self.solver.solve_with_state(
                 p_inj,
                 q_inj,
                 solver_state,
-                num_iterations=num_iterations,
+                max_iterations=max_iterations,
                 convergence_tolerance=convergence_tolerance,
             )
         )
@@ -244,7 +244,7 @@ class TransmissionNetworkCore:
             bus_voltage_pu=voltage.astype(jnp.float32),
             bus_angle_rad=angle.astype(jnp.float32),
             line_flow_MVA=self._branch_mva(voltage, angle),
-            residual=jnp.asarray(residual_history[-1], dtype=jnp.float32),
-            iterations=jnp.asarray(num_iterations, dtype=jnp.int32),
+            residual=jnp.asarray(residual, dtype=jnp.float32),
+            iterations=jnp.asarray(iterations, dtype=jnp.int32),
             solver_state=solver_state,
         )

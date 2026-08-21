@@ -45,8 +45,10 @@ source tree may make `source.patch` non-empty; this is evidence, not an error.
   package and hardware details; declared network boundary/solver dtypes; the
   effective process-level JAX x64 state; numerical runtime variables; format
   versions; and timing/lifecycle details. `environment_parameters` records the
-  selected power-flow representation, derivative, and distribution/transmission
-  linear solvers. When present, CUDA 13 JAX packages and SpineAX versions are
+  selected distribution representation and derivative, both network linear
+  solvers, and the transmission convergence tolerance/maximum update budget.
+  Transmission uses only its implicit converged-root derivative. When present,
+  CUDA 13 JAX packages and SpineAX versions are
   recorded under accelerator packages. Supported `PF_NR_*` solver overrides
   and `SPINEAX_FACTOR_CACHE` are captured by name and value; arbitrary process
   environment variables remain excluded because they may contain secrets.

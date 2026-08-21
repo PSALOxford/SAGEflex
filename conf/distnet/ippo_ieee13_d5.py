@@ -77,8 +77,9 @@ config = dict(
             # - "spineax_cudss" requires implicit_zbus, CUDA 13, and the
             #   cuda13-spineax extra; benchmark it at the intended batch size.
             distribution_linear_solver="native_bicgstab",
-            # Gradient path: "implicit" differentiates the converged root;
-            # "unrolled" differentiates the fixed trace of up to 20 iterations.
+            # Gradient path: "implicit" differentiates the converged root and
+            # is required by implicit_zbus. "unrolled" differentiates the
+            # fixed trace of up to 20 explicit_zbus iterations.
             distribution_derivative="implicit",
         ),
     },

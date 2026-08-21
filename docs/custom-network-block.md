@@ -50,9 +50,10 @@ case's fixed base injections. It does not scale agent devices; the separate
 `capacity_scale` does that. `distribution_power_flow` is `"explicit_zbus"`
 or `"implicit_zbus"`; the latter stores sparse Y rather than dense Z.
 `distribution_linear_solver` is `"native_gmres"`, `"native_bicgstab"`, or
-optional `"spineax_cudss"`, while `distribution_derivative` independently
-selects `"implicit"` or `"unrolled"`. Training and evaluation use the same
-configured choices. The
+optional `"spineax_cudss"`. The supported representation/derivative pairs are
+`explicit_zbus + implicit`, `explicit_zbus + unrolled`, and
+`implicit_zbus + implicit`; sparse-Y unrolled is rejected during construction.
+Training and evaluation use the same configured choices. The
 built-in DistNet implicit path has scoped numerical evidence described in
 {doc}`architecture/certifications/distnet-implicit-action-v1`. A custom block
 is not rejected by an allowlist, but it needs its own convergence and gradient

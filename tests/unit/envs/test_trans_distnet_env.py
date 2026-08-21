@@ -229,9 +229,9 @@ def test_transmission_bound_covers_simultaneous_under_and_over_voltage():
     ("field", "value", "error_type"),
     (
         ("transmission_connection_bus", True, TypeError),
-        ("transmission_num_iterations", True, TypeError),
-        ("transmission_num_iterations", 2.5, TypeError),
-        ("transmission_num_iterations", "4", TypeError),
+        ("transmission_max_iterations", True, TypeError),
+        ("transmission_max_iterations", 2.5, TypeError),
+        ("transmission_max_iterations", "4", TypeError),
         ("transmission_tolerance", True, TypeError),
     ),
 )
@@ -322,7 +322,7 @@ def _force_solver_status(
     env.network = _ForcedStatusTransDistNetwork(
         distribution=network.distribution,
         transmission=network.transmission,
-        transmission_iterations=network.transmission_iterations,
+        transmission_max_iterations=network.transmission_max_iterations,
         transmission_tolerance=network.transmission_tolerance,
         distribution_converged=distribution_converged,
         transmission_converged=transmission_converged,
@@ -621,6 +621,7 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     assert result.line_flow_MVA.shape == block.branch_from.shape
     assert result.residual.dtype == jnp.float32
     assert result.iterations.dtype == jnp.int32
+    assert int(result.iterations) == 3
     assert bool(jnp.all(jnp.isfinite(result.bus_voltage_pu)))
 
 

@@ -25,6 +25,7 @@ contributors; it is not the first-run path.
 ../architecture/adr/014-differentiable-environment-cores
 ../architecture/adr/015-direct-authoring-contracts
 ../architecture/adr/016-configurable-sparse-power-flow-solvers
+../architecture/adr/017-adaptive-converged-root-power-flow
 ../architecture/adr/template
 ```
 

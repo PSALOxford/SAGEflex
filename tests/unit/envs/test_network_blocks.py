@@ -398,7 +398,7 @@ class FixedTransmissionCore:
         fixed_demand_scale=None,
         solver_state=None,
         *,
-        num_iterations,
+        max_iterations,
         convergence_tolerance,
     ):
         del distribution_slack_p_kW, fixed_demand_scale, convergence_tolerance
@@ -409,7 +409,7 @@ class FixedTransmissionCore:
                 self.branch_from.shape, dtype=jnp.float32
             ),
             residual=jnp.asarray(0.0, dtype=jnp.float32),
-            iterations=jnp.asarray(num_iterations, dtype=jnp.int32),
+            iterations=jnp.asarray(max_iterations, dtype=jnp.int32),
             solver_state=solver_state,
         )
 
@@ -724,9 +724,9 @@ def test_distribution_normal_measurements_keep_public_values_finite() -> None:
 @pytest.mark.parametrize(
     ("field", "value", "error_type"),
     (
-        ("transmission_iterations", True, TypeError),
-        ("transmission_iterations", 2.5, TypeError),
-        ("transmission_iterations", 0, ValueError),
+        ("transmission_max_iterations", True, TypeError),
+        ("transmission_max_iterations", 2.5, TypeError),
+        ("transmission_max_iterations", 0, ValueError),
         ("transmission_tolerance", True, TypeError),
         ("transmission_tolerance", "1e-5", TypeError),
         ("transmission_tolerance", float("nan"), ValueError),
@@ -743,7 +743,7 @@ def test_transmission_network_block_rejects_ambiguous_solver_values(
         "distribution_kwargs": {},
         "transmission_case": "case14",
         "transmission_connection_bus": 1,
-        "transmission_iterations": 4,
+        "transmission_max_iterations": 4,
         "transmission_power_scale": None,
         "transmission_v_min": 0.94,
         "transmission_v_max": 1.06,
@@ -779,7 +779,7 @@ def test_transmission_network_block_rejects_invalid_physical_limits(
         "distribution_kwargs": {},
         "transmission_case": "case14",
         "transmission_connection_bus": 1,
-        "transmission_iterations": 4,
+        "transmission_max_iterations": 4,
         "transmission_power_scale": None,
         "transmission_v_min": 0.94,
         "transmission_v_max": 1.06,
@@ -900,6 +900,26 @@ def test_copper_plate_marks_finite_input_sum_overflow_as_failed() -> None:
         )
 
 
+def test_sparse_y_rejects_unrolled_distribution_derivative() -> None:
+    with pytest.raises(
+        ValueError,
+        match="implicit_zbus.*requires.*implicit",
+    ):
+        DistributionNetwork.create(
+            network_name="ieee13",
+            num_meters=1,
+            seed=0,
+            v_min=0.95,
+            v_max=1.05,
+            i_limit=300.0,
+            episode_length=4,
+            feeder_base_load_scale=0.2,
+            meter_to_bus=[0],
+            distribution_derivative="unrolled",
+            distribution_power_flow="implicit_zbus",
+        )
+
+
 def test_unrolled_derivative_reports_fixed_step_failure_status() -> None:
     network = DistributionNetwork.create(
         network_name="ieee13",
@@ -973,7 +993,7 @@ def test_coupled_network_block_retains_stateful_distribution_state_under_scan():
             p_inj_base=jnp.ones((2,), dtype=jnp.float32),
             branch_from=jnp.asarray([0], dtype=jnp.int32),
         ),
-        transmission_iterations=2,
+        transmission_max_iterations=2,
         transmission_tolerance=1.0e-5,
     )
     meter_p = jnp.asarray([1.0], dtype=jnp.float32)

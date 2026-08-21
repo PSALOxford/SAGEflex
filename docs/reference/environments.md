@@ -121,7 +121,7 @@ Limitation
 | `feeder_base_load_scale` | `0.2` | dimensionless | Multiplier on the feeder's fixed base injections. |
 | `distribution_power_flow` | `"explicit_zbus"` | — | `explicit_zbus` stores dense Z; `implicit_zbus` retains sparse Y and solves for each fixed-point update. |
 | `distribution_linear_solver` | `"native_bicgstab"` | — | Linear solver used by sparse-Y forward updates and implicit adjoints. With `explicit_zbus + unrolled`, no iterative solve occurs and this field does not affect the numerical path. cuDSS requires `implicit_zbus`. |
-| `distribution_derivative` | `"implicit"` | — | Reverse-mode implementation: converged-root `implicit` VJP or fixed-step `unrolled` differentiation. |
+| `distribution_derivative` | `"implicit"` | — | Reverse mode: converged-root `implicit` VJP, or the fixed-step `unrolled` trace with `explicit_zbus`. `implicit_zbus + unrolled` is unsupported. |
 | `capacity_scale` | `None` | dimensionless | `None` selects the named feeder's registered device-capacity scale; otherwise a positive explicit multiplier. |
 | `solver_failure_penalty` | `0.0` | normalized reward penalty | Optional dimensionless penalty subtracted from reward when the feeder solve fails; it is not physical/economic cost. Failure remains visible through status, termination, telemetry, and evaluation solver KPIs. |
 
@@ -165,7 +165,7 @@ The constructor also accepts static network-build arguments through
 | --- | ---: | --- |
 | `transmission_case` | `"case14"` | Registered transmission case. |
 | `transmission_connection_bus` | `10` | Bus where feeder active power is embedded. |
-| `transmission_num_iterations` | `10` | Fixed Newton--Raphson iteration budget. |
+| `transmission_max_iterations` | `20` | Maximum Newton updates. The residual-controlled loop stops earlier when `transmission_tolerance` is met, and solver telemetry reports the actual count. |
 | `transmission_power_scale` | `None` | `None` derives a compatible scale from the coupled setup; otherwise an explicit positive multiplier. |
 | `transmission_tolerance` | `1e-5` | Convergence tolerance for the transmission solve. |
 

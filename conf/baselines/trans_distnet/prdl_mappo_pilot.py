@@ -85,14 +85,18 @@ config = dict(
             # - "spineax_cudss" requires implicit_zbus, CUDA 13, and the
             #   cuda13-spineax extra; benchmark it at the intended batch size.
             distribution_linear_solver="native_bicgstab",
-            # Gradient path: "implicit" differentiates the converged root;
-            # "unrolled" differentiates the fixed trace of up to 20 iterations.
+            # Gradient path: "implicit" differentiates the converged root and
+            # is required by implicit_zbus. "unrolled" differentiates the
+            # fixed trace of up to 20 explicit_zbus iterations.
             distribution_derivative="implicit",
             # Transmission Newton/adjoint solver: "native_gmres",
             # "native_bicgstab", or "spineax_cudss". cuDSS is recommended
             # on compatible Linux/NVIDIA CUDA 13 systems after a memory check.
             transmission_linear_solver="native_gmres",
         ),
+        # Newton stops at transmission_tolerance; this is the maximum number
+        # of updates allowed before the solve is reported as non-converged.
+        "transmission_max_iterations": 20,
     },
     agent_configs=heterogeneous_grid_agent_configs(),
 )

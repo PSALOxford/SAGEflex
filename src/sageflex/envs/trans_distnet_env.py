@@ -118,7 +118,7 @@ class TransDistNetEnv(GridEnv):
         episode_provider: BaseEpisodeProvider | None = None,
         transmission_case: str = "case14",
         transmission_connection_bus: int = 10,
-        transmission_num_iterations: int = 10,
+        transmission_max_iterations: int = 20,
         transmission_power_scale: float | None = None,
         transmission_tolerance: float = 1e-5,
         network: NetworkBlock | None = None,
@@ -127,7 +127,7 @@ class TransDistNetEnv(GridEnv):
         transmission_setup = resolve_transmission_setup(
             environment_parameters,
             connection_bus=transmission_connection_bus,
-            num_iterations=transmission_num_iterations,
+            max_iterations=transmission_max_iterations,
             power_scale=transmission_power_scale,
             tolerance=transmission_tolerance,
         )
@@ -135,8 +135,8 @@ class TransDistNetEnv(GridEnv):
         self.transmission_connection_bus = (
             transmission_setup.transmission_connection_bus
         )
-        self.transmission_num_iterations = (
-            transmission_setup.transmission_num_iterations
+        self.transmission_max_iterations = (
+            transmission_setup.transmission_max_iterations
         )
         self.transmission_power_scale = (
             transmission_setup.transmission_power_scale
@@ -159,7 +159,7 @@ class TransDistNetEnv(GridEnv):
         )
         network = self.network
         self.transmission_connection_bus = network.transmission.connection_bus
-        self.transmission_num_iterations = network.transmission_iterations
+        self.transmission_max_iterations = network.transmission_max_iterations
         self.transmission_tolerance = network.transmission_tolerance
 
     def _resolve_environment_parameters(
@@ -222,7 +222,7 @@ class TransDistNetEnv(GridEnv):
                 },
                 transmission_case=self.transmission_case,
                 transmission_connection_bus=self.transmission_connection_bus,
-                transmission_iterations=self.transmission_num_iterations,
+                transmission_max_iterations=self.transmission_max_iterations,
                 transmission_power_scale=self.transmission_power_scale,
                 transmission_v_min=environment_parameters.transmission_v_min,
                 transmission_v_max=environment_parameters.transmission_v_max,

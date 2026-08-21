@@ -74,8 +74,9 @@ config = dict(
             # "native_bicgstab", or "spineax_cudss". cuDSS requires
             # implicit_zbus and the optional CUDA 13 installation.
             distribution_linear_solver="native_bicgstab",
-            # Distribution gradient: "implicit" converged-root VJP or
-            # "unrolled" differentiation through the fixed iteration trace.
+            # Distribution gradient: "implicit" differentiates the converged
+            # root and is required by implicit_zbus. "unrolled" differentiates
+            # the fixed trace of up to 20 explicit_zbus iterations.
             distribution_derivative="implicit",
             # Transmission Newton/adjoint solver: "native_gmres",
             # "native_bicgstab", or "spineax_cudss". On a compatible
@@ -92,6 +93,9 @@ config = dict(
             transmission_v_max=1.07,
             transmission_line_mva_limit=158.0,
         ),
+        # Newton stops at transmission_tolerance; this is the maximum number
+        # of updates allowed before the solve is reported as non-converged.
+        "transmission_max_iterations": 20,
         # Scale the IEEE-13 feeder above the case14 bus-10 fixed load so the
         # transmission constraints are visible and policy-controllable.
         "transmission_power_scale": 15.0,

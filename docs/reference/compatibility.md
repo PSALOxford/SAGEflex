@@ -68,7 +68,7 @@ the former compound derivative field as follows:
 |---|---|
 | `"forward"` | `distribution_derivative="implicit"` |
 | `"implicit_bicgstab"` | `distribution_derivative="implicit"` |
-| `"unrolled"` | `distribution_derivative="unrolled"` |
+| `"unrolled"` | `distribution_power_flow="explicit_zbus"`, `distribution_derivative="unrolled"` |
 
 The first mapping preserves Z-bus forward values while attaching the default
 implicit VJP; solver reports and convergence semantics are unchanged.
@@ -87,6 +87,7 @@ implicit VJP; solver reports and convergence semantics are unchanged.
 | `constraint_coeffs` | `constraint_penalties` |
 | `constraint_lrs` | `dual_learning_rates` |
 | `constraint_regime` | `constraint_mode` |
+| `transmission_num_iterations` | `transmission_max_iterations` |
 | `test_prop` / `validation_prop` | `test_fraction` / `validation_fraction` |
 | `split_seed` | `training_episode_order_seed` |
 | `anneal_lr` | `anneal_learning_rate` |

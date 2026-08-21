@@ -63,7 +63,7 @@ class ResolvedTransmissionSetup(NamedTuple):
 
     environment_parameters: TransmissionEnvironmentParameters
     transmission_connection_bus: int
-    transmission_num_iterations: int
+    transmission_max_iterations: int
     transmission_power_scale: float | None
     transmission_tolerance: float
 
@@ -82,7 +82,7 @@ def resolve_transmission_setup(
     environment_parameters: TransmissionEnvironmentParameters,
     *,
     connection_bus: int,
-    num_iterations: int,
+    max_iterations: int,
     power_scale: float | None,
     tolerance: float,
 ) -> ResolvedTransmissionSetup:
@@ -93,9 +93,9 @@ def resolve_transmission_setup(
         connection_bus,
         "transmission_connection_bus",
     )
-    num_iterations = require_positive_integer(
-        num_iterations,
-        "transmission_num_iterations",
+    max_iterations = require_positive_integer(
+        max_iterations,
+        "transmission_max_iterations",
     )
     tolerance = require_positive_float(
         tolerance,
@@ -129,7 +129,7 @@ def resolve_transmission_setup(
     return ResolvedTransmissionSetup(
         environment_parameters=environment_parameters,
         transmission_connection_bus=connection_bus,
-        transmission_num_iterations=num_iterations,
+        transmission_max_iterations=max_iterations,
         transmission_power_scale=power_scale,
         transmission_tolerance=tolerance,
     )

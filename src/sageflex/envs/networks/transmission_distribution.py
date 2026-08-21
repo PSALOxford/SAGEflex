@@ -44,7 +44,7 @@ _COUPLED_NUMERIC_PRECISION = NetworkNumericPrecision(
 
 @struct.dataclass
 class TransmissionMeasurements:
-    """Physical transmission outputs from the fixed-iteration NR solve."""
+    """Physical transmission outputs from the adaptive NR solve."""
 
     bus_voltage_pu: chex.Array  # float32 (N_bus,)
     bus_angle_rad: chex.Array  # float32 (N_bus,)
@@ -75,7 +75,7 @@ class TransmissionDistributionNetwork:
 
     distribution: DistributionNetwork
     transmission: TransmissionNetworkCore
-    transmission_iterations: int = struct.field(pytree_node=False)
+    transmission_max_iterations: int = struct.field(pytree_node=False)
     transmission_tolerance: float = struct.field(pytree_node=False)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
@@ -91,7 +91,7 @@ class TransmissionDistributionNetwork:
         distribution_kwargs: dict,
         transmission_case: str,
         transmission_connection_bus: int,
-        transmission_iterations: int,
+        transmission_max_iterations: int,
         transmission_power_scale: float | None,
         transmission_v_min: float,
         transmission_v_max: float,
@@ -103,9 +103,9 @@ class TransmissionDistributionNetwork:
             transmission_connection_bus,
             "transmission_connection_bus",
         )
-        transmission_iterations = require_positive_integer(
-            transmission_iterations,
-            "transmission_iterations",
+        transmission_max_iterations = require_positive_integer(
+            transmission_max_iterations,
+            "transmission_max_iterations",
         )
         transmission_tolerance = require_positive_float(
             transmission_tolerance,
@@ -154,7 +154,7 @@ class TransmissionDistributionNetwork:
         return cls(
             distribution=distribution,
             transmission=transmission,
-            transmission_iterations=transmission_iterations,
+            transmission_max_iterations=transmission_max_iterations,
             transmission_tolerance=transmission_tolerance,
             profile_requirements=(
                 *distribution.profile_requirements,
@@ -238,7 +238,7 @@ class TransmissionDistributionNetwork:
             distribution_slack_p_kW=distribution_step.substation_p_kW,
             fixed_demand_scale=transmission_demand,
             solver_state=state.transmission,
-            num_iterations=self.transmission_iterations,
+            max_iterations=self.transmission_max_iterations,
             convergence_tolerance=self.transmission_tolerance,
         )
         transmission = TransmissionMeasurements(
@@ -276,9 +276,7 @@ class TransmissionDistributionNetwork:
         transmission_status = SolverStatus(
             converged=transmission_converged,
             residual=transmission_residual,
-            iterations=jnp.asarray(
-                self.transmission_iterations, dtype=jnp.int32
-            ),
+            iterations=transmission_result.iterations,
         )
         status = SolverStatus(
             converged=jnp.logical_and(
@@ -291,7 +289,7 @@ class TransmissionDistributionNetwork:
             ).astype(jnp.float32),
             iterations=(
                 distribution_step.status.iterations
-                + jnp.asarray(self.transmission_iterations, dtype=jnp.int32)
+                + transmission_result.iterations
             ),
         )
         return NetworkStep(

@@ -3,6 +3,7 @@
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from sageflex.networks.transmission_nr_sparse import (
     TransmissionNRSparse,
@@ -11,8 +12,8 @@ from sageflex.networks.transmission_nr_sparse import (
 from envs.test_trans_distnet_env import _env
 
 
-def test_transmission_implicit_gradient_matches_unrolled_and_finite_difference():
-    """Protect the case14 root VJP and failed-forward rejection."""
+def test_transmission_implicit_gradient_matches_finite_difference_and_stops_early():
+    """Protect adaptive case14 convergence, root VJP, and failure rejection."""
     case = make_pv_connection_case("case14", 10)
     solver = TransmissionNRSparse(
         case.ybus,
@@ -28,38 +29,38 @@ def test_transmission_implicit_gradient_matches_unrolled_and_finite_difference()
     base_reactive_power = jnp.asarray(case.q_inj, dtype=solver.real_dtype)
     connection_index = 9
 
-    def objective(load_scale, derivative, num_iterations=10):
+    def objective(load_scale, max_iterations=10):
         active_power = base_active_power.at[connection_index].add(
             -jnp.asarray(0.01, dtype=solver.real_dtype) * load_scale
         )
-        voltage, angle, _ = solver.solve_batch(
+        voltage, angle, _, _ = solver.solve_batch(
             active_power[jnp.newaxis, :],
             base_reactive_power[jnp.newaxis, :],
-            num_iterations=num_iterations,
+            max_iterations=max_iterations,
             use_vmap=True,
-            derivative=derivative,
         )
         return jnp.sum(voltage) + jnp.asarray(0.1) * jnp.sum(angle)
 
     operating_point = jnp.asarray(1.0, dtype=solver.real_dtype)
-    implicit_gradient = jax.jit(
-        jax.grad(lambda scale: objective(scale, "implicit"))
-    )(operating_point)
-    unrolled_gradient = jax.grad(
-        lambda scale: objective(scale, "unrolled")
-    )(operating_point)
+    active_power = base_active_power.at[connection_index].add(
+        -jnp.asarray(0.01, dtype=solver.real_dtype) * operating_point
+    )
+    _, _, residual, iterations = solver.solve_batch(
+        active_power[jnp.newaxis, :],
+        base_reactive_power[jnp.newaxis, :],
+        max_iterations=10,
+        use_vmap=True,
+    )
+    assert float(residual[0]) <= 1.0e-5
+    assert 0 < int(iterations[0]) < 10
+
+    implicit_gradient = jax.jit(jax.grad(objective))(operating_point)
     difference_step = jnp.asarray(1.0e-4, dtype=solver.real_dtype)
     finite_difference = (
-        objective(operating_point + difference_step, "unrolled")
-        - objective(operating_point - difference_step, "unrolled")
+        objective(operating_point + difference_step)
+        - objective(operating_point - difference_step)
     ) / (2.0 * difference_step)
 
-    np.testing.assert_allclose(
-        implicit_gradient,
-        unrolled_gradient,
-        rtol=1.0e-8,
-        atol=1.0e-10,
-    )
     np.testing.assert_allclose(
         implicit_gradient,
         finite_difference,
@@ -67,13 +68,90 @@ def test_transmission_implicit_gradient_matches_unrolled_and_finite_difference()
         atol=1.0e-9,
     )
     three_iteration_gradient = jax.grad(
-        lambda scale: objective(scale, "implicit", num_iterations=3)
+        lambda scale: objective(scale, max_iterations=3)
     )(operating_point)
     assert bool(jnp.isfinite(three_iteration_gradient))
     failed_forward_gradient = jax.grad(
-        lambda scale: objective(scale, "implicit", num_iterations=1)
+        lambda scale: objective(scale, max_iterations=1)
     )(operating_point)
     assert bool(jnp.isnan(failed_forward_gradient))
+
+
+def test_spineax_mixed_iteration_batch_reuses_factor_state():
+    """Protect single-use cuDSS factors when batch rows stop separately."""
+    case = make_pv_connection_case("case14", 10)
+    try:
+        solver = TransmissionNRSparse(
+            case.ybus,
+            case.p_inj,
+            case.q_inj,
+            case.slack_idx,
+            case.pv_idx,
+            case.pq_idx,
+            case.v_mag_init,
+            case.theta_init,
+            linear_solver="spineax_cudss",
+        )
+    except (ImportError, RuntimeError) as error:
+        pytest.skip(str(error))
+
+    load_scales = jnp.asarray([100.0, 150.0], dtype=solver.real_dtype)
+    active_power = jnp.broadcast_to(
+        jnp.asarray(case.p_inj, dtype=solver.real_dtype),
+        (load_scales.shape[0], len(case.p_inj)),
+    ).at[:, 9].add(-0.01 * load_scales)
+    reactive_power = jnp.broadcast_to(
+        jnp.asarray(case.q_inj, dtype=solver.real_dtype),
+        active_power.shape,
+    )
+    solver_state = jax.tree.map(
+        lambda leaf: jnp.broadcast_to(
+            leaf,
+            (load_scales.shape[0],) + leaf.shape,
+        ),
+        solver.initial_state(),
+    )
+
+    @jax.jit
+    def solve_batch(state):
+        return jax.vmap(
+            lambda p_inj, q_inj, row_state: solver.solve_with_state(
+                p_inj,
+                q_inj,
+                row_state,
+                max_iterations=20,
+                convergence_tolerance=1.0e-5,
+            )
+        )(active_power, reactive_power, state)
+
+    first_solve = solve_batch(solver_state)
+    jax.block_until_ready(first_solve)
+    rebuilds_before_reuse = solver.cudss.rebuild_count()
+    second_solve = solve_batch(first_solve[4])
+    jax.block_until_ready(second_solve)
+    rebuilds_after_reuse = solver.cudss.rebuild_count()
+
+    def voltage_objective(scale, row_state):
+        p_injection = jnp.asarray(case.p_inj, dtype=solver.real_dtype).at[9].add(
+            -0.01 * scale
+        )
+        voltage, _, _, _, _ = solver.solve_with_state(
+            p_injection,
+            jnp.asarray(case.q_inj, dtype=solver.real_dtype),
+            row_state,
+            max_iterations=20,
+            convergence_tolerance=1.0e-5,
+        )
+        return jnp.sum(voltage)
+
+    gradients = jax.jit(
+        jax.vmap(jax.grad(voltage_objective), in_axes=(0, 0))
+    )(load_scales, first_solve[4])
+
+    np.testing.assert_array_equal(first_solve[3], np.asarray([3, 4]))
+    assert bool(jnp.all(first_solve[2] <= 1.0e-5))
+    assert bool(jnp.all(jnp.isfinite(gradients)))
+    assert rebuilds_after_reuse == rebuilds_before_reuse
 
 
 def test_trans_distnet_gradient_composes_both_network_levels():

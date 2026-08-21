@@ -87,20 +87,28 @@ def require_distribution_power_flow(value: object) -> str:
 def require_distribution_solver_configuration(
     power_flow: object,
     linear_solver: object,
-) -> tuple[str, str]:
-    """Validate a distribution representation and its linear solver."""
+    derivative: object,
+) -> tuple[str, str, str]:
+    """Validate one supported distribution numerical configuration."""
     power_flow = require_distribution_power_flow(power_flow)
     linear_solver = require_sparse_linear_solver(
         linear_solver,
         "distribution_linear_solver",
     )
+    derivative = require_distribution_derivative(derivative)
     if power_flow == "explicit_zbus" and linear_solver == "spineax_cudss":
         raise ValueError(
             "distribution_linear_solver='spineax_cudss' requires "
             "distribution_power_flow='implicit_zbus'; explicit_zbus already "
             "stores and applies the dense inverse directly."
         )
-    return power_flow, linear_solver
+    if power_flow == "implicit_zbus" and derivative == "unrolled":
+        raise ValueError(
+            "distribution_power_flow='implicit_zbus' requires "
+            "distribution_derivative='implicit'; use explicit_zbus for the "
+            "fixed unrolled comparison trace."
+        )
+    return power_flow, linear_solver, derivative
 
 
 @struct.dataclass
@@ -154,14 +162,14 @@ class DistributionNetwork:
         distribution_linear_solver: str = "native_bicgstab",
     ) -> "DistributionNetwork":
         require_power_flow_x64()
-        distribution_derivative = require_distribution_derivative(
-            distribution_derivative
-        )
-        distribution_power_flow, distribution_linear_solver = (
-            require_distribution_solver_configuration(
-                distribution_power_flow,
-                distribution_linear_solver,
-            )
+        (
+            distribution_power_flow,
+            distribution_linear_solver,
+            distribution_derivative,
+        ) = require_distribution_solver_configuration(
+            distribution_power_flow,
+            distribution_linear_solver,
+            distribution_derivative,
         )
         num_meters = require_positive_integer(num_meters, "num_meters")
         seed = require_non_negative_integer(seed, "seed")

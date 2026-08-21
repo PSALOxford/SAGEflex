@@ -35,7 +35,7 @@ def parse_args():
     parser = argparse.ArgumentParser(description="Sparse JAX NR vs pandapower benchmark.")
     parser.add_argument("--cases", nargs="+", default=DEFAULT_CASES)
     parser.add_argument("--batch-sizes", nargs="+", type=int, default=DEFAULT_BATCH_SIZES)
-    parser.add_argument("--num-iterations", type=int, default=10)
+    parser.add_argument("--max-iterations", type=int, default=10)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--pandapower-numba", action="store_true")
     return parser.parse_args()
@@ -156,7 +156,15 @@ def extract_internal_results(pp_nets, fallback_v):
     )
 
 
-def benchmark_case(pp, nw, case_name: str, batch_sizes, num_iterations: int, seed: int, use_numba: bool):
+def benchmark_case(
+    pp,
+    nw,
+    case_name: str,
+    batch_sizes,
+    max_iterations: int,
+    seed: int,
+    use_numba: bool,
+):
     print(f"\n=== {case_name} ===")
     base_net = getattr(nw, case_name)()
     solver, p_nom, q_nom, v0 = make_solver_from_pp_net(pp, base_net, use_numba)
@@ -172,20 +180,20 @@ def benchmark_case(pp, nw, case_name: str, batch_sizes, num_iterations: int, see
         v_pp, theta_pp, pp_available = extract_internal_results(pp_nets, fallback_v=v0)
 
         t0 = time.perf_counter()
-        v_compile, _, _ = solver.solve_batch(
+        v_compile, _, _, _ = solver.solve_batch(
             p_batch,
             q_batch,
-            num_iterations=num_iterations,
+            max_iterations=max_iterations,
             use_vmap=True,
         )
         v_compile.block_until_ready()
         jax_time_incl_jit = time.perf_counter() - t0
 
         t0 = time.perf_counter()
-        v_jax, theta_jax, _ = solver.solve_batch(
+        v_jax, theta_jax, _, _ = solver.solve_batch(
             p_batch,
             q_batch,
-            num_iterations=num_iterations,
+            max_iterations=max_iterations,
             use_vmap=True,
         )
         v_jax.block_until_ready()
@@ -241,7 +249,7 @@ def main():
             nw=nw,
             case_name=case_name,
             batch_sizes=args.batch_sizes,
-            num_iterations=args.num_iterations,
+            max_iterations=args.max_iterations,
             seed=args.seed,
             use_numba=args.pandapower_numba,
         )
