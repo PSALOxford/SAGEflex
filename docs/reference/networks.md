@@ -42,9 +42,9 @@ guessing it.
 ```{tip}
 **For transmission Newton--Raphson on a compatible Linux/NVIDIA CUDA 13
 machine, start with `transmission_linear_solver="spineax_cudss"`.** The retained
-RTX PRO 5000 campaign measured a 7.70x--12.70x forward speed-up across case14,
+RTX PRO 5000 campaign measured a 6.00x--8.04x forward speed-up across case14,
 case30, case118, and case300 workloads. Valid gradient comparisons improved by
-8.38x--41.09x; at the measured case300 points, the native adjoint failed its
+7.39x--52.76x; at the measured case300 points, the native adjoint failed its
 residual check while the cuDSS adjoint remained finite. Use the portable native
 solver on CPU, TPU, CUDA 12, or unsupported NVIDIA hardware, and check cuDSS
 factor memory at the intended parallel batch size. See
@@ -66,19 +66,21 @@ choice requires `implicit_zbus`. Sparse-Y convergence additionally checks the
 final KCL current residual, so a finite but inaccurate inner solve cannot be
 accepted merely because two fixed-point iterates stopped changing.
 
-Solver applicability is explicit: `implicit_zbus` uses the selected solver for
-each sparse-Y forward solve and for its implicit adjoint;
+Solver applicability is explicit: `implicit_zbus` requires the `implicit`
+derivative and uses the selected solver for each sparse-Y forward solve and its
+adjoint;
 `explicit_zbus + implicit` uses it only for the adjoint; and
 `explicit_zbus + unrolled` performs dense Z multiplications without an
 iterative linear solve, so the solver field is recorded but does not affect
 that path.
 
-The independent `distribution_derivative` field selects `implicit` or
-`unrolled`. The implicit derivative solves the converged residual adjoint.
-The unrolled option executes and differentiates the original fixed trace of at
-most 20 Z-bus iterations, and reports the residual and iteration count from
-that trace. It is numerical comparison evidence rather than a global guarantee
-about root sensitivity.
+`distribution_derivative` selects `implicit` or `unrolled` within those
+applicability rules. The implicit derivative solves the converged residual
+adjoint. The unrolled option executes and differentiates the original dense-Z
+fixed trace of at most 20 Z-bus iterations, and reports the residual and
+iteration count from that trace. Sparse-Y unrolled is rejected during
+construction. The fixed trace is numerical comparison evidence rather than a
+global guarantee about root sensitivity.
 
 The built-in `DistNetEnv` + `DistributionNetwork` implicit path has retained
 physical-action gradient evidence. Its backward pass solves the selected
@@ -97,19 +99,22 @@ accelerator backends. `spineax_cudss` uses persistent numeric factors and one
 exact block solve under an environment `vmap`; its Jacobian values are formed
 directly on the fixed Ybus-derived sparse pattern rather than through a dense
 per-environment matrix. It is available only through the optional CUDA 13
-installation. The measured recommendation and its memory trade-off are
-documented in the
+installation. Every solver follows the same residual-controlled
+`jax.lax.while_loop`, stopping at convergence or
+`transmission_max_iterations`, and exposes only the checked converged-root
+implicit derivative. Solver status reports the actual Newton-update count.
+The measured recommendation and its memory trade-off are documented in the
 {doc}`../reproducibility/power-flow-solvers`.
 
 On an RTX PRO 5000 Blackwell, the retained B=300 campaign measured sparse-Y
-cuDSS forward/gradient speed-ups of 1.54x/1.43x on EULV and 1.58x/1.42x on
+cuDSS forward/gradient speed-ups of 1.54x/1.45x on EULV and 1.39x/1.41x on
 IEEE123, while IEEE13 remained faster with the dense default. Sparse Y reduced
 the stored solve matrix by 34x and 56x on EULV and IEEE123, but total process
 GPU memory was higher because cuDSS and its factors are additional runtime
 state. For transmission, state-carrying cuDSS was faster for every measured
 forward solve and every comparison with two valid gradients: case14 at B=300
-took 2.95 ms per forward solve versus 24.04 ms with native GMRES, while the
-largest case300 B=300 forward measurement took 17.67 ms versus 135.94 ms. The
+took 1.42 ms per forward solve versus 8.51 ms with native GMRES, while the
+largest case300 B=300 forward measurement took 9.01 ms versus 54.11 ms. The
 case300 native GMRES forward solve converged but its checked implicit adjoint
 was invalid, so no gradient speed-up is claimed there; cuDSS produced a finite
 adjoint for the measured points. These are conditional measurements, not

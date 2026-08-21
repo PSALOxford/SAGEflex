@@ -10,8 +10,8 @@ automatically.
 
 On Linux with CUDA 13 and a Turing-or-newer NVIDIA GPU, start with
 `transmission_linear_solver="spineax_cudss"`. In the retained RTX PRO 5000
-campaign, cuDSS was **7.70x--12.70x faster for every measured transmission
-forward solve**. Where both adjoints were valid, it was **8.38x--41.09x
+campaign, cuDSS was **6.00x--8.04x faster for every measured transmission
+forward solve**. Where both adjoints were valid, it was **7.39x--52.76x
 faster for the gradient**. The native case300 adjoint failed its residual
 check at the measured points, while the cuDSS adjoint remained finite.
 
@@ -60,7 +60,12 @@ These are steady-state production power-flow measurements after compilation,
 not isolated sparse-matrix kernels or end-to-end training times. The retained
 campaign used an NVIDIA RTX PRO 5000 Blackwell, CUDA 13, JAX/JAXLIB 0.11.0,
 SpineAX 0.0.5, JAX x64, three warm-up calls, and the median of five timed
-repetitions. Every forward residual was below `2.0e-12`.
+repetitions. Every forward residual was below the configured `1e-5`
+tolerance **for the transmission cases**. The case300 transmission residual
+was approximately `4.04e-6`; all other measured transmission cases were below
+`5.6e-8`. Distribution reports use the separately recorded current-residual
+tolerance in amperes (`1e-3 A` in this campaign), rather than the
+transmission per-unit mismatch tolerance.
 
 The complete protocol, reproduction command, and 26 machine-readable records
 are maintained in

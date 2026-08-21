@@ -67,6 +67,7 @@ class BenchmarkWorkload:
     gradient_carry_argument: int | None = None
     gradient_carry_output: int | None = None
     gradient_array_output: int | None = None
+    forward_iteration_output: int | None = None
 
 
 def _synchronize(tree: Any) -> None:
@@ -406,7 +407,7 @@ def _transmission_functions(case_name: str, batch_size: int, solver_name: str):
         "injection_scale_maximum": 1.5,
         "active_power_perturbation_pu": "-0.01 * injection_scale",
         "objective": "sum(voltage_magnitude_pu) + 0.1 * sum(voltage_angle_rad)",
-        "newton_iterations": 10,
+        "newton_maximum_iterations": 20,
         "newton_damping": solver.newton_damping,
         "convergence_tolerance": 1.0e-5,
         "native_linear_relative_tolerance": (
@@ -433,21 +434,26 @@ def _transmission_functions(case_name: str, batch_size: int, solver_name: str):
 
     def one_forward(scale, solver_state):
         p_injection = active_power.at[connection_index].add(-0.01 * scale)
-        voltage, angle, errors, next_state = solver.solve_with_state(
+        voltage, angle, residual, iterations, next_state = solver.solve_with_state(
             p_injection,
             reactive_power,
             solver_state,
-            num_iterations=10,
+            max_iterations=20,
             convergence_tolerance=1.0e-5,
         )
-        return jnp.sum(voltage) + 0.1 * jnp.sum(angle), errors[-1], next_state
+        return (
+            jnp.sum(voltage) + 0.1 * jnp.sum(angle),
+            residual,
+            iterations,
+            next_state,
+        )
 
     if solver_name == "spineax_cudss":
         forward = jax.jit(jax.vmap(one_forward, in_axes=(0, 0)))
 
         def one_gradient(scale, solver_state):
             def objective_with_next_state(scale_value):
-                objective, _, next_state = one_forward(
+                objective, _, _, next_state = one_forward(
                     scale_value,
                     solver_state,
                 )
@@ -465,21 +471,28 @@ def _transmission_functions(case_name: str, batch_size: int, solver_name: str):
             gradient_arguments=(scales, gradient_states),
             scientific_configuration=solver_configuration,
             forward_carry_argument=1,
-            forward_carry_output=2,
+            forward_carry_output=3,
             gradient_carry_argument=1,
             gradient_carry_output=1,
             gradient_array_output=0,
+            forward_iteration_output=2,
         )
     else:
-        one_native = lambda scale: one_forward(scale, ())[0:2]
+        def one_native(scale):
+            return one_forward(scale, ())[0:3]
+
+        def native_objective(scale):
+            return one_native(scale)[0]
+
         forward = jax.jit(jax.vmap(one_native))
-        gradient = jax.jit(jax.vmap(jax.grad(lambda scale: one_native(scale)[0])))
+        gradient = jax.jit(jax.vmap(jax.grad(native_objective)))
         return BenchmarkWorkload(
             forward=forward,
             gradient=gradient,
             forward_arguments=(scales,),
             gradient_arguments=(scales,),
             scientific_configuration=solver_configuration,
+            forward_iteration_output=2,
         )
 
 
@@ -569,6 +582,12 @@ def main() -> None:
         "runtime": _runtime_document(),
         "source_sha256": _source_hashes(repository),
     }
+    if workload.forward_iteration_output is not None:
+        iteration_counts = forward_output[workload.forward_iteration_output]
+        report["newton_iterations"] = {
+            "minimum": int(jnp.min(iteration_counts)),
+            "maximum": int(jnp.max(iteration_counts)),
+        }
     if arguments.solver == "spineax_cudss":
         cudss = load_spineax_cudss()
         report["spineax_factor_cache"] = {
