@@ -68,6 +68,17 @@ config = dict(
     environment_options={
         "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
+            # Power-flow representation:
+            # - "explicit_zbus": retain dense Z; measured faster on IEEE13.
+            # - "implicit_zbus": retain sparse Y and solve at each iteration.
+            distribution_power_flow="explicit_zbus",
+            # Linear solver:
+            # - "native_gmres" and "native_bicgstab" work on CPU and GPU.
+            # - "spineax_cudss" requires implicit_zbus, CUDA 13, and the
+            #   cuda13-spineax extra; benchmark it at the intended batch size.
+            distribution_linear_solver="native_bicgstab",
+            # Gradient path: "implicit" differentiates the converged root;
+            # "unrolled" differentiates the fixed trace of up to 20 iterations.
             distribution_derivative="implicit",
         ),
     },
@@ -99,7 +110,7 @@ config = dict(
 # action_type: "continuous" or "discrete"; this example uses five bins.
 # assignment: "shared", "unique", or "sample_with_replacement" independently
 # for agents, agent-owned devices, and network-owned distribution demand.
-# EnvironmentParameters exposes experiment physics such as
-# feeder_base_load_scale and distribution_derivative.
+# EnvironmentParameters above exposes every distribution numerical choice.
+# See docs/reproducibility/power-flow-solvers.md before selecting cuDSS.
 # Replace _BATTERIES to change agent count, placement, and device ratings.
 # The "ippo" algorithm automatically selects the soft-constraint protocol.

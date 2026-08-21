@@ -67,7 +67,22 @@ config = dict(
     environment_options={
         "environment_parameters": EnvironmentParameters(
             feeder_base_load_scale=0.2,
+            # Distribution representation: "explicit_zbus" stores dense Z;
+            # "implicit_zbus" retains sparse Y and solves at each iteration.
+            distribution_power_flow="explicit_zbus",
+            # Distribution linear solver: "native_gmres",
+            # "native_bicgstab", or "spineax_cudss". cuDSS requires
+            # implicit_zbus and the optional CUDA 13 installation.
+            distribution_linear_solver="native_bicgstab",
+            # Distribution gradient: "implicit" converged-root VJP or
+            # "unrolled" differentiation through the fixed iteration trace.
             distribution_derivative="implicit",
+            # Transmission Newton/adjoint solver: "native_gmres",
+            # "native_bicgstab", or "spineax_cudss". On a compatible
+            # Linux/NVIDIA CUDA 13 system, cuDSS is the recommended starting
+            # point; check its per-environment factor memory at the real batch.
+            # This checked-in config keeps native_gmres for portable installs.
+            transmission_linear_solver="native_gmres",
             # Stress a controllable transmission operating margin for the
             # manual on/off comparison. The case14 base point has a tiny
             # fixed over-voltage that is mostly insensitive to feeder actions;
@@ -89,8 +104,10 @@ config = dict(
 # assignment: "shared", "unique", or "sample_with_replacement" independently
 # for agents, devices, distribution demand, and transmission demand.
 # critic_input_mode: "joint_obs_plus_local" or "global_state_plus_local".
-# Set transmission voltage/line limits in EnvironmentParameters and coupling scale in
-# transmission_power_scale; these are visible scientific experiment choices.
+# EnvironmentParameters above lists all distribution and transmission solver
+# choices. See docs/reproducibility/power-flow-solvers.md for measured guidance.
+# Set transmission voltage/line limits in EnvironmentParameters and coupling
+# scale in transmission_power_scale; these are visible experiment choices.
 # Change heterogeneous_grid_agent_configs() to define a different fleet.
 # "prdl-mappo" automatically selects hard constraints; researchers choose the
 # feasibility_tolerance and the named dual learning rates above.
