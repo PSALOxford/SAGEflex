@@ -64,6 +64,19 @@ uv sync --dev
 uv sync --dev --extra cuda12
 ```
 
+**NVIDIA GPU with CUDA 13 and optional SpineAX/cuDSS (Linux only):**
+
+```shell
+uv sync --dev --extra cuda13-spineax
+```
+
+The SpineAX path requires a Turing-or-newer NVIDIA GPU and is loaded only when
+`spineax_cudss` is selected. It is an alternative to, not a fallback for, the
+portable JAX-native GMRES and BiCGSTAB solvers. However, it can bring significant speedup especially for transmission NR power flow solve and differentiation and large distribution networks, see [power flow benchmarks](docs/reproducibility/power-flow-solvers.md).
+Unsupported hardware or a
+missing optional package fails during network construction with an actionable
+message.
+
 **TPU (Linux only):**
 
 ```bash
