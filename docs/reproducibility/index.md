@@ -8,6 +8,7 @@ machine-readable evidence are explicit.
 
 | Question | Page |
 | --- | --- |
+| Which power-flow solver should I use on an NVIDIA GPU? | {doc}`power-flow-solvers` |
 | What exactly should a benchmark record? | {doc}`methodology` |
 | Why can the same seed differ across hardware? | {doc}`hardware-variation` |
 | What CPU/GPU runtime evidence is checked in? | {doc}`../benchmarks` |
@@ -22,6 +23,7 @@ constraint satisfaction. Read each record's notice before reusing a number.
 ```{toctree}
 :maxdepth: 1
 
+power-flow-solvers
 methodology
 hardware-variation
 ../benchmarks

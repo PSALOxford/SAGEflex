@@ -39,15 +39,20 @@ from sageflex.envs.distnet_env import EnvironmentParameters
 
 environment_parameters = EnvironmentParameters(
     feeder_base_load_scale=0.2,
+    distribution_power_flow="explicit_zbus",
+    distribution_linear_solver="native_bicgstab",
     distribution_derivative="implicit",
 )
 ```
 
 `feeder_base_load_scale` is a finite non-negative multiplier on the feeder
 case's fixed base injections. It does not scale agent devices; the separate
-`capacity_scale` does that. The built-in network uses Z-bus power flow;
-`distribution_derivative` is `"implicit"` or `"unrolled"`. Training and
-evaluation use the same configured choice. The
+`capacity_scale` does that. `distribution_power_flow` is `"explicit_zbus"`
+or `"implicit_zbus"`; the latter stores sparse Y rather than dense Z.
+`distribution_linear_solver` is `"native_gmres"`, `"native_bicgstab"`, or
+optional `"spineax_cudss"`, while `distribution_derivative` independently
+selects `"implicit"` or `"unrolled"`. Training and evaluation use the same
+configured choices. The
 built-in DistNet implicit path has scoped numerical evidence described in
 {doc}`architecture/certifications/distnet-implicit-action-v1`. A custom block
 is not rejected by an allowlist, but it needs its own convergence and gradient

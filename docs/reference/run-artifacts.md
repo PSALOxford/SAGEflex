@@ -44,7 +44,12 @@ source tree may make `source.patch` non-empty; this is evidence, not an error.
 : Run identity; environment shapes; seeds; normalization; Python, JAX, backend,
   package and hardware details; declared network boundary/solver dtypes; the
   effective process-level JAX x64 state; numerical runtime variables; format
-  versions; and timing/lifecycle details.
+  versions; and timing/lifecycle details. `environment_parameters` records the
+  selected power-flow representation, derivative, and distribution/transmission
+  linear solvers. When present, CUDA 13 JAX packages and SpineAX versions are
+  recorded under accelerator packages. Supported `PF_NR_*` solver overrides
+  and `SPINEAX_FACTOR_CACHE` are captured by name and value; arbitrary process
+  environment variables remain excluded because they may contain secrets.
 
 `dataset.json`
 : Portable dataset identity, split membership, manifest and profile-plan

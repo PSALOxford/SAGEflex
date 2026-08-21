@@ -94,8 +94,8 @@ Purpose
 
 Physics
 : An unbalanced three-phase feeder receives each meter's active and reactive
-  injection. The built-in network uses Z-bus power flow;
-  `distribution_derivative` selects `implicit` or `unrolled` differentiation.
+  injection. The built-in network uses one Z-bus equation with either a stored
+  dense inverse or sparse-Y linear solves. The derivative choice is separate.
 
 Constraint
 : `voltage_pu` is the worst excursion outside `[v_min, v_max]` over valid bus
@@ -119,6 +119,8 @@ Limitation
 | `v_min`, `v_max` | `0.95`, `1.05` | pu | Inclusive feeder-voltage operating band. |
 | `line_amp_limit` | `300.0` | A | Telemetry/customization reference only; it does not activate a built-in constraint. |
 | `feeder_base_load_scale` | `0.2` | dimensionless | Multiplier on the feeder's fixed base injections. |
+| `distribution_power_flow` | `"explicit_zbus"` | — | `explicit_zbus` stores dense Z; `implicit_zbus` retains sparse Y and solves for each fixed-point update. |
+| `distribution_linear_solver` | `"native_bicgstab"` | — | Linear solver used by sparse-Y forward updates and implicit adjoints. With `explicit_zbus + unrolled`, no iterative solve occurs and this field does not affect the numerical path. cuDSS requires `implicit_zbus`. |
 | `distribution_derivative` | `"implicit"` | — | Reverse-mode implementation: converged-root `implicit` VJP or fixed-step `unrolled` differentiation. |
 | `capacity_scale` | `None` | dimensionless | `None` selects the named feeder's registered device-capacity scale; otherwise a positive explicit multiplier. |
 | `solver_failure_penalty` | `0.0` | normalized reward penalty | Optional dimensionless penalty subtracted from reward when the feeder solve fails; it is not physical/economic cost. Failure remains visible through status, termination, telemetry, and evaluation solver KPIs. |
@@ -154,6 +156,7 @@ These additional `environment_parameters` fields control the transmission constr
 | --- | ---: | --- | --- |
 | `transmission_v_min`, `transmission_v_max` | `0.94`, `1.06` | pu | Inclusive PQ-bus voltage band. |
 | `transmission_line_mva_limit` | `None` | MVA | Positive value activates the line-flow constraint; `None` disables it. |
+| `transmission_linear_solver` | `"native_gmres"` | — | `native_gmres`, `native_bicgstab`, or optional `spineax_cudss` for Newton and the converged-root adjoint. |
 
 The constructor also accepts static network-build arguments through
 `environment_options`:
@@ -173,3 +176,4 @@ out ordering do not depend on those keys. Public runtime arrays use float32;
 the distribution and transmission solvers use declared float64/complex128
 internals. GPU reductions and compiler choices can produce statistically
 meaningful run-to-run variation; see {doc}`../reproducibility/hardware-variation`.
+The optional cuDSS path requires CUDA 13 and does not fall back when unavailable.
