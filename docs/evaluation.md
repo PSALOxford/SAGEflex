@@ -52,9 +52,12 @@ actions are the default; opt into policy sampling explicitly:
 sageflex evaluate runs/<run> --seeds 101 202 303 --stochastic
 ```
 
-Every invocation has a canonical `evaluation_id` derived from its selected
-policy, mode, deterministic/stochastic choice, requested episode limit, seeds,
-and exact per-seed episode timeline metadata. Its authoritative report lives at
+The `protocol_id` identifies the selected policy, mode, deterministic/stochastic
+choice, requested episode limit, seeds, and exact per-seed episode timeline.
+Each version 1.1 report also has a content-addressed `evaluation_id` binding
+that protocol, run identity, actual results, and the **evaluation** runtime
+(Python/JAX versions, backend, devices, precision, and numerical settings).
+Elapsed times are excluded from the hash. Its authoritative report lives at
 `evaluations/<evaluation_id>.json`; `evaluation.json` is a convenient copy of
 the latest report. Reports contain each episode, each seed aggregate, and the
 aggregate over all seed/episode pairs. They preserve source block ID, real
@@ -63,8 +66,11 @@ boundary flags, physical-unit constraint KPIs, applicability-aware denominators,
 solver failure/residual KPIs, and actual per-seed wall time.
 
 The same scalar summaries are published to `metrics.jsonl` with
-`kind="evaluation"`, `split="test"`, and the protocol ID. Re-evaluating the same
-protocol and seed atomically replaces that row. A full deterministic report, a
+`kind="evaluation"`, `split="test"`, and the evaluation ID. Repeating the same
+results on the same runtime reuses its immutable report and atomically replaces
+the corresponding metric row. Different numerical results or runtimes create
+separate reports, even with the same protocol: GPU/CPU floating-point variation
+is retained as evidence rather than treated as a report conflict. A full deterministic report, a
 two-episode smoke report, a stochastic report, and a chronological report have
 different IDs and therefore coexist instead of silently overwriting one
 another. Optional tracking mirrors every seed under a distinct namespace and
@@ -104,10 +110,13 @@ from sageflex.viz import plot_run_costs
 plot_run_costs("runs/<run>")
 ```
 
-Run it after test evaluation so all three panels are complete. They show the
-training cost curve and selected update, every validation candidate together
-with the untouched test result, and the selected policy's validation/test
-constraint-violation frequencies. Pass `save_path=...` to choose another PNG
+This requires `selection_strategy="validation"`. For final-selection IPPO/MAPPO
+runs, use the history-based example in {doc}`how-to/lifecycle` instead. Run it
+after test evaluation so all four panels are complete. They show training
+cost, validation selection, held-out economic cost, and constraint-violation
+frequencies. Test points and bars use only the latest `evaluation.json` report;
+older protocols/backends remain saved but are not pooled into these statistics.
+Pass `save_path=...` to choose another PNG
 location.
 
 ## Plot one evaluated dispatch
@@ -149,6 +158,11 @@ saving the figure.
 The compact figure uses these conventions:
 
 - battery power is positive while charging and negative while discharging;
+- the system panel includes every device type, including custom passive loads;
+  PV/generator meter contributions are negative, so all components sum with
+  the same consumption-positive sign convention;
+- any difference between the sum of agent meters and the substation appears
+  separately as network demand and losses;
 - agent meter and substation power are positive for import and negative for
   export;
 - battery state is shown as percent of configured capacity;
@@ -158,6 +172,24 @@ The compact figure uses these conventions:
 - power, load, and tariff stairs cover the control interval in which they were
   applied, while SOC and indoor temperature are placed at that interval's end
   because they are post-action states.
+
+When network telemetry is available, the figure also shows distribution voltage
+envelopes and transmission voltage/line flow with their configured limits.
+Non-converged network values are not drawn as valid operating points. Network
+rating lines are not arbitrary custom research constraints: a custom ±5 kW
+reward/constraint does not change a physical +10/-8 kW network rating.
+Panels with up to eight traces show individuals. Larger groups show their
+median, 10–90% band, and full min–max range; these are population distributions,
+not confidence intervals or constraint guarantees. State-limit lines show the
+range of individual targets/comfort bounds, not a shared feasible band.
+Select a few agents to inspect their individual devices and limits:
+
+```console
+sageflex plot-dispatch runs/<run> --agents home_0 home_1 --output selected.png
+```
+
+The system panel always includes **all** agents, even when individual panels
+are filtered. Selection and population summaries do not discard rollout data.
 
 `plot-dispatch` currently accepts only the latest `independent` evaluation.
 Chronological-carry plots require a different multi-episode presentation and

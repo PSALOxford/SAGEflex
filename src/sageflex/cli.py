@@ -114,6 +114,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output PNG path; defaults to a named file inside the run directory.",
     )
     dispatch_parser.add_argument(
+        "--agents",
+        nargs="+",
+        help="Agent names for individual panels; system totals always include all agents.",
+    )
+    dispatch_parser.add_argument(
         "--data-path",
         default=None,
         help=(
@@ -246,6 +251,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             episode_index=args.episode,
             output_path=args.output,
             data_path=args.data_path,
+            agents=args.agents,
         )
         return
 

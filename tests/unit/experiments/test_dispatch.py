@@ -1,8 +1,11 @@
 """Focused selected-policy dispatch replay and plotting check."""
 
 from pathlib import Path
+from unittest.mock import patch
 
 import jax
+import matplotlib.pyplot as plt
+import numpy as np
 
 from sageflex.experiments.dispatch import _replayed_economic_cost
 from sageflex.experiments.evaluator import evaluate_policy
@@ -26,9 +29,20 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         encoding="utf-8",
     )
     config_path = tmp_path / "dispatch_config.py"
+    (tmp_path / "research_hems.py").write_text(
+        (ROOT / "docs/tutorials/examples/research_hems.py").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     config_path.write_text(
         CONFIG.read_text(encoding="utf-8")
-        + "\nconfig['data_path'] = 'profiles'\n",
+        + "\nfrom research_hems import ResearchHEMS\n"
+        "class CustomLoadHEMS(HEMS):\n"
+        "    device_specs = ResearchHEMS.device_specs\n"
+        "config['environment'] = CustomLoadHEMS\n"
+        "config['data_path'] = 'profiles'\n"
+        "config['agent_configs'][0]['devices'].append(\n"
+        "    dict(type='fixed_load', device_name='always_on', power_kW=0.5)\n"
+        ")\n",
         encoding="utf-8",
     )
     config = load_config(config_path)
@@ -66,6 +80,12 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
             constraint_mode=config.constraint_mode,
             constraint_penalties=config.constraint_penalties,
         )
+        # One battery and heat pump are checked once at each episode's end,
+        # not once per timestep as with their ordinary operating limits.
+        for constraint_name in ("soc_end", "temp_end"):
+            assert evaluation.aggregate.agent_constraints[
+                constraint_name
+            ].applicable_events == evaluation.aggregate.episode_count
         rollout = collect_policy_rollout(
             runtime.environment,
             policy,
@@ -77,12 +97,36 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         assert _replayed_economic_cost(rollout) == (
             evaluation.per_seed[0].episodes[1].economic_cost
         )
-        output = plot_dispatch(
-            runtime.environment,
-            rollout,
-            save_path=tmp_path / "dispatch.png",
-            title="Selected-policy test dispatch",
+        with patch("sageflex.viz.dispatch.plt.close", wraps=plt.close) as close_figure:
+            output = plot_dispatch(
+                runtime.environment,
+                rollout,
+                save_path=tmp_path / "dispatch.png",
+                title="Selected-policy test dispatch",
+            )
+        figure = close_figure.call_args.args[0]
+        assert not any("voltage" in axis.get_title().lower() for axis in figure.axes)
+        power_curves = {
+            curve.get_label(): curve.get_data().values
+            for curve in figure.axes[0].patches
+        }
+        np.testing.assert_allclose(power_curves["fixed_load power"], 0.5)
+        grid_import = power_curves.pop("grid import")
+        np.testing.assert_allclose(sum(power_curves.values()), grid_import, atol=1e-5)
+
+        with patch("sageflex.viz.dispatch.plt.close", wraps=plt.close) as close_selected:
+            plot_dispatch(
+                runtime.environment, rollout,
+                save_path=tmp_path / "selected-agent.png",
+                title="Selected agent; whole-system power unchanged",
+                agents=[runtime.environment.agents[0]],
+            )
+        selected_figure = close_selected.call_args.args[0]
+        selected_grid_import = next(
+            curve.get_data().values for curve in selected_figure.axes[0].patches
+            if curve.get_label() == "grid import"
         )
+        np.testing.assert_array_equal(selected_grid_import, grid_import)
 
     assert output.is_file()
     assert output.stat().st_size > 0

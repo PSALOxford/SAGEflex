@@ -2,38 +2,58 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import matplotlib.pyplot as plt
 import numpy as np
 
+from sageflex.envs.networks.distribution import DistributionNetwork
+from sageflex.envs.networks.transmission_distribution import (
+    TransmissionDistributionNetwork,
+)
+
 from .rollouts import RolloutTrace
 
 
-def _profile_by_agent(
-    env: Any,
-    group_name: str,
-    history: np.ndarray,
-) -> np.ndarray:
-    """Aggregate compact profile rows into their owning agent meters."""
-    values = np.asarray(history, dtype=np.float32)
-    if values.ndim != 2:
-        raise ValueError(
-            f"{group_name} telemetry must have shape (T, N_profile), "
-            f"got {values.shape}."
-        )
-    group = env.episode_provider.profile_plan.group(group_name)
-    if values.shape[1] != len(group.requirement.targets):
-        raise ValueError(
-            f"{group_name} telemetry has {values.shape[1]} profile rows; "
-            f"expected {len(group.requirement.targets)}."
-        )
-    by_agent = np.zeros((values.shape[0], env.num_agents), dtype=np.float32)
-    for profile_index, owner_index in enumerate(group.owner_indices):
-        by_agent[:, int(owner_index)] += values[:, profile_index]
-    return by_agent
+_MAX_INDIVIDUAL_TRACES = 8
+
+
+def _plot_population(
+    ax: Any,
+    time: np.ndarray,
+    trajectories: np.ndarray,
+    labels: Sequence[str],
+    *,
+    intervals: bool = False,
+    population: str = "",
+) -> None:
+    """Show individuals for small groups, otherwise the range and quantiles."""
+    if trajectories.shape[1] <= _MAX_INDIVIDUAL_TRACES:
+        for column, label in enumerate(labels):
+            if intervals:
+                ax.stairs(trajectories[:, column], time, label=label)
+            else:
+                ax.step(time, trajectories[:, column], where="post", label=label)
+        return
+    if intervals:
+        trajectories = np.concatenate((trajectories, trajectories[-1:]), axis=0)
+    low, median, high = np.quantile(trajectories, (0.1, 0.5, 0.9), axis=1)
+    prefix = f"{population} " if population else ""
+    line = ax.step(
+        time, median, where="post",
+        label=f"{prefix}median (n={trajectories.shape[1]})",
+    )[0]
+    color = line.get_color()
+    ax.fill_between(
+        time, trajectories.min(axis=1), trajectories.max(axis=1), step="post",
+        color=color, alpha=0.08, label=f"{prefix}min–max",
+    )
+    ax.fill_between(
+        time, low, high, step="post", color=color, alpha=0.22,
+        label=f"{prefix}10–90%",
+    )
 
 
 def _device_indices(env: Any, device_type: str) -> tuple[int, ...]:
@@ -54,21 +74,18 @@ def _plot_device_power(
     title: str,
     ylabel: str = "Power (kW)",
 ) -> None:
-    for device_index in indices:
-        ax.stairs(
-            device_power[:, device_index],
-            interval_edges,
-            label=env.device_display_names[device_index],
-        )
+    _plot_population(
+        ax, interval_edges, device_power[:, indices],
+        [env.device_display_names[index] for index in indices], intervals=True,
+    )
     ax.axhline(0.0, color="black", linewidth=0.8)
     ax.set_title(title)
     ax.set_ylabel(ylabel)
-    ax.legend(fontsize=9)
 
 
 def _shared_tariff_plot(
     ax: Any,
-    env: Any,
+    agents: Sequence[str],
     interval_edges: np.ndarray,
     import_price: np.ndarray,
     export_price: np.ndarray,
@@ -80,21 +97,13 @@ def _shared_tariff_plot(
         ax.stairs(import_price[:, 0], interval_edges, label="import")
         ax.stairs(export_price[:, 0], interval_edges, label="export")
     else:
-        for agent_index, agent in enumerate(env.agents):
-            ax.stairs(
-                import_price[:, agent_index],
-                interval_edges,
-                label=f"{agent} import",
-            )
-            ax.stairs(
-                export_price[:, agent_index],
-                interval_edges,
-                linestyle="--",
-                label=f"{agent} export",
+        for name, prices in (("import", import_price), ("export", export_price)):
+            _plot_population(
+                ax, interval_edges, prices, [f"{agent} {name}" for agent in agents],
+                intervals=True, population=name,
             )
     ax.set_title("Electricity tariff")
     ax.set_ylabel("GBP/kWh")
-    ax.legend(fontsize=9)
 
 
 def plot_dispatch(
@@ -103,14 +112,20 @@ def plot_dispatch(
     *,
     save_path: str | Path,
     title: str,
+    agents: Sequence[str] | None = None,
 ) -> Path:
-    """Save one readable agent/device dispatch figure in physical units."""
+    """Plot selected agents, or population summaries above eight traces.
+
+    Selection changes only the individual panels; the system panel and the
+    recorded rollout always retain the complete population.
+    """
     if not isinstance(title, str) or not title.strip():
         raise ValueError("title must be a non-empty string.")
     output_path = Path(save_path)
     telemetry = rollout.telemetry
     required = {
         "device_action_power_kW",
+        "device_net_load_kW",
         "agent_net_load_kW",
         "import_price_GBP_per_kWh",
         "export_price_GBP_per_kWh",
@@ -130,6 +145,7 @@ def plot_dispatch(
     device_power = np.asarray(
         telemetry["device_action_power_kW"], dtype=np.float32
     )
+    device_net_load = np.asarray(telemetry["device_net_load_kW"], dtype=np.float32)
     agent_net_load = np.asarray(
         telemetry["agent_net_load_kW"], dtype=np.float32
     )
@@ -143,6 +159,11 @@ def plot_dispatch(
             "device_action_power_kW must have shape "
             f"{expected_device_shape}, got {device_power.shape}."
         )
+    if device_net_load.shape != expected_device_shape:
+        raise ValueError(
+            f"device_net_load_kW must have shape {expected_device_shape}, "
+            f"got {device_net_load.shape}."
+        )
     if agent_net_load.shape != expected_agent_shape:
         raise ValueError(
             f"agent_net_load_kW must have shape {expected_agent_shape}, "
@@ -154,41 +175,45 @@ def plot_dispatch(
             f"got {substation_power.shape}."
         )
 
-    battery_indices = _device_indices(env, "battery")
-    heat_pump_indices = _device_indices(env, "heat_pump")
-    generator_indices = _device_indices(env, "gen")
+    selected_agents = tuple(env.agents if agents is None else agents)
+    if not selected_agents or set(selected_agents) - set(env.agents):
+        raise ValueError(f"agents must select names from {tuple(env.agents)}.")
+    agent_indices = [env.agents.index(agent) for agent in selected_agents]
+
+    def selected_devices(device_type: str) -> tuple[int, ...]:
+        return tuple(
+            index for index in _device_indices(env, device_type)
+            if int(env.device_to_agent[index]) in agent_indices
+        )
+
+    battery_indices = selected_devices("battery")
+    heat_pump_indices = selected_devices("heat_pump")
+    generator_indices = selected_devices("gen")
     panels: list[Callable[[Any], None]] = []
-    profile_groups = env.episode_provider.profile_plan.group_names
 
     def system_panel(ax: Any) -> None:
-        if "demand" in profile_groups and "demand_kW" in telemetry:
-            demand = _profile_by_agent(env, "demand", telemetry["demand_kW"])
-            ax.stairs(
-                demand.sum(axis=1),
-                interval_edges,
-                label="base demand",
-            )
-        if "solar" in profile_groups and "solar_kW" in telemetry:
-            solar = _profile_by_agent(env, "solar", telemetry["solar_kW"])
-            ax.stairs(
-                solar.sum(axis=1),
-                interval_edges,
-                label="PV generation",
-            )
+        # Use actual meter contributions for every type, including custom
+        # passive devices. All curves use consumption-positive power.
         for device_type in dict.fromkeys(env.device_types_list):
-            spec = env.device_specs_by_type[device_type]
-            if not spec.controllable:
-                continue
             indices = _device_indices(env, device_type)
             label = {
+                "demand": "agent base demand",
+                "solar": "PV (− generation)",
                 "battery": "battery (+ charge)",
                 "heat_pump": "heat-pump load",
-                "gen": "local generation",
+                "gen": "generator (− generation)",
             }.get(device_type, f"{device_type} power")
             ax.stairs(
-                np.sum(device_power[:, indices], axis=1),
+                np.sum(device_net_load[:, indices], axis=1),
                 interval_edges,
                 label=label,
+            )
+        network_exchange = substation_power - agent_net_load.sum(axis=1)
+        if not np.allclose(network_exchange, 0.0, atol=1e-5):
+            ax.stairs(
+                network_exchange,
+                interval_edges,
+                label="network demand and losses",
             )
         ax.stairs(
             substation_power,
@@ -203,32 +228,28 @@ def plot_dispatch(
                 float(network.substation_import_limit_kW),
                 color="red",
                 linestyle="--",
-                label="import limit",
+                label="network import rating",
             )
         if hasattr(network, "substation_export_limit_kW"):
             ax.axhline(
                 -float(network.substation_export_limit_kW),
                 color="green",
                 linestyle="--",
-                label="export limit",
+                label="network export rating",
             )
         ax.set_title("System power and grid exchange")
         ax.set_ylabel("Power (kW)")
-        ax.legend(ncol=2, fontsize=9)
 
     panels.append(system_panel)
 
     def agent_load_panel(ax: Any) -> None:
-        for agent_index, agent in enumerate(env.agents):
-            ax.stairs(
-                agent_net_load[:, agent_index],
-                interval_edges,
-                label=agent,
-            )
+        _plot_population(
+            ax, interval_edges, agent_net_load[:, agent_indices], selected_agents,
+            intervals=True,
+        )
         ax.axhline(0.0, color="black", linewidth=0.8)
         ax.set_title("Agent meter net load (+ import, − export)")
         ax.set_ylabel("Power (kW)")
-        ax.legend(fontsize=9)
 
     panels.append(agent_load_panel)
 
@@ -246,26 +267,24 @@ def plot_dispatch(
 
         def battery_soc_panel(ax: Any) -> None:
             soc = np.asarray(telemetry["soc_kWh"], dtype=np.float32)
-            for device_index in battery_indices:
-                capacity = float(env.capacity_list[device_index])
-                block = env.all_device_instances[device_index]
-                target = float(np.asarray(block.end_soc_target).reshape(-1)[0])
-                line = ax.plot(
-                    state_hours,
-                    100.0 * soc[:, device_index] / capacity,
-                    drawstyle="steps-post",
-                    label=env.device_display_names[device_index],
-                )[0]
-                ax.axhline(
-                    100.0 * target / capacity,
-                    color=line.get_color(),
-                    linestyle=":",
-                    alpha=0.65,
-                )
+            capacities = np.asarray(env.capacity_list)[list(battery_indices)]
+            _plot_population(
+                ax, state_hours, 100.0 * soc[:, battery_indices] / capacities,
+                [env.device_display_names[index] for index in battery_indices],
+            )
+            targets = np.asarray([
+                float(np.asarray(env.all_device_instances[index].end_soc_target).reshape(-1)[0])
+                for index in battery_indices
+            ]) * 100.0 / capacities
+            if len(battery_indices) > _MAX_INDIVIDUAL_TRACES:
+                ax.axhline(targets.min(), linestyle=":", color="black", label="min end target")
+                ax.axhline(targets.max(), linestyle=":", color="gray", label="max end target")
+            else:
+                for line, target in zip(tuple(ax.lines), targets, strict=True):
+                    ax.axhline(target, color=line.get_color(), linestyle=":", alpha=0.65)
             ax.set_ylim(-3.0, 103.0)
             ax.set_title("Battery SOC (dotted: end target)")
             ax.set_ylabel("SOC (%)")
-            ax.legend(fontsize=9)
 
         panels.append(battery_soc_panel)
 
@@ -286,24 +305,24 @@ def plot_dispatch(
             indoor_temperature = np.asarray(
                 telemetry["indoor_temp_degC"], dtype=np.float32
             )
-            for device_index in heat_pump_indices:
-                setpoint = float(env.hp_setpoint_list[device_index])
-                deadband = float(env.hp_deadband_list[device_index])
-                line = ax.plot(
-                    state_hours,
-                    indoor_temperature[:, device_index],
-                    drawstyle="steps-post",
-                    label=env.device_display_names[device_index],
-                )[0]
-                ax.axhspan(
-                    setpoint - deadband,
-                    setpoint + deadband,
-                    color=line.get_color(),
-                    alpha=0.06,
-                )
-            ax.set_title("Indoor temperature (shading: comfort band)")
+            _plot_population(
+                ax, state_hours, indoor_temperature[:, heat_pump_indices],
+                [env.device_display_names[index] for index in heat_pump_indices],
+            )
+            setpoints = np.asarray(env.hp_setpoint_list)[list(heat_pump_indices)]
+            deadbands = np.asarray(env.hp_deadband_list)[list(heat_pump_indices)]
+            if len(heat_pump_indices) > _MAX_INDIVIDUAL_TRACES:
+                ax.axhline((setpoints - deadbands).min(), linestyle=":", color="black", label="lowest comfort limit")
+                ax.axhline((setpoints + deadbands).max(), linestyle=":", color="gray", label="highest comfort limit")
+                ax.set_title("Indoor temperature (device-specific comfort limits)")
+            else:
+                for line, setpoint, deadband in zip(ax.lines, setpoints, deadbands, strict=True):
+                    ax.axhspan(
+                        setpoint - deadband, setpoint + deadband,
+                        color=line.get_color(), alpha=0.06,
+                    )
+                ax.set_title("Indoor temperature (shading: comfort band)")
             ax.set_ylabel("Temperature (°C)")
-            ax.legend(fontsize=9)
 
         panels.append(indoor_temperature_panel)
 
@@ -319,17 +338,69 @@ def plot_dispatch(
             )
         )
 
+    parameters = env.environment_parameters
+    if isinstance(
+        env.network, (DistributionNetwork, TransmissionDistributionNetwork)
+    ):
+        def distribution_voltage_panel(ax: Any) -> None:
+            minimum = np.nanmin(
+                np.stack([telemetry[f"v_min_{phase}_pu"] for phase in "ABC"]),
+                axis=0,
+            )
+            maximum = np.nanmax(
+                np.stack([telemetry[f"v_max_{phase}_pu"] for phase in "ABC"]),
+                axis=0,
+            )
+            converged = np.asarray(telemetry.get(
+                "distribution_power_flow_converged",
+                telemetry["network_solver_converged"],
+            ), dtype=bool)
+            ax.plot(state_hours, np.where(converged, minimum, np.nan), label="minimum")
+            ax.plot(state_hours, np.where(converged, maximum, np.nan), label="maximum")
+            ax.axhline(float(parameters.v_min), color="red", linestyle="--", label="lower limit")
+            ax.axhline(float(parameters.v_max), color="red", linestyle=":", label="upper limit")
+            ax.set_title("Distribution voltage (all phases)")
+            ax.set_ylabel("Voltage (pu)")
+
+        panels.append(distribution_voltage_panel)
+
+    if "transmission_constraint_voltage_min_pu" in telemetry:
+        def transmission_voltage_panel(ax: Any) -> None:
+            converged = np.asarray(telemetry["transmission_solver_converged"], dtype=bool)
+            for bound in ("min", "max"):
+                voltage = telemetry[f"transmission_constraint_voltage_{bound}_pu"]
+                ax.plot(state_hours, np.where(converged, voltage, np.nan), label=bound)
+            ax.axhline(float(parameters.transmission_v_min), color="red", linestyle="--", label="lower limit")
+            ax.axhline(float(parameters.transmission_v_max), color="red", linestyle=":", label="upper limit")
+            ax.set_title("Transmission voltage (constrained buses)")
+            ax.set_ylabel("Voltage (pu)")
+
+        panels.append(transmission_voltage_panel)
+
+    if "transmission_lineflow_actual_MVA" in telemetry:
+        def transmission_line_panel(ax: Any) -> None:
+            converged = np.asarray(telemetry["transmission_solver_converged"], dtype=bool)
+            line_flow = telemetry["transmission_lineflow_actual_MVA"]
+            ax.stairs(np.where(converged, line_flow, np.nan), interval_edges, label="maximum line flow")
+            limit = parameters.transmission_line_mva_limit
+            if limit is not None:
+                ax.axhline(float(limit), color="red", linestyle="--", label="MVA limit")
+            ax.set_title("Transmission line flow")
+            ax.set_ylabel("Apparent power (MVA)")
+
+        panels.append(transmission_line_panel)
+
     def tariff_panel(ax: Any) -> None:
         _shared_tariff_plot(
             ax,
-            env,
+            selected_agents,
             interval_edges,
             np.asarray(
                 telemetry["import_price_GBP_per_kWh"], dtype=np.float32
-            ),
+            )[:, agent_indices],
             np.asarray(
                 telemetry["export_price_GBP_per_kWh"], dtype=np.float32
-            ),
+            )[:, agent_indices],
         )
 
     panels.append(tariff_panel)
@@ -339,9 +410,10 @@ def plot_dispatch(
     fig, axes = plt.subplots(
         row_count,
         column_count,
-        figsize=(15.0, 3.7 * row_count),
+        figsize=(15.0, 4.2 * row_count),
         sharex=True,
         squeeze=False,
+        layout="constrained",
     )
     flat_axes = axes.ravel()
     for ax, panel in zip(flat_axes, panels, strict=False):
@@ -349,11 +421,17 @@ def plot_dispatch(
         ax.grid(True, alpha=0.3)
         ax.set_xlim(float(interval_edges[0]), float(interval_edges[-1]))
         ax.set_xlabel("Time in test episode (hours)")
+        ax.tick_params(axis="x", labelbottom=True)
+        handles, labels = ax.get_legend_handles_labels()
+        if labels:
+            ax.legend(
+                handles, labels, loc="upper left", bbox_to_anchor=(0.0, -0.22),
+                ncol=3 if len(labels) > 6 else 2, fontsize=8,
+            )
     for ax in flat_axes[len(panels) :]:
         ax.set_visible(False)
 
     fig.suptitle(title.strip(), fontsize=15)
-    fig.tight_layout(rect=(0, 0, 1, 0.95))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=180, bbox_inches="tight")
     plt.close(fig)

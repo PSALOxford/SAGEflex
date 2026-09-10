@@ -149,6 +149,7 @@ def plot_dispatch(
     episode_index: int = 0,
     output_path: str | Path | None = None,
     data_path: str | Path | None = None,
+    agents: list[str] | None = None,
 ) -> Path:
     """Replay one latest evaluated test episode and save its physical dispatch."""
     bundle = RunBundle.open(run_directory)
@@ -278,6 +279,7 @@ def plot_dispatch(
             rollout,
             save_path=destination,
             title=title,
+            agents=agents,
         )
 
     print(

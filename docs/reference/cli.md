@@ -46,12 +46,14 @@ replace its verified content identity. `--max-episodes` must be positive.
 
 ```text
 sageflex plot-dispatch RUN_DIR \
-  [--seed SEED] [--episode INDEX] [--output FILE] [--data-path PATH]
+  [--seed SEED] [--episode INDEX] [--output FILE] [--data-path PATH] \
+  [--agents NAME [NAME ...]]
 ```
 
 This replays one episode bound to the latest compatible independent test
 evaluation, verifies the selected policy and report, and writes a PNG. It does
-not select a new policy or open a new test split.
+not select a new policy or open a new test split. `--agents` filters individual
+panels, not system totals. Groups above eight traces use population summaries.
 
 ## Sweep and tracking
 
