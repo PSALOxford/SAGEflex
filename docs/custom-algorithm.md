@@ -445,9 +445,10 @@ reconstructs `MyLearner` or its optimizer.
 
 The run bundle records the exact algorithm name, environment and array shapes,
 source/callable provenance, dataset and training-only normalization identity,
-and checkpoint/policy format versions. Keep the implementation in a Git-tracked
-module, or define the relevant callable directly in the copied config, so a
-compatible checkout can reconstruct it exactly.
+and checkpoint/policy format versions. Imported project-local modules are copied
+into `local_source/`, including modules in Git-ignored `projects/`. Saved runs
+reconstruct those captured files rather than your subsequently edited working
+copies; the SAGEflex package must still be source-compatible.
 
 ## 6. Test the real boundaries
 

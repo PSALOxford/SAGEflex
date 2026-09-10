@@ -34,14 +34,32 @@ and timeline prove adjacency.
 uv run sageflex plot-dispatch runs/<run-id> --seed 1001 --episode 0
 ```
 
-For learning and selection evidence from Python:
+For an IPPO/MAPPO training-curve figure (including final-selection smoke runs):
 
 ```python
-from sageflex.viz import plot_run_costs, plot_training_curves
+import json
+from pathlib import Path
 
-plot_training_curves("runs/<run-id>")
-plot_run_costs("runs/<run-id>")
+import numpy as np
+from sageflex.viz import plot_training_curves
+
+run = Path("runs/<run-id>")
+training = [
+    record["metrics"]
+    for line in (run / "metrics.jsonl").read_text().splitlines()
+    if (record := json.loads(line))["kind"] == "train"
+]
+history = {
+    name: np.asarray([metrics[name] for metrics in training])
+    for name in training[0]
+}
+plot_training_curves(history, run / "training_curves.png")
 ```
+
+For **validation-selected** runs that have also been evaluated on test data,
+`from sageflex.viz import plot_run_costs; plot_run_costs(run)` adds checkpoint
+selection and validation/test evidence. It is not applicable to
+`selection_strategy="final"`.
 
 Compare `resolved_config.json`, `dataset.json`, `source.json`, `selection.json`,
 and the evaluation reports before comparing scalar metrics. Two curves from

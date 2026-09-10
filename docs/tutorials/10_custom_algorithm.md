@@ -273,18 +273,18 @@ One formal runner update does two things:
 2. draw `gradient_steps_per_update` independent replay minibatches and apply
    one critic update, one actor update, and one target update for each.
 
-The default values are
+The downloaded experiment config sets
 
 ```{math}
-B=64,\quad T=96,\quad U=500,\quad G=80,\quad M=1024.
+B=64,\quad T=96,\quad U=500,\quad G=80,\quad M=4096.
 ```
 
 Therefore the declared experiment performs:
 
 - {math}`64\times96\times500=3{,}072{,}000` environment transitions;
 - {math}`500\times80=40{,}000` replay optimizer steps;
-- {math}`40{,}000\times1024=40{,}960{,}000` sampled replay rows, about
-  {math}`13.3` samples per newly collected transition;
+- {math}`40{,}000\times4096=163{,}840{,}000` sampled replay rows, about
+  {math}`53.3` samples per newly collected transition;
 - full 24-hour rollouts at 15-minute resolution;
 - validation checkpoint selection every five 10-update chunks (50 runner
   updates), matching `conf/hems/ippo.py`.
@@ -307,7 +307,7 @@ MADDPG_DEFINITION = AlgorithmDefinition(
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,
     constraint_mode="soft",
-    metrics_to_track=TRACKING_METRICS,
+    metrics_to_track=METRICS_TO_TRACK,
 )
 ```
 

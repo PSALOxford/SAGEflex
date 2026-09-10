@@ -35,8 +35,8 @@ all use `data/hems`, so initialization and verification happen once.
 three built-in environments. Smaller or derived configs stay concise.
 
 Names containing `smoke` are intentionally tiny integration checks. The
-`*_500.py` PPO configs and the full `qmix.py` / `prdl_qmix.py` configs run 500
-updates. The old flat config paths are not aliases: use the environment
+`*_500.py` PPO configs run 500 updates; the full `qmix.py` / `prdl_qmix.py`
+configs run 1000 updates. The old flat config paths are not aliases: use the environment
 directory explicitly so a saved command identifies both the environment and
 algorithm.
 

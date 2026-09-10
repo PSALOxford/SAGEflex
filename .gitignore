@@ -226,6 +226,10 @@ outputs/
 # Researcher-owned algorithms, environments, and experiment configs.
 /projects/
 
+# Repository-local scratch directories; system /tmp is outside this repository.
+/tmp/
+/temp/
+
 # Local agent workflow notes/templates
 PROGRESS.md
 README.zh-CN.md

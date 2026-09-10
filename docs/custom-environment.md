@@ -442,27 +442,28 @@ progression, horizon truncation, discount, and construction of the public
 There is intentionally no plugin registry, behavior DSL, optional callback, or
 runtime fallback in this path.
 
-The run bundle records every runtime callable used by the environment class,
-device catalogue, and network block. Keep custom code in a Git-tracked source
-module, or define it directly in the copied config file. Untracked modules,
-closures, lambdas, and source outside the recorded checkout/package are rejected
-before training because another run could not reconstruct them. There is no
-source fallback.
+The run bundle records the environment class, device catalogue, and network
+source. Module-level definitions alongside the experiment config may remain in
+the ignored `projects/` directory: their source is copied into the run's
+`local_source/` and reconstructed during evaluation. Source in the installed
+package or recorded checkout is identified separately. Closures, lambdas, and
+other callables without reconstructable source are not supported.
 
 ## Learner and telemetry boundary
 
 The bundled IPPO and primal-dual learners deliberately expose a narrower
 compiled-policy boundary than the environment authoring surface:
 
-- every agent observation is rank-one `float32` and has the same length;
-- every agent action is a flat vector with the same length and distribution;
+- every agent observation is a rank-one `float32` vector;
+- every agent action is a flat vector; dimensions may differ between agents;
+- agents with matching observation/action dimensions and network structure
+  execute together without padding. Parameter sharing is a separate explicit
+  configuration choice, not a consequence of batching;
 - standard continuous vectors are `float32 Box[-1, 1]`, while standard
   discrete vectors are `int32 MultiDiscrete` bin indices;
 - controllable-device `action_type` and `discrete_action_bins` values must match the
   environment-wide values;
-- rollouts are synchronous and scan a fixed configured horizon;
-- primal-dual discrete training supports exactly one action component per
-  agent; use IPPO or continuous actions for a larger flat action vector.
+- rollouts are synchronous and scan a fixed configured horizon.
 
 Custom environment loops may use a broader policy interface, but the bundled
 learners reject incompatible shapes rather than silently padding or adapting

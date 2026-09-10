@@ -84,6 +84,31 @@ contract that produced it.
 
 ## Slow startup, OOM, and recompilation
 
+### Converged power flow but non-finite action gradients
+
+The forward power-flow solve and the backward implicit-gradient solve have
+separate convergence conditions. Inspect
+`invalid_environment_gradient_fraction` in GradMA/GradMAP alongside solver
+status; a converged forward step does not guarantee a valid adjoint for every
+loss. Invalid gradients remain visible and are excluded by those learners.
+
+In a coupled environment, even a transmission-voltage objective backpropagates
+through the distribution solver. If distribution `native_bicgstab` fails for
+that cotangent, explicitly compare `native_gmres` in the existing environment
+parameter block of the config:
+
+```python
+distribution_linear_solver="native_gmres",
+```
+
+This is the same public option for `DistNetEnv` and `TransDistNetEnv`; keep the
+other physical and solver parameters unchanged while comparing. GMRES can
+take longer, and no solver choice guarantees every operating point. Check
+finite differences away from clipping/constraint kinks. Do not enable a
+silent fallback or loosen convergence checks to hide invalid gradients.
+
+### Operational troubleshooting
+
 Slow first call
 : Compare the printed compilation time with training time. Reusing one process
   avoids compiling the same shape for every tiny experiment.
