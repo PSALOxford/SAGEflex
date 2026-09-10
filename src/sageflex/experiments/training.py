@@ -328,6 +328,7 @@ def _run_training_with_verified_config(
             raise
 
         interrupted = False
+        gradient_warning_shown = False
         training_start = time.perf_counter()
         learner_seconds_segment = 0.0
         validation_seconds_including_compile_segment = 0.0
@@ -490,6 +491,23 @@ def _run_training_with_verified_config(
                     learner.metric_names,
                     last_metrics,
                 )
+                invalid_gradient_fraction = training_metric_summary.get(
+                    "invalid_environment_gradient_fraction", 0.0
+                )
+                if invalid_gradient_fraction > 0.0 and not gradient_warning_shown:
+                    print(
+                        "WARNING: Skipped environment-gradient rollout rows "
+                        f"({invalid_gradient_fraction:.2%} in this chunk): "
+                        "forward solver failure or non-finite action gradients. "
+                        "For iterative power-flow linear solves, consider "
+                        "SpineAX/cuDSS for improved linear-solve robustness "
+                        "on supported NVIDIA GPUs (CUDA 13 + cuda13-spineax; "
+                        "distribution requires implicit_zbus). This does not "
+                        "guarantee convergence or finite gradients. "
+                        "See docs/reproducibility/power-flow-solvers.md. "
+                        "Further fractions remain in metrics.jsonl."
+                    )
+                    gradient_warning_shown = True
                 tracker.log_chunk(
                     completed_updates,
                     _select_metrics_to_track(

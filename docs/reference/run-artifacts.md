@@ -93,6 +93,25 @@ source tree may make `source.patch` non-empty; this is evidence, not an error.
   the same runtime reuse the report. Version 1.0 protocol-addressed reports
   remain readable and are never rewritten automatically.
 
+(training-timing-fields)=
+## Training timing fields
+
+`metadata.json.details` keeps these seconds separate:
+
+| Field | Scope |
+| --- | --- |
+| `compile_seconds` | Initial learner warm-up/compilation, not environment or dataset construction |
+| `learner_seconds` (`steady_seconds`) | Training chunks: batch retrieval/transfer, updates, and metric synchronization |
+| `validation_seconds_including_compile` | Validation calls, including their first compilation |
+| `runner_seconds` | Remaining timed work, including checkpoint/metric/tracking and final-policy publication |
+| `end_to_end_training_seconds` | Learner + validation + runner time; **excludes** initial build and learner compilation, final metadata writing, and tracker shutdown |
+
+Loop timings accumulate across resume segments; `compile_seconds` records the
+run's initial compilation, not the sum of every resume compilation
+(`last_resume_compile_seconds` records the latest one). For full
+user-observed latency, time the complete training call or CLI command separately.
+Evaluation and plotting are separate operations, not part of training time.
+
 ## Inspect and compare
 
 Use ordinary text tools for JSON/JSONL and keep comparisons protocol-aligned:

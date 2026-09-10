@@ -157,8 +157,11 @@ values, and `discount == 1`. Concrete `EnvState` fields remain provisional;
 algorithms should treat state as an opaque fixed-shape PyTree.
 
 `env.action_spec()` describes the exact public action leaves. Standard
-continuous actions are flat `float32` arrays in `[-1, 1]`; standard discrete
-actions are flat `int32` categorical indices in `[0, discrete_action_bins)`. Device
+continuous actions are flat `float32` arrays with nominal bounds `[-1, 1]`.
+Raw Gaussian policy commands may exceed those bounds; devices decode/clip
+locally, while scientific hooks retain the original commands. See
+[device action semantics](custom-environment.md#add-a-device-type).
+Standard discrete actions are flat `int32` categorical indices in `[0, discrete_action_bins)`. Device
 configs cannot silently override the environment-wide action distribution.
 Each controllable device may declare a positive fixed `action_dim`; an agent's
 standard flat leaf concatenates its owned device vectors in configured device

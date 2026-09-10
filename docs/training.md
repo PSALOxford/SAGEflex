@@ -119,16 +119,30 @@ projected dual ascent; the base identities use fixed constraint penalties. See
 {doc}`reference/algorithms` for the equations, numerical evidence, and dynamic
 failure checks.
 
+If `invalid_environment_gradient_fraction` becomes positive, training emits
+one warning per training call (including a resumed call). It means rollout rows
+were skipped because a forward solve failed or action gradients were non-finite;
+the metric does not distinguish these causes. Later chunk fractions remain in
+`metrics.jsonl`. See {doc}`reproducibility/power-flow-solvers` for when cuDSS may
+improve linear-solve robustness. Training never switches solvers automatically.
+
 Primal-dual optimization is a constraint-handling framework, not a formal
 safety shield. Report held-out physical-unit violations and applicability,
 not only the learned multipliers.
+
+A lower bill can come from leaving batteries depleted. Check terminal SOC and
+temperature targets, network limits, and dispatch alongside cost. Device-local
+clipping does not enforce network or terminal constraints. Example budgets and
+small datasets demonstrate the workflow; they are not universally tuned baselines.
 
 ## Read the outputs
 
 The terminal and `metrics.jsonl` separate initial compilation, training chunks,
 and validation. A row's `wall_time_seconds` is the operation that produced that
 row; cumulative timings are in `metadata.json`. JIT latency is expected on the
-first compiled call.
+first compiled call. `end_to_end_training_seconds` covers the training loop,
+including validation and publication, but excludes initial build and learner
+compilation; see the exact {ref}`training-timing-fields` before comparing speeds.
 
 Continue with:
 

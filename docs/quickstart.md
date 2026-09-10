@@ -109,7 +109,7 @@ Expected structure:
 
 ```text
 Evaluation | mode=independent | seeds=1 | episodes=1 | economic_cost_mean=...
-Report: runs/<run-id>/evaluations/<protocol-id>.json
+Report: runs/<run-id>/evaluations/<evaluation-id>.json
 ```
 
 Evaluation validates the saved source, config, dataset, environment, policy,

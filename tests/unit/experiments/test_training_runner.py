@@ -82,6 +82,15 @@ class _ToyIterator:
 
 class _ToyScenarios:
     assignment_summary = "Toy scenarios"
+    data_assignments = [
+        {
+            "target_kind": "agent",
+            "path": "toy.csv",
+            "assignment_mode": "shared",
+            "agent_name": "toy",
+            "source_id": "profile_0",
+        },
+    ]
     profile_cache_hit = True
     data_storage = "memory"
     compact_bytes = 4
@@ -191,6 +200,7 @@ def _run_with_recording_shell(
     tracker: _RecordingTracker,
     *,
     final_policy_error: bool,
+    learner: Learner | None = None,
 ) -> tuple[_RecordingBundle, SimpleNamespace]:
     config = SimpleNamespace(
         algorithm="toy",
@@ -213,7 +223,7 @@ def _run_with_recording_shell(
         tracking_project="sageflex-tests",
     )
     runtime = SimpleNamespace(
-        learner=_learner(total_updates=1),
+        learner=learner if learner is not None else _learner(total_updates=1),
         episode_provider=_ToyScenarios(),
         environment=SimpleNamespace(network=SimpleNamespace()),
         environment_metadata=object(),
@@ -688,6 +698,38 @@ def test_training_metric_records_one_chunk_operation_duration(
     records = read_metrics(bundle.path / "metrics.jsonl")
     assert len(records) == 1
     assert records[0].wall_time_seconds == 3.0
+
+
+def test_invalid_gradient_warning_is_once_and_keeps_all_metrics(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    learner = _learner(total_updates=3)
+
+    def update(state, profiles):
+        next_state, metrics = learner.update(state, profiles)
+        return next_state, TrainingMetrics(metric_values=metrics.metric_values / 10)
+
+    warning_learner = replace(
+        learner,
+        metric_names=("invalid_environment_gradient_fraction",),
+        update=update,
+    )
+    bundle, config = _run_with_recording_shell(
+        tmp_path, monkeypatch, _RecordingTracker(),
+        final_policy_error=False, learner=warning_learner,
+    )
+
+    run_training(config)
+
+    output = capsys.readouterr().out
+    assert output.count("WARNING: Skipped environment-gradient rollout rows") == 1
+    assert "SpineAX/cuDSS" in output
+    assert "does not guarantee" in output
+    records = read_metrics(bundle.path / "metrics.jsonl")
+    assert [record.step for record in records] == [1, 2, 3]
+    assert [
+        record.metrics["invalid_environment_gradient_fraction"] for record in records
+    ] == pytest.approx([0.1, 0.3, 0.6])
 
 
 def _initial_bundle_shell(

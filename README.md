@@ -158,8 +158,8 @@ JAX execution machinery stay behind that formulation.
 ## Built-in learners
 
 SAGEflex includes IPPO, MAPPO, QMIX, and their primal-dual variants:
-`prdl-ippo`, `prdl-mappo`, and `prdl-qmix`. Maintained HEMS configs provide
-500-update examples:
+`prdl-ippo`, `prdl-mappo`, and `prdl-qmix`. Maintained HEMS examples use
+500 updates for IPPO/MAPPO and 1000 for QMIX:
 
 ```bash
 uv run sageflex train conf/hems/ippo_500.py

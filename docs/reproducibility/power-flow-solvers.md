@@ -36,6 +36,26 @@ Install the optional solver on a compatible machine:
 uv sync --dev --extra cuda13-spineax
 ```
 
+## Skipped environment-gradient rows
+
+GradMA/GradMAP report `invalid_environment_gradient_fraction` when a rollout
+row has a failed forward solve or non-finite action gradients. The training
+shell warns once per call; later fractions remain in the saved metrics.
+
+cuDSS is a direct sparse solver and can improve robustness when an iterative
+linear solve fails. On supported NVIDIA hardware, consider
+`transmission_linear_solver="spineax_cudss"`; distribution requires both
+`distribution_power_flow="implicit_zbus"` and
+`distribution_linear_solver="spineax_cudss"`, with
+`distribution_derivative="implicit"`. Keep the CUDA 13 extra above and measure
+memory at your intended batch size.
+
+This recommendation is conditional: cuDSS does not guarantee nonlinear
+power-flow convergence, finite gradients of custom equations, or feasible
+operation. The combined metric alone does not identify the failure cause.
+Retained solver benchmarks support the direct-solve option; they do not prove
+that it eliminates every rejected row in a training run.
+
 ```{caution}
 Do not transfer the transmission recommendation blindly to distribution
 feeders. At 300 parallel solves, sparse-Y cuDSS was faster on EULV and IEEE123,
