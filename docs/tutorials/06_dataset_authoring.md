@@ -98,6 +98,18 @@ compatible bundled-default group and skips all three detailed menus. If a
 configured custom schema has no matching default, it tells you which group
 requires user data instead of creating an unusable package.
 
+Compatibility includes actual source values and float32 numerical bounds,
+not just column names and units. For example, a custom nonnegative-price
+schema cannot use bundled Agile data containing negative prices. Supply your
+own price data; SAGEflex does not clip the real defaults to fit your schema.
+
+A package may retain known built-in device or network groups unused by the
+current config. `verify-data PATH --config CONFIG` validates those groups with
+their built-in schemas and gives the config's custom definitions precedence.
+A failed re-verification leaves the last successful certificate intact;
+changed files or incompatible definitions still fail the runtime consistency
+check. A certificate is replaced only after successful verification.
+
 For the config above, the command creates:
 
 ```text

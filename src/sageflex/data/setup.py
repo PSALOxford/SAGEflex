@@ -11,7 +11,9 @@ import math
 import os
 from pathlib import Path
 import shlex
+import stat
 import subprocess
+from uuid import uuid4
 from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
@@ -301,7 +303,22 @@ def _default_group_available(group: ProfileDataGroup) -> bool:
         signal.name: f"{signal.name}__{signal.unit}"
         for signal in group.schema.signals
     }
-    return source_group["signals"] == expected
+    if source_group["signals"] != expected:
+        return False
+    try:
+        # Use the same source/float32 bounds as verify-data, not just column names.
+        _load_profile_csv(
+            group_name=group.name,
+            group=source_group,
+            time_column=manifest["time_column"],
+            time_step=manifest["time_step"],
+            num_targets=1,
+            assignment_mode="shared",
+            signals=group.schema.signals,
+        )
+    except ValueError:
+        return False
+    return True
 
 
 def _ask_source_counts(
@@ -887,10 +904,7 @@ def initialise_data_package(
     config_source_path = getattr(config, "config_source_path", None)
     if config_source_path is not None:
         verification_args.extend(["--config", str(config_source_path)])
-    verification_command = (
-        subprocess.list2cmdline(verification_args)
-        if os.name == "nt" else shlex.join(verification_args)
-    )
+    verification_command = _shell_command(verification_args)
     (destination / "README.md").write_text(
         _package_instructions(
             destination, manifest, plan, data_groups, verification_command,
@@ -1130,6 +1144,11 @@ def _validate_data_plan(
         raise ValueError(f"{plan_path} warnings do not match its transformations.")
 
 
+def _shell_command(arguments: list[str]) -> str:
+    """Quote copyable CLI arguments for the user's platform."""
+    return subprocess.list2cmdline(arguments) if os.name == "nt" else shlex.join(arguments)
+
+
 def verify_data_package(
     dataset_path: str | Path,
     *,
@@ -1160,10 +1179,11 @@ def verify_data_package(
             "`sageflex init-data --config <config.py>` first."
         )
     certificate_path = dataset_root / CERTIFICATE_FILENAME
-    if write_certificate and certificate_path.exists():
-        certificate_path.unlink()
     manifest = load_profile_manifest(dataset_root)
-    data_groups = _build_profile_data_groups(config)
+    # A reusable pool may include built-in groups unused by this experiment.
+    data_groups = _build_profile_data_groups()
+    if config is not None:
+        data_groups.update(_build_profile_data_groups(config))
     unknown = sorted(set(manifest["groups"]) - set(data_groups))
     if unknown:
         raise ValueError(
@@ -1229,10 +1249,18 @@ def verify_data_package(
         "groups": group_reports,
     }
     if write_certificate:
-        certificate_path.write_text(
-            json.dumps(certificate, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
+        # Publish only a complete successful verification. A failed attempt must
+        # not revoke another experiment's certificate; runtime still checks hashes.
+        temporary_path = dataset_root / f".verification-{uuid4().hex}.tmp"
+        output = temporary_path.open("x", encoding="utf-8")
+        try:
+            with output:
+                output.write(json.dumps(certificate, indent=2, sort_keys=True) + "\n")
+            if certificate_path.exists():
+                temporary_path.chmod(stat.S_IMODE(certificate_path.stat().st_mode))
+            temporary_path.replace(certificate_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
     if terminal_ui is not None and write_certificate:
         terminal_ui.verification_summary(dataset_root, certificate)
     else:
@@ -1255,6 +1283,8 @@ def verify_data_package(
         "Training also checks dt, episode duration, and assignment capacity."
     )
     return certificate
+
+
 def require_verified_data(
     dataset_path: str | Path,
     profile_requirements: tuple[ProfileRequirement, ...],
@@ -1266,19 +1296,22 @@ def require_verified_data(
     config_option = (
         "<config.py>" if config_path is None else str(Path(config_path).resolve())
     )
+    init_command = _shell_command(["sageflex", "init-data", "--config", config_option])
+    verify_command = _shell_command([
+        "sageflex", "verify-data", str(dataset_root), "--config", config_option,
+    ])
     plan_path = dataset_root / PLAN_FILENAME
     if not plan_path.is_file():
         raise FileNotFoundError(
             f"No initialized profile package exists at {dataset_root}: missing "
-            f"{PLAN_FILENAME}. Run `sageflex init-data --config {config_option}` "
-            f"and then `sageflex verify-data {dataset_root} --config "
-            f"{config_option}` before this experiment."
+            f"{PLAN_FILENAME}. Run `{init_command}` "
+            f"and then `{verify_command}` before this experiment."
         )
     certificate_path = dataset_root / CERTIFICATE_FILENAME
     if not certificate_path.is_file():
         raise FileNotFoundError(
             f"Profile data has not been verified: {certificate_path}. Run "
-            f"`sageflex verify-data {dataset_root} --config {config_option}` first."
+            f"`{verify_command}` first."
         )
     certificate = json.loads(certificate_path.read_text(encoding="utf-8"))
     if (
@@ -1306,7 +1339,7 @@ def require_verified_data(
             raise ValueError(
                 f"Verification certificate schema for {group_name!r} does not "
                 "match the configured agent/device/network definition. Run "
-                "`sageflex verify-data --config ...` with the current config."
+                f"`{verify_command}` with the current config."
             )
     current_sha256, current_files = _content_sha256(dataset_root)
     if (
@@ -1315,6 +1348,6 @@ def require_verified_data(
     ):
         raise ValueError(
             f"Profile data changed after verification: {dataset_root}. Run "
-            "`sageflex verify-data` again."
+            f"`{verify_command}` again."
         )
     return certificate
