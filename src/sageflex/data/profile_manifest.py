@@ -88,6 +88,7 @@ def _repository_root(config_path: str | Path | None) -> Path:
     anchors = []
     if config_path is not None:
         anchors.append(Path(config_path).expanduser().resolve())
+    anchors.append(Path.cwd())
     anchors.append(Path(__file__).resolve())
     for anchor in anchors:
         start = anchor if anchor.is_dir() else anchor.parent

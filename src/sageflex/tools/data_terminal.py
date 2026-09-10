@@ -147,6 +147,7 @@ class DataTerminalUI:
         self,
         destination: Path,
         plan: Mapping[str, Any],
+        verification_command: str,
     ) -> None:
         table = Table(box=None, show_header=True, header_style="bold bright_black")
         table.add_column("Group", style="bold")
@@ -183,7 +184,7 @@ class DataTerminalUI:
         self.console.print(Text("Location  ", style="dim"), str(destination))
         self.console.print(
             Text("Next      ", style="dim"),
-            Text(f"sageflex verify-data {destination}", style="bold cyan"),
+            Text(verification_command, style="bold cyan"),
         )
 
     def verification_summary(

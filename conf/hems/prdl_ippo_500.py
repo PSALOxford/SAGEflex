@@ -5,8 +5,8 @@ from ippo_500 import config as ippo_config
 
 
 config = {
-    "data_path": "hems",
     **ippo_config,
+    "data_path": "hems",
     "algorithm": PRDL_IPPO_DEFINITION,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {

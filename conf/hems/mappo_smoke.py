@@ -5,8 +5,8 @@ from ippo_smoke import config as ippo_config
 
 
 config = {
-    "data_path": "hems",
     **ippo_config,
+    "data_path": "hems",
     "algorithm": MAPPO_DEFINITION,
     "profile_assignments": {
         # Required: create and verify this package before training.

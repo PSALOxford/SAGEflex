@@ -20,6 +20,25 @@ from sageflex.envs.device_catalog import build_profile_requirements
 ROOT = Path(__file__).resolve().parents[3]
 
 
+def test_installed_init_data_discovers_checkout_from_working_directory(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from sageflex.data import profile_manifest
+
+    checkout = tmp_path / "checkout"
+    (checkout / "src" / "sageflex").mkdir(parents=True)
+    (checkout / "pyproject.toml").write_text("[project]\nname = 'sageflex'\n")
+    monkeypatch.chdir(checkout)
+    # A wheel's module lives outside the checkout, unlike an editable install.
+    monkeypatch.setattr(profile_manifest, "__file__", str(tmp_path / "site-packages/sageflex/data/profile_manifest.py"))
+    answers = iter(("profiles", "24", "15", "2", "no"))
+    destination = initialise_data_package(
+        input_fn=lambda _: next(answers), print_fn=lambda _: None,
+    )
+    assert destination == checkout / "data" / "profiles"
+    assert (destination / "data-plan.json").is_file()
+
+
 def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
     destination = tmp_path / "profiles"
     answers = iter(

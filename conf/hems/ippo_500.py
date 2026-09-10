@@ -4,8 +4,8 @@ from ippo import config as base_config
 
 
 config = {
-    "data_path": "hems",
     **base_config,
+    "data_path": "hems",
     "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {

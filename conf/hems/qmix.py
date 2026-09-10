@@ -1,4 +1,4 @@
-"""Complete 500-update feed-forward QMIX experiment for discrete HEMS."""
+"""Complete 1000-update feed-forward QMIX experiment for discrete HEMS."""
 
 from sageflex.algorithms.qmix import QMIX_DEFINITION
 from sageflex.envs import HEMS
@@ -61,7 +61,7 @@ config = dict(
     # Rollout, replay, and Bellman updates ---------------------------------
     learning_rate=3e-4,
     max_gradient_norm=0.5,
-    # One-step TD needs a shorter effective horizon than trajectory-based PPO.
+    # Discount per environment step; n_step below sets the TD return length.
     gamma=0.99,
     num_parallel_envs=128,
     steps_per_environment_per_update=96,

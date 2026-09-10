@@ -5,8 +5,8 @@ from qmix_smoke import config as qmix_config
 
 
 config = {
-    "data_path": "hems",
     **qmix_config,
+    "data_path": "hems",
     "algorithm": PRDL_QMIX_DEFINITION,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {

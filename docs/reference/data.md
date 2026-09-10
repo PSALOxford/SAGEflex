@@ -5,6 +5,12 @@ only after `sageflex init-data` has written its plan and `sageflex verify-data`
 has written a certificate for the current bytes and schemas. There is no
 implicit runtime profile directory.
 
+`verify-data --config` uses the config to discover component schemas. Its
+certificate proves package content/schema validity, not compatibility with
+every experiment: training additionally checks `dt`, horizon boundaries and
+assignment capacity. For example, a valid 15-minute package is not compatible
+with `dt=0.5`, and one tariff trajectory cannot serve two `unique` agents.
+
 ## Package layout
 
 ```text

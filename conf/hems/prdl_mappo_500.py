@@ -5,8 +5,8 @@ from mappo_500 import config as mappo_config
 
 
 config = {
-    "data_path": "hems",
     **mappo_config,
+    "data_path": "hems",
     "algorithm": PRDL_MAPPO_DEFINITION,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {

@@ -8,7 +8,10 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
+import shlex
+import subprocess
 from typing import TYPE_CHECKING, Any, Callable
 
 import numpy as np
@@ -880,17 +883,27 @@ def initialise_data_package(
         json.dumps(plan, indent=2) + "\n",
         encoding="utf-8",
     )
+    verification_args = ["sageflex", "verify-data", str(destination)]
+    config_source_path = getattr(config, "config_source_path", None)
+    if config_source_path is not None:
+        verification_args.extend(["--config", str(config_source_path)])
+    verification_command = (
+        subprocess.list2cmdline(verification_args)
+        if os.name == "nt" else shlex.join(verification_args)
+    )
     (destination / "README.md").write_text(
-        _package_instructions(destination, manifest, plan, data_groups),
+        _package_instructions(
+            destination, manifest, plan, data_groups, verification_command,
+        ),
         encoding="utf-8",
     )
     if terminal_ui is not None:
-        terminal_ui.package_summary(destination, plan)
+        terminal_ui.package_summary(destination, plan, verification_command)
     else:
         print_fn(f"\nCreated data package: {destination}")
         print_fn(f"Read: {destination / 'README.md'}")
         print_fn("Fill every custom CSV template, then run:")
-        print_fn(f"  sageflex verify-data {destination}")
+        print_fn(f"  {verification_command}")
     return destination
 
 
@@ -899,6 +912,7 @@ def _package_instructions(
     manifest: dict[str, Any],
     plan: dict[str, Any],
     data_groups: dict[str, ProfileDataGroup],
+    verification_command: str,
 ) -> str:
     lines = [
         f"# Data requirements for {destination.name}",
@@ -930,7 +944,7 @@ def _package_instructions(
             "",
             "## Verify and use",
             "",
-            f"```console\nsageflex verify-data {destination}\n```",
+            f"```console\n{verification_command}\n```",
             "",
             "After verification, put this package's subpath in top-level "
             "`data_path` and choose `shared`, `unique`, or "
@@ -1236,6 +1250,10 @@ def verify_data_package(
             )
         if write_certificate:
             print_fn(f"Certificate: {certificate_path}")
+    print_fn(
+        "Scope: package contents and component schemas passed. "
+        "Training also checks dt, episode duration, and assignment capacity."
+    )
     return certificate
 def require_verified_data(
     dataset_path: str | Path,

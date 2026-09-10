@@ -4,8 +4,8 @@ from qmix import config as full_config
 
 
 config = {
-    "data_path": "hems",
     **full_config,
+    "data_path": "hems",
     "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {

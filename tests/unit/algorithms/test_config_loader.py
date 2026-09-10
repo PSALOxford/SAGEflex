@@ -84,6 +84,24 @@ def test_data_path_is_only_a_repository_data_subpath():
             _populate_dataclass(IPPOTrainingConfig, raw)
 
 
+def test_inherited_example_configs_honor_their_explicit_data_path(tmp_path):
+    import shutil
+
+    source = Path(__file__).resolve().parents[3] / "conf" / "hems"
+    copies = tmp_path / "hems"
+    shutil.copytree(source, copies)
+    for name in (
+        "ippo_500", "mappo_500", "mappo_smoke", "qmix_smoke",
+        "prdl_ippo_500", "prdl_mappo_500", "prdl_mappo_smoke",
+        "prdl_qmix", "prdl_qmix_smoke",
+    ):
+        config_path = copies / f"{name}.py"
+        config_path.write_text(config_path.read_text().replace(
+            '"data_path": "hems"', '"data_path": "research-data"', 1,
+        ))
+        assert load_config(str(config_path)).data_path == "research-data", name
+
+
 def test_hard_constraint_mode_rejects_fixed_penalties():
     hard = _valid_raw_config(PRDL_IPPO_DEFINITION)
     hard["constraint_penalties"] = {"soc_step": 1.0}

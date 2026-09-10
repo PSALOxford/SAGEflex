@@ -1,12 +1,12 @@
-"""Complete 500-update primal-dual QMIX experiment for discrete HEMS."""
+"""Complete 1000-update primal-dual QMIX experiment for discrete HEMS."""
 
 from sageflex.algorithms.qmix import PRDL_QMIX_DEFINITION
 from qmix import config as qmix_config
 
 
 config = {
-    "data_path": "hems",
     **qmix_config,
+    "data_path": "hems",
     "algorithm": PRDL_QMIX_DEFINITION,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {
