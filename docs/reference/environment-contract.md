@@ -59,6 +59,12 @@ physical domain and ordered by `physical_state_fields`.
 | `first`, `terminated`, `truncated` | bool scalar | Boundary flags |
 | `discount` | float32 scalar | `0` after termination or truncation, else `1` |
 
+`observe_global(state, observations)` supplies the centralized input at reset
+and after each transition. Its fixed width `S` is independent of the local
+observation widths. The default concatenates locals in agent order; a custom
+implementation may expose current critic-only state without changing actor
+inputs. See [the authoring examples](../custom-environment.md#centralized-information).
+
 Device ownership does not by itself make a constraint applicable at every
 step. A `ConstraintSpec(terminal=True)` contributes a checking opportunity
 only on the final horizon transition; a step constraint contributes at each
@@ -76,10 +82,18 @@ Violations are non-negative. Solver failure is not a learning constraint: it
 remains visible through `SolverStatus`, termination, telemetry, and evaluation
 KPIs, while affected voltage or line constraints become inapplicable.
 
+Network output contributes a subset of the declared global constraints.
+The environment's `constraints()` adds task-level terms, and its final output
+must match the complete declared names, scalar shapes, dtypes, and masks.
+An action-budget constraint does not need a placeholder in the network output.
+
 ## Actions
 
 `env.action_spec()` is authoritative. Standard continuous leaves are flat
-`float32 (U_agent,)` arrays in `[-1, 1]`. Standard discrete leaves are flat
+`float32 (U_agent,)` arrays with nominal Box bounds `[-1, 1]`. Continuous
+IPPO/MAPPO use an unsquashed Gaussian: sampled commands can exceed those bounds.
+Devices clip/decode execution commands to their nameplate limits; scientific
+hooks still receive the original policy commands. Standard discrete leaves are flat
 `int32 (U_agent,)` categorical indices in `[0, discrete_action_bins)`. Components are
 concatenated in configured device order. Device execution uses exact
 `(N_group, action_dim)` batches; built-in controllable devices currently have

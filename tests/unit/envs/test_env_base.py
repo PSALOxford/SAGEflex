@@ -1495,6 +1495,50 @@ def test_step_increments_time():
     assert int(next_state.t) == 1
 
 
+def test_public_central_state_and_task_constraint_without_network_placeholders():
+    class ResearchHEMS(HEMS):
+        def build_network(self, **kwargs):
+            super().build_network(**kwargs)
+            self.global_constraint_names = [*self.global_constraint_names, "effort"]
+            self.global_constraint_raw_names = {**self.global_constraint_raw_names, "effort": "effort_squared"}
+
+        def initial_user_state(self, key, state):
+            return {"central_signal": jnp.float32(12.0)}
+
+        def update_user_state(self, key, previous_state, actions, provisional_next_state):
+            return {"central_signal": previous_state.user_state["central_signal"] + 1}
+
+        def observe_global(self, state, observations):
+            return jnp.concatenate((super().observe_global(state, observations), state.user_state["central_signal"][None]))
+
+        def constraints(self, previous_state, actions, device_step, agent_metrics, network_output, next_state):
+            constraints = super().constraints(previous_state, actions, device_step, agent_metrics, network_output, next_state)
+            margin = sum(jnp.sum(command ** 2) for command in actions.values()) - 0.5
+            violation = jax.nn.relu(margin)
+            return constraints.replace(
+                normalised_global_violations={**constraints.normalised_global_violations, "effort": violation},
+                raw_global_violations={**constraints.raw_global_violations, "effort_squared": violation},
+                normalised_global_margins={**constraints.normalised_global_margins, "effort": margin},
+                raw_global_margins={**constraints.raw_global_margins, "effort_squared": margin},
+                global_applicability={**constraints.global_applicability, "effort": jnp.asarray(True)},
+            )
+
+    configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
+    env = ResearchHEMS(agent_configs=configs, dt=1.0, environment_parameters=_params(), episode_provider=_provider_for(configs))
+    validate_env(env)
+    state, initial = _reset_env(env, jax.random.PRNGKey(0))
+    assert env.time_step_spec().global_observation.shape == (OBS_DIM_PER_DEVICE + 1,)
+    assert float(initial.global_observation[-1]) == 12.0
+    actions = {"home_0": jnp.ones((1,), dtype=jnp.float32)}
+    _, following = _step(env, jax.random.PRNGKey(1), state, actions)
+    assert float(following.global_observation[-1]) == 13.0
+    assert float(following.constraints.normalised_global_violations["effort"]) == 0.5
+    alternate_state = state.replace(user_state={"central_signal": jnp.float32(77.0)})
+    _, alternate = _step(env, jax.random.PRNGKey(1), alternate_state, actions)
+    np.testing.assert_array_equal(following.observations["home_0"], alternate.observations["home_0"])
+    assert float(alternate.global_observation[-1]) == 78.0
+
+
 def test_rollout_collects_public_transition_outputs_without_jit():
     env = _two_agent_battery_env()
 

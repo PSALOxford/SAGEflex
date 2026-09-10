@@ -13,6 +13,7 @@ Override only the scientific method that changes:
 | extra fixed-shape state | `State`, `build_state`, `initial_user_state`, `update_user_state` |
 | action leaf or mapping | `define_action_spaces`, `apply_actions` |
 | information available to agents | `observe` |
+| centralized critic-only information | `observe_global(state, observations)` |
 | physical/network cost | `costs` |
 | named violation or margin | `constraints` |
 | learning objective | `rewards` |

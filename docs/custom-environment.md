@@ -385,6 +385,73 @@ have exactly the configured agent keys, and every value must be a rank-one
 `float32` array. The typed-device path maps actions to one flat `float32 (K,)`
 component vector, where `K` is the sum of controllable-device action dimensions.
 
+### Centralized information
+
+Override `observe_global(state, observations)` for a centralized learner's input.
+It runs on the initialized state at reset and the completed state after each
+transition. Return a fixed-width `float32 (S,)` vector; `S` need not equal the
+sum of local observation widths. Actors still receive only `observe()` outputs.
+For example, a critic can read the full current physical state:
+
+```python
+import jax.numpy as jnp
+from sageflex.envs import HEMS
+
+class CentralHEMS(HEMS):
+    def observe_global(self, state, observations):
+        return jnp.concatenate((
+            state.soc, state.indoor_temp, state.previous_generator_power,
+            state.substation_power[None],
+        ))
+```
+
+Select `environment=CentralHEMS` and, for MAPPO,
+`critic_input_mode="global_state_plus_local"`. The default implementation
+concatenates local observations; the alternative `joint_obs_plus_local` mode
+continues to use locals regardless of this hook. Do not expose future profiles
+as current state unless that information is genuinely available to the policy.
+
+### Task-level global constraints
+
+Declare the additional name at construction, then write its formula in
+`constraints()`. Network output need only contain network-owned constraints;
+the final environment output must contain all declared task and network names.
+This example limits the squared magnitude of the original policy commands:
+
+```python
+import jax
+import jax.numpy as jnp
+from sageflex.envs import HEMS
+
+class CommandBudgetHEMS(HEMS):
+    def build_network(self, **kwargs):
+        super().build_network(**kwargs)
+        self.global_constraint_names = [*self.global_constraint_names, "command_budget"]
+        self.global_constraint_raw_names = {
+            **self.global_constraint_raw_names, "command_budget": "command_budget_squared",
+        }
+
+    def constraints(self, previous_state, actions, device_step, agent_metrics, network_output, next_state):
+        constraints = super().constraints(
+            previous_state, actions, device_step, agent_metrics, network_output, next_state,
+        )
+        margin = sum(jnp.sum(command ** 2) for command in actions.values()) - 0.5
+        violation = jax.nn.relu(margin)
+        return constraints.replace(
+            normalised_global_violations={**constraints.normalised_global_violations, "command_budget": violation},
+            raw_global_violations={**constraints.raw_global_violations, "command_budget_squared": violation},
+            normalised_global_margins={**constraints.normalised_global_margins, "command_budget": margin},
+            raw_global_margins={**constraints.raw_global_margins, "command_budget_squared": margin},
+            global_applicability={**constraints.global_applicability, "command_budget": jnp.asarray(True)},
+        )
+```
+
+Save the class at module scope, import it in your normal experiment config,
+and select `environment=CommandBudgetHEMS`. For fixed-penalty algorithms, add
+`"command_budget": 2.0` to `constraint_penalties`; choose the weight for your
+research objective. Here raw and normalized magnitudes are identical because
+the budget is dimensionless. No `interpret_network_step()` override is needed.
+
 ### Agent/device mapping toolkit
 
 Every built-in shell exposes one immutable `env.mapping`. It derives all
@@ -757,6 +824,14 @@ A controllable block additionally implements:
 `decode_action(...)` is an optional device-local helper, not a coordinator
 hook. The environment validates the vmapped step leaves as float32
 `(N_batch,)` before scattering them into the global buffers.
+
+Continuous IPPO/MAPPO send **raw Gaussian commands**, which may exceed the
+nominal `[-1, 1]` Box. A custom device must bound its execution input locally,
+for example `command = jnp.clip(raw_action, -1.0, 1.0)` before converting it to
+power. Do not replace the original policy actions seen by `costs`, `constraints`,
+`rewards`, or user-state hooks. This nameplate decoding applies regardless of
+`device_safe_clipping`; that separate option adjusts feasible device state
+transitions (such as SOC or ramp limits) and does not enforce network limits.
 
 For each exact device batch, the coordinator passes actions with shape
 `(N_batch, action_dim)`. `jax.vmap` gives each block one `(action_dim,)` row.

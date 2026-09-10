@@ -234,6 +234,20 @@ class GridEnv(SAGEflexBase):
         grouped = self._build_agent_obs(observations)
         return {agent: grouped[index] for index, agent in enumerate(self.agents)}
 
+    def observe_global(
+        self,
+        state: EnvState,
+        observations: dict[str, chex.Array],
+    ) -> chex.Array:
+        """Return float32 ``(S,)`` central information, independently of local widths.
+
+        The default concatenates local observations in agent order. Override
+        this method to expose critic-only state without changing actor inputs.
+        ``S`` must remain fixed across reset and every transition.
+        """
+        del state
+        return jnp.concatenate(tuple(observations[agent] for agent in self.agents))
+
     # 4. Network physics -----------------------------------------------------
     def build_network(
         self,

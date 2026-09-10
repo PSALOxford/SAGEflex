@@ -101,7 +101,7 @@ The following are the supported entry points in the current source tree:
   each target to one source ID once for the complete run.
 - `GridEnv` as the readable grid-control formulation over `SAGEflexBase`
   execution tools. Its public pre-1.0 authoring surface is `State`/
-  `build_state`, `define_action_spaces`/`apply_actions`, `observe`, `costs`,
+  `build_state`, `define_action_spaces`/`apply_actions`, `observe`, `observe_global`, `costs`,
   `constraints`, `rewards`, `transition`, and the build-time class method
   `network_profile_requirements`. `HEMS`, `DistNetEnv`, and
   `TransDistNetEnv` are sibling `GridEnv` subclasses that provide their own

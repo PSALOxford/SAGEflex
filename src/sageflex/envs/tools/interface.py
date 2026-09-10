@@ -233,7 +233,7 @@ def _validate_output_specs(
     _require_array_spec(
         time_step_specs.global_observation,
         "time_step_spec.global_observation",
-        shape=(sum(spec.shape[0] for spec in observation_specs.values()),),
+        ndim=1,
         dtype=np.float32,
     )
     reward_specs = _require_agent_specs(

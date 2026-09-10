@@ -27,7 +27,9 @@ not a hard guarantee.
 `global_observation` as the concatenated local observations, so these two modes
 provide the **same central information**. Selecting the second mode alone does
 not add privileged physical state. A custom environment may expose a different
-central observation through its documented observation boundary.
+central observation by overriding `observe_global(state, observations)`.
+Its fixed float32 vector width is independent of the sum of local widths;
+MAPPO uses that declared width when building the centralized critic.
 
 ## GradMA
 

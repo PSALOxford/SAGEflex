@@ -155,6 +155,15 @@ class SAGEflexBase(EnvironmentBuilder):
             "A concrete SAGEflexBase subclass must implement observe()."
         )
 
+    def observe_global(
+        self,
+        state: EnvState,
+        observations: dict[str, chex.Array],
+    ) -> chex.Array:
+        """Default central information is the local observations in agent order."""
+        del state
+        return jnp.concatenate(tuple(observations[agent] for agent in self.agents))
+
     def costs(
         self,
         previous_state: EnvState,
@@ -962,37 +971,33 @@ class SAGEflexBase(EnvironmentBuilder):
             "network voltage_observation",
             (self.num_devices,),
         )
-        if set(network_output.normalised_constraints) != set(
-            self.global_constraint_names
-        ):
+        network_constraint_names = set(network_output.normalised_constraints)
+        if not network_constraint_names <= set(self.global_constraint_names):
             raise ValueError(
-                "Network normalised constraints must match "
-                f"{tuple(self.global_constraint_names)} exactly."
+                "Network constraints must be declared in global_constraint_names."
             )
-        expected_raw_names = set(self.global_constraint_raw_names.values())
+        expected_raw_names = {
+            self.global_constraint_raw_names[name] for name in network_constraint_names
+        }
         if set(network_output.raw_constraints) != expected_raw_names:
             raise ValueError(
                 "Network raw constraints must match "
                 f"{tuple(sorted(expected_raw_names))} exactly."
             )
-        if set(network_output.normalised_constraint_margins) != set(
-            self.global_constraint_names
-        ):
+        if set(network_output.normalised_constraint_margins) != network_constraint_names:
             raise ValueError(
                 "Network normalised constraint margins must match "
-                f"{tuple(self.global_constraint_names)} exactly."
+                f"{tuple(sorted(network_constraint_names))} exactly."
             )
         if set(network_output.raw_constraint_margins) != expected_raw_names:
             raise ValueError(
                 "Network raw constraint margins must match "
                 f"{tuple(sorted(expected_raw_names))} exactly."
             )
-        if set(network_output.constraint_applicability) != set(
-            self.global_constraint_names
-        ):
+        if set(network_output.constraint_applicability) != network_constraint_names:
             raise ValueError(
                 "Network constraint applicability must match "
-                f"{tuple(self.global_constraint_names)} exactly."
+                f"{tuple(sorted(network_constraint_names))} exactly."
             )
         for name, value in network_output.normalised_constraints.items():
             self._require_float32_shape(value, name, ())
@@ -1136,13 +1141,21 @@ class SAGEflexBase(EnvironmentBuilder):
         for name, value in values.global_applicability.items():
             self._require_bool_shape(value, name, ())
 
-    def _global_observation(
-        self, observations: dict[str, chex.Array]
-    ) -> jnp.ndarray:
-        """Concatenate local observations once in configured agent order."""
-        return jnp.concatenate(
-            tuple(observations[agent] for agent in self.agents), axis=0
-        )
+    def _validated_global_observation(
+        self, state: EnvState, observations: dict[str, chex.Array]
+    ) -> chex.Array:
+        """Check the author's central input, using reset to establish its width."""
+        central_observation = self.observe_global(state, observations)
+        dtype, shape = self._array_metadata(central_observation, "global observation")
+        if dtype != jnp.float32 or len(shape) != 1:
+            raise ValueError("Global observation must be a rank-one float32 array.")
+        if self._protocol_specs is not None:
+            expected_shape = self._protocol_specs[2].global_observation.shape
+            if shape != expected_shape:
+                raise ValueError(
+                    f"Global observation shape must remain {expected_shape}; got {shape}."
+                )
+        return central_observation
 
     def _build_next_state(
         self,
@@ -1237,8 +1250,8 @@ class SAGEflexBase(EnvironmentBuilder):
         ended = jnp.logical_or(transition.terminated, truncated)
         time_step = TimeStep(
             observations=transition.observations,
-            global_observation=self._global_observation(
-                transition.observations
+            global_observation=self._validated_global_observation(
+                transition.next_state, transition.observations
             ),
             rewards=transition.rewards,
             first=jnp.asarray(False, dtype=jnp.bool_),
@@ -1428,7 +1441,7 @@ class SAGEflexBase(EnvironmentBuilder):
         agent_zeros = jnp.zeros((self.num_agents,), dtype=jnp.float32)
         time_step = TimeStep(
             observations=observations,
-            global_observation=self._global_observation(observations),
+            global_observation=self._validated_global_observation(state, observations),
             rewards={
                 agent: agent_zeros[agent_index]
                 for agent_index, agent in enumerate(self.agents)
