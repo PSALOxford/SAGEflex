@@ -160,6 +160,10 @@ def _prepare_evaluation_shell(
     monkeypatch.setattr(evaluation, "load_config", lambda path: config)
     monkeypatch.setattr(evaluation, "build_experiment", experiment)
     monkeypatch.setattr(evaluation, "_verify_run_compatibility", lambda *args: None)
+    monkeypatch.setattr(
+        evaluation, "capture_runtime_provenance",
+        lambda: {"jax": {"backend": "cpu"}},
+    )
     def load_policy_artifact(path, **kwargs):
         del kwargs
         artifact_bytes = Path(path).read_bytes()
@@ -436,13 +440,29 @@ def test_policy_change_during_rollout_prevents_publication(
     assert not tracker.finished
 
 
-def test_immutable_report_rejects_changed_result_for_same_protocol(
+@pytest.mark.parametrize("change", ["numerical_result", "runtime"])
+def test_evaluation_preserves_distinct_executions_of_the_same_protocol(
     tmp_path,
     monkeypatch,
+    change,
 ) -> None:
     run_directory, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
     evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
-    current_result[0].aggregate.economic_cost_mean = 2.0
+    original_report = json.loads((run_directory / "evaluation.json").read_text())
+    original_path = run_directory / "evaluations" / f"{original_report['evaluation_id']}.json"
+    original_bytes = original_path.read_bytes()
+    if change == "numerical_result":
+        current_result[0].aggregate.economic_cost_mean += 1e-6
+    else:
+        monkeypatch.setattr(
+            evaluation, "capture_runtime_provenance",
+            lambda: {"jax": {"backend": "gpu"}},
+        )
 
-    with pytest.raises(ValueError, match="immutable evaluation report differs"):
-        evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
+    new_report = json.loads((run_directory / "evaluation.json").read_text())
+    assert new_report["protocol_id"] == original_report["protocol_id"]
+    assert new_report["evaluation_id"] != original_report["evaluation_id"]
+    assert original_path.read_bytes() == original_bytes
+    assert len(list((run_directory / "evaluations").glob("*.json"))) == 2
+    assert len(read_metrics(run_directory / "metrics.jsonl")) == 2

@@ -781,6 +781,30 @@ def test_source_capture_supports_an_installed_package(monkeypatch):
     assert local_sources == {}
 
 
+def test_execution_identity_uses_source_content_not_git_or_install_location():
+    checkout = replace(_source(), package_tree_sha256="1" * 64)
+    wheel = replace(
+        checkout, kind="installed_package", commit=None,
+        package_version="0.1.0", package_digest="1" * 64,
+    )
+    changed_docs = replace(
+        checkout, commit="b" * 40, dirty=True, tracked_patch_sha256="2" * 64,
+    )
+
+    def identity(source):
+        return build_run_identity(
+            "ippo", {"name": "hems"}, {"agents": 1}, _normalization(),
+            {"seed": 1}, _dataset(), source,
+        )
+
+    assert identity(checkout) == identity(wheel) == identity(changed_docs)
+    assert checkout.to_document() != wheel.to_document()
+    assert identity(checkout) != identity(replace(checkout, package_tree_sha256="3" * 64))
+    assert identity(checkout) != identity(replace(checkout, captured_files={"config.py": "4" * 64}))
+    # Existing bundles still verify against the exact provenance they saved.
+    assert identity(_source()).source_fingerprint == fingerprint_json(_source().to_document())
+
+
 def test_source_capture_rejects_an_untracked_wheel_inside_a_git_repo(
     monkeypatch,
 ):

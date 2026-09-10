@@ -19,6 +19,7 @@ import numpy as np
 
 from sageflex.algorithms.api import Learner, MetricsToTrack, TrainingResult
 from sageflex.data.providers import EpisodeBatchIterator
+from sageflex.data.profile_source import format_data_assignments
 from sageflex.utils.config_loader import load_config
 
 from .artifacts import (
@@ -54,6 +55,7 @@ from .provenance import (
     resolved_config_document,
     collect_runtime_callables,
     shape_document,
+    to_json_value,
 )
 from .runtime import ExperimentRuntime, build_experiment
 from .tracking import (
@@ -150,7 +152,10 @@ def _run_training_with_verified_config(
     ) as runtime:
         learner = runtime.learner
         assert learner is not None
-        print(runtime.episode_provider.assignment_summary)
+        print(format_data_assignments(
+            runtime.episode_provider.data_assignments, max_targets=5,
+        ))
+        print("Full data assignments: run metadata.json → details.data_assignments")
         print(
             "Episode data: Grain | "
             f"cache={'hit' if runtime.episode_provider.profile_cache_hit else 'built'} | "
@@ -1350,6 +1355,7 @@ def _create_bundle(
                 "profile_cache_hit": runtime.episode_provider.profile_cache_hit,
                 "data_storage": runtime.episode_provider.data_storage,
                 "source_config_path": source_config_path,
+                "data_assignments": to_json_value(runtime.episode_provider.data_assignments),
             },
             config_text=config_text,
             tracked_source_patch=documents.source_patch,

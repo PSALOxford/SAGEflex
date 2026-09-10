@@ -10,8 +10,8 @@ import numpy as np
 
 from sageflex.experiments.artifacts import (
     MetricRecord,
+    evaluation_report_fingerprint,
     file_sha256,
-    fingerprint_json,
     read_metrics,
     resolve_run_artifact,
 )
@@ -202,7 +202,7 @@ def plot_run_costs(
     run_directory: str | Path,
     save_path: str | Path | None = None,
 ) -> Path:
-    """Plot costs and constraints from a validation-selected run bundle."""
+    """Plot validation selection and the latest test evaluation of a run."""
     run_path = Path(run_directory)
     output_path = (
         run_path / "learning.png" if save_path is None else Path(save_path)
@@ -234,6 +234,15 @@ def plot_run_costs(
             "economic_cost_mean."
         )
     selected_step = selection["step"]
+    latest_report = json.loads(
+        (run_path / "evaluation.json").read_text(encoding="utf-8")
+    )
+    # Do not average different protocols/backends or count a repeated seed twice.
+    records = tuple(
+        record for record in records
+        if record.split != "test"
+        or record.evaluation_id == latest_report["evaluation_id"]
+    )
     evaluation = _evaluation_cost_series(records, selected_step)
     if not np.isclose(
         selection["economic_cost_mean"], evaluation.selected_cost
@@ -313,7 +322,7 @@ def plot_run_costs(
         if (
             report.get("evaluation_id") != evaluation_id
             or not isinstance(protocol, dict)
-            or fingerprint_json(protocol) != evaluation_id
+            or evaluation_report_fingerprint(report) != evaluation_id
             or protocol.get("selected_policy") != selection["policy"]
             or protocol.get("selected_policy_sha256") != selected_policy_sha256
         ):

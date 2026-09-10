@@ -585,7 +585,9 @@ def validate_scaled_profile_maxima(
             )
 
 
-def format_data_assignments(assignments: list[DataAssignment]) -> str:
+def format_data_assignments(
+    assignments: list[DataAssignment], *, max_targets: int | None = None,
+) -> str:
     """Format static agent, device, and network source mappings."""
     lines: list[str] = []
     agent_assignments = [
@@ -598,10 +600,12 @@ def format_data_assignments(assignments: list[DataAssignment]) -> str:
         f"agent data: {first_agent['path']} "
         f"[{first_agent['assignment_mode']}]"
     )
-    for assignment in agent_assignments:
+    for assignment in agent_assignments[:max_targets]:
         lines.append(
             f"  {assignment['agent_name']} -> {assignment['source_id']}"
         )
+    if max_targets is not None and len(agent_assignments) > max_targets:
+        lines.append(f"  ... {len(agent_assignments) - max_targets} more agent targets")
 
     device_group_order = dict.fromkeys(
         str(assignment["device_type"])
@@ -619,11 +623,13 @@ def format_data_assignments(assignments: list[DataAssignment]) -> str:
             f"{group_name} data: {first['path']} "
             f"[{first['assignment_mode']}]"
         )
-        for assignment in group_assignments:
+        for assignment in group_assignments[:max_targets]:
             lines.append(
                 f"  {assignment['agent_name']}/{assignment['device_name']} "
                 f"-> {assignment['source_id']}"
             )
+        if max_targets is not None and len(group_assignments) > max_targets:
+            lines.append(f"  ... {len(group_assignments) - max_targets} more device targets")
 
     network_group_order = dict.fromkeys(
         str(assignment["profile_group"])
@@ -641,10 +647,12 @@ def format_data_assignments(assignments: list[DataAssignment]) -> str:
             f"{group_name} data: {first['path']} "
             f"[{first['assignment_mode']}]"
         )
-        for assignment in network_assignments:
+        for assignment in network_assignments[:max_targets]:
             lines.append(
                 f"  {assignment['network_target_name']} -> "
                 f"{assignment['source_id']}"
             )
+        if max_targets is not None and len(network_assignments) > max_targets:
+            lines.append(f"  ... {len(network_assignments) - max_targets} more network targets")
 
     return "\n".join(lines)

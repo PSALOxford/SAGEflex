@@ -3,7 +3,9 @@
 import hashlib
 import json
 from pathlib import Path
+from unittest.mock import patch
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
@@ -154,12 +156,21 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
     (tmp_path / "evaluations" / f"{evaluation_id}.json").write_text(
         json.dumps(
             {
+                "schema_version": "1.0.0",
                 "evaluation_id": evaluation_id,
                 "protocol": protocol,
             }
         ),
         encoding="utf-8",
     )
+    (tmp_path / "evaluation.json").write_text(
+        (tmp_path / "evaluations" / f"{evaluation_id}.json").read_text(),
+        encoding="utf-8",
+    )
+    # Another execution must not give a repeated seed extra weight in the plot.
+    earlier_test = _record("evaluation", "test", 20, 99.0, evaluation_id="b" * 64)
+    earlier_test.metrics["agent/soc_step/frequency"] = 1.0
+    append_metric(metrics_path, earlier_test)
     (tmp_path / "metadata.json").write_text(
         json.dumps(
             {
@@ -172,7 +183,13 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    output_path = plot_run_costs(tmp_path)
+    with patch("sageflex.viz.training.plt.close", wraps=plt.close) as close_figure:
+        output_path = plot_run_costs(tmp_path)
+    figure = close_figure.call_args.args[0]
+    test_cost_points = figure.axes[2].collections[-1].get_offsets()
+    np.testing.assert_allclose(test_cost_points[:, 1], [5.7])
+    test_constraint_bars = figure.axes[3].containers[1]
+    np.testing.assert_allclose([bar.get_height() for bar in test_constraint_bars], [0.25, 0.0])
 
     assert output_path == tmp_path / "learning.png"
     assert output_path.is_file()
@@ -252,10 +269,15 @@ def test_plot_run_costs_rejects_unbound_test_evidence(
     (tmp_path / "evaluations" / f"{evaluation_id}.json").write_text(
         json.dumps(
             {
+                "schema_version": "1.0.0",
                 "evaluation_id": evaluation_id,
                 "protocol": protocol,
             }
         ),
+        encoding="utf-8",
+    )
+    (tmp_path / "evaluation.json").write_text(
+        (tmp_path / "evaluations" / f"{evaluation_id}.json").read_text(),
         encoding="utf-8",
     )
 

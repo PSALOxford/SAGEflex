@@ -47,6 +47,7 @@
             { "type": "null" }
           ]
         },
+        "package_tree_sha256": { "$ref": "#/$defs/sha256" },
         "dirty": { "type": "boolean" },
         "tracked_patch_sha256": {
           "oneOf": [

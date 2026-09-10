@@ -1,5 +1,34 @@
 # Compatibility and maturity
 
+## Execution source versus provenance
+
+New runs compare package contents and captured local code, not Git history or
+installation paths. Editing notes/docs outside the package does not invalidate
+them, and identical editable/wheel contents can evaluate the same policy.
+Complete Git commit/patch provenance remains in `source.json`/`source.patch`.
+Changed package or captured extension bytes still fail compatibility checks;
+this is not permission to evaluate a different scientific model silently.
+
+Runs whose source document lacks `package_tree_sha256` use the legacy exact-source
+identity and require their recorded software. Their missing content evidence
+is not reconstructed by guessing or rewriting old artifacts. Numerical results
+can still differ across hardware with compatible source.
+
+## User-audit corrections
+
+Terminal device constraint frequencies now count final-transition checks, not
+all timesteps. Earlier `soc_end`/`temp_end` frequencies were diluted by episode
+length; accumulated violations, rewards, and device dynamics are unchanged.
+Keep this metric-definition change explicit when comparing old and new runs.
+
+Evaluation report `1.1.0` separates `protocol_id` from the runtime-and-result
+content-addressed `evaluation_id`. Existing `1.0.0` reports remain readable;
+the normal source-compatibility rules still apply to replay or evaluation.
+New CPU/GPU evaluations retain their own runtime metadata and numerical
+results rather than requiring bitwise equality with an older report.
+
+## Current interfaces
+
 SAGEflex is **pre-1.0 research software**. The CLI workflow, top-level Python
 functions, environment reset/step protocol, verified data contract, stable
 network boundary, and versioned run artifacts are public. Algorithm extension

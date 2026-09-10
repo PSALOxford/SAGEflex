@@ -14,14 +14,17 @@ from .artifacts import (
     MetricRecord,
     RunBundle,
     build_run_identity,
+    capture_runtime_provenance,
     capture_source_provenance,
     environment_metadata_document,
+    evaluation_report_fingerprint,
     file_sha256,
     fingerprint_json,
     load_policy_artifact,
     replace_evaluation_metrics,
     resolve_run_artifact,
     write_json_document,
+    without_wall_times,
 )
 from .evaluator import EvaluationResult, aggregate_metrics, evaluate_policy
 from .provenance import (
@@ -135,6 +138,7 @@ def run_evaluation(
                 constraint_mode=config.constraint_mode,
                 constraint_penalties=config.constraint_penalties,
             )
+            evaluation_runtime = capture_runtime_provenance()
     except BaseException as error:
         _record_evaluation_failure(bundle, failure_stage, error)
         raise
@@ -155,23 +159,25 @@ def run_evaluation(
             ),
             selected_policy_sha256=selected_policy_sha256,
         )
-        evaluation_id = fingerprint_json(protocol)
-        report_relative_path = f"evaluations/{evaluation_id}.json"
         report = to_json_value(evaluation, path="evaluation")
         assert isinstance(report, dict)
-        report["schema_version"] = "1.0.0"
-        report["evaluation_id"] = evaluation_id
+        report["schema_version"] = "1.1.0"
         report["protocol"] = protocol
+        report["protocol_id"] = fingerprint_json(protocol)
+        report["runtime"] = evaluation_runtime
         report["run_identity"] = bundle.identity.to_document()
+        evaluation_id = evaluation_report_fingerprint(report)
+        report["evaluation_id"] = evaluation_id
+        report_relative_path = f"evaluations/{evaluation_id}.json"
         immutable_report = bundle.path / report_relative_path
         if immutable_report.is_file():
             existing_report = json.loads(
                 immutable_report.read_text(encoding="utf-8")
             )
-            if _without_wall_times(existing_report) != _without_wall_times(report):
+            if without_wall_times(existing_report) != without_wall_times(report):
                 raise ValueError(
-                    "Existing immutable evaluation report differs for the "
-                    "same protocol identity."
+                    "Existing immutable evaluation report differs from its "
+                    "content identity."
                 )
             report = existing_report
     except BaseException as error:
@@ -240,7 +246,7 @@ def run_evaluation(
         if not immutable_report.is_file():
             write_json_document(immutable_report, report)
         # This explicit latest copy preserves the convenient stable path while
-        # every protocol-specific report remains immutable and addressable.
+        # every execution-specific report remains immutable and addressable.
         write_json_document(bundle.path / "evaluation.json", report)
 
         failure_stage = "tracking_report"
@@ -341,19 +347,6 @@ def _evaluation_protocol(
     }
 
 
-def _without_wall_times(value: Any) -> Any:
-    """Remove operational timing leaves before immutable-result comparison."""
-    if isinstance(value, dict):
-        return {
-            name: _without_wall_times(item)
-            for name, item in value.items()
-            if name != "wall_time_seconds"
-        }
-    if isinstance(value, list):
-        return [_without_wall_times(item) for item in value]
-    return value
-
-
 def _verify_run_compatibility(
     bundle: RunBundle,
     runtime: ExperimentRuntime,
@@ -396,8 +389,22 @@ def _verify_run_compatibility(
         if getattr(current, field) != getattr(bundle.identity, field)
     ]
     if mismatches:
+        source_hint = ""
+        if "source_fingerprint" in mismatches:
+            recorded_source = json.loads(
+                (bundle.path / "source.json").read_text(encoding="utf-8")
+            )["source"]
+            source_hint = (
+                ". Package or captured local source contents differ; use the "
+                "recorded implementation. Git history and outside-package "
+                "documentation are not part of this execution check."
+                if "package_tree_sha256" in recorded_source else
+                ". This legacy run has no portable package-content identity; "
+                "use its recorded exact source/version. It is not upgraded automatically."
+            )
         raise ValueError(
             "Run evaluation compatibility mismatch: " + ", ".join(mismatches)
+            + source_hint
         )
 
 

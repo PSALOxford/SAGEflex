@@ -2,7 +2,7 @@
 
 A run directory is the authoritative record of one experiment. Remote tracking
 is optional and never replaces it. Current bundle, metric, checkpoint, and
-policy formats are version `1.0.0`.
+policy formats are version `1.0.0`; new evaluation reports use `1.1.0`.
 
 :::{warning}
 Evaluate or resume only a trusted run directory. Its copied `config.py` and
@@ -52,15 +52,22 @@ source tree may make `source.patch` non-empty; this is evidence, not an error.
   recorded under accelerator packages. Supported `PF_NR_*` solver overrides
   and `SPINEAX_FACTOR_CACHE` are captured by name and value; arbitrary process
   environment variables remain excluded because they may contain secrets.
+  `details.data_assignments` retains every target-to-source mapping; the training
+  console shows only the first five targets per profile group.
 
 `dataset.json`
 : Portable dataset identity, split membership, manifest and profile-plan
   provenance. Machine-local relocation is kept separate from content identity.
 
 `source.json` and `source.patch`
-: Git/source fingerprint and the exact local difference needed to explain the
-  run. Evaluation rejects incompatible current source rather than silently
-  reconstructing different code.
+: Full Git/source provenance and the exact local difference needed to explain
+  the run. New runs also record `source.package_tree_sha256`, a portable digest
+  of package files (excluding Python bytecode). Execution compatibility binds
+  this content, callable identities/source hashes, and captured local files;
+  it does not bind the Git commit, unrelated checkout edits, or install path.
+  Identical editable and wheel package contents are compatible. Legacy records
+  lacking this digest retain their original strict-source identity; they are
+  not automatically upgraded.
 
 `metrics.jsonl`
 : Complete append-only metric records. Each row states its step, split/event,
@@ -78,7 +85,13 @@ source tree may make `source.patch` non-empty; this is evidence, not an error.
 `evaluation.json`
 : Pointer/summary for the latest evaluation. The immutable report under
   `evaluations/` binds run identity, policy hash, protocol, seeds, episode
-  membership, per-seed results, aggregate KPIs, and elapsed time.
+  membership, per-seed results, aggregate KPIs, and elapsed time. Its `runtime`
+  describes this evaluation, not the original training process. `protocol_id`
+  hashes the scientific protocol; `evaluation_id` hashes the complete report
+  except its own ID and recursive `wall_time_seconds` fields. Different backend
+  results coexist without overwriting evidence; exact numerical repetitions on
+  the same runtime reuse the report. Version 1.0 protocol-addressed reports
+  remain readable and are never rewritten automatically.
 
 ## Inspect and compare
 

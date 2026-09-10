@@ -226,6 +226,34 @@ def fingerprint_json(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
+def without_wall_times(document: Any) -> Any:
+    """Exclude elapsed-time measurements from evaluation content identity."""
+    if isinstance(document, dict):
+        return {
+            name: without_wall_times(field)
+            for name, field in document.items()
+            if name != "wall_time_seconds"
+        }
+    if isinstance(document, list):
+        return [without_wall_times(field) for field in document]
+    return document
+
+
+def evaluation_report_fingerprint(report: Mapping[str, Any]) -> str:
+    """Identify an immutable report, including its actual numerical execution.
+
+    Version 1.0 reports were addressed by protocol alone. Version 1.1 also
+    binds runtime provenance and results: normal floating-point differences
+    produce separate evidence, while identical repetitions remain idempotent.
+    """
+    if report.get("schema_version") == "1.0.0":
+        return fingerprint_json(report["protocol"])
+    if report.get("schema_version") != "1.1.0":
+        raise ValueError("Unsupported evaluation report schema_version.")
+    content = {name: field for name, field in report.items() if name != "evaluation_id"}
+    return fingerprint_json(without_wall_times(content))
+
+
 def file_sha256(path: str | Path) -> str:
     """Hash a file without loading all of its bytes into memory."""
     file_path = Path(path)
@@ -393,7 +421,7 @@ class CallableProvenance:
 
 @dataclass(frozen=True, slots=True)
 class SourceProvenance:
-    """Exact Git-checkout or installed-package source identity."""
+    """Full source provenance, with a portable package-content identity."""
 
     kind: str
     commit: str | None
@@ -405,6 +433,7 @@ class SourceProvenance:
     reconstructable: bool
     non_reconstructable_reasons: tuple[str, ...]
     captured_files: Mapping[str, str] = field(default_factory=dict)
+    package_tree_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if self.kind not in {"git_checkout", "installed_package"}:
@@ -449,9 +478,11 @@ class SourceProvenance:
         for path, digest in self.captured_files.items():
             _validate_captured_path(path)
             _require_sha256(digest, f"captured file {path!r}")
+        if self.package_tree_sha256 is not None:
+            _require_sha256(self.package_tree_sha256, "package_tree_sha256")
 
     def to_document(self) -> dict[str, Any]:
-        return {
+        document = {
             "kind": self.kind,
             "commit": self.commit,
             "package_version": self.package_version,
@@ -468,6 +499,9 @@ class SourceProvenance:
             ),
             "captured_files": dict(self.captured_files),
         }
+        if self.package_tree_sha256 is not None:
+            document["package_tree_sha256"] = self.package_tree_sha256
+        return document
 
 
 @dataclass(frozen=True, slots=True)
@@ -537,6 +571,26 @@ class RunIdentity:
         return cls(**dict(document))
 
 
+def execution_source_fingerprint(source: Mapping[str, Any]) -> str:
+    """Compare execution content, not Git history or installation location.
+
+    Legacy bundles without a package-tree digest retain their exact-provenance
+    identity. Their missing content evidence is not inferred or rewritten.
+    """
+    if "package_tree_sha256" not in source:
+        return fingerprint_json(source)
+    return fingerprint_json({
+        "package_tree_sha256": source["package_tree_sha256"],
+        "captured_files": source["captured_files"],
+        "callables": [
+            {key: record[key] for key in (
+                "name", "module", "qualified_name", "source_sha256",
+            )}
+            for record in source["callables"]
+        ],
+    })
+
+
 def build_run_identity(
     algorithm: str,
     environment: Mapping[str, Any],
@@ -555,7 +609,7 @@ def build_run_identity(
         algorithm=algorithm,
         environment_fingerprint=fingerprint_json(environment),
         shape_fingerprint=fingerprint_json(shapes),
-        source_fingerprint=fingerprint_json(source.to_document()),
+        source_fingerprint=execution_source_fingerprint(source.to_document()),
         dataset_fingerprint=fingerprint_json(
             _portable_dataset_document(dataset_document)
         ),
@@ -595,7 +649,7 @@ def validate_run_bundle_core_documents(
         algorithm=metadata["algorithm"],
         environment_fingerprint=fingerprint_json(metadata["environment"]),
         shape_fingerprint=fingerprint_json(metadata["shapes"]),
-        source_fingerprint=fingerprint_json(source),
+        source_fingerprint=execution_source_fingerprint(source),
         dataset_fingerprint=fingerprint_json(
             _portable_dataset_document(dataset)
         ),
@@ -1425,13 +1479,14 @@ def capture_source_provenance(
 ) -> tuple[SourceProvenance, bytes | None, dict[str, bytes]]:
     """Capture one exact Git checkout or installed package."""
     git_root = _tracked_package_git_root(Path(repository))
+    package_root = Path(__file__).resolve().parents[1]
+    package_tree_sha256 = _package_tree_digest(package_root)
     if git_root is None:
-        package_root = Path(__file__).resolve().parents[1]
         source_root = package_root.parent
         kind = "installed_package"
         commit = None
         package_version = importlib.metadata.version("sageflex")
-        package_digest = _package_tree_digest(package_root)
+        package_digest = package_tree_sha256
         patch = b""
         status = b""
     else:
@@ -1493,6 +1548,7 @@ def capture_source_provenance(
         reconstructable=not reasons,
         non_reconstructable_reasons=reasons,
         captured_files=captured_files,
+        package_tree_sha256=package_tree_sha256,
     )
     return provenance, patch or None, local_sources
 
@@ -1503,7 +1559,7 @@ def _capture_config_local_modules(
     source_root: Path,
     git_root: Path | None,
 ) -> dict[str, bytes]:
-    """Copy only imported local modules absent from the recorded source tree."""
+    """Copy imported project modules; package code has its own content digest."""
     if config_path is None:
         return {}
     config_file = Path(config_path).resolve()
@@ -1558,13 +1614,6 @@ def _capture_config_local_modules(
                     f"{module_name}"
                 )
             continue
-        if (
-            git_root is not None
-            and not beside_config
-            and _git_tracks(git_root, config_source_path)
-        ):
-            continue
-
         captured_path = _captured_module_path(module_name, config_source_path)
         if captured_path is None:
             raise ValueError(

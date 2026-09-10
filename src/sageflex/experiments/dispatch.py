@@ -15,8 +15,8 @@ from sageflex.viz.rollouts import collect_policy_rollout
 from .artifacts import (
     RunBundle,
     environment_metadata_document,
+    evaluation_report_fingerprint,
     file_sha256,
-    fingerprint_json,
     load_policy_artifact,
 )
 from .evaluation import (
@@ -41,9 +41,9 @@ def _latest_evaluation(run_path: Path) -> dict[str, Any]:
         not isinstance(evaluation_id, str)
         or not evaluation_id
         or not isinstance(protocol, dict)
-        or fingerprint_json(protocol) != evaluation_id
+        or evaluation_report_fingerprint(latest) != evaluation_id
     ):
-        raise ValueError("evaluation.json has an invalid protocol identity.")
+        raise ValueError("evaluation.json has an invalid evaluation identity.")
     immutable_path = run_path / "evaluations" / f"{evaluation_id}.json"
     if not immutable_path.is_file():
         raise FileNotFoundError(
