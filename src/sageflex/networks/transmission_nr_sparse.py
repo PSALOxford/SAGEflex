@@ -1357,8 +1357,10 @@ def _build_ybus(base_mva: float, bus: np.ndarray, branch: np.ndarray):
     yft = -y_series / np.conj(tap)
     ytf = -y_series / tap
 
-    f = branch[:, 0].astype(np.int32) - 1
-    t = branch[:, 1].astype(np.int32) - 1
+    # MATPOWER bus IDs need not be consecutive (for example, case300).
+    bus_rows = {int(bus_id): row for row, bus_id in enumerate(bus[:, 0])}
+    f = np.asarray([bus_rows[int(bus_id)] for bus_id in branch[:, 0]], dtype=np.int32)
+    t = np.asarray([bus_rows[int(bus_id)] for bus_id in branch[:, 1]], dtype=np.int32)
     rows = np.concatenate([f, f, t, t])
     cols = np.concatenate([f, t, f, t])
     admittance_values = np.concatenate([yff, yft, ytf, ytt])
@@ -1371,18 +1373,50 @@ def _build_ybus(base_mva: float, bus: np.ndarray, branch: np.ndarray):
 
 
 def load_transmission_case(case_name: str = "case14") -> TransmissionCase:
-    if str(case_name).lower() != "case14":
-        raise ValueError("Built-in transmission cases currently support only 'case14'.")
+    """Load a named case, preserving its external bus IDs for configuration."""
+    case_name = case_name.lower()
+    if case_name == "case14":
+        base_mva, bus, gen, branch = _case14_raw()
+    else:
+        try:
+            if case_name == "case30":
+                from pypower.case30 import case30
 
-    base_mva, bus, gen, branch = _case14_raw()
+                case_document = case30()
+            elif case_name == "case118":
+                from pypower.case118 import case118
+
+                case_document = case118()
+            elif case_name == "case300":
+                from pypower.case300 import case300
+
+                case_document = case300()
+            else:
+                raise ValueError(
+                    f"Unknown transmission case {case_name!r}; "
+                    "choose case14, case30, case118, or case300."
+                )
+        except ImportError as exc:
+            raise ImportError(
+                f"{case_name} requires PYPOWER from the optional 'benchmarks' "
+                "extra. Install it alongside your CPU/CUDA extras."
+            ) from exc
+        base_mva = float(case_document["baseMVA"])
+        bus = np.asarray(case_document["bus"], dtype=np.float64).copy()
+        gen = np.asarray(case_document["gen"], dtype=np.float64).copy()
+        branch = np.asarray(case_document["branch"], dtype=np.float64).copy()
     ybus, f, t, yff, yft, ytf, ytt = _build_ybus(base_mva, bus, branch)
     n_bus = bus.shape[0]
 
     p_gen = np.zeros(n_bus, dtype=np.float64)
     q_gen = np.zeros(n_bus, dtype=np.float64)
     online = gen[:, 7] > 0
-    np.add.at(p_gen, gen[online, 0].astype(np.int32) - 1, gen[online, 1])
-    np.add.at(q_gen, gen[online, 0].astype(np.int32) - 1, gen[online, 2])
+    bus_rows = {int(bus_id): row for row, bus_id in enumerate(bus[:, 0])}
+    generator_rows = np.asarray(
+        [bus_rows[int(bus_id)] for bus_id in gen[online, 0]], dtype=np.int32,
+    )
+    np.add.at(p_gen, generator_rows, gen[online, 1])
+    np.add.at(q_gen, generator_rows, gen[online, 2])
 
     p_inj = (p_gen - bus[:, 2]) / base_mva
     q_inj = (q_gen - bus[:, 3]) / base_mva
@@ -1394,6 +1428,9 @@ def load_transmission_case(case_name: str = "case14") -> TransmissionCase:
     v_mag_init = np.ones(n_bus, dtype=np.float64)
     theta_init = np.zeros(n_bus, dtype=np.float64)
     v_mag_init[np.concatenate([slack_idx, pv_idx])] = bus[np.concatenate([slack_idx, pv_idx]), 7]
+    # PV/slack magnitudes are generator setpoints, not solved bus snapshots.
+    voltage_controlled = np.isin(bus_types[generator_rows], (2, 3))
+    v_mag_init[generator_rows[voltage_controlled]] = gen[online, 5][voltage_controlled]
     theta_init[slack_idx] = np.deg2rad(bus[slack_idx, 8])
 
     return TransmissionCase(
@@ -1457,7 +1494,8 @@ def make_pv_connection_case(case_name: str, connection_bus: int) -> Transmission
     ).astype(np.int32)
     pq_idx = case.pq_idx[case.pq_idx != connection_bus_index].astype(np.int32)
     v_mag_init = case.v_mag_init.copy()
-    v_mag_init[connection_bus_index] = case.bus[connection_bus_index, 7]
+    if connection_bus_index in case.pq_idx:
+        v_mag_init[connection_bus_index] = case.bus[connection_bus_index, 7]
     return TransmissionCase(
         **{
             **case.__dict__,

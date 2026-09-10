@@ -591,6 +591,27 @@ def test_transmission_connection_bus_must_have_existing_load():
         )
 
 
+@pytest.mark.parametrize(
+    ("case_name", "connection_bus"),
+    (("case30", 10), ("case118", 103), ("case300", 319)),
+)
+def test_optional_transmission_cases_preserve_bus_ids_and_voltage_setpoints(
+    case_name, connection_bus,
+):
+    pytest.importorskip("pypower")
+    from sageflex.networks.transmission_nr_sparse import make_pv_connection_case
+
+    case = make_pv_connection_case(case_name, connection_bus)
+    bus_rows = {int(bus_id): row for row, bus_id in enumerate(case.bus[:, 0])}
+    assert bus_rows[connection_bus] in case.pv_idx
+    for generator in case.gen[case.gen[:, 7] > 0]:
+        row = bus_rows[int(generator[0])]
+        if case.bus[row, 1] in (2, 3):
+            assert case.v_mag_init[row] == pytest.approx(generator[5])
+    if case_name == "case300":
+        assert bus_rows[319] == 230  # External IDs are not array offsets.
+
+
 def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     distribution_base_p_mw = 0.6588236165889044
     block = TransmissionNetworkCore.create(

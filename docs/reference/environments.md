@@ -163,11 +163,23 @@ The constructor also accepts static network-build arguments through
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
-| `transmission_case` | `"case14"` | Registered transmission case. |
+| `transmission_case` | `"case14"` | `case14` is bundled; `case30`, `case118`, `case300` use optional PYPOWER (`benchmarks` extra). |
 | `transmission_connection_bus` | `10` | Bus where feeder active power is embedded. |
 | `transmission_max_iterations` | `20` | Maximum Newton updates. The residual-controlled loop stops earlier when `transmission_tolerance` is met, and solver telemetry reports the actual count. |
 | `transmission_power_scale` | `None` | `None` derives a compatible scale from the coupled setup; otherwise an explicit positive multiplier. |
 | `transmission_tolerance` | `1e-5` | Convergence tolerance for the transmission solve. |
+
+These cases can be used in ordinary training configs, not only solver
+benchmarks. `transmission_connection_bus` is the case's **external bus ID**;
+choose a non-slack bus with existing fixed demand. For example, case30 can use
+bus 10, while case118 can use bus 2. Changing case or connection bus also changes
+the network-owned profile targets: initialize and verify a compatible data
+package with that config. No convergence guarantee follows from the case name;
+inspect solver status at your intended operating points.
+
+Existing PV/slack buses use online-generator voltage setpoints (`gen.VG`).
+A load bus newly converted to a feeder connection uses its case `bus.VM`.
+These are fixed voltage conditions, not just Newton initial guesses.
 
 ## Randomness and precision
 

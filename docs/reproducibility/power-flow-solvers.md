@@ -73,5 +73,10 @@ are maintained in
 Treat the results as solver-selection evidence for similar hardware and
 shapes, not as a universal convergence or speed guarantee.
 
+The archived case118 benchmark loader used `bus.VM` for fixed PV voltages.
+The runtime loader now uses generator `VG`, matching standard PYPOWER case
+semantics; five case118 PV setpoints differ. The historical timings above are
+not new measurements of that corrected operating point.
+
 See {doc}`../reference/networks` for solver applicability and
 {doc}`methodology` for the general benchmark contract.
