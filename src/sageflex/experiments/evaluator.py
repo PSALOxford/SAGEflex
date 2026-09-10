@@ -248,6 +248,12 @@ def _validate_chronology(
     previous: EpisodeMetadata,
     current: EpisodeMetadata,
 ) -> None:
+    if current.independent_segment_id != previous.independent_segment_id:
+        raise ValueError(
+            "chronological_carry cannot cross independent source segments. "
+            "Use mode='independent', select a window within one segment, "
+            "or provide continuous profile data."
+        )
     if current.manifest_step != previous.manifest_step:
         raise ValueError("chronological_carry requires one unchanged manifest_step.")
     if current.source_block_id != previous.source_block_id + 1:
@@ -790,7 +796,8 @@ def evaluate_policy(
 
     ``independent`` resets physical state for every episode. The separately
     named ``chronological_carry`` mode carries only declared physical state and
-    first proves that metadata describes adjacent source blocks and timestamps.
+    first checks that metadata describes adjacent source blocks and timestamps
+    within the same continuous source segment.
     Policy state follows the Policy protocol in both modes: it is prepared and
     reset at every episode boundary, then carried through every active step.
     """

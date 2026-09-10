@@ -211,10 +211,14 @@ Before carrying state, SAGEflex proves for every adjacent pair that:
 
 - `source_block_id` increases by exactly one;
 - `manifest_step` is unchanged;
+- `independent_segment_id` is unchanged (`None` denotes a continuous source);
 - `next.timeline_start == previous.timeline_end + manifest_step`.
 
-Any source-block gap, split wraparound, timestamp gap, or changed manifest step
-raises an error. Built-in proportional splitting produces contiguous temporal
+Any source-block gap, split wraparound, timestamp gap, changed manifest step,
+or declared independent-segment crossing raises an error. Consecutive integer
+time indices do not make independent days a continuous physical trajectory.
+Use `independent` for those days, or select a carry window within one segment.
+Built-in proportional splitting produces contiguous temporal
 train/validation/test ranges, but imported explicit split artifacts are still
 revalidated before state is carried. The mode carries only the environment's
 declared physical-state arrays. Policy episode state is still prepared/reset at

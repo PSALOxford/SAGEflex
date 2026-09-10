@@ -24,12 +24,18 @@ class DatasetIdentity:
 
 @dataclass(frozen=True, slots=True)
 class EpisodeMetadata:
-    """Source block and inclusive real timeline bounds for one episode row."""
+    """Source block and inclusive real timeline bounds for one episode row.
+
+    ``independent_segment_id`` identifies a source segment that cannot carry
+    physical state into another segment; ``None`` means a continuous source.
+    This metadata stays on the host, outside compiled profile arrays.
+    """
 
     source_block_id: int
     timeline_start: int
     timeline_end: int
     manifest_step: int
+    independent_segment_id: int | None = None
 
 
 @dataclass(frozen=True)

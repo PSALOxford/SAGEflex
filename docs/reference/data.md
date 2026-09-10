@@ -59,8 +59,16 @@ of independently reset source segments rather than one continuous trajectory.
 episode duration to divide one segment, so it cannot interpolate or construct
 an episode across a segment boundary. A materialized package keeps this field,
 and the runtime provider repeats the check if a later experiment reuses the
-package with a different episode length. Omit the field only for a genuinely
+package with a different episode length. Chronological state carry also cannot
+cross these boundaries, even when adjacent segments have consecutive time
+indices. Carry within a segment is allowed. Omit the field only for a genuinely
 continuous source timeline.
+
+The provider includes `independent_segment_id` in host-side `EpisodeMetadata`:
+`None` for continuous data, otherwise the zero-based segment index measured
+from the first source row. `contiguous()` and `evaluate_policy()` in carry mode
+reject transitions between different segment IDs. Custom episode sources must
+preserve this metadata; independent evaluation still resets at every episode.
 
 ## CSV contract
 

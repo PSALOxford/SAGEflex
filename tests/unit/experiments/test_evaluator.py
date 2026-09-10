@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 
 import jax
@@ -444,6 +445,33 @@ def test_chronological_carry_accepts_adjacent_metadata_and_carries_state():
         78.0,
     ]
     assert result.mode == "chronological_carry"
+
+
+def test_evaluation_respects_independent_segments_across_batches():
+    first = replace(_metadata(0, 0), independent_segment_id=0)
+    next_segment = replace(_metadata(1, 3), independent_segment_id=1)
+    batches = [_episode_batch(first), _episode_batch(next_segment)]
+    independent = evaluate_policy(
+        _ToyEnv(), _RecurrentToyPolicy(), batches,
+        evaluation_seeds=(0,), mode="independent",
+    )
+    assert independent.aggregate.episode_count == 2
+    with pytest.raises(ValueError, match="independent source segments"):
+        evaluate_policy(
+            _ToyEnv(), _RecurrentToyPolicy(), batches,
+            evaluation_seeds=(0,), mode="chronological_carry",
+        )
+    within_segment = evaluate_policy(
+        _ToyEnv(), _RecurrentToyPolicy(),
+        [
+            _episode_batch(first),
+            _episode_batch(replace(next_segment, independent_segment_id=0)),
+        ],
+        evaluation_seeds=(0,), mode="chronological_carry",
+    )
+    assert [
+        episode.economic_cost for episode in within_segment.per_seed[0].episodes
+    ] == [39.0, 78.0]
 
 
 @pytest.mark.parametrize(

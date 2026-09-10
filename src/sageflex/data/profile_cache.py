@@ -52,6 +52,7 @@ class LoadedProfileCache(TypedDict):
     dataset_identity: DatasetIdentity
     manifest_step: int
     interval_seconds: int
+    independent_segment_seconds: int | None
     passive_net_max_abs_by_agent: np.ndarray  # float32 (A,)
     tariff_max_abs_by_agent: np.ndarray  # float32 (A,)
 
@@ -691,6 +692,7 @@ def load_cached_profile_data(
         "dataset_identity": dataset_identity,
         "manifest_step": manifest["time_step"],
         "interval_seconds": manifest["interval_seconds"],
+        "independent_segment_seconds": manifest["independent_segment_seconds"],
         "passive_net_max_abs_by_agent": passive_maxima,
         "tariff_max_abs_by_agent": tariff_maxima,
     }

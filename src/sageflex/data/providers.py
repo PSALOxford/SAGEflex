@@ -487,6 +487,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             )
 
         self.num_episode_blocks = num_steps // self.episode_length
+        segment_seconds = cached_profiles["independent_segment_seconds"]
+        episode_seconds = self.episode_length * self.interval_seconds
         self._episode_metadata_by_block_id = tuple(
             EpisodeMetadata(
                 source_block_id=block_id,
@@ -499,6 +501,13 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                     ]
                 ),
                 manifest_step=self.dataset_manifest_step,
+                # Segment boundaries start at the first source row, not at a
+                # particular value of its possibly offset integer time axis.
+                independent_segment_id=(
+                    None
+                    if segment_seconds is None
+                    else block_id * episode_seconds // segment_seconds
+                ),
             )
             for block_id in range(self.num_episode_blocks)
         )
@@ -826,7 +835,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         start: int,
         count: int,
     ) -> EpisodeBatchWithMetadata:
-        """Return a chronological window or reject a split gap explicitly.
+        """Return a chronological window within one continuous source segment.
 
         ``start`` is an offset into the selected split after sorting episodes by
         their real timeline start. The method never clamps or wraps.
@@ -853,6 +862,12 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for block_id in selected_ids
         )
         for previous, current in zip(metadata, metadata[1:], strict=False):
+            if current.independent_segment_id != previous.independent_segment_id:
+                raise ValueError(
+                    "Selected window crosses independent source segments. "
+                    "Use independent evaluation, select a window within one "
+                    "segment, or provide continuous profile data."
+                )
             if (
                 current.manifest_step != previous.manifest_step
                 or current.timeline_start

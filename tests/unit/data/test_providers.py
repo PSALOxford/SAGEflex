@@ -255,6 +255,47 @@ def test_scenario_source_get_step_and_contiguous_window(
         provider.close()
 
 
+def test_contiguous_windows_respect_independent_source_segments(
+    tmp_path: Path,
+) -> None:
+    config = _make_config(tmp_path, num_steps=16)
+    manifest_path = tmp_path / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["time_axis"]["independent_segment_seconds"] = 8 * 900
+    manifest["time_axis"]["step"] = 15
+    manifest_path.write_text(json.dumps(manifest))
+    # Boundaries are physical durations from the first row, not time_idx zero.
+    for csv_path in tmp_path.glob("*.csv"):
+        frame = pd.read_csv(csv_path)
+        frame["time_idx"] = 100 + 15 * frame["time_idx"]
+        frame.to_csv(csv_path, index=False)
+
+    for _ in range(2):  # Cold cache and reused cache preserve the same boundary.
+        provider = _build_provider(config)
+        try:
+            episodes = [provider.get_episode(split="train", index=i) for i in range(4)]
+            assert [
+                episode.metadata.independent_segment_id for episode in episodes
+            ] == [0, 0, 1, 1]
+            window = provider.contiguous(split="train", start=0, count=2)
+            assert len(window.metadata) == 2
+            assert window.metadata[0].timeline_start == 100
+            with pytest.raises(ValueError, match="independent source segments"):
+                provider.contiguous(split="train", start=1, count=2)
+            # Ordinary episode iteration still includes both independent segments.
+            batches = provider.batches(
+                split="train", batch_size=4, seed=0, shuffle=False, repeat=False,
+            )
+            try:
+                assert [
+                    row.independent_segment_id for row in next(batches).metadata
+                ] == [0, 0, 1, 1]
+            finally:
+                batches.close()
+        finally:
+            provider.close()
+
+
 def _copy_dataset(source: Path, destination: Path) -> ProviderConfig:
     destination.mkdir()
     for config_source_path in source.iterdir():
