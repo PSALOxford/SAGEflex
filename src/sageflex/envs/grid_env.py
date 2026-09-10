@@ -505,16 +505,14 @@ class GridEnv(SAGEflexBase):
         state: EnvState,
         requested_power_kW: chex.Array,
         next_episode_step: EpisodeStep,
+        policy_actions: dict[str, chex.Array] | None,
     ) -> CoreTransition:
         """Build one finalized transition from decoded device power in kW."""
         requested_power_kW = self._require_requested_power(requested_power_kW)
-        requested_power_by_agent = self._requested_power_by_agent(
-            requested_power_kW
-        )
         transition = self.transition(
             key,
             state,
-            requested_power_by_agent,
+            {} if policy_actions is None else policy_actions,
             next_episode_step,
             requested_power_kW=requested_power_kW,
         )
@@ -527,18 +525,22 @@ class GridEnv(SAGEflexBase):
         state: EnvState,
         requested_power_kW: chex.Array,
         next_episode_step: EpisodeStep,
+        *,
+        policy_actions: dict[str, chex.Array] | None = None,
     ) -> tuple[EnvState, TimeStep]:
         """Execute one built-in transition from decoded device power in kW.
 
-        Gradient-based algorithms use this explicit physical coordinate.
-        Normal policy execution continues to call :meth:`step`, which performs
-        action decoding first.
+        Hooks receive ``policy_actions`` unchanged, or an empty mapping when
+        omitted for the built-in action-independent signals. Power in kW is
+        never substituted for policy commands. A custom action-dependent hook
+        requires those commands explicitly; clipping is not invertible.
         """
         transition = self._transition_from_requested_power(
             key,
             state,
             requested_power_kW,
             next_episode_step,
+            policy_actions,
         )
         return transition.next_state, self._time_step_from_transition(
             state,
@@ -552,6 +554,8 @@ class GridEnv(SAGEflexBase):
         state: EnvState,
         requested_power_kW: chex.Array,
         next_episode_step: EpisodeStep,
+        *,
+        policy_actions: dict[str, chex.Array] | None = None,
     ) -> tuple[EnvState, TimeStep, chex.Array]:
         """Execute a physical step and also return network convergence."""
         transition = self._transition_from_requested_power(
@@ -559,6 +563,7 @@ class GridEnv(SAGEflexBase):
             state,
             requested_power_kW,
             next_episode_step,
+            policy_actions,
         )
         network_solver_converged = (
             transition.telemetry_context.network_output.network_step.status.converged
@@ -567,6 +572,27 @@ class GridEnv(SAGEflexBase):
             transition.next_state,
             self._time_step_from_transition(state, transition),
             network_solver_converged,
+        )
+
+    @partial(jax.jit, static_argnums=(0,))
+    def step_with_solver_status(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        actions: dict[str, chex.Array],
+        next_episode_step: EpisodeStep,
+    ) -> tuple[EnvState, TimeStep, chex.Array]:
+        """Run the ordinary policy-action transition and expose convergence.
+
+        Gradient learners differentiate this complete composition, including
+        action decoding and any custom action-dependent scientific hooks.
+        """
+        transition = self.transition(key, state, actions, next_episode_step)
+        transition = self._finalize_transition(state, transition)
+        return (
+            transition.next_state,
+            self._time_step_from_transition(state, transition),
+            transition.telemetry_context.network_output.network_step.status.converged,
         )
 
     # 7. Evaluation telemetry -----------------------------------------------

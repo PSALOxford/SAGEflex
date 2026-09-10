@@ -4,8 +4,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
+from sageflex.envs import HEMS
+
 from .test_device_batch_plans import _battery, _hems, _reset
-from .test_env_base import _episode_step
+from .test_env_base import _episode_step, _params, _provider_for
 
 
 HEMS_NUMERICAL_INITIAL_STATE = (
@@ -13,6 +15,59 @@ HEMS_NUMERICAL_INITIAL_STATE = (
     (0.0, 0.0, 0.0, 20.0, 0.0),
     (0.0, 0.0, 0.0, 0.0, 0.0),
 )
+
+
+class ActionEffortHEMS(HEMS):
+    def rewards(self, previous_state, actions, device_step, agent_metrics,
+                network_output, next_state, costs, constraints):
+        rewards = super().rewards(
+            previous_state, actions, device_step, agent_metrics,
+            network_output, next_state, costs, constraints,
+        )
+        return {agent: reward - 0.03 * jnp.sum(actions[agent] ** 2)
+                for agent, reward in rewards.items()}
+
+
+def test_gradient_steps_preserve_policy_action_rewards_and_derivatives():
+    agents = [{"agent_name": "home", "devices": [_battery("battery")]}]
+    env = ActionEffortHEMS(
+        agent_configs=agents, hours=4, dt=1.0, action_type="continuous",
+        environment_parameters=_params(),
+        episode_provider=_provider_for(agents, episode_length=4),
+    )
+    state = _reset(env, soc=5.0)
+    key = jax.random.PRNGKey(1)
+    next_profiles = _episode_step(env.episode_provider, 1)
+
+    def rewards_for_each_entry(action):
+        commands = {"home": jnp.asarray([action])}
+        _, ordinary = env.step(key, state, commands, next_profiles)
+        _, gradient_step, converged = env.step_with_solver_status(
+            key, state, commands, next_profiles,
+        )
+        _, physical_step = env.step_from_requested_power(
+            key, state, env.decode_actions_to_requested_power(commands),
+            next_profiles, policy_actions=commands,
+        )
+        return jnp.stack((ordinary.rewards["home"],
+                          gradient_step.rewards["home"],
+                          physical_step.rewards["home"])), converged
+
+    # The second command clips physically, but its policy-effort penalty does
+    # not: the original command cannot be reconstructed from clipped kW.
+    commands = jnp.asarray([0.2, 1.7], dtype=jnp.float32)
+    batch_rewards = jax.vmap(rewards_for_each_entry)
+    with jax.disable_jit():
+        eager, converged = batch_rewards(commands)
+    compiled, _ = jax.jit(batch_rewards)(commands)
+    assert bool(jnp.all(converged))
+    np.testing.assert_allclose(compiled, eager, atol=1e-6)
+    np.testing.assert_allclose(eager, jnp.repeat(eager[:, :1], 3, axis=1))
+    jacobian = jax.jit(jax.vmap(jax.jacrev(
+        lambda action: rewards_for_each_entry(action)[0]
+    )))(commands)
+    np.testing.assert_allclose(jacobian, jnp.repeat(jacobian[:, :1], 3, axis=1))
+    np.testing.assert_allclose(jacobian[1], -0.06 * commands[1], atol=1e-6)
 
 
 def _two_battery_env():

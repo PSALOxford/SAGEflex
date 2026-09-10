@@ -19,6 +19,16 @@ No algorithm is a formal safety mechanism. A learned multiplier or a low
 sample violation rate is empirical evidence under the recorded test protocol,
 not a hard guarantee.
 
+## MAPPO critic inputs
+
+`critic_input_mode="joint_obs_plus_local"` uses
+`concat(o_1, ..., o_A, o_i)`; `"global_state_plus_local"` uses
+`concat(global_observation, o_i)`. Built-in grid environments currently define
+`global_observation` as the concatenated local observations, so these two modes
+provide the **same central information**. Selecting the second mode alone does
+not add privileged physical state. A custom environment may expose a different
+central observation through its documented observation boundary.
+
 ## GradMA
 
 GradMA uses independent, exact-shape Gaussian policies. For agent {math}`i`,
@@ -93,7 +103,7 @@ learner differentiates the complete
 `Gaussian sample -> [-1, 1] clip -> action decode -> requested kW -> environment`
 composition. The learner accepts an environment row only when every active
 forward network solve reported by
-`step_from_requested_power_with_solver_status()` converged and every implicit
+`step_with_solver_status()` converged and every implicit
 action gradient is finite. Constraint names do not encode solver status.
 It reports rejected rows through `invalid_environment_gradient_fraction` and
 never turns a failed solve or adjoint into an apparently valid physics gradient.

@@ -108,7 +108,15 @@ def aggregate_agent_metrics(
     normalised_margins = missing_margins.at[env.device_to_agent].max(
         buffers.normalised_constraint_margins
     )
-    applicability = env.agent_constraint_applicability
+    # Ownership is static; a terminal target is checked only at the horizon.
+    terminal_constraints = jnp.asarray(
+        [constraint.terminal for constraint in env.agent_constraint_specs],
+        dtype=jnp.bool_,
+    )
+    is_final_transition = state.t >= env.episode_length - 1
+    applicability = env.agent_constraint_applicability & (
+        ~terminal_constraints | is_final_transition
+    )
     return AgentStepMetrics(
         net_load=agent_net_load.astype(jnp.float32),
         raw_cost=(metrics[:, 1] + energy_cost).astype(jnp.float32),

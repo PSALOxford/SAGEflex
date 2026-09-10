@@ -488,24 +488,6 @@ class SAGEflexBase(EnvironmentBuilder):
             ].set(decoded_power_kW)
         return requested_power_kW
 
-    def _requested_power_by_agent(
-        self,
-        requested_power_kW: chex.Array,
-    ) -> dict[str, chex.Array]:
-        """Split flat physical controls for built-in signal methods and telemetry."""
-        requested_power_kW = self._require_requested_power(requested_power_kW)
-        requested_by_agent: dict[str, chex.Array] = {}
-        start = 0
-        for agent, action_dim in zip(
-            self.agents,
-            self.agent_action_dims,
-            strict=True,
-        ):
-            end = start + action_dim
-            requested_by_agent[agent] = requested_power_kW[start:end]
-            start = end
-        return requested_by_agent
-
     @staticmethod
     def _batch_profile_values(
         state: EnvState,

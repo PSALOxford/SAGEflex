@@ -59,6 +59,14 @@ physical domain and ordered by `physical_state_fields`.
 | `first`, `terminated`, `truncated` | bool scalar | Boundary flags |
 | `discount` | float32 scalar | `0` after termination or truncation, else `1` |
 
+Device ownership does not by itself make a constraint applicable at every
+step. A `ConstraintSpec(terminal=True)` contributes a checking opportunity
+only on the final horizon transition; a step constraint contributes at each
+active step. For example, three battery agents over two episodes have six
+`soc_end` opportunities, regardless of episode length. Multiple devices owned
+by one agent are aggregated at the agent boundary. This changes event-frequency
+denominators, not the accumulated violation or reward-penalty equations.
+
 A reset timestep has `first=True`, zero reward/cost/constraint values, and
 `discount=1`. Termination is task-defined; truncation is a finite horizon or
 data boundary. They are not aliases.
@@ -78,14 +86,28 @@ concatenated in configured device order. Device execution uses exact
 `action_dim=1`, while the public layout supports fixed multidimensional device
 actions.
 
-`env.step()` accepts those policy-facing actions. Algorithms that differentiate
-the physical transition use this explicit boundary:
+`env.step()` accepts those policy-facing actions. Direct physical-coordinate
+experiments can use this explicit boundary:
 `decode_actions_to_requested_power()` returns float32 `(K,)` requested device
 power in kW, and `step_from_requested_power()` advances the transition from
 that vector. `step_from_requested_power_with_solver_status()` returns the same
 state and `TimeStep` plus the Boolean convergence result from that network
 solve, without inferring it from a constraint name. A discrete action ID is
 not itself differentiable.
+
+Scientific hooks (`rewards`, `costs`, `constraints`, `update_user_state`) keep
+the ordinary policy-command meaning of `actions`. GradMA/GradMAP use
+`step_with_solver_status()`, which runs that same policy-action transition and
+also returns convergence. It differentiates the complete action decoding and
+custom-hook composition.
+
+For a direct kW experiment, pass `policy_actions=actions` to the physical-power
+entry if your hooks use commands. Without it those hooks receive an empty
+mapping, as needed by the built-in action-independent signals; kW is never
+silently relabelled as normalized actions. There is no unique inverse after
+clipping or discrete decoding. A derivative with respect to kW while holding
+`policy_actions` fixed is only a **partial derivative**; differentiate the
+ordinary action entry for the complete action-dependent objective.
 
 ## Observation features
 

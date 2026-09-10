@@ -593,19 +593,16 @@ class GradMALearner:
                 clipped_actions,
                 self.execution_groups,
             )
-            requested_power_kW = jax.vmap(
-                self.env.decode_actions_to_requested_power
-            )(actions_by_agent)
             next_episode_steps = slice_episode_step(
                 episode_batch,
                 next_time_index,
             )
             candidate_state, time_step, network_step_converged = jax.vmap(
-                self.env.step_from_requested_power_with_solver_status
+                self.env.step_with_solver_status
             )(
                 environment_keys,
                 current_state,
-                requested_power_kW,
+                actions_by_agent,
                 next_episode_steps,
             )
             next_state = select_environment_rows(
