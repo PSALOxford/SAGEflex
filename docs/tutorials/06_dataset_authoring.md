@@ -300,6 +300,11 @@ evaluation, resume, sweep, and dispatch replay reject missing, stale,
 schema-incompatible, resolution-incompatible, or capacity-incompatible data
 before JAX compilation. Run `verify-data` again after an intentional edit.
 
+`--config` selects the schemas used to verify the pool; it does not certify
+that the pool supports that experiment's assignments. For example, two valid
+source IDs pass package verification but cannot serve five `unique` devices.
+Experiment construction checks that capacity, plus `dt` and horizon compatibility.
+
 `data-plan.json` is the proof that the directory came through `init-data`.
 `verify-data` deliberately rejects a directory without it, including the
 bundled CSV source directories under `src/sageflex/data/envs/`. Those files are

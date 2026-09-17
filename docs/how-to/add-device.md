@@ -13,7 +13,8 @@ when the device needs new physics; a new dataset alone does not require Python.
 
 ## Required contract
 
-A controllable block supplies `from_config`, `observe`, `numeric_bounds`, and
+A controllable block supplies `from_config`, `get_action_space`,
+`initial_state_bounds`, `metadata_values`, `observe`, `numeric_bounds`, and
 `step`; it is a registered JAX PyTree and declares a positive static
 `action_dim`. A passive block supplies `from_config`, `numeric_bounds`, and an
 exact-size `step_batch`, with no action, physical-state, or constraint fields.
@@ -37,6 +38,63 @@ class ResearchHEMS(HEMS):
 ```
 
 There is no decorator, subclass scan, or dynamic registry.
+
+## Minimal controllable example
+
+Download {download}`ideal_storage.py <../tutorials/examples/ideal_storage.py>`
+and {download}`ideal_storage_experiment.py
+<../tutorials/examples/ideal_storage_experiment.py>` into the same local
+directory, for example `projects/storage/`. This lossless storage example
+uses one continuous action and one scalar energy state; it has no degradation,
+terminal target, or learning-signal constraints. It is an authoring smoke,
+not a replacement for the built-in battery model or a performance baseline.
+
+Its transition is explicit:
+
+1. map the action to requested signed kW;
+2. limit achievable power by available energy and free capacity;
+3. update energy in kWh using `dt` in hours;
+4. return **all four** accounting fields below as a JAX PyTree.
+
+| Return field | One-device shape/dtype | Meaning |
+| --- | --- | --- |
+| `next_phys_state` | scalar `float32` | Next value of `DeviceSpec.state_field`; kWh here |
+| `net_load_contrib` | scalar `float32` | Import-positive meter contribution, kW |
+| `actual_power` | scalar `float32` | Realised device power, kW; generation models may use a different sign from the meter |
+| `raw_cost` | scalar `float32` | Device-local interval cost, GBP; **do not** add meter tariff cost again |
+
+The example defines its own `StorageStep` with these fields. There is no need
+to inherit a result class. If you declare constraints, also return the signed
+raw/normalized margin fields named by each `ConstraintSpec`; positive means
+violated. SAGEflex derives violations and applies terminal applicability.
+
+The coordinator vmaps `step` over exact-size typed groups: `raw_action` has
+shape `(action_dim,)`, each result becomes `(N_group,)`, and every device reads
+the same previous state. `action_dim` is static; physical parameter arrays are
+PyTree leaves. Keep I/O, Python discovery, and conversion of tracers to Python
+numbers out of `step` and `observe`.
+
+The standard state slots are `soc`, `indoor_temp`, and
+`previous_generator_power`; the example uses `soc` in kWh. Additional task
+memory belongs in environment `user_state`. A genuinely new first-class
+physical state layout requires an environment/transition extension, not merely
+an arbitrary `state_field` string.
+
+Run from the repository root after saving both files:
+
+```shell
+JAX_PLATFORMS=cpu uv run python projects/storage/ideal_storage.py
+uv run sageflex init-data --config projects/storage/ideal_storage_experiment.py
+uv run sageflex verify-data data/ideal-storage --config projects/storage/ideal_storage_experiment.py
+JAX_PLATFORMS=cpu uv run sageflex train projects/storage/ideal_storage_experiment.py
+```
+
+In `init-data`, request **1 hour**, **15 minutes**, **8 episodes**, and answer
+**no** to custom data. Only agent tariff data is required; this storage device
+has no external time series. Accept the displayed default-data transformation
+warning only if it suits your experiment. The first command checks the equation
+eagerly, under `jit`, and under `jit(vmap(...))`; training then checks integration
+through the actual environment and learner.
 
 ## Verify
 
