@@ -39,6 +39,7 @@ from .artifacts import (
     environment_metadata_document,
     _fsync_directory,
     load_checkpoint,
+    prune_resume_checkpoints,
     read_metrics,
     replace_evaluation_metrics,
     save_checkpoint,
@@ -131,6 +132,11 @@ def _run_training_with_verified_config(
             )
     resume_bundle: RunBundle | None = None
     if resume_from is not None:
+        if Path(resume_from).is_file():
+            raise ValueError(
+                "resume_from must be the run directory, not a checkpoint or "
+                "policy file. Use 'sageflex train CONFIG --resume runs/RUN'."
+            )
         resume_bundle = RunBundle.open(resume_from)
         resume_metadata = json.loads(
             (resume_bundle.path / "metadata.json").read_text(encoding="utf-8")
@@ -870,7 +876,7 @@ def _evaluate_validation(
         # The iterator seed is inert when shuffle=False; held-out order is temporal.
         iterator = runtime.episode_provider.batches(
             split="validation",
-            batch_size=1,
+            batch_size=runtime.resolved.config.evaluation_batch_size,
             seed=0,
             shuffle=False,
             repeat=False,
@@ -889,6 +895,7 @@ def _evaluate_validation(
         deterministic=True,
         constraint_mode=runtime.resolved.config.constraint_mode,
         constraint_penalties=runtime.resolved.config.constraint_penalties,
+        batch_size=runtime.resolved.config.evaluation_batch_size,
     )
 
 
@@ -1446,6 +1453,10 @@ def _save_resume_checkpoint(
         bundle.path / "checkpoints" / f"resume_{completed_updates:08d}.msgpack",
         checkpoint,
     )
+    if config.max_resume_checkpoints is not None:
+        prune_resume_checkpoints(
+            bundle.path, bundle.identity, keep=config.max_resume_checkpoints,
+        )
 
 
 def _latest_checkpoint(run_directory: Path) -> Path:

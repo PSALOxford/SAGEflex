@@ -50,6 +50,8 @@ _GIT_COMMIT_PATTERN = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})\Z")
 _SCHEMA_DIR = Path(__file__).with_name("schemas")
 _OPERATIONAL_CONFIG_FIELDS = {
     "checkpoint_interval_chunks",
+    "max_resume_checkpoints",
+    "evaluation_batch_size",
     "data_storage",
     "log_each_update",
     "run_name",
@@ -955,6 +957,42 @@ def save_checkpoint(path: str | Path, checkpoint: CheckpointRecord) -> None:
     _validate_schema("checkpoint-header-v1.schema.json", header)
     payload = _encode_frame(_CHECKPOINT_MAGIC, header, checkpoint.learner_bytes)
     _atomic_write(Path(path), payload)
+
+
+def prune_resume_checkpoints(
+    run_directory: Path, identity: RunIdentity, *, keep: int,
+) -> None:
+    """Remove older owned resume files without reading their large learner buffers."""
+    checkpoints = []
+    for path in (run_directory / "checkpoints").glob("resume_*.msgpack"):
+        step = path.stem.removeprefix("resume_")
+        if (
+            not step.isdigit() or step != f"{int(step):08d}"
+            or path.is_symlink() or not path.is_file()
+        ):
+            continue
+        with path.open("rb") as stream:
+            prefix = stream.read(len(_CHECKPOINT_MAGIC) + 8)
+            if len(prefix) != len(_CHECKPOINT_MAGIC) + 8 or not prefix.startswith(_CHECKPOINT_MAGIC):
+                continue
+            header_size = struct.unpack(">Q", prefix[-8:])[0]
+            if not 0 < header_size < os.fstat(stream.fileno()).st_size - len(prefix):
+                continue
+            try:
+                header = json.loads(stream.read(header_size))
+            except (ValueError, UnicodeError):
+                continue
+        if not isinstance(header, dict) or not isinstance(header.get("runner"), dict):
+            continue
+        if (
+            header.get("format_version") == CHECKPOINT_FORMAT_VERSION
+            and header.get("identity") == identity.to_document()
+            and header["runner"].get("update_count") == int(step)
+        ):
+            checkpoints.append((int(step), path))
+    checkpoints.sort()
+    for _, path in checkpoints[:-keep]:
+        path.unlink()
 
 
 def load_checkpoint(

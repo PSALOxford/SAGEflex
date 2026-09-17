@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
+from itertools import islice
 import time
 from typing import Any, Literal
 
@@ -778,6 +779,33 @@ def _initial_physical_state(env: SAGEflexEnv, state: Any) -> tuple[jax.Array, ..
     return tuple(getattr(state, field) for field in env.physical_state_fields)
 
 
+@lru_cache(maxsize=16)
+def _build_independent_batch_rollout(env: SAGEflexEnv, rollout):
+    """Amortize host dispatch without changing the serial episode RNG stream."""
+    @jax.jit
+    def rollout_batch(policy, policy_state, action_key, environment_key,
+                      profiles, contexts):
+        def episode_step(carry, episode_input):
+            current_policy_state, current_action_key, current_environment_key = carry
+            episode_profiles, context = episode_input
+            current_policy_state = policy.prepare_episode(current_policy_state, context)
+            current_policy_state = policy.reset(current_policy_state, jnp.asarray(True))
+            current_environment_key, reset_key = jax.random.split(current_environment_key)
+            initial_step = slice_episode_step(episode_profiles, 0)
+            state, time_step = env.reset(reset_key, initial_step)
+            _, next_policy_state, next_action_key, next_environment_key, valid, records = rollout(
+                policy, state, time_step, current_policy_state,
+                current_action_key, current_environment_key, episode_profiles,
+            )
+            return (next_policy_state, next_action_key, next_environment_key), (valid, records)
+
+        return jax.lax.scan(
+            episode_step, (policy_state, action_key, environment_key), (profiles, contexts)
+        )
+
+    return rollout_batch
+
+
 def evaluate_policy(
     env: SAGEflexEnv,
     policy: Policy,
@@ -791,6 +819,7 @@ def evaluate_policy(
     violation_eps: float = 1e-8,
     constraint_mode: ConstraintMode = "soft",
     constraint_penalties: Mapping[str, float] | None = None,
+    batch_size: int = 1,
 ) -> EvaluationResult:
     """Evaluate a Policy over fixed scenarios and independent RNG seeds.
 
@@ -800,9 +829,15 @@ def evaluate_policy(
     within the same continuous source segment.
     Policy state follows the Policy protocol in both modes: it is prepared and
     reset at every episode boundary, then carried through every active step.
+    ``batch_size`` groups independent episodes into one compiled call, with
+    sequential RNG/policy-state progression and an exact-size final batch.
+    It does not parallelize episodes. Chronological carry and explicit initial
+    physical states keep their host-validated, single-episode reset boundary.
     """
     if mode not in ("independent", "chronological_carry"):
         raise ValueError("mode must be exactly 'independent' or 'chronological_carry'.")
+    if type(batch_size) is not int or batch_size <= 0:
+        raise ValueError("batch_size must be a positive integer.")
     if constraint_mode not in ("soft", "hard"):
         raise ValueError("constraint_mode must be exactly 'soft' or 'hard'.")
     if type(deterministic) is not bool:
@@ -841,6 +876,7 @@ def evaluate_policy(
         agent_penalties,
         global_penalties,
     )
+    rollout_batch = _build_independent_batch_rollout(env, rollout)
 
     start_time = time.perf_counter()
     seed_evaluations: list[SeedEvaluation] = []
@@ -857,78 +893,81 @@ def evaluate_policy(
         current_seed_evaluations: list[EpisodeEvaluation] = []
 
         batch_stream = _open_episode_batches(episode_batches)
-        episode_stream = _iter_episodes(batch_stream, env.episode_length)
-        for episode_index, episode in enumerate(episode_stream):
-            metadata = episode.metadata
-            if previous_metadata is not None and mode == "chronological_carry":
-                _validate_chronology(previous_metadata, metadata)
-            previous_metadata = metadata
-            if seed == seeds[0]:
-                reference_metadata.append(metadata)
-            elif (
-                episode_index >= len(reference_metadata)
-                or metadata != reference_metadata[episode_index]
-            ):
-                raise ValueError(
-                    "episode_batches must yield the same episode metadata "
-                    "for every evaluation seed."
-                )
-            context = PolicyEpisodeContext(
-                episode_index=jnp.asarray(episode_index, dtype=jnp.int32),
-                source_block_id=jnp.asarray(
-                    metadata.source_block_id, dtype=jnp.int32
-                ),
-            )
-            policy_state = policy.prepare_episode(policy_state, context)
-            policy_state = policy.reset(
-                policy_state, jnp.asarray(True, dtype=jnp.bool_)
-            )
+        episode_stream = enumerate(_iter_episodes(batch_stream, env.episode_length))
+        episodes_per_call = (
+            batch_size if mode == "independent" and initial_state_arrays is None else 1
+        )
+        while episodes := tuple(islice(episode_stream, episodes_per_call)):
+            for episode_index, episode in episodes:
+                metadata = episode.metadata
+                if previous_metadata is not None and mode == "chronological_carry":
+                    _validate_chronology(previous_metadata, metadata)
+                previous_metadata = metadata
+                if seed == seeds[0]:
+                    reference_metadata.append(metadata)
+                elif (
+                    episode_index >= len(reference_metadata)
+                    or metadata != reference_metadata[episode_index]
+                ):
+                    raise ValueError(
+                        "episode_batches must yield the same episode metadata "
+                        "for every evaluation seed."
+                    )
 
-            environment_key, reset_key = jax.random.split(environment_key)
-            initial_step = slice_episode_step(episode.profiles, 0)
-            if mode == "chronological_carry" and previous_state is not None:
-                physical_state = _initial_physical_state(env, previous_state)
-                state, time_step = env.reset_from_state(
-                    reset_key, initial_step, physical_state
+            if episodes_per_call > 1:
+                profiles = jax.tree.map(
+                    lambda *rows: jnp.stack(rows),
+                    *(episode.profiles for _, episode in episodes),
                 )
-            elif initial_state_arrays is not None:
-                state, time_step = env.reset_from_state(
-                    reset_key, initial_step, initial_state_arrays
+                contexts = PolicyEpisodeContext(
+                    episode_index=jnp.asarray([index for index, _ in episodes], dtype=jnp.int32),
+                    source_block_id=jnp.asarray(
+                        [episode.metadata.source_block_id for _, episode in episodes],
+                        dtype=jnp.int32,
+                    ),
+                )
+                (policy_state, action_key, environment_key), (valid, records) = rollout_batch(
+                    policy, policy_state, action_key, environment_key,
+                    profiles, contexts,
                 )
             else:
-                state, time_step = env.reset(reset_key, initial_step)
+                episode_index, episode = episodes[0]
+                context = PolicyEpisodeContext(
+                    episode_index=jnp.asarray(episode_index, dtype=jnp.int32),
+                    source_block_id=jnp.asarray(episode.metadata.source_block_id, dtype=jnp.int32),
+                )
+                policy_state = policy.prepare_episode(policy_state, context)
+                policy_state = policy.reset(policy_state, jnp.asarray(True, dtype=jnp.bool_))
+                environment_key, reset_key = jax.random.split(environment_key)
+                initial_step = slice_episode_step(episode.profiles, 0)
+                if mode == "chronological_carry" and previous_state is not None:
+                    physical_state = _initial_physical_state(env, previous_state)
+                    state, time_step = env.reset_from_state(reset_key, initial_step, physical_state)
+                elif initial_state_arrays is not None:
+                    state, time_step = env.reset_from_state(reset_key, initial_step, initial_state_arrays)
+                else:
+                    state, time_step = env.reset(reset_key, initial_step)
+                previous_state, policy_state, action_key, environment_key, valid, records = rollout(
+                    policy, state, time_step, policy_state,
+                    action_key, environment_key, episode.profiles,
+                )
+                valid, records = jax.tree.map(lambda array: array[None], (valid, records))
 
-            (
-                state,
-                policy_state,
-                action_key,
-                environment_key,
-                valid,
-                records,
-            ) = rollout(
-                policy,
-                state,
-                time_step,
-                policy_state,
-                action_key,
-                environment_key,
-                episode.profiles,
-            )
-            previous_state = state
             valid, records = jax.device_get((valid, records))
-            episode_evaluation = _build_episode_evaluation(
-                evaluation_seed=seed,
-                episode_index=episode_index,
-                metadata=metadata,
-                valid=np.asarray(valid, dtype=np.bool_),
-                records=records,
-                agent_name_map=agent_name_map,
-                global_name_map=global_name_map,
-                violation_eps=violation_eps,
-                constraint_mode=constraint_mode,
-            )
-            current_seed_evaluations.append(episode_evaluation)
-            all_episode_evaluations.append(episode_evaluation)
+            for row, (episode_index, episode) in enumerate(episodes):
+                episode_evaluation = _build_episode_evaluation(
+                    evaluation_seed=seed,
+                    episode_index=episode_index,
+                    metadata=episode.metadata,
+                    valid=np.asarray(valid[row], dtype=np.bool_),
+                    records=jax.tree.map(lambda array: array[row], records),
+                    agent_name_map=agent_name_map,
+                    global_name_map=global_name_map,
+                    violation_eps=violation_eps,
+                    constraint_mode=constraint_mode,
+                )
+                current_seed_evaluations.append(episode_evaluation)
+                all_episode_evaluations.append(episode_evaluation)
 
         if not current_seed_evaluations:
             raise ValueError("episode_batches must contain at least one episode.")

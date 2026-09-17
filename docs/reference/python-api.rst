@@ -29,6 +29,8 @@ Direct construction does not create or own an episode provider. Prefer
 
 .. autofunction:: sageflex.plot_dispatch
 
+.. autofunction:: sageflex.plot_dispatches
+
 .. autofunction:: sageflex.sweep
 
 Only names exported from ``sageflex.__all__`` are part of this top-level public

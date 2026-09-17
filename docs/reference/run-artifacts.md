@@ -32,6 +32,14 @@ runs/<timestamp>_<name>/
 Evaluation and figure files appear only after those operations run. A dirty
 source tree may make `source.patch` non-empty; this is evidence, not an error.
 
+Resume checkpoints contain full learner state; off-policy replay buffers can
+make them large. `max_resume_checkpoints=None` keeps every checkpoint. Set a
+positive count, for example `max_resume_checkpoints=2`, to keep only the newest
+two `checkpoints/resume_<step>.msgpack` files after each successful atomic save.
+Removed resume points cannot be recovered from the run. This never prunes
+`policies/`, selection evidence, metrics, or unrelated files. The latest retained
+checkpoint still supports resume; policy artifacts alone do not.
+
 ## Meaning
 
 `config.py`

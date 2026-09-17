@@ -80,6 +80,20 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
             constraint_mode=config.constraint_mode,
             constraint_penalties=config.constraint_penalties,
         )
+        initial_episode = next(scenarios())
+        initial_state, _ = runtime.environment.reset(
+            jax.random.PRNGKey(1), jax.tree.map(lambda rows: rows[0, :, 0], initial_episode.profiles),
+        )
+        initial_arrays = tuple(
+            getattr(initial_state, field) for field in runtime.environment.physical_state_fields
+        )
+        explicit_start = dict(
+            evaluation_seeds=(19,), initial_state_arrays=initial_arrays,
+            constraint_mode=config.constraint_mode, constraint_penalties=config.constraint_penalties,
+        )
+        unbatched = evaluate_policy(runtime.environment, policy, scenarios, batch_size=1, **explicit_start)
+        grouped = evaluate_policy(runtime.environment, policy, scenarios, batch_size=2, **explicit_start)
+        assert unbatched.per_seed[0].episodes == grouped.per_seed[0].episodes
         # One battery and heat pump are checked once at each episode's end,
         # not once per timestep as with their ordinary operating limits.
         for constraint_name in ("soc_end", "temp_end"):
@@ -105,6 +119,10 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
                 title="Selected-policy test dispatch",
             )
         figure = close_figure.call_args.args[0]
+        for axis in figure.axes:
+            if axis.get_ylabel() in ("SOC (%)", "Temperature (°C)"):
+                assert axis.lines[0].get_markevery() == [-1]
+                assert axis.lines[0].get_xdata()[-1] == config.hours
         assert not any("voltage" in axis.get_title().lower() for axis in figure.axes)
         power_curves = {
             curve.get_label(): curve.get_data().values

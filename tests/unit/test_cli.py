@@ -166,6 +166,7 @@ def test_plot_dispatch_command_forwards_public_options(monkeypatch):
                 "episode_index": 1,
                 "output_path": "figures/dispatch.png",
                 "data_path": "/datasets/example",
+                "agents": None,
             },
         )
     ]

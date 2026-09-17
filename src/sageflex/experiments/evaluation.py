@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import jax
+
 from sageflex.data.scenario import EpisodeBatchWithMetadata
 from sageflex.utils.config_loader import load_config
 
@@ -114,15 +116,23 @@ def run_evaluation(
                 # The iterator seed is inert when shuffle=False.
                 iterator = runtime.episode_provider.batches(
                     split="test",
-                    batch_size=1,
+                    batch_size=config.evaluation_batch_size,
                     seed=0,
                     shuffle=False,
                     repeat=False,
                 )
                 try:
-                    for index, batch in enumerate(iterator):
-                        if max_episodes is not None and index >= max_episodes:
+                    episode_count = 0
+                    for batch in iterator:
+                        if max_episodes is not None and episode_count >= max_episodes:
                             break
+                        if max_episodes is not None:
+                            remaining = max_episodes - episode_count
+                            batch = EpisodeBatchWithMetadata(
+                                profiles=jax.tree.map(lambda rows: rows[:remaining], batch.profiles),
+                                metadata=batch.metadata[:remaining],
+                            )
+                        episode_count += len(batch.metadata)
                         yield batch
                 finally:
                     iterator.close()
@@ -137,6 +147,7 @@ def run_evaluation(
                 deterministic=deterministic,
                 constraint_mode=config.constraint_mode,
                 constraint_penalties=config.constraint_penalties,
+                batch_size=config.evaluation_batch_size,
             )
             evaluation_runtime = capture_runtime_provenance()
     except BaseException as error:

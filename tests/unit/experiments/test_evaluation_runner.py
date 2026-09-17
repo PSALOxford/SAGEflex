@@ -135,6 +135,7 @@ def _prepare_evaluation_shell(
     current_result = [_result()]
     config = SimpleNamespace(
         evaluation_seed=0,
+        evaluation_batch_size=16,
         training_episode_order_seed=1,
         constraint_mode="soft",
         constraint_penalties={},

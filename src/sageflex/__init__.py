@@ -6,6 +6,7 @@ from sageflex.api import (
     load_config,
     build_environment,
     plot_dispatch,
+    plot_dispatches,
     sweep,
     train,
 )
@@ -17,6 +18,7 @@ __all__ = (
     "load_config",
     "build_environment",
     "plot_dispatch",
+    "plot_dispatches",
     "sweep",
     "train",
 )

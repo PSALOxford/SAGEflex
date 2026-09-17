@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -152,17 +153,45 @@ def plot_dispatch(
     agents: list[str] | None = None,
 ) -> Path:
     """Replay one latest evaluated test episode and save its physical dispatch."""
+    return plot_dispatches(
+        run_directory,
+        episode_indices=(episode_index,),
+        evaluation_seed=evaluation_seed,
+        output_paths=None if output_path is None else (output_path,),
+        data_path=data_path,
+        agents=agents,
+    )[0]
+
+
+def plot_dispatches(
+    run_directory: str | Path,
+    *,
+    evaluation_seed: int | None = None,
+    episode_indices: Sequence[int],
+    output_paths: Sequence[str | Path] | None = None,
+    data_path: str | Path | None = None,
+    agents: list[str] | None = None,
+) -> tuple[Path, ...]:
+    """Plot several episodes with one environment/provider/policy construction.
+
+    Each episode retains the same replay checks as :func:`plot_dispatch`.
+    Optional output paths correspond one-to-one with the requested indices.
+    """
+    if not episode_indices:
+        raise ValueError("episode_indices must contain at least one episode.")
+    if output_paths is not None and len(output_paths) != len(episode_indices):
+        raise ValueError("output_paths must match the number of episode_indices.")
     bundle = RunBundle.open(run_directory)
     report = _latest_evaluation(bundle.path)
     if report.get("run_identity") != bundle.identity.to_document():
         raise ValueError(
             "The latest evaluation report belongs to a different run identity."
         )
-    selected_seed, expected_episode, protocol_episode = _selected_episode(
-        report,
-        evaluation_seed=evaluation_seed,
-        episode_index=episode_index,
-    )
+    selected_episodes = [
+        _selected_episode(report, evaluation_seed=evaluation_seed, episode_index=index)
+        for index in episode_indices
+    ]
+    saved_paths = []
     protocol = report["protocol"]
     deterministic = protocol.get("deterministic")
     if type(deterministic) is not bool:
@@ -208,83 +237,89 @@ def plot_dispatch(
             stored.policy,
             runtime.environment_metadata,
         )
-        rollout = collect_policy_rollout(
-            runtime.environment,
-            policy,
-            evaluation_seed=selected_seed,
-            episode_index=episode_index,
-            deterministic=deterministic,
-        )
-        metadata = runtime.episode_provider.get_episode_metadata(
-            episode_index, split="test"
-        )
-        observed_metadata = {
-            "episode_index": episode_index,
-            "source_block_id": metadata.source_block_id,
-            "timeline_start": metadata.timeline_start,
-            "timeline_end": metadata.timeline_end,
-            "manifest_step": metadata.manifest_step,
-        }
-        if observed_metadata != protocol_episode:
-            raise ValueError(
-                "The replayed test episode timeline differs from the immutable "
-                "evaluation protocol."
-            )
-        replayed_boundary = (
-            rollout.num_steps,
-            bool(np.asarray(rollout.time_steps.terminated)[-1]),
-            bool(np.asarray(rollout.time_steps.truncated)[-1]),
-        )
-        reported_boundary = (
-            expected_episode.get("step_count"),
-            expected_episode.get("terminated"),
-            expected_episode.get("truncated"),
-        )
-        if replayed_boundary != reported_boundary:
-            raise ValueError(
-                "The replayed step count or episode boundary differs from the "
-                "immutable evaluation report."
-            )
-        replayed_cost = _replayed_economic_cost(rollout)
-        expected_cost = expected_episode.get("economic_cost")
-        if type(expected_cost) not in {int, float} or not np.isclose(
-            replayed_cost,
-            float(expected_cost),
-            rtol=1e-5,
-            atol=1e-5,
+        for position, (episode_index, selected_episode) in enumerate(
+            zip(episode_indices, selected_episodes, strict=True)
         ):
-            raise ValueError(
-                "Replayed episode cost does not match the immutable evaluation "
-                f"report: replay={replayed_cost}, report={expected_cost}."
+            selected_seed, expected_episode, protocol_episode = selected_episode
+            output_path = None if output_paths is None else output_paths[position]
+            rollout = collect_policy_rollout(
+                runtime.environment,
+                policy,
+                evaluation_seed=selected_seed,
+                episode_index=episode_index,
+                deterministic=deterministic,
             )
-        selected_step = json.loads(
-            (bundle.path / "selection.json").read_text(encoding="utf-8")
-        )["step"]
-        destination = (
-            bundle.path
-            / f"dispatch_test_seed{selected_seed}_episode{episode_index}.png"
-            if output_path is None
-            else Path(output_path)
-        )
-        title = (
-            f"Selected policy dispatch — test seed {selected_seed}, "
-            f"episode {episode_index}, source block {metadata.source_block_id}\n"
-            f"checkpoint {selected_step}, episode economic cost "
-            f"{replayed_cost:.2f} GBP"
-        )
-        if file_sha256(policy_path) != selected_policy_sha256:
-            raise ValueError("The selected policy changed during dispatch replay.")
-        saved_path = plot_dispatch_trace(
-            runtime.environment,
-            rollout,
-            save_path=destination,
-            title=title,
-            agents=agents,
-        )
+            metadata = runtime.episode_provider.get_episode_metadata(
+                episode_index, split="test"
+            )
+            observed_metadata = {
+                "episode_index": episode_index,
+                "source_block_id": metadata.source_block_id,
+                "timeline_start": metadata.timeline_start,
+                "timeline_end": metadata.timeline_end,
+                "manifest_step": metadata.manifest_step,
+            }
+            if observed_metadata != protocol_episode:
+                raise ValueError(
+                    "The replayed test episode timeline differs from the immutable "
+                    "evaluation protocol."
+                )
+            replayed_boundary = (
+                rollout.num_steps,
+                bool(np.asarray(rollout.time_steps.terminated)[-1]),
+                bool(np.asarray(rollout.time_steps.truncated)[-1]),
+            )
+            reported_boundary = (
+                expected_episode.get("step_count"),
+                expected_episode.get("terminated"),
+                expected_episode.get("truncated"),
+            )
+            if replayed_boundary != reported_boundary:
+                raise ValueError(
+                    "The replayed step count or episode boundary differs from the "
+                    "immutable evaluation report."
+                )
+            replayed_cost = _replayed_economic_cost(rollout)
+            expected_cost = expected_episode.get("economic_cost")
+            if type(expected_cost) not in {int, float} or not np.isclose(
+                replayed_cost,
+                float(expected_cost),
+                rtol=1e-5,
+                atol=1e-5,
+            ):
+                raise ValueError(
+                    "Replayed episode cost does not match the immutable evaluation "
+                    f"report: replay={replayed_cost}, report={expected_cost}."
+                )
+            selected_step = json.loads(
+                (bundle.path / "selection.json").read_text(encoding="utf-8")
+            )["step"]
+            destination = (
+                bundle.path
+                / f"dispatch_test_seed{selected_seed}_episode{episode_index}.png"
+                if output_path is None
+                else Path(output_path)
+            )
+            title = (
+                f"Selected policy dispatch — test seed {selected_seed}, "
+                f"episode {episode_index}, source block {metadata.source_block_id}\n"
+                f"checkpoint {selected_step}, episode economic cost "
+                f"{replayed_cost:.2f} GBP"
+            )
+            if file_sha256(policy_path) != selected_policy_sha256:
+                raise ValueError("The selected policy changed during dispatch replay.")
+            saved_path = plot_dispatch_trace(
+                runtime.environment,
+                rollout,
+                save_path=destination,
+                title=title,
+                agents=agents,
+            )
+            print(
+                f"Dispatch | seed={selected_seed} | episode={episode_index} | "
+                f"economic_cost={replayed_cost:.4f} GBP"
+            )
+            print(f"Figure: {saved_path}")
+            saved_paths.append(saved_path)
 
-    print(
-        f"Dispatch | seed={selected_seed} | episode={episode_index} | "
-        f"economic_cost={replayed_cost:.4f} GBP"
-    )
-    print(f"Figure: {saved_path}")
-    return saved_path
+    return tuple(saved_paths)

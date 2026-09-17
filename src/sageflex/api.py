@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from os import PathLike
+from collections.abc import Sequence
 from typing import Any
 
 
@@ -96,6 +97,25 @@ def plot_dispatch(
         episode_index=episode_index,
         output_path=output_path,
         data_path=data_path,
+    )
+
+
+def plot_dispatches(
+    run_directory: str | PathLike[str],
+    *,
+    episode_indices: Sequence[int],
+    evaluation_seed: int | None = None,
+    output_paths: Sequence[str | PathLike[str]] | None = None,
+    data_path: str | PathLike[str] | None = None,
+    agents: list[str] | None = None,
+) -> Any:
+    """Plot multiple evaluated episodes, constructing the experiment only once."""
+    from sageflex.experiments.dispatch import plot_dispatches as _plot_dispatches
+
+    return _plot_dispatches(
+        run_directory, episode_indices=episode_indices,
+        evaluation_seed=evaluation_seed, output_paths=output_paths,
+        data_path=data_path, agents=agents,
     )
 
 

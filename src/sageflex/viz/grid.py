@@ -674,7 +674,7 @@ def animate_rollout_grid(
     ax_voltage.set_xlabel("Time step")
     ax_voltage.set_ylabel("Voltage (p.u.)")
     ax_voltage.grid(True, alpha=0.25)
-    ax_voltage.legend(loc="best")
+    ax_voltage.legend(loc="lower right")
 
     substation_hist = np.asarray(
         rollout.telemetry["substation_power_kW"], dtype=np.float32
@@ -698,7 +698,7 @@ def animate_rollout_grid(
     ax_power.set_xlabel("Time step")
     ax_power.set_ylabel("kW / A")
     ax_power.grid(True, alpha=0.25)
-    ax_power.legend(loc="best")
+    ax_power.legend(loc="upper right")
 
     legend_handles = [
         Line2D(

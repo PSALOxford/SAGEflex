@@ -210,10 +210,16 @@ def _populate_dataclass(
         "updates_per_chunk",
         "checkpoint_interval_chunks",
         "validation_interval_chunks",
+        "evaluation_batch_size",
     ):
         value = getattr(config, name)
         if type(value) is not int or value <= 0:
             raise ValueError(f"config.{name} must be a positive integer.")
+    if config.max_resume_checkpoints is not None and (
+        type(config.max_resume_checkpoints) is not int
+        or config.max_resume_checkpoints <= 0
+    ):
+        raise ValueError("config.max_resume_checkpoints must be None or a positive integer.")
     if type(config.log_each_update) is not bool:
         raise TypeError("config.log_each_update must be bool.")
     if config.selection_strategy not in {"validation", "final"}:

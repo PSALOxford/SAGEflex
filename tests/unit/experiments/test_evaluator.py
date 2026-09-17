@@ -392,6 +392,21 @@ def test_multi_seed_results_are_reproducible_and_aggregated():
     )
 
 
+@pytest.mark.parametrize("environment_class", (_ToyEnv, _EarlyTerminationToyEnv))
+def test_compiled_episode_batches_preserve_rng_state_and_exact_tail(environment_class):
+    """Five episodes in 2+2+1 calls retain stochastic and recurrent semantics."""
+    kwargs = dict(
+        env=environment_class(), policy=_RecurrentToyPolicy(),
+        episode_batches=[_episode_batch(*(_metadata(i, 3 * i) for i in range(5)))],
+        evaluation_seeds=(3, 7), deterministic=False,
+    )
+    sequential = evaluate_policy(**kwargs, batch_size=1)
+    batched = evaluate_policy(**kwargs, batch_size=2)
+    assert sequential.aggregate == batched.aggregate
+    for expected, actual in zip(sequential.per_seed, batched.per_seed, strict=True):
+        assert expected.episodes == actual.episodes
+
+
 def test_scenario_factory_reopens_and_streams_batches_for_each_seed():
     events = []
 

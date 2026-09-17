@@ -90,6 +90,10 @@ The checkpoint includes optimizer/dual state, RNG state, counters, schedules,
 and training-episode cursor. A policy file is not resumable. See
 {doc}`reference/checkpoints`.
 
+For large replay-buffer checkpoints, set `max_resume_checkpoints` to a positive
+count; its default keeps all. See {doc}`reference/run-artifacts` for exactly
+what can be removed and what is always retained.
+
 ## Algorithms
 
 | Name | Actor/action-value input | Centralized training | Constraint method |

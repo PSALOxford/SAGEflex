@@ -35,7 +35,10 @@ def _plot_population(
             if intervals:
                 ax.stairs(trajectories[:, column], time, label=label)
             else:
-                ax.step(time, trajectories[:, column], where="post", label=label)
+                ax.step(
+                    time, trajectories[:, column], where="post", label=label,
+                    marker="o", markevery=[-1], markersize=4, clip_on=False,
+                )
         return
     if intervals:
         trajectories = np.concatenate((trajectories, trajectories[-1:]), axis=0)
@@ -44,6 +47,8 @@ def _plot_population(
     line = ax.step(
         time, median, where="post",
         label=f"{prefix}median (n={trajectories.shape[1]})",
+        marker=None if intervals else "o", markevery=[-1], markersize=4,
+        clip_on=False,
     )[0]
     color = line.get_color()
     ax.fill_between(

@@ -32,6 +32,20 @@ prepared and reset at every episode boundary, then carried only through active
 steps within that episode. Fixed-horizon filler after an early termination is
 excluded from cost, constraint, and solver denominators.
 
+`evaluation_batch_size` groups independent episodes into one compiled call
+(default: see {doc}`reference/configuration`). This reduces host dispatch, not
+the evaluated population. Episodes remain sequential inside a JAX `scan`:
+the next random keys and any policy state depend on the previous episode's
+actual active steps. The final batch is smaller, never padded or repeated.
+Use `1` for single-episode execution. Chronological carry and Python calls with
+explicit `initial_state_arrays` retain the single-episode, host-validated reset
+boundary regardless of this batch size.
+
+With batches larger than one, `policy.prepare_episode` and `policy.reset` also
+run inside that compiled scan. They must use JAX-compatible array operations;
+choose `evaluation_batch_size=1` for a custom policy with host-only episode
+preparation. This does not relax the JAX requirements on `policy.act`.
+
 The current evaluator exposes only the current observation to the controller;
 future profiles are not an implicit oracle information set.
 
@@ -146,6 +160,18 @@ figure = sageflex.plot_dispatch(
 print(figure)
 ```
 
+For several dispatches, build the network and load the policy once:
+
+```python
+figures = sageflex.plot_dispatches(
+    "runs/<run>", evaluation_seed=1001, episode_indices=(0, 1, 2),
+)
+```
+
+This returns a tuple of PNG paths and applies the same checks to every episode.
+It still replays preceding episodes to preserve each selected episode's RNG
+and policy history; it does not cache or silently reuse a different run.
+
 This is a replay of an evaluated result, not a new unrecorded scenario. SAGEflex
 loads only the policy named by `selection.json`, verifies the run source,
 dataset, configuration, policy hash, immutable evaluation protocol, source
@@ -172,6 +198,10 @@ The compact figure uses these conventions:
 - power, load, and tariff stairs cover the control interval in which they were
   applied, while SOC and indoor temperature are placed at that interval's end
   because they are post-action states.
+
+An endpoint dot marks the final SOC/temperature sample (the median for a large
+population). Inspect that dot against the terminal target: a step plot's final
+vertical segment can otherwise make the terminal deficit hard to see.
 
 When network telemetry is available, the figure also shows distribution voltage
 envelopes and transmission voltage/line flow with their configured limits.

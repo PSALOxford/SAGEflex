@@ -72,6 +72,22 @@ class BaseTrainingConfig:
     checkpoint_interval_chunks: int = 1
     """Completed runner chunks between atomic resumable checkpoints."""
 
+    max_resume_checkpoints: int | None = None
+    """Keep the newest N resume checkpoints; ``None`` keeps all (default).
+
+    Pruning happens only after a successful atomic save. Inference policies,
+    including the validation-selected policy, are never pruned.
+    """
+
+    evaluation_batch_size: int = 16
+    """Independent episodes per compiled validation/evaluation call.
+
+    Episodes execute sequentially inside JAX to preserve RNG and policy state;
+    this reduces host overhead, not episode count. The last batch is exact-size.
+    ``1`` uses single-episode execution. Chronological carry and explicit initial
+    states retain the single-episode host reset boundary.
+    """
+
     validation_interval_chunks: int = 1
     """Runner chunks between held-out validation evaluations when configured."""
 

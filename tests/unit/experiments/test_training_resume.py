@@ -77,12 +77,16 @@ def _bundle_bytes(run_directory: Path) -> dict[str, bytes]:
     }
 
 
+@pytest.mark.parametrize("max_resume_checkpoints", (None, 1))
 def test_interrupted_resume_matches_uninterrupted_run(
     tmp_path,
     monkeypatch,
     create_verified_data_package,
+    max_resume_checkpoints,
 ):
     config_path = _config_file(tmp_path, create_verified_data_package)
+    with config_path.open("a", encoding="utf-8") as stream:
+        stream.write(f"config['max_resume_checkpoints'] = {max_resume_checkpoints!r}\n")
     config = load_config(str(config_path))
     uninterrupted = training.run_training(config)
 
@@ -90,6 +94,10 @@ def test_interrupted_resume_matches_uninterrupted_run(
     with pytest.raises(ValueError, match="already completed; nothing to resume"):
         training.run_training(config, resume_from=uninterrupted.run_directory)
     assert _bundle_bytes(uninterrupted.run_directory) == completed_bytes
+    with pytest.raises(ValueError, match="run directory, not a checkpoint"):
+        training.run_training(
+            config, resume_from=uninterrupted.run_directory / "policies" / "final.msgpack",
+        )
 
     original = training._run_training_updates
     chunk_calls = 0
@@ -109,6 +117,16 @@ def test_interrupted_resume_matches_uninterrupted_run(
     interrupted = training.run_training(config)
     assert interrupted.interrupted
     assert interrupted.completed_updates == 2
+    researcher_note = interrupted.run_directory / "checkpoints" / "notes.txt"
+    researcher_note.write_text("Do not prune researcher files.\n")
+    # A copied checkpoint with another algorithm identity is not owned by this run.
+    foreign_checkpoint = interrupted.run_directory / "checkpoints" / "resume_00000001.msgpack"
+    foreign_bytes = (uninterrupted.run_directory / "checkpoints" / "resume_00000004.msgpack").read_bytes().replace(
+        b'"algorithm":"ippo"', b'"algorithm":"qmix"', 1,
+    )
+    foreign_checkpoint.write_bytes(foreign_bytes)
+    if max_resume_checkpoints == 1:
+        (interrupted.run_directory / "checkpoints" / "resume_00000000.msgpack").mkdir()
 
     monkeypatch.setattr(training, "_run_training_updates", original)
     resumed = training.run_training(
@@ -136,6 +154,16 @@ def test_interrupted_resume_matches_uninterrupted_run(
     assert json.loads((resumed.run_directory / "selection.json").read_text()) == (
         json.loads((uninterrupted.run_directory / "selection.json").read_text())
     )
+    assert researcher_note.read_text() == "Do not prune researcher files.\n"
+    assert foreign_checkpoint.read_bytes() == foreign_bytes
+    checkpoint_names = sorted(
+        path.name for path in (resumed.run_directory / "checkpoints").glob("resume_*.msgpack")
+        if path.is_file() and path != foreign_checkpoint
+    )
+    if max_resume_checkpoints == 1:
+        assert checkpoint_names == ["resume_00000004.msgpack"]
+    else:
+        assert checkpoint_names == ["resume_00000000.msgpack", "resume_00000002.msgpack", "resume_00000004.msgpack"]
 
     config_path.unlink()
     evaluation = run_evaluation(
