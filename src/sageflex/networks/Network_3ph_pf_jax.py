@@ -859,16 +859,15 @@ class Network_3ph_jax(Network_3ph):
         self.power_flow = power_flow
         self.linear_solver = linear_solver
         
+        # The legacy file loaders reuse these empty table schemas.
         self.setup_network_ieee13()
-        if network_name == 'ieee13':
-            self.setup_network_ieee13()
-        elif network_name == 'eulv_reduced':
-            self.setup_network_eulv_reduced()
+        if network_name == 'eulv_reduced':
+            self.setup_network_eulv_reduced(updateYZ=False)
         elif network_name == 'eulv':
-            self.setup_network_eulv()
+            self.setup_network_eulv(updateYZ=False)
         elif network_name == 'ieee123':
-            self.setup_network_ieee123()
-        else:
+            self.setup_network_ieee123(updateYZ=False)
+        elif network_name != 'ieee13':
             raise ValueError(f"Unknown network name: {network_name}")
         
         self.update_YandZ()
@@ -1143,6 +1142,11 @@ class Network_3ph_jax(Network_3ph):
 
         else:
             self.fast_pf_anderson = None
+
+    def update_YandZ(self):
+        # Z is still needed once for voltage-sensitivity metadata; neither JAX
+        # solver uses the full-network inverse Znet (which includes the slack).
+        super().update_YandZ(include_network_impedance=False)
 
     def release_dense_impedance(self):
         """Discard the build-only dense impedance in implicit-Y mode."""

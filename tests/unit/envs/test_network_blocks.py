@@ -900,6 +900,26 @@ def test_copper_plate_marks_finite_input_sum_overflow_as_failed() -> None:
         )
 
 
+@pytest.mark.parametrize("network_name", ("ieee13", "eulv_reduced", "ieee123"))
+def test_sparse_y_build_preserves_sensitivity_without_retaining_impedance(network_name):
+    """Different legacy loaders must initialize correctly without retaining Znet."""
+    options = dict(
+        network_name=network_name, num_meters=1, seed=0,
+        meter_to_bus=[None],
+        v_min=0.95, v_max=1.05, i_limit=300.0, episode_length=4,
+        feeder_base_load_scale=0.2, distribution_derivative="implicit",
+    )
+    explicit = DistributionNetwork.create(**options)
+    implicit = DistributionNetwork.create(**options, distribution_power_flow="implicit_zbus")
+    assert explicit.feeder.pf_model.Z_jax is not None
+    assert implicit.feeder.pf_model.Z_jax is None
+    assert not hasattr(implicit.feeder.pf_model, "Z")
+    assert not hasattr(implicit.feeder.pf_model, "Znet")
+    np.testing.assert_array_equal(
+        explicit.feeder.agent_voltage_sensitivity, implicit.feeder.agent_voltage_sensitivity,
+    )
+
+
 def test_sparse_y_rejects_unrolled_distribution_derivative() -> None:
     with pytest.raises(
         ValueError,

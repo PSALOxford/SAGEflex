@@ -50,6 +50,14 @@ linear solve fails. On supported NVIDIA hardware, consider
 `distribution_derivative="implicit"`. Keep the CUDA 13 extra above and measure
 memory at your intended batch size.
 
+For a complete opt-in coupled-network recipe, download
+{download}`conf/trans_distnet/gradmap_cudss.py
+<../../conf/trans_distnet/gradmap_cudss.py>`. It selects cuDSS for both networks,
+with 500 parallel environments and 200 GradMAP updates. Initialize and verify
+its `data_path` before training; the full comparison uses 365 daily episodes
+at 15-minute resolution. This fixed-penalty recipe is NVIDIA-only, not a new
+portable default or a feasible-control guarantee.
+
 This recommendation is conditional: cuDSS does not guarantee nonlinear
 power-flow convergence, finite gradients of custom equations, or feasible
 operation. The combined metric alone does not identify the failure cause.
@@ -63,6 +71,14 @@ but the default dense-Z path remained faster on IEEE13. Sparse Y greatly
 reduced stored matrix size, but cuDSS increased total process GPU memory in
 all three measurements.
 ```
+
+Memory scopes matter: `static_matrix_bytes` in the benchmark is the retained
+device-side Z or sparse-Y storage, **not** total GPU memory. New measurements
+also report `host_dense_impedance_bytes` for CPU `Z`/`Znet`. Implicit-Zbus now
+releases its build-only Z after sensitivity setup and does not construct Znet.
+It still constructs dense Y and a temporary Z for that setup, so this is not
+a claim of entirely sparse build-time or peak CPU memory. Historical JSON is
+unchanged; its old `retains_dense_z` flag did not inspect host Znet.
 
 ## Retained measurements
 

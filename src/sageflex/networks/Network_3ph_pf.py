@@ -958,7 +958,7 @@ class Network_3ph:
             v_flat = np.concatenate((v_flat,self.vs))
         return v_flat
 
-    def update_YandZ(self):
+    def update_YandZ(self, *, include_network_impedance=True):
         """
         Update the network admittance and impedance matrices
 
@@ -1201,7 +1201,8 @@ class Network_3ph:
         self.Y_non_singular = self.Y + 1e-20*np.eye(self.Y.shape[0])
         #Set the Z bus matrix
         self.Z = np.linalg.inv(self.Y_non_singular)
-        self.Znet = np.linalg.inv(self.Ynet + 1e-20*np.eye(self.Ynet.shape[0]))
+        if include_network_impedance:
+            self.Znet = np.linalg.inv(self.Ynet + 1e-20*np.eye(self.Ynet.shape[0]))
 
     def setup_network_ieee13(self):
         """

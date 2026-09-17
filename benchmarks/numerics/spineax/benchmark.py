@@ -286,8 +286,15 @@ def _distribution_functions(
             "voltage_change_tolerance_V": float(model.tol_v),
             "current_residual_tolerance_A": float(model.tol_i),
             "static_matrix_bytes": static_bytes,
+            "host_dense_impedance_bytes": sum(
+                getattr(model, name).nbytes
+                for name in ("Z", "Znet")
+                if hasattr(model, name)
+            ),
             "retains_dense_z": bool(
-                model.Z_jax is not None or hasattr(model, "Z")
+                model.Z_jax is not None
+                or hasattr(model, "Z")
+                or hasattr(model, "Znet")
             ),
         },
     )
