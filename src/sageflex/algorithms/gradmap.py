@@ -784,6 +784,7 @@ class GradMAPLearner:
         physics_sum = jnp.asarray(0.0, dtype=jnp.float32)
         trust_sum = jnp.asarray(0.0, dtype=jnp.float32)
         entropy_sum = jnp.asarray(0.0, dtype=jnp.float32)
+        policy_entropy_sum = jnp.asarray(0.0, dtype=jnp.float32)
         std_sum = jnp.asarray(0.0, dtype=jnp.float32)
         std_count = jnp.asarray(0.0, dtype=jnp.float32)
 
@@ -831,11 +832,15 @@ class GradMAPLearner:
             entropy_sum = entropy_sum + jnp.sum(
                 jnp.where(group_valid, entropy, 0.0)
             )
+            # Diagnostics describe the policy on active observations, even when
+            # a failed environment gradient excludes the row from learning.
+            observed = trajectory.valid[:, None, :]
+            policy_entropy_sum += jnp.sum(jnp.where(observed, entropy, 0.0))
             std_sum = std_sum + jnp.sum(
-                jnp.where(group_valid[..., None], new_stds, 0.0)
+                jnp.where(observed[..., None], new_stds, 0.0)
             )
             std_count = std_count + (
-                jnp.sum(group_valid)
+                jnp.sum(observed)
                 * len(group.agent_names)
                 * group.action_dim
             )
@@ -849,7 +854,10 @@ class GradMAPLearner:
             + proximal_coefficient * mean_trust
             - self.entropy_coefficient * mean_entropy
         )
-        return surrogate_loss, (mean_trust, mean_entropy, mean_std)
+        policy_entropy = policy_entropy_sum / jnp.maximum(
+            jnp.sum(trajectory.valid) * self.num_agents, 1
+        )
+        return surrogate_loss, (mean_trust, policy_entropy, mean_std)
 
     def _run_proximal_updates(
         self,

@@ -110,6 +110,13 @@ action gradient is finite. Constraint names do not encode solver status.
 It reports rejected rows through `invalid_environment_gradient_fraction` and
 never turns a failed solve or adjoint into an apparently valid physics gradient.
 
+`policy_std_mean` and `entropy` describe the policy on **all active rollout
+observations**, including rows whose environment gradient was rejected. The
+entropy term in the optimization objective still excludes rejected rows.
+`environment_gradient_norm` describes the **accepted, filtered** gradient:
+zero with a rejection fraction of one means no usable gradient was available,
+not that the physical objective was flat or the policy had zero variance.
+
 The numerical evidence pages compare the implicit VJP with finite differences,
 readable unrolled equations, and independent forward equations at representative
 operating points. They validate implementations but are not runtime topology

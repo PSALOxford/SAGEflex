@@ -158,7 +158,13 @@ def test_gradient_policy_updates_and_reloads_on_distnet(
     assert diagnostics.agent_diagnostics.shape == (2, 2, 2)
 
 
-def test_gradma_excludes_forward_power_flow_failures() -> None:
+@pytest.mark.parametrize(
+    ("algorithm_definition", "config_factory"),
+    ((GRADMA_DEFINITION, GradMAConfig), (GRADMAP_DEFINITION, GradMAPConfig)),
+)
+def test_gradient_policy_excludes_forward_power_flow_failures(
+    algorithm_definition, config_factory,
+) -> None:
     """A failed fixed point is not a usable environment gradient."""
     agent_configs = [
         {
@@ -191,8 +197,8 @@ def test_gradma_excludes_forward_power_flow_failures() -> None:
             capacity_scale=1.0,
         ),
     )
-    config = GradMAConfig(
-        algorithm=GRADMA_DEFINITION,
+    config = config_factory(
+        algorithm=algorithm_definition,
         environment=DistNetEnv,
         network_name="ieee13",
         action_type="continuous",
@@ -206,16 +212,16 @@ def test_gradma_excludes_forward_power_flow_failures() -> None:
         profile_assignments={},
     )
     with pytest.raises(ValueError, match="network_failure"):
-        GRADMA_DEFINITION.build_learner(
+        algorithm_definition.build_learner(
             replace(
                 config,
                 constraint_penalties={"network_failure": 1.0},
             ),
             environment,
         )
-    learner = GRADMA_DEFINITION.build_learner(config, environment)
+    learner = algorithm_definition.build_learner(config, environment)
     learner_state = learner.initialize(jax.random.PRNGKey(0))
-    _, metrics = learner.update(learner_state, next(provider))
+    updated_state, metrics = learner.update(learner_state, next(provider))
     metrics_by_name = dict(
         zip(learner.metric_names, np.asarray(metrics.metric_values), strict=True)
     )
@@ -223,6 +229,14 @@ def test_gradma_excludes_forward_power_flow_failures() -> None:
     assert "vio_network_failure" not in metrics_by_name
     assert metrics_by_name["invalid_environment_gradient_fraction"] == 1.0
     assert metrics_by_name["environment_gradient_norm"] == 0.0
+    assert metrics_by_name["policy_std_mean"] == pytest.approx(np.exp(config.initial_log_std))
+    assert metrics_by_name["entropy"] == pytest.approx(
+        config.initial_log_std + 0.5 * np.log(2.0 * np.pi * np.e)
+    )
+    for initial, updated in zip(
+        jax.tree.leaves(learner_state.params), jax.tree.leaves(updated_state.params), strict=True,
+    ):
+        np.testing.assert_array_equal(initial, updated)
 
 
 def test_gradma_reads_solver_status_without_a_named_voltage_constraint() -> None:
