@@ -92,10 +92,59 @@ absolute path, while `tests.sh` intentionally uses the caller's project.
 ### Tests
 
 ```shell
-./ci/tests.sh
+bash ci/tests.sh
 ```
 
-Runs the unit test suite with `pytest -vv`. Tests are discovered from `tests/unit/`.
+Runs the full unit suite with `pytest -q`. Tests are discovered from
+`tests/unit/`. To check one affected area, pass pytest arguments:
+
+```shell
+bash ci/tests.sh tests/unit/test_cli.py
+```
+
+### Local preflight and CI scope
+
+For a runtime, CLI, data, or artifact fix, run its focused tests and:
+
+```shell
+bash ci/check_pr_build.sh
+```
+
+This prepares verified data, runs the portability-sensitive tests listed in
+`ci/check_platform.sh`, then executes installed IPPO and primal-dual IPPO CPU
+smoke training. It is **not** the full numerical suite. Broad scientific,
+architecture, and dependency changes require:
+
+```shell
+bash ci/check_pr_build.sh --full
+```
+
+The full mode replaces the portability subset with all unit tests; data setup
+and both smoke runs are unchanged. Documentation-only edits need the strict
+documentation build and any changed executable examples, not learner tests.
+For workflow edits, run actionlint and check the affected commands and triggers.
+
+GitHub Actions uses this schedule:
+
+| Trigger | Checks |
+| --- | --- |
+| Code/config/test PR | Full Linux unit suite and typing; macOS/Windows portability subset; two installed training smokes on each OS. |
+| Relevant push to `main` | Linux portability subset, typing, and two installed training smokes. |
+| Manual `tests` workflow | Full unit suite and installed smokes on Linux, macOS, and Windows; typing. |
+| Relevant documentation changes | Separate `docs` workflow: CPU quickstart, strict Sphinx build, and internal links. |
+| Relevant tutorial changes | Separate `notebooks` workflow: execute tutorials with a reduced CPU budget and check curated outputs. |
+
+Package source, experiment configs, and dependencies also trigger the docs and
+notebook workflows because they can break executable examples. Prose and brand
+asset edits do not run the numerical suite. Exact path filters live in
+`.github/workflows/`; newer runs cancel superseded runs of the same PR.
+Long training and GPU benchmarks are not automatic CI jobs.
+
+Before a release or dependency upgrade, select the candidate branch under
+**Actions → tests → Run workflow** for the full three-platform check. A manual
+dispatch does not publish anything. If branch protection is enabled later,
+account for path-filtered workflows: an untriggered workflow cannot supply a
+required check.
 
 Optional manual checks and longer benchmark experiments are documented in the
 repository's
@@ -180,14 +229,17 @@ PORT=9000 ./ci/preview_docs.sh
 
 ## Release readiness
 
-The `Release checks` workflow and the equivalent local commands validate a
+The `Release checks` workflow and the local commands below validate a
 candidate without publishing it. They have no package-index credentials,
 release creation step, or artifact upload:
 
 ```shell
-bash ci/tests.sh
+bash ci/check_pr_build.sh --full
 uv build
 ```
+
+Also manually dispatch `tests` on the candidate branch for all three operating
+systems; the manual `Release checks` workflow verifies Linux packaging only.
 
 Keep the version in `pyproject.toml` and `docs/conf.py` aligned when preparing a
 candidate. Creating a tag, release, or package upload is a separate explicit
@@ -234,11 +286,11 @@ When moving to a new minor version:
    uv lock
    ```
 
-4. Run the full test suite and smoke training run to catch any API changes:
+4. Run the full local preflight, then manually dispatch the `tests` workflow
+   on the candidate branch to catch platform-specific dependency changes:
 
    ```shell
-   bash ci/tests.sh
-   uv run sageflex train conf/hems/ippo_smoke_2node.py
+   bash ci/check_pr_build.sh --full
    ```
 
 ```{toctree}

@@ -1,8 +1,8 @@
 # Release checklist
 
 Release verification and release publication are deliberately separate. The
-normal CI workflow builds and installs a candidate, but it has no credentials
-or step that can create a tag, hosted release, or package upload.
+manual `Release checks` workflow builds and installs a candidate, but it has no
+credentials or step that can create a tag, hosted release, or package upload.
 
 ## Prepare one version
 
@@ -19,11 +19,16 @@ or step that can create a tag, hosted release, or package upload.
 From a clean checkout of the intended release commit, run:
 
 ```bash
-bash ci/tests.sh
+bash ci/check_pr_build.sh --full
 bash ci/run_notebooks.sh
 bash ci/build_docs.sh
 uv build
 ```
+
+Manually dispatch the `tests` workflow on the same candidate branch for the full
+Linux, macOS, and Windows suite. Ordinary PRs run full numerical coverage only
+on Linux; their macOS/Windows checks are deliberately smaller. The separate
+manual `Release checks` workflow verifies Linux packaging, not the full matrix.
 
 Install the built wheel into a fresh environment and run `sageflex --help` plus
 the CPU quickstart. If compiled behavior changed, also regenerate the relevant

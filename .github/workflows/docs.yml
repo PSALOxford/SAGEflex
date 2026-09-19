@@ -1,0 +1,61 @@
+name: docs
+
+on:
+  pull_request:
+    branches: [ main ]
+    paths:
+    - '.github/workflows/docs.yml'
+    - 'docs/**'
+    - 'README.md'
+    - 'benchmarks/numerics/spineax/README.md'
+    - 'src/sageflex/**'
+    - 'conf/**'
+    - 'ci/build_docs.sh'
+    - 'ci/check_docs_links.py'
+    - 'ci/check_docs_quickstart.sh'
+    - pyproject.toml
+    - uv.lock
+  push:
+    branches: [ main ]
+    paths:
+    - '.github/workflows/docs.yml'
+    - 'docs/**'
+    - 'README.md'
+    - 'benchmarks/numerics/spineax/README.md'
+    - 'src/sageflex/**'
+    - 'conf/**'
+    - 'ci/build_docs.sh'
+    - 'ci/check_docs_links.py'
+    - 'ci/check_docs_quickstart.sh'
+    - pyproject.toml
+    - uv.lock
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  JAX_PLATFORMS: cpu
+
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - name: Check out code
+      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+    - name: Set up Python 3.12
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      with:
+        python-version: "3.12"
+    - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+    - name: Install documentation dependencies
+      run: uv sync --locked --group docs
+    - name: Run documented CPU golden path
+      run: bash ci/check_docs_quickstart.sh
+    - name: Build documentation with warnings as errors
+      run: bash ci/build_docs.sh

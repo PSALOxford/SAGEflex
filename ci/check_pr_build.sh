@@ -1,8 +1,24 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Keep this as the single command shared by local preflight and the
-# cross-platform GitHub build matrix.
+# Local preflight uses the same commands as the separately named CI steps.
+# Reserve the full suite for changes that need broad numerical coverage.
+run_full_suite=false
+case "$*" in
+  "") ;;
+  --full) run_full_suite=true ;;
+  -h|--help)
+    echo "Usage: bash ci/check_pr_build.sh [--full]"
+    echo "Default: verified data, platform compatibility tests, and two CPU training smokes."
+    echo "--full: replace the compatibility subset with the complete unit suite."
+    exit 0
+    ;;
+  *)
+    echo "Usage: bash ci/check_pr_build.sh [--full]" >&2
+    exit 2
+    ;;
+esac
+
 sageflex_preflight_tmp_root="${TMPDIR:-${TEMP:-/tmp}}"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-${sageflex_preflight_tmp_root%/}/sageflex-uv-cache}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-${sageflex_preflight_tmp_root%/}/sageflex-cache}"
@@ -11,6 +27,10 @@ export JAX_PLATFORMS="${JAX_PLATFORMS:-cpu}"
 uv run python ci/prepare_verified_data.py \
   conf/hems/ippo_smoke_2node.py \
   conf/hems/prdl_ippo_smoke_2node.py
-bash ci/tests.sh
+if [[ "$run_full_suite" == true ]]; then
+  bash ci/tests.sh
+else
+  bash ci/check_platform.sh
+fi
 uv run sageflex train conf/hems/ippo_smoke_2node.py
 uv run sageflex train conf/hems/prdl_ippo_smoke_2node.py

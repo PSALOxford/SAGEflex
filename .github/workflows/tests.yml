@@ -8,10 +8,12 @@ on:
     - 'src/sageflex/**'
     - 'benchmarks/epymarl/**'
     - 'conf/**'
-    - 'ci/**'
+    - 'ci/tests.sh'
+    - 'ci/check_pr_build.sh'
+    - 'ci/check_platform.sh'
+    - 'ci/prepare_verified_data.py'
     - 'tests/**'
-    - 'docs/**'
-    - 'docs/tutorials/**'
+    - 'docs/**/*.py'
     - pyproject.toml
     - uv.lock
   pull_request:
@@ -21,17 +23,30 @@ on:
     - 'src/sageflex/**'
     - 'benchmarks/epymarl/**'
     - 'conf/**'
-    - 'ci/**'
+    - 'ci/tests.sh'
+    - 'ci/check_pr_build.sh'
+    - 'ci/check_platform.sh'
+    - 'ci/prepare_verified_data.py'
     - 'tests/**'
-    - 'docs/**'
-    - 'docs/tutorials/**'
+    - 'docs/**/*.py'
     - pyproject.toml
     - uv.lock
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  JAX_PLATFORMS: cpu
+
 jobs:
   typecheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
     - name: Check out code
@@ -48,9 +63,12 @@ jobs:
 
   build:
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       matrix:
-        os: [ ubuntu-latest, macos-latest, windows-latest ]
+        # PRs check all platforms; main only repeats the Linux smoke checks.
+        # A manual dispatch runs the full suite on all three platforms.
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
 
     steps:
     - name: Check out code
@@ -61,55 +79,19 @@ jobs:
         python-version: "3.12"
     - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
     - name: Install dependencies
-      run: uv sync
+      run: uv sync --locked
     - name: Prepare verified profile data for tests and smoke training
       run: >-
         uv run python ci/prepare_verified_data.py
         conf/hems/ippo_smoke_2node.py
         conf/hems/prdl_ippo_smoke_2node.py
-    - name: Run tests
+    - name: Run full unit suite
+      if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && runner.os == 'Linux')
       run: bash ci/tests.sh
+    - name: Run platform compatibility checks
+      if: github.event_name == 'push' || (github.event_name == 'pull_request' && runner.os != 'Linux')
+      run: bash ci/check_platform.sh
     - name: Run installed HEMS 2-node smoke training
       run: uv run sageflex train conf/hems/ippo_smoke_2node.py
     - name: Run installed primal-dual smoke training
       run: uv run sageflex train conf/hems/prdl_ippo_smoke_2node.py
-
-  notebooks:
-    runs-on: ubuntu-latest
-
-    steps:
-    - name: Check out code
-      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-    - name: Set up Python 3.12
-      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-      with:
-        python-version: "3.12"
-    - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-    - name: Install dependencies
-      run: uv sync
-    - name: Prepare verified profile data required by executable tutorials
-      run: >-
-        uv run python ci/prepare_verified_data.py
-        conf/hems/differentiability_tutorial.py
-        conf/hems/ippo_validation_tutorial.py
-        conf/hems/ippo_quickstart.py
-    - name: Run tutorial notebooks
-      run: bash ci/run_notebooks.sh
-
-  docs:
-    runs-on: ubuntu-latest
-
-    steps:
-    - name: Check out code
-      uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-    - name: Set up Python 3.12
-      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-      with:
-        python-version: "3.12"
-    - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
-    - name: Install documentation dependencies
-      run: uv sync --group docs
-    - name: Run documented CPU golden path
-      run: bash ci/check_docs_quickstart.sh
-    - name: Build documentation with warnings as errors
-      run: bash ci/build_docs.sh
