@@ -1,4 +1,7 @@
-"""Built off Gymnax spaces.py, this module contains jittable classes for action and observation spaces.
+"""JAX-compatible sampling and scalar membership checks for fixed-shape spaces.
+
+``contains`` returns a scalar boolean array; use ``vmap`` for batches of members.
+Array shapes and collection structure must match exactly, without broadcasting.
 
 Extracted from https://github.com/FLAIROx/JaxMARL (Apache-2.0 licensed)
 at commit 63226c5fbe5385d67d4b3b97511495a0f2c75bb9
@@ -8,13 +11,13 @@ at commit 63226c5fbe5385d67d4b3b97511495a0f2c75bb9
 
 from abc import ABC, abstractmethod
 from collections import OrderedDict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+import math
+
 import chex
 import jax
 import jax.numpy as jnp
 from jax.typing import DTypeLike
-
-JaxInt = jnp.int32 | jnp.int64
 
 
 class Space(ABC):
@@ -27,8 +30,9 @@ class Space(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def contains(self, x: JaxInt) -> bool:
+    def contains(self, x: object) -> chex.Array:
         raise NotImplementedError
+
 
 class CollectionSpace(ABC):
     """
@@ -38,22 +42,23 @@ class CollectionSpace(ABC):
     @abstractmethod
     def sample(
         self, rng: chex.PRNGKey
-    ) -> dict[str, chex.Array] | Sequence[chex.Array]:
+    ) -> dict[str, object] | tuple[object, ...]:
         raise NotImplementedError
 
     @abstractmethod
-    def contains(self, x: JaxInt) -> bool:
+    def contains(self, x: object) -> chex.Array:
         raise NotImplementedError
 
 
 class Discrete(Space):
     """
     Minimal jittable class for discrete gymnax spaces.
-    TODO: For now this is a 1d space. Make composable for multi-discrete.
     """
 
     def __init__(self, num_categories: int, dtype: DTypeLike = jnp.int32):
         assert num_categories >= 0
+        if not jnp.issubdtype(dtype, jnp.integer):
+            raise ValueError("Discrete dtype must be an integer type.")
         self.n = num_categories
         self.shape = ()
         self.dtype = dtype
@@ -64,12 +69,15 @@ class Discrete(Space):
             rng, shape=self.shape, minval=0, maxval=self.n
         ).astype(self.dtype)
 
-    def contains(self, x: JaxInt) -> bool:
-        """Check whether specific object is within space."""
-        # type_cond = isinstance(x, self.dtype)
-        # shape_cond = (x.shape == self.shape)
-        range_cond = jnp.logical_and(x >= 0, x < self.n)
-        return bool(jnp.all(range_cond))
+    def contains(self, x: object) -> chex.Array:
+        """Check that x is one integer category in [0, n)."""
+        x = jnp.asarray(x)
+        if x.shape != self.shape or not jnp.issubdtype(x.dtype, jnp.integer):
+            return jnp.asarray(False)
+        # Do not cast an exclusive bound such as 128 into an int8 candidate.
+        if self.n > jnp.iinfo(x.dtype).max:
+            return x >= 0
+        return jnp.logical_and(x >= 0, x < jnp.asarray(self.n, dtype=x.dtype))
 
 
 class MultiDiscrete(Space):
@@ -93,25 +101,38 @@ class MultiDiscrete(Space):
             dtype=self.dtype,
         )
 
-    def contains(self, x: JaxInt) -> bool:
-        """Check whether specific object is within space."""
-        range_cond = jnp.logical_and(x >= 0, x < self.num_categories)
-        return bool(jnp.all(range_cond))
+    def contains(self, x: object) -> chex.Array:
+        """Check the integer vector shape and each categorical bound."""
+        x = jnp.asarray(x)
+        if x.shape != self.shape or not jnp.issubdtype(x.dtype, jnp.integer):
+            return jnp.asarray(False)
+        if jnp.issubdtype(x.dtype, jnp.unsignedinteger):
+            # Mixed int32/uint32 comparisons can wrap when JAX x64 is disabled.
+            comparison_dtype = jnp.promote_types(x.dtype, jnp.uint32)
+            return jnp.all(
+                x.astype(comparison_dtype)
+                < self.num_categories.astype(comparison_dtype)
+            )
+        return jnp.all(jnp.logical_and(x >= 0, x < self.num_categories))
 
 
 class Box(Space):
     """
     Minimal jittable class for array-shaped gymnax spaces.
-    TODO: Add unboundedness - sampling from other distributions, etc.
     """
 
     def __init__(
         self,
         low: float,
         high: float,
-        shape: tuple[int],
-        dtype: jnp.dtype = jnp.float32,
+        shape: tuple[int, ...],
+        dtype: DTypeLike = jnp.float32,
     ):
+        if not (
+            jnp.issubdtype(dtype, jnp.floating)
+            or jnp.issubdtype(dtype, jnp.integer)
+        ):
+            raise ValueError("Box dtype must be a real numeric type.")
         self.low = low
         self.high = high
         self.shape = shape
@@ -123,22 +144,43 @@ class Box(Space):
             rng, shape=self.shape, minval=self.low, maxval=self.high
         ).astype(self.dtype)
 
-    def contains(self, x: JaxInt) -> bool:
-        """Check whether specific object is within space."""
-        # type_cond = isinstance(x, self.dtype)
-        # shape_cond = (x.shape == self.shape)
-        range_cond = jnp.logical_and(jnp.all(x >= self.low), jnp.all(x <= self.high))
-        return bool(jnp.all(range_cond))
+    def contains(self, x: object) -> chex.Array:
+        """Check the real-valued array shape and inclusive bounds."""
+        x = jnp.asarray(x)
+        if x.shape != self.shape or not (
+            jnp.issubdtype(x.dtype, jnp.floating)
+            or jnp.issubdtype(x.dtype, jnp.integer)
+        ):
+            return jnp.asarray(False)
+        if jnp.issubdtype(x.dtype, jnp.integer):
+            # Compare integers exactly: neither wrap bounds nor round x to float32.
+            limits = jnp.iinfo(x.dtype)
+            lower_bound = math.ceil(self.low) if math.isfinite(self.low) else self.low
+            upper_bound = math.floor(self.high) if math.isfinite(self.high) else self.high
+            above_low = (
+                x >= jnp.asarray(lower_bound, dtype=x.dtype)
+                if limits.min < lower_bound <= limits.max
+                else jnp.full(x.shape, lower_bound <= limits.min)
+            )
+            below_high = (
+                x <= jnp.asarray(upper_bound, dtype=x.dtype)
+                if limits.min <= upper_bound < limits.max
+                else jnp.full(x.shape, upper_bound >= limits.max)
+            )
+        else:
+            above_low = x >= self.low
+            below_high = x <= self.high
+        return jnp.all(jnp.logical_and(above_low, below_high))
 
 
 class Dict(CollectionSpace):
     """Minimal jittable class for dictionary of simpler jittable spaces."""
 
-    def __init__(self, spaces: dict[str, Space]):
+    def __init__(self, spaces: Mapping[str, Space | CollectionSpace]):
         self.spaces = spaces
         self.num_spaces = len(spaces)
 
-    def sample(self, rng: chex.PRNGKey) -> dict[str, chex.Array]:
+    def sample(self, rng: chex.PRNGKey) -> dict[str, object]:
         """Sample random action from all subspaces."""
         key_split = jax.random.split(rng, self.num_spaces)
         return OrderedDict(
@@ -148,37 +190,35 @@ class Dict(CollectionSpace):
             ]
         )
 
-    def contains(self, x: JaxInt) -> bool:
-        """Check whether dimensions of object are within subspace."""
-        # type_cond = isinstance(x, dict)
-        # num_space_cond = len(x) != len(self.spaces)
-        # Check for each space individually
-        out_of_space = 0
-        for k, space in self.spaces.items():
-            out_of_space += 1 - space.contains(getattr(x, k))
-        return out_of_space == 0
+    def contains(self, x: object) -> chex.Array:
+        """Check exact keys and recursively check their corresponding members."""
+        if not isinstance(x, Mapping) or x.keys() != self.spaces.keys():
+            return jnp.asarray(False)
+        is_member = jnp.asarray(True)
+        for name, space in self.spaces.items():
+            is_member = jnp.logical_and(is_member, space.contains(x[name]))
+        return is_member
 
 
 class Tuple(CollectionSpace):
     """Minimal jittable class for tuple (product) of jittable spaces."""
 
-    def __init__(self, spaces: Sequence[Space]):
+    def __init__(self, spaces: Sequence[Space | CollectionSpace]):
         self.spaces = spaces
         self.num_spaces = len(spaces)
 
-    def sample(self, rng: chex.PRNGKey) -> Sequence[chex.Array]:
+    def sample(self, rng: chex.PRNGKey) -> tuple[object, ...]:
         """Sample random action from all subspaces."""
         key_split = jax.random.split(rng, self.num_spaces)
         return tuple(
             [space.sample(key_split[i]) for i, space in enumerate(self.spaces)]
         )
 
-    def contains(self, x: JaxInt) -> bool:
-        """Check whether dimensions of object are within subspace."""
-        # type_cond = isinstance(x, tuple)
-        # num_space_cond = len(x) != len(self.spaces)
-        # Check for each space individually
-        out_of_space = 0
-        for space in self.spaces:
-            out_of_space += 1 - space.contains(x)
-        return out_of_space == 0
+    def contains(self, x: object) -> chex.Array:
+        """Check tuple length and recursively check corresponding members."""
+        if not isinstance(x, tuple) or len(x) != self.num_spaces:
+            return jnp.asarray(False)
+        is_member = jnp.asarray(True)
+        for space, member in zip(self.spaces, x, strict=True):
+            is_member = jnp.logical_and(is_member, space.contains(member))
+        return is_member

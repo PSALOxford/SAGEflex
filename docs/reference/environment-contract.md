@@ -100,6 +100,16 @@ concatenated in configured device order. Device execution uses exact
 `action_dim=1`, while the public layout supports fixed multidimensional device
 actions.
 
+`env.action_space(agent).contains(action)` checks **nominal space membership**,
+not physical feasibility or device clipping. It returns a scalar JAX boolean
+and supports `jit`; use `vmap` to check a batch of actions independently.
+Shapes must match exactly. Discrete members must have an integer dtype;
+Box members must have a real numeric dtype and lie within the inclusive bounds.
+Constructors reject non-integer `Discrete.dtype` and non-real `Box.dtype`;
+boolean dtypes are not numeric members. The retained
+Dict/Tuple utility spaces check exact keys/length and corresponding members
+recursively, including nested and empty collections.
+
 `env.step()` accepts those policy-facing actions. Direct physical-coordinate
 experiments can use this explicit boundary:
 `decode_actions_to_requested_power()` returns float32 `(K,)` requested device

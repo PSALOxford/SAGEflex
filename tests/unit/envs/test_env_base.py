@@ -1152,6 +1152,10 @@ def test_action_space_matches_device_count_for_multi_device_agent():
     assert env.num_agents == 1
     assert env.num_devices == 2
     assert env.action_space("prosumer").shape == (2,)
+    action_space = env.action_space("prosumer")
+    actions = action_space.sample(jax.random.PRNGKey(9))
+    assert bool(jax.jit(action_space.contains)(actions))
+    assert not bool(jax.jit(action_space.contains)(jnp.full((2,), 2.0)))
 
 
 def test_discrete_action_space_exposes_int32_categorical_indices():
@@ -1179,6 +1183,8 @@ def test_discrete_action_space_exposes_int32_categorical_indices():
     assert action_spec.shape == (2,)
     assert action_spec.dtype == np.dtype(np.int32)
     assert time_step.rewards["home_0"].dtype == jnp.float32
+    assert bool(jax.jit(action_space.contains)(jnp.array([0, 4], dtype=jnp.int32)))
+    assert not bool(jax.jit(action_space.contains)(jnp.array([0, 5], dtype=jnp.int32)))
 
 
 @pytest.mark.parametrize(
