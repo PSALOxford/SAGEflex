@@ -1461,6 +1461,10 @@ def _resolve_case_bus_index(
     case_name: str,
 ) -> int:
     """Return the row index for a case bus id."""
+    if isinstance(connection_bus, (bool, np.bool_)) or not isinstance(
+        connection_bus, (int, np.integer)
+    ):
+        raise TypeError("connection_bus must be an integer bus ID, without rounding.")
     bus_id = int(connection_bus)
     bus_ids = case.bus[:, 0].astype(np.int32)
     matches = np.where(bus_ids == bus_id)[0]
@@ -1473,29 +1477,33 @@ def _resolve_case_bus_index(
     return int(matches[0])
 
 
-def make_pv_connection_case(case_name: str, connection_bus: int) -> TransmissionCase:
+def make_pv_connection_case(
+    case_name: str, connection_bus: int | tuple[int, ...]
+) -> TransmissionCase:
+    """Replace each selected load by a separately specified PV-bus injection."""
     case = load_transmission_case(case_name)
-    connection_bus_index = _resolve_case_bus_index(
-        case, connection_bus, case_name
+    connection_buses = (
+        (connection_bus,) if isinstance(connection_bus, int) else connection_bus
     )
-    if connection_bus_index in set(int(i) for i in case.slack_idx):
-        raise ValueError("The hierarchical connection bus cannot be the slack bus.")
-    load_mw = float(case.bus[connection_bus_index, 2])
-    load_mvar = float(case.bus[connection_bus_index, 3])
-    if abs(load_mw) <= 1e-9 and abs(load_mvar) <= 1e-9:
-        raise ValueError(
-            f"connection_bus={connection_bus} has no fixed load in {case_name}; choose an existing load bus."
-        )
+    if not connection_buses or len(set(connection_buses)) != len(connection_buses):
+        raise ValueError("Feeder connection buses must be non-empty and distinct.")
+    connection_indices = np.asarray([
+        _resolve_case_bus_index(case, bus, case_name) for bus in connection_buses
+    ], dtype=np.int32)
+    for bus, index in zip(connection_buses, connection_indices, strict=True):
+        if index in case.slack_idx:
+            raise ValueError("The hierarchical connection bus cannot be the slack bus.")
+        if abs(case.bus[index, 2]) + abs(case.bus[index, 3]) <= 1e-9:
+            raise ValueError(
+                f"connection_bus={bus} has no fixed load in {case_name}; choose an existing load bus."
+            )
 
-    pv_idx = np.unique(
-        np.concatenate(
-            [case.pv_idx, np.array([connection_bus_index], dtype=np.int32)]
-        )
-    ).astype(np.int32)
-    pq_idx = case.pq_idx[case.pq_idx != connection_bus_index].astype(np.int32)
+    pv_idx = np.unique(np.concatenate([case.pv_idx, connection_indices])).astype(np.int32)
+    pq_idx = case.pq_idx[~np.isin(case.pq_idx, connection_indices)].astype(np.int32)
     v_mag_init = case.v_mag_init.copy()
-    if connection_bus_index in case.pq_idx:
-        v_mag_init[connection_bus_index] = case.bus[connection_bus_index, 7]
+    for index in connection_indices:
+        if index in case.pq_idx:
+            v_mag_init[index] = case.bus[index, 7]
     return TransmissionCase(
         **{
             **case.__dict__,

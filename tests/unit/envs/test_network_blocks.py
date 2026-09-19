@@ -1006,9 +1006,13 @@ def test_new_network_block_requires_no_new_environment_class():
 
 def test_coupled_network_block_retains_stateful_distribution_state_under_scan():
     network = TransmissionDistributionNetwork(
-        distribution=CounterDistributionNetwork(
+        distributions=(CounterDistributionNetwork(
             meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
-        ),
+        ),),
+        agent_indices=(jnp.asarray([0], dtype=jnp.int32),),
+        demand_indices=(jnp.zeros((0,), dtype=jnp.int32),),
+        feeder_groups=((0,),),
+        feeder_names=("counter",),
         transmission=FixedTransmissionCore(
             p_inj_base=jnp.ones((2,), dtype=jnp.float32),
             branch_from=jnp.asarray([0], dtype=jnp.int32),
@@ -1024,7 +1028,7 @@ def test_coupled_network_block_retains_stateful_distribution_state_under_scan():
 
     def scan_step(state, _):
         result = network.step(state, meter_p, meter_q)
-        return result.state, result.state.distribution.count
+        return result.state, result.state.distribution[0].count
 
     final_state, counts = jax.lax.scan(
         scan_step,
@@ -1033,10 +1037,10 @@ def test_coupled_network_block_retains_stateful_distribution_state_under_scan():
         length=4,
     )
 
-    assert int(eager.state.distribution.count) == 1
-    assert int(compiled.state.distribution.count) == 2
+    assert int(eager.state.distribution[0].count) == 1
+    assert int(compiled.state.distribution[0].count) == 2
     np.testing.assert_array_equal(counts, np.asarray([1, 2, 3, 4]))
-    assert int(final_state.distribution.count) == 4
+    assert int(final_state.distribution[0].count) == 4
 
 
 def test_custom_copper_network_block_uses_task_defined_substation_plot(

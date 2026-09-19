@@ -230,6 +230,24 @@ def validate_feeder_step(
     network: DistributionNetwork,
 ) -> ValidatedFeederStep:
     """Validate feeder measurements and extract shared physical state."""
+    feeder = network.feeder
+    return validate_feeder_measurements(
+        env, network_step,
+        num_phases=int(feeder.base_sl.shape[0]),
+        num_lines=int(feeder.pf_model.line_Yseries.shape[0]),
+        energised_phase_indices=feeder.energised_phase_indices,
+    )
+
+
+def validate_feeder_measurements(
+    env: GridEnv,
+    network_step: NetworkStep,
+    *,
+    num_phases: int,
+    num_lines: int,
+    energised_phase_indices: chex.Array,
+) -> ValidatedFeederStep:
+    """Check one feeder or the exact concatenation of several feeders."""
     from ..networks.distribution import DistributionMeasurements
 
     measurements = network_step.measurements
@@ -237,9 +255,6 @@ def validate_feeder_step(
         raise TypeError(
             "Distribution feeder logic requires DistributionMeasurements."
         )
-    network = network.feeder
-    num_phases = int(network.base_sl.shape[0])
-    num_lines = int(network.pf_model.line_Yseries.shape[0])
     env._require_float32_shape(
         measurements.bus_voltage_pu,
         "distribution bus_voltage_pu",
@@ -284,19 +299,19 @@ def validate_feeder_step(
     bus_voltage = measurements.bus_voltage_pu
     # Restrict summaries to valid phases; absent phases are ignored by NaN
     # reductions exactly as in the original feeder implementation.
-    valid_bus_voltage = bus_voltage[network.energised_phase_indices]
+    valid_bus_voltage = bus_voltage[energised_phase_indices]
     phase_a_voltage = jnp.where(
-        network.energised_phase_indices % 3 == 0,
+        energised_phase_indices % 3 == 0,
         valid_bus_voltage,
         jnp.nan,
     )
     phase_b_voltage = jnp.where(
-        network.energised_phase_indices % 3 == 1,
+        energised_phase_indices % 3 == 1,
         valid_bus_voltage,
         jnp.nan,
     )
     phase_c_voltage = jnp.where(
-        network.energised_phase_indices % 3 == 2,
+        energised_phase_indices % 3 == 2,
         valid_bus_voltage,
         jnp.nan,
     )

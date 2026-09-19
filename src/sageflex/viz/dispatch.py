@@ -382,7 +382,40 @@ def plot_dispatch(
 
         panels.append(transmission_voltage_panel)
 
-    if "transmission_lineflow_actual_MVA" in telemetry:
+    if isinstance(env.network, TransmissionDistributionNetwork) and len(env.network.distributions) > 1:
+        def feeder_power_panel(ax: Any) -> None:
+            for index, name in enumerate(env.network.feeder_names):
+                converged = np.asarray(telemetry["feeder_converged"])[:, index]
+                power = np.asarray(telemetry["feeder_p_kW"])[:, index]
+                ax.stairs(np.where(converged, power, np.nan), interval_edges, label=name)
+            ax.set_title("Feeder imports (before transmission scaling)")
+            ax.set_ylabel("Active power (kW)")
+
+        def feeder_voltage_panel(ax: Any) -> None:
+            for index, name in enumerate(env.network.feeder_names):
+                converged = np.asarray(telemetry["feeder_converged"])[:, index]
+                minimum = np.asarray(telemetry["feeder_voltage_min_pu"])[:, index]
+                maximum = np.asarray(telemetry["feeder_voltage_max_pu"])[:, index]
+                line, = ax.plot(state_hours, np.where(converged, minimum, np.nan), label=f"{name} min")
+                ax.plot(state_hours, np.where(converged, maximum, np.nan), color=line.get_color(), linestyle=":", label=f"{name} max")
+            ax.axhline(float(parameters.v_min), color="red", linestyle="--")
+            ax.axhline(float(parameters.v_max), color="red", linestyle="--")
+            ax.set_title("Voltage range by feeder")
+            ax.set_ylabel("Voltage (pu)")
+
+        panels.extend((feeder_power_panel, feeder_voltage_panel))
+
+    if "transmission_line_loading" in telemetry:
+        def transmission_current_panel(ax: Any) -> None:
+            converged = np.asarray(telemetry["transmission_solver_converged"], dtype=bool)
+            loading = np.asarray(telemetry["transmission_line_loading"]).max(axis=(1, 2))
+            ax.stairs(np.where(converged, loading, np.nan), interval_edges, label="worst branch end")
+            ax.axhline(1.0, color="red", linestyle="--", label="current limit")
+            ax.set_title("Transmission current loading (both ends)")
+            ax.set_ylabel("Current / branch-end limit")
+
+        panels.append(transmission_current_panel)
+    elif "transmission_lineflow_actual_MVA" in telemetry:
         def transmission_line_panel(ax: Any) -> None:
             converged = np.asarray(telemetry["transmission_solver_converged"], dtype=bool)
             line_flow = telemetry["transmission_lineflow_actual_MVA"]

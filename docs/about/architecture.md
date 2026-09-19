@@ -26,6 +26,7 @@ contributors; it is not the first-run path.
 ../architecture/adr/015-direct-authoring-contracts
 ../architecture/adr/016-configurable-sparse-power-flow-solvers
 ../architecture/adr/017-adaptive-converged-root-power-flow
+../architecture/adr/018-multiple-distribution-feeders
 ../architecture/adr/template
 ```
 

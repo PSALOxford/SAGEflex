@@ -572,7 +572,7 @@ def plot_rollout(
             "capacity attributes."
         )
     if isinstance(network, TransmissionDistributionNetwork):
-        distribution_network = network.distribution
+        distribution_network = network.distributions[0]
     elif isinstance(network, DistributionNetwork):
         distribution_network = network
     else:
@@ -827,16 +827,20 @@ def plot_rollout(
             )
         trans_v_min_limit = float(network.transmission.v_min)
         trans_v_max_limit = float(network.transmission.v_max)
-        line_mva_limit = float(network.transmission.line_mva_limit)
-        if line_mva_limit > 0:
-            transmission_lineflow_vio = np.maximum(
-                transmission_lineflow_actual_mva_hist[:T] - line_mva_limit,
-                0.0,
-            )
+        if network.transmission.line_constraint == "current":
+            line_actual = np.asarray(telemetry["transmission_line_loading"])[:T].max(axis=(1, 2))
+            line_limit = 1.0
+            line_unit = "I / I_limit"
+            line_name = "Current loading"
         else:
-            transmission_lineflow_vio = np.zeros_like(
-                transmission_lineflow_actual_mva_hist[:T]
-            )
+            line_actual = transmission_lineflow_actual_mva_hist[:T]
+            line_limit = float(network.transmission.line_mva_limit)
+            line_unit = "MVA"
+            line_name = "Lineflow"
+        transmission_lineflow_vio = (
+            np.maximum(line_actual - line_limit, 0.0)
+            if line_limit > 0 else np.zeros_like(line_actual)
+        )
 
         ax_trans_v.fill_between(
             timesteps,
@@ -856,20 +860,20 @@ def plot_rollout(
 
         ax_trans_flow.step(
             timesteps,
-            transmission_lineflow_actual_mva_hist[:T],
+            line_actual,
             where="post",
             color="teal",
-            label="Max lineflow",
+            label=f"Max {line_name.lower()}",
         )
-        if line_mva_limit > 0:
+        if line_limit > 0:
             ax_trans_flow.axhline(
-                line_mva_limit,
+                line_limit,
                 color="r",
                 linestyle="--",
-                label=f"Limit ({line_mva_limit:.1f} MVA)",
+                label=f"Limit ({line_limit:.1f} {line_unit})",
             )
-        ax_trans_flow.set_title("Transmission Lineflow Constraint")
-        ax_trans_flow.set_ylabel("Lineflow (MVA)")
+        ax_trans_flow.set_title(f"Transmission {line_name} Constraint")
+        ax_trans_flow.set_ylabel(line_unit)
         ax_trans_flow.set_xlabel("Time step")
         ax_trans_flow.legend(loc="best")
         ax_trans_flow.grid(True)
@@ -892,10 +896,10 @@ def plot_rollout(
             transmission_lineflow_vio,
             where="post",
             color="teal",
-            label="Lineflow violation (MVA)",
+            label=f"{line_name} violation ({line_unit})",
         )
-        ax_trans_flow_vio.set_title("Lineflow Violation")
-        ax_trans_flow_vio.set_ylabel("Violation (MVA)")
+        ax_trans_flow_vio.set_title(f"{line_name} Violation")
+        ax_trans_flow_vio.set_ylabel(f"Violation ({line_unit})")
         ax_trans_flow_vio.set_xlabel("Time step")
         ax_trans_flow_vio.legend(loc="best")
         ax_trans_flow_vio.grid(True)

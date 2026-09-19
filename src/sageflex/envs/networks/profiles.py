@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import numpy as np
@@ -38,7 +39,7 @@ def distribution_fixed_demand_indices(network_name: str) -> tuple[int, ...]:
 
 def transmission_fixed_demand_indices(
     case_name: str,
-    connection_bus: int,
+    connection_bus: int | tuple[int, ...],
 ) -> tuple[int, ...]:
     """Return fixed-load bus rows, excluding the feeder connection bus."""
     from ...networks.transmission_nr_sparse import (
@@ -47,14 +48,13 @@ def transmission_fixed_demand_indices(
     )
 
     case = make_pv_connection_case(case_name, connection_bus)
-    connection_bus_index = _resolve_case_bus_index(
-        case, connection_bus, case_name
-    )
+    buses = (connection_bus,) if isinstance(connection_bus, int) else connection_bus
+    connection_indices = {_resolve_case_bus_index(case, bus, case_name) for bus in buses}
     load = np.abs(case.bus[:, 2]) + np.abs(case.bus[:, 3])
     return tuple(
         int(index)
         for index in np.flatnonzero(load > 0.0)
-        if int(index) != connection_bus_index
+        if int(index) not in connection_indices
     )
 
 
@@ -129,9 +129,27 @@ def distribution_profile_requirement_from_indices(
     return _network_requirement(DISTRIBUTION_DEMAND_SCHEMA, indices, "phase")
 
 
+def combine_distribution_requirements(
+    requirements: tuple[ProfileRequirement, ...], names: tuple[str, ...]
+) -> ProfileRequirement:
+    """Reuse one profile library with feeder-qualified, fixed target identities."""
+    targets = []
+    for name, requirement in zip(names, requirements, strict=True):
+        for target in requirement.targets:
+            targets.append(replace(
+                target,
+                target_index=len(targets),
+                owner_index=len(targets),
+                network_target_name=f"{name}/{target.network_target_name}",
+            ))
+    return ProfileRequirement(
+        schema=DISTRIBUTION_DEMAND_SCHEMA, target_kind="network", targets=tuple(targets)
+    )
+
+
 def transmission_profile_requirement(
     case_name: str,
-    connection_bus: int,
+    connection_bus: int | tuple[int, ...],
 ) -> ProfileRequirement:
     """Return the requirement installed by one transmission block."""
     return _network_requirement(

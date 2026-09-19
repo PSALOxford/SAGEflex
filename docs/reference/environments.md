@@ -8,7 +8,7 @@ below records only the scientific differences.
 | --- | --- | --- | --- |
 | `HEMS` | Agent meters behind one aggregate connection | Sum meter P/Q in a copper plate | forward/reverse substation capacity |
 | `DistNetEnv` | Agent meters placed on one unbalanced three-phase feeder | Feeder power flow | worst bus-voltage excursion |
-| `TransDistNetEnv` | The feeder embedded at one transmission bus | Distribution first, then transmission | distribution voltage; transmission voltage; optional line flow |
+| `TransDistNetEnv` | One or more feeders, each embedded at a distinct transmission bus | Independent distribution solves, then one transmission solve | distribution voltage; transmission voltage; optional MVA or branch-current limits |
 
 ## Shared agent and device boundary
 
@@ -50,6 +50,12 @@ the two positive excursions. The line-flow row is applicable only when
 $F_{limit}>0$ and the
 transmission solve converges; when disabled, its margin and violation are zero.
 Voltage constraints are inapplicable after the corresponding failed solve.
+In current mode the separate `transmission_current` signal is
+$[\max_{\ell,e}(I_{\ell,e}/I^{max}_{\ell,e}-1)]_+/L$, with end
+$e\in\{\mathrm{from},\mathrm{to}\}$. Its signed margin omits the positive
+part. Raw `transmission_current_A` instead reports
+$[\max_{\ell,e}(I_{\ell,e}-I^{max}_{\ell,e})]_+$ in A. Different limits mean
+the worst relative and worst absolute overload need not be on the same branch.
 The separate solver report remains available even when no solver-failure
 penalty is configured. These scales are optimization choices rather than
 changes of physical unit.
@@ -132,16 +138,17 @@ Purpose
   transmission network.
 
 Coupling
-: The distribution feeder is solved first. Its slack **active power** is
-  embedded one-way at the configured transmission PV-type bus; the
+: Each distribution feeder is solved independently first. Its slack **active power** is
+  embedded one-way at its configured transmission PV-type bus; the
   transmission model resolves its own reactive balance. Transmission state
   does not feed back into the feeder solve.
 
 Constraints
 : Distribution voltage and transmission PQ-bus voltage use their own pu
-  bounds. Transmission line flow uses MVA and is applicable only when a
-  positive `transmission_line_mva_limit` is configured and the transmission
-  solve converges. The overall solver status reports failure of either solve.
+  bounds. Distribution voltage considers every energised phase across all
+  feeders. Transmission can constrain a uniform MVA limit (legacy mode) or
+  both ends of every branch against their own ampere limits. The overall
+  solver status reports failure of any feeder or the transmission solve.
 
 Limitation
 : This is one-way active-power coupling, not a co-simulation fixed point or a
@@ -156,6 +163,8 @@ These additional `environment_parameters` fields control the transmission constr
 | --- | ---: | --- | --- |
 | `transmission_v_min`, `transmission_v_max` | `0.94`, `1.06` | pu | Inclusive PQ-bus voltage band. |
 | `transmission_line_mva_limit` | `None` | MVA | Positive value activates the line-flow constraint; `None` disables it. |
+| `transmission_line_constraint` | `"mva"` | — | Static `"mva"` or `"current"`; selects `transmission_lineflow` or `transmission_current`. These modes are mutually exclusive. |
+| `transmission_line_current_limits_A` | `None` | A | Current mode: tuple `(N_line,)` applies the same ampere limit at both ends, or `(N_line, 2)` specifies from/to separately, in case branch order. Experiment configs require finite positive values. `None` derives limits from case `RATE_A` at each end's base kV; zero ratings are unrated. Requires positive base kV and at least one rated end. |
 | `transmission_linear_solver` | `"native_gmres"` | — | `native_gmres`, `native_bicgstab`, or optional `spineax_cudss` for Newton and the converged-root adjoint. |
 
 The constructor also accepts static network-build arguments through
@@ -168,6 +177,7 @@ The constructor also accepts static network-build arguments through
 | `transmission_max_iterations` | `20` | Maximum Newton updates. The residual-controlled loop stops earlier when `transmission_tolerance` is met, and solver telemetry reports the actual count. |
 | `transmission_power_scale` | `None` | `None` derives a compatible scale from the coupled setup; otherwise an explicit positive multiplier. |
 | `transmission_tolerance` | `1e-5` | Convergence tolerance for the transmission solve. |
+| `distribution_feeders` | `None` | Static tuple of `DistributionFeeder` definitions. `None` retains the single-feeder arguments above; explicit definitions replace their connection/scale settings. |
 
 These cases can be used in ordinary training configs, not only solver
 benchmarks. `transmission_connection_bus` is the case's **external bus ID**;
@@ -180,6 +190,54 @@ inspect solver status at your intended operating points.
 Existing PV/slack buses use online-generator voltage setpoints (`gen.VG`).
 A load bus newly converted to a feeder connection uses its case `bus.VM`.
 These are fixed voltage conditions, not just Newton initial guesses.
+
+### Multiple feeders and current limits (experimental)
+
+Import `DistributionFeeder` from `sageflex.envs.trans_distnet_env` and list it
+under `environment_options["distribution_feeders"]`. Each entry declares
+`name: str`, `agents: tuple[str, ...]`, `transmission_bus: int`,
+`network_name: str = "ieee13"`, and `power_scale: float | None = None`.
+Each configured agent belongs to exactly one non-empty feeder; connection buses
+are distinct. A device's `net_index` remains **local to that feeder**.
+Set `capacity_scale` explicitly when designing a new multi-feeder fleet.
+
+Equal topology/agent-count groups use `vmap`; unequal groups retain exact sizes
+without padding. The concatenated phase/line arrays follow feeder order, while
+meter voltages retain global agent order. Network state retains one state per
+feeder. Feeder imports $P_f$ enter separate transmission rows as
+$s_f P_f/1000$ MW; `power_scale` is a modelling gain, not a unit conversion.
+The public substation P/Q is the sum of **unscaled** feeder slack powers.
+
+`distribution_demand` targets become `A/phase_4`, etc.; they still use one
+reusable profile library. Assigning with replacement fixes each target's ID
+once for the full timeline. `transmission_demand` excludes all replaced buses.
+Changing the feeder count does not require new CSVs when the existing package
+supports the configured assignment modes.
+
+For balanced transmission, $I_A=|I_{pu}|S_{base,\mathrm{MVA}}1000/
+(\sqrt{3}V_{base,\mathrm{kV}})$. Currents include branch shunts and transformer
+ratios through the branch admittance matrices. Converted `RATE_A` limits are
+**nominal-voltage equivalents of MVA ratings**, not measured thermal ampacities;
+current and MVA constraints differ away from nominal voltage. The bundled
+case14 has no positive base kV and cannot supply ampere constraints. case30 does.
+Unrated case branches use infinite limits internally. Do not put `float("inf")`
+in experiment configs: the reproducible artifact format rejects non-finite
+configuration numbers. Internal solver limits and serialized inputs are
+different boundaries.
+
+Dispatch telemetry includes `feeder_p_kW`, `feeder_voltage_min_pu`,
+`feeder_voltage_max_pu`, `feeder_converged`, each `(F,)` per step; in current
+mode, `transmission_line_current_A` and `transmission_line_loading` are
+`(N_line, 2)` float32. `plot-dispatch` shows feeder imports/voltage ranges and
+the worst two-ended current loading. The topology GIF currently supports only
+a single feeder and rejects multi-feeder grids explicitly.
+
+Use {doc}`../reproducibility/joint-constraints` for the current five-feeder
+validation example, or the smaller {download}`three-feeder configuration <../../conf/trans_distnet/prdl_gradmap_three_feeders.py>`
+with {doc}`../reproducibility/multiple-feeders`. See ADR {doc}`../architecture/adr/018-multiple-distribution-feeders`
+for the state-layout compatibility boundary. This model still has no
+transmission-to-feeder voltage feedback, generator reactive limits, dedicated
+shield, or formal feasibility guarantee.
 
 ## Randomness and precision
 

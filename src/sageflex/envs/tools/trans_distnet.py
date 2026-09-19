@@ -15,7 +15,7 @@ import numpy as np
 from .feeder import (
     ValidatedFeederStep,
     require_distribution_network,
-    validate_feeder_step,
+    validate_feeder_measurements,
 )
 from ..networks.api import (
     NetworkBlock,
@@ -53,6 +53,8 @@ class TransmissionEnvironmentParameters(Protocol):
     transmission_v_min: float
     transmission_v_max: float
     transmission_line_mva_limit: float | None
+    transmission_line_constraint: str
+    transmission_line_current_limits_A: tuple | None
     transmission_linear_solver: str
 
     def replace(self, **updates: object) -> Self: ...
@@ -148,7 +150,28 @@ def require_transmission_distribution_network(
         raise TypeError(
             "TransDistNetEnv requires a TransmissionDistributionNetwork."
         )
-    require_distribution_network(network.distribution, environment_parameters)
+    for distribution in network.distributions:
+        require_distribution_network(distribution, environment_parameters)
+    if network.transmission.line_constraint != environment_parameters.transmission_line_constraint:
+        raise ValueError(
+            "Injected network must match environment_parameters.transmission_line_constraint."
+        )
+    if network.transmission.line_constraint == "current":
+        expected_limits = environment_parameters.transmission_line_current_limits_A
+        if expected_limits is None:
+            limits_match = network.transmission.current_limit_source == "case_RATE_A_at_base_kV"
+        else:
+            expected_limits = np.asarray(expected_limits, dtype=np.float32)
+            if expected_limits.ndim == 1:
+                expected_limits = np.repeat(expected_limits[:, None], 2, axis=1)
+            limits_match = np.array_equal(
+                expected_limits, np.asarray(network.transmission.line_current_limits_A)
+            )
+        if not limits_match:
+            raise ValueError(
+                "Injected network current limits must match "
+                "environment_parameters.transmission_line_current_limits_A."
+            )
     if (
         network.transmission.transmission_linear_solver
         != environment_parameters.transmission_linear_solver
@@ -170,7 +193,8 @@ def transmission_constraint_scales(
         "transmission voltage constraint normalisation",
     )
     line_scale = require_normal_float32(
-        max(transmission.line_mva_limit * env.episode_length, 1.0e-6),
+        (env.episode_length if transmission.line_constraint == "current"
+         else max(transmission.line_mva_limit * env.episode_length, 1.0e-6)),
         "transmission line constraint normalisation",
     )
     try:
@@ -209,6 +233,13 @@ def transmission_constraint_scales(
             float(voltage_scale),
             "Maximum normalised transmission voltage margin",
         )
+        if transmission.line_constraint == "current":
+            minimum_limit = float(np.min(np.asarray(transmission.line_current_limits_A)))
+            _float32_division_upper_bound(
+                float(env.network_numeric_bounds.line_current_abs_A),
+                minimum_limit,
+                "Maximum transmission relative current loading",
+            )
         if transmission.line_mva_limit > 0.0:
             _float32_division_upper_bound(
                 float(line_margin_bound),
@@ -218,7 +249,7 @@ def transmission_constraint_scales(
     except ValueError as exc:
         raise ValueError(
             "Transmission constraints must remain finite in float32 over "
-            "the network output domain."
+            "the network output domain; check voltage bands and line limits."
         ) from exc
     return (
         jnp.asarray(voltage_scale, dtype=jnp.float32),
@@ -258,10 +289,19 @@ def validate_coupled_step(
         measurements=measurements.distribution,
         status=measurements.distribution_status,
     )
-    feeder = validate_feeder_step(
-        env,
-        distribution_step,
-        network.distribution,
+    phase_offset = 0
+    energised_indices = []
+    for distribution in network.distributions:
+        energised_indices.append(distribution.feeder.energised_phase_indices + phase_offset)
+        phase_offset += int(distribution.feeder.base_sl.shape[0])
+    feeder = validate_feeder_measurements(
+        env, distribution_step,
+        num_phases=phase_offset,
+        num_lines=sum(
+            int(distribution.feeder.pf_model.line_Yseries.shape[0])
+            for distribution in network.distributions
+        ),
+        energised_phase_indices=jnp.concatenate(energised_indices),
     )
 
     transmission_measurements = measurements.transmission
@@ -298,6 +338,14 @@ def validate_coupled_step(
             <= env.network_numeric_bounds.line_flow_abs_MVA
         ),
     )
+    if transmission.line_constraint == "current":
+        env._require_float32_shape(
+            transmission_measurements.line_current_A, "transmission line_current_A", (num_lines, 2)
+        )
+        transmission_domain_valid &= jnp.all(
+            jnp.abs(transmission_measurements.line_current_A)
+            <= env.network_numeric_bounds.line_current_abs_A
+        )
     distribution_status = feeder.network_step.status
     transmission_status = measurements.transmission_status.replace(
         converged=jnp.logical_and(

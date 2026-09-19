@@ -320,7 +320,11 @@ def _force_solver_status(
     network = env.network
     assert isinstance(network, TransmissionDistributionNetwork)
     env.network = _ForcedStatusTransDistNetwork(
-        distribution=network.distribution,
+        distributions=network.distributions,
+        agent_indices=network.agent_indices,
+        demand_indices=network.demand_indices,
+        feeder_names=network.feeder_names,
+        feeder_groups=network.feeder_groups,
         transmission=network.transmission,
         transmission_max_iterations=network.transmission_max_iterations,
         transmission_tolerance=network.transmission_tolerance,
