@@ -231,6 +231,11 @@ outputs/
 /temp/
 
 # Local agent workflow notes/templates
+SESSION_NOTES.md
+/.agent/tasks/*.toml
+!/.agent/tasks/TEMPLATE.toml
+/.agent/evidence/*.json
+!/.agent/evidence/TEMPLATE.json
 PROGRESS.md
 README.zh-CN.md
 _codex_templates/
