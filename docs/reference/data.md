@@ -70,6 +70,14 @@ from the first source row. `contiguous()` and `evaluate_policy()` in carry mode
 reject transitions between different segment IDs. Custom episode sources must
 preserve this metadata; independent evaluation still resets at every episode.
 
+## Reading episodes
+
+The provider's `get_episode()` and `get_episode_profiles()` return owned
+float32 arrays shaped `(P_group, T)`. They remain valid after the provider or
+runtime closes; editing a returned episode does not change the dataset.
+Only the requested episode is copied, including with `data_storage="disk"`.
+The batched Grain training path is unchanged.
+
 ## CSV contract
 
 Each row contains the time column, one source ID, and the signal columns named

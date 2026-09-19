@@ -771,6 +771,36 @@ def test_memory_and_disk_storage_have_identical_trees_and_values(
     disk.close()
 
 
+@pytest.mark.parametrize("data_storage", ["memory", "disk"])
+def test_public_episodes_own_arrays_that_survive_provider_close(
+    mixed_config: ProviderConfig, data_storage: str,
+) -> None:
+    _, assignments = mixed_config
+    assignments["assignment"]["agents"] = "shared"
+    _write_profile_csv(
+        Path(assignments["path"]) / "agent.csv",
+        id_column="agent_id", schema=GROUP_SCHEMAS["agent"],
+        source_values={"tariff": 200.0}, num_steps=12,
+    )
+    with _build_provider(mixed_config, data_storage=data_storage) as provider:
+        episode = provider.get_episode(split="train", index=0)
+        profiles = provider.get_episode_profiles(0, split="train")
+        original_tariff = episode.profiles["agent"]["import_price"].copy()
+        # A one-source episode is contiguous, so ascontiguousarray alone aliases it.
+        episode.profiles["agent"]["import_price"] += 1.0
+        profiles["agent"]["import_price"] += 2.0
+        np.testing.assert_array_equal(
+            provider.get_episode_profiles(0, split="train")["agent"]["import_price"],
+            original_tariff,
+        )
+    np.testing.assert_array_equal(
+        episode.profiles["agent"]["import_price"], original_tariff + 1.0,
+    )
+    np.testing.assert_array_equal(
+        profiles["agent"]["import_price"], original_tariff + 2.0,
+    )
+
+
 def test_profile_cache_is_created_outside_the_dataset(
     mixed_config: ProviderConfig,
     isolated_profile_user_cache: Path,

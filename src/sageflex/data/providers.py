@@ -805,7 +805,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         split_index: int,
         split: str = "test",
     ) -> CompactEpisode:
-        """Return one split-relative episode with leaves shaped ``(P_group, T)``."""
+        """Return owned float32 ``(P_group, T)`` arrays, valid after close()."""
         self._ensure_open()
         split_name = self._validate_split(split)
         split_index = _require_non_negative_integer(
@@ -815,7 +815,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         episode = source[split_index]
         return {
             group_name: {
-                signal_name: np.ascontiguousarray(values, dtype=np.float32)
+                signal_name: np.array(values, dtype=np.float32, order="C", copy=True)
                 for signal_name, values in group_signals.items()
             }
             for group_name, group_signals in episode.items()
