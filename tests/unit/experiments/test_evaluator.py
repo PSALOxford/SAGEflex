@@ -12,7 +12,7 @@ from flax import struct
 from sageflex.algorithms.api import PolicyDiagnostics
 from sageflex.data.scenario import EpisodeBatchWithMetadata, EpisodeMetadata
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
-from sageflex.experiments.evaluator import evaluate_policy
+from sageflex.experiments.evaluator import aggregate_metrics, evaluate_policy
 
 
 @struct.dataclass
@@ -325,6 +325,44 @@ def test_inapplicable_constraint_values_do_not_enter_kpis():
         assert constraint.applicable_events == 0
         assert constraint.frequency == 0.0
         assert constraint.mean_episode_magnitude == 0.0
+        assert constraint.mean_episode_normalized_magnitude == 0.0
+
+
+def test_normalized_component_magnitudes_match_total_not_raw_units():
+    class ScaledConstraintsEnv(_ToyEnv):
+        def _time_step(self, **kwargs):
+            time_step = super()._time_step(**kwargs)
+            constraints = time_step.constraints
+            return time_step.replace(constraints=constraints.replace(
+                normalised_agent_violations={
+                    name: violation / 10.0
+                    for name, violation in constraints.normalised_agent_violations.items()
+                },
+                normalised_global_violations={
+                    name: violation / 20.0
+                    for name, violation in constraints.normalised_global_violations.items()
+                },
+            ))
+
+    result = evaluate_policy(
+        ScaledConstraintsEnv(), _RecurrentToyPolicy(),
+        [_episode_batch(_metadata(0, 0), _metadata(1, 3), _metadata(2, 6))],
+        evaluation_seeds=(4,),
+    )
+    for episode in result.per_seed[0].episodes:
+        local = episode.agent_constraints["local_limit"]
+        global_ = episode.global_constraints["global_limit"]
+        assert local.normalized_cumulative_magnitude == pytest.approx(local.cumulative_magnitude / 10.)
+        assert global_.normalized_cumulative_magnitude == pytest.approx(global_.cumulative_magnitude / 20.)
+        assert episode.normalized_constraint_violation == pytest.approx(
+            local.normalized_cumulative_magnitude + global_.normalized_cumulative_magnitude
+        )
+    local = result.aggregate.agent_constraints["local_limit"]
+    global_ = result.aggregate.global_constraints["global_limit"]
+    assert result.aggregate.normalized_constraint_violation_mean == pytest.approx(
+        local.mean_episode_normalized_magnitude + global_.mean_episode_normalized_magnitude
+    )
+    assert aggregate_metrics(result.aggregate)["global/global_limit/mean_episode_normalized_magnitude"] == global_.mean_episode_normalized_magnitude
 
 
 def test_early_termination_excludes_fixed_horizon_filler_rows():
@@ -341,6 +379,7 @@ def test_early_termination_excludes_fixed_horizon_filler_rows():
     assert episode.terminated
     assert not episode.truncated
     assert episode.agent_constraints["local_limit"].applicable_events == 1
+    assert episode.agent_constraints["local_limit"].normalized_cumulative_magnitude == 0.0
     assert episode.solvers["network"].observation_count == 1
 
 

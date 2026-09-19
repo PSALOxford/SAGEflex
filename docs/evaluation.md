@@ -79,6 +79,32 @@ timeline start and end, manifest step, active step count, economic cost,
 boundary flags, physical-unit constraint KPIs, applicability-aware denominators,
 solver failure/residual KPIs, and actual per-seed wall time.
 
+### Constraint magnitudes
+
+Each agent/global constraint reports `normalized_cumulative_magnitude` per
+episode and `mean_episode_normalized_magnitude` in seed/full aggregates. These
+dimensionless magnitudes use the environment's **learning signal**, including
+its physical scales and horizon normalization. Local signals are divided by
+the environment's applicable-agent denominator; global signals are counted
+once. Only active transitions contribute. Aggregate means include all evaluated
+episodes, with zero contribution when a constraint does not apply. Components
+sum to `normalized_constraint_violation_mean` up to floating-point rounding.
+
+For transmission current, an entire episode contributes
+$\frac{1}{T}\sum_t \max_{\ell,e}(I_{t,\ell,e}/I^{\max}_{\ell,e}-1)_+$:
+the time-averaged worst relative overcurrent across branches and their two ends.
+A value of 0.01 is a 1% mean relative excess, not 1% of steps violating.
+Early termination retains the configured horizon $T$; it does not rescale the
+partial episode to make it appear complete.
+
+`cumulative_magnitude` / `mean_episode_magnitude` retain raw physical units.
+`frequency` counts applicable violating events and is supplemental: fewer
+events can still have **larger** normalized excess. Normalized magnitude metrics
+also appear in `metrics.jsonl` and optional tracking as
+`global/transmission_current/mean_episode_normalized_magnitude`, for example.
+Older reports without these new fields remain readable; their component
+magnitudes cannot in general be recovered from raw maxima or event counts.
+
 The same scalar summaries are published to `metrics.jsonl` with
 `kind="evaluation"`, `split="test"`, and the evaluation ID. Repeating the same
 results on the same runtime reuses its immutable report and atomically replaces

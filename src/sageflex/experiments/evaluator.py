@@ -36,12 +36,13 @@ EpisodeBatchSource = Sequence[EpisodeBatchWithMetadata] | Callable[
 
 @dataclass(frozen=True, slots=True)
 class EpisodeConstraintKPI:
-    """Physical-unit constraint events within one evaluated episode."""
+    """Raw-unit events and the dimensionless learning magnitude in one episode."""
 
     violation_events: int
     applicable_events: int
     frequency: float
     cumulative_magnitude: float
+    normalized_cumulative_magnitude: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,6 +53,7 @@ class AggregateConstraintKPI:
     applicable_events: int
     frequency: float
     mean_episode_magnitude: float
+    mean_episode_normalized_magnitude: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -145,6 +147,8 @@ class _RolloutStep:
     economic_cost: jax.Array  # float32 scalar
     return_component: jax.Array  # float32 scalar
     normalized_constraint_violation: jax.Array  # float32 scalar
+    agent_normalized_magnitudes: dict[str, jax.Array]  # float32 scalars, agent-averaged
+    global_normalized_magnitudes: dict[str, jax.Array]  # float32 scalars
     terminated: jax.Array  # bool scalar
     truncated: jax.Array  # bool scalar
     raw_agent_violations: dict[str, jax.Array]  # each float32 (A,)
@@ -433,6 +437,8 @@ def _build_rollout(
             )
             constraint_penalty = jnp.zeros_like(base_rewards)
             normalized_constraint_violation = jnp.asarray(0.0, dtype=jnp.float32)
+            agent_normalized_magnitudes = {}
+            global_normalized_magnitudes = {}
             for index, name in enumerate(env.agent_constraint_names):
                 values = jnp.where(
                     candidate_time_step.constraints.agent_applicability[name],
@@ -442,10 +448,9 @@ def _build_rollout(
                 constraint_penalty = (
                     constraint_penalty + values * agent_penalties[index]
                 )
-                normalized_constraint_violation = (
-                    normalized_constraint_violation
-                    + jnp.sum(values) / env.agent_constraint_denoms[name]
-                )
+                magnitude = jnp.sum(values) / env.agent_constraint_denoms[name]
+                agent_normalized_magnitudes[name] = magnitude
+                normalized_constraint_violation = normalized_constraint_violation + magnitude
             global_penalty = jnp.asarray(0.0, dtype=jnp.float32)
             for index, name in enumerate(env.global_constraint_names):
                 value = jnp.where(
@@ -454,6 +459,7 @@ def _build_rollout(
                     0.0,
                 )
                 global_penalty = global_penalty + value * global_penalties[index]
+                global_normalized_magnitudes[name] = value
                 normalized_constraint_violation = (
                     normalized_constraint_violation + value
                 )
@@ -472,6 +478,8 @@ def _build_rollout(
                 economic_cost=economic_cost,
                 return_component=return_component,
                 normalized_constraint_violation=normalized_constraint_violation,
+                agent_normalized_magnitudes=agent_normalized_magnitudes,
+                global_normalized_magnitudes=global_normalized_magnitudes,
                 terminated=candidate_time_step.terminated,
                 truncated=candidate_time_step.truncated,
                 raw_agent_violations=(
@@ -526,6 +534,7 @@ def _build_rollout(
 
 def _constraint_episode_kpis(
     raw_values: Mapping[str, np.ndarray],
+    normalized_magnitudes: Mapping[str, np.ndarray],
     applicability: Mapping[str, np.ndarray],
     valid: np.ndarray,
     name_map: Mapping[str, str],
@@ -553,6 +562,9 @@ def _constraint_episode_kpis(
             applicable_events=applicable_events,
             frequency=_event_frequency(violation_events, applicable_events),
             cumulative_magnitude=float(np.sum(selected, dtype=np.float64)),
+            normalized_cumulative_magnitude=float(
+                np.sum(np.asarray(normalized_magnitudes[name])[valid], dtype=np.float64)
+            ),
         )
     return results
 
@@ -659,6 +671,7 @@ def _build_episode_evaluation(
         truncated=truncated,
         agent_constraints=_constraint_episode_kpis(
             records.raw_agent_violations,
+            records.agent_normalized_magnitudes,
             records.agent_applicability,
             valid,
             agent_name_map,
@@ -666,6 +679,7 @@ def _build_episode_evaluation(
         ),
         global_constraints=_constraint_episode_kpis(
             records.raw_global_violations,
+            records.global_normalized_magnitudes,
             records.global_applicability,
             valid,
             global_name_map,
@@ -695,6 +709,9 @@ def _aggregate_constraints(
             mean_episode_magnitude=(
                 float(np.mean(applicable_magnitudes)) if applicable_magnitudes else 0.0
             ),
+            mean_episode_normalized_magnitude=float(np.mean([
+                value.normalized_cumulative_magnitude for value in values
+            ])),
         )
     return results
 
@@ -1025,6 +1042,9 @@ def aggregate_metrics(aggregate: AggregateEvaluation) -> dict[str, float]:
             metrics[f"{scope}/{name}/frequency"] = values.frequency
             metrics[f"{scope}/{name}/mean_episode_magnitude"] = (
                 values.mean_episode_magnitude
+            )
+            metrics[f"{scope}/{name}/mean_episode_normalized_magnitude"] = (
+                values.mean_episode_normalized_magnitude
             )
     for name, values in aggregate.solvers.items():
         metrics[f"solver/{name}/failure_frequency"] = values.failure_frequency
