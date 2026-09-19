@@ -379,12 +379,11 @@ def _run_training_with_verified_config(
                 validation_due = False
             if validation_due:
                 failure_stage = "validation"
-                validation_state = jax.device_get(learner_state)
                 validation_start = time.perf_counter()
                 try:
                     validation_result = _evaluate_validation(
                         runtime,
-                        learner.build_policy(validation_state),
+                        learner.build_policy(learner_state),
                         config.validation_seeds,
                     )
                 finally:
@@ -394,7 +393,7 @@ def _run_training_with_verified_config(
                 best_validation = _publish_validation(
                     runtime,
                     learner,
-                    validation_state,
+                    learner_state,
                     bundle,
                     tracker,
                     validation_result,
@@ -452,7 +451,7 @@ def _run_training_with_verified_config(
                             or interrupted
                         )
                     )
-                    if checkpoint_due or validation_due:
+                    if checkpoint_due:
                         host_state, last_metrics = jax.device_get(
                             (learner_state, chunk_mean)
                         )
@@ -523,12 +522,11 @@ def _run_training_with_verified_config(
                 )
                 if validation_due:
                     failure_stage = "validation"
-                    assert host_state is not None
                     validation_start = time.perf_counter()
                     try:
                         validation_result = _evaluate_validation(
                             runtime,
-                            learner.build_policy(host_state),
+                            learner.build_policy(learner_state),
                             config.validation_seeds,
                         )
                     finally:
@@ -538,7 +536,7 @@ def _run_training_with_verified_config(
                     best_validation = _publish_validation(
                         runtime,
                         learner,
-                        host_state,
+                        learner_state,
                         bundle,
                         tracker,
                         validation_result,
@@ -602,8 +600,9 @@ def _run_training_with_verified_config(
         try:
             # Export only inference parameters; optimizer and RNG state remain
             # in the resumable checkpoint.
-            host_state = jax.device_get(learner_state)
-            policy_artifact = learner.export_policy(host_state, runtime.environment_metadata)
+            policy_artifact = learner.export_policy(
+                learner_state, runtime.environment_metadata,
+            )
             failure_stage = "final_policy_publication"
             save_policy_artifact(
                 bundle.path / "policies" / "final.msgpack",
@@ -771,9 +770,10 @@ def _compile_first_update(
     updated_state, training_metrics = learner.update(
         learner_state, episode_batch.profiles
     )
-    _, host_metrics = jax.device_get(
-        (updated_state, training_metrics.metric_values)
-    )
+    # Include the full update in compilation timing without copying its
+    # optimizer or replay buffers to the host just to discard them.
+    jax.block_until_ready(updated_state)
+    host_metrics = jax.device_get(training_metrics.metric_values)
     compile_seconds = time.perf_counter() - started
     iterator.close()
     restored = runtime.episode_provider.restore_batches(snapshot)
@@ -902,7 +902,7 @@ def _evaluate_validation(
 def _publish_validation(
     runtime: ExperimentRuntime,
     learner: Learner,
-    host_state: Any,
+    learner_state: Any,
     bundle: RunBundle,
     tracker: ExperimentTracker,
     evaluation_result: EvaluationResult,
@@ -939,7 +939,9 @@ def _publish_validation(
         candidate
     ) < _selection_key(previous_best)
     if improved:
-        validation_policy = learner.export_policy(host_state, runtime.environment_metadata)
+        validation_policy = learner.export_policy(
+            learner_state, runtime.environment_metadata,
+        )
         save_policy_artifact(
             bundle.path / "policies" / f"validation_{step:08d}.msgpack",
             validation_policy,

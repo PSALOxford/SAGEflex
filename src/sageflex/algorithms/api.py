@@ -119,7 +119,13 @@ class PolicyArtifact:
 
 @dataclass(frozen=True, slots=True)
 class Learner:
-    """Algorithm-local functions called at explicit experiment boundaries."""
+    """Algorithm-local functions called at explicit experiment boundaries.
+
+    ``build_policy`` and ``export_policy`` receive the current learner state
+    without a runner-wide host copy. It may contain host arrays after checkpoint
+    restoration. Select inference parameters before serializing a policy;
+    only resumable checkpoints need the full state on the host.
+    """
 
     total_updates: int
     steps_per_environment_per_update: int

@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import jax
 import pytest
 
+from sageflex.algorithms.ippo import IPPOLearnerState
 from sageflex.experiments import training
 from sageflex.experiments.artifacts import RunBundle, read_metrics
 from sageflex.experiments.evaluation import run_evaluation
@@ -75,6 +77,38 @@ def _bundle_bytes(run_directory: Path) -> dict[str, bytes]:
         for path in run_directory.rglob("*")
         if path.is_file()
     }
+
+
+def test_validation_transfers_full_learner_only_for_checkpoints(
+    tmp_path, monkeypatch, create_verified_data_package,
+):
+    config_path = _validation_config_file(tmp_path, create_verified_data_package)
+    with config_path.open("a", encoding="utf-8") as stream:
+        stream.write(
+            "config['updates_per_chunk'] = 1\n"
+            "config['checkpoint_interval_chunks'] = 2\n"
+        )
+    transferred_updates = []
+    original_device_get = jax.device_get
+
+    def record_state_transfer(tree):
+        for leaf in jax.tree.leaves(
+            tree, is_leaf=lambda leaf: isinstance(leaf, IPPOLearnerState),
+        ):
+            if isinstance(leaf, IPPOLearnerState):
+                transferred_updates.append(int(leaf.update_count))
+        return original_device_get(tree)
+
+    monkeypatch.setattr(jax, "device_get", record_state_transfer)
+    trained = training.run_training(load_config(str(config_path)))
+
+    # Validation runs at every update, but only updates 0, 2, and 4 save the
+    # complete resumable state. Warmup and policy exports need no such copy.
+    assert transferred_updates == [0, 2, 4]
+    assert {
+        record.step for record in read_metrics(trained.run_directory / "metrics.jsonl")
+        if record.kind == "evaluation"
+    } == {0, 1, 2, 3, 4}
 
 
 @pytest.mark.parametrize("max_resume_checkpoints", (None, 1))

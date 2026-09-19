@@ -57,6 +57,11 @@ logging, validation, and checkpoint boundaries. Keep
 `log_each_update=False` for performance; enabling it deliberately adds host
 synchronization.
 
+Validation builds an inference policy directly from the current learner state.
+The runner transfers the complete state, including any replay buffer, to the
+host only when saving a resumable checkpoint; exporting a policy serializes
+inference parameters only.
+
 ## Select a policy without test leakage
 
 Every config states one strategy.

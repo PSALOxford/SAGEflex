@@ -147,6 +147,13 @@ small metric vectors on device, and synchronizes only at explicit
 checkpoint/validation/logging boundaries. Do not perform host logging, NumPy
 conversion, checkpoint I/O, or CSV access inside the learner.
 
+`build_policy(state)` and `export_policy(state, metadata)` receive the current
+learner state without a runner-wide CPU copy. Arrays may still be on the host
+immediately after checkpoint restoration. Select only inference parameters:
+use JAX operations for `build_policy`, and serialize that subset for
+`export_policy`. Full optimizer/replay state belongs in `serialize_state` for
+resumable checkpoints, not in validation policies.
+
 ## 2. Implement the inference-only `Policy`
 
 Evaluation receives a `Policy`, never a trainer or optimizer state. A
