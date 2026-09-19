@@ -747,6 +747,47 @@ def test_invalid_gradient_warning_is_once_and_keeps_all_metrics(
     ] == pytest.approx([0.1, 0.3, 0.6])
 
 
+@pytest.mark.parametrize("starts_with_partial", [False, True])
+def test_all_rejected_gradients_escalate_without_stopping_training(
+    tmp_path, monkeypatch, capsys, starts_with_partial,
+) -> None:
+    learner = _learner(total_updates=3)
+
+    def update(state, profiles):
+        next_state, _ = learner.update(state, profiles)
+        all_rejected_fraction = jnp.mean(jnp.ones((41,), dtype=jnp.bool_))
+        fraction = jnp.where(
+            starts_with_partial & (state.update_count == 0), 0.1, all_rejected_fraction,
+        )
+        return next_state, TrainingMetrics(metric_values=jnp.asarray([fraction]))
+
+    warning_learner = replace(
+        learner, metric_names=("invalid_environment_gradient_fraction",), update=update,
+    )
+    bundle, config = _run_with_recording_shell(
+        tmp_path, monkeypatch, _RecordingTracker(),
+        final_policy_error=False, learner=warning_learner,
+    )
+    run_training(config)
+
+    output = capsys.readouterr()
+    first_rejected_update = 2 if starts_with_partial else 1
+    assert output.err.count("CRITICAL WARNING: ALL ENVIRONMENT GRADIENTS REJECTED") == 1
+    assert f"Updates {first_rejected_update}-{first_rejected_update}" in output.err
+    assert "Do not interpret run completion as successful training" in output.err
+    assert "No solver is switched automatically" in output.err
+    assert "This run segment includes updates with no usable environment gradients" in output.err
+    assert output.out.count("WARNING: Skipped environment-gradient rollout rows") == int(
+        starts_with_partial
+    )
+    assert "Training completed: 3/3 updates" in output.out
+    records = read_metrics(bundle.path / "metrics.jsonl")
+    assert [record.step for record in records] == [1, 2, 3]
+    assert [record.metrics["invalid_environment_gradient_fraction"] for record in records] == pytest.approx(
+        [0.1 if starts_with_partial else 1.0, 1.0, 1.0]
+    )
+
+
 def _initial_bundle_shell(
     tmp_path: Path,
 ) -> tuple[Path, SimpleNamespace, SimpleNamespace, SimpleNamespace]:

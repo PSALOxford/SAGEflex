@@ -40,7 +40,17 @@ uv sync --dev --extra cuda13-spineax
 
 GradMA/GradMAP report `invalid_environment_gradient_fraction` when a rollout
 row has a failed forward solve or non-finite action gradients. The training
-shell warns once per call; later fractions remain in the saved metrics.
+shell warns once per call about partial rejection; later fractions remain in
+the saved metrics. If **all rows in a training chunk are rejected** (allowing
+for float32 reduction roundoff), it emits
+a separate `CRITICAL WARNING` to stderr, including the affected update range,
+even if a partial-rejection warning appeared earlier. It also repeats a short
+reminder at the end of the run segment. That chunk had no usable environment
+gradient: completing the run is not evidence of successful learning.
+
+Training continues and preserves diagnostics and checkpoints. No solver is
+changed automatically. Inspect the saved rejection fractions, solver results,
+and policy changes before interpreting the experiment.
 
 cuDSS is a direct sparse solver and can improve robustness when an iterative
 linear solve fails. On supported NVIDIA hardware, consider

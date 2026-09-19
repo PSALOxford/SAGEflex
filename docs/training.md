@@ -128,11 +128,12 @@ projected dual ascent; the base identities use fixed constraint penalties. See
 {doc}`reference/algorithms` for the equations, numerical evidence, and dynamic
 failure checks.
 
-If `invalid_environment_gradient_fraction` becomes positive, training emits
-one warning per training call (including a resumed call). It means rollout rows
-were skipped because a forward solve failed or action gradients were non-finite;
-the metric does not distinguish these causes. Later chunk fractions remain in
-`metrics.jsonl`. See {doc}`reproducibility/power-flow-solvers` for when cuDSS may
+If `invalid_environment_gradient_fraction` becomes positive, training warns
+about skipped rollout rows: a forward solve failed or action gradients were
+non-finite; the metric does not distinguish these causes. Complete rejection
+of a chunk triggers a separate `CRITICAL WARNING` and an end-of-run reminder,
+without stopping training. Later fractions remain in `metrics.jsonl`.
+See {doc}`reproducibility/power-flow-solvers` for the warning behavior and when cuDSS may
 improve linear-solve robustness. Training never switches solvers automatically.
 
 Primal-dual optimization is a constraint-handling framework, not a formal

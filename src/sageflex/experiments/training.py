@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import time
 from typing import Any
@@ -335,6 +336,7 @@ def _run_training_with_verified_config(
 
         interrupted = False
         gradient_warning_shown = False
+        all_gradients_rejected_warning_shown = False
         training_start = time.perf_counter()
         learner_seconds_segment = 0.0
         validation_seconds_including_compile_segment = 0.0
@@ -499,7 +501,32 @@ def _run_training_with_verified_config(
                 invalid_gradient_fraction = training_metric_summary.get(
                     "invalid_environment_gradient_fraction", 0.0
                 )
-                if invalid_gradient_fraction > 0.0 and not gradient_warning_shown:
+                # Float32 means can round an all-rejected batch slightly below 1.
+                if (
+                    invalid_gradient_fraction >= 1.0 - np.finfo(np.float32).eps
+                    and not all_gradients_rejected_warning_shown
+                ):
+                    print(
+                        "\nCRITICAL WARNING: ALL ENVIRONMENT GRADIENTS REJECTED\n"
+                        f"Updates {completed_updates - updates_completed_now + 1}"
+                        f"-{completed_updates}: every rollout row was rejected. "
+                        "There was no usable environment-gradient learning signal "
+                        "in this chunk. Do not interpret run completion as "
+                        "successful training.\n"
+                        "Training will continue and save diagnostics/checkpoints. "
+                        "Inspect solver convergence, custom action gradients, "
+                        "and invalid_environment_gradient_fraction in metrics.jsonl. "
+                        "Consider SpineAX/cuDSS on supported NVIDIA GPUs "
+                        "(CUDA 13 + cuda13-spineax; distribution requires "
+                        "implicit_zbus); this does not guarantee convergence or "
+                        "finite gradients. No solver is switched automatically. "
+                        "See docs/reproducibility/power-flow-solvers.md.\n",
+                        file=sys.stderr,
+                        flush=True,
+                    )
+                    all_gradients_rejected_warning_shown = True
+                    gradient_warning_shown = True
+                elif invalid_gradient_fraction > 0.0 and not gradient_warning_shown:
                     print(
                         "WARNING: Skipped environment-gradient rollout rows "
                         f"({invalid_gradient_fraction:.2%} in this chunk): "
@@ -723,6 +750,14 @@ def _run_training_with_verified_config(
             f"{completed_updates}/{learner.total_updates} updates in "
             f"{segment_seconds:.2f}s"
         )
+        if all_gradients_rejected_warning_shown:
+            print(
+                "WARNING: This run segment includes updates with no usable "
+                "environment gradients. Completion does not imply successful "
+                "learning; review invalid_environment_gradient_fraction in metrics.jsonl.",
+                file=sys.stderr,
+                flush=True,
+            )
         print(f"Run bundle: {bundle.path}")
         return TrainingResult(
             run_directory=bundle.path,
