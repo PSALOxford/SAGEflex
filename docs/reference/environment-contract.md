@@ -105,8 +105,12 @@ not physical feasibility or device clipping. It returns a scalar JAX boolean
 and supports `jit`; use `vmap` to check a batch of actions independently.
 Shapes must match exactly. Discrete members must have an integer dtype;
 Box members must have a real numeric dtype and lie within the inclusive bounds.
-Constructors reject non-integer `Discrete.dtype` and non-real `Box.dtype`;
-boolean dtypes are not numeric members. The retained
+`Box.dtype` must be floating-point; use `Discrete` or `MultiDiscrete` for
+integer categories. Category counts must be positive integers. `Discrete`
+also requires every category to fit its output dtype; both categorical
+constructors limit counts to the int32 exclusive-bound range. These sampling
+checks run at construction, not inside compiled environment steps.
+Boolean dtypes are not numeric members. The retained
 Dict/Tuple utility spaces check exact keys/length and corresponding members
 recursively, including nested and empty collections.
 

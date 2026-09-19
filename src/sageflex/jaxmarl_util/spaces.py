@@ -13,6 +13,7 @@ from abc import ABC, abstractmethod
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 import math
+import operator
 
 import chex
 import jax
@@ -56,9 +57,16 @@ class Discrete(Space):
     """
 
     def __init__(self, num_categories: int, dtype: DTypeLike = jnp.int32):
-        assert num_categories >= 0
         if not jnp.issubdtype(dtype, jnp.integer):
             raise ValueError("Discrete dtype must be an integer type.")
+        num_categories = operator.index(num_categories)
+        # The sampler must hold the exclusive bound; the output must hold each category.
+        max_categories = min(jnp.iinfo(jnp.int32).max, jnp.iinfo(dtype).max + 1)
+        if not 1 <= num_categories <= max_categories:
+            raise ValueError(
+                f"Discrete num_categories must be in [1, {max_categories}] "
+                f"for dtype {jnp.dtype(dtype).name}."
+            )
         self.n = num_categories
         self.shape = ()
         self.dtype = dtype
@@ -87,6 +95,11 @@ class MultiDiscrete(Space):
 
     def __init__(self, num_categories: Sequence[int]):
         """Create one categorical dimension for each entry in ``num_categories``."""
+        num_categories = tuple(operator.index(count) for count in num_categories)
+        if any(not 1 <= count <= jnp.iinfo(jnp.int32).max for count in num_categories):
+            raise ValueError(
+                "MultiDiscrete category counts must be positive and fit int32."
+            )
         self.num_categories = jnp.asarray(num_categories, dtype=jnp.int32)
         self.shape = (len(num_categories),)
         self.dtype = jnp.int32
@@ -128,11 +141,11 @@ class Box(Space):
         shape: tuple[int, ...],
         dtype: DTypeLike = jnp.float32,
     ):
-        if not (
-            jnp.issubdtype(dtype, jnp.floating)
-            or jnp.issubdtype(dtype, jnp.integer)
-        ):
-            raise ValueError("Box dtype must be a real numeric type.")
+        if not jnp.issubdtype(dtype, jnp.floating):
+            raise ValueError(
+                "Box dtype must be floating-point; use Discrete or MultiDiscrete "
+                "for integer categories."
+            )
         self.low = low
         self.high = high
         self.shape = shape

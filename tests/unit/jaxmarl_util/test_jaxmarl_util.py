@@ -130,9 +130,11 @@ class TestBox:
         rng = jax.random.PRNGKey(0)
         s = space.sample(rng)
         assert s.dtype == jnp.float32
-        for dtype in (jnp.bool_, jnp.complex64):
-            with pytest.raises(ValueError, match="real numeric type"):
+        for dtype in (jnp.bool_, jnp.complex64, jnp.int32):
+            with pytest.raises(ValueError, match="floating-point"):
                 Box(0.0, 1.0, (2,), dtype=dtype)
+        with pytest.raises(ValueError, match="Discrete or MultiDiscrete"):
+            Box(0.5, 1.0, (1,), dtype=jnp.int32)
 
     def test_custom_dtype(self):
         with jax.enable_x64(True):
@@ -149,6 +151,27 @@ class TestBox:
                 assert jax.jit(jax.vmap(space.contains))(candidates).tolist() == expected
 
         assert sample.dtype == jnp.float64
+
+
+def test_category_sampling_rejects_empty_and_overflowed_domains():
+    for count, dtype in (
+        (0, jnp.int32), (-1, jnp.int32), (129, jnp.int8),
+        (257, jnp.uint8), (2**31, jnp.int32),
+    ):
+        with pytest.raises(ValueError, match="num_categories"):
+            Discrete(count, dtype=dtype)
+    for counts in ([0, 3], [-1, 3], [2**31]):
+        with pytest.raises(ValueError, match="category counts"):
+            MultiDiscrete(counts)
+    for constructor, counts in ((Discrete, 2.5), (MultiDiscrete, [2.5])):
+        with pytest.raises(TypeError, match="integer"):
+            constructor(counts)
+
+    keys = jax.random.split(jax.random.PRNGKey(23), 2048)
+    for space in (Discrete(128, jnp.int8), Discrete(256, jnp.uint8)):
+        samples = jax.jit(jax.vmap(space.sample))(keys)
+        assert bool(jnp.all(jax.jit(jax.vmap(space.contains))(samples)))
+        assert int(samples.max()) == space.n - 1
 
 
 class TestDictSpace:
