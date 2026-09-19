@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 import json
+from os import PathLike
 from pathlib import Path
 from typing import Any
 
@@ -43,13 +44,13 @@ from .tracking import create_experiment_tracker
 
 
 def run_evaluation(
-    run_directory: str | Path,
+    run_directory: str | PathLike[str],
     *,
     evaluation_seeds: Sequence[int] | None = None,
     mode: str = "independent",
     deterministic: bool = True,
     max_episodes: int | None = None,
-    data_path: str | Path | None = None,
+    data_path: str | PathLike[str] | None = None,
 ) -> EvaluationResult:
     """Load, verify, and evaluate only the policy stored in ``run_directory``."""
     bundle = RunBundle.open(run_directory)

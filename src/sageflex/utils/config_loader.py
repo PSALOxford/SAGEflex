@@ -6,6 +6,7 @@ import importlib.util
 from copy import deepcopy
 from dataclasses import fields
 import math
+from os import PathLike
 from pathlib import Path
 import sys
 from typing import Any, TypeVar
@@ -310,7 +311,7 @@ def _populate_dataclass(
     return config
 
 
-def load_config(config_path: str) -> Any:
+def load_config(config_path: str | PathLike[str]) -> Any:
     config_source_path = str(Path(config_path).resolve())
     raw_config = _load_config_source(config_source_path)
     algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))

@@ -112,9 +112,9 @@ def load_sweep_spec(path: str | Path) -> SweepSpec:
 
 
 def run_sweep_file(
-    spec_path: str | Path,
+    spec_path: str | os.PathLike[str],
     *,
-    output_directory: str | Path | None = None,
+    output_directory: str | os.PathLike[str] | None = None,
     final_evaluation: bool = True,
 ) -> SweepSelection:
     """Run or resume ordinary child runs declared by one sweep file."""

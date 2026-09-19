@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from os import PathLike
 from pathlib import Path
 from typing import Any
 
@@ -144,12 +145,12 @@ def _replayed_economic_cost(rollout: Any) -> float:
 
 
 def plot_dispatch(
-    run_directory: str | Path,
+    run_directory: str | PathLike[str],
     *,
     evaluation_seed: int | None = None,
     episode_index: int = 0,
-    output_path: str | Path | None = None,
-    data_path: str | Path | None = None,
+    output_path: str | PathLike[str] | None = None,
+    data_path: str | PathLike[str] | None = None,
     agents: list[str] | None = None,
 ) -> Path:
     """Replay one latest evaluated test episode and save its physical dispatch."""
@@ -164,12 +165,12 @@ def plot_dispatch(
 
 
 def plot_dispatches(
-    run_directory: str | Path,
+    run_directory: str | PathLike[str],
     *,
     evaluation_seed: int | None = None,
     episode_indices: Sequence[int],
-    output_paths: Sequence[str | Path] | None = None,
-    data_path: str | Path | None = None,
+    output_paths: Sequence[str | PathLike[str]] | None = None,
+    data_path: str | PathLike[str] | None = None,
     agents: list[str] | None = None,
 ) -> tuple[Path, ...]:
     """Plot several episodes with one environment/provider/policy construction.

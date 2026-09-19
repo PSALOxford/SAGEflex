@@ -2,9 +2,18 @@
 
 from __future__ import annotations
 
-from os import PathLike
 from collections.abc import Sequence
-from typing import Any
+from os import PathLike
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from sageflex.algorithms.api import TrainingResult
+    from sageflex.data.providers import BaseEpisodeProvider
+    from sageflex.envs.tools.env_base import SAGEflexBase
+    from sageflex.experiments.evaluator import EvaluationMode, EvaluationResult
+    from sageflex.experiments.runtime import ExperimentRuntime, RuntimePurpose
+    from sageflex.experiments.sweeps import SweepSelection
 
 
 def load_config(config_path: str | PathLike[str]) -> Any:
@@ -18,8 +27,8 @@ def build_environment(
     config: Any,
     *,
     data_split: str,
-    episode_provider: Any,
-) -> Any:
+    episode_provider: BaseEpisodeProvider,
+) -> SAGEflexBase:
     """Build one configured environment for training or evaluation."""
     from sageflex.envs.tools.construction import build_environment as _build_environment
 
@@ -33,9 +42,9 @@ def build_environment(
 def build_experiment(
     config: Any,
     *,
-    purpose: str,
+    purpose: RuntimePurpose,
     data_path: str | PathLike[str] | None = None,
-) -> Any:
+) -> ExperimentRuntime:
     """Build one context-managed runtime without mutating ``config``."""
     from sageflex.experiments.runtime import build_experiment as _build
 
@@ -47,7 +56,7 @@ def train(
     *,
     config_path: str | None = None,
     resume_from: str | None = None,
-) -> Any:
+) -> TrainingResult:
     """Train one already-loaded experiment configuration."""
     from sageflex.experiments.training import run_training
 
@@ -62,11 +71,11 @@ def evaluate(
     run_directory: str | PathLike[str],
     *,
     evaluation_seeds: tuple[int, ...] | None = None,
-    mode: str = "independent",
+    mode: EvaluationMode = "independent",
     deterministic: bool = True,
     max_episodes: int | None = None,
     data_path: str | PathLike[str] | None = None,
-) -> Any:
+) -> EvaluationResult:
     """Evaluate the selected policy in one run directory."""
     from sageflex.experiments.evaluation import run_evaluation
 
@@ -87,7 +96,7 @@ def plot_dispatch(
     episode_index: int = 0,
     output_path: str | PathLike[str] | None = None,
     data_path: str | PathLike[str] | None = None,
-) -> Any:
+) -> Path:
     """Plot one selected-policy episode from the latest test evaluation."""
     from sageflex.experiments.dispatch import plot_dispatch as _plot_dispatch
 
@@ -108,7 +117,7 @@ def plot_dispatches(
     output_paths: Sequence[str | PathLike[str]] | None = None,
     data_path: str | PathLike[str] | None = None,
     agents: list[str] | None = None,
-) -> Any:
+) -> tuple[Path, ...]:
     """Plot multiple evaluated episodes, constructing the experiment only once."""
     from sageflex.experiments.dispatch import plot_dispatches as _plot_dispatches
 
@@ -124,7 +133,7 @@ def sweep(
     *,
     output_directory: str | PathLike[str] | None = None,
     final_evaluation: bool = True,
-) -> Any:
+) -> SweepSelection:
     """Run or resume a local validation-selected sweep."""
     from sageflex.experiments.sweep_runner import run_sweep_file
 

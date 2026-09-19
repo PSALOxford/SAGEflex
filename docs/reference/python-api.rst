@@ -11,6 +11,11 @@ The functions below are dependency-light wrappers. Training and evaluation
 have the same filesystem side effects as the CLI. Rich return dataclasses are
 provisional; the run directory is the durable interface.
 
+Return annotations expose the existing result objects to IDEs and type
+checkers without importing JAX at package import time. ``load_config`` remains
+algorithm-specific, so its result is annotated ``Any`` rather than hiding
+custom configuration fields behind a single built-in schema.
+
 .. autofunction:: sageflex.load_config
 
 .. autofunction:: sageflex.build_experiment

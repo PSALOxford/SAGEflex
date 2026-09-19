@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import dataclass
+from os import PathLike
 from pathlib import Path
 from types import TracebackType
 from collections.abc import Mapping, Sequence
@@ -74,7 +75,7 @@ def build_experiment(
     *,
     purpose: RuntimePurpose,
     config_path: str | Path | None = None,
-    data_path: str | Path | None = None,
+    data_path: str | PathLike[str] | None = None,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> ExperimentRuntime:
     """Resolve data, environment, and algorithm once on the Python host."""

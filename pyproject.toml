@@ -84,6 +84,7 @@ exclude_lines = [
 
 [tool.basedpyright]
 include = [
+    "src/sageflex/api.py",
     "src/sageflex/algorithms/api.py",
     "src/sageflex/algorithms/config.py",
     "src/sageflex/algorithms/primal_dual.py",
