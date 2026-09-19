@@ -134,6 +134,19 @@ Primal-dual optimization is a constraint-handling framework, not a formal
 safety shield. Report held-out physical-unit violations and applicability,
 not only the learned multipliers.
 
+For the current five-feeder/case30 PRDL GradMAP example, start with
+{doc}`reproducibility/joint-constraints`. It reports each constraint separately
+and retains the small SOC residual; results cover one training seed and
+validation, not a replicated cross-season benchmark.
+
+For a smaller coupled IEEE13/case14 configuration with explicit cuDSS solvers,
+see {doc}`reproducibility/coupled-gradmap`. It distinguishes fixed penalties
+from dual learning rates and explains their constraint tradeoffs.
+
+For three independently connected IEEE13 feeders with branch-specific
+transmission current limits, use {doc}`reproducibility/multiple-feeders`.
+It keeps voltage constraints and records separate feeder dispatch diagnostics.
+
 A lower bill can come from leaving batteries depleted. Check terminal SOC and
 temperature targets, network limits, and dispatch alongside cost. Device-local
 clipping does not enforce network or terminal constraints. Example budgets and
