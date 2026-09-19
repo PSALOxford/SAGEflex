@@ -700,6 +700,21 @@ def test_training_metric_records_one_chunk_operation_duration(
     assert records[0].wall_time_seconds == 3.0
 
 
+def test_training_output_supports_redirected_windows_console(
+    tmp_path, monkeypatch, capsys,
+) -> None:
+    _, config = _run_with_recording_shell(
+        tmp_path, monkeypatch, _RecordingTracker(), final_policy_error=False,
+    )
+
+    run_training(config)
+
+    output = capsys.readouterr().out
+    assert "Full data assignments:" in output
+    # Redirected Windows stdout can use cp1252 instead of pytest's Unicode capture.
+    output.encode("cp1252")
+
+
 def test_invalid_gradient_warning_is_once_and_keeps_all_metrics(
     tmp_path, monkeypatch, capsys,
 ) -> None:

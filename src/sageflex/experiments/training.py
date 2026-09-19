@@ -161,7 +161,7 @@ def _run_training_with_verified_config(
         print(format_data_assignments(
             runtime.episode_provider.data_assignments, max_targets=5,
         ))
-        print("Full data assignments: run metadata.json → details.data_assignments")
+        print("Full data assignments: run metadata.json -> details.data_assignments")
         print(
             "Episode data: Grain | "
             f"cache={'hit' if runtime.episode_provider.profile_cache_hit else 'built'} | "
