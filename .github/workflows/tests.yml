@@ -90,7 +90,7 @@ jobs:
     - name: Prepare verified profile data required by executable tutorials
       run: >-
         uv run python ci/prepare_verified_data.py
-        conf/hems/differentiable_tutorial.py
+        conf/hems/differentiability_tutorial.py
         conf/hems/ippo_validation_tutorial.py
         conf/hems/ippo_quickstart.py
     - name: Run tutorial notebooks
