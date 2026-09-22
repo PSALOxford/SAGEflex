@@ -52,6 +52,27 @@ def test_evaluation_runtime_does_not_build_a_learner() -> None:
         assert runtime.episode_provider.allowed_splits == frozenset({"train", "test"})
 
 
+@pytest.mark.parametrize("failure", [ValueError("invalid environment"), KeyboardInterrupt()])
+def test_failed_construction_closes_the_provider(monkeypatch, failure):
+    providers = []
+
+    def fail_construction(self, *, episode_provider, **kwargs):
+        providers.append(episode_provider)
+        raise failure
+
+    monkeypatch.setattr(_ProjectHEMS, "__init__", fail_construction)
+    config = replace(
+        load_config(CONFIG_PATH), environment=_ProjectHEMS, data_storage="disk",
+    )
+
+    with pytest.raises(type(failure)) as caught:
+        build_experiment(config, purpose="evaluation")
+
+    assert caught.value is failure
+    with pytest.raises(RuntimeError, match="closed"):
+        iter(providers[0])
+
+
 def test_runtime_resolves_profiles_and_constructs_the_selected_project_class():
     config = replace(
         load_config(CONFIG_PATH),

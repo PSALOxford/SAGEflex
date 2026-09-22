@@ -141,7 +141,8 @@ def build_experiment(
             if purpose == "training"
             else None
         )
-    except Exception:
+    except BaseException:
+        # Construction can be cancelled before a runtime context owns the provider.
         episode_provider.close()
         raise
 

@@ -27,7 +27,7 @@ from .profile_manifest import (
     resolve_config_data_path,
 )
 from .profile_schema import ProfileRequirement, ProfileSchema
-from .profile_source import _load_profile_csv
+from .profile_source import _load_profile_csv, validate_manifest_group_schema
 
 if TYPE_CHECKING:
     from sageflex.tools.data_terminal import DataTerminalUI
@@ -687,20 +687,17 @@ def initialise_data_package(
             config.data_path,
             config_path=getattr(config, "config_source_path", None),
         )
-        if output_path is None:
-            output_path = configured_destination
-            print_fn(
-                "Using config.data_path: " + str(configured_destination)
-            )
-        elif resolve_config_data_path(
+        if output_path is not None and resolve_config_data_path(
             output_path,
             config_path=getattr(config, "config_source_path", None),
         ) != configured_destination:
             raise ValueError(
-                "--output must match config.data_path when --config is "
+                "output_path must match config.data_path when config is "
                 f"used. Configured path: {configured_destination}. Change the "
                 "config first so later training reads the initialized package."
             )
+        output_path = configured_destination
+        print_fn("Using config.data_path: " + str(configured_destination))
     if output_path is None:
         while True:
             candidate = _read_answer(
@@ -1194,6 +1191,7 @@ def verify_data_package(
     group_reports: dict[str, Any] = {}
     for name, manifest_group in manifest["groups"].items():
         group = data_groups[name]
+        validate_manifest_group_schema(manifest_group, group.schema)
         timeline, _, source_ids = _load_profile_csv(
             group_name=name,
             group=manifest_group,

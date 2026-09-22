@@ -29,6 +29,7 @@ from .profile_source import (
     AGENT_DATA_GROUP,
     CompactProfileData,
     LoadedProfileData,
+    aggregate_agent_net_demand_profiles,
     build_profile_layouts,
     load_profile_data,
     resolve_profile_loading,
@@ -151,6 +152,8 @@ def _profile_cache_key(
                 "group": requirement.schema.group,
                 "target_kind": requirement.target_kind,
                 "scale_parameter": requirement.schema.scale_parameter,
+                "net_demand_signal": requirement.net_demand_signal,
+                "net_demand_sign": requirement.net_demand_sign,
                 "signals": [
                     [
                         signal.name,
@@ -238,35 +241,21 @@ def _profile_cache_metadata(
 def _passive_net_max_abs_by_agent(
     profile_data: LoadedProfileData,
 ) -> np.ndarray:
-    """Validate and summarize demand-minus-solar once while building a cache."""
-    timeline, signals, profile_plan, _, device_layouts, _, _ = profile_data
+    """Validate and summarize declared net-demand signals when building a cache."""
+    timeline, signals, profile_plan, *_ = profile_data
     agent_targets = profile_plan.group(AGENT_DATA_GROUP).requirement.targets
     maxima = np.zeros((len(agent_targets),), dtype=np.float32)  # float32 (A,)
     chunk_size = 65_536
     for start in range(0, int(timeline.shape[0]), chunk_size):
         end = min(start + chunk_size, int(timeline.shape[0]))
-        # Temporary passive net demand is float32 (A, chunk_length).
-        aggregate = np.zeros(
-            (len(agent_targets), end - start), dtype=np.float32
+        aggregate = aggregate_agent_net_demand_profiles(
+            signals, profile_plan, start, end,
         )
-        for group_name, sign in (("demand", 1.0), ("solar", -1.0)):
-            layout = device_layouts.get(group_name)
-            if layout is None:
-                continue
-            with np.errstate(over="ignore", invalid="ignore"):
-                scaled = signals[group_name][group_name][
-                    layout["source_indices"], start:end
-                ] * layout["profile_scales"][:, None]
-                np.add.at(
-                    aggregate,
-                    layout["agent_indices"],
-                    scaled * sign,
-                )
         invalid = np.argwhere(~np.isfinite(aggregate))
         if invalid.size:
             agent_index, local_time = (int(value) for value in invalid[0])
             raise ValueError(
-                "Aggregated passive demand/solar profiles must remain finite "
+                "Aggregated net-demand profiles must remain finite "
                 "in float32; "
                 f"agent={agent_targets[agent_index].agent_name!r}, "
                 f"time_idx={start + local_time}."

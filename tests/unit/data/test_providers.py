@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import copy
 from dataclasses import asdict, replace
+import gc
 import json
 import os
 from pathlib import Path
 import shutil
 import stat
+import subprocess
+import sys
+from threading import Event, Thread
+import weakref
 
 import numpy as np
 import pandas as pd
@@ -605,6 +610,36 @@ def test_finite_scenario_iterator_preserves_partial_batch_and_exhaustion(
         provider.close()
 
 
+def test_exhausted_batch_readers_are_released_while_provider_stays_open(
+    mixed_config: ProviderConfig,
+) -> None:
+    with _build_provider(mixed_config, data_storage="disk") as provider:
+        reader_references = []
+        for _ in range(3):
+            iterator = provider.batches(
+                split="train", batch_size=2, seed=0, shuffle=False, repeat=False,
+            )
+            reader_references.append(weakref.ref(iterator))
+            batches = list(iterator)
+            snapshot = iterator.snapshot()
+            assert snapshot.cursor == provider.get_split_episode_count("train")
+            assert len(batches[-1].metadata) == 1
+            del iterator
+
+            restored = provider.restore_batches(snapshot)
+            reader_references.append(weakref.ref(restored))
+            assert list(restored) == []
+            assert restored.snapshot() == snapshot
+            del restored
+
+        gc.collect()
+        assert all(reference() is None for reference in reader_references)
+        # Exhaustion releases readers, not the provider's shared profile arrays.
+        assert provider.get_episode_profiles(0, "train")["agent"][
+            "import_price"
+        ].shape == (2, 4)
+
+
 @pytest.mark.parametrize(
     "snapshot_mutation",
     (
@@ -799,6 +834,108 @@ def test_public_episodes_own_arrays_that_survive_provider_close(
     np.testing.assert_array_equal(
         profiles["agent"]["import_price"], original_tariff + 2.0,
     )
+
+
+def test_jax_batches_survive_disk_provider_close(
+    verified_profile_data: Path, tmp_path: Path,
+) -> None:
+    # Isolate the actual crash: a dangling CPU buffer would kill pytest itself.
+    probe = subprocess.run(
+        [sys.executable, "-c", """
+import sys
+import jax
+import numpy as np
+from sageflex.data.providers import GrainEpisodeProvider
+from sageflex.envs.device_catalog import build_profile_requirements
+
+agents = [dict(agent_name='home', devices=[dict(type='battery', device_name='battery')])]
+for storage in ('memory', 'disk'):
+    with GrainEpisodeProvider(
+        agent_configs=agents,
+        profile_requirements=build_profile_requirements(agents),
+        profile_assignments=dict(
+            path=sys.argv[1], assignment_seed=42,
+            assignment=dict(agents='shared', devices={}, network={}),
+        ),
+        episode_length=96, num_parallel_envs=1, data_storage=storage,
+    ) as provider:
+        training_batch = next(iter(provider))
+        reader = provider.batches(
+            split='test', batch_size=1, seed=0, shuffle=False, repeat=False,
+        )
+        evaluation_batch = next(reader).profiles
+        batches = (training_batch, evaluation_batch)
+        expected = jax.tree.map(lambda leaf: np.array(leaf, copy=True), batches)
+    for batch, reference in zip(jax.tree.leaves(batches), jax.tree.leaves(expected)):
+        np.testing.assert_array_equal(np.asarray(batch), reference)
+print('Batches remain readable after provider close.')
+""", str(verified_profile_data)],
+        env={
+            **os.environ, "JAX_PLATFORMS": "cpu",
+            "XDG_CACHE_HOME": str(tmp_path / "cache"),
+        },
+        capture_output=True, text=True, timeout=60,
+    )
+    assert probe.returncode == 0, probe.stdout + probe.stderr
+
+
+def test_disk_provider_close_waits_for_inflight_prefetch(
+    mixed_config: ProviderConfig,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read_started = Event()
+    release_read = Event()
+    close_started = Event()
+    close_finished = Event()
+    read_episode = providers_module.GrainEpisodeDataSource.__getitem__
+
+    def delayed_second_read(source, index):
+        episode = read_episode(source, index)
+        if index != 1:
+            return episode
+        # Own the arrays before pausing so a broken close reports a test failure,
+        # not a process crash from reading an already-unmapped source file.
+        owned_episode = {
+            group_name: {
+                signal_name: values.copy()
+                for signal_name, values in group_signals.items()
+            }
+            for group_name, group_signals in episode.items()
+        }
+        read_started.set()
+        if not release_read.wait(timeout=5):
+            raise TimeoutError("The in-flight profile read was not released.")
+        return owned_episode
+
+    monkeypatch.setattr(
+        providers_module.GrainEpisodeDataSource,
+        "__getitem__",
+        delayed_second_read,
+    )
+    provider = _build_provider(
+        mixed_config, data_storage="disk", num_parallel_envs=1,
+    )
+
+    def close_provider():
+        close_started.set()
+        provider.close()
+        close_finished.set()
+
+    closer = Thread(target=close_provider)
+    try:
+        next(iter(provider))
+        assert read_started.wait(timeout=5)
+        closer.start()
+        assert close_started.wait(timeout=5)
+        closed_before_read_finished = close_finished.wait(timeout=0.2)
+    finally:
+        release_read.set()
+        if closer.ident is not None:
+            closer.join(timeout=5)
+        provider.close()
+    assert not closer.is_alive()
+    assert close_finished.is_set()
+    assert not closed_before_read_finished
 
 
 def test_profile_cache_is_created_outside_the_dataset(

@@ -22,6 +22,7 @@ from .profile_cache import load_cached_profile_data
 from .profile_source import (
     AGENT_DATA_GROUP,
     CompactProfileData,
+    aggregate_agent_net_demand_profiles,
     flatten_config_devices,
     format_data_assignments,
 )
@@ -96,7 +97,8 @@ class EpisodeBatchIterator:
         self._grain_iterator = None
         self._restore_fields(snapshot)
         self._start_grain_reader()
-        provider._episode_batch_iterators.add(self)
+        if self._grain_iterator is not None:
+            provider._episode_batch_iterators.add(self)
 
     def _restore_fields(self, snapshot: EpisodeScheduleSnapshot) -> None:
         if type(snapshot) is not EpisodeScheduleSnapshot:
@@ -177,10 +179,13 @@ class EpisodeBatchIterator:
             self.batch_size,
             drop_remainder=self.repeat,
         )
-        # Grain receives a pre-batched small ID schedule, then prefetches one
-        # complete float32 (B, P_group, T) profile tree.
+        # This prefetcher joins its reader on close before the provider unmaps
+        # the source arrays. The MapDataset executor's close is non-blocking.
         iter_dataset = dataset.to_iter_dataset(
-            grain.ReadOptions(num_threads=1, prefetch_buffer_size=1)
+            grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
+        )
+        iter_dataset = grain.experimental.ThreadPrefetchIterDataset(
+            iter_dataset, prefetch_buffer_size=1,
         )
         self._grain_iterator = iter(iter_dataset)
 
@@ -217,6 +222,10 @@ class EpisodeBatchIterator:
             self.cursor = next_cursor % len(self.order)
         else:
             self.cursor = next_cursor
+            if self.cursor == len(self.order):
+                # Keep the exhausted schedule available for snapshot/restore,
+                # but do not retain readers until the whole provider closes.
+                self._close_grain_reader()
         return EpisodeBatchWithMetadata(profiles=profiles, metadata=metadata)
 
     def snapshot(self) -> EpisodeScheduleSnapshot:
@@ -238,6 +247,9 @@ class EpisodeBatchIterator:
         if self._closed:
             return
         self._closed = True
+        self._close_grain_reader()
+
+    def _close_grain_reader(self) -> None:
         iterator = self._grain_iterator
         self._grain_iterator = None
         if iterator is not None:
@@ -797,6 +809,13 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                     )
                 # Grain's batch-size-one fast path can retain a strided view.
                 contiguous = np.ascontiguousarray(values, dtype=np.float32)
+                # A contiguous view can still reference the mapped file. Own
+                # it before asynchronous transfer or CPU zero-copy aliasing:
+                # provider.close() unmaps the source, not the returned batch.
+                if self.data_storage == "disk" and np.shares_memory(
+                    contiguous, source_values
+                ):
+                    contiguous = contiguous.copy()
                 batch[group_name][signal_name] = jax.device_put(contiguous)
         return batch
 
@@ -956,31 +975,6 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for split, block_ids in self._split_epoch_blocks.items()
         }
 
-    def _passive_net_demand_block(
-        self,
-        start: int,
-        end: int,
-    ) -> np.ndarray:
-        """Aggregate demand minus solar as float32 ``(A, end - start)``."""
-        agent_net_demand = np.zeros(
-            (self.num_agents, end - start), dtype=np.float32
-        )
-        for group_name, sign in (("demand", 1.0), ("solar", -1.0)):
-            layout = self.device_layouts.get(group_name)
-            if layout is None:
-                continue
-            values = self._signal_data[group_name][group_name][
-                layout["source_indices"], start:end
-            ]
-            with np.errstate(over="ignore", invalid="ignore"):
-                scaled = values * layout["profile_scales"][:, None]
-                np.add.at(
-                    agent_net_demand,
-                    layout["agent_indices"],
-                    scaled * sign,
-                )
-        return agent_net_demand
-
     def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
         """Fit agent tariff/net-demand and device temperature extrema by split."""
         stats_by_split: dict[str, dict[str, chex.Array]] = {}
@@ -1031,7 +1025,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 export_max = np.maximum(export_max, export_price.max(axis=1))
 
                 # One float32 (A, T) block preserves owner-wise semantics.
-                agent_net_demand = self._passive_net_demand_block(start, end)
+                agent_net_demand = aggregate_agent_net_demand_profiles(
+                    self._signal_data, self.profile_plan, start, end,
+                )
                 net_min = np.minimum(net_min, agent_net_demand.min(axis=1))
                 net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
 

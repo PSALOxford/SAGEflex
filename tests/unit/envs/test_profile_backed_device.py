@@ -22,9 +22,14 @@ from sageflex.envs.device_catalog import (
     DEVICE_SPECS,
     AgentSpec,
     DeviceSpec,
+    ProfileTelemetry,
     build_profile_requirements,
 )
-from sageflex.envs.env_blocks import BlockStepResult, DeviceNumericBounds
+from sageflex.envs.env_blocks import (
+    BlockNonControllableDemand,
+    BlockStepResult,
+    DeviceNumericBounds,
+)
 from sageflex.envs.hems import HEMS
 from sageflex.jaxmarl_util.spaces import Box
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
@@ -191,6 +196,28 @@ class AuxiliaryDemandHEMS(HEMS):
     device_specs = (*DEVICE_SPECS, PROFILED_LOAD_WITH_AUX_SPEC)
 
 
+class BlockProfiledPassiveDemand(BlockNonControllableDemand):
+    @staticmethod
+    def step_batch(blocks, global_state, device_indices, profile_values):
+        del blocks, global_state, device_indices
+        return profile_values["availability"]
+
+
+class ProfiledPassiveHEMS(HEMS):
+    device_specs = (*DEVICE_SPECS, replace(
+        PROFILED_LOAD_SPEC,
+        block_class=BlockProfiledPassiveDemand,
+        controllable=False,
+        state_field=None,
+        profile_schema=replace(
+            PROFILED_LOAD_SPEC.profile_schema, scale_parameter="peak_power_kW",
+        ),
+        profile_telemetry=ProfileTelemetry(
+            "availability", "custom_demand_kW", "kW", net_demand_sign=1.0,
+        ),
+    ))
+
+
 class CarbonAwareHEMS(ProfiledLoadHEMS):
     """HEMS extension that appends carbon intensity to observations."""
 
@@ -339,6 +366,76 @@ def test_profile_backed_device_changes_physics_without_core_edits(
         provider.close()
 
 
+def test_custom_net_demand_normalization_and_cache(tmp_path: Path) -> None:
+    agent_configs = [{"agent_name": "home", "devices": [
+        {"type": "battery", "device_name": "battery"},
+        {"type": "profiled_load", "device_name": "load", "peak_power_kW": 4.0},
+    ]}]
+    assignments = _write_dataset(tmp_path, environment=ProfiledPassiveHEMS)
+    dataset = assignments["path"]
+    profiles_path = dataset / "profiled_load.csv"
+    frame = pd.read_csv(profiles_path)
+    frame["availability__unitless"] = [0.25, 0.5, 0.75, 1.0]
+    frame.to_csv(profiles_path, index=False)
+    verify_data_package(
+        dataset,
+        config=SimpleNamespace(environment=ProfiledPassiveHEMS, environment_options={}),
+        print_fn=lambda _: None,
+    )
+    requirements = build_profile_requirements(agent_configs, ProfiledPassiveHEMS.device_specs)
+    provider_options = dict(
+        agent_configs=agent_configs,
+        profile_assignments=assignments,
+        episode_length=2,
+        num_parallel_envs=1,
+        test_fraction=0.5,
+        data_storage="disk",
+    )
+    for expected_cache_hit in (False, True):
+        with GrainEpisodeProvider(
+            profile_requirements=requirements, **provider_options,
+        ) as provider:
+            assert provider.profile_cache_hit is expected_cache_hit
+            original_cache_key = provider.cache_key
+            statistics = provider.get_normalization_stats("train")
+            np.testing.assert_allclose(statistics["net_demand_min"], [1.0])
+            np.testing.assert_allclose(statistics["net_demand_max"], [2.0])
+            # Numerical bounds cover held-out values, unlike fitted normalization.
+            np.testing.assert_allclose(provider.passive_net_max_abs_by_agent, [4.0])
+            env = ProfiledPassiveHEMS(
+                agent_configs=agent_configs, hours=2, dt=1.0, episode_provider=provider,
+            )
+            initial_profiles = provider.get_episode(split="train", index=0).step(0)
+            state, time_step = env.reset(jax.random.PRNGKey(0), initial_profiles)
+            np.testing.assert_allclose(time_step.observations["home"][2], 0.0)
+            next_profiles = provider.get_episode(split="train", index=0).step(1)
+            _, next_time_step = env.step(
+                jax.random.PRNGKey(1), state,
+                {"home": jnp.zeros(1, dtype=jnp.float32)}, next_profiles,
+            )
+            np.testing.assert_allclose(
+                next_time_step.observations["home"][2], 1.0 / 1.00001, rtol=1e-6,
+            )
+
+    # Changing only the declared contribution must not reuse stale cached bounds.
+    for sign in (0.0, -1.0):
+        changed_contribution = replace(
+            requirements[1],
+            net_demand_signal=None if sign == 0.0 else "availability",
+            net_demand_sign=sign,
+        )
+        with GrainEpisodeProvider(
+            profile_requirements=(requirements[0], changed_contribution),
+            **provider_options,
+        ) as provider:
+            assert not provider.profile_cache_hit
+            assert provider.cache_key != original_cache_key
+            np.testing.assert_allclose(provider.passive_net_max_abs_by_agent, [abs(sign) * 4])
+            statistics = provider.get_normalization_stats("train")
+            np.testing.assert_allclose(statistics["net_demand_min"], [sign * 2])
+            np.testing.assert_allclose(statistics["net_demand_max"], [sign])
+
+
 def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
     agent_configs = [
         {
@@ -441,10 +538,19 @@ def test_class_level_agent_schema_reaches_provider_state_and_observation(
         provider.close()
 
 
+@pytest.mark.parametrize("custom_only_catalog", [False, True])
 def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
     tmp_path: Path,
     monkeypatch,
+    custom_only_catalog: bool,
 ) -> None:
+    class CustomOnlyHEMS(AuxiliaryDemandHEMS):
+        device_specs = tuple(
+            spec for spec in AuxiliaryDemandHEMS.device_specs
+            if spec.type_name == "profiled_load"
+        )
+
+    environment = CustomOnlyHEMS if custom_only_catalog else AuxiliaryDemandHEMS
     agent_configs = [
         {
             "agent_name": "home",
@@ -461,8 +567,8 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
         agent_configs=agent_configs,
         profile_requirements=build_profile_requirements(
             agent_configs,
-            AuxiliaryDemandHEMS.device_specs,
-            AuxiliaryDemandHEMS.agent_spec,
+            environment.device_specs,
+            environment.agent_spec,
         ),
         profile_assignments=_write_dataset(
             tmp_path,
@@ -474,7 +580,7 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
         data_storage="memory",
     )
     try:
-        env = AuxiliaryDemandHEMS(
+        env = environment(
             agent_configs=agent_configs,
             hours=2,
             dt=1.0,

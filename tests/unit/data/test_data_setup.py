@@ -64,6 +64,28 @@ def test_installed_init_data_discovers_checkout_from_working_directory(
     assert (destination / "data-plan.json").is_file()
 
 
+def test_init_data_explicit_subpath_uses_configured_data_directory(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    (tmp_path / "src/sageflex").mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'sageflex'\n")
+    monkeypatch.chdir(tmp_path)
+    config = SimpleNamespace(
+        environment=HEMS, environment_options={},
+        config_source_path=str(tmp_path / "experiment.py"), data_path="profiles",
+    )
+    answers = iter(("24", "15", "2", "no"))
+    destination = initialise_data_package(
+        "profiles", config=config,
+        input_fn=lambda _: next(answers), print_fn=lambda _: None,
+    )
+
+    assert destination == tmp_path / "data/profiles"
+    assert not (tmp_path / "profiles").exists()
+    certificate = verify_data_package(destination, config=config, print_fn=lambda _: None)
+    assert certificate["status"] == "passed"
+
+
 def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
     destination = tmp_path / "profiles"
     answers = iter(
@@ -201,6 +223,64 @@ def test_init_verify_and_stale_certificate_boundary(tmp_path: Path) -> None:
             input_fn=lambda _: next(crossing_answers),
             print_fn=lambda _: None,
         )
+
+
+@pytest.mark.parametrize(
+    ("schema_change", "error_message"),
+    (("wrong_unit", "invalid source units"), ("extra_signal", "invalid schema signals")),
+)
+def test_verify_rejects_manifest_schema_mismatch(
+    tmp_path: Path, schema_change: str, error_message: str,
+) -> None:
+    destination = tmp_path / "profiles"
+    answers = iter(("24", "15", "2", "no"))
+    initialise_data_package(
+        destination, input_fn=lambda _: next(answers), print_fn=lambda _: None,
+    )
+    verify_data_package(destination, print_fn=lambda _: None)
+    certificate_path = destination / CERTIFICATE_FILENAME
+    original_certificate = certificate_path.read_bytes()
+    manifest_path = destination / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    signals = manifest["groups"]["demand"]["signals"]
+    if schema_change == "wrong_unit":
+        original_column = signals["demand"]
+        signals["demand"] = "demand__kW"
+        demand_path = destination / "demand.csv"
+        demand_path.write_text(
+            demand_path.read_text().replace(original_column, signals["demand"]),
+        )
+    else:
+        signals["unvalidated"] = "unvalidated__unitless"
+    manifest_path.write_text(json.dumps(manifest))
+
+    with pytest.raises(ValueError, match=error_message):
+        verify_data_package(destination, print_fn=lambda _: None)
+    assert certificate_path.read_bytes() == original_certificate
+
+
+def test_verify_preserves_literal_ids_without_accepting_missing_signals(tmp_path):
+    destination = tmp_path / "profiles"
+    answers = iter(("1", "15", "1", "yes", "yes", "0", "0", "3"))
+    initialise_data_package(
+        destination, input_fn=lambda _: next(answers), print_fn=lambda _: None,
+    )
+    csv_path = destination / "agent.csv"
+    header = csv_path.read_text()
+    source = header + "".join(
+        f"{step},{source_id},0.1,0.05\n"
+        for source_id in ("NA", "NULL", "001") for step in range(4)
+    )
+    csv_path.write_text(source)
+    certificate = verify_data_package(destination, print_fn=lambda _: None)
+    assert certificate["groups"]["agent"]["source_count"] == 3
+
+    csv_path.write_text(source.replace(",0.1,", ",NaN,", 1))
+    with pytest.raises(ValueError, match="signal"):
+        verify_data_package(destination, print_fn=lambda _: None)
+    csv_path.write_text(source.replace(",NA,", ",,", 1))
+    with pytest.raises(ValueError, match="empty"):
+        verify_data_package(destination, print_fn=lambda _: None)
 
 
 def test_init_default_data_respects_custom_signal_bounds(tmp_path: Path) -> None:

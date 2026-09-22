@@ -76,7 +76,16 @@ The provider's `get_episode()` and `get_episode_profiles()` return owned
 float32 arrays shaped `(P_group, T)`. They remain valid after the provider or
 runtime closes; editing a returned episode does not change the dataset.
 Only the requested episode is copied, including with `data_storage="disk"`.
-The batched Grain training path is unchanged.
+
+Batches returned by iteration or `batches()` are JAX arrays shaped
+`(B, P_group, T)` and also remain valid after closing the provider. Disk-backed
+views are copied before device transfer when they still share mapped source
+memory; already-owned batch buffers and in-memory data keep their usual path.
+
+When a factory supplies batches to `evaluate_policy()`, the evaluator opens one
+iterator per seed and calls its `close()` method, if provided, when that seed
+finishes or evaluation fails or is cancelled. The caller-owned provider stays
+open and can supply a new iterator for another evaluation.
 
 ## CSV contract
 
@@ -84,6 +93,9 @@ Each row contains the time column, one source ID, and the signal columns named
 by the manifest. Rows for each ID must be complete and chronological. Values
 must be finite and satisfy the `ProfileSignal` bounds owned by the selected
 agent, device, or network definition.
+Source IDs are literal, nonempty strings without surrounding whitespace;
+`NA`, `NULL`, and leading-zero IDs such as `001` remain identifiers, not missing
+values or numbers. Missing or non-finite numeric signals are still rejected.
 
 Built-in signals are:
 

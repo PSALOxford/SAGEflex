@@ -172,11 +172,18 @@ class ProfileTarget:
 
 @dataclass(frozen=True, slots=True)
 class ProfileRequirement:
-    """Build-layer request for one compact profile group."""
+    """Build-layer request and optional signed net-demand observation signal.
+
+    ``net_demand_signal`` names a device signal after target scaling, in kW.
+    Its sign is +1 for consumption or -1 for generation; None/0 excludes the
+    group from net-demand normalization without changing device execution.
+    """
 
     schema: ProfileSchema
     target_kind: str
     targets: tuple[ProfileTarget, ...]
+    net_demand_signal: str | None = None
+    net_demand_sign: float = 0.0
 
     def __post_init__(self) -> None:
         if not isinstance(self.schema, ProfileSchema):
@@ -185,6 +192,18 @@ class ProfileRequirement:
             raise ValueError(
                 "ProfileRequirement.target_kind must be 'agent', 'device', "
                 "or 'network'."
+            )
+        if self.net_demand_signal is None:
+            if self.net_demand_sign != 0.0:
+                raise ValueError("A net-demand sign requires a net-demand signal.")
+        elif (
+            self.target_kind != "device"
+            or self.net_demand_signal not in self.schema.signal_names
+            or self.net_demand_sign not in (-1.0, 1.0)
+        ):
+            raise ValueError(
+                "Net-demand observations require a declared device signal "
+                "and a sign of +1 or -1."
             )
         if not isinstance(self.targets, tuple) or not self.targets:
             raise TypeError("ProfileRequirement.targets must be a non-empty tuple.")

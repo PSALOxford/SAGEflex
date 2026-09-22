@@ -19,6 +19,7 @@ from .profile_manifest import (
 )
 from .profile_schema import (
     ProfileRequirement,
+    ProfileSchema,
     ProfileSignal,
     ResolvedProfilePlan,
     require_non_empty_string,
@@ -163,6 +164,7 @@ def _load_profile_csv(
         path,
         usecols=lambda column: column in required_columns,
         dtype={id_column: "string"},
+        keep_default_na=False,  # IDs such as "NA" are literal strings.
     )
     missing_columns = sorted(required_columns - set(frame.columns))
     if missing_columns:
@@ -307,6 +309,35 @@ def _load_profile_csv(
     return timeline, signals, source_ids
 
 
+def validate_manifest_group_schema(
+    group: ManifestGroup,
+    schema: ProfileSchema,
+) -> None:
+    """Require manifest signal names and source units to match their component."""
+    actual_signals = set(group["signals"])
+    expected_signals = set(schema.signal_names)
+    if actual_signals != expected_signals:
+        missing = sorted(expected_signals - actual_signals)
+        unknown = sorted(actual_signals - expected_signals)
+        raise ValueError(
+            f"Manifest group {schema.group!r} has invalid schema signals; "
+            f"missing={missing}, unknown={unknown}."
+        )
+    invalid_units: dict[str, dict[str, str]] = {}
+    for signal in schema.signals:
+        actual_unit = group["signals"][signal.name].split("__", maxsplit=1)[1]
+        if actual_unit != signal.unit:
+            invalid_units[signal.name] = {
+                "expected": signal.unit,
+                "actual": actual_unit,
+            }
+    if invalid_units:
+        raise ValueError(
+            f"Manifest group {schema.group!r} has invalid source units: "
+            f"{invalid_units}"
+        )
+
+
 def resolve_profile_loading(
     *,
     agent_configs: list[dict[str, Any]],
@@ -353,32 +384,10 @@ def resolve_profile_loading(
             f"{missing_groups}"
         )
     for requirement in profile_requirements:
-        group_name = requirement.schema.group
-        actual_signals = set(manifest["groups"][group_name]["signals"])
-        expected_signals = set(requirement.schema.signal_names)
-        if actual_signals != expected_signals:
-            missing = sorted(expected_signals - actual_signals)
-            unknown = sorted(actual_signals - expected_signals)
-            raise ValueError(
-                f"Manifest group {group_name!r} has invalid schema signals; "
-                f"missing={missing}, unknown={unknown}."
-            )
-        signal_columns = manifest["groups"][group_name]["signals"]
-        invalid_units: dict[str, dict[str, str]] = {}
-        for signal in requirement.schema.signals:
-            signal_name = signal.name
-            expected_unit = signal.unit
-            actual_unit = signal_columns[signal_name].split("__", maxsplit=1)[1]
-            if actual_unit != expected_unit:
-                invalid_units[signal_name] = {
-                    "expected": expected_unit,
-                    "actual": actual_unit,
-                }
-        if invalid_units:
-            raise ValueError(
-                f"Manifest group {group_name!r} has invalid source units: "
-                f"{invalid_units}"
-            )
+        validate_manifest_group_schema(
+            manifest["groups"][requirement.schema.group],
+            requirement.schema,
+        )
 
     return (
         flat_devices,
@@ -549,6 +558,30 @@ def load_profile_data(
         assignments,
         len(flat_devices),
     )
+
+
+def aggregate_agent_net_demand_profiles(
+    signal_data: CompactProfileData,
+    profile_plan: ResolvedProfilePlan,
+    start: int,
+    end: int,
+) -> np.ndarray:
+    """Sum declared, scaled device signals into float32 ``(A, end - start)`` kW."""
+    num_agents = len(profile_plan.group(AGENT_DATA_GROUP).requirement.targets)
+    net_demand = np.zeros((num_agents, end - start), dtype=np.float32)
+    for group in profile_plan.groups:
+        signal = group.requirement.net_demand_signal
+        if signal is None:
+            continue
+        values = signal_data[group.group][signal][group.source_rows, start:end]
+        with np.errstate(over="ignore", invalid="ignore"):
+            scaled = values * group.scales[:, None]
+            np.add.at(
+                net_demand,
+                group.owner_indices,
+                scaled * group.requirement.net_demand_sign,
+            )
+    return net_demand
 
 
 def validate_scaled_profile_values(

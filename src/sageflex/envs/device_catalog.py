@@ -550,16 +550,25 @@ def build_profile_requirements(
             targets=tuple(agent_targets),
         )
     ]
-    requirements.extend(
-        ProfileRequirement(
-            schema=spec.profile_schema,
-            target_kind="device",
-            targets=tuple(device_targets[spec.profile_schema.group]),
+    for spec in device_specs:
+        schema = spec.profile_schema
+        if schema is None or not device_targets[schema.group]:
+            continue
+        telemetry = spec.profile_telemetry
+        net_demand_signal = None
+        net_demand_sign = 0.0
+        if telemetry is not None and telemetry.net_demand_sign != 0.0:
+            net_demand_signal = telemetry.signal
+            net_demand_sign = telemetry.net_demand_sign
+        requirements.append(
+            ProfileRequirement(
+                schema=schema,
+                target_kind="device",
+                targets=tuple(device_targets[schema.group]),
+                net_demand_signal=net_demand_signal,
+                net_demand_sign=net_demand_sign,
+            )
         )
-        for spec in device_specs
-        if spec.profile_schema is not None
-        and device_targets[spec.profile_schema.group]
-    )
     return tuple(requirements)
 
 
