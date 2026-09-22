@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -79,6 +80,179 @@ def _bundle_bytes(run_directory: Path) -> dict[str, bytes]:
     }
 
 
+def test_finalization_resume_preserves_recorded_training_metrics(
+    tmp_path, create_verified_data_package, monkeypatch,
+):
+    config_path = _config_file(tmp_path, create_verified_data_package)
+    config = load_config(config_path)
+
+    def fail_policy_publication(*args, **kwargs):
+        raise OSError("Final policy publication interrupted")
+
+    with monkeypatch.context() as failures:
+        failures.setattr(training, "save_policy_artifact", fail_policy_publication)
+        with pytest.raises(OSError, match="Final policy publication interrupted"):
+            training.run_training(config)
+
+    run_directory = next((tmp_path / "runs").iterdir())
+    recorded_metrics = read_metrics(run_directory / "metrics.jsonl")
+    last_training = next(
+        record for record in reversed(recorded_metrics) if record.kind == "train"
+    )
+    assert last_training.step == 4
+    checkpoint_path = run_directory / "checkpoints" / "resume_00000004.msgpack"
+    checkpoint = checkpoint_path.read_bytes()
+
+    resumed = training.run_training(config, resume_from=run_directory)
+    assert resumed.completed_updates == 4
+    assert not resumed.interrupted
+    assert checkpoint_path.read_bytes() == checkpoint
+    assert read_metrics(run_directory / "metrics.jsonl") == recorded_metrics
+    assert resumed.metric_summary == dict(last_training.metrics)
+    details = json.loads((run_directory / "metadata.json").read_text())["details"]
+    assert details["status"] == "completed"
+    assert details["last_resume_compile_seconds"] == 0.0
+    evaluated = run_evaluation(run_directory, evaluation_seeds=(5,), max_episodes=1)
+    assert evaluated.aggregate.episode_count == 1
+
+
+def test_training_and_saved_run_evaluation_accept_network_array_parameters(
+    tmp_path, create_verified_data_package,
+):
+    config_path = _config_file(tmp_path, create_verified_data_package)
+    config_path.write_text(
+        config_path.read_text()
+        + """
+from flax import struct
+import jax
+import jax.numpy as jnp
+from sageflex.envs.networks import CopperPlateNetwork
+
+@struct.dataclass
+class MeterEfficiencyNetwork(CopperPlateNetwork):
+    efficiency: jax.Array = struct.field(
+        default_factory=lambda: jnp.asarray([0.8], dtype=jnp.float32)
+    )
+
+    def step(self, state, p_kW, q_kVAr, profile_values=None):
+        return super().step(
+            state, p_kW * self.efficiency, q_kVAr, profile_values
+        )
+
+config['environment_options'] = dict(network=MeterEfficiencyNetwork(
+    num_meters=1,
+    substation_import_limit_kW=20.0,
+    substation_export_limit_kW=20.0,
+))
+""",
+        encoding="utf-8",
+    )
+    trained = training.run_training(load_config(config_path))
+    assert trained.completed_updates == 4
+    assert not trained.interrupted
+    saved = json.loads((trained.run_directory / "resolved_config.json").read_text())
+    efficiency = saved["config"]["environment_options"]["network"]["efficiency"]["array"]
+    assert efficiency["dtype"] == "float32"
+    assert efficiency["shape"] == [1]
+    assert efficiency["values"] == pytest.approx([0.8])
+
+    # Evaluation must reconstruct the network from the saved source alone.
+    config_path.unlink()
+    evaluated = run_evaluation(
+        trained.run_directory, evaluation_seeds=(5,), max_episodes=1,
+    )
+    assert evaluated.aggregate.episode_count == 1
+
+
+@pytest.mark.parametrize("definition_file", ("config", "local_module", "deferred_module"))
+def test_training_rejects_source_edits_after_config_loading(
+    tmp_path, create_verified_data_package, definition_file,
+):
+    config_path = _config_file(tmp_path, create_verified_data_package)
+    environment_source = """
+from sageflex.envs import HEMS
+
+REWARD_SCALE = 1.0
+
+class ResearchHEMS(HEMS):
+    def rewards(self, *args, **kwargs):
+        rewards = super().rewards(*args, **kwargs)
+        return {agent: reward * REWARD_SCALE for agent, reward in rewards.items()}
+"""
+    if definition_file == "deferred_module":
+        edited_path = tmp_path / "reward_terms.py"
+        edited_path.write_text("REWARD_SCALE = 1.0\n", encoding="utf-8")
+        import_environment = environment_source.replace("REWARD_SCALE = 1.0", "").replace(
+            "    def rewards(self, *args, **kwargs):",
+            "    @staticmethod\n"
+            "    def reward_scale():\n"
+            "        from reward_terms import REWARD_SCALE\n"
+            "        return REWARD_SCALE\n\n"
+            "    def rewards(self, *args, **kwargs):\n"
+            "        REWARD_SCALE = self.reward_scale()",
+        )
+    elif definition_file == "config":
+        edited_path = config_path
+        import_environment = environment_source
+    else:
+        edited_path = tmp_path / "research_env.py"
+        edited_path.write_text(environment_source, encoding="utf-8")
+        import_environment = "\nfrom research_env import ResearchHEMS\n"
+    config_path.write_text(
+        config_path.read_text() + import_environment
+        + "\nconfig['environment'] = ResearchHEMS\n",
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    if definition_file == "deferred_module":
+        assert config.environment.reward_scale() == 1.0
+    # Ordinary dataclass copies must retain their loader provenance too.
+    config = replace(config)
+    edited_path.write_text(
+        edited_path.read_text().replace("REWARD_SCALE = 1.0", "REWARD_SCALE = 2.0"),
+        encoding="utf-8",
+    )
+
+    # A notebook may retain the old class while its source on disk has changed.
+    # Saving the new file beside a policy trained with the old class is invalid.
+    with pytest.raises(ValueError, match="changed since.*load_config"):
+        training.run_training(config)
+    assert not (tmp_path / "runs").exists()
+
+    refreshed = training.run_training(load_config(config_path))
+    evaluated = run_evaluation(
+        refreshed.run_directory, evaluation_seeds=(5,), max_episodes=1,
+    )
+    assert refreshed.completed_updates == 4
+    assert evaluated.aggregate.episode_count == 1
+
+
+def test_evaluation_caps_episode_limit_without_repeating_test_data(
+    tmp_path, create_verified_data_package,
+):
+    config_path = _config_file(tmp_path, create_verified_data_package)
+    trained = training.run_training(load_config(str(config_path)))
+    test_ids = json.loads(
+        (trained.run_directory / "dataset.json").read_text()
+    )["dataset"]["split_episode_ids"]["test"]
+    assert len(test_ids) == 2
+
+    for mode in ("independent", "chronological_carry"):
+        for limit in (1, 100):
+            evaluated = run_evaluation(
+                trained.run_directory,
+                evaluation_seeds=(5,),
+                mode=mode,
+                max_episodes=limit,
+            )
+            assert evaluated.aggregate.episode_count == min(limit, len(test_ids))
+            assert [
+                episode.source_block_id for episode in evaluated.per_seed[0].episodes
+            ] == test_ids[:limit]
+            report = json.loads((trained.run_directory / "evaluation.json").read_text())
+            assert report["protocol"]["requested_max_episodes"] == limit
+
+
 def test_validation_transfers_full_learner_only_for_checkpoints(
     tmp_path, monkeypatch, create_verified_data_package,
 ):
@@ -151,6 +325,15 @@ def test_interrupted_resume_matches_uninterrupted_run(
     interrupted = training.run_training(config)
     assert interrupted.interrupted
     assert interrupted.completed_updates == 2
+    # Stopping a resumed run before its first new chunk must not substitute
+    # warm-up metrics for the last committed training result.
+    chunk_calls = 1
+    interrupted_again = training.run_training(
+        config, resume_from=interrupted.run_directory,
+    )
+    assert interrupted_again.interrupted
+    assert interrupted_again.completed_updates == 2
+    assert interrupted_again.metric_summary == interrupted.metric_summary
     researcher_note = interrupted.run_directory / "checkpoints" / "notes.txt"
     researcher_note.write_text("Do not prune researcher files.\n")
     # A copied checkpoint with another algorithm identity is not owned by this run.
@@ -163,13 +346,49 @@ def test_interrupted_resume_matches_uninterrupted_run(
         (interrupted.run_directory / "checkpoints" / "resume_00000000.msgpack").mkdir()
 
     monkeypatch.setattr(training, "_run_training_updates", original)
+    original_config = config_path.read_text()
+    if max_resume_checkpoints is None:
+        interrupted_bytes = _bundle_bytes(interrupted.run_directory)
+        # A config file also owns executable scientific code. Do not ignore
+        # arbitrary edits just because its resolved dataclass is unchanged.
+        for source_edit in (
+            "REWARD_SCALE = 2.0\n",
+            "config['learning_rate'] = 0.02\n",
+            "config['log_each_update'] = True\n",
+        ):
+            config_path.write_text(original_config + source_edit)
+            with pytest.raises(ValueError, match="source_fingerprint"):
+                training.run_training(
+                    load_config(config_path), resume_from=interrupted.run_directory,
+                    resume_options={"log_each_update": True},
+                )
+            assert _bundle_bytes(interrupted.run_directory) == interrupted_bytes
+        config_path.write_text(original_config)
+        for options, error in (
+            ({"learning_rate": 0.02}, "Unsupported resume options"),
+            ({"evaluation_batch_size": 0}, "evaluation_batch_size"),
+        ):
+            with pytest.raises(ValueError, match=error):
+                training.run_training(
+                    load_config(config_path), resume_from=interrupted.run_directory,
+                    resume_options=options,
+                )
+        assert _bundle_bytes(interrupted.run_directory) == interrupted_bytes
+
     resumed = training.run_training(
-        config,
+        load_config(config_path),
         resume_from=interrupted.run_directory,
+        resume_options={"log_each_update": True, "evaluation_batch_size": 2},
     )
 
     assert not resumed.interrupted
     assert resumed.completed_updates == uninterrupted.completed_updates == 4
+    assert (resumed.run_directory / "config.py").read_text() == original_config
+    resume_settings = json.loads(
+        (resumed.run_directory / "metadata.json").read_text()
+    )["details"]["last_resume_operational_config"]
+    assert resume_settings["log_each_update"] is True
+    assert resume_settings["evaluation_batch_size"] == 2
     assert (
         RunBundle.open(resumed.run_directory).identity
         == RunBundle.open(uninterrupted.run_directory).identity
@@ -274,6 +493,44 @@ def test_checkpoint_failure_becomes_history_after_successful_resume(
         - completed_details["learner_seconds"]
         - completed_details["validation_seconds_including_compile"]
     )
+
+
+def test_evaluating_a_failed_run_does_not_break_resume(
+    tmp_path, monkeypatch, create_verified_data_package,
+):
+    config = load_config(
+        _validation_config_file(tmp_path, create_verified_data_package)
+    )
+    failed_run = tmp_path / "failed_validation"
+    original_evaluate = training._evaluate_validation
+    validation_calls = 0
+
+    def fail_second_validation(*args, **kwargs):
+        nonlocal validation_calls
+        validation_calls += 1
+        if validation_calls == 2:
+            raise RuntimeError("validation interrupted after checkpoint")
+        return original_evaluate(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(training, "_evaluate_validation", fail_second_validation)
+        with pytest.raises(RuntimeError, match="validation interrupted"):
+            training.run_training(config, output_directory=failed_run)
+
+    # The update-2 checkpoint is durable, but final run metadata was not written.
+    # Inspecting the already-selected policy must not make metric steps go back.
+    evaluation = run_evaluation(
+        failed_run, evaluation_seeds=(11,), max_episodes=1,
+    )
+    evaluation_steps = {
+        record.step for record in read_metrics(failed_run / "metrics.jsonl")
+        if record.split == "test"
+    }
+    resumed = training.run_training(config, resume_from=failed_run)
+    assert evaluation.aggregate.episode_count == 1
+    assert evaluation_steps == {2}
+    assert resumed.completed_updates == 4
+    assert not resumed.interrupted
 
 
 def test_validation_publication_failure_resumes_without_repeating_update_zero(

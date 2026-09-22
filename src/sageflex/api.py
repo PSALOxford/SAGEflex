@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from os import PathLike
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -56,14 +56,16 @@ def train(
     *,
     config_path: str | None = None,
     resume_from: str | None = None,
+    resume_options: Mapping[str, Any] | None = None,
 ) -> TrainingResult:
-    """Train one already-loaded experiment configuration."""
+    """Train one loaded config; resume_options overrides only run operations."""
     from sageflex.experiments.training import run_training
 
     return run_training(
         config,
         config_path=config_path,
         resume_from=resume_from,
+        resume_options=resume_options,
     )
 
 

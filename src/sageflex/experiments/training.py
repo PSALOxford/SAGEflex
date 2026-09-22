@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 import json
 import os
@@ -21,7 +21,7 @@ import numpy as np
 from sageflex.algorithms.api import Learner, MetricsToTrack, TrainingResult
 from sageflex.data.providers import EpisodeBatchIterator
 from sageflex.data.profile_source import format_data_assignments
-from sageflex.utils.config_loader import load_config
+from sageflex.utils.config_loader import _populate_dataclass, load_config
 
 from .artifacts import (
     CheckpointRecord,
@@ -38,7 +38,9 @@ from .artifacts import (
     capture_runtime_provenance,
     capture_source_provenance,
     environment_metadata_document,
+    file_sha256,
     _fsync_directory,
+    _OPERATIONAL_CONFIG_FIELDS,
     load_checkpoint,
     prune_resume_checkpoints,
     read_metrics,
@@ -100,18 +102,42 @@ def run_training(
     *,
     config_path: str | Path | None = None,
     resume_from: str | Path | None = None,
+    resume_options: Mapping[str, Any] | None = None,
     sweep_id: str | None = None,
     output_directory: str | Path | None = None,
+    data_path: str | Path | None = None,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> TrainingResult:
-    """Train one experiment into a versioned run directory, without globals."""
+    """Train one experiment; resume options change operations, not saved source."""
     config_path = _verified_config_path(config, config_path)
+    if resume_options:
+        if resume_from is None:
+            raise ValueError("resume_options requires resume_from (CLI: --resume).")
+        unsupported = set(resume_options) - _OPERATIONAL_CONFIG_FIELDS
+        if unsupported:
+            raise ValueError(
+                f"Unsupported resume options: {sorted(unsupported)}. "
+                f"Allowed operational fields: {sorted(_OPERATIONAL_CONFIG_FIELDS)}."
+            )
+        # Reuse config validation without re-executing source with changed
+        # globals. The original Python file remains the scientific contract.
+        raw_config = {
+            field.name: getattr(config, field.name)
+            for field in fields(config)
+            if field.init and field.name not in {"config_source_path", "_loaded_source_hashes"}
+        }
+        config = _populate_dataclass(
+            type(config), {**raw_config, **resume_options},
+            config_source_path=str(config_path),
+            loaded_source_hashes=config._loaded_source_hashes,
+        )
     return _run_training_with_verified_config(
         config,
         config_path=config_path,
         resume_from=resume_from,
         sweep_id=sweep_id,
         output_directory=output_directory,
+        data_path=data_path,
         saved_split_episode_ids=saved_split_episode_ids,
     )
 
@@ -123,6 +149,7 @@ def _run_training_with_verified_config(
     resume_from: str | Path | None = None,
     sweep_id: str | None = None,
     output_directory: str | Path | None = None,
+    data_path: str | Path | None = None,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> TrainingResult:
     """Train a config whose source has already been verified by the caller."""
@@ -155,6 +182,7 @@ def _run_training_with_verified_config(
         config,
         purpose="training",
         config_path=config_path,
+        data_path=data_path,
         saved_split_episode_ids=saved_split_episode_ids,
     ) as runtime:
         learner = runtime.learner
@@ -185,6 +213,7 @@ def _run_training_with_verified_config(
         completed_updates = 0
         sample_count = 0
         chunk_count = 0
+        saved_training_metrics: np.ndarray | None = None
         best_validation: _ValidationSelection | None = None
         bundle = resume_bundle
         previous_learner_seconds = 0.0
@@ -224,6 +253,12 @@ def _run_training_with_verified_config(
                 ),
             )
             learner_state = restored.learner_state
+            bundle.update_details({
+                "last_resume_operational_config": {
+                    name: documents.config[name]
+                    for name in sorted(_OPERATIONAL_CONFIG_FIELDS)
+                },
+            })
             completed_updates = restored.runner.update_count
             sample_count = restored.runner.sample_count
             chunk_count = restored.runner.chunk_count
@@ -237,8 +272,16 @@ def _run_training_with_verified_config(
                     f"Resumable run has no metrics file: {metrics_path}"
                 )
             truncate_metrics(metrics_path, max_step=completed_updates)
+            saved_records = read_metrics(metrics_path)
+            last_training = next(
+                record for record in reversed(saved_records) if record.kind == "train"
+            )
+            saved_training_metrics = np.asarray(
+                [last_training.metrics[name] for name in learner.metric_names],
+                dtype=np.float32,
+            )
             best_validation = _best_validation(
-                read_metrics(metrics_path),
+                saved_records,
                 config.constraint_mode,
                 config.feasibility_tolerance,
                 config.validation_seeds,
@@ -251,17 +294,28 @@ def _run_training_with_verified_config(
                 )
             print(f"Resuming {bundle.path} after {completed_updates} updates.")
 
-        (
-            compile_seconds,
-            initial_metrics,
-            initial_episode_ids,
-            iterator,
-        ) = _compile_first_update(
-            learner, learner_state, iterator, runtime
-        )
-        print(f"JIT compilation: {compile_seconds:.2f}s")
+        if completed_updates == learner.total_updates:
+            # A failure during validation/export can leave all updates saved.
+            # Finish that run without replacing its metrics with a discarded update.
+            assert saved_training_metrics is not None
+            compile_seconds = 0.0
+            initial_metrics = saved_training_metrics
+            initial_episode_ids = ()
+            metric_label = "Saved training"
+            print("All training updates are saved; retrying finalization.")
+        else:
+            (
+                compile_seconds,
+                initial_metrics,
+                initial_episode_ids,
+                iterator,
+            ) = _compile_first_update(
+                learner, learner_state, iterator, runtime
+            )
+            print(f"JIT compilation: {compile_seconds:.2f}s")
+            metric_label = "Initial policy" if completed_updates == 0 else "Resumed policy"
         _print_metrics(
-            "Initial policy" if completed_updates == 0 else "Resumed policy",
+            metric_label,
             completed_updates,
             learner.metric_names,
             initial_metrics,
@@ -340,7 +394,11 @@ def _run_training_with_verified_config(
         training_start = time.perf_counter()
         learner_seconds_segment = 0.0
         validation_seconds_including_compile_segment = 0.0
-        last_metrics = initial_metrics
+        # Warm-up is diagnostic only. Until a new chunk commits, a resumed
+        # run still reports the training metrics saved at its checkpoint.
+        last_metrics = (
+            initial_metrics if saved_training_metrics is None else saved_training_metrics
+        )
         last_checkpoint_update = completed_updates
         failure_stage = "training_loop"
         try:
@@ -890,6 +948,13 @@ def _verified_config_path(
             "explicit config_path, so the run can be evaluated later."
         )
     source = Path(candidate).resolve()
+    for loaded_path, loaded_hash in config._loaded_source_hashes.items():
+        if not Path(loaded_path).is_file() or file_sha256(loaded_path) != loaded_hash:
+            raise ValueError(
+                f"Source changed since load_config: {loaded_path}. "
+                "Call load_config again before training so the executed code "
+                "matches the source saved in the run."
+            )
     reconstructed = load_config(str(source))
     expected = resolved_config_document(config)
     actual = resolved_config_document(reconstructed)

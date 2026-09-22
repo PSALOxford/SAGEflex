@@ -34,6 +34,74 @@ ROOT = Path(__file__).resolve().parents[3]
 BASE_CONFIG = ROOT / "conf" / "hems" / "ippo_quickstart.py"
 
 
+def test_sweep_files_import_their_own_sibling_parameters(tmp_path):
+    original_path = sys.path.copy()
+    foreign_parameters = ModuleType("sweep_parameters")
+    previous_parameters = sys.modules.get("sweep_parameters")
+    sys.modules["sweep_parameters"] = foreign_parameters
+    try:
+        for index, rate in enumerate((0.001, 0.003)):
+            project = tmp_path / str(index)
+            project.mkdir()
+            (project / "sweep_parameters.py").write_text(
+                f"RATE = {rate!r}\n", encoding="utf-8",
+            )
+            source = project / "sweep.py"
+            source.write_text(
+                "from sageflex.experiments.sweeps import Grid, SweepSpec\n"
+                "from sweep_parameters import RATE\n"
+                f"sweep = SweepSpec(base_config_path={str(BASE_CONFIG)!r}, "
+                "parameters={'learning_rate': Grid((RATE,))}, "
+                "train_seeds=(3,), seed_aggregation='mean', "
+                "min_successful_seeds=1, candidate_count=1, sampler_seed=17, "
+                "execution='sequential')\n",
+                encoding="utf-8",
+            )
+            spec = sweep_runner.load_sweep_spec(source)
+            assert spec.parameters["learning_rate"] == Grid((rate,))
+            assert sys.modules["sweep_parameters"] is foreign_parameters
+            assert sys.path == original_path
+    finally:
+        if previous_parameters is None:
+            sys.modules.pop("sweep_parameters", None)
+        else:
+            sys.modules["sweep_parameters"] = previous_parameters
+
+
+def test_repeated_candidates_do_not_duplicate_run_timings(
+    tmp_path, verified_profile_data,
+):
+    base_config = _write_preflight_config(tmp_path, verified_profile_data)
+    base_config.write_text(
+        base_config.read_text(encoding="utf-8")
+        + "\nconfig.update(hours=1, num_parallel_envs=2, "
+        "steps_per_environment_per_update=4, training_updates=2, "
+        "updates_per_chunk=1, hidden_dim=4, ppo_epochs=1, "
+        "validation_seeds=(11,), tracking_mode='disabled')\n",
+        encoding="utf-8",
+    )
+    sweep_file = tmp_path / "sweep.py"
+    sweep_file.write_text(
+        "from sageflex.experiments.sweeps import Choice, SweepSpec\n"
+        f"sweep = SweepSpec(base_config_path={base_config.name!r}, "
+        "parameters={'learning_rate': Choice((0.001,))}, "
+        "train_seeds=(3,), seed_aggregation='mean', min_successful_seeds=1, "
+        "candidate_count=2, sampler_seed=19, execution='sequential')\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "sweep-output"
+    sweep_runner.run_sweep_file(
+        sweep_file, output_directory=output, final_evaluation=False,
+    )
+
+    report = json.loads((output / "compilation_groups.json").read_text())
+    assert len(report["run_identities"]) == 1
+    assert len(report["groups"]) == 1
+    group = next(iter(report["groups"].values()))
+    assert group["run_count"] == 1
+    assert len(group["compile_seconds"]) == len(group["steady_seconds"]) == 1
+
+
 def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):
     path = _write_generated_config(
         tmp_path / "sweep",
@@ -300,6 +368,7 @@ def test_deterministic_training_reuses_a_completed_orphan_run(
         config_path=BASE_CONFIG,
         run_directory=run_directory,
         sweep_id="sweep-1",
+        data_path=tmp_path / "data" / "profiles",
     )
 
     assert result is expected
@@ -631,7 +700,7 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
 ):
     sweep = tmp_path / "sweep"
     base_config = _write_preflight_config(
-        tmp_path,
+        tmp_path / "base-checkout",
         ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data",
     )
     spec = SweepSpec(
@@ -648,7 +717,8 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
         compilation_signature="hems-a1-t96",
     )
 
-    def materialize_run(config, *, run_directory, **_kwargs):
+    def materialize_run(config, *, run_directory, data_path, **_kwargs):
+        assert data_path == base_config.parent / "data" / "profiles"
         run_directory.mkdir(parents=True)
         document = resolved_config_document(config)
         (run_directory / "resolved_config.json").write_text(
@@ -1093,7 +1163,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     sweep = tmp_path / "sweep"
     run = tmp_path / "selection-run"
     base_config = _write_preflight_config(
-        tmp_path,
+        tmp_path / "base-checkout",
         ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data",
     )
     sweep.mkdir()
@@ -1215,9 +1285,11 @@ def test_final_adapter_opens_test_only_after_locked_selection(
         config,
         *,
         run_directory,
+        data_path,
         saved_split_episode_ids,
         **_kwargs,
     ):
+        assert data_path == base_config.parent / "data" / "profiles"
         final_configs.append(config)
         final_split_calls.append(saved_split_episode_ids)
         run_directory.mkdir(parents=True, exist_ok=True)

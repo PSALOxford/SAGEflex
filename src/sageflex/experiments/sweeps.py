@@ -233,6 +233,8 @@ class SweepSpec:
             _require_non_negative_integer(seed, "train seed")
             for seed in self.train_seeds
         )
+        if any(seed > 2**32 - 1 for seed in seeds):
+            raise ValueError("train_seeds must contain integers in the uint32 range.")
         if len(set(seeds)) != len(seeds):
             raise ValueError("train_seeds must be unique.")
         if self.constraint_mode is None:
@@ -659,13 +661,16 @@ def _child_tasks(
     spec: SweepSpec,
     terminal_ids: set[str],
 ) -> tuple[tuple[int, _Candidate, int], ...]:
-    return tuple(
-        (task_index, candidate, seed)
-        for task_index, (candidate, seed) in enumerate(
-            itertools.product(candidates, spec.train_seeds)
-        )
-        if _child_id(candidate.candidate_id, seed) not in terminal_ids
-    )
+    tasks: list[tuple[int, _Candidate, int]] = []
+    run_indices: dict[bytes, int] = {}
+    for candidate, seed in itertools.product(candidates, spec.train_seeds):
+        run_key = canonical_json({"overrides": candidate.overrides, "seed": seed})
+        # Give each distinct run one round-robin slot. Resolve every slot
+        # before filtering completed candidates so resume keeps its worker.
+        run_index = run_indices.setdefault(run_key, len(run_indices))
+        if _child_id(candidate.candidate_id, seed) not in terminal_ids:
+            tasks.append((run_index, candidate, seed))
+    return tuple(tasks)
 
 
 def _record_child(
@@ -841,30 +846,37 @@ def _run_tasks_on_gpus(
             for device in spec.gpu_devices
         )
         submitted: dict[
-            Future[ChildRunResult], tuple[_Candidate, int, int]
+            Future[ChildRunResult], list[tuple[_Candidate, int, int]]
         ] = {}
+        runs_by_task_index: dict[int, Future[ChildRunResult]] = {}
         for task_index, candidate, seed in tasks:
             device = spec.gpu_devices[task_index % len(spec.gpu_devices)]
-            future = executors[task_index % len(executors)].submit(
-                run_child,
-                base_config_path,
-                candidate.overrides,
-                seed,
-                device,
-            )
-            submitted[future] = (candidate, seed, device)
+            # Random search can repeat a configuration. Its run directory is
+            # shared, so never start concurrent writers for the same seed.
+            if task_index not in runs_by_task_index:
+                future = executors[task_index % len(executors)].submit(
+                    run_child,
+                    base_config_path,
+                    candidate.overrides,
+                    seed,
+                    device,
+                )
+                runs_by_task_index[task_index] = future
+                submitted[future] = []
+            future = runs_by_task_index[task_index]
+            submitted[future].append((candidate, seed, device))
 
         for future in as_completed(submitted):
-            candidate, seed, device = submitted[future]
-            _finish_child(
-                future.result,
-                candidate=candidate,
-                seed=seed,
-                device=device,
-                child_path=child_path,
-                sweep_id=sweep_id,
-                spec=spec,
-            )
+            for candidate, seed, device in submitted[future]:
+                _finish_child(
+                    future.result,
+                    candidate=candidate,
+                    seed=seed,
+                    device=device,
+                    child_path=child_path,
+                    sweep_id=sweep_id,
+                    spec=spec,
+                )
 
 
 def _latest_child_records(
@@ -892,9 +904,7 @@ def _validate_stored_child_records(
 ) -> None:
     """Bind every journal entry to its deterministic candidate task."""
     expected_headers: dict[str, dict[str, Any]] = {}
-    for task_index, (candidate, seed) in enumerate(
-        itertools.product(candidates, spec.train_seeds)
-    ):
+    for task_index, candidate, seed in _child_tasks(candidates, spec, set()):
         child_id = _child_id(candidate.candidate_id, seed)
         device = (
             None

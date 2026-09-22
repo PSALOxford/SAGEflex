@@ -47,6 +47,11 @@ checkpoint still supports resume; policy artifacts alone do not.
 
 `resolved_config.json`
 : Validated algorithm-specific values, including derived fields.
+  Configured NumPy/JAX array parameters use an `array` record with `dtype`,
+  `shape`, and `values` (separate `real`/`imag` values for complex arrays).
+  JAX weakly typed arrays also record `weak_type: true`. Values must be finite;
+  array shape, dtype, and contents contribute to configuration identity.
+  Reconstruction still executes the saved Python source, not this JSON.
 
 `metadata.json`
 : Run identity; environment shapes; seeds; normalization; Python, JAX, backend,
@@ -68,8 +73,11 @@ checkpoint still supports resume; policy artifacts alone do not.
   provenance. Machine-local relocation is kept separate from content identity.
 
 `source.json` and `source.patch`
-: Full Git/source provenance and the exact local difference needed to explain
-  the run. New runs also record `source.package_tree_sha256`, a portable digest
+: Git/source provenance and the local difference needed to explain the run.
+  Without Git or a tracked checkout, `source.json` records installed-package
+  provenance instead: package version, package digest, and callable source
+  hashes; no Git commit or patch is recorded. New runs also record
+  `source.package_tree_sha256`, a portable digest
   of package files (excluding Python bytecode). Execution compatibility binds
   this content, callable identities/source hashes, and captured local files;
   it does not bind the Git commit, unrelated checkout edits, or install path.
@@ -78,8 +86,11 @@ checkpoint still supports resume; policy artifacts alone do not.
   not automatically upgraded.
 
 `metrics.jsonl`
-: Complete append-only metric records. Each row states its step, split/event,
-  values, and operation wall time.
+: Complete metric records. Each row states its step, split/event,
+  values, and operation wall time. Evaluation rows use the latest recorded
+  training step, including when a failed run has no final metadata yet. This
+  is the run's recorded progress, not the selected policy's update; the latter
+  remains in `selection.json`.
 
 `selection.json`
 : The validation or final-selection rule, score, update, and exact policy

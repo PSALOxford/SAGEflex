@@ -24,6 +24,7 @@ from .artifacts import (
     file_sha256,
     fingerprint_json,
     load_policy_artifact,
+    read_metrics,
     replace_evaluation_metrics,
     resolve_run_artifact,
     write_json_document,
@@ -104,9 +105,9 @@ def run_evaluation(
                 if mode == "chronological_carry":
                     episode_count = (
                         runtime.episode_provider.get_split_episode_count("test")
-                        if max_episodes is None
-                        else max_episodes
                     )
+                    if max_episodes is not None:
+                        episode_count = min(episode_count, max_episodes)
                     yield runtime.episode_provider.contiguous(
                         split="test",
                         start=0,
@@ -431,11 +432,13 @@ def _resolve_config_path(run_directory: Path) -> Path:
 
 
 def _completed_updates(run_directory: Path) -> int:
-    metadata = json.loads((run_directory / "metadata.json").read_text(encoding="utf-8"))
-    value = metadata["details"].get("completed_updates", 0)
-    if type(value) is not int or value < 0:
-        raise ValueError("Run metadata completed_updates must be non-negative.")
-    return value
+    # Final metadata can be absent or stale after a failed training segment.
+    # Use persisted training progress, not the selected policy's update number.
+    return max(
+        record.step
+        for record in read_metrics(run_directory / "metrics.jsonl")
+        if record.kind == "train"
+    )
 
 
 def _selected_policy_path(run_directory: Path) -> Path:

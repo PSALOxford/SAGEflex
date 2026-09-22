@@ -20,13 +20,18 @@ the package uses project-local schemas.
 ## Train and resume
 
 ```text
-sageflex train CONFIG [--resume RUN_DIR]
+sageflex train CONFIG [--resume RUN_DIR] [--resume-option FIELD=JSON ...]
 ```
 
 `CONFIG` is a Python file defining `config`. A fresh run creates an
 authoritative run directory. `--resume` continues the checkpoint in the named
 directory only after source, configuration, dataset, and artifact identities
 match. It is not a warm start from an arbitrary policy.
+
+Keep `CONFIG` unchanged when resuming. Use repeatable `--resume-option` flags
+for operational changes, such as `--resume-option log_each_update=true`.
+Scientific configuration cannot be overridden. See
+[resume options](checkpoints.md#resume) for allowed fields and JSON values.
 
 ## Evaluate
 

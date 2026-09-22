@@ -482,6 +482,50 @@ def test_scenario_factory_reopens_and_streams_batches_for_each_seed():
     assert result.aggregate.episode_count == 4
 
 
+@pytest.mark.parametrize("has_gap", (False, True))
+def test_evaluation_closes_each_scenario_reader_even_on_failure(has_gap):
+    opened_readers = []
+    closed_readers = []
+
+    def batches(reader_index):
+        try:
+            yield _episode_batch(_metadata(0, 0))
+            yield _episode_batch(_metadata(2 if has_gap else 1, 3))
+            yield _episode_batch(_metadata(3 if has_gap else 2, 6))
+        finally:
+            closed_readers.append(reader_index)
+
+    class ScenarioSource:
+        def __iter__(self):
+            reader = batches(len(opened_readers))
+            opened_readers.append(reader)
+            return reader
+
+    try:
+        if has_gap:
+            # Keep the exception (as a notebook does) so GC cannot hide a leak.
+            with pytest.raises(ValueError, match="source-block gaps") as failure:
+                evaluate_policy(
+                    _ToyEnv(), _RecurrentToyPolicy(), ScenarioSource,
+                    evaluation_seeds=(1, 2), mode="chronological_carry",
+                )
+            assert failure.value is not None
+            expected_readers = 1
+        else:
+            evaluation = evaluate_policy(
+                _ToyEnv(), _RecurrentToyPolicy(), ScenarioSource,
+                evaluation_seeds=(1, 2), mode="chronological_carry",
+            )
+            assert evaluation.aggregate.episode_count == 6
+            expected_readers = 2
+        assert len(opened_readers) == expected_readers
+        assert closed_readers == list(range(expected_readers))
+        assert all(reader.gi_frame is None for reader in opened_readers)
+    finally:
+        for reader in opened_readers:
+            reader.close()
+
+
 def test_chronological_carry_accepts_adjacent_metadata_and_carries_state():
     result = evaluate_policy(
         _ToyEnv(),
@@ -499,6 +543,22 @@ def test_chronological_carry_accepts_adjacent_metadata_and_carries_state():
         78.0,
     ]
     assert result.mode == "chronological_carry"
+
+
+def test_chronological_carry_rejects_time_skipped_by_early_termination():
+    env = _EarlyTerminationToyEnv()
+    policy = _RecurrentToyPolicy()
+    first = _episode_batch(_metadata(0, 0))
+    # A final partial episode is reportable; the gap arises only if we carry on.
+    partial = evaluate_policy(
+        env, policy, [first], evaluation_seeds=(0,), mode="chronological_carry",
+    )
+    assert partial.per_seed[0].episodes[0].step_count == 1
+    with pytest.raises(ValueError, match="ended early.*1/3.*unsimulated time"):
+        evaluate_policy(
+            env, policy, [first, _episode_batch(_metadata(1, 3))],
+            evaluation_seeds=(0,), mode="chronological_carry",
+        )
 
 
 def test_evaluation_respects_independent_segments_across_batches():

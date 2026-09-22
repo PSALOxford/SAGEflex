@@ -4,7 +4,22 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+import json
 import sys
+from typing import Any
+
+
+def _resume_option(argument: str) -> tuple[str, Any]:
+    """Parse one explicit FIELD=JSON override without importing the runtime."""
+    name, separator, encoded = argument.partition("=")
+    if not name or not separator:
+        raise argparse.ArgumentTypeError("Use FIELD=JSON, e.g. log_each_update=true.")
+    try:
+        return name, json.loads(encoded)
+    except json.JSONDecodeError as error:
+        raise argparse.ArgumentTypeError(
+            f"Resume option {name!r} requires a JSON value: {error.msg}."
+        ) from error
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -51,6 +66,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--resume",
         default=None,
         help="Existing run directory containing a resumable checkpoint.",
+    )
+    train_parser.add_argument(
+        "--resume-option", action="append", type=_resume_option, default=[],
+        metavar="FIELD=JSON",
+        help="Operational override with --resume; repeat as needed, e.g. log_each_update=true.",
     )
 
     evaluate_parser = commands.add_parser(
@@ -223,6 +243,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             config,
             config_path=args.config,
             resume_from=args.resume,
+            resume_options=dict(args.resume_option),
         )
         return
 

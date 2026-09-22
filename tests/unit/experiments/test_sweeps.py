@@ -93,6 +93,14 @@ def _successful_child(root: Path, values: list[tuple[dict, int]]):
     return run_child
 
 
+def test_sweep_rejects_aliased_training_seeds_but_keeps_numpy_sampler_seed(tmp_path):
+    config = _write_config(tmp_path)
+    spec = _grid_spec(config, train_seeds=(0, 2**32 - 1), sampler_seed=2**64)
+    assert spec.sampler_seed == 2**64
+    with pytest.raises(ValueError, match="train_seeds.*uint32"):
+        _grid_spec(config, train_seeds=(0, 2**32))
+
+
 def _gpu_child(config_path, overrides, seed, device):
     del overrides
     assert device is not None
@@ -764,6 +772,36 @@ def test_one_process_per_gpu_uses_fixed_visible_device_assignment(
         "hems-a1-t8",
         "hems-a1-t8",
     ]
+
+
+def test_repeated_random_candidates_share_one_gpu_child_run(tmp_path):
+    spec = _grid_spec(
+        _write_config(tmp_path),
+        parameters={"algorithm.hidden_dim": Choice((8, 16))},
+        train_seeds=(3,),
+        min_successful_seeds=1,
+        candidate_count=4,
+        sampler_seed=5,  # Samples 16, 16, 8, 16: two distinct child runs.
+        execution="one-process-per-gpu",
+        gpu_devices=(0, 1),
+        compilation_signature="hems-a1-t8",
+    )
+    run_sweep(tmp_path / "repeated-sweep", spec, run_child=_gpu_child)
+
+    records = _records(tmp_path / "repeated-sweep" / "child_runs.jsonl")
+    assert len(records) == 4
+    assert all(record["status"] == "completed" for record in records)
+    assert len({record["candidate_id"] for record in records}) == 4
+    assert len({record["run_directory"] for record in records}) == 2
+    assert {record["device"] for record in records} == {0, 1}
+    for hidden_dim in (8, 16):
+        repeated = [
+            record for record in records
+            if record["overrides"]["algorithm.hidden_dim"] == hidden_dim
+        ]
+        assert len({record["run_directory"] for record in repeated}) == 1
+    run_sweep(tmp_path / "repeated-sweep", spec, run_child=_gpu_child)
+    assert _records(tmp_path / "repeated-sweep" / "child_runs.jsonl") == records
 
 
 def test_sweep_spec_rejects_invalid_constraint_protocol(tmp_path: Path) -> None:

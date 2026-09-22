@@ -87,9 +87,22 @@ def test_train_command_loads_config_and_calls_shared_runner(monkeypatch):
     assert calls == [
         (
             config,
-            {"config_path": "conf/example.py", "resume_from": None},
+            {"config_path": "conf/example.py", "resume_from": None, "resume_options": {}},
         )
     ]
+    cli.main([
+        "train", "conf/example.py", "--resume", "runs/example",
+        "--resume-option", "log_each_update=true",
+        "--resume-option", "evaluation_batch_size=2",
+        "--resume-option", 'data_storage="memory"',
+    ])
+    assert calls[-1] == (config, {
+        "config_path": "conf/example.py", "resume_from": "runs/example",
+        "resume_options": {
+            "log_each_update": True, "evaluation_batch_size": 2,
+            "data_storage": "memory",
+        },
+    })
 
 
 def test_evaluate_command_forwards_public_options(monkeypatch):
@@ -261,7 +274,7 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
         (
             "train",
             config,
-            {"config_path": None, "resume_from": None},
+            {"config_path": None, "resume_from": None, "resume_options": None},
         ),
         (
             "evaluate",

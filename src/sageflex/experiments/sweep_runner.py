@@ -7,7 +7,6 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
-import importlib.util
 import json
 import math
 import os
@@ -17,6 +16,9 @@ import tempfile
 from typing import Any
 
 import numpy as np
+
+from sageflex.data.profile_manifest import resolve_config_data_path
+from sageflex.utils.local_imports import ProjectImports
 
 from .artifacts import (
     RunBundle,
@@ -75,11 +77,7 @@ _FAIRNESS_AND_OPERATIONAL_FIELDS = {
 def load_sweep_spec(path: str | Path) -> SweepSpec:
     """Load a sweep and derive its selection protocol from the base algorithm."""
     source = Path(path).resolve()
-    spec = importlib.util.spec_from_file_location("sageflex_sweep_spec", source)
-    if spec is None or spec.loader is None:
-        raise ImportError(f"Could not load sweep module from {source}.")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    module = ProjectImports(source.parent).load_config(source)
     sweep = getattr(module, "sweep", None)
     if type(sweep) is not SweepSpec:
         raise TypeError("Sweep files must define exactly one SweepSpec named 'sweep'.")
@@ -215,6 +213,9 @@ class SweepTrainingRun:
             config_path=config_path,
             run_directory=run_directory,
             sweep_id=sweep_id,
+            data_path=resolve_config_data_path(
+                config.data_path, config_path=base_config_path,
+            ),
         )
         metadata = _read_json(run_directory / "metadata.json")
         if device is not None:
@@ -510,6 +511,9 @@ class SweepFinalEvaluation:
                 config_path=config_path,
                 run_directory=run_directory,
                 sweep_id=selection["sweep_id"],
+                data_path=resolve_config_data_path(
+                    config.data_path, config_path=base_config_path,
+                ),
                 saved_split_episode_ids=final_splits,
             )
             final_dataset = _read_json(run_directory / "dataset.json")["dataset"]
@@ -569,6 +573,7 @@ def _run_deterministic_training(
     config_path: Path,
     run_directory: Path,
     sweep_id: str,
+    data_path: Path,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> RunBundle:
     """Create or resume the one run owned by a sweep task."""
@@ -588,6 +593,7 @@ def _run_deterministic_training(
         resume_from=resume_from,
         sweep_id=sweep_id,
         output_directory=run_directory,
+        data_path=data_path,
         saved_split_episode_ids=saved_split_episode_ids,
     )
     if training_result.interrupted:
@@ -1035,7 +1041,10 @@ def _write_compilation_report(sweep_directory: Path) -> None:
         record = json.loads(line)
         if record.get("status") != "completed":
             continue
-        run_directory = Path(record["run_directory"])
+        run_directory = Path(record["run_directory"]).resolve()
+        # Repeated candidates and journal replay can reference the same run.
+        if str(run_directory) in run_identities:
+            continue
         bundle = RunBundle.open(run_directory)
         metadata = _read_json(run_directory / "metadata.json")
         signature = record["compilation_signature"]
@@ -1054,7 +1063,7 @@ def _write_compilation_report(sweep_directory: Path) -> None:
         group["steady_seconds"].append(
             float(metadata["details"]["steady_seconds"])
         )
-        run_identities[str(run_directory.resolve())] = bundle.identity.fingerprint
+        run_identities[str(run_directory)] = bundle.identity.fingerprint
     write_json_document(
         sweep_directory / "compilation_groups.json",
         {
@@ -1123,7 +1132,6 @@ def _preflight_dataset(config: Any, config_path: Path) -> dict[str, Any]:
         build_portable_dataset_identity,
     )
     from sageflex.data.profile_manifest import require_matching_profile_interval
-    from sageflex.data.profile_manifest import resolve_config_data_path
     from sageflex.data.profile_source import resolve_profile_loading
     from sageflex.data.setup import require_verified_data
     from sageflex.data.providers import BaseEpisodeProvider
