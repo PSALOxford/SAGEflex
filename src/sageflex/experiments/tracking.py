@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 import importlib
 import json
@@ -52,7 +53,8 @@ DEFAULT_UPLOAD_POLICY = {
 class ExperimentTracker(Protocol):
     """Small experiment-shell boundary shared by all tracking modes."""
 
-    mode: TrackingMode
+    @property
+    def mode(self) -> TrackingMode: ...
 
     def log_chunk(self, step: int, scalars: Mapping[str, float]) -> None: ...
 
@@ -178,9 +180,8 @@ class WandbExperimentTracker:
         }
         mirror_step = step
         if evaluation_id is not None:
-            # A completed W&B run has already advanced beyond its last
-            # training step. Test evaluation is appended later, so reusing the
-            # training step would make W&B discard the record as out of order.
+            # A held-out evaluation has a separate protocol identity. Retain
+            # its checkpoint update without joining the training-curve axis.
             payload[f"{split}/{protocol}/{scope_name}/training_step"] = float(step)
             mirror_step = None
         self._mirror(
@@ -231,10 +232,6 @@ class WandbExperimentTracker:
         work_was_pending = bool(pending_mirrors)
         call_was_pending = pending_call in pending_mirrors
         if work_was_pending:
-            if pending_call["kind"] == "finish" and any(
-                item["kind"] == "finish" for item in pending_mirrors
-            ):
-                return
             if not call_was_pending:
                 if (
                     pending_call["kind"] == "log"
@@ -249,8 +246,11 @@ class WandbExperimentTracker:
         _write_state(self.run_directory, state)
         if event is not None:
             _append_local_event(self.run_directory, event)
-        if work_was_pending:
+        if work_was_pending and pending_call["kind"] != "finish":
             return
+        # Release this SDK session even when logs await replay. Otherwise a
+        # later experiment can inherit the still-active run. Keep the queued
+        # finish after those logs so sync can close its own resumed session.
         try:
             _execute_mirror_call(self.run, pending_call)
         except Exception as error:
@@ -270,9 +270,10 @@ class WandbExperimentTracker:
                 stacklevel=2,
             )
         else:
-            del pending_mirrors[0]
-            _refresh_pending_sync(state)
-            _write_state(self.run_directory, state)
+            if not work_was_pending:
+                del pending_mirrors[0]
+                _refresh_pending_sync(state)
+                _write_state(self.run_directory, state)
 
 
 def create_experiment_tracker(
@@ -374,24 +375,31 @@ def create_experiment_tracker(
         raise RuntimeError("wandb.init returned no run; local artifacts are unchanged.")
     if str(run.id) != requested_run_id:
         raise RuntimeError("wandb.init did not open the requested stable run ID.")
+    try:
+        _define_training_axis(run)
 
-    state["remote_run_id"] = requested_run_id
-    remote_sweep_id = getattr(run, "sweep_id", None)
-    state["remote_sweep_id"] = (
-        str(remote_sweep_id) if remote_sweep_id else None
-    )
-    if mode == "offline":
-        segment = _offline_directory(directory, run)
-        if segment in state["synced_segments"]:
-            raise RuntimeError(
-                "W&B reused an already-synchronized offline segment; a new "
-                "tracking segment is required."
-            )
-        if segment not in state["offline_segments"]:
-            state["offline_segments"].append(segment)
-        state["remote_run_id"] = recorded_remote_run_id
-    _refresh_pending_sync(state)
-    _write_state(directory, state)
+        state["remote_run_id"] = requested_run_id
+        remote_sweep_id = getattr(run, "sweep_id", None)
+        state["remote_sweep_id"] = (
+            str(remote_sweep_id) if remote_sweep_id else None
+        )
+        if mode == "offline":
+            segment = _offline_directory(directory, run)
+            if segment in state["synced_segments"]:
+                raise RuntimeError(
+                    "W&B reused an already-synchronized offline segment; a new "
+                    "tracking segment is required."
+                )
+            if segment not in state["offline_segments"]:
+                state["offline_segments"].append(segment)
+            state["remote_run_id"] = recorded_remote_run_id
+        _refresh_pending_sync(state)
+        _write_state(directory, state)
+    except BaseException:
+        # No tracker was returned to own cleanup; preserve the original error.
+        with suppress(Exception):
+            run.finish()
+        raise
     return WandbExperimentTracker(mode=mode, run_directory=directory, run=run)
 
 
@@ -710,7 +718,18 @@ def _execute_mirror_call(run: Any, call: Mapping[str, Any]) -> None:
     if call["kind"] == "finish":
         run.finish()
         return
-    run.log(dict(call["payload"]), step=call["step"])
+    payload = dict(call["payload"])
+    if call["step"] is not None:
+        payload["training_step"] = call["step"]
+    # SDK history counts log writes, not learner updates. Metadata, evaluation
+    # and recovery can all write after the original update was committed.
+    run.log(payload)
+
+
+def _define_training_axis(run: Any) -> None:
+    run.define_metric("training_step", hidden=True)
+    run.define_metric("train/*", step_metric="training_step")
+    run.define_metric("validation/*", step_metric="training_step")
 
 
 def _replay_pending_mirrors(
@@ -742,13 +761,21 @@ def _replay_pending_mirrors(
         )
     if str(run.id) != remote_run_id:
         raise RuntimeError("W&B replay did not resume the recorded remote run.")
+    try:
+        _define_training_axis(run)
 
-    while state["pending_mirrors"]:
-        call = state["pending_mirrors"][0]
-        _execute_mirror_call(run, call)
-        del state["pending_mirrors"][0]
-        _refresh_pending_sync(state)
-        _write_state(directory, state)
+        while state["pending_mirrors"]:
+            call = state["pending_mirrors"][0]
+            _execute_mirror_call(run, call)
+            del state["pending_mirrors"][0]
+            _refresh_pending_sync(state)
+            _write_state(directory, state)
+    except BaseException:
+        # Leave unacknowledged calls queued, but release the failed replay
+        # session so another sync can resume this run in the same process.
+        with suppress(Exception):
+            run.finish()
+        raise
 
 
 def _append_local_event(directory: Path, event: Mapping[str, Any]) -> None:

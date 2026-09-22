@@ -37,12 +37,21 @@ class _FakeRun:
         self.fail_log = fail_log
         self.fail_finish = fail_finish
         self.logs: list[tuple[dict, int | None]] = []
+        self.step = 0
+        self.metric_definitions: dict[str, dict] = {}
         self.finished = False
+
+    def define_metric(self, name, **options):
+        self.metric_definitions[name] = options
 
     def log(self, payload, step=None):
         if self.fail_log:
             raise RuntimeError("simulated remote log failure")
+        # W&B silently ignores an explicit history step that has been committed.
+        if step is not None and step < self.step:
+            return
         self.logs.append((payload, step))
+        self.step = self.step + 1 if step is None else step
 
     def finish(self):
         if self.fail_finish:
@@ -298,6 +307,24 @@ def test_wandb_init_must_return_the_requested_stable_run_id(tmp_path):
 
     with pytest.raises(RuntimeError, match="stable run ID"):
         _create(directory, mode="online", wandb_module=wandb, environ={})
+    # The SDK can return another caller's active run. It is not ours to close.
+    assert wandb.run is not None and not wandb.run.finished
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("metric setup failed"), KeyboardInterrupt()])
+def test_failed_tracker_setup_closes_its_sdk_session(tmp_path, monkeypatch, failure):
+    directory = _run_directory(tmp_path)
+    wandb = _FakeWandb()
+
+    def fail_metric_setup(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(_FakeRun, "define_metric", fail_metric_setup)
+    with pytest.raises(type(failure)) as caught:
+        _create(directory, mode="offline", wandb_module=wandb, environ={})
+
+    assert caught.value is failure
+    assert wandb.run is not None and wandb.run.finished
 
 
 def test_failed_remote_log_preserves_training_semantics_and_local_event(tmp_path):
@@ -378,7 +405,7 @@ def test_retry_after_pending_state_write_does_not_duplicate_remote_call(
         environ={},
     ) == "sageflex-run-1"
     assert wandb.run is not None
-    assert wandb.run.logs == [({"train/loss": 2.0}, 8)]
+    assert wandb.run.logs == [({"train/loss": 2.0, "training_step": 8}, None)]
 
 
 def test_online_failure_queues_later_calls_and_replays_the_same_run(tmp_path):
@@ -405,7 +432,9 @@ def test_online_failure_queues_later_calls_and_replays_the_same_run(tmp_path):
     tracker.finish()
 
     assert original_run.logs == []
-    assert not original_run.finished
+    # Closing the SDK session must not wait for remote replay: the next
+    # experiment in this process needs to open its own W&B run.
+    assert original_run.finished
     state = _state(directory)
     assert state["pending_sync"]
     assert [call["kind"] for call in state["pending_mirrors"]] == [
@@ -418,6 +447,12 @@ def test_online_failure_queues_later_calls_and_replays_the_same_run(tmp_path):
         call.get("step") for call in state["pending_mirrors"]
     ] == [8, 9, None, None]
 
+    # A new session may reopen this run before pending logs are synchronized.
+    reopened = _create(directory, mode="online", wandb_module=wandb, environ={})
+    reopened.finish()
+    assert wandb.run is not None and wandb.run.finished
+    assert _state(directory)["pending_mirrors"] == state["pending_mirrors"]
+
     wandb.fail_log = False
     remote_run_id = sync_wandb(
         directory,
@@ -427,18 +462,19 @@ def test_online_failure_queues_later_calls_and_replays_the_same_run(tmp_path):
     )
 
     assert remote_run_id == "sageflex-run-1"
-    assert len(wandb.init_calls) == 2
-    assert wandb.init_calls[1]["id"] == "sageflex-run-1"
-    assert wandb.init_calls[1]["mode"] == "online"
-    assert wandb.init_calls[1]["resume"] == "must"
+    assert len(wandb.init_calls) == 3
+    assert wandb.init_calls[-1]["id"] == "sageflex-run-1"
+    assert wandb.init_calls[-1]["mode"] == "online"
+    assert wandb.init_calls[-1]["resume"] == "must"
     assert wandb.run is not None
-    assert [step for _, step in wandb.run.logs] == [8, 9, None]
+    assert [step for _, step in wandb.run.logs] == [None, None, None]
+    assert [payload.get("training_step") for payload, _ in wandb.run.logs] == [8, 9, None]
     assert wandb.run.finished
     assert not _state(directory)["pending_sync"]
     assert _state(directory)["pending_mirrors"] == []
 
     assert sync_wandb(directory) == "sageflex-run-1"
-    assert len(wandb.init_calls) == 2
+    assert len(wandb.init_calls) == 3
 
 
 def test_failed_finish_is_persisted_and_replayed(tmp_path):
@@ -522,6 +558,29 @@ def test_evaluation_tracking_keeps_each_seed_and_aggregate_distinct(tmp_path):
     for (payload, mirror_step), scope in zip(wandb.run.logs, scopes, strict=True):
         assert mirror_step is None
         assert payload[f"test/{evaluation_id}/{scope}/training_step"] == 12.0
+
+
+def test_training_axis_survives_metadata_and_a_resumed_history(tmp_path):
+    directory = _run_directory(tmp_path)
+    wandb = _FakeWandb(api_key="saved")
+    tracker = _create(directory, mode="online", wandb_module=wandb, environ={})
+    tracker.log_chunk(2, {"loss": 1.0})
+    tracker.log_artifact_metadata("checkpoint", {"completed_updates": 2})
+    tracker.log_evaluation(
+        2, "validation", {"cost": 3.0}, seed=None, scope="aggregate",
+    )
+    assert wandb.run is not None
+    assert len(wandb.run.logs) == 3
+    assert wandb.run.logs[-1][0]["training_step"] == 2
+    assert wandb.run.metric_definitions["validation/*"]["step_metric"] == "training_step"
+
+    # Evaluation and finish may advance remote history beyond the update saved
+    # in the resumed learner. New training must retain its own scientific axis.
+    wandb.run.step = 20
+    tracker.log_chunk(3, {"loss": 0.5})
+    assert len(wandb.run.logs) == 4
+    assert wandb.run.logs[-1] == ({"train/loss": 0.5, "training_step": 3}, None)
+    assert _events(directory)[-1]["step"] == 3
 
 
 def test_sync_requires_credentials_and_preserves_pending_state(tmp_path):
@@ -701,6 +760,7 @@ def test_offline_replay_failure_does_not_resync_completed_segments(tmp_path):
             sync_command=lambda path, *_args: synced_segments.append(path),
         )
 
+    assert wandb.run is not None and wandb.run.finished
     state = _state(directory)
     assert state["synced_segments"] == state["offline_segments"]
     assert state["remote_run_id"] == "sageflex-run-1"
@@ -724,7 +784,7 @@ def test_offline_replay_failure_does_not_resync_completed_segments(tmp_path):
 
     assert len(synced_segments) == 1
     assert wandb.run is not None
-    assert wandb.run.logs == [({"train/loss": 1.5}, 4)]
+    assert wandb.run.logs == [({"train/loss": 1.5, "training_step": 4}, None)]
     assert wandb.run.finished
     assert not _state(directory)["pending_sync"]
     assert _state(directory)["pending_mirrors"] == []

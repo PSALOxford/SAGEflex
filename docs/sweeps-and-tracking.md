@@ -33,6 +33,12 @@ sweep = SweepSpec(
 )
 ```
 
+Sweep files can import sibling Python modules, just like experiment configs.
+Local module names are isolated between projects; `base_config_path` is resolved
+relative to the sweep file, not the working directory.
+Selection runs and final refits retain the base config's resolved data directory,
+even when `--output` places the generated configs in a different checkout.
+
 The sweep selection rule and feasibility tolerance are derived from the base
 config's algorithm. Soft algorithms maximize validation return. Hard
 primal-dual algorithms use the base config's `feasibility_tolerance`, require
@@ -65,6 +71,10 @@ For random search, use `Choice`, `Uniform`, `LogUniform`, or `IntUniform` for
 every parameter and set the number of sampled candidates explicitly. Grid and
 random distributions are not mixed in one spec. The recorded sampler seed and
 complete RNG state make candidate generation reproducible.
+Repeated random candidates with identical overrides and training seed reuse one
+child run. In multi-GPU execution they share one submitted job, preventing
+concurrent writes to the same run directory; each candidate retains its own
+selection record. The compilation report counts each distinct run only once.
 
 The tracked reduced executable version is
 `conf/sweeps/hems/ippo_validation_tutorial.py`; {doc}`tutorials/08_validation_sweep`
@@ -196,8 +206,8 @@ sweep = SweepSpec(
 ```
 
 SAGEflex starts one spawned worker process per listed GPU, sets that process's
-`CUDA_VISIBLE_DEVICES` before it imports JAX, and assigns candidate/seed tasks
-round-robin. Each worker runs one child at a time, avoiding several independent
+`CUDA_VISIBLE_DEVICES` before it imports JAX, and assigns distinct
+configuration/seed pairs round-robin. Each worker runs one child at a time, avoiding several independent
 JAX clients competing for one device. The completed run metadata must report a
 GPU backend and exactly one visible JAX device; a CPU fallback or lost physical
 assignment fails the child. `execution="sequential"` requires an empty GPU list
@@ -257,12 +267,15 @@ stores an ordered `pending_mirrors` list containing only small W&B log calls
 (payload plus explicit step, or `null` when the call had no step) and finish
 calls that still require replay.
 
-Training and in-training validation use the training update as their W&B step.
-A test evaluation is appended after that training history with W&B's next
-available step, because a resumed W&B run rejects the already-completed
-training step as out of order. Every test summary also carries its original
-`training_step` scalar, while the authoritative step remains recorded in the
-local evaluation report and `tracking-events.jsonl`.
+Training and in-training validation use a custom **`training_step`** axis,
+measured in completed learner updates. W&B's internal history step instead
+advances with each log write. Keeping these separate prevents metadata,
+resumed training, or delayed validation from discarding records as out of order.
+Queued calls retain their original update number and use the same axis on replay.
+Test summaries append to history with their own namespaced `training_step` scalar.
+The authoritative step remains in the local metrics, evaluation report, and
+`tracking-events.jsonl`. Older W&B history is not backfilled with the new axis;
+use local artifacts for complete curves spanning that change.
 
 At each established tracking boundary, the authoritative local metric, checkpoint,
 or artifact publication occurs first. The intended mirror call is then written
@@ -271,8 +284,12 @@ is acknowledged locally only after the SDK call returns. A synchronous SDK
 failure warns without rewriting the scientific artifact, while a process
 interruption inside that call leaves it recoverable. W&B remains responsible
 for retrying failures inside its own background service after an SDK call has
-returned. All later mirror calls queue behind pending work so their W&B step
-order cannot change. Missing dependencies, online credentials, or a failure to
+returned. All later mirror calls queue behind pending work so their event order
+cannot change. Finishing the tracker still closes its current SDK session;
+the queued finish remains after the pending logs for replay. Failed tracker
+setup and replay also attempt to close their session, so later experiments or
+sync attempts in the same process are not blocked by a stale active run.
+Missing dependencies, online credentials, or a failure to
 initialize the requested tracker fail explicitly; the mode never silently changes.
 
 ## Optional authenticated W&B sync
