@@ -33,7 +33,7 @@ def _plot_population(
     if trajectories.shape[1] <= _MAX_INDIVIDUAL_TRACES:
         for column, label in enumerate(labels):
             if intervals:
-                ax.stairs(trajectories[:, column], time, label=label)
+                ax.stairs(trajectories[:, column], time, baseline=None, label=label)
             else:
                 ax.step(
                     time, trajectories[:, column], where="post", label=label,
@@ -99,8 +99,8 @@ def _shared_tariff_plot(
         export_price, export_price[:, :1]
     )
     if shared:
-        ax.stairs(import_price[:, 0], interval_edges, label="import")
-        ax.stairs(export_price[:, 0], interval_edges, label="export")
+        ax.stairs(import_price[:, 0], interval_edges, baseline=None, label="import")
+        ax.stairs(export_price[:, 0], interval_edges, baseline=None, label="export")
     else:
         for name, prices in (("import", import_price), ("export", export_price)):
             _plot_population(
@@ -180,6 +180,18 @@ def plot_dispatch(
             f"got {substation_power.shape}."
         )
 
+    network_converged = np.asarray(
+        telemetry.get("network_solver_converged", np.ones(num_steps, dtype=bool)),
+        dtype=bool,
+    )
+    distribution_converged = np.asarray(
+        telemetry.get("distribution_power_flow_converged", network_converged),
+        dtype=bool,
+    )
+    # Grid exchange is measured at the distribution substations, not the
+    # transmission slack bus. Preserve it when only the transmission solve fails.
+    substation_power = np.where(distribution_converged, substation_power, np.nan)
+
     selected_agents = tuple(env.agents if agents is None else agents)
     if not selected_agents or set(selected_agents) - set(env.agents):
         raise ValueError(f"agents must select names from {tuple(env.agents)}.")
@@ -211,6 +223,7 @@ def plot_dispatch(
             ax.stairs(
                 np.sum(device_net_load[:, indices], axis=1),
                 interval_edges,
+                baseline=None,
                 label=label,
             )
         network_exchange = substation_power - agent_net_load.sum(axis=1)
@@ -218,11 +231,13 @@ def plot_dispatch(
             ax.stairs(
                 network_exchange,
                 interval_edges,
+                baseline=None,
                 label="network demand and losses",
             )
         ax.stairs(
             substation_power,
             interval_edges,
+            baseline=None,
             color="black",
             linewidth=2.0,
             label="grid import",
@@ -273,8 +288,9 @@ def plot_dispatch(
         def battery_soc_panel(ax: Any) -> None:
             soc = np.asarray(telemetry["soc_kWh"], dtype=np.float32)
             capacities = np.asarray(env.capacity_list)[list(battery_indices)]
+            soc_percent = 100.0 * (soc[:, battery_indices] / capacities)
             _plot_population(
-                ax, state_hours, 100.0 * soc[:, battery_indices] / capacities,
+                ax, state_hours, soc_percent,
                 [env.device_display_names[index] for index in battery_indices],
             )
             targets = np.asarray([
@@ -287,7 +303,13 @@ def plot_dispatch(
             else:
                 for line, target in zip(tuple(ax.lines), targets, strict=True):
                     ax.axhline(target, color=line.get_color(), linestyle=":", alpha=0.65)
-            ax.set_ylim(-3.0, 103.0)
+            ax.axhline(0.0, color="gray", linestyle="--", linewidth=0.8, label="physical limits")
+            ax.axhline(100.0, color="gray", linestyle="--", linewidth=0.8)
+            # Unclipped experiments may leave the physical range; show those violations.
+            ax.set_ylim(
+                min(-3.0, float(soc_percent.min()) - 3.0),
+                max(103.0, float(soc_percent.max()) + 3.0),
+            )
             ax.set_title("Battery SOC (dotted: end target)")
             ax.set_ylabel("SOC (%)")
 
@@ -344,9 +366,17 @@ def plot_dispatch(
         )
 
     parameters = env.environment_parameters
-    if isinstance(
-        env.network, (DistributionNetwork, TransmissionDistributionNetwork)
-    ):
+    if isinstance(env.network, DistributionNetwork):
+        distributions = (env.network,)
+    elif isinstance(env.network, TransmissionDistributionNetwork):
+        distributions = env.network.distributions
+    else:
+        distributions = ()
+    voltage_bands = {(block.feeder.v_min, block.feeder.v_max) for block in distributions}
+    # A single envelope has meaningful limits only when the feeders share them.
+    if len(voltage_bands) == 1:
+        distribution_v_min, distribution_v_max = next(iter(voltage_bands))
+
         def distribution_voltage_panel(ax: Any) -> None:
             minimum = np.nanmin(
                 np.stack([telemetry[f"v_min_{phase}_pu"] for phase in "ABC"]),
@@ -356,27 +386,39 @@ def plot_dispatch(
                 np.stack([telemetry[f"v_max_{phase}_pu"] for phase in "ABC"]),
                 axis=0,
             )
-            converged = np.asarray(telemetry.get(
-                "distribution_power_flow_converged",
-                telemetry["network_solver_converged"],
-            ), dtype=bool)
-            ax.plot(state_hours, np.where(converged, minimum, np.nan), label="minimum")
-            ax.plot(state_hours, np.where(converged, maximum, np.nan), label="maximum")
-            ax.axhline(float(parameters.v_min), color="red", linestyle="--", label="lower limit")
-            ax.axhline(float(parameters.v_max), color="red", linestyle=":", label="upper limit")
+            ax.plot(
+                state_hours, np.where(distribution_converged, minimum, np.nan),
+                marker="o", markersize=3, clip_on=False, label="minimum",
+            )
+            ax.plot(
+                state_hours, np.where(distribution_converged, maximum, np.nan),
+                marker="o", markersize=3, clip_on=False, label="maximum",
+            )
+            ax.axhline(distribution_v_min, color="red", linestyle="--", label="lower limit")
+            ax.axhline(distribution_v_max, color="red", linestyle=":", label="upper limit")
             ax.set_title("Distribution voltage (all phases)")
             ax.set_ylabel("Voltage (pu)")
 
         panels.append(distribution_voltage_panel)
 
     if "transmission_constraint_voltage_min_pu" in telemetry:
+        if isinstance(env.network, TransmissionDistributionNetwork):
+            transmission_v_min = env.network.transmission.v_min
+            transmission_v_max = env.network.transmission.v_max
+        else:
+            transmission_v_min = parameters.transmission_v_min
+            transmission_v_max = parameters.transmission_v_max
+
         def transmission_voltage_panel(ax: Any) -> None:
             converged = np.asarray(telemetry["transmission_solver_converged"], dtype=bool)
             for bound in ("min", "max"):
                 voltage = telemetry[f"transmission_constraint_voltage_{bound}_pu"]
-                ax.plot(state_hours, np.where(converged, voltage, np.nan), label=bound)
-            ax.axhline(float(parameters.transmission_v_min), color="red", linestyle="--", label="lower limit")
-            ax.axhline(float(parameters.transmission_v_max), color="red", linestyle=":", label="upper limit")
+                ax.plot(
+                    state_hours, np.where(converged, voltage, np.nan),
+                    marker="o", markersize=3, clip_on=False, label=bound,
+                )
+            ax.axhline(float(transmission_v_min), color="red", linestyle="--", label="lower limit")
+            ax.axhline(float(transmission_v_max), color="red", linestyle=":", label="upper limit")
             ax.set_title("Transmission voltage (constrained buses)")
             ax.set_ylabel("Voltage (pu)")
 
@@ -387,7 +429,7 @@ def plot_dispatch(
             for index, name in enumerate(env.network.feeder_names):
                 converged = np.asarray(telemetry["feeder_converged"])[:, index]
                 power = np.asarray(telemetry["feeder_p_kW"])[:, index]
-                ax.stairs(np.where(converged, power, np.nan), interval_edges, label=name)
+                ax.stairs(np.where(converged, power, np.nan), interval_edges, baseline=None, label=name)
             ax.set_title("Feeder imports (before transmission scaling)")
             ax.set_ylabel("Active power (kW)")
 
@@ -396,10 +438,22 @@ def plot_dispatch(
                 converged = np.asarray(telemetry["feeder_converged"])[:, index]
                 minimum = np.asarray(telemetry["feeder_voltage_min_pu"])[:, index]
                 maximum = np.asarray(telemetry["feeder_voltage_max_pu"])[:, index]
-                line, = ax.plot(state_hours, np.where(converged, minimum, np.nan), label=f"{name} min")
-                ax.plot(state_hours, np.where(converged, maximum, np.nan), color=line.get_color(), linestyle=":", label=f"{name} max")
-            ax.axhline(float(parameters.v_min), color="red", linestyle="--")
-            ax.axhline(float(parameters.v_max), color="red", linestyle="--")
+                line, = ax.plot(
+                    state_hours, np.where(converged, minimum, np.nan),
+                    marker="o", markersize=3, clip_on=False, label=f"{name} min",
+                )
+                ax.plot(
+                    state_hours, np.where(converged, maximum, np.nan),
+                    marker="o", markersize=3, clip_on=False, color=line.get_color(),
+                    linestyle=":", label=f"{name} max",
+                )
+                if len(voltage_bands) > 1:
+                    feeder = env.network.distributions[index].feeder
+                    ax.axhline(feeder.v_min, color=line.get_color(), linestyle="--", label=f"{name} limits")
+                    ax.axhline(feeder.v_max, color=line.get_color(), linestyle="--")
+            if len(voltage_bands) == 1:
+                ax.axhline(distribution_v_min, color="red", linestyle="--", label="lower limit")
+                ax.axhline(distribution_v_max, color="red", linestyle="--", label="upper limit")
             ax.set_title("Voltage range by feeder")
             ax.set_ylabel("Voltage (pu)")
 
@@ -409,7 +463,7 @@ def plot_dispatch(
         def transmission_current_panel(ax: Any) -> None:
             converged = np.asarray(telemetry["transmission_solver_converged"], dtype=bool)
             loading = np.asarray(telemetry["transmission_line_loading"]).max(axis=(1, 2))
-            ax.stairs(np.where(converged, loading, np.nan), interval_edges, label="worst branch end")
+            ax.stairs(np.where(converged, loading, np.nan), interval_edges, baseline=None, label="worst branch end")
             ax.axhline(1.0, color="red", linestyle="--", label="current limit")
             ax.set_title("Transmission current loading (both ends)")
             ax.set_ylabel("Current / branch-end limit")
@@ -419,9 +473,13 @@ def plot_dispatch(
         def transmission_line_panel(ax: Any) -> None:
             converged = np.asarray(telemetry["transmission_solver_converged"], dtype=bool)
             line_flow = telemetry["transmission_lineflow_actual_MVA"]
-            ax.stairs(np.where(converged, line_flow, np.nan), interval_edges, label="maximum line flow")
-            limit = parameters.transmission_line_mva_limit
-            if limit is not None:
+            ax.stairs(np.where(converged, line_flow, np.nan), interval_edges, baseline=None, label="maximum line flow")
+            limit = (
+                env.network.transmission.line_mva_limit
+                if isinstance(env.network, TransmissionDistributionNetwork)
+                else parameters.transmission_line_mva_limit
+            )
+            if limit is not None and limit > 0:
                 ax.axhline(float(limit), color="red", linestyle="--", label="MVA limit")
             ax.set_title("Transmission line flow")
             ax.set_ylabel("Apparent power (MVA)")
@@ -469,7 +527,14 @@ def plot_dispatch(
     for ax in flat_axes[len(panels) :]:
         ax.set_visible(False)
 
-    fig.suptitle(title.strip(), fontsize=15)
+    figure_title = title.strip()
+    failed_steps = np.count_nonzero(~network_converged)
+    if failed_steps:
+        figure_title += (
+            f"\nPower flow did not converge: {failed_steps}/{num_steps} steps"
+            " (affected measurements omitted)."
+        )
+    fig.suptitle(figure_title, fontsize=15)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(output_path, dpi=180, bbox_inches="tight")
     plt.close(fig)

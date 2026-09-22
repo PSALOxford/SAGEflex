@@ -10,8 +10,31 @@ import numpy as np
 import pytest
 
 from sageflex.experiments.artifacts import MetricRecord, append_metric, fingerprint_json
-from sageflex.viz import plot_run_costs
+from sageflex.viz import plot_run_costs, plot_training_curves
 from sageflex.viz.training import _evaluation_cost_series
+
+
+@pytest.mark.parametrize("update_steps", (None, (0, 50, 125)))
+@pytest.mark.parametrize("primal_dual", (False, True))
+def test_training_curves_preserve_update_coordinates(tmp_path, update_steps, primal_dual):
+    history = {
+        name: np.asarray([1.0, 0.7, 0.4], dtype=np.float32)
+        for name in ("cost", "actor_loss", "critic_loss", "entropy", "ratio", "vio_soc_end")
+    }
+    if primal_dual:
+        history["lam_soc_end"] = np.asarray([0.0, 1.0, 2.0], dtype=np.float32)
+    output_path = tmp_path / "training.png"
+    with patch("sageflex.viz.training.plt.close", wraps=plt.close) as close_figure:
+        plot_training_curves(history, output_path, update_steps=update_steps)
+    figure = close_figure.call_args.args[0]
+    expected_steps = np.arange(3) if update_steps is None else update_steps
+    for axis in figure.axes:
+        for line in axis.lines:
+            np.testing.assert_array_equal(line.get_xdata(), expected_steps)
+    assert figure.axes[2].get_xlabel() == (
+        "Metric record index" if update_steps is None else "Completed updates"
+    )
+    assert output_path.is_file()
 
 
 def _record(

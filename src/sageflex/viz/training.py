@@ -517,10 +517,22 @@ def plot_run_costs(
 def plot_training_curves(
     history: dict[str, np.ndarray],
     save_path: str | Path,
+    *,
+    update_steps: Sequence[int] | np.ndarray | None = None,
 ) -> None:
-    """Save cost, constraint, dual, and PPO metric histories."""
+    """Save cost, constraint, dual, and PPO metric histories.
+
+    ``update_steps`` contains one completed-update count per history row, e.g.
+    the ``step`` field of each training record in ``metrics.jsonl``. Without
+    these counts, the x-axis shows metric record indices, not training updates.
+    """
     output_path = Path(save_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    coordinates = (
+        np.arange(len(history["cost"]))
+        if update_steps is None
+        else np.asarray(update_steps)
+    )
 
     vio_keys = sorted(k for k in history if k.startswith("vio_"))
     lam_keys = sorted(k for k in history if k.startswith("lam_"))
@@ -530,13 +542,14 @@ def plot_training_curves(
     cmap = plt.cm.tab10(np.linspace(0, 1, color_count))
 
     ax1 = axes[0]
-    ax1.plot(history["cost"], label="Economic Cost", color="blue")
+    ax1.plot(coordinates, history["cost"], label="Economic Cost", color="blue")
     ax1.set_ylabel("Cost")
     ax1.legend(loc="upper left")
     ax1b = ax1.twinx()
     if vio_keys:
         for key, color in zip(vio_keys, cmap):
             ax1b.plot(
+                coordinates,
                 history[key],
                 label=key.removeprefix("vio_"),
                 linestyle="--",
@@ -553,30 +566,34 @@ def plot_training_curves(
     ax2 = axes[1]
     if lam_keys:
         for key, color in zip(lam_keys, cmap):
-            ax2.plot(history[key], label=key.removeprefix("lam_"), color=color)
+            ax2.plot(
+                coordinates, history[key], label=key.removeprefix("lam_"), color=color,
+            )
         ax2.set_ylabel("Dual Value")
         ax2.set_title("Dual Variables")
         ax2.legend()
     else:
         if "ratio" in history:
-            ax2.plot(history["ratio"], label="Policy Ratio", color="purple")
+            ax2.plot(coordinates, history["ratio"], label="Policy Ratio", color="purple")
             ax2.legend()
         ax2.set_ylabel("Ratio")
         ax2.set_title("Policy Stability")
 
     ax3 = axes[2]
-    ax3.plot(history["actor_loss"], label="Actor Loss", color="blue")
-    ax3.plot(history["critic_loss"], label="Critic Loss", color="red")
+    ax3.plot(coordinates, history["actor_loss"], label="Actor Loss", color="blue")
+    ax3.plot(coordinates, history["critic_loss"], label="Critic Loss", color="red")
     ax3b = ax3.twinx()
-    ax3b.plot(history["entropy"], label="Entropy", color="green", linestyle="--")
+    ax3b.plot(
+        coordinates, history["entropy"], label="Entropy", color="green", linestyle="--",
+    )
     ax3.set_ylabel("Loss")
     ax3b.set_ylabel("Entropy")
     ax3.set_title("PPO Losses")
     ax3.legend(loc="upper left")
     ax3b.legend(loc="upper right")
-    ax3.set_xlabel("Primal Step")
+    ax3.set_xlabel("Completed updates" if update_steps is not None else "Metric record index")
 
     plt.tight_layout()
     plt.savefig(output_path)
-    plt.close()
+    plt.close(fig)
     print(f"Training curves saved to {output_path}")

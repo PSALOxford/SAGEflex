@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -142,6 +143,8 @@ def collect_rollout(
     removed from the returned host trace. ``include_grid_telemetry=True`` adds
     distribution bus and line arrays for :mod:`sageflex.viz.grid`; it requires
     the standard ``TransitionContext`` produced by the network solve.
+    The public ``reset`` or ``reset_from_state`` runs before the scan, so custom
+    initialization and host-side validation of explicit states are preserved.
     """
     episode_length = int(env.episode_length)
     if num_steps is None:
@@ -170,19 +173,12 @@ def collect_rollout(
             episode_index, split=provider_split
         ),
     )
-    if init_state_arrays is not None:
-        init_state_arrays = env._validate_initial_state_arrays(init_state_arrays)
     if include_grid_telemetry:
         _require_distribution_network(env)
 
-    def collect(rollout_key: jax.Array, episode_batch: Any) -> dict[str, Any]:
-        rollout_key, reset_key = jax.random.split(rollout_key)
-        state, time_step = env._reset_impl(
-            reset_key,
-            episode_step=slice_episode_step(episode_batch, 0),
-            init_state_arrays=init_state_arrays,
-        )
-
+    def collect(
+        rollout_key: jax.Array, state: Any, time_step: Any, episode_batch: Any,
+    ) -> dict[str, Any]:
         def step(carry: tuple[Any, Any, jax.Array, jax.Array], next_time_index: Any):
             current_state, current_time_step, active, step_key = carry
             # In plain Python this is: if inactive, pass zero arrays to the
@@ -273,11 +269,16 @@ def collect_rollout(
         )
         return trace
 
-    if jit:
-        raw_trace = jax.jit(collect)(key, episode)
-    else:
-        with jax.disable_jit():
-            raw_trace = collect(key, episode)
+    with nullcontext() if jit else jax.disable_jit():
+        rollout_key, reset_key = jax.random.split(key)
+        initial_step = slice_episode_step(episode, 0)
+        if init_state_arrays is None:
+            state, time_step = env.reset(reset_key, initial_step)
+        else:
+            state, time_step = env.reset_from_state(
+                reset_key, initial_step, init_state_arrays,
+            )
+        raw_trace = jax.jit(collect)(rollout_key, state, time_step, episode)
     valid_steps = int(
         np.asarray(jax.device_get(raw_trace["active"]), dtype=np.int32).sum()
     )
@@ -512,36 +513,46 @@ def plot_rollout(
     *,
     save_path: str | Path | None = None,
 ) -> None:
-    """Plot devices and network summaries from one standard telemetry trace."""
+    """Plot devices and network summaries, retaining each feeder's voltage limits."""
     telemetry = rollout.telemetry
+    network_converged = np.asarray(
+        telemetry["network_solver_converged"], dtype=bool,
+    )
+    distribution_converged = np.asarray(
+        telemetry.get("distribution_power_flow_converged", network_converged),
+        dtype=bool,
+    )
     # Telemetry is time-major ``(T, axis...)``; plotting uses ``(axis, T)``.
-    soc_hist = np.asarray(telemetry["soc_kWh"], dtype=np.float32).T
-    indoor_temp_hist = np.asarray(
-        telemetry["indoor_temp_degC"], dtype=np.float32
-    ).T
-    gen_p_hist = np.asarray(
-        telemetry["generator_power_kW"], dtype=np.float32
-    ).T
     power_hist = np.asarray(
         telemetry["device_action_power_kW"], dtype=np.float32
     ).T
-    solar_hist = np.asarray(telemetry["solar_kW"], dtype=np.float32).T
-    demand_hist = np.asarray(telemetry["demand_kW"], dtype=np.float32).T
     import_price_hist = np.asarray(
         telemetry["import_price_GBP_per_kWh"], dtype=np.float32
     ).T
     export_price_hist = np.asarray(
         telemetry["export_price_GBP_per_kWh"], dtype=np.float32
     ).T
-    substation_power_hist = np.asarray(
-        telemetry["substation_power_kW"], dtype=np.float32
+    substation_power_hist = np.where(
+        network_converged,
+        np.asarray(telemetry["substation_power_kW"], dtype=np.float32),
+        np.nan,
     )
-    v_min_A_hist = np.asarray(telemetry["v_min_A_pu"], dtype=np.float32)
-    v_max_A_hist = np.asarray(telemetry["v_max_A_pu"], dtype=np.float32)
-    v_min_B_hist = np.asarray(telemetry["v_min_B_pu"], dtype=np.float32)
-    v_max_B_hist = np.asarray(telemetry["v_max_B_pu"], dtype=np.float32)
-    v_min_C_hist = np.asarray(telemetry["v_min_C_pu"], dtype=np.float32)
-    v_max_C_hist = np.asarray(telemetry["v_max_C_pu"], dtype=np.float32)
+    # Failed iterates remain in telemetry for diagnosis, not in operating curves.
+    (
+        v_min_A_hist, v_max_A_hist,
+        v_min_B_hist, v_max_B_hist,
+        v_min_C_hist, v_max_C_hist,
+    ) = (
+        np.where(
+            distribution_converged,
+            np.asarray(telemetry[name], dtype=np.float32),
+            np.nan,
+        )
+        for name in (
+            "v_min_A_pu", "v_max_A_pu", "v_min_B_pu",
+            "v_max_B_pu", "v_min_C_pu", "v_max_C_pu",
+        )
+    )
     transmission_voltage_min_hist = telemetry.get(
         "transmission_constraint_voltage_min_pu"
     )
@@ -559,8 +570,20 @@ def plot_rollout(
     timesteps = np.arange(power_hist.shape[-1])
     T = len(timesteps)
     device_count = int(env.num_devices)
-    demand_by_owner = _profile_history_by_owner(env, "demand", demand_hist)
-    solar_by_owner = _profile_history_by_owner(env, "solar", solar_hist)
+    demand_by_owner = (
+        _profile_history_by_owner(
+            env, "demand", np.asarray(telemetry["demand_kW"], dtype=np.float32).T,
+        )
+        if env.device_type_counts.get("demand", 0)
+        else np.zeros((env.num_agents, T), dtype=np.float32)
+    )
+    solar_by_owner = (
+        _profile_history_by_owner(
+            env, "solar", np.asarray(telemetry["solar_kW"], dtype=np.float32).T,
+        )
+        if env.device_type_counts.get("solar", 0)
+        else np.zeros((env.num_agents, T), dtype=np.float32)
+    )
     network = env.network
     has_substation_panel = "substation" in env.global_constraint_names
     if has_substation_panel and (
@@ -572,7 +595,9 @@ def plot_rollout(
             "capacity attributes."
         )
     if isinstance(network, TransmissionDistributionNetwork):
-        distribution_network = network.distributions[0]
+        distribution_network = (
+            network.distributions[0] if len(network.distributions) == 1 else None
+        )
     elif isinstance(network, DistributionNetwork):
         distribution_network = network
     else:
@@ -592,7 +617,13 @@ def plot_rollout(
     matplotlib.rcParams.update({"font.size": 13})
 
     network_rows = 2 if has_transmission_panel else 1
-    fig = plt.figure(figsize=(4.0 * device_count, 13 + 2.6 * (network_rows - 1)))
+    network_columns = 1 if has_substation_panel else 3
+    if has_transmission_panel:
+        network_columns = 4
+    fig = plt.figure(figsize=(
+        4.0 * max(device_count, network_columns),
+        13 + 2.6 * (network_rows - 1),
+    ))
     gs = fig.add_gridspec(
         4 + network_rows,
         device_count,
@@ -636,6 +667,7 @@ def plot_rollout(
 
         ax = axes[2, device_index]
         if device_type == "battery":
+            soc_hist = np.asarray(telemetry["soc_kWh"], dtype=np.float32).T
             ax.step(timesteps, soc_hist[device_index, :T], where="post", label="SoC")
             capacity = float(env.capacity_list[device_index])
             ax.axhline(capacity, color="r", linestyle="--", label="Max SoC")
@@ -643,6 +675,9 @@ def plot_rollout(
             if device_index == 0:
                 ax.set_ylabel("SoC (kWh)")
         elif device_type == "heat_pump":
+            indoor_temp_hist = np.asarray(
+                telemetry["indoor_temp_degC"], dtype=np.float32
+            ).T
             ax.step(timesteps, indoor_temp_hist[device_index, :T], where="post", label="Indoor Temp")
             setpoint = float(env.hp_setpoint_list[device_index])
             deadband = float(env.hp_deadband_list[device_index])
@@ -765,8 +800,33 @@ def plot_rollout(
         ax_sub.set_xlabel("Time step")
         ax_sub.legend(loc="upper right")
         ax_sub.grid(True)
+    elif isinstance(network, TransmissionDistributionNetwork) and len(network.distributions) > 1:
+        # A population-wide envelope cannot identify which feeder's limits apply.
+        voltage_gs = gs[4, :].subgridspec(1, len(network.distributions))
+        for index, (name, distribution) in enumerate(zip(
+            network.feeder_names, network.distributions, strict=True,
+        )):
+            ax_voltage = fig.add_subplot(voltage_gs[0, index])
+            converged = np.asarray(telemetry["feeder_converged"])[:T, index]
+            minimum = np.where(
+                converged, np.asarray(telemetry["feeder_voltage_min_pu"])[:T, index], np.nan,
+            )
+            maximum = np.where(
+                converged, np.asarray(telemetry["feeder_voltage_max_pu"])[:T, index], np.nan,
+            )
+            ax_voltage.fill_between(timesteps, minimum, maximum, color="blue", alpha=0.2)
+            marker = "o" if np.count_nonzero(converged) == 1 else None
+            ax_voltage.plot(timesteps, minimum, marker=marker, color="blue", label="minimum")
+            ax_voltage.plot(timesteps, maximum, marker=marker, color="blue", linestyle=":", label="maximum")
+            ax_voltage.axhline(distribution.feeder.v_min, color="r", linestyle="--", label="lower limit")
+            ax_voltage.axhline(distribution.feeder.v_max, color="r", linestyle="--", label="upper limit")
+            ax_voltage.set_title(f"{name} voltage (all phases)")
+            ax_voltage.set_ylabel("Voltage (pu)")
+            ax_voltage.set_xlabel("Time step")
+            ax_voltage.legend(loc="best")
+            ax_voltage.grid(True)
     else:
-        voltage_gs = gs[4, :].subgridspec(1, 3)
+        voltage_gs = gs[4, :].subgridspec(1, 3, wspace=0.5)
         ax_volt_a = fig.add_subplot(voltage_gs[0, 0])
         ax_volt_b = fig.add_subplot(voltage_gs[0, 1])
         ax_volt_c = fig.add_subplot(voltage_gs[0, 2])
@@ -812,9 +872,21 @@ def plot_rollout(
         ax_volt_c.set_ylabel("Phase C (pu)")
         ax_volt_c.set_xlabel("Time step")
         ax_volt_c.grid(True)
+        if T == 1 or np.count_nonzero(distribution_converged) == 1:
+            # A lone valid sample has zero area, including before a failed solve.
+            sample_index = int(np.argmax(distribution_converged))
+            for axis, minimum, maximum, color in (
+                (ax_volt_a, v_min_A_hist, v_max_A_hist, "blue"),
+                (ax_volt_b, v_min_B_hist, v_max_B_hist, "green"),
+                (ax_volt_c, v_min_C_hist, v_max_C_hist, "orange"),
+            ):
+                axis.plot(
+                    [timesteps[sample_index]] * 2,
+                    [minimum[sample_index], maximum[sample_index]], "o-", color=color,
+                )
 
     if has_transmission_panel:
-        transmission_gs = gs[5, :].subgridspec(1, 4)
+        transmission_gs = gs[5, :].subgridspec(1, 4, wspace=0.5)
         ax_trans_v = fig.add_subplot(transmission_gs[0, 0])
         ax_trans_flow = fig.add_subplot(transmission_gs[0, 1])
         ax_trans_vio = fig.add_subplot(transmission_gs[0, 2])
@@ -825,6 +897,18 @@ def plot_rollout(
                 "Transmission histories require a "
                 "TransmissionDistributionNetwork."
             )
+        transmission_converged = np.asarray(
+            telemetry["transmission_solver_converged"], dtype=bool,
+        )
+        transmission_voltage_min_hist = np.where(
+            transmission_converged, transmission_voltage_min_hist, np.nan,
+        )
+        transmission_voltage_max_hist = np.where(
+            transmission_converged, transmission_voltage_max_hist, np.nan,
+        )
+        transmission_voltage_vio_hist = np.where(
+            transmission_converged, transmission_voltage_vio_hist, np.nan,
+        )
         trans_v_min_limit = float(network.transmission.v_min)
         trans_v_max_limit = float(network.transmission.v_max)
         if network.transmission.line_constraint == "current":
@@ -837,9 +921,11 @@ def plot_rollout(
             line_limit = float(network.transmission.line_mva_limit)
             line_unit = "MVA"
             line_name = "Lineflow"
-        transmission_lineflow_vio = (
-            np.maximum(line_actual - line_limit, 0.0)
-            if line_limit > 0 else np.zeros_like(line_actual)
+        line_actual = np.where(transmission_converged, line_actual, np.nan)
+        transmission_lineflow_vio = np.where(
+            transmission_converged,
+            np.maximum(line_actual - line_limit, 0.0) if line_limit > 0 else 0.0,
+            np.nan,
         )
 
         ax_trans_v.fill_between(
@@ -850,6 +936,13 @@ def plot_rollout(
             alpha=0.25,
             label="Voltage range",
         )
+        if T == 1 or np.count_nonzero(transmission_converged) == 1:
+            sample_index = int(np.argmax(transmission_converged))
+            ax_trans_v.plot(
+                [timesteps[sample_index]] * 2,
+                [transmission_voltage_min_hist[sample_index], transmission_voltage_max_hist[sample_index]],
+                "o-", color="purple",
+            )
         ax_trans_v.axhline(trans_v_min_limit, color="r", linestyle="--")
         ax_trans_v.axhline(trans_v_max_limit, color="r", linestyle="--")
         ax_trans_v.set_title("Transmission PQ Voltage Constraint")
@@ -904,7 +997,20 @@ def plot_rollout(
         ax_trans_flow_vio.legend(loc="best")
         ax_trans_flow_vio.grid(True)
 
-    plt.tight_layout(rect=(0, 0, 1, 0.965))
+    for axis in fig.axes:
+        for line in axis.lines:
+            if len(line.get_xdata()) == 1 or np.count_nonzero(np.isfinite(line.get_ydata())) == 1:
+                line.set_marker("o")
+
+    failed_steps = int(np.count_nonzero(~network_converged))
+    if failed_steps:
+        fig.text(
+            0.5, 0.01,
+            f"Power flow did not converge ({failed_steps} step(s)).\n"
+            "Failed network values omitted.",
+            ha="center", va="bottom", color="#b91c1c", fontsize=11,
+        )
+    plt.tight_layout(rect=(0, 0.05 if failed_steps else 0, 1, 0.965))
     if save_path is not None:
         output_path = Path(save_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)

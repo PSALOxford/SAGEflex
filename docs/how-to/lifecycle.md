@@ -45,16 +45,21 @@ from sageflex.viz import plot_training_curves
 
 run = Path("runs/<run-id>")
 training = [
-    record["metrics"]
+    record
     for line in (run / "metrics.jsonl").read_text().splitlines()
     if (record := json.loads(line))["kind"] == "train"
 ]
 history = {
-    name: np.asarray([metrics[name] for metrics in training])
-    for name in training[0]
+    name: np.asarray([record["metrics"][name] for record in training])
+    for name in training[0]["metrics"]
 }
-plot_training_curves(history, run / "training_curves.png")
+update_steps = [record["step"] for record in training]
+plot_training_curves(history, run / "training_curves.png", update_steps=update_steps)
 ```
+
+Keep the recorded `step` values: one metric record may summarize several
+updates. Without `update_steps`, the figure labels its x-axis as the metric
+record index instead of implying a training-update count.
 
 For **validation-selected** runs that have also been evaluated on test data,
 `from sageflex.viz import plot_run_costs; plot_run_costs(run)` adds checkpoint

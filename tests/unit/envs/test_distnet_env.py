@@ -6,6 +6,7 @@ observation shapes, and info dict contents.
 """
 
 from dataclasses import replace
+from unittest.mock import patch
 
 import jax
 import jax.numpy as jnp
@@ -22,7 +23,8 @@ from sageflex.envs.tools.feeder import resolve_capacity_scale
 from sageflex.envs.tools.transition import TelemetryField
 from sageflex.envs.networks.profiles import distribution_profile_requirement
 from sageflex.envs.types import TimeStep
-from sageflex.viz.grid import animate_rollout_grid
+from sageflex.viz.dispatch import plot_dispatch
+from sageflex.viz.grid import animate_rollout_grid, build_network_trace
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
 
 
@@ -652,11 +654,13 @@ def test_two_agent_env_counts():
     assert set(env.agents) == {"home_0", "home_1"}
 
 
+@pytest.mark.parametrize("feeder_base_load_scale", [0.2, 10.0])
 def test_distnet_valid_rollout_plot_and_animation_use_network(
     tmp_path,
     monkeypatch,
+    feeder_base_load_scale,
 ):
-    """Plot and feeder animation consume the explicit distribution network."""
+    """All views distinguish converged physics from failed solver iterates."""
     configs = [
         {
             "agent_name": "home_0",
@@ -667,7 +671,9 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         agent_configs=configs,
         hours=2,
         dt=1.0,
-        environment_parameters=_params(),
+        environment_parameters=EnvironmentParameters(
+            capacity_scale=1.0, feeder_base_load_scale=feeder_base_load_scale,
+        ),
         episode_provider=_provider_for(configs, episode_length=2),
     )
 
@@ -682,15 +688,63 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         episode_index=0,
         include_grid_telemetry=True,
     )
+    converged = feeder_base_load_scale == 0.2
+    assert np.all(rollout.telemetry["network_solver_converged"] == converged)
+    trace = build_network_trace(env, rollout)
+    if not converged:
+        assert np.isfinite(rollout.telemetry["distribution_bus_voltage_pu"]).all()
+        assert np.isnan(trace.bus_voltages).all()
+        assert np.isnan(trace.line_currents).all()
     output_path = tmp_path / "distnet-rollout.png"
     monkeypatch.setattr("matplotlib.pyplot.show", lambda: None)
     plot_rollout(env, rollout, save_path=output_path)
+    figure = plt.gcf()
+    if not converged:
+        assert any("did not converge" in text.get_text() for text in figure.texts)
+        phase_axes = [axis for axis in figure.axes if axis.get_ylabel().startswith("Phase")]
+        assert len(phase_axes) == 3
+        for axis in phase_axes:
+            voltage_range = next(line for line in axis.lines if line.get_marker() == "o")
+            assert np.isnan(voltage_range.get_ydata()).all()
+    plt.close(figure)
+
+    recorded_power = rollout.telemetry["substation_power_kW"].copy()
+    with patch("sageflex.viz.dispatch.plt.close", wraps=plt.close) as close:
+        plot_dispatch(
+            env, rollout, save_path=tmp_path / "dispatch.png", title="IEEE13 dispatch",
+        )
+    dispatch_figure = close.call_args.args[0]
+    power_curves = {
+        curve.get_label(): curve.get_data().values
+        for curve in dispatch_figure.axes[0].patches
+    }
+    for label in ("grid import", "network demand and losses"):
+        assert np.all(np.isfinite(power_curves[label]) == converged)
+    for curve in dispatch_figure.axes[0].patches:
+        # A missing measurement or episode boundary must not look like a
+        # physical jump down to zero caused by a histogram's closing baseline.
+        assert curve.get_data().baseline is None
+    np.testing.assert_array_equal(rollout.telemetry["substation_power_kW"], recorded_power)
+    if not converged:
+        assert any("did not converge" in text.get_text() for text in dispatch_figure.texts)
+    voltage_axis = next(
+        axis for axis in dispatch_figure.axes
+        if axis.get_title() == "Distribution voltage (all phases)"
+    )
+    # A surviving point next to a failed solve must not disappear as a line
+    # segment of length zero, even when the full episode has multiple steps.
+    for line in voltage_axis.lines[:2]:
+        assert line.get_marker() == "o"
+
     animation = animate_rollout_grid(
         env,
         rollout,
+        save_path=tmp_path / "distnet-rollout.gif",
         show=False,
     )
     animation._func(0)
+    if not converged:
+        assert any("did not converge" in text.get_text() for text in animation._fig.texts)
     animation._draw_was_started = True
     plt.close(animation._fig)
 

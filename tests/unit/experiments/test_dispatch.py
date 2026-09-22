@@ -1,22 +1,61 @@
 """Focused selected-policy dispatch replay and plotting check."""
 
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
 import jax
+import jax.numpy as jnp
 import matplotlib.pyplot as plt
 import numpy as np
+import pytest
 
 from sageflex.experiments.dispatch import _replayed_economic_cost
 from sageflex.experiments.evaluator import evaluate_policy
 from sageflex.experiments.runtime import build_experiment
 from sageflex.utils.config_loader import load_config
 from sageflex.viz.dispatch import plot_dispatch
-from sageflex.viz.rollouts import collect_policy_rollout
+from sageflex.viz.rollouts import collect_policy_rollout, collect_rollout
 
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG = ROOT / "conf" / "hems" / "ippo_smoke_2node.py"
+
+
+@pytest.mark.parametrize("battery_count", [1, 9])
+def test_dispatch_shows_unclipped_soc_for_individuals_and_populations(
+    tmp_path, battery_count,
+):
+    config = replace(load_config(CONFIG), action_type="continuous", profile_assignments=dict(
+        assignment=dict(agents="shared", devices={}, network={}), assignment_seed=42,
+    ), agent_configs=[dict(
+        agent_name="home",
+        devices=[dict(
+            type="battery", device_name=f"battery_{index}",
+            capacity=1.0, max_power=8.0, end_soc_target=0.5,
+            device_safe_clipping=False,
+        ) for index in range(battery_count)],
+    )])
+    controls = jnp.asarray([1.0, -1.0, -1.0, 1.0], dtype=jnp.float32)
+
+    def actions(time_step, state, key):
+        return {"home": jnp.full((battery_count,), controls[state.t])}, key
+
+    with build_experiment(config, purpose="evaluation") as runtime:
+        env = runtime.environment
+        rollout = collect_rollout(env, actions, jax.random.PRNGKey(7))
+        soc_percent = 100.0 * rollout.telemetry["soc_kWh"]
+        assert soc_percent.min() < 0.0 < 100.0 < soc_percent.max()
+
+        with patch("sageflex.viz.dispatch.plt.close", wraps=plt.close) as close:
+            plot_dispatch(env, rollout, save_path=tmp_path / "dispatch.png", title="Unclipped SOC")
+
+    axis = next(ax for ax in close.call_args.args[0].axes if ax.get_ylabel() == "SOC (%)")
+    lower, upper = axis.get_ylim()
+    assert lower < soc_percent.min()
+    assert upper > soc_percent.max()
+    limits = [line.get_ydata()[0] for line in axis.lines if line.get_linestyle() == "--"]
+    assert limits == [0.0, 100.0]
 
 
 def test_dispatch_replays_a_later_evaluation_episode_and_plots(

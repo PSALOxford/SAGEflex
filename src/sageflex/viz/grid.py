@@ -48,7 +48,8 @@ class RolloutNetworkTrace:
 
     Device load and voltage arrays are float32 ``(D, T)``. Bus voltage and
     line-current arrays are float32 ``(T, B)`` and ``(T, L, 3)`` respectively;
-    the remaining arrays are float32 ``(T,)``.
+    the remaining arrays are float32 ``(T,)``. Failed feeder solves have NaN
+    voltage/current entries; device loads and original telemetry are retained.
     """
 
     device_net_loads: np.ndarray
@@ -299,11 +300,17 @@ def build_network_trace(
     env,
     rollout: RolloutTrace,
 ) -> RolloutNetworkTrace:
-    """Build display arrays from measurements captured by the original solve."""
+    """Build display arrays, masking failed solves without altering telemetry."""
     network = _distribution_network(env)
     network = network.feeder
     device_net_loads = _compute_device_net_loads(env, rollout)
     telemetry = rollout.telemetry
+    converged = np.asarray(
+        telemetry.get(
+            "distribution_power_flow_converged", telemetry["network_solver_converged"],
+        ),
+        dtype=bool,
+    )
     bus_voltage_pu = np.asarray(
         telemetry["distribution_bus_voltage_pu"], dtype=np.float32
     )
@@ -351,12 +358,12 @@ def build_network_trace(
     )
     return RolloutNetworkTrace(
         device_net_loads=device_net_loads,
-        bus_voltages=bus_voltages,
-        phase_voltage_min=phase_voltage_span[:, 0],
-        phase_voltage_max=phase_voltage_span[:, 1],
-        device_voltages=device_voltages,
-        line_currents=line_current_A,
-        max_line_current=max_line_current,
+        bus_voltages=np.where(converged[:, None], bus_voltages, np.nan),
+        phase_voltage_min=np.where(converged, phase_voltage_span[:, 0], np.nan),
+        phase_voltage_max=np.where(converged, phase_voltage_span[:, 1], np.nan),
+        device_voltages=np.where(converged[None, :], device_voltages, np.nan),
+        line_currents=np.where(converged[:, None, None], line_current_A, np.nan),
+        max_line_current=np.where(converged, max_line_current, np.nan),
     )
 
 
@@ -470,11 +477,8 @@ def animate_rollout_grid(
         dtype=np.float32,
     )
     line_loading_ratios = line_current_by_line / line_current_limits[None, :]
-    line_ratio_max = (
-        float(max(1.0, np.nanmax(line_loading_ratios)))
-        if line_loading_ratios.size
-        else 1.0
-    )
+    valid_line_ratios = line_loading_ratios[np.isfinite(line_loading_ratios)]
+    line_ratio_max = float(valid_line_ratios.max(initial=1.0))
     max_line_loading_ratio = (
         np.max(line_loading_ratios, axis=1).astype(np.float32)
         if line_loading_ratios.size
@@ -482,18 +486,13 @@ def animate_rollout_grid(
     )
     interval = int(interval if interval is not None else max(1, int(round(1000 / max(fps, 1)))))
 
-    voltage_min = float(
-        min(
-            np.nanmin(trace.bus_voltages),
-            network.v_min,
-        )
-    )
-    voltage_max = float(
-        max(
-            np.nanmax(trace.bus_voltages),
-            network.v_max,
-        )
-    )
+    # With no valid solves, only the color scale uses the configured limits.
+    # Failed bus/line values stay masked and are rendered in neutral gray.
+    valid_voltages = trace.bus_voltages[np.isfinite(trace.bus_voltages)]
+    voltage_min = float(valid_voltages.min(initial=network.v_min))
+    voltage_max = float(valid_voltages.max(initial=network.v_max))
+    bus_cmap = plt.get_cmap("coolwarm").with_extremes(bad="#cbd5e1")
+    line_cmap = plt.get_cmap("RdYlGn_r").with_extremes(bad="#9ca3af")
     power_abs_max = float(
         max(
             np.max(np.abs(trace.device_net_loads)) if trace.device_net_loads.size else 1.0,
@@ -520,7 +519,7 @@ def animate_rollout_grid(
         display_line_segments,
         linewidths=2.5,
         alpha=0.95,
-        cmap="RdYlGn_r",
+        cmap=line_cmap,
         norm=line_norm,
         zorder=1,
     )
@@ -559,7 +558,8 @@ def animate_rollout_grid(
         bus_positions[other_bus_mask, 0],
         bus_positions[other_bus_mask, 1],
         c=trace.bus_voltages[0, other_bus_mask],
-        cmap="coolwarm",
+        cmap=bus_cmap,
+        plotnonfinite=True,
         norm=bus_norm,
         s=140,
         marker="o",
@@ -571,7 +571,8 @@ def animate_rollout_grid(
         bus_positions[slack_bus_mask, 0],
         bus_positions[slack_bus_mask, 1],
         c=trace.bus_voltages[0, slack_bus_mask],
-        cmap="coolwarm",
+        cmap=bus_cmap,
+        plotnonfinite=True,
         norm=bus_norm,
         s=240,
         marker="*",
@@ -667,23 +668,39 @@ def animate_rollout_grid(
         alpha=0.5,
         label="Bus voltage span",
     )
+    valid_voltage_steps = np.flatnonzero(np.isfinite(bus_voltage_min))
+    if valid_voltage_steps.size == 1:
+        sample_index = int(valid_voltage_steps[0])
+        ax_voltage.plot(
+            [timesteps[sample_index]] * 2,
+            [bus_voltage_min[sample_index], bus_voltage_max[sample_index]],
+            "o-", color="#93c5fd", markersize=3,
+        )
     ax_voltage.axhline(network.v_min, color="#dc2626", linestyle="--", linewidth=1.0)
     ax_voltage.axhline(network.v_max, color="#dc2626", linestyle="--", linewidth=1.0)
     voltage_marker = ax_voltage.axvline(0, color="#0f172a", linewidth=1.2)
     ax_voltage.set_title("Voltage Envelope")
     ax_voltage.set_xlabel("Time step")
     ax_voltage.set_ylabel("Voltage (p.u.)")
+    ax_voltage.set_xlim(-0.5, len(timesteps) - 0.5)
     ax_voltage.grid(True, alpha=0.25)
     ax_voltage.legend(loc="lower right")
 
-    substation_hist = np.asarray(
-        rollout.telemetry["substation_power_kW"], dtype=np.float32
-    ).reshape(-1)
+    network_converged = np.asarray(
+        rollout.telemetry["network_solver_converged"], dtype=bool,
+    )
+    substation_hist = np.where(
+        network_converged,
+        np.asarray(rollout.telemetry["substation_power_kW"], dtype=np.float32).reshape(-1),
+        np.nan,
+    )
     ax_power.plot(
         timesteps,
         substation_hist,
         color="#2563eb",
         linewidth=1.7,
+        marker="o" if np.count_nonzero(network_converged) == 1 else None,
+        markersize=3,
         label="Substation power",
     )
     ax_power.plot(
@@ -691,12 +708,15 @@ def animate_rollout_grid(
         trace.max_line_current,
         color="#f97316",
         linewidth=1.4,
+        marker="o" if valid_voltage_steps.size == 1 else None,
+        markersize=3,
         label="Max line current",
     )
     power_marker = ax_power.axvline(0, color="#0f172a", linewidth=1.2)
     ax_power.set_title("Global Network Load")
     ax_power.set_xlabel("Time step")
     ax_power.set_ylabel("kW / A")
+    ax_power.set_xlim(-0.5, len(timesteps) - 0.5)
     ax_power.grid(True, alpha=0.25)
     ax_power.legend(loc="upper right")
 
@@ -763,13 +783,18 @@ def animate_rollout_grid(
         title_text.set_text(
             f"Data Day {rollout.episode_index} | Step {frame_index + 1}/{len(timesteps)}"
         )
-        metrics_text.set_text(
-            "Bus V range "
-            f"[{bus_voltage_min[frame_index]:.3f}, {bus_voltage_max[frame_index]:.3f}] p.u. | "
-            f"Substation {substation_hist[frame_index]:.2f} kW | "
-            f"Max line current {trace.max_line_current[frame_index]:.2f} A | "
-            f"Max loading {max_line_loading_ratio[frame_index]:.2f}x"
-        )
+        if network_converged[frame_index]:
+            metrics_text.set_text(
+                "Bus V range "
+                f"[{bus_voltage_min[frame_index]:.3f}, {bus_voltage_max[frame_index]:.3f}] p.u. | "
+                f"Substation {substation_hist[frame_index]:.2f} kW | "
+                f"Max line current {trace.max_line_current[frame_index]:.2f} A | "
+                f"Max loading {max_line_loading_ratio[frame_index]:.2f}x"
+            )
+            metrics_text.set_color("#334155")
+        else:
+            metrics_text.set_text("Power flow did not converge; failed network values omitted.")
+            metrics_text.set_color("#b91c1c")
         artists = [
             other_bus_scatter,
             slack_bus_scatter,

@@ -122,6 +122,9 @@ For a quick smoke check, limit the number of test episodes per seed:
 sageflex evaluate runs/<run> --max-episodes 2
 ```
 
+In both modes this is an upper limit: a shorter test split is evaluated once,
+in chronological order, without repeating episodes to reach the requested count.
+
 This changes the report population and its `evaluation_id`; it is not a
 substitute for the declared full evaluation protocol in a published result.
 
@@ -230,8 +233,12 @@ population). Inspect that dot against the terminal target: a step plot's final
 vertical segment can otherwise make the terminal deficit hard to see.
 
 When network telemetry is available, the figure also shows distribution voltage
-envelopes and transmission voltage/line flow with their configured limits.
-Non-converged network values are not drawn as valid operating points. Network
+envelopes and transmission voltage/line flow with the actual network's limits,
+including when a network is injected directly. Feeders with different voltage
+bands show their own color-matched limits; no common voltage envelope is drawn.
+Non-converged network values are omitted and labelled, including grid import
+and network losses when the distribution solve fails. A transmission-only
+failure does not hide valid distribution measurements. Network
 rating lines are not arbitrary custom research constraints: a custom ±5 kW
 reward/constraint does not change a physical +10/-8 kW network rating.
 Panels with up to eight traces show individuals. Larger groups show their
@@ -254,6 +261,12 @@ per-step telemetry remains opt-in and is not added to training rollouts,
 `metrics.jsonl`, or evaluation JSON reports. Plotting does not write tracking
 metrics or contact W&B.
 
+The grouped `plot_rollout` and `animate_rollout_grid` views also mark failed
+solves explicitly; the animation shows affected buses and lines in gray.
+Display arrays omit failed measurements, but `RolloutTrace.telemetry` retains
+the original solver outputs for diagnosis. Transmission and distribution use
+their respective convergence flags.
+
 ## Chronological state carry
 
 Use chronological carry only when the dataset split is a real adjacent time
@@ -269,6 +282,12 @@ Before carrying state, SAGEflex proves for every adjacent pair that:
 - `manifest_step` is unchanged;
 - `independent_segment_id` is unchanged (`None` denotes a continuous source);
 - `next.timeline_start == previous.timeline_end + manifest_step`.
+
+The previous rollout must also have completed its full episode window. Early
+termination leaves unsimulated time, so carrying into the next episode raises
+an error rather than silently skipping that time or resetting the state. A
+final partial episode can still be reported; `independent` evaluation does not
+carry state across this boundary.
 
 Any source-block gap, split wraparound, timestamp gap, changed manifest step,
 or declared independent-segment crossing raises an error. Consecutive integer

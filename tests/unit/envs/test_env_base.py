@@ -1075,23 +1075,33 @@ def test_reset_from_state_rejects_values_outside_numeric_contract(
         )
 
 
+@pytest.mark.parametrize("battery_only_catalog", [False, True])
 def test_hems_valid_rollout_plot_uses_copper_plate_network(
     tmp_path,
     monkeypatch,
+    battery_only_catalog,
 ):
-    """A real HEMS rollout must plot without the removed ``env.network``."""
+    """Plot configured devices without requiring telemetry for unused types."""
+    class BatteryOnlyHEMS(HEMS):
+        device_specs = tuple(
+            spec for spec in DEVICE_SPECS if spec.type_name == "battery"
+        )
+
+    environment = BatteryOnlyHEMS if battery_only_catalog else HEMS
     configs = [
         {
             "agent_name": "home_0",
             "devices": [_battery_cfg(device_name="battery_main")],
         }
     ]
-    env = HEMS(
+    env = environment(
         agent_configs=configs,
         hours=2,
         dt=1.0,
         environment_parameters=_params(),
-        episode_provider=_provider_for(configs, episode_length=2),
+        episode_provider=_provider_for(
+            configs, episode_length=2, device_specs=environment.device_specs,
+        ),
     )
 
     def zero_action(time_step, state, key):
@@ -1631,6 +1641,63 @@ def test_rollout_jit_and_eager_paths_are_numerically_equivalent():
         compiled.telemetry,
         eager.telemetry,
     )
+
+
+@pytest.mark.parametrize("jit", (False, True))
+@pytest.mark.parametrize("explicit_state", (False, True))
+def test_rollout_uses_the_environments_public_reset(jit, explicit_state):
+    class ResetHEMS(HEMS):
+        def initial_user_state(self, key, state):
+            return {"initial_condition": jax.random.uniform(key, dtype=jnp.float32)}
+
+        def reset(self, key, episode_step):
+            return super().reset(jax.random.fold_in(key, 7), episode_step)
+
+        def reset_from_state(self, key, episode_step, init_state_arrays):
+            return super().reset_from_state(
+                jax.random.fold_in(key, 17), episode_step, init_state_arrays,
+            )
+
+    configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
+    env = ResetHEMS(
+        agent_configs=configs, dt=1.0, environment_parameters=_params(),
+        episode_provider=_provider_for(configs),
+    )
+    rollout_key = jax.random.PRNGKey(13)
+    step_key, reset_key = jax.random.split(rollout_key)
+    episode_step = _episode_step(env.episode_provider, 0)
+    state, time_step = env.reset(reset_key, episode_step)
+    initial_arrays = None
+    if explicit_state:
+        initial_arrays = tuple(
+            np.asarray(getattr(state, field), dtype=np.float32)
+            for field in env.physical_state_fields
+        )
+        state, time_step = env.reset_from_state(reset_key, episode_step, initial_arrays)
+
+    def constant_actions(_time_step, _state, key):
+        return {"home_0": jnp.asarray([0.25], dtype=jnp.float32)}, key
+
+    actions, step_key = constant_actions(time_step, state, step_key)
+    _, environment_key = jax.random.split(step_key)
+    expected_state, expected_step, expected_telemetry = env.step_with_telemetry(
+        environment_key, state, actions, _episode_step(env.episode_provider, 1),
+    )
+    rollout = collect_rollout(
+        env, constant_actions, rollout_key, num_steps=1,
+        init_state_arrays=initial_arrays, jit=jit,
+    )
+    for actual_tree, expected_tree in (
+        (rollout.states, expected_state),
+        (rollout.time_steps, expected_step),
+        (rollout.telemetry, expected_telemetry),
+    ):
+        jax.tree.map(
+            lambda actual, expected: np.testing.assert_allclose(
+                actual[0], expected, rtol=1e-6, atol=1e-6,
+            ),
+            actual_tree, expected_tree,
+        )
 
 
 def test_rollout_rejects_invalid_step_and_episode_selection():
