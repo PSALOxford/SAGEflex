@@ -175,6 +175,16 @@ conf/myenv/
 └── mappo.py                 # optional; reuses the same env.py
 ```
 
+Ordinary local imports work at module scope or inside methods, for example
+`from local_network import MyNetwork` inside `build_network()`. Each config load
+retains its own local modules, so two projects can use the same filenames without
+sharing their module objects. Packages and relative imports work too. These
+static dependencies are captured with the run even when imported only later.
+
+For portable runs, use ordinary `import` statements rather than dynamically
+constructing module names for `importlib.import_module`. See
+{doc}`architecture/adr/019-project-local-import-lifetime` for the import boundary.
+
 ```python
 # conf/myenv/env.py
 from sageflex.envs import HEMS
@@ -669,12 +679,16 @@ Import/export prices are agent-level signals and are applied once after this
 aggregation. Local degradation, comfort, and generator costs are then added.
 
 Passive devices have no actions and do not add policy-observation rows. The
-standard net-demand observation reads only the built-in demand and solar schema
-leaves from `state.profile_values` and aggregates their exact target rows by
-owner. A custom passive type still contributes to meter accounting and the
-network through its device-step result, but it is not automatically included
-in that observation feature. Override `observe` when agents must observe its
-power or state.
+standard net-demand observation aggregates the device signals declared by
+`ProfileTelemetry.net_demand_sign`: `+1` for consumption, `-1` for generation,
+and `0` to exclude a signal. Built-in demand and solar already declare these
+signs. A custom type can opt in by naming its profile signal, whose values after
+target scaling must be in kW. The provider uses the same signal/sign metadata
+for train-only normalization and cached numerical bounds.
+
+Without this declaration, a custom passive type still contributes to meter
+accounting and the network through its device-step result, but not to this
+observation feature. Override `observe` for other custom power/state features.
 
 ## Add a device type
 

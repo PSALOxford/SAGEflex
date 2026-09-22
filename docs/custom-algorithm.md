@@ -154,6 +154,13 @@ use JAX operations for `build_policy`, and serialize that subset for
 `export_policy`. Full optimizer/replay state belongs in `serialize_state` for
 resumable checkpoints, not in validation policies.
 
+For a learner state with one top-level `rng` field, use
+`serialize_learner_state` and `restore_learner_state` from
+`sageflex.algorithms.tools`. They preserve both legacy `PRNGKey` arrays and
+typed `jax.random.key` values, including the PRNG implementation. Plain Flax
+serialization cannot encode typed keys; other RNG layouts need their own
+explicit serializer.
+
 ## 2. Implement the inference-only `Policy`
 
 Evaluation receives a `Policy`, never a trainer or optimizer state. A
@@ -362,6 +369,12 @@ The config loader reads `config["algorithm"].config_class`; training calls its
 under the run bundle's `local_source/` directory and participates in source
 identity. Resume and evaluation therefore reconstruct the same definition.
 
+Sibling project modules can be imported at module scope or later inside
+`build_learner`, `load_policy`, or JAX-traced methods. Each config retains its own
+local module cache; ordinary static imports are captured with the run. For
+portable artifacts, avoid dynamically constructed import names. See
+{doc}`architecture/adr/019-project-local-import-lifetime`.
+
 There is no decorator, mutable registry, directory scan, or entry-point
 discovery. A maintained built-in exports its definition from its own algorithm
 module; a project-local algorithm follows the same rule.
@@ -456,6 +469,11 @@ and checkpoint/policy format versions. Imported project-local modules are copied
 into `local_source/`, including modules in Git-ignored `projects/`. Saved runs
 reconstruct those captured files rather than your subsequently edited working
 copies; the SAGEflex package must still be source-compatible.
+
+Keep local Python modules beside or below the config and use ordinary imports.
+Capture does not make arbitrary file reads or nested `load_config` calls using
+computed paths portable. In particular, a saved `config.py` has a new location:
+do not rely on the original `__file__` parent-directory layout.
 
 ## 6. Test the real boundaries
 

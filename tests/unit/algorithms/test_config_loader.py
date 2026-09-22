@@ -1,7 +1,12 @@
 import textwrap
 from pathlib import Path
+import os
+import py_compile
 import sys
+from types import ModuleType
 
+import jax
+import jax.numpy as jnp
 import pytest
 
 from sageflex.utils.config_loader import (
@@ -158,42 +163,151 @@ def test_load_raw_config_returns_config_dict(tmp_path):
     assert raw["seed"] == 7
 
 
-def test_load_config_selects_one_config_local_environment_file(tmp_path):
-    environment_module = tmp_path / "my_environment.py"
-    environment_module.write_text(
-        textwrap.dedent(
-            """
-            from sageflex.envs import HEMS
-
-
-            class MyEnvironment(HEMS):
-                pass
-            """
-        )
+def test_load_config_can_import_a_sibling_named_cfg(tmp_path, monkeypatch):
+    config_source = _write_config_dict(tmp_path, _valid_raw_config()).read_text()
+    (tmp_path / "cfg.py").write_text("HIDDEN_DIM = 8\n")
+    experiment = tmp_path / "experiment.py"
+    experiment.write_text(
+        config_source
+        + "\nfrom cfg import HIDDEN_DIM\n"
+        "class ResearchHEMS(HEMS):\n"
+        "    @staticmethod\n"
+        "    def hidden_dim():\n"
+        "        from cfg import HIDDEN_DIM\n"
+        "        return HIDDEN_DIM\n"
+        "config['hidden_dim'] = HIDDEN_DIM\n"
+        "config['environment'] = ResearchHEMS\n"
     )
+    foreign = ModuleType("cfg")
+    foreign.HIDDEN_DIM = 100
+    monkeypatch.setitem(sys.modules, "cfg", foreign)
+
+    config = load_config(experiment)
+
+    assert config.hidden_dim == config.environment.hidden_dim() == 8
+    assert sys.modules["cfg"] is foreign
+
+
+def test_load_config_ignores_stale_bytecode_for_config_and_sibling(tmp_path):
+    raw = _valid_raw_config()
+    raw["learning_rate"] = 0.001
+    config_path = _write_config_dict(tmp_path, raw)
+    config_path.write_text(
+        config_path.read_text() + "\nfrom hyperparameters import HIDDEN_DIM\n"
+        "config['hidden_dim'] = HIDDEN_DIM\n",
+    )
+    parameters_path = tmp_path / "hyperparameters.py"
+    parameters_path.write_text("HIDDEN_DIM = 8\n")
+    for path, old, new in (
+        (config_path, "0.001", "0.002"),
+        (parameters_path, "8", "9"),
+    ):
+        source = path.read_text()
+        # Timestamp pycs compare only whole seconds and source length.
+        os.utime(path, (1_700_000_000.1, 1_700_000_000.1))
+        py_compile.compile(
+            str(path), doraise=True,
+            invalidation_mode=py_compile.PycInvalidationMode.TIMESTAMP,
+        )
+        path.write_text(source.replace(old, new))
+        os.utime(path, (1_700_000_000.9, 1_700_000_000.9))
+
+    config = load_config(config_path)
+    assert config.learning_rate == 0.002
+    assert config.hidden_dim == 9
+
+
+def test_load_config_selects_one_config_local_environment_file(tmp_path, monkeypatch):
+    """Deferred imports retain their project, including while JAX traces a hook."""
+    previous_package = ModuleType("local_components")
+    foreign_component = ModuleType("local_components.foreign_only")
+    foreign_component.power = 100.0
+    monkeypatch.setitem(sys.modules, "local_components", previous_package)
+    monkeypatch.setitem(sys.modules, "local_components.foreign_only", foreign_component)
+    previous_path = sys.path[:]
+    previous_finders = sys.meta_path[:]
     raw = _valid_raw_config()
     raw.pop("environment")
     raw.pop("algorithm")
-    config_path = _write_config(
-        tmp_path,
-        f"""
-        from sageflex.algorithms.ippo import IPPO_DEFINITION
-        from my_environment import MyEnvironment
+    configurations = []
+    for name, rating in (("first", 2.0), ("second", 5.0)):
+        project = tmp_path / name
+        components = project / "local_components"
+        components.mkdir(parents=True)
+        (components / "__init__.py").write_text("from . import network\n")
+        (components / "network.py").write_text(textwrap.dedent(f"""
+            from __future__ import annotations
+            from dataclasses import dataclass
+            from . import limits
 
-        config = {raw!r}
-        config["algorithm"] = IPPO_DEFINITION
-        config["environment"] = MyEnvironment
-        """,
-    )
+            @dataclass(frozen=True)
+            class Rating:
+                power: float = {rating}
 
-    config = load_config(str(config_path))
-    document = resolved_config_document(config)
+            def response(command):
+                return command * limits.power()
+            """))
+        # The package cycle must use Python's existing in-progress module.
+        (components / "limits.py").write_text(
+            "from . import network\n"
+            "def power():\n    return network.Rating().power\n"
+        )
+        (components / "broken.py").write_text(
+            "from . import broken_dependency\n"
+            "raise RuntimeError('deliberate component import failure')\n"
+        )
+        (components / "broken_dependency.py").write_text("from . import broken\n")
+        (project / "my_environment.py").write_text(textwrap.dedent("""
+            from sageflex.envs import HEMS
 
-    assert config.environment.__name__ == "MyEnvironment"
-    assert document["environment"] == {
-        "callable": "my_environment:MyEnvironment"
-    }
-    assert "my_environment" not in sys.modules
+            class MyEnvironment(HEMS):
+                @staticmethod
+                def response(command):
+                    import local_components.network
+                    return local_components.network.response(command)
+
+                @staticmethod
+                def broken_component():
+                    from local_components import broken
+                    return broken
+
+                @staticmethod
+                def missing_component():
+                    from local_components import foreign_only
+                    return foreign_only.power
+            """))
+        config_path = _write_config(project, f"""
+            from sageflex.algorithms.ippo import IPPO_DEFINITION
+            from my_environment import MyEnvironment
+
+            config = {raw!r}
+            config["algorithm"] = IPPO_DEFINITION
+            config["environment"] = MyEnvironment
+            """)
+        configurations.append(load_config(config_path))
+
+    # Both objects remain usable after loading another same-named project.
+    for config, rating in zip(configurations, (2.0, 5.0), strict=True):
+        # The package's first import happens during tracing, not an eager warm-up.
+        compiled = jax.jit(config.environment.response)
+        assert float(compiled(jnp.float32(4.0))) == 4.0 * rating
+        assert config.environment.response(3.0) == 3.0 * rating
+        assert resolved_config_document(config)["environment"] == {
+            "callable": "my_environment:MyEnvironment"
+        }
+        for _ in range(2):
+            with pytest.raises(RuntimeError, match="deliberate component import failure"):
+                config.environment.broken_component()
+        with pytest.raises(ImportError, match="foreign_only"):
+            config.environment.missing_component()
+        assert sys.modules["local_components"] is previous_package
+        assert sys.modules["local_components.foreign_only"] is foreign_component
+        assert "my_environment" not in sys.modules
+        assert "local_components.network" not in sys.modules
+        assert sys.path == previous_path
+        assert sys.meta_path == previous_finders
+
+    assert configurations[0].environment.response(1.0) == 2.0
 
 
 def test_load_raw_config_nonexistent_path_raises(tmp_path):
@@ -340,6 +454,22 @@ def test_validation_selection_accepts_multiple_unique_seeds():
     assert config.validation_seeds == (3, 7, 11)
 
 
+@pytest.mark.parametrize("seed_field", ("seed", "evaluation_seed"))
+def test_load_config_rejects_jax_seed_aliasing_but_keeps_numpy_seed_domain(
+    tmp_path, seed_field,
+):
+    raw = _valid_raw_config()
+    raw["training_episode_order_seed"] = 2**64
+    for seed in (0, 2**32 - 1):
+        raw[seed_field] = seed
+        config = load_config(_write_config_dict(tmp_path, raw))
+        assert getattr(config, seed_field) == seed
+        assert config.training_episode_order_seed == 2**64
+    raw[seed_field] = 2**32
+    with pytest.raises(ValueError, match=rf"{seed_field}.*uint32"):
+        load_config(_write_config_dict(tmp_path, raw))
+
+
 @pytest.mark.parametrize("validation_seeds", [(3, 3), [3, 7], (-1,)])
 def test_validation_selection_rejects_invalid_seeds(validation_seeds):
     raw = _valid_raw_config()
@@ -439,33 +569,58 @@ def test_load_config_dispatches_to_ippo(tmp_path):
     assert config.config_source_path == str(cfg.resolve())
 
 
-def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
+def test_load_config_selects_one_project_local_algorithm_entry(tmp_path, verified_profile_data):
+    from dataclasses import asdict
+
+    from sageflex.algorithms.api import build_environment_metadata
+    from sageflex.data.providers import GrainEpisodeProvider
+    from sageflex.envs.device_catalog import build_profile_requirements
+    from sageflex.envs.tools.construction import build_environment
+
+    (tmp_path / "algorithm_defaults.py").write_text("TRAINING_UPDATES = 3\n")
+    (tmp_path / "algorithm_implementation.py").write_text(textwrap.dedent("""
+        from dataclasses import replace
+        from sageflex.algorithms.ippo import IPPO_DEFINITION
+
+        def build(config, env):
+            return IPPO_DEFINITION.build_learner(config, env)
+
+        def load_policy(artifact, metadata):
+            return IPPO_DEFINITION.load_policy(replace(artifact, algorithm="ippo"), metadata)
+
+        def decode_policy_config(type_name, fields):
+            return IPPO_DEFINITION.decode_policy_config(type_name, fields)
+        """))
     algorithm_module = tmp_path / "project_algorithm.py"
     algorithm_module.write_text(
         textwrap.dedent(
             """
+            from __future__ import annotations
             from dataclasses import dataclass
 
-            from sageflex.algorithms import (
-                AlgorithmDefinition,
-                BaseTrainingConfig,
-            )
+            from sageflex.algorithms import AlgorithmDefinition
+            from sageflex.algorithms.ippo import TrainingConfig
 
             ALGORITHM_NAME = "project_actor_critic"
 
             @dataclass(frozen=True)
-            class ProjectConfig(BaseTrainingConfig):
-                total_updates: int = 1
-                steps_per_environment_per_update: int = 4
+            class ProjectConfig(TrainingConfig):
+                def __post_init__(self):
+                    super().__post_init__()
+                    from algorithm_defaults import TRAINING_UPDATES
+                    object.__setattr__(self, "training_updates", TRAINING_UPDATES)
 
             def build(config, env):
-                raise NotImplementedError
+                from algorithm_implementation import build
+                return build(config, env)
 
             def load_policy(artifact, metadata):
-                raise NotImplementedError
+                from algorithm_implementation import load_policy
+                return load_policy(artifact, metadata)
 
             def decode_policy_config(type_name, fields):
-                raise NotImplementedError
+                from algorithm_implementation import decode_policy_config
+                return decode_policy_config(type_name, fields)
 
             DEFINITION = AlgorithmDefinition(
                 name=ALGORITHM_NAME,
@@ -481,8 +636,8 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
     )
     raw = _valid_raw_config()
     raw.pop("algorithm")
-    raw.pop("steps_per_environment_per_update", None)
     raw.pop("environment")
+    raw["hidden_dim"] = 4
     config_path = _write_config(
         tmp_path,
         "from project_algorithm import DEFINITION\n"
@@ -497,7 +652,40 @@ def test_load_config_selects_one_project_local_algorithm_entry(tmp_path):
     assert type(config).__name__ == "ProjectConfig"
     assert config.algorithm.name == "project_actor_critic"
     assert config.algorithm_name == "project_actor_critic"
+    assert config.training_updates == 3
+    with GrainEpisodeProvider(
+        agent_configs=config.agent_configs,
+        profile_requirements=build_profile_requirements(config.agent_configs),
+        profile_assignments={"path": verified_profile_data, **config.profile_assignments},
+        episode_length=config.episode_length,
+        num_parallel_envs=1,
+        test_fraction=0.0,
+    ) as provider:
+        env = build_environment(config, data_split="train", episode_provider=provider)
+        learner = config.algorithm.build_learner(config, env)
+        state = learner.initialize(jax.random.key(0))
+        metadata = build_environment_metadata(env)
+        artifact = learner.export_policy(state, metadata)
+        policy_config = artifact.policy_config
+        decoded = config.algorithm.decode_policy_config(
+            f"{type(policy_config).__module__}:{type(policy_config).__qualname__}",
+            asdict(policy_config),
+        )
+        assert decoded == policy_config
+        loaded = config.algorithm.load_policy(artifact, metadata)
+        _, time_step = env.reset(
+            jax.random.key(1), provider.get_episode(split="train", index=0).step(0),
+        )
+        original_actions, _, _ = learner.build_policy(state).act(
+            (), time_step, jax.random.key(2), deterministic=True,
+        )
+        loaded_actions, _, _ = loaded.act(
+            (), time_step, jax.random.key(2), deterministic=True,
+        )
+        assert jnp.array_equal(loaded_actions["home_0"], original_actions["home_0"])
     assert "project_algorithm" not in sys.modules
+    assert "algorithm_defaults" not in sys.modules
+    assert "algorithm_implementation" not in sys.modules
 
 
 def test_source_path_is_loader_owned_and_not_a_config_field(tmp_path):

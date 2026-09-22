@@ -209,6 +209,9 @@ When a config passes a custom block as `environment_options["network"]`, data se
 verification, sweep preflight, and runtime construction all read that exact
 instance's `profile_requirements`. They do not infer its columns from
 an environment label or require a CLI registration entry.
+Finite NumPy/JAX array fields are preserved in the run's resolved configuration,
+including their shape and dtype. Define the block in the config or an imported
+project-local module so saved-run evaluation can reconstruct it.
 
 ```python
 from sageflex.data import (

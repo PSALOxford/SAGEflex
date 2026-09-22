@@ -2,76 +2,42 @@
 
 from __future__ import annotations
 
-import importlib.util
 from copy import deepcopy
 from dataclasses import fields
 import math
 from os import PathLike
 from pathlib import Path
-import sys
 from typing import Any, TypeVar
 
 from sageflex.algorithms.api import require_algorithm_definition
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.data.profile_manifest import require_data_subpath
 from sageflex.envs.tools.construction import require_environment_class
+from sageflex.utils.local_imports import ProjectImports
 
 ConfigT = TypeVar("ConfigT")
 
 
 def _load_config_source(
     config_path: str,
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], dict[str, str]]:
     path = Path(config_path).resolve()
     local_source = path.parent / "local_source"
     import_root = local_source if local_source.is_dir() else path.parent
-    isolated_modules = _local_source_module_names(import_root)
-    previous_modules = {
-        name: sys.modules.pop(name)
-        for name in isolated_modules
-        if name in sys.modules
-    }
-    previous_dont_write_bytecode = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    sys.path.insert(0, str(import_root))
-    try:
-        spec = importlib.util.spec_from_file_location("cfg", path)
-        if spec is None or spec.loader is None:
-            raise ImportError(
-                f"Could not load config module from {config_path!r}."
-            )
-        config_module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(config_module)
-        if hasattr(config_module, "algorithm_definition"):
-            raise ValueError(
-                "Module-level algorithm_definition was removed. Put the "
-                "AlgorithmDefinition directly in config['algorithm']."
-            )
-        return dict(config_module.config)
-    finally:
-        sys.path.pop(0)
-        sys.dont_write_bytecode = previous_dont_write_bytecode
-        for name in isolated_modules:
-            sys.modules.pop(name, None)
-        sys.modules.update(previous_modules)
+    project = ProjectImports(import_root)
+    config_module = project.load_config(path)
+    if hasattr(config_module, "algorithm_definition"):
+        raise ValueError(
+            "Module-level algorithm_definition was removed. Put the "
+            "AlgorithmDefinition directly in config['algorithm']."
+        )
+    return dict(config_module.config), project.loaded_source_hashes
 
 
 def _load_raw_config(config_path: str) -> dict[str, Any]:
     """Load only the serializable config mapping for tooling and sweeps."""
-    return _load_config_source(config_path)
-
-
-def _local_source_module_names(local_source: Path) -> tuple[str, ...]:
-    """Return captured module names from parents to children for isolation."""
-    names: set[str] = set()
-    for path in local_source.rglob("*.py"):
-        relative = path.relative_to(local_source)
-        parts = relative.parts[:-1]
-        if path.name != "__init__.py":
-            parts = (*parts, path.stem)
-        for length in range(1, len(parts) + 1):
-            names.add(".".join(parts[:length]))
-    return tuple(sorted(names, key=lambda name: (name.count("."), name)))
+    raw_config, _ = _load_config_source(config_path)
+    return raw_config
 
 
 def _populate_dataclass(
@@ -79,11 +45,12 @@ def _populate_dataclass(
     raw_config: dict[str, Any],
     *,
     config_source_path: str | None = None,
+    loaded_source_hashes: dict[str, str] | None = None,
 ) -> ConfigT:
     field_names = {
         field.name
         for field in fields(config_class)
-        if field.init and field.name != "config_source_path"
+        if field.init and field.name not in {"config_source_path", "_loaded_source_hashes"}
     }
     if "episode_length" in raw_config:
         raise ValueError(
@@ -147,6 +114,9 @@ def _populate_dataclass(
     config = config_class(
         **values,
         config_source_path=config_source_path,
+        _loaded_source_hashes=(
+            {} if loaded_source_hashes is None else loaded_source_hashes
+        ),
     )
 
     require_environment_class(config)
@@ -207,6 +177,10 @@ def _populate_dataclass(
         value = getattr(config, name)
         if type(value) is not int or value < 0:
             raise ValueError(f"config.{name} must be a non-negative integer.")
+        # NumPy accepts wider data-order seeds; JAX keys must not change when
+        # a power-flow backend enables x64, or alias a seed with x64 disabled.
+        if name != "training_episode_order_seed" and value > 2**32 - 1:
+            raise ValueError(f"config.{name} must fit in the uint32 range.")
     for name in (
         "updates_per_chunk",
         "checkpoint_interval_chunks",
@@ -313,10 +287,11 @@ def _populate_dataclass(
 
 def load_config(config_path: str | PathLike[str]) -> Any:
     config_source_path = str(Path(config_path).resolve())
-    raw_config = _load_config_source(config_source_path)
+    raw_config, loaded_source_hashes = _load_config_source(config_source_path)
     algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
     return _populate_dataclass(
         algorithm_definition.config_class,
         raw_config,
         config_source_path=config_source_path,
+        loaded_source_hashes=loaded_source_hashes,
     )

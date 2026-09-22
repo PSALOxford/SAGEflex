@@ -27,6 +27,7 @@ contributors; it is not the first-run path.
 ../architecture/adr/016-configurable-sparse-power-flow-solvers
 ../architecture/adr/017-adaptive-converged-root-power-flow
 ../architecture/adr/018-multiple-distribution-feeders
+../architecture/adr/019-project-local-import-lifetime
 ../architecture/adr/template
 ```
 

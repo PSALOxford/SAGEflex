@@ -16,6 +16,18 @@ can still differ across hardware with compatible source.
 
 ## User-audit corrections
 
+Deterministic IPPO/MAPPO inference now passes the unsquashed Gaussian mean
+without an extra `[-1, 1]` clip, matching the policy-command semantics used in
+training. Built-in devices still clip their execution commands. Custom hooks
+that depend on out-of-range commands can therefore produce different evaluation
+rewards or constraints; keep this correction explicit when comparing runs.
+
+Distribution placement now excludes delta connections with a missing endpoint
+phase (for example, C–A at IEEE13 bus 646, which has only B/C). Explicit invalid
+`net_index` values fail during construction. The smaller candidate set can also
+change random seed-to-meter assignments; use explicit valid indices when keeping
+a study's topology fixed, and do not pool old and new runs as identical scenarios.
+
 Terminal device constraint frequencies now count final-transition checks, not
 all timesteps. Earlier `soc_end`/`temp_end` frequencies were diluted by episode
 length; accumulated violations, rewards, and device dynamics are unchanged.
@@ -28,6 +40,13 @@ New CPU/GPU evaluations retain their own runtime metadata and numerical
 results rather than requiring bitwise equality with an older report.
 
 ## Current interfaces
+
+Config-local classes now use `<sageflex_config>:ClassName` rather than
+`cfg:ClassName` in captured identities; an imported sibling `cfg.py` keeps
+its normal module name. Existing exact-source run checks still apply: use
+the recorded SAGEflex revision for older runs, rather than rewriting their
+artifact identities. Operational resume overrides do not relax these checks;
+see {doc}`checkpoints`.
 
 SAGEflex is **pre-1.0 research software**. The CLI workflow, top-level Python
 functions, environment reset/step protocol, verified data contract, stable

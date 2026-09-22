@@ -31,6 +31,8 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 from jsonschema import Draft202012Validator
 import numpy as np
 
+from sageflex.utils.local_imports import CONFIG_MODULE_NAME
+
 if TYPE_CHECKING:
     from ..algorithms.api import EnvironmentMetadata, PolicyArtifact
 
@@ -1459,7 +1461,7 @@ def _config_local_definition_source(
     config_path: Path,
 ) -> tuple[str, str] | None:
     """Recover a class definition after isolated config-module cleanup."""
-    if module == "cfg":
+    if module == CONFIG_MODULE_NAME:
         config_source_path = config_path
     else:
         bundled_source = config_path.parent / "local_source"
@@ -1815,13 +1817,17 @@ def _tracked_package_git_root(repository: Path) -> Path | None:
 
 
 def _find_git_root(path: Path) -> Path | None:
-    """Return the containing checkout without treating Git as optional data."""
-    git_query = subprocess.run(
-        ["git", "-C", str(path.resolve()), "rev-parse", "--show-toplevel"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
+    """Find checkout provenance when Git is available on the user's machine."""
+    try:
+        git_query = subprocess.run(
+            ["git", "-C", str(path.resolve()), "rev-parse", "--show-toplevel"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except FileNotFoundError:
+        # Installed-package provenance still records exact source hashes.
+        return None
     if git_query.returncode != 0:
         return None
     return Path(git_query.stdout.strip()).resolve()

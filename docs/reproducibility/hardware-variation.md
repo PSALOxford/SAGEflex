@@ -16,6 +16,13 @@ and evaluation seeds remain explicit and keep separate meanings. It is also
 distinct from changing the initial episode: fixed profile membership can still
 combine with reset perturbations and policy sampling.
 
+JAX-facing seeds (`seed`, `evaluation_seed`, `validation_seeds`, sweep
+`train_seeds`, and CLI evaluation seeds) must fit in `0`–`2**32 - 1`.
+Larger values can alias another seed when x64 is disabled and produce a
+different key when x64 is enabled. Configuration loading rejects them before
+training. NumPy data-order, profile-assignment and sweep-sampler seeds retain
+their non-negative integer domain.
+
 ## Practical protocol
 
 - Use several independent training seeds and report a distribution, not one

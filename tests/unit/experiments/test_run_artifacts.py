@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 from types import SimpleNamespace
 
+import jax.numpy as jnp
+import numpy as np
 import pytest
 
 from sageflex.algorithms.api import PolicyArtifact
@@ -39,12 +41,54 @@ from sageflex.experiments.artifacts import (
     truncate_metrics,
     write_json_document,
 )
-from sageflex.experiments.provenance import collect_runtime_callables
-from sageflex.utils.config_loader import _load_raw_config
+from sageflex.experiments.provenance import (
+    collect_runtime_callables,
+    resolved_config_document,
+)
+from sageflex.utils.config_loader import _load_raw_config, load_config
 
 
 class _RuntimeCustomBlock:
     pass
+
+
+def test_config_array_identity_preserves_values_dtype_shape_and_weak_type():
+    config = load_config("conf/hems/ippo_smoke_2node.py")
+
+    def describe(parameters):
+        return resolved_config_document(replace(config, environment_options=parameters))
+
+    parameters = {
+        "meter_efficiency": np.asarray([0.8, 0.9], dtype=np.float32),
+        "impedance": np.asarray([[1.0 + 2.0j]], dtype=np.complex64),
+        "empty_connections": np.empty((0, 3), dtype=np.int32),
+    }
+    host = describe(parameters)
+    device = describe({name: jnp.asarray(array) for name, array in parameters.items()})
+    assert canonical_json(host) == canonical_json(device)
+    encoded = host["environment_options"]
+    assert encoded["impedance"] == {
+        "array": {"dtype": "complex64", "shape": [1, 1], "real": [[1.0]], "imag": [[2.0]]}
+    }
+    assert encoded["empty_connections"] == {
+        "array": {"dtype": "int32", "shape": [0, 3], "values": []}
+    }
+    for changed in (
+        {"meter_efficiency": np.asarray([0.7, 0.9], dtype=np.float32)},
+        {"meter_efficiency": parameters["meter_efficiency"].astype(np.float64)},
+        {"empty_connections": np.empty((0, 2), dtype=np.int32)},
+    ):
+        assert fingerprint_json(describe(parameters | changed)) != fingerprint_json(host)
+    assert describe({"gain": jnp.asarray(1.0)}) != describe(
+        {"gain": jnp.asarray(1.0, dtype=jnp.float32)}
+    )
+
+
+def test_config_arrays_keep_the_existing_nonfinite_parameter_rejection():
+    config = load_config("conf/hems/ippo_smoke_2node.py")
+    for array in (np.asarray([np.nan]), jnp.asarray([1j * np.inf])):
+        with pytest.raises(ValueError, match=r"config\.environment_options\.impedance.*finite"):
+            resolved_config_document(replace(config, environment_options={"impedance": array}))
 
 
 def _normalization() -> NormalizationProvenance:
@@ -781,6 +825,25 @@ def test_source_capture_supports_an_installed_package(monkeypatch):
     assert local_sources == {}
 
 
+def test_source_capture_without_git_preserves_package_and_callable_hashes(
+    monkeypatch, tmp_path,
+):
+    callables = {"canonical_json": canonical_json}
+    checkout, _, _ = capture_source_provenance(Path.cwd(), callables)
+    monkeypatch.setenv("PATH", str(tmp_path))
+
+    source, patch, local_sources = capture_source_provenance(Path.cwd(), callables)
+
+    assert source.kind == "installed_package"
+    assert source.commit is None
+    assert source.package_digest == checkout.package_tree_sha256
+    assert source.package_tree_sha256 == checkout.package_tree_sha256
+    assert source.callables[0].source_sha256 == checkout.callables[0].source_sha256
+    assert source.reconstructable
+    assert patch is None
+    assert local_sources == {}
+
+
 def test_execution_identity_uses_source_content_not_git_or_install_location():
     checkout = replace(_source(), package_tree_sha256="1" * 64)
     wheel = replace(
@@ -880,10 +943,10 @@ def test_source_capture_copies_an_untracked_config_local_callable(
     assert restored_files == local_sources
 
 
+@pytest.mark.parametrize("module_name", ("project_environment", "cfg"))
 def test_source_capture_reconstructs_an_isolated_config_local_class(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, module_name,
 ):
-    module_name = "project_environment"
     previous_directory = tmp_path / "previous"
     project_directory = tmp_path / "project"
     previous_directory.mkdir()
@@ -897,11 +960,20 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     monkeypatch.syspath_prepend(str(previous_directory))
     previous_module = importlib.import_module(module_name)
     environment_source = project_directory / f"{module_name}.py"
-    environment_source.write_text(
-        "from sageflex.envs.hems import HEMS\n\n"
+    class_source = (
         "class ProjectHEMS(HEMS):\n"
-        "    pass\n",
+        "    @staticmethod\n"
+        "    def voltage_limit():\n"
+        "        from local_network import voltage_limit\n"
+        "        return voltage_limit()\n"
+    )
+    environment_source.write_text(
+        "from sageflex.envs.hems import HEMS\n\n" + class_source,
         encoding="utf-8",
+    )
+    helper_source = project_directory / "local_network.py"
+    helper_source.write_text(
+        "def voltage_limit():\n    return 1.05\n", encoding="utf-8",
     )
     config_path = project_directory / "experiment.py"
     config_path.write_text(
@@ -913,6 +985,7 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     assert sys.modules[module_name] is previous_module
     assert environment_class is not previous_module.ProjectHEMS
 
+    # Capture a deferred dependency before it has ever been imported or called.
     source, patch, local_sources = capture_source_provenance(
         Path.cwd(),
         {"environment.type": environment_class},
@@ -924,8 +997,9 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     assert callable_record.reconstructable
     assert callable_record.config_source_path == f"local_source/{module_name}.py"
     assert callable_record.source_sha256 == hashlib.sha256(
-        b"class ProjectHEMS(HEMS):\n    pass\n"
+        class_source.encode("utf-8")
     ).hexdigest()
+    assert local_sources["local_source/local_network.py"] == helper_source.read_bytes()
     bundle = RunBundle.create(
         tmp_path / "run",
         algorithm="ippo",
@@ -942,11 +1016,16 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
         tracked_source_patch=patch,
         local_sources=local_sources,
     )
-    environment_source.unlink()
-    sys.modules.pop(module_name, None)
+    project_directory.rename(tmp_path / "original project held aside")
+    moved_run = tmp_path / "relocated run with spaces"
+    bundle.path.rename(moved_run)
+    bundle = RunBundle.open(moved_run)
     restored_environment_class = _load_raw_config(str(bundle.path / "config.py"))[
         "environment"
     ]
+    assert restored_environment_class.voltage_limit() == 1.05
+    assert sys.modules[module_name] is previous_module
+    assert "local_network" not in sys.modules
     restored_source, _, restored_files = capture_source_provenance(
         Path.cwd(),
         {"environment.type": restored_environment_class},
@@ -955,6 +1034,7 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
 
     assert restored_source.to_document() == source.to_document()
     assert restored_files == local_sources
+    sys.modules.pop(module_name, None)
 
 
 def test_config_source_capture_skips_checkout_local_site_packages(

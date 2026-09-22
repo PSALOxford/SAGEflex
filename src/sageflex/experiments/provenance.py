@@ -37,6 +37,25 @@ def to_json_value(value: Any, *, path: str = "value") -> Any:
         if not math.isfinite(value):
             raise ValueError(f"{path} must be finite.")
         return value
+    if isinstance(value, (np.ndarray, jax.Array)):
+        # Configured network/device parameters may be arrays. Keep shape and
+        # dtype in their identity; nested lists alone lose both for empty arrays.
+        array = np.asarray(value)
+        array_description: dict[str, Any] = {
+            "dtype": str(array.dtype), "shape": list(array.shape),
+        }
+        if np.iscomplexobj(array):
+            array_description["real"] = to_json_value(
+                np.real(array).tolist(), path=f"{path}.real",
+            )
+            array_description["imag"] = to_json_value(
+                np.imag(array).tolist(), path=f"{path}.imag",
+            )
+        else:
+            array_description["values"] = to_json_value(array.tolist(), path=path)
+        if isinstance(value, jax.Array) and value.weak_type:
+            array_description["weak_type"] = True
+        return {"array": array_description}
     if isinstance(value, np.generic):
         return to_json_value(value.item(), path=path)
     if isinstance(value, np.dtype):

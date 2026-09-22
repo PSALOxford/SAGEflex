@@ -39,13 +39,13 @@ class BaseTrainingConfig:
     ``action_type="discrete"``."""
 
     seed: int = 42
-    """Base random seed for environment initialisation and training."""
+    """JAX seed for environment initialisation and training, in [0, 2**32 - 1]."""
 
     training_episode_order_seed: int = 42
     """Seed for training-episode iteration order; split membership is chronological."""
 
     evaluation_seed: int = 12345
-    """Independent seed used for policy evaluation and rollout sampling."""
+    """Independent JAX evaluation/rollout seed, in [0, 2**32 - 1]."""
 
     learning_rate: float = 3e-4
     """Adam optimiser learning rate."""
@@ -172,6 +172,20 @@ class BaseTrainingConfig:
 
     This is not experiment intent and is excluded from the resolved-config
     fingerprint. Config files cannot set it themselves.
+    """
+
+    _loaded_source_hashes: dict[str, str] = field(
+        default_factory=dict,
+        repr=False,
+        compare=False,
+        kw_only=True,
+        metadata={"artifact": False},
+    )
+    """Loader-owned hashes of executed local source, not experiment settings.
+
+    The owning import scope also records deferred imports in this dictionary.
+    Training checks it before capturing source so a notebook cannot train an
+    old Python object while saving a newer file as its implementation.
     """
 
     def __post_init__(self) -> None:
