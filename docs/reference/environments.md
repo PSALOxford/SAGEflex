@@ -40,7 +40,7 @@ for the violation, and divides both by the same learner scale:
 | --- | --- | --- |
 | HEMS `substation` | $B(P_{sub}-P_{import}^{max},-P_{sub}-P_{export}^{max})$ kW | $L\,\max(P_{import}^{max},P_{export}^{max},10^{-6}\ \mathrm{kW})$ |
 | DistNet `voltage` | $B(\max_i(v_{min}-v_i),\max_i(v_i-v_{max}))$ pu | $L(v_{max}-v_{min})/2$ |
-| TransDistNet `distribution_voltage` | the same $B$ expression over feeder voltages and bounds, in pu | $L(v_{max}^{D}-v_{min}^{D})/2$ |
+| TransDistNet `distribution_voltage` | the same $B$ expression over feeder voltages and bounds, in pu | $L(v_{max}^{D}-v_{min}^{D})/2$ for a common band; per-feeder bands below |
 | TransDistNet `transmission_voltage` | the same $B$ expression over constrained transmission buses and bounds, in pu | $L(v_{max}^{T}-v_{min}^{T})/2$ |
 | TransDistNet `transmission_lineflow` | $F_{max,observed}-F_{limit}$ in MVA | $\max(LF_{limit},10^{-6}\ \mathrm{MVA})$ |
 
@@ -50,6 +50,14 @@ the two positive excursions. The line-flow row is applicable only when
 $F_{limit}>0$ and the
 transmission solve converges; when disabled, its margin and violation are zero.
 Voltage constraints are inapplicable after the corresponding failed solve.
+If an injected coupled network uses different distribution voltage bands, define
+$\ell_f=v_{min,f}-\min_i v_{f,i}$, $u_f=\max_i v_{f,i}-v_{max,f}$, and
+$s_f=L(v_{max,f}-v_{min,f})/2$ for each feeder's energised phases. The raw
+signed margin is $B(\max_f\ell_f,\max_f u_f)$; the normalized signed margin is
+$B(\max_f(\ell_f/s_f),\max_f(u_f/s_f))$. Violations are their positive parts.
+Thus an undervoltage on one feeder and an overvoltage on another both count;
+identical bands reduce to the common-band formula above.
+
 In current mode the separate `transmission_current` signal is
 $[\max_{\ell,e}(I_{\ell,e}/I^{max}_{\ell,e}-1)]_+/L$, with end
 $e\in\{\mathrm{from},\mathrm{to}\}$. Its signed margin omits the positive
@@ -201,6 +209,11 @@ Each configured agent belongs to exactly one non-empty feeder; connection buses
 are distinct. A device's `net_index` remains **local to that feeder**.
 Set `capacity_scale` explicitly when designing a new multi-feeder fleet.
 
+`environment_options["network_seed"]` controls random meter placement (default
+`42`), independently of the training and profile-assignment seeds. Feeder $f$
+uses `(network_seed + f) % 2**32`, with zero-based $f$ and the original seed in
+`[0, 2**32 - 1]`. Explicit device `net_index` values are preserved.
+
 Equal topology/agent-count groups use `vmap`; unequal groups retain exact sizes
 without padding. The concatenated phase/line arrays follow feeder order, while
 meter voltages retain global agent order. Network state retains one state per
@@ -211,6 +224,8 @@ The public substation P/Q is the sum of **unscaled** feeder slack powers.
 `distribution_demand` targets become `A/phase_4`, etc.; they still use one
 reusable profile library. Assigning with replacement fixes each target's ID
 once for the full timeline. `transmission_demand` excludes all replaced buses.
+If every transmission load is replaced, this group is omitted: no
+`transmission_demand` CSV or network assignment is required.
 Changing the feeder count does not require new CSVs when the existing package
 supports the configured assignment modes.
 

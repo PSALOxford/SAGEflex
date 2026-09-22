@@ -107,7 +107,7 @@ class TransDistNetEnv(GridEnv):
         )
         feeders = config.environment_options.get("distribution_feeders")
         if feeders is not None:
-            return (
+            requirements = (
                 combine_distribution_requirements(
                     tuple(distribution_profile_requirement(feeder.network_name) for feeder in feeders),
                     tuple(feeder.name for feeder in feeders),
@@ -116,10 +116,12 @@ class TransDistNetEnv(GridEnv):
                     case_name, tuple(feeder.transmission_bus for feeder in feeders)
                 ),
             )
-        return (
-            distribution_profile_requirement(config.network_name),
-            transmission_profile_requirement(case_name, connection_bus),
-        )
+        else:
+            requirements = (
+                distribution_profile_requirement(config.network_name),
+                transmission_profile_requirement(case_name, connection_bus),
+            )
+        return tuple(requirement for requirement in requirements if requirement is not None)
 
     def __init__(
         self,
@@ -182,6 +184,16 @@ class TransDistNetEnv(GridEnv):
         self.transmission_connection_bus = network.transmission.connection_bus
         self.transmission_max_iterations = network.transmission_max_iterations
         self.transmission_tolerance = network.transmission_tolerance
+        # Runtime voltage arrays flatten all feeders. Config placements remain
+        # feeder-local so the resolved agent configs can build the same grid.
+        for distribution, agent_indices in zip(
+            network.distributions, network.agent_indices, strict=True,
+        ):
+            for agent_index, local_bus in zip(
+                agent_indices, distribution.meter_to_bus, strict=True,
+            ):
+                for device in self.agent_configs[int(agent_index)]["devices"]:
+                    device["net_index"] = int(local_bus)
 
     def _resolve_environment_parameters(
         self,
@@ -271,9 +283,11 @@ class TransDistNetEnv(GridEnv):
             environment_parameters,
         )
         self.set_network(coupled_grid)
-        distribution = coupled_grid.distributions[0]
-        self.distribution_voltage_normalisation = voltage_constraint_scale(
-            self, distribution
+        self.distribution_voltage_normalisation = jnp.stack(
+            [
+                voltage_constraint_scale(self, block)
+                for block in coupled_grid.distributions
+            ]
         )
         (
             self.transmission_voltage_normalisation,
@@ -323,21 +337,37 @@ class TransDistNetEnv(GridEnv):
             self.device_to_agent
         ].astype(jnp.float32)
 
-        distribution = self.network.distributions[0].feeder
-        distribution_lower_margin = jnp.max(
-            distribution.v_min - feeder.valid_bus_voltage_pu
-        )
-        distribution_upper_margin = jnp.max(
-            feeder.valid_bus_voltage_pu - distribution.v_max
-        )
+        feeder_min, feeder_max = [], []
+        feeder_lower_margins, feeder_upper_margins = [], []
+        phase_offset = 0
+        for block in self.network.distributions:
+            distribution = block.feeder
+            voltage = feeder_measurements.bus_voltage_pu[
+                distribution.energised_phase_indices + phase_offset
+            ]
+            minimum_voltage, maximum_voltage = jnp.min(voltage), jnp.max(voltage)
+            feeder_min.append(minimum_voltage)
+            feeder_max.append(maximum_voltage)
+            feeder_lower_margins.append(distribution.v_min - minimum_voltage)
+            feeder_upper_margins.append(maximum_voltage - distribution.v_max)
+            phase_offset += int(distribution.base_sl.shape[0])
+        lower_margins = jnp.stack(feeder_lower_margins)
+        upper_margins = jnp.stack(feeder_upper_margins)
+        # Keep simultaneous under/over-voltage even when they occur on
+        # different feeders. Each feeder's own band defines its learner scale.
         (
             distribution_voltage_violation,
             distribution_voltage_margin,
         ) = self._two_sided_constraint(
-            distribution_lower_margin,
-            distribution_upper_margin,
+            jnp.max(lower_margins), jnp.max(upper_margins)
         )
-        distribution_voltage_scale = self.distribution_voltage_normalisation
+        (
+            normalised_distribution_voltage_violation,
+            normalised_distribution_voltage_margin,
+        ) = self._two_sided_constraint(
+            jnp.max(lower_margins / self.distribution_voltage_normalisation),
+            jnp.max(upper_margins / self.distribution_voltage_normalisation),
+        )
 
         transmission = self.network.transmission
         transmission_measurements = coupled_step.transmission_measurements
@@ -392,22 +422,13 @@ class TransDistNetEnv(GridEnv):
                 "transmission_line_loading": loading,
             }
 
-        feeder_min, feeder_max = [], []
-        phase_offset = 0
-        for block in self.network.distributions:
-            voltage = feeder_measurements.bus_voltage_pu[block.feeder.energised_phase_indices + phase_offset]
-            feeder_min.append(jnp.min(voltage))
-            feeder_max.append(jnp.max(voltage))
-            phase_offset += int(block.feeder.base_sl.shape[0])
-
         return NetworkOutput(
             network_step=network_step,
             state_update=network_state,
             voltage_observation=voltage_observation,
             normalised_constraints={
                 "distribution_voltage": (
-                    distribution_voltage_violation
-                    / distribution_voltage_scale
+                    normalised_distribution_voltage_violation
                 ).astype(jnp.float32),
                 "transmission_voltage": (
                     transmission_voltage_violation
@@ -428,7 +449,7 @@ class TransDistNetEnv(GridEnv):
             },
             normalised_constraint_margins={
                 "distribution_voltage": (
-                    distribution_voltage_margin / distribution_voltage_scale
+                    normalised_distribution_voltage_margin
                 ).astype(jnp.float32),
                 "transmission_voltage": (
                     transmission_voltage_margin / transmission_voltage_scale

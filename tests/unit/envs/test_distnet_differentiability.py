@@ -190,6 +190,7 @@ def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
 
 def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
     """Protect the certified public action-to-TimeStep derivative path."""
+    # Keep the original seed-42 operating point independent of placement-pool fixes.
     agent_configs = [
         {
             "agent_name": "battery_agent",
@@ -197,6 +198,7 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
                 {
                     "type": "battery",
                     "device_name": "battery_main",
+                    "net_index": 34,
                     "capacity": 10.0,
                     "max_power": 5.0,
                     "end_soc_target": 9.0,
@@ -221,6 +223,7 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
                 {
                     "type": "heat_pump",
                     "device_name": "heat_pump_main",
+                    "net_index": 18,
                     "p_rated": 4.0,
                     "p_rated_ref": 5.6,
                     "c_th": 2.0,
@@ -249,6 +252,7 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
                 {
                     "type": "gen",
                     "device_name": "generator_main",
+                    "net_index": 14,
                     "p_min": 0.0,
                     "p_max": 5.0,
                     "ramp_up": 0.1,

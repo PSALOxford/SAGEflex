@@ -168,6 +168,7 @@ class TransmissionDistributionNetwork:
         distributions, agent_indices, demand_indices, baselines = [], [], [], []
         group_members, solver_models = {}, {}
         demand_offset = 0
+        feeder_seed = distribution_kwargs["seed"]
         for index, definition in enumerate(distribution_feeders):
             indices = (
                 tuple(range(distribution_kwargs["num_meters"])) if legacy_single
@@ -177,10 +178,13 @@ class TransmissionDistributionNetwork:
                 **distribution_kwargs,
                 "network_name": definition.network_name,
                 "num_meters": len(indices),
-                "seed": distribution_kwargs["seed"] + index,
+                "seed": feeder_seed,
                 "meter_to_bus": [distribution_kwargs["meter_to_bus"][i] for i in indices],
             }
             distribution = DistributionNetwork.create(**kwargs)
+            # Validate the original seed unchanged; wrap only derived seeds
+            # so a valid uint32 seed also works with multiple feeders.
+            feeder_seed = (int(feeder_seed) + 1) % (2**32)
             # Equal topologies share static solver geometry, never agent state.
             # This makes their pytrees compatible with an exact-size vmap.
             model = solver_models.setdefault(
@@ -224,6 +228,9 @@ class TransmissionDistributionNetwork:
                 tuple(distribution.profile_requirements[0] for distribution in distributions),
                 tuple(feeder.name for feeder in distribution_feeders),
             )
+        transmission_requirement = transmission_profile_requirement_from_indices(
+            tuple(int(index) for index in np.asarray(transmission.fixed_demand_indices))
+        )
         return cls(
             distributions=tuple(distributions),
             agent_indices=tuple(agent_indices),
@@ -233,16 +240,10 @@ class TransmissionDistributionNetwork:
             transmission=transmission,
             transmission_max_iterations=transmission_max_iterations,
             transmission_tolerance=transmission_tolerance,
-            profile_requirements=(
-                distribution_requirement,
-                transmission_profile_requirement_from_indices(
-                    tuple(
-                        int(index)
-                        for index in np.asarray(
-                            transmission.fixed_demand_indices
-                        )
-                    )
-                ),
+            profile_requirements=tuple(
+                requirement
+                for requirement in (distribution_requirement, transmission_requirement)
+                if requirement is not None
             ),
         )
 
@@ -362,7 +363,8 @@ class TransmissionDistributionNetwork:
         )
         transmission_demand = (
             jnp.ones(expected_shape, dtype=jnp.float32)
-            if profile_values is None
+            # No transmission profile group exists when every load is replaced.
+            if profile_values is None or expected_shape[0] == 0
             else profile_values[TRANSMISSION_DEMAND_GROUP]["demand"]
         )
         if (

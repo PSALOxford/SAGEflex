@@ -150,19 +150,19 @@ def combine_distribution_requirements(
 def transmission_profile_requirement(
     case_name: str,
     connection_bus: int | tuple[int, ...],
-) -> ProfileRequirement:
-    """Return the requirement installed by one transmission block."""
-    return _network_requirement(
-        TRANSMISSION_DEMAND_SCHEMA,
+) -> ProfileRequirement | None:
+    """Require profiles only for transmission loads not replaced by feeders."""
+    return transmission_profile_requirement_from_indices(
         transmission_fixed_demand_indices(case_name, connection_bus),
-        "bus_row",
     )
 
 
 def transmission_profile_requirement_from_indices(
     indices: tuple[int, ...],
-) -> ProfileRequirement:
+) -> ProfileRequirement | None:
     """Build the transmission requirement from its already loaded case."""
+    if not indices:
+        return None
     return _network_requirement(
         TRANSMISSION_DEMAND_SCHEMA,
         indices,

@@ -35,9 +35,11 @@ class DistributionNetworkCore:
         pytree_node=False,
         default=0.2,
     )
-    v_min: float = struct.field(pytree_node=False, default=0.95)
-    v_max: float = struct.field(pytree_node=False, default=1.05)
-    line_amp_limit: float = struct.field(pytree_node=False, default=300.0)
+    # Numeric limits may differ inside an exact-size feeder batch; they are
+    # leaves, not part of the shared topology/solver PyTree metadata.
+    v_min: float = 0.95
+    v_max: float = 1.05
+    line_amp_limit: float = 300.0
     episode_length: int = struct.field(pytree_node=False, default=48)
     pf_model: object = struct.field(pytree_node=False, default=None)
 
@@ -82,9 +84,16 @@ class DistributionNetworkCore:
         base_sw = jax.device_put(s_wye * feeder_base_load_scale)
         base_sd = jax.device_put(s_del * feeder_base_load_scale)
 
-        valid_indices = np.flatnonzero(
+        connections = pf_model.bus_df["connect"].values
+        energised_phases = (
             np.abs(pf_model.Y.diagonal()) > 1.0e-5
-        ).tolist()
+        ).reshape(-1, 3)
+        # Wye slots use A/B/C; delta slots use AB/BC/CA and need both ends.
+        is_wye_bus = connections[1:] == "Y"
+        valid_connections = energised_phases & (
+            is_wye_bus[:, None] | np.roll(energised_phases, -1, axis=1)
+        )
+        valid_indices = np.flatnonzero(valid_connections).tolist()
         if network_name == "ieee123":
             valid_indices = [
                 index
@@ -135,7 +144,6 @@ class DistributionNetworkCore:
 
         chosen = np.asarray(chosen_indices, dtype=np.int32)
         meter_to_bus = jax.device_put(jnp.asarray(chosen, dtype=jnp.int32))
-        connections = pf_model.bus_df["connect"].values
         connection_by_phase = {
             (bus_index - 1) * 3 + phase: connections[bus_index]
             for bus_index in range(1, len(pf_model.bus_df))

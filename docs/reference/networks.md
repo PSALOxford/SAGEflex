@@ -26,9 +26,13 @@ never replaced by stale successful physics.
 | --- | --- | --- | --- | --- |
 | Copper plate | stateless | none | summed P/Q, unit voltage | no topology or losses |
 | Distribution | stateless public wrapper | fixed distribution demand | phase/bus voltage pu, line current A, meter voltage pu | named distribution, Z-bus power flow, and derivative mode |
-| Transmission-distribution | distribution + transmission state | both fixed-demand groups | distribution measurements plus transmission voltage, angle rad, line flow MVA | one-way active-P coupling |
+| Transmission-distribution | distribution + transmission state | distribution demand; transmission demand only for unreplaced loads | distribution measurements plus transmission voltage, angle rad, line flow MVA | one-way active-P coupling |
 
 The public P/Q and measurement boundary is float32 for all three blocks.
+Distribution meter placement uses the case's actual phase connections: a wye
+slot needs its single phase, while a delta slot needs both phases of AB, BC or
+CA. Explicit `net_index` values and random placement use the same valid slots.
+
 Copper-plate arithmetic is float32 throughout. Distribution and
 transmission-distribution declare float64/complex128 internal solver precision
 and require process-wide JAX x64 when constructed; importing their solver
@@ -56,6 +60,11 @@ The copper plate's capacity constraint belongs to `HEMS`, not to the block.
 Likewise, voltage and line-flow limits are interpreted by the environment. A
 network reports physics and status; the research task decides which outputs
 become observations or constraints.
+
+Injected coupled networks may use different voltage bands and line-current
+reference limits within one exact-size feeder batch. These limits are numeric
+PyTree leaves; topology and solver choices remain static. The distribution
+current reference still does not activate a built-in current constraint.
 
 Distribution experiments use one Z-bus equation with two representations:
 `explicit_zbus` stores the dense inverse, while `implicit_zbus` retains sparse

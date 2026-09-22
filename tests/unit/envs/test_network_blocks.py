@@ -587,6 +587,32 @@ def test_distribution_network_rejects_invalid_parameters(
         DistributionNetwork.create(**kwargs)
 
 
+def test_distribution_meter_placement_requires_both_delta_phases() -> None:
+    options = dict(
+        network_name="ieee13", num_meters=2, seed=24,
+        v_min=0.95, v_max=1.05, i_limit=300.0, episode_length=4,
+        feeder_base_load_scale=0.15, distribution_derivative="implicit",
+    )
+    # Bus 646 has B/C but no A: BC (7) is valid; CA (8) is not.
+    with pytest.raises(ValueError, match="Invalid net_index=8"):
+        DistributionNetwork.create(**options, meter_to_bus=[7, 8])
+
+    # Wye bus 652 has only A; its slot 27 must not require phase B.
+    explicit = DistributionNetwork.create(**options, meter_to_bus=[7, 27])
+    np.testing.assert_array_equal(explicit.meter_to_bus, [7, 27])
+    sampled = DistributionNetwork.create(**options, meter_to_bus=[None, None])
+    # This seed previously selected [10, 8] and failed even at 1 kW.
+    assert 8 not in np.asarray(sampled.meter_to_bus)
+    for network in (explicit, sampled):
+        solved = jax.jit(network.step)(
+            network.initial_state(),
+            jnp.asarray([1.0, -1.0], dtype=jnp.float32),
+            jnp.asarray([0.1, -0.1], dtype=jnp.float32),
+        )
+        assert bool(solved.status.converged)
+        assert bool(jnp.isfinite(solved.substation_p_kW))
+
+
 def test_feeder_base_load_scale_changes_only_base_injections() -> None:
     common = {
         "network_name": "ieee13",

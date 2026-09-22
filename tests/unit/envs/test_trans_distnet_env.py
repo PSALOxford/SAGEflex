@@ -583,6 +583,15 @@ def test_transmission_plot_uses_the_network_voltage_bounds(
     }
     assert any(value == pytest.approx(0.91) for value in limits)
     assert any(value == pytest.approx(1.09) for value in limits)
+    voltage_range = next(line for line in voltage_axis.lines if line.get_marker() == "o")
+    np.testing.assert_allclose(voltage_range.get_ydata(), [
+        rollout.telemetry["transmission_constraint_voltage_min_pu"][0],
+        rollout.telemetry["transmission_constraint_voltage_max_pu"][0],
+    ])
+    for axis in plt.gcf().axes:
+        for line in axis.lines:
+            if len(line.get_xdata()) == 1:
+                assert line.get_marker() == "o"
     plt.close(plt.gcf())
 
 
