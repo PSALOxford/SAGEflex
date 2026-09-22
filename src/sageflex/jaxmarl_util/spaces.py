@@ -152,7 +152,16 @@ class Box(Space):
         self.dtype = dtype
 
     def sample(self, rng: chex.PRNGKey) -> chex.Array:
-        """Sample random action uniformly from 1D continuous range."""
+        """Sample uniformly within finite scalar bounds, with the declared shape."""
+        if not (
+            math.isfinite(self.low)
+            and math.isfinite(self.high)
+            and self.low <= self.high
+        ):
+            raise ValueError(
+                "Box.sample requires finite bounds with low <= high. "
+                "Unbounded spaces support contains(), not uniform sampling."
+            )
         return jax.random.uniform(
             rng, shape=self.shape, minval=self.low, maxval=self.high
         ).astype(self.dtype)

@@ -36,6 +36,10 @@ from sageflex.algorithms.primal_dual import (
     resolve_constraint_schedule,
     update_multipliers,
 )
+from sageflex.algorithms.tools.checkpoints import (
+    restore_learner_state,
+    serialize_learner_state,
+)
 from sageflex.algorithms.tools.execution_groups import (
     ExecutionGroup,
     build_execution_groups,
@@ -50,6 +54,7 @@ from sageflex.algorithms.tools.rollout import (
     select_environment_rows,
     slice_episode_step,
     stack_agent_observations,
+    step_active_environments,
 )
 
 
@@ -541,11 +546,14 @@ class GradMAPLearner:
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, next_time_step = jax.vmap(self.env.step)(
+            candidate_state, next_time_step, _ = step_active_environments(
+                self.env.step_with_solver_status,
+                current_active,
                 environment_keys,
                 current_state,
                 actions_by_agent,
                 next_episode_steps,
+                time_step,
             )
             next_state = select_environment_rows(
                 current_active,
@@ -661,7 +669,9 @@ class GradMAPLearner:
     ) -> tuple[jax.Array, EnvironmentRolloutMetrics]:
         """Replay fixed actions and return the constrained environment loss."""
         initial_episode_steps = slice_episode_step(episode_batch, 0)
-        env_state, _ = jax.vmap(self.env.reset)(reset_keys, initial_episode_steps)
+        env_state, reset_time_steps = jax.vmap(self.env.reset)(
+            reset_keys, initial_episode_steps
+        )
         active = jnp.ones((self.config.num_parallel_envs,), dtype=jnp.bool_)
         all_network_steps_converged = jnp.ones_like(active)
 
@@ -680,13 +690,14 @@ class GradMAPLearner:
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, time_step, network_step_converged = jax.vmap(
-                self.env.step_with_solver_status
-            )(
+            candidate_state, time_step, network_step_converged = step_active_environments(
+                self.env.step_with_solver_status,
+                current_active,
                 environment_keys,
                 current_state,
                 actions_by_agent,
                 next_episode_steps,
+                reset_time_steps,
             )
             next_state = select_environment_rows(
                 current_active,
@@ -949,11 +960,7 @@ class GradMAPLearner:
         )
         step_keys = jax.random.split(
             step_rng,
-            self.env.episode_length * self.config.num_parallel_envs,
-        ).reshape(
-            self.env.episode_length,
-            self.config.num_parallel_envs,
-            2,
+            (self.env.episode_length, self.config.num_parallel_envs),
         )
         action_noise = self._noise_by_group(noise_rng)
         trajectory = self._collect_policy_trajectory(
@@ -1179,8 +1186,8 @@ def _build_learner(config: _GradMAPConfig, env: Any) -> Learner:
         update=implementation.update,
         build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
-        serialize_state=serialization.to_bytes,
-        restore_state=serialization.from_bytes,
+        serialize_state=serialize_learner_state,
+        restore_state=restore_learner_state,
     )
 
 

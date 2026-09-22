@@ -31,6 +31,21 @@ central observation by overriding `observe_global(state, observations)`.
 Its fixed float32 vector width is independent of the sum of local widths;
 MAPPO uses that declared width when building the centralized critic.
 
+## QMIX replay targets
+
+`n_step` is the maximum number of transitions in a Bellman target. When calling
+the learner directly with a short rollout, its tail uses the remaining
+transitions and bootstraps from the last available next observation. For
+{math}`m` available transitions, the target is
+{math}`\sum_{k=0}^{m-1}\gamma^k r_{t+k}+\gamma^m Q_{\mathrm{target}}(s_{t+m})`.
+Environment termination or truncation stops this sum and removes the bootstrap;
+the end of collection alone does not. Constraint penalty features follow the
+same discounted sum, so primal-dual replay can apply the current multipliers.
+
+Short direct learner rollouts report `rollout_return_mean`, not an episode
+return. The standard `sageflex train` workflow still requires complete-episode
+updates and reports `episode_return_mean`.
+
 ## GradMA
 
 GradMA uses independent, exact-shape Gaussian policies. For agent {math}`i`,

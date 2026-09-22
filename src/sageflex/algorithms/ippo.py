@@ -32,6 +32,7 @@ from sageflex.algorithms.primal_dual import (
 )
 from sageflex.types import Transition
 
+from .tools.checkpoints import restore_learner_state, serialize_learner_state
 from .tools.execution_groups import (
     ExecutionGroup as IPPOExecutionGroup,
     build_execution_groups as _build_execution_groups,
@@ -107,7 +108,7 @@ class IPPORolloutState:
     env_state: object
     observations: dict[str, jax.Array]  # each float32 (A_group, B, O_group)
     active: jax.Array  # bool (B,): rows that may emit one more transition
-    rng: jax.Array  # uint32 (2,)
+    rng: jax.Array  # typed scalar key or legacy uint32 key
 
 
 @struct.dataclass
@@ -117,7 +118,7 @@ class IPPOLearnerState:
     params: Any  # execution-group PyTree; leaves start with parameter-set count
     opt_state: Any
     constraint_multipliers: jax.Array  # float32 (C,)
-    rng: jax.Array  # uint32 (2,)
+    rng: jax.Array  # typed scalar key or legacy uint32 key
     update_count: jax.Array  # int32 scalar
 
 
@@ -445,8 +446,9 @@ def _apply_policy(
         return outputs
 
     indices = jnp.asarray(parameter_indices, dtype=jnp.int32)
+    # Flax restores NumPy leaves; keep indexing JAX-native when JIT captures them.
     parameters_by_agent = jax.tree.map(
-        lambda value: value[indices],
+        lambda value: jnp.asarray(value)[indices],
         parameters,
     )
     return jax.vmap(network.apply)(parameters_by_agent, observations)
@@ -602,16 +604,13 @@ class IPPOLearner:
             logits, _ = policy_output
             num_agents, num_environments, action_dim, num_action_bins = logits.shape
             num_action_components = num_agents * num_environments * action_dim
-            action_keys = jax.random.split(rng, num_action_components).reshape(
-                num_agents, num_environments, action_dim, 2
-            )
+            action_keys = jax.random.split(rng, num_action_components)
             flat_logits = logits.reshape(num_action_components, num_action_bins)
-            flat_action_keys = action_keys.reshape(num_action_components, 2)
             flat_actions = jax.vmap(
                 lambda action_logits, action_key: jax.random.categorical(
                     action_key, action_logits
                 )
-            )(flat_logits, flat_action_keys).astype(jnp.int32)
+            )(flat_logits, action_keys).astype(jnp.int32)
             flat_log_probabilities = jax.nn.log_softmax(flat_logits, axis=-1)
             selected_log_probabilities = flat_log_probabilities[
                 jnp.arange(num_action_components), flat_actions
@@ -1487,7 +1486,7 @@ class IPPOInferencePolicy:
                 action_means, group_values, log_stds = policy_output[group.key]
                 values[group.key] = group_values
                 if deterministic:
-                    group_actions = jnp.clip(action_means, -1.0, 1.0)
+                    group_actions = action_means
                     group_log_probs = jax.vmap(gaussian_log_prob)(
                         group_actions,
                         action_means,
@@ -1569,8 +1568,8 @@ def _build_learner(config: _IPPOConfig, env: Any) -> Learner:
         update=implementation.update,
         build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
-        serialize_state=serialization.to_bytes,
-        restore_state=serialization.from_bytes,
+        serialize_state=serialize_learner_state,
+        restore_state=restore_learner_state,
     )
 
 

@@ -26,7 +26,9 @@ from sageflex.algorithms import (
 )
 from sageflex.algorithms.tools import (
     episode_next_time_indices,
+    restore_learner_state,
     select_environment_rows,
+    serialize_learner_state,
     slice_episode_step,
 )
 
@@ -483,6 +485,9 @@ class MADDPGLearner:
                 self.num_agents,
                 self.action_dim,
             )
+            policy_observations = jnp.where(
+                carry.active[:, None, None], carry.observations, 0.0,
+            )
 
             def uniform_actions(_):
                 return jax.random.uniform(
@@ -495,7 +500,7 @@ class MADDPGLearner:
 
             def noisy_policy_actions(_):
                 policy_actions = self._actor_actions(
-                    actor_params, carry.observations
+                    actor_params, policy_observations
                 )
                 noise = jax.random.normal(
                     exploration_key, action_shape, dtype=jnp.float32
@@ -536,9 +541,16 @@ class MADDPGLearner:
             ended = time_step.terminated | time_step.truncated
             continuing = carry.active & ~ended
             next_observations = jnp.where(
-                carry.active[:, None, None],
+                continuing[:, None, None],
                 candidate_observations,
                 carry.observations,
+            )
+            # A terminal observation is not a Bellman input. Mask it before
+            # network evaluation; multiplying a NaN Q value by zero is too late.
+            bootstrap_observations = jnp.where(
+                (carry.active & (time_step.discount != 0.0))[:, None, None],
+                candidate_observations,
+                0.0,
             )
             base_rewards = jnp.stack(
                 tuple(time_step.rewards[name] for name in self.agent_names),
@@ -604,11 +616,11 @@ class MADDPGLearner:
             )
             cost = jnp.where(carry.active, cost, 0.0)
             transition = Transition(
-                observations=carry.observations,
+                observations=policy_observations,
                 actions=actions,
                 rewards=rewards,
                 discounts=discounts,
-                next_observations=next_observations,
+                next_observations=bootstrap_observations,
                 valid=carry.active,
                 cost=cost,
                 violations=violations,
@@ -779,7 +791,7 @@ class MADDPGLearner:
         return jnp.mean(jnp.stack(losses), dtype=jnp.float32)
 
     def _optimise_replay(self, state, replay, key):
-        def gradient_step(carry, _):
+        def apply_update(carry, batch):
             (
                 actor_params,
                 critic_params,
@@ -787,10 +799,7 @@ class MADDPGLearner:
                 target_critic_params,
                 actor_opt_state,
                 critic_opt_state,
-                rng,
             ) = carry
-            next_rng, sample_key = jax.random.split(rng)
-            batch = self._replay_sample(replay, sample_key)
 
             critic_loss, critic_grads = jax.value_and_grad(self._critic_loss)(
                 critic_params,
@@ -826,9 +835,21 @@ class MADDPGLearner:
                 target_critic_params,
                 actor_opt_state,
                 critic_opt_state,
-                next_rng,
             )
             return next_carry, jnp.stack((actor_loss, critic_loss))
+
+        def gradient_step(carry, _):
+            next_rng, sample_key = jax.random.split(carry[-1])
+            batch = self._replay_sample(replay, sample_key)
+            # Early termination leaves padding in replay. An all-padding
+            # sample must not advance Adam's momentum or the target networks.
+            updated, losses = jax.lax.cond(
+                jnp.any(batch.valid),
+                lambda update_state: apply_update(update_state, batch),
+                lambda update_state: (update_state, jnp.zeros((2,), dtype=jnp.float32)),
+                carry[:-1],
+            )
+            return (*updated, next_rng), losses
 
         initial = (
             state.actor_params,
@@ -941,8 +962,8 @@ def build_learner(config: TrainingConfig, env: Any) -> Learner:
         update=implementation.update,
         build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
-        serialize_state=serialization.to_bytes,
-        restore_state=serialization.from_bytes,
+        serialize_state=serialize_learner_state,
+        restore_state=restore_learner_state,
     )
 
 

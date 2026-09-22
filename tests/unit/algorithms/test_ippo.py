@@ -19,6 +19,7 @@ from sageflex.algorithms.ippo import (
     _apply_policy,
 )
 from sageflex.algorithms.api import build_environment_metadata
+from sageflex.algorithms.mappo import MAPPO_DEFINITION
 from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
@@ -680,6 +681,51 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
                 rtol=1e-6,
                 atol=1e-7,
             )
+    finally:
+        provider.close()
+
+
+@pytest.mark.parametrize("definition", (IPPO_DEFINITION, MAPPO_DEFINITION), ids=("ippo", "mappo"))
+def test_ppo_inference_preserves_unsquashed_mean_commands(
+    definition, verified_profile_data: Path,
+) -> None:
+    """Evaluation must not change commands seen by action-dependent hooks."""
+    provider = _provider(verified_profile_data)
+    config = definition.config_class(
+        algorithm=definition, environment=HEMS, action_type="continuous",
+        agent_configs=_agent_configs(), num_parallel_envs=1,
+        steps_per_environment_per_update=2, training_updates=1,
+        ppo_epochs=1, profile_assignments=_profile_data(verified_profile_data),
+    )
+    try:
+        env = build_environment(config, data_split="train", episode_provider=provider)
+        learner = definition.build_learner(config, env)
+        state = learner.initialize(jax.random.key(5))
+        means = jnp.asarray([1.75, -1.5], dtype=jnp.float32)
+        parameters = jax.tree.map(lambda parameter: parameter, state.params)
+        for group_parameters in parameters.values():
+            actor = group_parameters["params"]
+            actor["Dense_2"]["kernel"] = jnp.zeros_like(actor["Dense_2"]["kernel"])
+            actor["Dense_2"]["bias"] = jnp.broadcast_to(means, actor["Dense_2"]["bias"].shape)
+            actor["log_std"] = jnp.full_like(actor["log_std"], -15.0)
+        state = state.replace(params=parameters)
+        episode_step = jax.tree.map(
+            lambda leaf: leaf[0], slice_episode_step(next(iter(provider)), 0),
+        )
+        _, time_step = env.reset(jax.random.key(6), episode_step)
+        metadata = build_environment_metadata(env)
+        policy = learner.build_policy(state)
+        restored = definition.load_policy(learner.export_policy(state, metadata), metadata)
+        for controller in (policy, restored):
+            actions, _, diagnostics = jax.jit(
+                lambda step: controller.act((), step, jax.random.key(7), deterministic=True)
+            )(time_step)
+            np.testing.assert_array_equal(actions["home_0"], means)
+            assert np.all(np.isfinite(diagnostics.agent_diagnostics))
+        stochastic_actions, _, _ = policy.act(
+            (), time_step, jax.random.key(8), deterministic=False,
+        )
+        np.testing.assert_allclose(stochastic_actions["home_0"], means, atol=2e-6)
     finally:
         provider.close()
 

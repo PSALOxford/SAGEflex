@@ -91,7 +91,8 @@ An action-budget constraint does not need a placeholder in the network output.
 
 `env.action_spec()` is authoritative. Standard continuous leaves are flat
 `float32 (U_agent,)` arrays with nominal Box bounds `[-1, 1]`. Continuous
-IPPO/MAPPO use an unsquashed Gaussian: sampled commands can exceed those bounds.
+IPPO/MAPPO use an unsquashed Gaussian: sampled commands and deterministic policy
+means can exceed those bounds. Deterministic evaluation passes the mean unchanged.
 Devices clip/decode execution commands to their nameplate limits; scientific
 hooks still receive the original policy commands. Standard discrete leaves are flat
 `int32 (U_agent,)` categorical indices in `[0, discrete_action_bins)`. Components are
@@ -110,6 +111,9 @@ integer categories. Category counts must be positive integers. `Discrete`
 also requires every category to fit its output dtype; both categorical
 constructors limit counts to the int32 exclusive-bound range. These sampling
 checks run at construction, not inside compiled environment steps.
+`Box.sample()` requires finite scalar bounds with `low <= high`: there is no
+uniform distribution on an unbounded interval. Infinite bounds are still
+supported by `Box.contains()`; sampling them raises an error before execution.
 Boolean dtypes are not numeric members. The retained
 Dict/Tuple utility spaces check exact keys/length and corresponding members
 recursively, including nested and empty collections.

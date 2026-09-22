@@ -1,5 +1,6 @@
 """Exact-shape batching, rollout, masking, and distribution primitives."""
 
+from .checkpoints import restore_learner_state, serialize_learner_state
 from .execution_groups import (
     ExecutionGroup,
     build_execution_groups,
@@ -35,7 +36,9 @@ __all__ = (
     "unstack_group_values_by_agent",
     "masked_mean",
     "parameter_group_labels",
+    "restore_learner_state",
     "sample_gaussian",
+    "serialize_learner_state",
     "select_environment_rows",
     "slice_episode_step",
     "stack_agent_observations",

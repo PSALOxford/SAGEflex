@@ -153,6 +153,21 @@ class TestBox:
         assert sample.dtype == jnp.float64
 
 
+@pytest.mark.parametrize(
+    ("low", "high"),
+    ((-math.inf, math.inf), (0.0, math.inf), (1.0, -1.0), (math.nan, 1.0)),
+)
+def test_box_sampling_rejects_undefined_uniform_distributions(low, high):
+    space = Box(low, high, (3,))
+    for sample in (space.sample, jax.jit(space.sample)):
+        with pytest.raises(ValueError, match="finite bounds with low <= high"):
+            sample(jax.random.key(0))
+
+    # Infinite membership bounds remain useful without defining a sampler.
+    if low <= 0.0 <= high:
+        assert bool(jax.jit(space.contains)(jnp.zeros(3)))
+
+
 def test_category_sampling_rejects_empty_and_overflowed_domains():
     for count, dtype in (
         (0, jnp.int32), (-1, jnp.int32), (129, jnp.int8),

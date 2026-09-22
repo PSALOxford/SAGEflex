@@ -39,6 +39,7 @@ from sageflex.algorithms.primal_dual import (
     update_multipliers,
 )
 
+from .tools.checkpoints import restore_learner_state, serialize_learner_state
 from .tools.execution_groups import (
     ExecutionGroup as QMixExecutionGroup,
     build_execution_groups as _build_execution_groups,
@@ -91,6 +92,11 @@ class _QMixConfig(BaseTrainingConfig):
     learning_starts: int = 4096
     gradient_steps_per_update: int = 4
     n_step: int = 1
+    """Maximum transitions per Bellman target, capped at the rollout boundary.
+
+    A nonterminal tail bootstraps from its last available next observation;
+    environment termination or truncation still suppresses bootstrapping.
+    """
     target_update_interval: int = 20
     target_tau: float = 1.0
     epsilon_start: float = 1.0
@@ -322,7 +328,8 @@ def _apply_agent_network(
         shared = jax.tree.map(lambda value: value[0], parameters)
         return network.apply(shared, observations)
     indices = jnp.asarray(parameter_indices, dtype=jnp.int32)
-    by_agent = jax.tree.map(lambda value: value[indices], parameters)
+    # Flax restores NumPy leaves; keep indexing JAX-native when JIT captures them.
+    by_agent = jax.tree.map(lambda value: jnp.asarray(value)[indices], parameters)
     return jax.vmap(network.apply)(by_agent, observations)
 
 
@@ -390,6 +397,9 @@ def _n_step_transition(
     discounted_penalties = jnp.zeros_like(trajectory.penalty_features)
     continuation = jnp.ones_like(trajectory.discount)
     gamma_value = jnp.asarray(gamma, dtype=jnp.float32)
+    time_indices = jnp.arange(trajectory.discount.shape[0])
+    target_steps = jnp.minimum(n_step, trajectory.discount.shape[0] - time_indices)
+    last_indices = time_indices + target_steps - 1
 
     for offset in range(n_step):
         weight = continuation * gamma_value**offset
@@ -399,20 +409,23 @@ def _n_step_transition(
         discounted_penalties += weight[..., None] * _shift_time(
             trajectory.penalty_features, offset
         )
-        continuation *= _shift_time(trajectory.discount, offset)
+        # Missing future samples are not terminal transitions. Retain the
+        # discount accumulated over the available part of this rollout.
+        available = (offset < target_steps)[:, None]
+        continuation *= jnp.where(
+            available, _shift_time(trajectory.discount, offset), 1.0
+        )
 
     return trajectory.replace(
         next_observations=jax.tree.map(
-            lambda value: _shift_time(value, n_step - 1),
+            lambda value: value[last_indices],
             trajectory.next_observations,
         ),
-        next_global_observation=_shift_time(
-            trajectory.next_global_observation, n_step - 1
-        ),
+        next_global_observation=trajectory.next_global_observation[last_indices],
         base_reward=discounted_base_reward,
         penalty_features=discounted_penalties,
         # _bellman_loss contributes the remaining leading factor of gamma.
-        discount=continuation * gamma_value ** (n_step - 1),
+        discount=continuation * gamma_value ** (target_steps[:, None] - 1),
     )
 
 
@@ -628,8 +641,13 @@ class QMixLearner:
             optax.clip_by_global_norm(config.max_gradient_norm),
             optax.adam(config.learning_rate, eps=1e-5),
         )
+        return_metric = (
+            "episode_return_mean"
+            if config.steps_per_environment_per_update == env.episode_length
+            else "rollout_return_mean"
+        )
         self.metric_names = (
-            "episode_return_mean",
+            return_metric,
             "cost",
             "normalized_constraint_violation_mean",
             "td_loss",
@@ -1412,8 +1430,8 @@ def _build_learner(config: _QMixConfig, env: Any) -> Learner:
         update=implementation.update,
         build_policy=implementation.build_policy,
         export_policy=implementation.export_policy,
-        serialize_state=serialization.to_bytes,
-        restore_state=serialization.from_bytes,
+        serialize_state=serialize_learner_state,
+        restore_state=restore_learner_state,
     )
 
 

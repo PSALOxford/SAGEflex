@@ -44,6 +44,8 @@ def attach_implicit_vjp(
     non-holomorphic models should convert real and imaginary components before
     this boundary. ``solver_context`` carries numerical state such as a direct
     factor token; it is never treated as a differentiable scientific input.
+    The ``parameters`` pytree may include integer or Boolean metadata;
+    those leaves retain JAX's nondifferentiable ``float0`` zero cotangents.
     """
     return root
 
@@ -129,10 +131,9 @@ def _attach_implicit_vjp_backward(
         return residual_function(root, parameter_values, model_context)
 
     _, parameter_pullback = jax.vjp(residual_from_parameters, parameters)
-    parameter_cotangent = jax.tree.map(
-        lambda value: -value,
-        parameter_pullback(adjoint)[0],
-    )
+    # Apply the IFT minus sign before the pullback to preserve float0 cotangents
+    # for integer and Boolean parameter leaves.
+    parameter_cotangent = parameter_pullback(-adjoint)[0]
     return (
         jnp.zeros_like(root),
         parameter_cotangent,
