@@ -841,15 +841,18 @@ class MADDPGLearner:
         def gradient_step(carry, _):
             next_rng, sample_key = jax.random.split(carry[-1])
             batch = self._replay_sample(replay, sample_key)
-            # Early termination leaves padding in replay. An all-padding
-            # sample must not advance Adam's momentum or the target networks.
-            updated, losses = jax.lax.cond(
-                jnp.any(batch.valid),
-                lambda update_state: apply_update(update_state, batch),
-                lambda update_state: (update_state, jnp.zeros((2,), dtype=jnp.float32)),
+            updated, losses = apply_update(carry[:-1], batch)
+            # Freeze parameters, Adam state and targets for an all-padding
+            # sample without a GPU control-flow branch on every replay step.
+            has_valid_samples = jnp.any(batch.valid)
+            updated = jax.tree.map(
+                lambda candidate, previous: jnp.where(
+                    has_valid_samples, candidate, previous
+                ),
+                updated,
                 carry[:-1],
             )
-            return (*updated, next_rng), losses
+            return (*updated, next_rng), jnp.where(has_valid_samples, losses, 0.0)
 
         initial = (
             state.actor_params,
