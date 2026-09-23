@@ -54,7 +54,6 @@ from sageflex.algorithms.tools.rollout import (
     select_environment_rows,
     slice_episode_step,
     stack_agent_observations,
-    step_active_environments,
 )
 
 
@@ -459,14 +458,13 @@ class GradMALearner:
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, next_time_step, _ = step_active_environments(
-                self.env.step_with_solver_status,
-                current_active,
+            candidate_state, next_time_step, _ = jax.vmap(
+                self.env.step_with_solver_status
+            )(
                 environment_keys,
                 current_state,
                 actions_by_agent,
                 next_episode_steps,
-                time_step,
             )
             next_state = select_environment_rows(
                 current_active,
@@ -586,7 +584,7 @@ class GradMALearner:
     ) -> tuple[jax.Array, EnvironmentRolloutMetrics]:
         """Replay fixed actions and return the constrained environment loss."""
         initial_episode_steps = slice_episode_step(episode_batch, 0)
-        env_state, reset_time_steps = jax.vmap(self.env.reset)(
+        env_state, _ = jax.vmap(self.env.reset)(
             reset_keys, initial_episode_steps
         )
         active = jnp.ones((self.config.num_parallel_envs,), dtype=jnp.bool_)
@@ -607,14 +605,13 @@ class GradMALearner:
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, time_step, network_step_converged = step_active_environments(
-                self.env.step_with_solver_status,
-                current_active,
+            candidate_state, time_step, network_step_converged = jax.vmap(
+                self.env.step_with_solver_status
+            )(
                 environment_keys,
                 current_state,
                 actions_by_agent,
                 next_episode_steps,
-                reset_time_steps,
             )
             next_state = select_environment_rows(
                 current_active,

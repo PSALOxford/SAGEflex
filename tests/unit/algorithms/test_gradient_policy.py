@@ -281,50 +281,26 @@ def test_gradma_reads_solver_status_without_a_named_voltage_constraint() -> None
 class _EarlyTerminatingHEMS(HEMS):
     """Each scenario has one or two valid task steps inside a four-row profile."""
 
-    finite_after_termination = False
-
-    def _remaining_task_steps(self, state):
-        stop_after = jnp.where(
-            state.profile_values["agent"]["import_price"][0] < 0.3,
-            1,
-            2,
-        )
-        return (stop_after - state.t).astype(jnp.float32)
-
     def termination(
         self, previous_state, next_state, rewards, costs, constraints, network_output,
     ):
         del previous_state, rewards, costs, constraints, network_output
-        return self._remaining_task_steps(next_state) <= 0
-
-    def rewards(
-        self, previous_state, actions, device_step, agent_metrics,
-        network_output, next_state, costs, constraints,
-    ):
-        rewards = super().rewards(
-            previous_state, actions, device_step, agent_metrics,
-            network_output, next_state, costs, constraints,
+        stop_after = jnp.where(
+            next_state.profile_values["agent"]["import_price"][0] < 0.3,
+            1,
+            2,
         )
-        remaining = self._remaining_task_steps(previous_state)
-        if self.finite_after_termination:
-            remaining = jnp.maximum(remaining, 1.0)
-        # Both variants are identical on every valid task transition. Only
-        # calls after termination encounter the undefined denominator.
-        return {agent: reward / remaining for agent, reward in rewards.items()}
-
-
-class _FiniteAfterTerminationHEMS(_EarlyTerminatingHEMS):
-    finite_after_termination = True
+        return next_state.t >= stop_after
 
 
 @pytest.mark.parametrize(
     ("algorithm_definition", "config_factory"),
     ((GRADMA_DEFINITION, GradMAConfig), (GRADMAP_DEFINITION, GradMAPConfig)),
 )
-def test_gradient_policy_skips_post_terminal_derivatives(
+def test_gradient_policy_masks_completed_episodes(
     algorithm_definition, config_factory,
 ) -> None:
-    """Mixed early endings must not poison the preceding, valid action gradients."""
+    """Post-terminal profiles must not change the policy update or its metrics."""
     agents = [{
         "agent_name": "home",
         "devices": [{"type": "gen", "device_name": "generator"}],
@@ -336,26 +312,31 @@ def test_gradient_policy_skips_post_terminal_derivatives(
     episode_batch["agent"]["import_price"] = (
         episode_batch["agent"]["import_price"].at[1].set(0.4)
     )
+    changed_tail = jax.tree.map(lambda profile: profile, episode_batch)
+    for price_signal in ("import_price", "export_price"):
+        changed_tail["agent"][price_signal] = (
+            episode_batch["agent"][price_signal].at[..., 2:].set(50.0)
+        )
+    environment = _EarlyTerminatingHEMS(
+        agent_configs=agents, hours=4, dt=1, episode_provider=provider,
+    )
+    options = (
+        {"proximal_updates": 2}
+        if algorithm_definition is GRADMAP_DEFINITION
+        else {}
+    )
+    config = config_factory(
+        algorithm=algorithm_definition, environment=_EarlyTerminatingHEMS,
+        agent_configs=agents, hours=4, dt=1, num_parallel_envs=2,
+        steps_per_environment_per_update=4, training_updates=1,
+        hidden_dim=4, **options,
+    )
+    learner = algorithm_definition.build_learner(config, environment)
+    initial = learner.initialize(jax.random.key(7))
     updated_states = []
-    metrics_by_environment = []
-    for environment_class in (_FiniteAfterTerminationHEMS, _EarlyTerminatingHEMS):
-        environment = environment_class(
-            agent_configs=agents, hours=4, dt=1, episode_provider=provider,
-        )
-        options = (
-            {"proximal_updates": 2}
-            if algorithm_definition is GRADMAP_DEFINITION
-            else {}
-        )
-        config = config_factory(
-            algorithm=algorithm_definition, environment=environment_class,
-            agent_configs=agents, hours=4, dt=1, num_parallel_envs=2,
-            steps_per_environment_per_update=4, training_updates=1,
-            hidden_dim=4, **options,
-        )
-        learner = algorithm_definition.build_learner(config, environment)
-        initial = learner.initialize(jax.random.key(7))
-        updated, metrics = learner.update(initial, episode_batch)
+    metrics_by_batch = []
+    for batch in (episode_batch, changed_tail):
+        updated, metrics = learner.update(initial, batch)
         named_metrics = dict(zip(
             learner.metric_names, np.asarray(metrics.metric_values), strict=True,
         ))
@@ -363,10 +344,10 @@ def test_gradient_policy_skips_post_terminal_derivatives(
         assert named_metrics["invalid_environment_gradient_fraction"] == 0.0
         assert named_metrics["environment_gradient_norm"] > 0.0
         updated_states.append(updated)
-        metrics_by_environment.append(metrics.metric_values)
+        metrics_by_batch.append(metrics.metric_values)
 
     np.testing.assert_allclose(
-        metrics_by_environment[0], metrics_by_environment[1], rtol=1e-6, atol=1e-7,
+        metrics_by_batch[0], metrics_by_batch[1], rtol=1e-6, atol=1e-7,
     )
     for expected, actual in zip(
         jax.tree.leaves(updated_states[0].params),

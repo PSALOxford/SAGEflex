@@ -125,6 +125,13 @@ action gradient is finite. Constraint names do not encode solver status.
 It reports rejected rows through `invalid_environment_gradient_fraction` and
 never turns a failed solve or adjoint into an apparently valid physics gradient.
 
+Fixed-shape rollouts include the terminal transition, then freeze the physical
+state and mask later contributions to the objective and metrics. Vectorized
+stepping still evaluates candidate transitions for ended rows. Custom model
+equations and their derivatives must remain finite on these masked inputs;
+masking does not repair undefined arithmetic. Non-finite action gradients are
+handled by the same row-rejection diagnostic above.
+
 `policy_std_mean` and `entropy` describe the policy on **all active rollout
 observations**, including rows whose environment gradient was rejected. The
 entropy term in the optimization objective still excludes rejected rows.

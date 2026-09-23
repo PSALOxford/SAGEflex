@@ -163,48 +163,6 @@ def select_environment_rows(active: jax.Array, new_tree, old_tree):
     )
 
 
-def step_active_environments(
-    step_with_solver_status,
-    active: jax.Array,
-    keys: jax.Array,
-    states,
-    actions,
-    episode_steps,
-    reset_time_steps,
-):
-    """Step active rows without differentiating post-terminal transitions.
-
-    Complete batches retain the vectorized path. After early termination,
-    scalar conditionals inside ``lax.map`` skip ended rows: vmapping those
-    conditionals would instead evaluate both branches and could propagate
-    undefined post-terminal derivatives. Reset timesteps supply zero signals
-    for filler while the terminal physical state remains frozen.
-    """
-    step_inputs = (keys, states, actions, episode_steps)
-
-    def step_remaining(_):
-        def step_one(inputs):
-            is_active, key, state, action, episode_step, reset_time_step = inputs
-            return jax.lax.cond(
-                is_active,
-                lambda _: step_with_solver_status(key, state, action, episode_step),
-                lambda _: (state, reset_time_step, jnp.asarray(True)),
-                operand=None,
-            )
-
-        return jax.lax.map(
-            step_one,
-            (active, *step_inputs, reset_time_steps),
-        )
-
-    return jax.lax.cond(
-        jnp.all(active),
-        lambda _: jax.vmap(step_with_solver_status)(*step_inputs),
-        step_remaining,
-        operand=None,
-    )
-
-
 def zero_inactive_rows(
     values: jax.Array,
     active: jax.Array,
