@@ -35,7 +35,8 @@ The transition order is:
 
 ## State
 
-State is a fixed-structure JAX PyTree. Algorithms should carry it opaquely.
+State is a fixed-structure JAX PyTree. Algorithms should pass it between steps
+without depending on environment-specific fields.
 The common dynamic leaves use `int32` for completed-step index `t` and
 `float32` for physical arrays. Profile leaves are exact-size `float32` vectors.
 Network-specific state may extend the tree without changing the protocol.

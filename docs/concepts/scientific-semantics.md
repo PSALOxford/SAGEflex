@@ -27,7 +27,7 @@ generator production is negative.
 
 ## Tariff and physical cost
 
-The agent tariff is applied once after all owned devices are aggregated:
+SAGEflex sums the power of an agent's devices, then applies the agent tariff once:
 
 $$
 C^{\mathrm{energy}}_{a,t} = \Delta t\left[
@@ -37,9 +37,9 @@ C^{\mathrm{energy}}_{a,t} = \Delta t\left[
 $$
 
 Power is kW, price is GBP/kWh, and $\Delta t$ is hours, so the result is GBP
-per step. Device-local degradation, comfort, or generator costs are added
-separately. `TimeStep.costs.raw_agent` retains physical-unit agent costs;
-the normalized field is the learner-facing scaling.
+per step. SAGEflex adds device degradation, comfort, or generator costs
+separately. `TimeStep.costs.raw_agent` stores agent costs in physical units.
+The normalized field stores the scaled costs used for learning.
 
 If $\bar P$ is the mean configured maximum power over controllable devices
 (guarded below by $10^{-6}$ kW), the built-in learner scale is
@@ -48,8 +48,8 @@ $$
 \widetilde C_{a,t}=200\,C_{a,t}/\bar P.
 $$
 
-This is an explicit optimization scaling, not another physical unit or a
-claim that costs are comparable across differently configured systems.
+This scale is used for optimization. It does not define another physical unit.
+Do not assume that scaled costs are comparable between different system configurations.
 
 ## Reward is not cost and cost is not a guarantee
 
@@ -62,8 +62,8 @@ $$
 
 Constraint signals remain separate. A soft-constrained algorithm adds fixed
 penalties in its learning objective. A primal-dual algorithm updates
-multipliers. Neither mechanism projects, shields, or verifies an action, and
-neither provides a formal guarantee that a rollout is feasible.
+multipliers. Neither method projects, shields, or verifies an action.
+Neither method guarantees that a rollout satisfies all constraints.
 
 ## Constraint values
 
@@ -82,9 +82,9 @@ device constraints are masked rather than treated as measured zero violations.
 
 For a device signed margin $m_d$, the corresponding raw violation is
 $\max(m_d,0)$. If an agent owns several devices with the same named
-constraint, its violations are **summed**, while its signed margin is the
-maximum (worst) device margin. Thus slack from one device cannot cancel a
-violation from another. Normalized values use the same aggregation after each
+constraint, SAGEflex **sums** their violations. It uses the maximum device
+margin as the agent's signed margin. A feasible device cannot cancel another
+device's violation. Normalized values use the same aggregation after each
 device applies the exact scale in {doc}`../reference/devices`.
 
 Global constraints use the environment-specific scales in
@@ -100,12 +100,13 @@ after replacing inapplicable entries by zero. Here $N_k$ is the total number
 of configured devices that expose agent constraint $k$, and each
 $\widetilde v$ is already scaled for learning. An episode records $\sum_t V_t$;
 `normalized_constraint_violation_mean` is the arithmetic mean of that episode
-total over evaluated episodes. It is therefore a unit-mixed optimization
-diagnostic, not a dimensionless physical quantity, event frequency, or safety
-certificate. In particular, the current `soc_step` scale divides kWh by kW
-and episode length, so its numerical value retains an hours factor and changes
-with temporal resolution. Raw constraint KPIs remain the quantities for
-physical interpretation.
+total over evaluated episodes. This metric combines optimization signals with
+different units. It is not a dimensionless physical quantity, an event frequency,
+or a safety certificate.
+
+The current `soc_step` scale divides kWh by kW and episode length.
+Its numerical value retains an hours factor and changes with time resolution.
+Use raw constraint KPIs to interpret physical violations.
 
 The maintained device constraints are battery state-of-charge step/end,
 heat-pump temperature step/end, and generator ramp. HEMS adds substation
@@ -125,8 +126,8 @@ custom research logic, not a built-in constraint.
 - `truncated=True` means the fixed episode horizon has been reached.
 - either boundary sets `discount=0`.
 
-The environment step never auto-resets and never substitutes stale successful
-physics after solver failure.
+The environment step never auto-resets. After solver failure, it does not use
+an earlier successful solution as if the current solve had succeeded.
 
 ## Profile clocks and information availability
 

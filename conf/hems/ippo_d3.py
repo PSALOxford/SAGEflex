@@ -1,7 +1,8 @@
 """IPPO config for 3-agent discrete HEMS (1 battery per home, 5-bin discrete actions).
 
-Hyperparameters match ``conf/hems/ippo.py`` for fair comparison; action_type changed to
-"discrete" so SAGEflex uses IPPODiscretePolicy (factored categorical).
+This config uses factored categorical actions with five bins per battery.
+Compare the complete fleet and training settings before comparing results
+with ``conf/hems/ippo.py``.
 """
 
 from sageflex.algorithms.ippo import IPPO_DEFINITION

@@ -13,24 +13,23 @@
 | `docs/`, `ci/`, `tests/` | Public contracts and tutorials, reproducible automation, and focused executable evidence. |
 | `runs/`, `sweeps/` | Generated authoritative experiment artifacts; never implementation source. |
 
-`src/sageflex/api.py` and the CLI are the small public entry surfaces. Use the
-extension table below to choose an owner before opening internal construction
-files; the detailed ownership map remains canonical in
-`.agent/architecture.toml`.
+`src/sageflex/api.py` and the CLI provide the main public entry points. Use the
+extension table below to find the files for your change. The detailed ownership
+map is in `.agent/architecture.toml`.
 
 ## Experiment lifecycle invariants
 
-Keep algorithm equations and experiment orchestration separate:
+Keep algorithm equations separate from the code that runs experiments:
 
 - a learner owns JAX state, one compiled update, policy export, and exact state
   serialization/restoration;
-- the runner owns chunk cadence, checkpoints, validation, metrics, provenance,
+- the runner controls reporting intervals, checkpoints, validation, metrics, provenance,
   tracking, interruption, and resume;
 - evaluation loads an inference-only policy from a validated run directory and
   never rebuilds trainer internals;
 - test data is unavailable to training/model selection;
-- local run/sweep artifacts are authoritative even when W&B mirroring is
-  enabled.
+- local run and sweep files remain the experiment record, even when W&B
+  stores a copy.
 
 When changing the runner or an algorithm, add a focused test for checkpoint
 compatibility and, where relevant, an interrupt/resume comparison against an
@@ -60,6 +59,38 @@ listed files and focused tests, not unrelated runner or environment layers.
 
 Start with {doc}`custom-environment` or {doc}`custom-algorithm`; both show the
 exact contract before framework-level changes are needed.
+
+## Documentation and comments
+
+Use simplified technical English for documentation, docstrings, and comments.
+Follow the principles of [ASD-STE100](https://www.asd-ste100.org/STE_faq.html).
+This project does not claim full compliance with its controlled dictionary.
+
+- Use short sentences with an explicit subject and verb.
+- Give one main instruction per step. Put steps in execution order.
+- Use active voice when the actor is known. Name the component that acts.
+- Use one term for one concept. Do not alternate between synonyms for variety.
+- Keep necessary articles and connecting words. Short text must still be clear.
+- State conditions before instructions. Keep warnings next to the relevant step.
+- Preserve equations, units, signs, shapes, API names, and parameter names.
+- Keep standard research terms, such as PyTree, rollout, adjoint, and covariance.
+- Explain why code is needed or what an equation means. Do not repeat the syntax.
+
+Keep these concepts separate:
+
+| Term | Use |
+| --- | --- |
+| Episode | A sequence of environment transitions with an episode boundary. |
+| Rollout | Transitions collected by a learner or evaluator; not necessarily a complete episode. |
+| Learner update | One call to the learner's update operation; it can contain several optimizer steps. |
+| Checkpoint | Saved learner and runner state used to resume training. |
+| Policy artifact | Saved inference policy; not a training checkpoint. |
+| Constraint violation | A measured excess over a constraint limit; not a safety guarantee. |
+
+For a text-only change, preserve command blocks and parameter values. Check
+the documentation build and links. If code comments or docstrings change,
+check that the executable code remains unchanged. Keep notebook figures and
+outputs unless the example itself changes.
 
 ## Setup
 

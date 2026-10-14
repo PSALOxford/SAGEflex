@@ -11,9 +11,9 @@ manually selected checkpoint:
 sageflex evaluate runs/<run>
 ```
 
-SAGEflex opens and validates the run bundle, reconstructs its copied config in
-a compatible source checkout/package, rebuilds the content-identified dataset,
-and loads the inference-only policy named by `selection.json`. Algorithm,
+SAGEflex opens and validates the run bundle. It loads the copied config using
+compatible source code, rebuilds the dataset with the recorded content identity,
+and loads the inference policy named by `selection.json`. Algorithm,
 environment, layout/shape, source, dataset, normalization, and config
 fingerprints are checked before policy parameters are decoded or applied.
 
@@ -46,8 +46,8 @@ run inside that compiled scan. They must use JAX-compatible array operations;
 choose `evaluation_batch_size=1` for a custom policy with host-only episode
 preparation. This does not relax the JAX requirements on `policy.act`.
 
-The current evaluator exposes only the current observation to the controller;
-future profiles are not an implicit oracle information set.
+The current evaluator gives the controller only the current observation.
+It does not automatically expose future profiles.
 
 ## Multi-seed and stochastic evaluation
 
@@ -83,7 +83,7 @@ solver failure/residual KPIs, and actual per-seed wall time.
 
 Each agent/global constraint reports `normalized_cumulative_magnitude` per
 episode and `mean_episode_normalized_magnitude` in seed/full aggregates. These
-dimensionless magnitudes use the environment's **learning signal**, including
+normalized magnitudes use the environment's **learning signal**, including
 its physical scales and horizon normalization. Local signals are divided by
 the environment's applicable-agent denominator; global signals are counted
 once. Only active transitions contribute. Aggregate means include all evaluated
@@ -276,7 +276,7 @@ sequence and the research question requires physical state continuity:
 sageflex evaluate runs/<run> --mode chronological_carry
 ```
 
-Before carrying state, SAGEflex proves for every adjacent pair that:
+Before carrying state, SAGEflex checks every adjacent pair for these conditions:
 
 - `source_block_id` increases by exactly one;
 - `manifest_step` is unchanged;

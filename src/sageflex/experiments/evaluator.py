@@ -37,7 +37,7 @@ EpisodeBatchSource = Sequence[EpisodeBatchWithMetadata] | Callable[
 
 @dataclass(frozen=True, slots=True)
 class EpisodeConstraintKPI:
-    """Raw-unit events and the dimensionless learning magnitude in one episode."""
+    """Raw-unit events and normalized learning magnitudes in one episode."""
 
     violation_events: int
     applicable_events: int
@@ -807,7 +807,7 @@ def _initial_physical_state(env: SAGEflexEnv, state: Any) -> tuple[jax.Array, ..
 
 @lru_cache(maxsize=16)
 def _build_independent_batch_rollout(env: SAGEflexEnv, rollout):
-    """Amortize host dispatch without changing the serial episode RNG stream."""
+    """Group episode calls to reduce host overhead without changing RNG order."""
     @jax.jit
     def rollout_batch(policy, policy_state, action_key, environment_key,
                       profiles, contexts):

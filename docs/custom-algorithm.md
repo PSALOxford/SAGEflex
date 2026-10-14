@@ -4,9 +4,9 @@ orphan: true
 
 # Custom Algorithms
 
-SAGEflex keeps an algorithm in one readable module. The experiment shell knows
-only its `AlgorithmDefinition`; it does not inspect the learner state, rebuild the
-policy network, or branch on an algorithm name.
+SAGEflex keeps an algorithm in one readable module. The experiment runner uses
+its `AlgorithmDefinition`. It does not inspect the learner state, rebuild the
+policy network, or branch on the algorithm name.
 
 The boundary has five parts:
 
@@ -24,8 +24,8 @@ method reused by the explicit `prdl-ippo` and `prdl-mappo` definitions.
 ## 1. Start with the numerical update
 
 Create one importable module beside your experiment config. Give the algorithm
-one exact canonical name and a configuration dataclass. Names are neither
-lowercased nor aliased. Maintained built-ins live under
+one name and a configuration dataclass. SAGEflex preserves the name's case and
+does not create aliases. Maintained built-ins live under
 `src/sageflex/algorithms/`, but a research project does not need to modify that
 package.
 

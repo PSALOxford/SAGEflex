@@ -4,9 +4,9 @@ orphan: true
 
 # Add a custom network block
 
-A network block receives the active and reactive power already aggregated at
-each logical agent's meter. It does not inspect agent/device-owned profiles,
-policies, or learner state. A network may separately declare and consume its
+A network block receives the total active and reactive power at each agent's
+meter. It does not inspect agent/device-owned profiles, policies, or learner
+state. A network may separately declare and use its
 own fixed-demand profiles. This keeps a custom electrical model independent of
 the MARL algorithm.
 
@@ -269,7 +269,7 @@ form a registry, task object, or additional runtime dispatch layer.
 limit. It is compared component-wise with P in kW and Q in kVAr; it is a numeric
 domain limit, not a new physical unit. It must cover the absolute value of every
 meter and aggregate P/Q input that the network can process safely, including
-headroom for its own intermediate arithmetic. SAGEflex proves the configured
+headroom for its own intermediate arithmetic. SAGEflex checks that the configured
 device bounds fit below this limit before tracing; the network still reports any
 runtime non-finite result as a failed solve.
 

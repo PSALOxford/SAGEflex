@@ -48,11 +48,11 @@ uv sync --dev --extra cuda12
 uv sync --dev --extra cuda13-spineax
 ```
 
-The SpineAX path requires a Turing-or-newer NVIDIA GPU and is loaded only when
-`spineax_cudss` is selected. It is an alternative to, not a fallback for, the
-portable JAX-native GMRES and BiCGSTAB solvers. Unsupported hardware or a
-missing optional package fails during network construction with an actionable
-message.
+SpineAX requires a Turing-or-newer NVIDIA GPU. SAGEflex loads it only when you
+select `spineax_cudss`. It does not switch automatically between SpineAX and
+the portable JAX-native GMRES or BiCGSTAB solvers. If the hardware is unsupported
+or the optional package is missing, network construction stops with an error
+that explains the requirement.
 
 **Google TPU (Linux only):**
 

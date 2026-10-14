@@ -10,8 +10,8 @@ compiles them for the selected backend. The printed `JIT compilation` duration
 is separate from the later learner-update duration. A short smoke experiment
 can therefore spend most of its wall time compiling.
 
-Starting a new Python process normally incurs compilation again unless the
-installed JAX compilation-cache settings provide a compatible cache entry.
+A new Python process normally compiles the program again. A compatible entry
+in the JAX compilation cache can avoid this compilation.
 
 ## Shapes are part of an experiment
 
@@ -26,9 +26,9 @@ not add universal padding to make unrelated device states fit one array.
 ## PyTrees and static structure
 
 State, `TimeStep`, learner state, network state, and profile values are PyTrees.
-Across `jit`, `vmap`, and `scan`, the tree definition, each leaf shape, and each
-leaf dtype must stay fixed. A custom transition may update values but cannot
-conditionally add a dictionary key or resize a state leaf.
+When you use `jit`, `vmap`, or `scan`, keep the tree structure, leaf shapes, and
+leaf dtypes fixed. A custom transition can update values. It cannot
+conditionally add a dictionary key or change a state leaf's shape.
 
 Build-time strings and Python classes select implementations before tracing.
 The compiled hot path contains no config loading, registry lookup, file I/O,
@@ -79,8 +79,8 @@ For a shape or tracing failure:
 4. run one transition under `jax.jit`;
 5. only then add `vmap` or a learner rollout.
 
-Do not catch a tracer error and coerce values on the host. Fix the static
-contract that produced it.
+Do not catch a tracer error and convert the traced values to Python values.
+Fix the shape, dtype, or control-flow rule that caused the error.
 
 ## Slow startup, OOM, and recompilation
 

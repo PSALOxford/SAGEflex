@@ -448,7 +448,7 @@ class SAGEflexBase(EnvironmentBuilder):
         self,
         requested_power_kW: chex.Array,
     ) -> chex.Array:
-        """Require the flat requested-device-power boundary used by certificates."""
+        """Check the flat requested-power vector used by derivative experiments."""
         expected_shape = (self.num_action_components,)
         dtype = getattr(requested_power_kW, "dtype", None)
         shape = getattr(requested_power_kW, "shape", None)
@@ -466,9 +466,8 @@ class SAGEflexBase(EnvironmentBuilder):
         """Decode policy actions to flat requested device power in kW.
 
         The result is float32 ``(K,)`` in configured controllable-device and
-        component order. This explicit boundary separates policy encoding
-        from the physical device equations used by differentiability
-        certificates.
+        component order. This separates policy encoding from the physical
+        device equations used in numerical derivative checks.
         """
         action_components = self._agent_actions_to_control_components(actions)
         requested_power_kW = jnp.zeros(

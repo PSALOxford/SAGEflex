@@ -80,8 +80,8 @@ benchmarks/epymarl/results/ieee13_n5_u100_comparison.png
 What this figure means:
 
 - It compares 5 battery agents on the IEEE13 DistNet environment.
-- It is the correctness check: SAGEflex and EPyMARL should reach similar final
-  training return if the implementations match closely.
+- It compares learning behavior under matched settings. Similar final returns
+  do not, by themselves, establish implementation correctness.
 - The left panel shows the pre-update rollout used by each learner update.
   Point 0 is the initial policy; point `k` is collected after `k` completed
   updates. This compares learning progress at the same cadence without mixing
@@ -95,8 +95,8 @@ What this figure means:
   contracts. Stale or partially written files are rejected rather than plotted.
 - A SAGEflex run with any network-solver failure is rejected because the
   EPyMARL mirror has no equivalent solver-failure return term.
-- The intended result is similar final training return, with SAGEflex much
-  faster.
+- Report the measured returns and process times, including cases where either
+  implementation is slower or learns less effectively.
 
 If matching `.npz` files already exist, `compare.py` reuses them and regenerates
 the plot. To rerun both frameworks:

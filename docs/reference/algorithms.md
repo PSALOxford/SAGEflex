@@ -1,6 +1,7 @@
 # Algorithm contracts
 
-Each imported algorithm definition selects one exact learner and artifact decoder. All learners use
+Each imported algorithm definition selects a learner and its artifact decoder.
+All learners use
 the same runner, chronological profile splits, environment interface, policy
 artifact, evaluator, and dispatch path. The implementations and configuration
 dataclasses remain **provisional research interfaces** before SAGEflex 1.0.
@@ -77,8 +78,8 @@ one copy of each global violation.
 
 ## GradMAP
 
-GradMAP runs the same expensive differentiable rollout as GradMA, then reuses
-the resulting output-space gradients for `proximal_updates` policy steps. For
+GradMAP differentiates a rollout as GradMA does. It then reuses the resulting
+output-space gradients for `proximal_updates` policy steps. For
 new and rollout policy outputs, its local surrogate is
 
 ```{math}

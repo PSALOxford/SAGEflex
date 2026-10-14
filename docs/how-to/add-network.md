@@ -1,7 +1,7 @@
 # Add a network block
 
-A network is an ordinary build-time-selected object satisfying
-`sageflex.envs.NetworkBlock`. It is not registered separately.
+A network is an object selected when the environment is built. It must satisfy
+`sageflex.envs.NetworkBlock`. No separate registration is required.
 
 ## Required boundary
 

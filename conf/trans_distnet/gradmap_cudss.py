@@ -59,7 +59,7 @@ config = dict(
         },
         "assignment_seed": 42,
     },
-    # Fixed penalties in the reward, not primal-dual multiplier updates.
+    # Fixed penalties in the learner objective; no dual-multiplier updates.
     constraint_penalties={
         "soc_step": 50.0,
         "soc_end": 50.0,

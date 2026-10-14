@@ -13,11 +13,12 @@ when the device needs new physics; a new dataset alone does not require Python.
 
 ## Required contract
 
-A controllable block supplies `from_config`, `get_action_space`,
+A controllable block must supply `from_config`, `get_action_space`,
 `initial_state_bounds`, `metadata_values`, `observe`, `numeric_bounds`, and
-`step`; it is a registered JAX PyTree and declares a positive static
-`action_dim`. A passive block supplies `from_config`, `numeric_bounds`, and an
-exact-size `step_batch`, with no action, physical-state, or constraint fields.
+`step`. Register it as a JAX PyTree and declare a positive, static `action_dim`.
+
+A passive block must supply `from_config`, `numeric_bounds`, and an exact-size
+`step_batch`. It has no action, physical-state, or constraint fields.
 
 Every dynamic result is float32 with exact plan size. The block must declare
 finite construction bounds; SAGEflex will not infer safe meter or reduction
@@ -46,8 +47,9 @@ and {download}`ideal_storage_experiment.py
 <../tutorials/examples/ideal_storage_experiment.py>` into the same local
 directory, for example `projects/storage/`. This lossless storage example
 uses one continuous action and one scalar energy state; it has no degradation,
-terminal target, or learning-signal constraints. It is an authoring smoke,
-not a replacement for the built-in battery model or a performance baseline.
+terminal target, or learning-signal constraints. Use it to check how to add a
+device. Do not use it as a replacement for the built-in battery model or as a
+performance baseline.
 
 Its transition is explicit:
 
@@ -71,8 +73,8 @@ violated. SAGEflex derives violations and applies terminal applicability.
 The coordinator vmaps `step` over exact-size typed groups: `raw_action` has
 shape `(action_dim,)`, each result becomes `(N_group,)`, and every device reads
 the same previous state. `action_dim` is static; physical parameter arrays are
-PyTree leaves. Keep I/O, Python discovery, and conversion of tracers to Python
-numbers out of `step` and `observe`.
+PyTree leaves. Do not put file I/O or dynamic component discovery in `step` or
+`observe`. Do not convert JAX tracers to Python numbers in these methods.
 
 The standard state slots are `soc`, `indoor_temp`, and
 `previous_generator_power`; the example uses `soc` in kWh. Additional task

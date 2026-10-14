@@ -16,9 +16,8 @@ algorithms permit.
 
 MADDPG requires continuous actions, while `conf/hems/ippo.py` currently uses
 five-bin discrete actions. Their scores are therefore **not** a controlled
-algorithm comparison. The aligned physical protocol makes the resulting
-dispatches interpretable; it does not make the action spaces or sample budgets
-mathematically identical.
+algorithm comparison. The matched physical protocol helps you interpret the
+dispatch results. It does not make the action spaces or sample budgets identical.
 
 ## 1. Problem and CTDE assumptions
 

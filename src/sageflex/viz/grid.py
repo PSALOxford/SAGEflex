@@ -458,8 +458,8 @@ def animate_rollout_grid(
     """
     Animate how the physical feeder state evolves over a rollout.
 
-    The codes compute a layout once, draw static artists once, then only update
-    the data-bearing artists at each frame.
+    Compute the layout and draw static plot elements once. At each frame,
+    update only the elements that show time-dependent values.
     """
     network = _distribution_network(env).feeder
     layout = build_grid_layout(env)

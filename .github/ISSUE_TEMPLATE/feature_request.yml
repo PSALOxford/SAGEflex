@@ -14,14 +14,14 @@ body:
     id: boundary
     attributes:
       label: Smallest useful boundary
-      description: Identify the config, device, task logic, backend, or algorithm seam.
+      description: Identify the config, device, environment, network, or algorithm to change.
     validations:
       required: true
   - type: textarea
     id: acceptance
     attributes:
       label: Acceptance evidence
-      description: List the numerical test, benchmark, or tutorial that proves it works.
+      description: List the numerical test, benchmark, or tutorial needed to check the change.
     validations:
       required: true
   - type: checkboxes

@@ -166,7 +166,7 @@ FLEXIBLE_LOAD_SPEC = DeviceSpec(
 )
 ```
 
-For a custom environment or device catalog, register the environment class
+For a custom environment or device catalog, select the environment class
 explicitly and put its immutable `agent_spec` / `device_specs` on the class.
 Then use a config selecting that environment as the schema source:
 
@@ -180,8 +180,8 @@ uses. Do not duplicate a new device's schema inside the CLI or a second
 callback/configuration layer.
 
 A static device such as a battery does not need a profile schema. A device that
-needs external time-series data but omits `profile_schema` is not scaffolded and
-cannot receive profile values at runtime. See {doc}`../custom-environment` for
+needs external time-series data but omits `profile_schema` receives no generated
+data template and cannot receive profile values at runtime. See {doc}`../custom-environment` for
 the complete custom-device boundary.
 
 ## Agent, device, and network data are different owners
@@ -250,9 +250,9 @@ weather each have one regional trajectory and should normally be shared or
 sampled with replacement. Duplicating them under new IDs would not create
 independent information.
 
-The default's unitless demand/PV shapes use recorded source-period maxima as a
-fixed dataset-authoring factorization. That declared source transform is not a
-statistic fitted by an experiment. Preserving a source's original physical
+The default's unitless demand/PV shapes are divided by recorded source-period
+maxima during dataset preparation. This fixed source transform does not use
+statistics fitted by an experiment. Preserving a source's original physical
 scale also requires its static scale in the experiment config; choosing a
 different `peak_power_kW` defines a different scenario. Any runtime
 normalization or learned preprocessing still fits training membership only.

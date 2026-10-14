@@ -11,8 +11,8 @@ Inference policy
 : Minimal parameters and architecture metadata needed for action selection. It
   exists for evaluation and dispatch and cannot resume optimization.
 
-Both use a versioned header, a content hash, and opaque algorithm-owned bytes.
-Writers publish atomically so an interruption leaves either the previous
+Both use a versioned header, a content hash, and a payload encoded by the
+algorithm. Writers publish atomically so an interruption leaves either the previous
 complete artifact or the next complete artifact, not a half-written file.
 
 The built-in learners accept both `jax.random.key(seed)` (typed keys) and
@@ -26,8 +26,8 @@ uses legacy keys. This does not bypass run source-compatibility checks.
 
 In a notebook or Python session, call `load_config` again after editing the
 config or an already imported local extension. Training rejects a stale loaded
-config before creating a run: otherwise Python could execute the old reward or
-dynamics while the run saves the newer source. This check does not reload code
+config before creating a run. Otherwise, Python could execute the old reward
+or dynamics while the run saves the newer source. This check does not reload code
 silently or run inside compiled updates.
 
 ```shell

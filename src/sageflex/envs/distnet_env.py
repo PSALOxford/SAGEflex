@@ -36,7 +36,7 @@ __all__ = ("DistNetEnv", "EnvironmentParameters", "State")
 
 @struct.dataclass
 class EnvironmentParameters:
-    """Network-side knobs most users tweak when changing feeder limits."""
+    """Feeder limits, physical scales, and solver settings."""
 
     line_amp_limit: float = 300.0  # A; available to custom logic, not constrained
     v_min: float = 0.95  # pu; built-in lower voltage bound

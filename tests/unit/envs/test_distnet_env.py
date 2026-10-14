@@ -2,7 +2,7 @@
 Tests for DistNetEnv.
 
 Covers config validation, device/agent initialisation, the reset/step interface,
-observation shapes, and info dict contents.
+observation shapes, and typed timestep and telemetry fields.
 """
 
 from dataclasses import replace
@@ -1482,10 +1482,10 @@ def test_mixed_home_battery_and_hp_evolve_simultaneously(mixed_home_env):
 
 def test_mixed_home_battery_and_hp_independent(mixed_home_env):
     """
-    Battery and heat-pump actions should not bleed into each other's state.
+    Battery and heat-pump actions must not change the other device's state.
 
     Strategy: fix one device's action and vary the other.  The fixed device's
-    state should be identical across both step calls, proving independence.
+    state should be identical across both step calls in this fixture.
     """
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
@@ -1714,7 +1714,7 @@ def test_discharge_into_zero_demand_creates_export_revenue(mixed_home_env):
         env, jax.random.PRNGKey(0), state, actions_export
     )
 
-    # Export revenue (5 kW × £1/kWh = £5) far exceeds degradation cost -> total raw agent cost drops
+    # Export revenue (power * dt * tariff) exceeds degradation cost in this case.
     assert _sum_agent_raw_cost(export_time_step) < _sum_agent_raw_cost(
         idle_time_step
     )

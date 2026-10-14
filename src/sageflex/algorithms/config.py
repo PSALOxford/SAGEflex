@@ -9,7 +9,7 @@ from sageflex.utils.time import resolve_regular_horizon
 
 @dataclass(frozen=True)
 class BaseTrainingConfig:
-    """Immutable experiment intent shared by every algorithm.
+    """Immutable experiment settings shared by every algorithm.
 
     Runtime objects such as providers, environments, learner state, and output
     handles never belong here. ``build_experiment`` resolves those objects once
@@ -67,16 +67,16 @@ class BaseTrainingConfig:
     """Resolved number of timesteps, derived exactly as ``hours / dt``."""
 
     updates_per_chunk: int = 10
-    """Learner updates between normal host logging/checkpoint boundaries."""
+    """Number of learner updates per chunk reported to the host."""
 
     checkpoint_interval_chunks: int = 1
-    """Completed runner chunks between atomic resumable checkpoints."""
+    """Number of completed chunks between resume-checkpoint saves."""
 
     max_resume_checkpoints: int | None = None
     """Keep the newest N resume checkpoints; ``None`` keeps all (default).
 
-    Pruning happens only after a successful atomic save. Inference policies,
-    including the validation-selected policy, are never pruned.
+    Old checkpoints are removed only after a successful atomic save.
+    Inference policies, including the validation-selected policy, are not removed.
     """
 
     evaluation_batch_size: int = 16
@@ -100,7 +100,10 @@ class BaseTrainingConfig:
     """
 
     validation_seeds: tuple[int, ...] = ()
-    """Environment RNG seeds averaged on the same fixed validation timeline."""
+    """Environment RNG seeds used to evaluate the same validation timeline.
+
+    The selection rule aggregates the resulting metrics, not the seed values.
+    """
 
     feasibility_tolerance: float | None = None
     """Maximum validation violation accepted by hard-constrained RL."""
@@ -135,7 +138,7 @@ class BaseTrainingConfig:
 
     agent_configs: list[dict[str, Any]] | None = None
     """Required list of per-agent configuration dictionaries. Each entry must
-    include an ``agent_name`` and a ``devices`` list. See :doc:`/training` for
+    include an ``agent_name`` and a ``devices`` list. See :doc:`/reference/devices` for
     the full device schema."""
 
     profile_assignments: dict | None = None
@@ -145,7 +148,7 @@ class BaseTrainingConfig:
     """
 
     data_storage: str = "auto"
-    """Compact data backing: ``"auto"``, ``"memory"``, or ``"disk"``."""
+    """Profile storage mode: ``"auto"``, ``"memory"``, or ``"disk"``."""
 
     runs_directory: str = "runs"
     """Directory containing authoritative versioned run bundles."""
@@ -168,7 +171,7 @@ class BaseTrainingConfig:
         compare=False,
         metadata={"artifact": False},
     )
-    """Absolute loader provenance used to copy the original config into a run.
+    """Absolute source path used to copy the original config into a run.
 
     This is not experiment intent and is excluded from the resolved-config
     fingerprint. Config files cannot set it themselves.

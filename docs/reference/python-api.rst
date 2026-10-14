@@ -1,15 +1,15 @@
 Public Python API
 =================
 
-The supported import surface is deliberately small:
+The top-level package provides a small set of supported functions:
 
 .. code-block:: python
 
    import sageflex
 
-The functions below are dependency-light wrappers. Training and evaluation
-have the same filesystem side effects as the CLI. Rich return dataclasses are
-provisional; the run directory is the durable interface.
+The functions below load their main dependencies when called. Training and
+evaluation write the same files as the CLI. Their return dataclasses are
+provisional. Use the run directory as the persistent experiment record.
 
 Return annotations expose the existing result objects to IDEs and type
 checkers without importing JAX at package import time. ``load_config`` remains

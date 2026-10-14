@@ -1,3 +1,3 @@
-"""Experiment runners used by the public CLI and temporary script wrappers."""
+"""Experiment runners used by the public CLI and Python API."""
 
 __all__: tuple[str, ...] = ()

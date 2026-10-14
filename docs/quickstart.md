@@ -4,8 +4,8 @@ This quickstart verifies the complete local workflow: data setup, one small
 IPPO training update, evaluation of the saved policy, and a physical dispatch
 figure. It requires no external account and keeps optional W&B tracking off.
 
-The smoke budget checks that the software works. It is deliberately too small
-to support a claim about policy quality.
+This short run checks the software workflow. It does not provide enough
+training to assess policy quality.
 
 ```{admonition} Real-world data is the default
 :class: important
@@ -34,8 +34,8 @@ From a fresh clone, install the CPU environment:
 uv sync --dev
 ```
 
-See {doc}`installation` for CUDA 12 and TPU variants. Keep CPU selected for
-this first run so its purpose is independent of accelerator availability.
+See {doc}`installation` for CUDA 12 and TPU installation. Use the CPU for this
+first run. You do not need an accelerator to check the workflow.
 
 ## 2. Initialise and verify the profiles
 
@@ -55,11 +55,13 @@ Use these answers to create the canonical reusable HEMS package:
 | Chronological source episodes | `8` | Provides eight consecutive daily source trajectories. |
 | Provide custom data? | `no` | Uses compatible bundled profiles and skips detailed source menus. |
 
-`init-data` describes source trajectories, not the only horizon future configs
-may use. The one-hour smoke config slices complete one-hour episodes from this
-24-hour timeline; maintained 24-hour HEMS configs reuse the same package
-without regenerating data. Chronological train/test membership is resolved for
-the requesting config and samples inside every episode remain ordered.
+`init-data` sets the length of source trajectories. It does not fix the horizon
+for all future experiments. The one-hour smoke config takes complete one-hour
+episodes from this 24-hour timeline. The 24-hour HEMS configs reuse the same
+package without new data generation.
+
+Each experiment config determines the chronological train/test split.
+Samples inside every episode remain in time order.
 
 Every prompt displays its valid options or an example answer. Then verify the
 generated package against the same config:

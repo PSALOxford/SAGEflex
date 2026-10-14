@@ -58,7 +58,10 @@ def train(
     resume_from: str | None = None,
     resume_options: Mapping[str, Any] | None = None,
 ) -> TrainingResult:
-    """Train one loaded config; resume_options overrides only run operations."""
+    """Train one loaded configuration.
+
+    ``resume_options`` overrides run operations only.
+    """
     from sageflex.experiments.training import run_training
 
     return run_training(

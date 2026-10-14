@@ -23,7 +23,7 @@ from jax.typing import DTypeLike
 
 class Space(ABC):
     """
-    Minimal jittable class for abstract jaxmarl space.
+    Abstract array space with JAX-compatible sampling and membership checks.
     """
 
     @abstractmethod
@@ -37,7 +37,7 @@ class Space(ABC):
 
 class CollectionSpace(ABC):
     """
-    Minimal jittable class for a collection of simpler spaces
+    Abstract collection of spaces with JAX-compatible operations.
     """
 
     @abstractmethod
@@ -53,7 +53,7 @@ class CollectionSpace(ABC):
 
 class Discrete(Space):
     """
-    Minimal jittable class for discrete gymnax spaces.
+    Integer categories with JAX-compatible sampling and membership checks.
     """
 
     def __init__(self, num_categories: int, dtype: DTypeLike = jnp.int32):
@@ -90,7 +90,7 @@ class Discrete(Space):
 
 class MultiDiscrete(Space):
     """
-    Minimal jittable class for multi-discrete gymnax spaces.
+    Independent integer categories for each component of an action vector.
     """
 
     def __init__(self, num_categories: Sequence[int]):
@@ -131,7 +131,7 @@ class MultiDiscrete(Space):
 
 class Box(Space):
     """
-    Minimal jittable class for array-shaped gymnax spaces.
+    Fixed-shape floating-point arrays with scalar lower and upper bounds.
     """
 
     def __init__(
@@ -196,7 +196,7 @@ class Box(Space):
 
 
 class Dict(CollectionSpace):
-    """Minimal jittable class for dictionary of simpler jittable spaces."""
+    """Named spaces whose keys and member shapes must match exactly."""
 
     def __init__(self, spaces: Mapping[str, Space | CollectionSpace]):
         self.spaces = spaces
@@ -223,7 +223,7 @@ class Dict(CollectionSpace):
 
 
 class Tuple(CollectionSpace):
-    """Minimal jittable class for tuple (product) of jittable spaces."""
+    """Ordered spaces whose length and member shapes must match exactly."""
 
     def __init__(self, spaces: Sequence[Space | CollectionSpace]):
         self.spaces = spaces

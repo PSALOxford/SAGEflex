@@ -6,8 +6,8 @@ from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
 
 
-# The primal-dual trainer vmaps rollouts over batch_size, so this is the
-# number of parallel environment episodes collected per primal update.
+# Number of environment episodes collected in parallel per learner update.
+# The learner uses vmap to execute these rollouts.
 parallel_envs = 500
 dual_learning_rates = {
     "soc_step": 150.0,

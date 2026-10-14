@@ -1,10 +1,10 @@
 # Sweeps and optional W&B tracking
 
-SAGEflex sweeps are deterministic local orchestration over ordinary run
-bundles. A candidate/seed is not a special trial object: it calls the same
-`sageflex train` lifecycle, produces the same artifacts, and can be resumed or
-evaluated independently. The sweep directory records orchestration and
-selection; local run directories remain authoritative.
+SAGEflex schedules sweep runs locally in a deterministic order. Each
+candidate/seed pair uses the same training workflow as `sageflex train` and
+produces an ordinary run bundle. You can resume or evaluate each run separately.
+The sweep directory records scheduling and selection. The local run directories
+remain the experiment records.
 
 ## A small validation-selected sweep
 
@@ -45,11 +45,12 @@ primal-dual algorithms use the base config's `feasibility_tolerance`, require
 all successful seed runs to be feasible, and then minimize cost; when none is
 feasible they minimize worst violation first.
 
-Parameter names are exact dotted config paths. The optional `algorithm.`
-prefix is removed before applying an override; nested config dictionaries use
-paths such as `constraint_penalties.soc_step`. Unknown paths fail. Alias collisions
-such as declaring both `learning_rate` and `algorithm.learning_rate` fail, as
-do runner-owned fields. The guard includes training/evaluation/data-order seeds,
+Parameter names are exact dotted config paths. The loader removes the optional
+`algorithm.` prefix before applying an override. Nested config dictionaries use
+paths such as `constraint_penalties.soc_step`. Unknown paths cause an error.
+Do not declare both `learning_rate` and `algorithm.learning_rate`: they name the
+same field. The sweep also rejects overrides of runner-owned fields, including
+training/evaluation/data-order seeds,
 dataset and split protocol (`test_fraction`, `validation_fraction`, `hours`, `dt`, the
 derived `episode_length`, and `data_path`), run/tracking/storage/debug controls,
 and checkpoint or
@@ -213,8 +214,7 @@ GPU backend and exactly one visible JAX device; a CPU fallback or lost physical
 assignment fails the child. `execution="sequential"` requires an empty GPU list
 and also works on CPU.
 
-This is deliberately local research orchestration, not a distributed actor or
-cluster scheduler.
+This runs research experiments on one machine. It is not a cluster scheduler.
 
 ## Local-first tracking modes
 
@@ -316,8 +316,8 @@ complete. Repeating the command returns the recorded remote ID instead of
 creating a duplicate remote run or uploading work that already has a local
 acknowledgement. If a process dies after W&B accepts an operation but before
 that acknowledgement is persisted, the operation is deliberately replayed at
-least once against the same remote run. SAGEflex does not claim an impossible
-exactly-once transaction across the local filesystem and W&B.
+least once against the same remote run. SAGEflex does not guarantee
+exactly-once delivery across the local filesystem and W&B.
 
 Each fresh local run directory receives its own opaque tracking run ID, even
 when another run has the same scientific identity, resolved configuration, and

@@ -139,14 +139,14 @@ class GridEnv(SAGEflexBase):
 
     # 2. Actions -------------------------------------------------------------
     def define_action_spaces(self) -> dict[str, Space]:
-        """Expose one flat vector of owned device-action components per agent."""
+        """Define one flat action vector for each agent's controllable devices."""
         return define_grid_action_spaces(self)
 
     def apply_actions(
         self,
         actions: dict[str, chex.Array],
     ) -> jnp.ndarray:
-        """Flatten agent controls into configured controllable-device order."""
+        """Arrange agent actions in the configured controllable-device order."""
         return jnp.concatenate(
             [actions[agent].astype(jnp.float32) for agent in self.agents],
             axis=0,
@@ -239,7 +239,7 @@ class GridEnv(SAGEflexBase):
         state: EnvState,
         observations: dict[str, chex.Array],
     ) -> chex.Array:
-        """Return float32 ``(S,)`` central information, independently of local widths.
+        """Return the global observation as a float32 array of shape ``(S,)``.
 
         The default concatenates local observations in agent order. Override
         this method to expose critic-only state without changing actor inputs.
@@ -378,9 +378,9 @@ class GridEnv(SAGEflexBase):
         """Reward low operating cost and optionally penalize failed solves.
 
         Constraint signals remain separate for soft- or hard-constrained
-        learners. The reward is ``-cost / 1000 - failure_penalty``; the
-        built-in failure penalty defaults to zero and is an explicit
-        experiment choice when nonzero.
+        learners. The reward is ``-cost / 1000 - failure_penalty``.
+        The built-in failure penalty defaults to zero. Set a nonzero penalty
+        explicitly in the experiment configuration.
         """
         del (
             previous_state,
@@ -544,10 +544,11 @@ class GridEnv(SAGEflexBase):
     ) -> tuple[EnvState, TimeStep]:
         """Execute one built-in transition from decoded device power in kW.
 
-        Hooks receive ``policy_actions`` unchanged, or an empty mapping when
-        omitted for the built-in action-independent signals. Power in kW is
-        never substituted for policy commands. A custom action-dependent hook
-        requires those commands explicitly; clipping is not invertible.
+        Hooks receive ``policy_actions`` unchanged. If these actions are omitted,
+        hooks receive an empty mapping for the built-in action-independent
+        signals. Power in kW does not replace policy commands.
+        A custom hook that depends on actions requires the policy commands:
+        clipping prevents reconstruction of the original commands.
         """
         transition = self._transition_from_requested_power(
             key,

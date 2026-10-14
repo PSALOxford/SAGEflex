@@ -162,7 +162,7 @@ class DistributionNetworkCore:
             jnp.asarray(connection_type / 6.0, dtype=jnp.float32)
         )
 
-        # The legacy linear model is setup once only to expose voltage
+        # The legacy linear model is set up once to expose voltage
         # sensitivity metadata; runtime solves use the nonlinear model below.
         flat_voltage = jnp.tile(pf_model.vs_pattern_jax, len(pf_model.bus_df))
         flat_power = jnp.zeros(

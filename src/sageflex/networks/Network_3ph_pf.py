@@ -53,7 +53,7 @@ class Network_3ph:
     di_iter : np.ndarray
         change in the sum of abs phase currents at each Z-Bus iteration
     dv_iter : np.ndarray
-        change in the sum of abs phsae voltages at each Z-Bus iteration
+        change in the sum of absolute phase voltages at each Z-Bus iteration
     i_abs_max : numpy.ndarray
         max abs line phase currents [line, phase] (|A|)
     i_PQ_iter : numpy.ndarray
@@ -94,7 +94,7 @@ class Network_3ph:
     line_info_df :
         matches lines to their configurations: ['busA','busB','config',
         'length','Z_conv_factor','B_conv_factor'], Z,B_conv_factors used to
-        match 'lenth' units to line_config_df 'Zxx' and 'Bxx' values
+        match length units to line_config_df 'Zxx' and 'Bxx' values
     list_Yseries : list of numpy.ndarray
         list of series admittance matrices for the lines
     list_Yshunt : list of numpy.ndarray
@@ -202,7 +202,7 @@ class Network_3ph:
         self.tol_v = 1e-3
         self.tol_i = 1e-3
         self.setup_network_ieee13() #by default set up the IEEE 13 bus network
-        self.update_YandZ() #setup the Z and Y bus matricies
+        self.update_YandZ() # Set up the Z and Y bus matrices.
         #set bus voltage and line current limits
         self.set_pf_limits(0.8*self.Vslack_ph,
                            1.2*self.Vslack_ph,1000e3/self.Vslack_ph)
@@ -599,7 +599,7 @@ class Network_3ph:
         network_t.linear_model_setup(network_t.v_net_res, network_t.S_PQloads_wye_res, network_t.S_PQloads_del_res)
         network_t.linear_pf()
         # note that phases need to be 120degrees out for good results
-        # Note that linear power flow matricies are in units of W (not kW)
+        # Linear power-flow matrices use W, not kW.
 
         PQ0_wye = np.concatenate((np.real(network_t.S_PQloads_wye_res),\
                                   np.imag(network_t.S_PQloads_wye_res)))\
@@ -1113,7 +1113,7 @@ class Network_3ph:
                                                [0,-y_series,y_series],
                                                [y_series,0,-y_series]])- Ysmall
                 Y_BA = Y_AB.T
-            #Edit Y matricies by turns ratio if included
+            # Adjust Y matrices by the turns ratio, if supplied.
             if 'kV_A' in self.transformer_df.columns and \
                 'kV_B' in self.transformer_df.columns:
                 A_i = np.eye(3)/(self.transformer_df.iloc[trans_index]['kV_A']

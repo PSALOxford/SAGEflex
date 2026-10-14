@@ -233,7 +233,7 @@ def interpretable_efficiency_curve(
 class BlockBattery:
     """Battery-storage block with optional nonlinear efficiency."""
 
-    # --- Physical Parameters (Arrays allow for M batteries per agent if needed) ---
+    # Physical parameters are array leaves so compatible batteries can be batched.
     battery_capacity: chex.Array
     max_power: chex.Array
     end_soc_target: chex.Array
@@ -714,7 +714,7 @@ class BlockGen:
 class BlockHeatPump:
     """First-order discrete RC model for single-zone thermal dynamics."""
 
-    # --- Thermal Parameters (defaults from the provided table) ---
+    # Thermal parameters at the reference power rating.
     c_th: float = 2.0       # [kWh/degC], reference value at p_rated_ref
     r_th: float = 2.0       # [degC/kW], reference value at p_rated_ref
     p_rated: float = 5.6    # [kW] electrical rated power
@@ -956,7 +956,7 @@ class BlockHeatPump:
         # Keep only the local heat-pump degradation term here.
         deg_cost = jnp.abs(actual_power) * self.deg_cost_coeff * self.dt
 
-        # Keep violation logic on unclipped dynamics for optimization signal.
+        # Compute violations before clipping so learning sees attempted violations.
         comfort_margin = _combine_two_sided_margin(
             comfort_lo - next_temp_unclipped,
             next_temp_unclipped - comfort_hi,

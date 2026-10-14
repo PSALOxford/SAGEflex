@@ -7,7 +7,7 @@ are therefore expected to be close rather than pointwise identical.
 
 The standalone scripts include projected dual ascent. The maintained SAGEflex
 configs therefore select `prdl-gradmap` and `prdl-gradma`; the shorter
-`gradmap` and `gradma` catalog names use fixed penalties instead. Results below
+`gradmap` and `gradma` algorithm names use fixed penalties instead. Results below
 were generated before that public identity split and remain evidence for their
 source snapshots, whose numerical path is the current `prdl-` path.
 
@@ -35,8 +35,8 @@ SAGEflex GradMAP took 0.973 times the standalone training time; SAGEflex
 GradMA took 1.322 times the standalone training time. Held-out cost differed
 by -4.7% and -4.2%, respectively. Held-out voltage behavior was not reproduced
 as closely. One important implementation difference is that SAGEflex rejects
-forward or adjoint power-flow gradients that fail its differentiability
-certificate, whereas the standalone learner has no equivalent
+gradients from failed forward solves or invalid adjoint solves,
+whereas the standalone learner has no equivalent
 whole-environment gradient mask. Both evaluations carry physical state across
 the same 31 chronological days; standalone begins from its nominal state,
 while SAGEflex begins from its seeded reset state. The runs also use different

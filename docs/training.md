@@ -42,13 +42,13 @@ The return dataclass is provisional. The versioned run format is documented in
 ## What one update means
 
 `num_parallel_envs=B` environment instances run simultaneously. Each collects
-`steps_per_environment_per_update=T` steps, so an update sees `B×T`
-transitions before its algorithm-specific optimization. Increasing `B`
-increases work per update and may improve accelerator utilization; it does not
-make the same update budget scientifically equivalent.
+`steps_per_environment_per_update=T` steps. The algorithm therefore receives
+`B×T` transitions per learner update. Increasing `B` increases work per update
+and may improve accelerator utilization. The same number of updates then uses
+more transitions, so it is not an equal-data comparison.
 
 Current PPO, QMIX, GradMA, and GradMAP definitions require
-`T == episode_length` because every update fresh-resets its scenario. `hours`
+`T == episode_length` because every update resets its scenario. `hours`
 and `dt` define that horizon exactly. Static shapes, profile assignments,
 device batches, and neural execution groups are resolved before compilation.
 

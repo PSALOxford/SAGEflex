@@ -16,7 +16,7 @@ html_theme.sidebar_secondary.remove: true
     <h1 id="sf-hero-title">Control and coordination of<br><em>grid-edge flexibility.</em></h1>
     <p class="sf-hero-lead">
       <strong>SAGEflex</strong> — Scaling-up Agents-based Grid-Edge
-      Flexibility — is a research-first, JAX-native platform for studying how
+      Flexibility — is a JAX-native research platform for studying how
       multi-agent learning coordinates grid-edge flexibility.
     </p>
     <div class="sf-actions">
@@ -47,11 +47,12 @@ html_theme.sidebar_secondary.remove: true
     <div class="sf-kicker">Verified real-world data</div>
     <h2 id="sf-quickstart-title">Run the complete workflow on traceable real-world profiles.</h2>
     <p>
-      Start from a <a href="reference/data.html">traceable composite</a> of 20
-      CLNR residential-demand traces, Oxford solar and temperature series from
-      Renewables.ninja, and Octopus Agile prices; then verify, train, evaluate,
-      and plot dispatch. The sources span different years, and the smoke run
-      checks the workflow rather than policy convergence.
+      Use the <a href="reference/data.html">default dataset with documented sources</a>:
+      20 CLNR residential-demand traces, Oxford solar and temperature series
+      from Renewables.ninja, and Octopus Agile prices.
+      Then verify the data, train, evaluate, and plot dispatch.
+      The sources cover different years. The smoke run checks these operations,
+      not policy convergence.
     </p>
     <a class="sf-text-link" href="quickstart.html">Follow the measured quickstart <span>→</span></a>
     <a class="sf-text-link" href="tutorials/04_training_tutorial_1.html">Inspect the full GPU training run <span>→</span></a>
@@ -80,8 +81,8 @@ html_theme.sidebar_secondary.remove: true
       power without running a second simulation.
     </p>
     <p class="sf-rollout-note">
-      The tutorial uses random actions to exercise the environment; this is a
-      visualization example, not a trained-policy result.
+      The tutorial uses random actions to run the environment.
+      This animation is a visualization example, not a trained-policy result.
     </p>
     <a class="sf-text-link" href="tutorials/03_distnet_tutorial.html">Reproduce the animation in Tutorial 3 <span>→</span></a>
   </div>
@@ -113,13 +114,13 @@ html_theme.sidebar_secondary.remove: true
       <span class="sf-number">02</span>
       <h3>Algorithm</h3>
       <p><code>ippo</code> · <code>mappo</code> · <code>qmix</code> · <code>prdl-*</code></p>
-      <a href="how-to/add-algorithm.html">Bring a project-local algorithm →</a>
+      <a href="how-to/add-algorithm.html">Add a project-local algorithm →</a>
     </article>
     <article>
       <span class="sf-number">03</span>
       <h3>Data</h3>
       <p>Traceable real-world defaults · verified CSV · shared, sampled, or unique assignment</p>
-      <a href="how-to/manage-data.html">Author a reusable dataset →</a>
+      <a href="how-to/manage-data.html">Prepare a reusable dataset →</a>
     </article>
   </div>
 </section>
@@ -135,19 +136,19 @@ html_theme.sidebar_secondary.remove: true
     <a class="sf-path-card" href="tutorials/01_env_blocks_tutorial.html">
       <span>New to the system</span>
       <h3>Understand devices, meters, and network blocks</h3>
-      <p>Follow one power flow from a home to the grid before touching training code.</p>
+      <p>Follow the power flow from a home to the grid before you change training code.</p>
       <strong>Begin Tutorial 1 →</strong>
     </a>
     <a class="sf-path-card sf-path-featured" href="tutorials/04_training_tutorial_1.html">
       <span>Ready to train</span>
       <h3>Train, validate, evaluate, and plot dispatch</h3>
-      <p>Run the complete lifecycle while preserving an untouched chronological test split.</p>
+      <p>Train and evaluate a policy. Keep test data separate from training and model selection.</p>
       <strong>Begin Tutorial 4 →</strong>
     </a>
     <a class="sf-path-card" href="tutorials/10_custom_algorithm.html">
       <span>Building new methods</span>
       <h3>Map your own algorithm directly to its equations</h3>
-      <p>Use the formal project-local MADDPG example as a complete extension path.</p>
+      <p>Use the complete MADDPG example to add an algorithm in your project directory.</p>
       <strong>Begin Tutorial 10 →</strong>
     </a>
   </div>

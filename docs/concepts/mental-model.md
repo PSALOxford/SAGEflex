@@ -1,8 +1,8 @@
 # Mental model
 
-One SAGEflex experiment resolves Python configuration and verified profile data
-into a fixed-shape JAX program. The training or evaluation shell then operates
-that program and writes a self-describing artifact.
+SAGEflex builds a fixed-shape JAX program from a Python configuration and
+verified profile data. Training or evaluation runs that program. The saved
+files record the configuration, data identity, policies, and results.
 
 ```{mermaid}
 flowchart LR
@@ -14,9 +14,10 @@ flowchart LR
     L --> A[Run bundle:<br/>identity, metrics, policies,<br/>checkpoints, reports]
 ```
 
-The diagram is a responsibility boundary. Config and files are inspected only
-during host-side construction. A compiled step receives arrays and immutable
-static structure; it performs no file I/O, registry lookup, or object discovery.
+The diagram shows the tasks of each component. SAGEflex reads the configuration
+and files during construction on the CPU. A compiled step receives arrays and
+fixed static structure. It does not read files, search registries, or discover
+objects.
 
 ## Experiment vocabulary
 
@@ -34,10 +35,9 @@ Physical device
   constraint signals. Device instances are exact-size JAX PyTrees.
 
 Controllable device
-: A device that consumes policy action components. Batteries, heat pumps, and
+: A device that uses policy action components. Batteries, heat pumps, and
   generators are the maintained built-ins. Their current built-in action
-  dimension is one, although the device contract permits a fixed positive
-  `action_dim`.
+  dimension is one. Custom devices can use any fixed positive `action_dim`.
 
 Passive device
 : A profile-driven physical contribution with no action or observation row.
@@ -52,17 +52,19 @@ Network
 Profile data
 : Verified chronological time series for agent tariffs, profile-backed
   devices, and network-owned fixed demand. Assignment maps each target to one
-  source ID once for the complete run; it does not randomly remap every episode.
+  source ID once for the complete run. The assignment does not change between
+  episodes.
 
 Scenario
 : The resolved episode identity and its chronological profile slice. Scenario
-  ordering is part of experiment orchestration. The low-level scenario/provider
-  objects are provisional; researchers normally configure splits and consume
-  `reset`/`step` rather than depend on provider internals.
+  order is controlled by the experiment code. The low-level scenario and provider
+  objects are provisional interfaces. Configure the data splits and use
+  `reset`/`step` instead of depending on provider internals.
 
 State
-: The dynamic fixed-shape PyTree carried between transitions. Concrete state
-  fields are provisional and should be treated as opaque by generic algorithms.
+: The dynamic fixed-shape PyTree passed between transitions. Concrete state
+  fields are provisional. Algorithms that support different environments must
+  not depend on environment-specific state fields.
 
 TimeStep
 : The public result of reset or step: per-agent observations and rewards, one
@@ -106,8 +108,8 @@ results into the configured physical layout.
 
 Learner execution groups are separate from device groups. Agents may batch
 together when their observation signature, action signature, and selected
-network architecture are compatible. Parameter sharing is an explicit choice;
-being in the same execution group does not by itself imply shared parameters.
+network architecture are compatible. Parameter sharing is a separate choice.
+Agents in the same execution group do not necessarily share parameters.
 
 ## Static and dynamic values
 

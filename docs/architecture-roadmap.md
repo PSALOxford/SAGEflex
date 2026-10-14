@@ -3,23 +3,24 @@
 **Status:** repository architecture implementation and verification complete;
 the first versioned release is a normal pending maintainer launch
 **Last reviewed:** 2026-08-20
-**Target:** a widely adopted, research-first JAX platform for multi-agent grid-flexibility experiments
+**Target:** a research-first JAX platform for multi-agent grid-flexibility experiments
 
 ## Executive decision
 
-SAGEflex should not become an enterprise framework. It should become a small,
-fast, well-explained research platform with a stable outer shell and a hackable
-JAX core.
+SAGEflex should provide a small public interface and readable JAX equations.
+Researchers must be able to modify those equations without changing the runner.
 
 The current typed-device execution model, exact-size JAX batches, compact
 profile data, and direct environment classes are the right foundations. The
 next architecture phase should protect those strengths while making the system
 easy to enter, extend, benchmark, and reproduce.
 
-Dated phase-completion paragraphs below record the source state that produced
-their measurements. ADR 015 defines the current direct environment/algorithm
-authoring path and supersedes their former callback, catalogue, and runtime
-derivative-signature recommendations.
+This roadmap is a historical design record, not the current API reference.
+Dated completion paragraphs describe the source that produced their measurements.
+Proposed commands, interfaces and workflows below are not availability claims.
+Use {doc}`reference/index` and {doc}`contributing` for current interfaces and CI.
+ADR 015 supersedes the callback, catalogue and runtime derivative-signature
+recommendations below.
 
 The central architecture decision is to separate three layers:
 
@@ -74,9 +75,7 @@ inside fixed JAX programs.
 | Then | certify differentiable HEMS learning; unify learner/policy/runner/artifacts; add reproducible sweeps | this supports both conventional RL and gradient-through-environment research without splitting the platform |
 | Last | delete legacy systems, split large modules, polish benchmarks/tutorials | structural cleanup is safer after executable contracts exist |
 
-Architecture alone cannot guarantee ten thousand GitHub stars. It can,
-however, remove the friction that prevents excellent research software from
-being adopted. The architecture quality bar in this document therefore means:
+The architecture should meet these criteria:
 
 - a new user reaches a meaningful result quickly;
 - a researcher can find and modify the relevant equations;
@@ -114,9 +113,8 @@ permanent compatibility layers.
 
 ## What should be preserved
 
-The present branch already contains several unusually strong research-software
-choices. They should be treated as architectural invariants rather than
-temporary implementation details.
+The following design choices are architectural requirements, not temporary
+implementation details.
 
 ### Exact-size heterogeneous execution
 
@@ -363,7 +361,7 @@ scientific seams obvious. It does not make every internal function generic.
 
 ## Architecture principles
 
-### Stable shell, hackable core
+### Stable interfaces, editable equations
 
 The CLI, public Python entry points, config types, environment transition
 contract, policy contract, result schema, and artifact layout should be stable.
@@ -2089,7 +2087,5 @@ following are true:
     steady-state throughput, and
     memory scaling are measured continuously.
 
-At that point SAGEflex will have the architecture of a serious research
-platform: fast enough to make JAX worthwhile, direct enough to modify during a
-paper, strict enough to reproduce results, and simple enough for a new
-researcher to trust.
+These criteria support measured performance, local changes to research equations,
+and reproducible experiments. Each claim still requires the corresponding checks.

@@ -1,7 +1,7 @@
 # Initialise and reuse profile data
 
-Every runnable experiment points to an initialised and verified package below
-repository `data/`. There is no implicit runtime default.
+Every experiment must use an initialized and verified package below repository
+`data/`. Training does not create or select a default package automatically.
 
 ## Create the package
 
@@ -12,10 +12,11 @@ network profile schemas:
 uv run sageflex init-data --config conf/hems/ippo.py
 ```
 
-Answer `no` at the first question to use compatible bundled source profiles.
-Answer `yes` to select custom profile groups, source counts, and resolution.
-The command creates templates and a `data-plan.json`; it does not invent your
-measurements.
+When asked whether to provide custom data, answer `no` to use compatible
+bundled profiles. Answer `yes` to select custom groups and source counts.
+Specify the time resolution in either case.
+The command creates templates and a `data-plan.json`. You must supply the
+measurements for any groups that you selected as custom data.
 
 ## Verify it
 
@@ -24,7 +25,7 @@ uv run sageflex verify-data data/hems --config conf/hems/ippo.py
 ```
 
 Verification checks the manifest, CSV schema, values, timeline, plan, and
-config-resolved requirements before writing a content-bound certificate.
+requirements from the config. It then writes a certificate tied to the file contents.
 Training and sweeps reject missing or stale certificates before JAX
 compilation.
 

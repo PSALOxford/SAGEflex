@@ -1,4 +1,4 @@
-"""Host-side construction and numerical proofs for built-in devices."""
+"""Host-side construction and numerical bounds for built-in devices."""
 
 from __future__ import annotations
 

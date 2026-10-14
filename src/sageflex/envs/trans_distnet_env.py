@@ -48,7 +48,7 @@ __all__ = ("TransDistNetEnv", "EnvironmentParameters", "DistributionFeeder", "St
 
 @struct.dataclass
 class EnvironmentParameters:
-    """Hierarchical network knobs."""
+    """Distribution and transmission limits, scales, and solver settings."""
 
     line_amp_limit: float = 300.0  # A; available to custom logic, not constrained
     v_min: float = 0.95  # pu; distribution lower voltage bound

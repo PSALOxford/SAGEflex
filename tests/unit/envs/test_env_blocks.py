@@ -1496,7 +1496,7 @@ def test_gen_ramp_limits_output_change():
 
 
 def test_gen_ramp_violation_penalizes_reward():
-    """When ramp limit prevents reaching target, reward should be penalised vs free case."""
+    """A request above the ramp limit has positive raw ramp violation."""
     gen_limited = make_gen(p_min=0.0, p_max=10.0, ramp_up=0.05, ramp_down=0.05, dt=1.0)
     gen_free = make_gen(p_min=0.0, p_max=10.0, ramp_up=1.0, ramp_down=1.0, dt=1.0)
 

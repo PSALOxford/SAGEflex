@@ -1,8 +1,8 @@
 """Typed values for the SAGEflex environment protocol.
 
-These dataclasses contain only fixed-shape JAX values. Python-side builders
-are responsible for validating dimensions and constructing canonical dtypes
-before values enter a compiled reset or step function.
+These dataclasses contain fixed-shape JAX values. Before a compiled reset or
+step call, Python builders validate dimensions and create arrays with the
+required dtypes.
 """
 
 from __future__ import annotations
@@ -41,7 +41,8 @@ class StepBuffers(NamedTuple):
     local_raw_cost: jnp.ndarray  # float32 (D,)
     raw_constraints: jnp.ndarray  # float32 (D, K)
     normalised_constraints: jnp.ndarray  # float32 (D, K)
-    # Missing device/constraint pairs use -inf until owner-wise max reduction.
+    # Use -inf for missing device/constraint pairs. Then take the maximum
+    # margin across each agent's devices.
     raw_constraint_margins: jnp.ndarray  # float32 (D, K)
     normalised_constraint_margins: jnp.ndarray  # float32 (D, K)
 
@@ -70,12 +71,13 @@ class EnvState:
     """Minimal dynamic state shared by SAGEflex grid environments.
 
     ``D`` is the number of physical devices. ``profile_values`` is an immutable
-    schema-named tree; every signal leaf is ``float32 (N_target,)``, where
-    ``N_target`` is exactly the number of configured consumers for that profile
-    group. Environment specialisations add typed network summaries and the
-    network's dynamic-state PyTree when required. Static horizon, mappings,
-    penalty, and solver parameters belong to the bound environment or network,
-    not to every vmapped state.
+    tree with names from the profile schema. Each signal leaf has dtype float32
+    and shape ``(N_target,)``. ``N_target`` is the number of configured consumers
+    for that profile group.
+
+    Environment subclasses add network summaries and dynamic network state
+    when required. The horizon, mappings, penalties, and solver parameters are
+    static. Store them on the environment or network, not in each vmapped state.
     """
 
     # int32 scalar: completed actions; current profile row is min(t, T - 1).

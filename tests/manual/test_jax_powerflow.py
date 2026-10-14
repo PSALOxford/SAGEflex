@@ -70,26 +70,23 @@ def apply_random_loads(network, P_base, Q_base, load_mask, rng):
         load_mask: Boolean mask of valid load locations
         rng: NumPy random generator
     """
-    # 1. Generate Random Scales (0.5 to 1.5)
-    # Generate one scale factor per valid load entry
+    # Generate one active-power scale per entry within the configured range.
     scale_factors = rng.uniform(SCALE_MIN, SCALE_MAX, size=P_base.shape)
 
-    # 2. Apply scaling ONLY where mask is True
-    # If mask is False, we keep it as 0 (which P_base has)
+    # Scale the base loads; apply the valid-load mask below.
 
     P_new = P_base * scale_factors
-    Q_new = Q_base * scale_factors # Apply same scale or different? Let's use same array shape for randomness
+    Q_new = Q_base * scale_factors
 
-    # To make P and Q independent, we should probably generate separate scales
+    # Draw independent scales for reactive power.
     scale_factors_Q = rng.uniform(SCALE_MIN, SCALE_MAX, size=Q_base.shape)
     Q_new = Q_base * scale_factors_Q
 
-    # Enforce zeros where there was no load originally (redundant if P_base was 0, but safe)
-    # Using DataFrame 'where' or numpy multiplying
+    # Keep entries outside the load mask at zero.
     P_new = P_new.where(load_mask, 0.0)
     Q_new = Q_new.where(load_mask, 0.0)
 
-    # 3. Update Network Bus DF
+    # Update the network bus table.
     network.bus_df[['Pa', 'Pb', 'Pc']] = P_new
     network.bus_df[['Qa', 'Qb', 'Qc']] = Q_new
 

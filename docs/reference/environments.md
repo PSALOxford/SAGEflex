@@ -17,8 +17,8 @@ adds positive load; solar and generators reduce net load; battery charging and
 heat-pump consumption add load. Tariffs are applied once at the agent meter.
 Every agent must own at least one controllable device.
 
-The environment reward is normalized operating cost with an optional solver-
-failure penalty; named constraint signals are not folded into that reward.
+The environment reward is negative normalized operating cost, minus an optional
+solver-failure penalty. Named constraint signals are not included in that reward.
 Algorithms may form their own objective with fixed penalties or projected
 primal-dual multipliers. Neither is a hard real-world safety mechanism.
 Solver convergence is reported separately through status, termination,

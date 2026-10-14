@@ -1,7 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 import os
-from functools import partial  # Essential for performance
+from functools import partial
 
 import jax
 import jax.experimental.sparse as jsparse
@@ -34,9 +34,9 @@ _SPARSE_Y_MAX_ITERATIONS = 500
 
 def _safe_div(num, den):
     mask = jnp.abs(den) > 1e-6
-    safe_den = jnp.where(mask, den, 1.0 + 0j)  # Already done this, ✓
+    safe_den = jnp.where(mask, den, 1.0 + 0j)
     div_result = num / safe_den
-    # Key: also stop_gradient the zero-value part of the result
+    # Return zero with zero gradient where the denominator is too small.
     return jnp.where(mask, div_result, jax.lax.stop_gradient(jnp.zeros_like(div_result)))
 
 
@@ -416,14 +416,14 @@ def _zbus_pf_imp_core(
     S_PQ_del,
 ):
     """
-    Implicit Differentiation version of Z-Bus PF.
-    Runs forward pass (Adaptive while_loop), stops gradient on INPUTS to allow while_loop, 
-    attaches the implicit VJP, and reconstructs outputs.
+    Solve Z-bus power flow and attach its implicit derivative.
+
+    The forward pass uses an adaptive while loop with detached inputs.
+    The implicit VJP differentiates the solved voltage, which is then used
+    to reconstruct currents and powers.
     """
-    # 1. Run Original Solver (Black Box Forward Pass)
-    # CRITICAL OPTIMIZATION: Stop gradients on INPUTS passed to the solver.
-    # This prevents JAX from trying to differentiate through the `while_loop` (which fails in reverse mode).
-    # Since we use implicit differentiation, we don't need gradients through the solver loop anyway.
+    # JAX reverse mode cannot differentiate this adaptive while loop.
+    # Detach its inputs; the implicit VJP below supplies the derivative.
     S_w_detached = jax.lax.stop_gradient(S_PQ_wye)
     S_d_detached = jax.lax.stop_gradient(S_PQ_del)
     
@@ -875,9 +875,8 @@ class Network_3ph_jax(Network_3ph):
                            1.05*self.Vslack_ph,
                            1000e3/self.Vslack_ph)
         
-        # --- OPTIMIZATION START ---
-        # Move static matrices to JAX Device (GPU) immediately
-        # This prevents CPU-GPU data transfer overhead during the loop
+        # Transfer fixed matrices to the selected JAX device once.
+        # The solver loop then reuses these arrays.
         self.Z_jax = (
             jax.device_put(jnp.array(self.Z))
             if power_flow == "explicit_zbus"
@@ -991,12 +990,11 @@ class Network_3ph_jax(Network_3ph):
 
     def compile_pf(self):
         """
-        Binds static data to the core function using Partial, then JIT compiles.
+        Bind fixed network arrays to the core and create the JIT function.
         """
         print("Compiling JAX Power Flow...")
         
-        # 'Partial' freezes the static arguments (network topology & impedance)
-        # JAX will treat these as constants, enabling heavy optimization.
+        # Bind topology and impedance arrays before JAX traces the solver.
         if self.power_flow == "implicit_zbus":
             if self.linear_solver == "spineax_cudss":
                 cudss = load_spineax_cudss()

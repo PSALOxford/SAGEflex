@@ -134,8 +134,8 @@ def masked_mean(values: jax.Array, valid: jax.Array) -> jax.Array:
     """Return the mean over valid leading rows, or zero when none are valid.
 
     ``valid`` has shape ``(B, ...)`` and may omit trailing feature dimensions
-    present in ``values``. The explicit validity mask keeps this helper safe
-    for empty early-termination filler batches inside JIT-compiled PPO updates.
+    present in ``values``. The mask excludes filler after early termination.
+    If no rows are valid, the result is zero, including inside compiled updates.
     """
     values = jnp.asarray(values)
     valid = jnp.asarray(valid, dtype=jnp.bool_)

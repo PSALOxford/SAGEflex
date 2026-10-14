@@ -1,4 +1,4 @@
-"""Small static contracts shared by algorithms and experiment shells."""
+"""Static contracts shared by algorithms and the experiment runner."""
 
 from __future__ import annotations
 

@@ -15,10 +15,10 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Windows, macOS, and Linux">
 </p>
 
-SAGEflex connects flexible devices, electricity networks, verified time-series
-data, and multi-agent learning in one reproducible experiment workflow. Its
-built-in environments cover home energy management, distribution networks,
-and coupled transmission-distribution studies.
+SAGEflex combines flexible devices, electricity networks, verified time-series
+data, and multi-agent learning in one experiment. Its built-in environments
+support home energy management, distribution networks, and coupled
+transmission-distribution studies.
 
 <p align="center">
   <img src="docs/_static/brand/sageflex-grid-animation.svg" alt="Flexible homes coordinated through distribution feeders and a transmission network" width="680">
@@ -70,12 +70,15 @@ uv sync --dev --extra cuda12
 uv sync --dev --extra cuda13-spineax
 ```
 
-The SpineAX path requires a Turing-or-newer NVIDIA GPU and is loaded only when
-`spineax_cudss` is selected. It is an alternative to, not a fallback for, the
-portable JAX-native GMRES and BiCGSTAB solvers. However, it can bring significant speedup especially for transmission NR power flow solve and differentiation and large distribution networks, see [power flow benchmarks](docs/reproducibility/power-flow-solvers.md).
-Unsupported hardware or a
-missing optional package fails during network construction with an actionable
-message.
+SpineAX requires a Turing-or-newer NVIDIA GPU. SAGEflex loads it only when you
+select `spineax_cudss`. It does not automatically replace the JAX-native GMRES
+or BiCGSTAB solvers.
+
+SpineAX can reduce solve and differentiation times, particularly for transmission
+Newton–Raphson power flow and large distribution networks.
+See the measured cases in [power-flow benchmarks](docs/reproducibility/power-flow-solvers.md).
+If the hardware is unsupported or the optional package is missing, network
+construction stops with an error message.
 
 **TPU (Linux only):**
 
@@ -94,8 +97,8 @@ verification commands, or use the verified
 ## CPU smoke quickstart
 
 Every experiment uses an initialized and verified data package. This first run
-checks installation, artifacts, evaluation, and plotting on any supported CPU;
-one learner update is deliberately not evidence of policy quality:
+checks installation, saved files, evaluation, and plotting on a supported CPU.
+It performs one learner update. Do not use this run to assess policy quality.
 
 ```bash
 uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
@@ -108,11 +111,10 @@ JAX_PLATFORMS=cpu uv run sageflex plot-dispatch runs/<run-id> --seed 1001 --epis
 
 For `init-data`, answer `24` hours, `15` minutes, `8` chronological episodes,
 and `no` custom data. The interactive UI explains each answer before writing
-anything. The smoke config requests the reusable superset of agent, demand,
-solar, and heat-pump profiles; the three-home GPU example then consumes only
-the groups it needs.
+anything. The smoke config requests agent, demand, solar, and heat-pump
+profiles. The three-home GPU example reuses only the groups it needs.
 
-The run directory is the authoritative result. It contains the resolved
+Use the run directory as the experiment record. It contains the resolved
 configuration, dataset and source identity, resumable checkpoints,
 inference-only policies, metrics, and figures.
 
@@ -129,7 +131,7 @@ uv sync --dev --extra cuda12
 uv run --locked --no-dev python docs/quickstart.py
 ```
 
-Or run the three lifecycle commands separately:
+Or run training, evaluation, and dispatch plotting separately:
 
 ```bash
 uv run sageflex train conf/hems/ippo_quickstart.py
@@ -153,7 +155,7 @@ feasibility.
 
 `GridEnv` keeps researcher-authored state, observation, cost, constraint,
 reward, and transition equations readable. Device batching, validation, and
-JAX execution machinery stay behind that formulation.
+JAX execution tools are separate from those equations.
 
 ## Built-in learners
 

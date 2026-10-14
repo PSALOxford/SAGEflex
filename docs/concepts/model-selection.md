@@ -1,7 +1,7 @@
 # Model selection and held-out evaluation
 
 SAGEflex separates training, validation selection, and final test evaluation.
-This is an experimental protocol, not merely a logging convention.
+These stages define the experimental protocol, not only the recorded metrics.
 
 ## Chronological membership
 
@@ -26,9 +26,8 @@ Normalization and learned preprocessing fit training data only.
   for smoke tests or a final fit after a protocol has already been fixed. It is
   not silently substituted for validation selection.
 
-Test data is opened only by the separate evaluation workflow. Repeating test
-evaluation to tune a method turns the test set into development data and must
-be reported as such.
+Only the separate evaluation workflow opens test data. If you use repeated
+test evaluations to tune a method, report that you used the test set for development.
 
 ## Independent and chronological-carry evaluation
 
@@ -40,8 +39,8 @@ continuity. The requested mode is recorded in the evaluation protocol ID.
 
 One deterministic rollout is useful for diagnosing dispatch but is not an
 estimate of algorithm variance. Report the training seeds, evaluation seeds,
-episode membership, aggregation, hardware/backend, and selection rule. Avoid
-presenting the best of several test runs as an untouched held-out result.
+episode membership, aggregation, hardware/backend, and selection rule.
+Do not present the best of several test runs as an untouched held-out result.
 
 See {doc}`../evaluation` for commands and {doc}`../reference/run-artifacts` for
 the records that bind a selected policy to its evidence.
