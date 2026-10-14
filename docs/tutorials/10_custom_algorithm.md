@@ -1,15 +1,11 @@
-# Tutorial 10: Define and run a formal MADDPG experiment
+# Tutorial 10: Define and run MADDPG
 
-This tutorial implements **multi-agent deep deterministic policy gradient
-(MADDPG)** as a project-local algorithm and runs it through the standard
-SAGEflex lifecycle.
-
-The complete implementation is supplied as a download instead of being
-printed as a very long page:
+Add **multi-agent deep deterministic policy gradient (MADDPG)** as a
+project-local algorithm. Download the implementation:
 
 {download}`Download maddpg.py <examples/maddpg.py>`
 
-The default experiment is a formal 500-update run, not a smoke test. It
+The default experiment runs 500 updates. It
 matches the maintained HEMS IPPO experiment's fleet, physical horizon,
 chronological split proportions, and validation protocol wherever the
 algorithms permit.
@@ -41,8 +37,8 @@ Q_{\phi_i}
 (o_{1,t},\ldots,o_{A,t},a_{1,t},\ldots,a_{A,t}).
 ```
 
-The tutorial implementation deliberately requires homogeneous observation and
-action shapes. Parameter sharing is not assumed.
+All agents must have the same observation and action shapes. Each has separate
+parameters.
 
 ## 2. Tensor contract
 
@@ -121,13 +117,11 @@ r_{i,t}
 \right).
 ```
 
-The factor {math}`1/1000` and the ordered named-coefficient mechanism are the
-same as in the built-in soft IPPO formulation. The formal MADDPG config uses
+The factor {math}`1/1000` matches the built-in soft IPPO formulation. The MADDPG config uses
 100 for the applicable coefficient values because its deterministic off-policy
 critic needed a stronger cost/feasibility trade-off than the maintained IPPO
-config's 50. Inapplicable constraints contribute zero. Omitting this equation
-would train a different, cost-only control problem and produce misleading SOC
-and comfort behavior.
+config's 50. Inapplicable constraints contribute zero. Without these penalties,
+the learner optimizes cost only.
 
 The target actors and target critics then define
 
@@ -161,7 +155,7 @@ The target is stopped before differentiating. The masked critic objective is
 }.
 ```
 
-The formal config uses `n_step=8`. Setting `n_step=1` recovers the ordinary
+The config uses `n_step=8`. Setting `n_step=1` recovers the ordinary
 one-step Bellman target exactly. The longer target makes two hours of HEMS
 cost and constraint consequences directly visible to the critic while keeping
 the target network bootstrap.
@@ -239,7 +233,7 @@ standard deviation follows the explicit linear schedule
 \left(\sigma_{\mathrm{final}}-\sigma_{\mathrm{initial}}\right).
 ```
 
-The formal config uses {math}`K=1`, {math}`D=200`,
+The config uses {math}`K=1`, {math}`D=200`,
 {math}`\sigma_{\mathrm{initial}}=0.10`, and
 {math}`\sigma_{\mathrm{final}}=0.02`. This gives the replay buffer broad action
 coverage before the deterministic actors have learned anything, then reduces
@@ -265,7 +259,7 @@ Adam updates.
 
 ## 6. Environment samples and optimizer steps are different budgets
 
-One formal runner update does two things:
+Each runner update:
 
 1. collect {math}`B\times T` new environment transitions and insert them into
    the replay ring;
@@ -288,9 +282,9 @@ Therefore the declared experiment performs:
 - validation checkpoint selection every five 10-update chunks (50 runner
   updates), matching `conf/hems/ippo.py`.
 
-The replay capacity is {math}`262{,}144`, which safely exceeds one
+The replay capacity is {math}`262{,}144`, which exceeds one
 {math}`64\times96=6{,}144`-transition collection. The collection batch is
-deliberately smaller than IPPO's on-policy batch: MADDPG learns by repeatedly
+smaller than IPPO's on-policy batch: MADDPG learns by repeatedly
 sampling earlier transitions, so environment collection and optimization are
 separate budgets rather than quantities that should be set equal.
 
@@ -331,15 +325,10 @@ Read that file in mathematical order:
 4. `_optimise_replay`, `_soft_update`, and `_update`;
 5. policy export/loading and `MADDPG_DEFINITION`.
 
-The actor, critic, replay ring, targets, losses, optimizers, and update order
-remain together in this local file. SAGEflex supplies lifecycle contracts and
-small tensor helpers, not a hidden MADDPG framework.
-
-## 9. Create the formal experiment config
+## 9. Create the experiment config
 
 Download {download}`maddpg_experiment.py <examples/maddpg_experiment.py>` and
-save it as `projects/maddpg/experiment.py`. The complete config is not printed
-on this page.
+save it as `projects/maddpg/experiment.py`.
 
 The downloaded config imports `MADDPG_DEFINITION` and assigns it directly as
 `algorithm`. Its stable artifact name is `tutorial_maddpg`. It also contains
@@ -366,8 +355,7 @@ Initialization is mandatory:
 uv run sageflex init-data --config projects/maddpg/experiment.py
 ```
 
-Use the formal physical timeline and the same eight chronological source
-episodes as the maintained HEMS example:
+Prepare eight chronological daily episodes, as in the HEMS example:
 
 ```text
 Episode duration in hours: 24
@@ -387,7 +375,7 @@ uv run sageflex verify-data data/tutorial_maddpg_24h --config projects/maddpg/ex
 Training refuses an absent, stale, timestep-incompatible, or
 capacity-incompatible certificate before JAX compilation.
 
-## 11. Formal run and quick run
+## 11. Train
 
 The default command launches the complete 500-update experiment:
 
@@ -418,7 +406,7 @@ performance result.
 
 ## 12. Evaluate the selected policy and inspect dispatch
 
-The formal config selects checkpoints on chronological validation episodes.
+The config selects checkpoints on chronological validation episodes.
 Replace `<run>` with the directory printed by training:
 
 ```bash

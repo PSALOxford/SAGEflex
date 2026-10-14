@@ -75,6 +75,12 @@ This project does not claim full compliance with its controlled dictionary.
 - Preserve equations, units, signs, shapes, API names, and parameter names.
 - Keep standard research terms, such as PyTree, rollout, adjoint, and covariance.
 - Explain why code is needed or what an equation means. Do not repeat the syntax.
+- Explain each concept where it is first needed; link to it instead of repeating
+  the explanation across tutorials.
+- Distinguish commands the reader must run from cells that use temporary files
+  or bundled examples. State which paths and values the reader must replace.
+- Remove introductions and summaries that only repeat the headings. Keep the
+  assumptions and limitations needed to interpret the example.
 
 Keep these concepts separate:
 

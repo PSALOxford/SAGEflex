@@ -29,19 +29,12 @@ pool before any experiment exists. It then asks for a subpath below repository
 every later experiment config must still point to that initialized and verified
 directory explicitly.
 
-In an interactive terminal, SAGEflex opens a compact sequential UI with its
-logo, numbered sections, inline guidance, retryable input errors, transformation
-warnings, and a final package table. Redirected or scripted invocations retain
-plain text so logs and automation remain stable.
+Prompts show accepted options and example answers. Lists accept `1,2,5`,
+ranges accept `1-5` or `1--5`, and indexed counts accept `1:100,2:50`.
+Press Esc and then Enter to cancel before files are written.
 
-Every free-form question includes an `Example answer:` line. Every finite-choice
-question lists all accepted `Options:` and then shows an example. Verification
-ends with an explicit green `✓ VERIFICATION PASSED` banner or a red
-`✗ VERIFICATION FAILED` banner and a concise reason.
-
-Every prompt explains its accepted answer. You may enter lists such as `1,2,5`,
-ranges such as `1-5` or `1--5`, and indexed counts such as `1:100,2:50`. Press
-Esc and then Enter to cancel before files are written.
+Verification ends with `✓ VERIFICATION PASSED` or `✗ VERIFICATION FAILED`
+and a reason. Redirected output uses plain text.
 
 The conversation looks like this:
 

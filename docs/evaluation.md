@@ -4,8 +4,7 @@ orphan: true
 
 # Evaluation
 
-Evaluation starts from one authoritative training run, not from a config and a
-manually selected checkpoint:
+Evaluate the policy selected by a saved run:
 
 ```bash
 sageflex evaluate runs/<run>
@@ -26,8 +25,8 @@ episode:
 sageflex evaluate runs/<run> --mode independent
 ```
 
-This is the appropriate default when test episodes are an independently
-sampled split. Policy state follows the declared `Policy` protocol: it is
+Use this mode when each test episode starts from reset state. Split membership
+is chronological, not randomly sampled. Policy state follows the `Policy` protocol: it is
 prepared and reset at every episode boundary, then carried only through active
 steps within that episode. Fixed-horizon filler after an early termination is
 excluded from cost, constraint, and solver denominators.
@@ -144,8 +143,7 @@ print(result.aggregate.economic_cost_mean)
 
 ## Plot training and validation evidence
 
-The existing learning-curve function remains available and writes
-`runs/<run>/learning.png` by default:
+Save a learning-curve figure to `runs/<run>/learning.png`:
 
 ```python
 from sageflex.viz import plot_run_costs

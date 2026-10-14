@@ -1,9 +1,8 @@
 # Tutorials
 
-SAGEflex models a simple story: homes contain devices, devices create power at
-their meters, a network carries that power, and an environment decides what an
-agent observes and is rewarded for. You do not need to understand JAX or power
-flow before starting.
+Start with devices and environments, then choose a training or extension
+tutorial. Notebooks include saved output; Markdown tutorials provide commands
+and example files.
 
 ## Choose a path
 

@@ -1,11 +1,8 @@
 # CPU quickstart
 
-This quickstart verifies the complete local workflow: data setup, one small
-IPPO training update, evaluation of the saved policy, and a physical dispatch
-figure. It requires no external account and keeps optional W&B tracking off.
-
-This short run checks the software workflow. It does not provide enough
-training to assess policy quality.
+Prepare data, run one IPPO update on CPU, evaluate the saved policy, and plot
+dispatch. No external account is required; W&B is off. One update checks
+installation, not policy quality.
 
 ```{admonition} Real-world data is the default
 :class: important
@@ -20,10 +17,8 @@ source-specific terms.
 
 ```{admonition} Want to see a trained policy?
 :class: tip
-This page intentionally stops at a CPU smoke run. Continue with
-{doc}`tutorials/04_training_tutorial_1` for a three-home CUDA training run with
-retained learning, validation, test, and dispatch output, or download its
-compact {download}`quickstart.py` implementation.
+Use {doc}`tutorials/04_training_tutorial_1` for three-home CUDA training and
+saved results, or download {download}`quickstart.py`.
 ```
 
 ## 1. Install
@@ -34,8 +29,7 @@ From a fresh clone, install the CPU environment:
 uv sync --dev
 ```
 
-See {doc}`installation` for CUDA 12 and TPU installation. Use the CPU for this
-first run. You do not need an accelerator to check the workflow.
+See {doc}`installation` for accelerator installation.
 
 ## 2. Initialise and verify the profiles
 
@@ -46,7 +40,7 @@ directory `data/hems`. Create it with the bundled source profiles:
 uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
 ```
 
-Use these answers to create the canonical reusable HEMS package:
+Use these answers:
 
 | Prompt | Answer | Meaning |
 | --- | ---: | --- |
@@ -84,8 +78,7 @@ JAX_PLATFORMS=cpu uv run sageflex train \
   conf/hems/ippo_smoke_2node.py
 ```
 
-The numerical values are stochastic outputs, so compare the structure rather
-than expecting the exact numbers below:
+Expected output structure (numbers vary by run):
 
 ```text
 Episode data: Grain | cache=... | storage=memory | ...
@@ -132,8 +125,6 @@ substation power, and end-of-interval physical state.
 
 ## What the run directory contains
 
-The authoritative bundle includes:
-
 | Artifact | Purpose |
 | --- | --- |
 | `config.py`, `resolved_config.json` | reconstructable source config and resolved intent |
@@ -155,8 +146,7 @@ the CPU backend, and an AMD EPYC 7453 host. The first training process took
 13.6 seconds wall time, including a 3.0-second JIT compilation and a new profile
 cache. One-seed, one-episode evaluation took 11.5 seconds in a new process;
 dispatch replay and PNG generation took 14.9 seconds in another new process.
-These are orientation measurements, not performance claims: core count, cache
-state, filesystem, and JAX version change them.
+Runtime depends on core count, cache state, filesystem, and JAX version.
 
 ## Python workflow
 

@@ -43,5 +43,5 @@ Test the real boundaries: one eager update, one jitted update, policy artifact
 round-trip, exact checkpoint resume, and common evaluator action shapes. Avoid
 testing every private helper.
 
-See {doc}`../tutorials/10_custom_algorithm` for the formal walkthrough and
+See {doc}`../tutorials/10_custom_algorithm` for the equations and walkthrough, and
 {doc}`../custom-algorithm` for the provisional interface details.

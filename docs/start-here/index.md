@@ -1,25 +1,24 @@
 # Start here
 
 SAGEflex (Scaling-up Agents-based Grid-Edge Flexibility) is a pre-1.0 research
-platform for studying multi-agent control of grid-edge flexibility with JAX.
-It connects physical device models, electrical network models, verified
-time-series profiles, learning algorithms, and self-describing run artifacts.
+platform for multi-agent control experiments with JAX.
 
 ## What SAGEflex is for
 
-Use SAGEflex when an experiment needs to make all of these choices explicit:
+Configure:
 
 - which agents control which batteries, heat pumps, or generators;
 - which passive demand and solar profiles affect each meter;
 - whether meters share a copper plate, a distribution feeder, or a coupled
   transmission--distribution model;
 - how actions, costs, constraint signals, rewards, and termination are defined;
-- which data, source revision, seeds, and policy-selection rule produced a
-  reported result.
+- data, seeds, and the policy-selection rule.
 
-The maintained built-ins are HEMS, three-phase distribution, and one-way
-coupled transmission--distribution environments; IPPO, MAPPO, QMIX, and their
-primal-dual variants are the maintained learner definitions.
+Each run records these settings and the source revision.
+
+Built-in environments cover HEMS, three-phase distribution, and one-way
+coupled transmission--distribution. See {doc}`../reference/algorithms` for
+supported learners and their requirements.
 
 ## What SAGEflex does not claim
 

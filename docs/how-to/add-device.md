@@ -38,8 +38,6 @@ class ResearchHEMS(HEMS):
     device_specs = (*DEVICE_SPECS, MY_DEVICE_SPEC)
 ```
 
-There is no decorator, subclass scan, or dynamic registry.
-
 ## Minimal controllable example
 
 Download {download}`ideal_storage.py <../tutorials/examples/ideal_storage.py>`
@@ -56,7 +54,7 @@ Its transition is explicit:
 1. map the action to requested signed kW;
 2. limit achievable power by available energy and free capacity;
 3. update energy in kWh using `dt` in hours;
-4. return **all four** accounting fields below as a JAX PyTree.
+4. return the four accounting fields below as a JAX PyTree.
 
 | Return field | One-device shape/dtype | Meaning |
 | --- | --- | --- |

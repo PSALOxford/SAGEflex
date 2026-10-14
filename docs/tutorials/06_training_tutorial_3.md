@@ -1,8 +1,7 @@
 # Tutorial 6: Customize a research environment
 
-This is a terminal exercise. You will create one reusable environment module,
-reference its class from an ordinary experiment config, prepare data, and run
-the standard training and evaluation commands.
+Create a custom environment and config, prepare data, then train and evaluate
+from the terminal.
 
 The final project contains only two files:
 
@@ -12,10 +11,9 @@ projects/custom_env/
 └── experiment.py      # fleet, data, algorithm, and hyperparameters
 ```
 
-Nothing is copied into `src/sageflex/`, and no decorator or mutable registry is
-involved.
+Keep both files in your project; no package-source edit is needed.
 
-## 1. Put each idea at the smallest correct level
+## 1. Choose where to make the change
 
 Before writing code, decide what kind of change you are making:
 
@@ -37,9 +35,9 @@ actions -> devices -> home meters -> network -> next state
                                             -> observations
 ```
 
-Most research ideas should stop before overriding `transition`.
+Override `transition` only if the step order must change.
 
-## 2. Level 0: change existing numbers in the config
+## 2. Set device parameters
 
 Our example home has two batteries with different physical sizes:
 
@@ -65,13 +63,13 @@ devices=[
 The battery equations already exist, so these values belong in the config. Do
 not create a new battery class just to change its capacity.
 
-## 3. Level 1: add one physical device
+## 3. Add a device
 
 We next add an always-on 0.5 kW load. Its physical equation is simply
 
-\[
+$$
 P_{\mathrm{fixed}}(t)=0.5\ \mathrm{kW}.
-\]
+$$
 
 `BlockFixedLoad.step_batch` returns that import-positive contribution.
 `FIXED_LOAD_SPEC` tells the environment that the device is passive, owns no
@@ -94,7 +92,7 @@ external time series, its `DeviceSpec` must also declare a `profile_schema`.
 Tutorial 5 explains how to prepare the corresponding data, and the custom
 device section of {doc}`../custom-environment` shows the schema boundary.
 
-## 4. Level 2: change the control problem
+## 4. Change the control problem
 
 `ResearchHEMS` changes five pieces of the standard HEMS formulation:
 
@@ -121,16 +119,16 @@ def update_user_state(self, key, previous_state, actions, provisional_next_state
 The signed constraint margin follows SAGEflex's convention: positive means
 violated.
 
-\[
+$$
 m_{\mathrm{sub}}=|P_{\mathrm{sub}}|-5\ \mathrm{kW}, \qquad
 v_{\mathrm{sub}}=\max(m_{\mathrm{sub}},0).
-\]
+$$
 
 Both the physical and normalized values use the same 5 kW threshold. This is
 important: changing the raw constraint while keeping an unrelated
 normalization scale would silently change the learning problem.
 
-## 5. Level 3: override the complete transition only when needed
+## 5. Change the first transition
 
 `StartupLockoutHEMS` models one ordering change: the first requested action is
 replaced by zero before the physical step.
@@ -197,7 +195,7 @@ Copy the complete config below, or use
 :linenos:
 ```
 
-The two environment-specific fields are deliberately explicit:
+Select the class in the config:
 
 ```python
 from research_hems import StartupLockoutHEMS
@@ -276,13 +274,7 @@ The run bundle captures `research_hems.py` under `local_source/`. Evaluation
 therefore reconstructs the environment that actually produced the policy,
 rather than importing whichever project file happens to exist later.
 
-## What to remember
+## Next step
 
-- Change numbers in the config before creating a class.
-- Add appliance physics with one device block and one `DeviceSpec`.
-- Keep state, actions, observations, constraints, and rewards as plainly named
-  methods in a small `GridEnv` subclass.
-- Override `transition` only for a real ordering change.
-- Define time-series schema beside the device that consumes it.
-- Keep reusable environment code in your project and select it explicitly from
-  a normal config.
+Use {doc}`../custom-environment` for method signatures and state requirements,
+or {doc}`09_custom_network_block` to replace the electrical model.

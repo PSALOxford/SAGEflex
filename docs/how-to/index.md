@@ -1,7 +1,6 @@
 # How-to guides
 
-Each guide solves one concrete task. Read concepts for semantics and reference
-pages for exhaustive field definitions.
+Choose a task below. For field definitions, use {doc}`../reference/index`.
 
 ## Run experiments
 
