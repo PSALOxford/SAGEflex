@@ -77,9 +77,12 @@ child run. In multi-GPU execution they share one submitted job, preventing
 concurrent writes to the same run directory; each candidate retains its own
 selection record. The compilation report counts each distinct run only once.
 
-The tracked reduced executable version is
+The executable tutorial is
 `conf/sweeps/hems/ippo_validation_tutorial.py`; {doc}`tutorials/08_validation_sweep`
-walks through every resulting artifact. Run its two candidates with:
+walks through every resulting artifact. Its full GPU mode compares three
+learning rates across three training seeds, with 1000 updates per run. It then
+refits the selected configuration. `SAGEFLEX_TUTORIAL_MODE=ci` reduces this to
+two candidates and one update to check execution only. Run it with:
 
 ```bash
 sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py

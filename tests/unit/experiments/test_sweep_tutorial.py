@@ -27,8 +27,9 @@ def test_full_tutorial_config_uses_real_episodes_and_local_tracking(monkeypatch)
     assert config.hours == 24.0
     assert config.dt == 0.25
     assert config.environment_options == {}
-    assert config.training_updates == 8
-    assert config.updates_per_chunk == 4
+    assert config.training_updates == 1000
+    assert config.updates_per_chunk == 10
+    assert config.num_parallel_envs == 500
     assert config.validation_fraction == 0.25
     assert config.test_fraction == 0.25
     assert config.tracking_mode == "disabled"
@@ -72,19 +73,22 @@ def test_tutorial_config_allows_offline_but_rejects_online_tracking(monkeypatch)
     assert offline.tracking_entity == "local-tutorial"
 
     monkeypatch.setenv("SAGEFLEX_TUTORIAL_TRACKING", "online")
-    with pytest.raises(ValueError, match="must be exactly 'disabled' or 'offline'"):
+    with pytest.raises(ValueError, match="must be 'disabled' or 'offline'"):
         load_config(str(BASE_CONFIG))
 
 
-def test_tutorial_sweep_changes_only_learning_rate():
+def test_tutorial_sweep_changes_only_learning_rate(monkeypatch):
+    monkeypatch.delenv("SAGEFLEX_TUTORIAL_MODE", raising=False)
     spec = load_sweep_spec(SWEEP_CONFIG)
 
     assert Path(spec.base_config_path) == BASE_CONFIG
     assert tuple(spec.parameters) == ("algorithm.learning_rate",)
-    assert spec.parameters["algorithm.learning_rate"] == Grid((3e-4, 1e-3))
+    assert spec.parameters["algorithm.learning_rate"] == Grid((3e-5, 3e-4, 3e-3))
     assert spec.validation_objective == "validation/episode_return_mean"
     assert spec.constraint_mode == "soft"
-    assert spec.candidate_count == 2
+    assert spec.candidate_count == 3
+    assert spec.train_seeds == (3, 7, 11)
+    assert spec.min_successful_seeds == 3
     assert spec.final_fit_data == "train_only"
     assert spec.execution == "sequential"
 
@@ -110,7 +114,7 @@ def test_sweep_notebook_exercises_selection_final_fit_and_local_tracking():
     )
 
     compile(code, str(NOTEBOOK), "exec")
-    assert "'sageflex'" in code and "'sweep'" in code
+    assert "'sageflex.cli'" in code and "'sweep'" in code
     assert "candidates.jsonl" in code
     assert "selection.json" in code
     assert "final_evaluations.json" in code
