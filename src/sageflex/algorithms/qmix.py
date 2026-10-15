@@ -130,33 +130,6 @@ class QMixPolicyConfig:
     parameter_group_labels: tuple[str | None, ...]
 
 
-def _decode_policy_config(
-    type_name: str,
-    fields: Mapping[str, Any],
-) -> QMixPolicyConfig:
-    expected = f"{QMixPolicyConfig.__module__}:{QMixPolicyConfig.__qualname__}"
-    if type_name != expected:
-        raise ValueError(
-            f"QMIX policy config type must be {expected!r}, found {type_name!r}."
-        )
-    decoded = dict(fields)
-    labels = decoded.get("parameter_group_labels")
-    if not isinstance(labels, (list, tuple)):
-        raise TypeError(
-            "QMIX policy config parameter_group_labels must be a sequence."
-        )
-    decoded["parameter_group_labels"] = tuple(labels)
-    config = QMixPolicyConfig(**decoded)
-    _validate_positive_int(config.hidden_dim, "hidden_dim")
-    _validate_probability(config.evaluation_epsilon, "evaluation_epsilon")
-    for label in config.parameter_group_labels:
-        if label is not None and (not isinstance(label, str) or not label):
-            raise ValueError(
-                "QMIX parameter-group labels must be non-empty strings or null."
-            )
-    return config
-
-
 # Networks -------------------------------------------------------------------
 
 
@@ -1433,6 +1406,34 @@ def _build_learner(config: _QMixConfig, env: Any) -> Learner:
         serialize_state=serialize_learner_state,
         restore_state=restore_learner_state,
     )
+
+
+def _decode_policy_config(
+    type_name: str,
+    fields: Mapping[str, Any],
+) -> QMixPolicyConfig:
+    expected = f"{QMixPolicyConfig.__module__}:{QMixPolicyConfig.__qualname__}"
+    if type_name != expected:
+        raise ValueError(
+            f"QMIX policy config type must be {expected!r}, found {type_name!r}."
+        )
+    decoded = dict(fields)
+    labels = decoded.get("parameter_group_labels")
+    if not isinstance(labels, (list, tuple)):
+        raise TypeError(
+            "QMIX policy config parameter_group_labels must be a sequence."
+        )
+    decoded["parameter_group_labels"] = tuple(labels)
+    config = QMixPolicyConfig(**decoded)
+    _validate_positive_int(config.hidden_dim, "hidden_dim")
+    _validate_probability(config.evaluation_epsilon, "evaluation_epsilon")
+    for label in config.parameter_group_labels:
+        if label is not None and (not isinstance(label, str) or not label):
+            raise ValueError(
+                "QMIX parameter-group labels must be non-empty strings or null."
+            )
+    return config
+
 
 
 def _load_policy_for_algorithm(

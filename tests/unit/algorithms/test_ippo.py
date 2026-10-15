@@ -30,7 +30,7 @@ from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs import HEMS, build_environment
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
-from sageflex.types import Transition
+from sageflex.algorithms.tools.rollout import Transition
 
 
 def _agent_configs():

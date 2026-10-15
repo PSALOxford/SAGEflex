@@ -30,7 +30,6 @@ from sageflex.algorithms.primal_dual import (
     reward_penalties,
     update_multipliers,
 )
-from sageflex.types import Transition
 
 from .tools.checkpoints import restore_learner_state, serialize_learner_state
 from .tools.execution_groups import (
@@ -44,6 +43,7 @@ from .tools.execution_groups import (
 )
 from .tools.rollout import (
     PPO_DIAGNOSTIC_METRICS,
+    Transition,
     episode_next_time_indices,
     gae,
     gaussian_entropy,
@@ -237,40 +237,6 @@ def _policy_config(
         initial_log_std=initial_log_std,
         parameter_group_labels=parameter_group_labels,
         critic_input_mode=_validate_critic_input_mode(config.critic_input_mode),
-    )
-
-
-def _decode_policy_config(
-    type_name: str,
-    fields: dict[str, Any],
-) -> MAPPOPolicyConfig:
-    """Decode only this algorithm's exact versioned policy config type."""
-    expected = f"{MAPPOPolicyConfig.__module__}:{MAPPOPolicyConfig.__qualname__}"
-    if type_name != expected:
-        raise ValueError(
-            f"MAPPO policy config type must be {expected!r}, found {type_name!r}."
-        )
-    decoded_fields = dict(fields)
-    labels = decoded_fields.get("parameter_group_labels")
-    if not isinstance(labels, (list, tuple)):
-        raise TypeError(
-            "MAPPO policy config parameter_group_labels must be a sequence."
-        )
-    decoded_fields["parameter_group_labels"] = tuple(labels)
-    config = MAPPOPolicyConfig(**decoded_fields)
-    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
-    for label in config.parameter_group_labels:
-        if label is not None and (not isinstance(label, str) or not label):
-            raise ValueError(
-                "MAPPO policy parameter-group labels must be non-empty strings "
-                "or null."
-            )
-    return MAPPOPolicyConfig(
-        hidden_dim,
-        activation,
-        initial_log_std,
-        config.parameter_group_labels,
-        _validate_critic_input_mode(config.critic_input_mode),
     )
 
 
@@ -753,6 +719,86 @@ class MAPPOLearner:
             rng=rng,
         )
 
+    def _constraint_penalty_and_violations(
+        self,
+        time_step,
+        agent_constraint_penalties: jax.Array,
+        global_constraint_penalties: jax.Array,
+    ) -> tuple[jax.Array, jax.Array]:
+        """Apply penalties only where constraints apply.
+
+        Return penalties (environment, agent) and violations (environment,
+        constraint). Global penalties apply to each agent; logged device
+        violations sum across agents. Reward scaling stays in the rollout.
+        """
+        constraint_penalty = jnp.zeros_like(
+            time_step.costs.normalised_agent, dtype=jnp.float32
+        )
+
+        if self.agent_constraint_names:
+            agent_constraints = jnp.stack(
+                [
+                    jnp.where(
+                        jnp.asarray(
+                            time_step.constraints.agent_applicability[name],
+                            dtype=jnp.bool_,
+                        ),
+                        jnp.asarray(
+                            time_step.constraints.normalised_agent_violations[
+                                name
+                            ],
+                            dtype=jnp.float32,
+                        ),
+                        jnp.float32(0.0),
+                    )
+                    for name in self.agent_constraint_names
+                ],
+                axis=-1,
+            )
+            constraint_penalty = constraint_penalty + jnp.tensordot(
+                agent_constraints,
+                agent_constraint_penalties,
+                axes=([-1], [0]),
+            )
+
+        if self.global_constraint_names:
+            global_constraints = jnp.stack(
+                [
+                    jnp.where(
+                        jnp.asarray(
+                            time_step.constraints.global_applicability[name],
+                            dtype=jnp.bool_,
+                        ),
+                        jnp.asarray(
+                            time_step.constraints.normalised_global_violations[
+                                name
+                            ],
+                            dtype=jnp.float32,
+                        ),
+                        jnp.float32(0.0),
+                    )
+                    for name in self.global_constraint_names
+                ],
+                axis=-1,
+            )
+            global_penalty = global_constraints @ global_constraint_penalties
+            constraint_penalty = constraint_penalty + global_penalty[:, None]
+
+        all_vio_parts = []
+        if self.agent_constraint_names:
+            all_vio_parts.append(jnp.sum(agent_constraints, axis=1))
+        if self.global_constraint_names:
+            all_vio_parts.append(global_constraints)
+        all_vio = (
+            jnp.concatenate(all_vio_parts, axis=-1)
+            if all_vio_parts
+            else jnp.zeros(
+                (int(self.config.num_parallel_envs), 0),
+                dtype=jnp.float32,
+            )
+        )
+        return constraint_penalty, all_vio
+
     def _collect_trajectories(
         self,
         params,
@@ -893,58 +939,11 @@ class MAPPOLearner:
             }
 
             base_reward = stack_agent_observations(time_step.rewards, self.agent_names)
-            constraint_penalty = jnp.zeros_like(
-                time_step.costs.normalised_agent, dtype=jnp.float32
+            constraint_penalty, all_vio = self._constraint_penalty_and_violations(
+                time_step,
+                agent_constraint_penalties,
+                global_constraint_penalties,
             )
-
-            if self.agent_constraint_names:
-                agent_constraints = jnp.stack(
-                    [
-                        jnp.where(
-                            jnp.asarray(
-                                time_step.constraints.agent_applicability[name],
-                                dtype=jnp.bool_,
-                            ),
-                            jnp.asarray(
-                                time_step.constraints.normalised_agent_violations[
-                                    name
-                                ],
-                                dtype=jnp.float32,
-                            ),
-                            jnp.float32(0.0),
-                        )
-                        for name in self.agent_constraint_names
-                    ],
-                    axis=-1,
-                )
-                constraint_penalty = constraint_penalty + jnp.tensordot(
-                    agent_constraints,
-                    agent_constraint_penalties,
-                    axes=([-1], [0]),
-                )
-
-            if self.global_constraint_names:
-                global_constraints = jnp.stack(
-                    [
-                        jnp.where(
-                            jnp.asarray(
-                                time_step.constraints.global_applicability[name],
-                                dtype=jnp.bool_,
-                            ),
-                            jnp.asarray(
-                                time_step.constraints.normalised_global_violations[
-                                    name
-                                ],
-                                dtype=jnp.float32,
-                            ),
-                            jnp.float32(0.0),
-                        )
-                        for name in self.global_constraint_names
-                    ],
-                    axis=-1,
-                )
-                global_penalty = global_constraints @ global_constraint_penalties
-                constraint_penalty = constraint_penalty + global_penalty[:, None]
 
             reward_stack = jax.lax.stop_gradient(
                 base_reward - jnp.swapaxes(constraint_penalty, 0, 1) / 1000.0
@@ -960,19 +959,6 @@ class MAPPOLearner:
                 axis=-1,
             ) + jnp.asarray(
                 time_step.costs.raw_global_extra, dtype=jnp.float32
-            )
-            all_vio_parts = []
-            if self.agent_constraint_names:
-                all_vio_parts.append(jnp.sum(agent_constraints, axis=1))
-            if self.global_constraint_names:
-                all_vio_parts.append(global_constraints)
-            all_vio = (
-                jnp.concatenate(all_vio_parts, axis=-1)
-                if all_vio_parts
-                else jnp.zeros(
-                    (int(self.config.num_parallel_envs), 0),
-                    dtype=jnp.float32,
-                )
             )
             step_cost = jnp.where(active, step_cost, 0.0)
             all_vio = jnp.where(active[:, None], all_vio, 0.0)
@@ -1726,6 +1712,41 @@ def _build_learner(config: _MAPPOConfig, env: Any) -> Learner:
         serialize_state=serialize_learner_state,
         restore_state=restore_learner_state,
     )
+
+
+def _decode_policy_config(
+    type_name: str,
+    fields: dict[str, Any],
+) -> MAPPOPolicyConfig:
+    """Decode only this algorithm's exact versioned policy config type."""
+    expected = f"{MAPPOPolicyConfig.__module__}:{MAPPOPolicyConfig.__qualname__}"
+    if type_name != expected:
+        raise ValueError(
+            f"MAPPO policy config type must be {expected!r}, found {type_name!r}."
+        )
+    decoded_fields = dict(fields)
+    labels = decoded_fields.get("parameter_group_labels")
+    if not isinstance(labels, (list, tuple)):
+        raise TypeError(
+            "MAPPO policy config parameter_group_labels must be a sequence."
+        )
+    decoded_fields["parameter_group_labels"] = tuple(labels)
+    config = MAPPOPolicyConfig(**decoded_fields)
+    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
+    for label in config.parameter_group_labels:
+        if label is not None and (not isinstance(label, str) or not label):
+            raise ValueError(
+                "MAPPO policy parameter-group labels must be non-empty strings "
+                "or null."
+            )
+    return MAPPOPolicyConfig(
+        hidden_dim,
+        activation,
+        initial_log_std,
+        config.parameter_group_labels,
+        _validate_critic_input_mode(config.critic_input_mode),
+    )
+
 
 
 def _load_policy_for_algorithm(

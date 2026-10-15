@@ -1,7 +1,29 @@
 """JAX rollout, masking, GAE, and policy-distribution support."""
 
+from typing import Mapping, NamedTuple
+
 import jax
 import jax.numpy as jnp
+
+
+class Transition(NamedTuple):
+    """One PPO transition, batched across time, agents, and environments.
+
+    Collection produces leaves with axes ``(T, A, B, ...)``: timesteps,
+    agents, and parallel environments. Preparation converts them to
+    ``(A, T * B, ...)``; a minibatch has axes ``(A, M, ...)``.
+    ``discount`` is float32 and controls bootstrapping at episode boundaries.
+    ``valid`` is bool and excludes filler after an early task termination.
+    """
+
+    discount: jnp.ndarray
+    valid: jnp.ndarray
+    action: jnp.ndarray
+    value: jnp.ndarray
+    reward: jnp.ndarray
+    log_prob: jnp.ndarray
+    obs: jnp.ndarray
+    info: Mapping[str, jnp.ndarray] | jnp.ndarray
 
 
 #: Update diagnostics shared by the clipped-surrogate learners.

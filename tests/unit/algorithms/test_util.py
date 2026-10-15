@@ -11,7 +11,7 @@ from sageflex.algorithms.tools.rollout import (
     masked_mean,
     select_environment_rows,
 )
-from sageflex.types import Transition
+from sageflex.algorithms.tools.rollout import Transition
 
 
 def test_episode_next_time_indices_align_partial_rollout_profiles() -> None:
