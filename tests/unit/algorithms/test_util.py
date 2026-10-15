@@ -1,17 +1,15 @@
+from sageflex.algorithms.tools.advantages import gae
 import numpy as np
 
-import jax
 import jax.numpy as jnp
 
 import pytest
 
 from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
-    gae,
     masked_mean,
     select_environment_rows,
 )
-from sageflex.algorithms.tools.rollout import Transition
 
 
 def test_episode_next_time_indices_align_partial_rollout_profiles() -> None:
@@ -99,28 +97,10 @@ def test_gae():
     value = jnp.array([0.5, 0.5, 0.5], dtype=jnp.float32)
     reward = jnp.array([1.0, 1.0, 1.0], dtype=jnp.float32)
 
-    # Placeholder arrays for the other fields; shapes must be time-major.
-    action = jnp.zeros((T, 1), dtype=jnp.float32)
-    log_prob = jnp.zeros((T,), dtype=jnp.float32)
-    # obs: (T, obs_dim=3)
-    obs = jnp.zeros((T, 3), dtype=jnp.float32)
-    info = jnp.zeros((T,), dtype=jnp.float32)
-
-    traj = Transition(
-        discount=discount,
-        valid=valid,
-        action=action,
-        value=value,
-        reward=reward,
-        log_prob=log_prob,
-        obs=obs,
-        info=info,
-    )
-
     bootstrap_value = jnp.array(0.0, dtype=jnp.float32)
 
     advantages, targets = gae(
-        traj,
+        reward, value, discount, valid,
         bootstrap_value,
         gamma=jnp.asarray(gamma, jnp.float32),
         gae_lambda=jnp.asarray(gae_lambda, jnp.float32),
@@ -149,29 +129,8 @@ def test_gae():
     np.testing.assert_allclose(np.asarray(targets), expected_tgt, rtol=1e-6, atol=1e-6)
 
 
-def _transition(
-    *,
-    discount: jax.Array,
-    valid: jax.Array,
-    value: jax.Array,
-    reward: jax.Array,
-) -> Transition:
-    """Build one time-major scalar trajectory for focused GAE tests."""
-    num_steps = reward.shape[0]
-    return Transition(
-        discount=discount,
-        valid=valid,
-        action=jnp.zeros((num_steps, 1), dtype=jnp.float32),
-        value=value,
-        reward=reward,
-        log_prob=jnp.zeros((num_steps,), dtype=jnp.float32),
-        obs=jnp.zeros((num_steps, 1), dtype=jnp.float32),
-        info=jnp.zeros((num_steps,), dtype=jnp.float32),
-    )
-
-
 def test_gae_bootstraps_partial_rollout_when_discount_is_one() -> None:
-    trajectory = _transition(
+    trajectory = dict(
         discount=jnp.ones((2,), dtype=jnp.float32),
         valid=jnp.ones((2,), dtype=jnp.bool_),
         value=jnp.asarray([0.5, 0.75], dtype=jnp.float32),
@@ -179,7 +138,7 @@ def test_gae_bootstraps_partial_rollout_when_discount_is_one() -> None:
     )
 
     advantages, _ = gae(
-        trajectory,
+        **trajectory,
         bootstrap_value=jnp.asarray(4.0, dtype=jnp.float32),
         gamma=jnp.asarray(0.9, dtype=jnp.float32),
         gae_lambda=jnp.asarray(0.8, dtype=jnp.float32),
@@ -195,13 +154,13 @@ def test_gae_bootstraps_partial_rollout_when_discount_is_one() -> None:
 
 
 def test_gae_ignores_fixed_length_filler_after_early_termination() -> None:
-    real_trajectory = _transition(
+    real_trajectory = dict(
         discount=jnp.asarray([1.0, 0.0], dtype=jnp.float32),
         valid=jnp.ones((2,), dtype=jnp.bool_),
         value=jnp.asarray([0.5, 0.75], dtype=jnp.float32),
         reward=jnp.asarray([1.0, 2.0], dtype=jnp.float32),
     )
-    padded_trajectory = _transition(
+    padded_trajectory = dict(
         discount=jnp.asarray([1.0, 0.0, 0.0, 0.0], dtype=jnp.float32),
         valid=jnp.asarray([True, True, False, False], dtype=jnp.bool_),
         value=jnp.asarray([0.5, 0.75, jnp.nan, jnp.nan], dtype=jnp.float32),
@@ -211,13 +170,13 @@ def test_gae_ignores_fixed_length_filler_after_early_termination() -> None:
     gae_lambda = jnp.asarray(0.8, dtype=jnp.float32)
 
     real_advantages, real_targets = gae(
-        real_trajectory,
+        **real_trajectory,
         bootstrap_value=jnp.asarray(3.0, dtype=jnp.float32),
         gamma=gamma,
         gae_lambda=gae_lambda,
     )
     padded_advantages, padded_targets = gae(
-        padded_trajectory,
+        **padded_trajectory,
         bootstrap_value=jnp.asarray(jnp.nan, dtype=jnp.float32),
         gamma=gamma,
         gae_lambda=gae_lambda,

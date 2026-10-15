@@ -41,12 +41,12 @@ from sageflex.algorithms.primal_dual import (
 
 from .tools.checkpoints import restore_learner_state, serialize_learner_state
 from .tools.execution_groups import (
-    ExecutionGroup as QMixExecutionGroup,
-    build_execution_groups as _build_execution_groups,
-    group_rngs as _group_rngs,
-    unstack_group_values_by_agent as _unstack_group_values_by_agent,
-    parameter_group_labels as _parameter_group_labels,
-    stack_execution_groups as _stack_execution_groups,
+    ExecutionGroup,
+    build_execution_groups,
+    group_rngs,
+    unstack_group_values_by_agent,
+    parameter_group_labels,
+    stack_execution_groups,
 )
 from .tools.rollout import (
     episode_next_time_indices,
@@ -270,7 +270,7 @@ def _decode_joint_action(
 
 def _build_agent_network(
     hidden_dim: int,
-    group: QMixExecutionGroup,
+    group: ExecutionGroup,
 ) -> AgentQNetwork:
     return AgentQNetwork(
         num_joint_actions=_joint_action_count(group.action_cardinalities),
@@ -280,7 +280,7 @@ def _build_agent_network(
 
 def _initial_agent_parameters(
     network: AgentQNetwork,
-    group: QMixExecutionGroup,
+    group: ExecutionGroup,
     key: jax.Array,
 ) -> Any:
     keys = jax.random.split(key, group.num_parameter_sets)
@@ -569,11 +569,11 @@ class QMixLearner:
 
         self.agent_names = self.metadata.agent_names
         self.num_agents = len(self.agent_names)
-        self.parameter_group_labels = _parameter_group_labels(
+        self.parameter_group_labels = parameter_group_labels(
             self.agent_names,
             config.agent_parameter_groups,
         )
-        self.execution_groups = _build_execution_groups(
+        self.execution_groups = build_execution_groups(
             self.metadata,
             self.parameter_group_labels,
         )
@@ -791,7 +791,7 @@ class QMixLearner:
         env_state, time_step = jax.vmap(self.env.reset)(reset_keys, initial_steps)
         return QMixRolloutState(
             env_state=env_state,
-            observations=_stack_execution_groups(
+            observations=stack_execution_groups(
                 time_step.observations,
                 self.execution_groups,
             ),
@@ -881,7 +881,7 @@ class QMixLearner:
             q_values = self._agent_q_values(
                 params["agents"], policy_observations
             )
-            group_keys = _group_rngs(action_key, len(self.execution_groups))
+            group_keys = group_rngs(action_key, len(self.execution_groups))
             joint_actions = {
                 group.key: _epsilon_greedy(q_values[group.key], key, epsilon)
                 for group, key in zip(
@@ -894,7 +894,7 @@ class QMixLearner:
                 )
                 for group in self.execution_groups
             }
-            env_actions = _unstack_group_values_by_agent(
+            env_actions = unstack_group_values_by_agent(
                 component_actions,
                 self.execution_groups,
             )
@@ -913,7 +913,7 @@ class QMixLearner:
             ended = time_step.terminated | time_step.truncated
             continuing = active & ~ended
             bootstrap = active & (time_step.discount != 0.0)
-            candidate_observations = _stack_execution_groups(
+            candidate_observations = stack_execution_groups(
                 time_step.observations,
                 self.execution_groups,
             )
@@ -1023,7 +1023,7 @@ class QMixLearner:
             ).squeeze(-1)
             for group in self.execution_groups
         }
-        by_agent = _unstack_group_values_by_agent(
+        by_agent = unstack_group_values_by_agent(
             selected_by_group,
             self.execution_groups,
         )
@@ -1294,7 +1294,7 @@ class QMixLearner:
 class QMixInferencePolicy(struct.PyTreeNode):
     parameters: Any
     networks: tuple[AgentQNetwork, ...] = struct.field(pytree_node=False)
-    execution_groups: tuple[QMixExecutionGroup, ...] = struct.field(
+    execution_groups: tuple[ExecutionGroup, ...] = struct.field(
         pytree_node=False
     )
     metadata: EnvironmentMetadata = struct.field(pytree_node=False)
@@ -1329,7 +1329,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
         *,
         deterministic: bool,
     ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
-        observations = _stack_execution_groups(
+        observations = stack_execution_groups(
             time_step.observations,
             self.execution_groups,
         )
@@ -1346,7 +1346,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
                 strict=True,
             )
         }
-        group_keys = _group_rngs(key, len(self.execution_groups))
+        group_keys = group_rngs(key, len(self.execution_groups))
         joint_actions = {
             group.key: (
                 jnp.argmax(q_values[group.key], axis=-1).astype(jnp.int32)
@@ -1369,7 +1369,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
             ).squeeze(-1)
             for group in self.execution_groups
         }
-        selected_by_agent = _unstack_group_values_by_agent(
+        selected_by_agent = unstack_group_values_by_agent(
             selected,
             self.execution_groups,
         )
@@ -1384,7 +1384,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
             axis=0,
         )[..., None].astype(jnp.float32)
         return (
-            _unstack_group_values_by_agent(
+            unstack_group_values_by_agent(
                 component_actions,
                 self.execution_groups,
             ),
@@ -1449,7 +1449,7 @@ def _load_policy_for_algorithm(
         )
     if not isinstance(artifact.policy_config, QMixPolicyConfig):
         raise TypeError("QMIX artifact policy_config must be QMixPolicyConfig.")
-    groups = _build_execution_groups(
+    groups = build_execution_groups(
         metadata,
         artifact.policy_config.parameter_group_labels,
     )

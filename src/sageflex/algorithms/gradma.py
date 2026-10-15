@@ -10,9 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
-from flax import linen as nn
 from flax import serialization, struct
-from flax.linen.initializers import constant, orthogonal
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -48,9 +46,10 @@ from sageflex.algorithms.tools.execution_groups import (
     stack_group_scalars_in_agent_order,
     unstack_group_values_by_agent,
 )
+from .tools.networks import IndependentGaussianPolicy, get_activation
+from .tools.distributions import gaussian_entropy
 from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
-    gaussian_entropy,
     select_environment_rows,
     slice_episode_step,
     stack_agent_observations,
@@ -74,20 +73,12 @@ GRADMA_METRICS_TO_TRACK = MetricsToTrack(
 )
 
 
-def _activation_function(name: str):
-    if name == "tanh":
-        return nn.tanh
-    if name == "relu":
-        return nn.relu
-    raise ValueError("activation must be exactly 'tanh' or 'relu'.")
-
-
 def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
     if type(config.hidden_dim) is not int or config.hidden_dim <= 0:
         raise ValueError("hidden_dim must be a positive Python int.")
     if not isinstance(config.activation, str):
         raise TypeError("activation must be a string.")
-    _activation_function(config.activation)
+    get_activation(config.activation)
     log_std = np.asarray(config.initial_log_std)
     if (
         log_std.shape
@@ -191,35 +182,6 @@ class GradMALearnerState:
     constraint_multipliers: jax.Array  # float32 (C,)
     rng: jax.Array
     update_count: jax.Array
-
-
-class IndependentGaussianPolicy(nn.Module):
-    """One-hidden-layer diagonal-Gaussian policy from the GradMA paper."""
-
-    action_dim: int
-    hidden_dim: int = 16
-    activation: str = "tanh"
-    initial_log_std: float = -2.0
-
-    @nn.compact
-    def __call__(self, observation: jax.Array) -> tuple[jax.Array, jax.Array]:
-        hidden = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(observation)
-        hidden = _activation_function(self.activation)(hidden)
-        action_mean = nn.Dense(
-            self.action_dim,
-            kernel_init=orthogonal(0.01),
-            bias_init=constant(0.0),
-        )(hidden)
-        log_std = self.param(
-            "log_std",
-            nn.initializers.constant(self.initial_log_std, dtype=jnp.float32),
-            (self.action_dim,),
-        )
-        return action_mean, log_std
 
 
 def _build_policy_network(

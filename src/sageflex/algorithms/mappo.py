@@ -33,23 +33,21 @@ from sageflex.algorithms.primal_dual import (
 
 from .tools.checkpoints import restore_learner_state, serialize_learner_state
 from .tools.execution_groups import (
-    ExecutionGroup as MAPPOExecutionGroup,
-    build_execution_groups as _build_execution_groups,
-    group_rngs as _group_rngs,
-    unstack_group_values_by_agent as _unstack_group_values_by_agent,
-    parameter_group_labels as _parameter_group_labels,
-    stack_execution_groups as _stack_execution_groups,
-    stack_group_scalars_in_agent_order as _stack_group_scalars_in_agent_order,
+    ExecutionGroup,
+    build_execution_groups,
+    group_rngs,
+    unstack_group_values_by_agent,
+    parameter_group_labels,
+    stack_execution_groups,
+    stack_group_scalars_in_agent_order,
 )
+from .tools.networks import get_activation
+from .tools.distributions import gaussian_entropy, gaussian_log_prob, sample_gaussian
+from .tools.advantages import gae
 from .tools.rollout import (
     PPO_DIAGNOSTIC_METRICS,
-    Transition,
     episode_next_time_indices,
-    gae,
-    gaussian_entropy,
-    gaussian_log_prob,
     masked_mean,
-    sample_gaussian,
     select_environment_rows,
     slice_episode_step,
     stack_agent_observations,
@@ -71,22 +69,13 @@ MAPPO_METRICS_TO_TRACK = MetricsToTrack(
 )
 
 
-def _activation_function(name: str):
-    """Return one exact built-in activation without an implicit fallback."""
-    if name == "tanh":
-        return nn.tanh
-    if name == "relu":
-        return nn.relu
-    raise ValueError("activation must be exactly 'tanh' or 'relu'.")
-
-
 def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
     """Validate values required to rebuild a MAPPO inference network."""
     if type(config.hidden_dim) is not int or config.hidden_dim <= 0:
         raise ValueError("hidden_dim must be a positive Python int.")
     if not isinstance(config.activation, str):
         raise TypeError("activation must be a string.")
-    _activation_function(config.activation)
+    get_activation(config.activation)
 
     log_std = np.asarray(config.initial_log_std)
     if (
@@ -242,7 +231,7 @@ def _policy_config(
 
 @struct.dataclass
 class MAPPOTransition:
-    """Time-major rollout whose policy tensors remain grouped by exact shape."""
+    """Grouped policy tensors (T, A_group, B, ...) plus rollout diagnostics."""
 
     discount: dict[str, jax.Array]
     valid: dict[str, jax.Array]
@@ -255,6 +244,21 @@ class MAPPOTransition:
     info: dict[str, jax.Array]
 
 
+@struct.dataclass
+class MAPPOBatch:
+    """Learning tensors with separate local actor and centralized critic inputs.
+
+    Axes are (agents, samples, ...); rollout telemetry is not part of a batch.
+    """
+
+    valid: jax.Array
+    action: jax.Array
+    value: jax.Array
+    log_prob: jax.Array
+    obs: jax.Array
+    critic_obs: jax.Array
+
+
 class MAPPOPolicy(nn.Module):
     """Continuous actor-critic network for one execution signature."""
 
@@ -265,7 +269,7 @@ class MAPPOPolicy(nn.Module):
 
     @nn.compact
     def __call__(self, actor_obs, critic_obs):
-        activation_function = _activation_function(self.activation)
+        activation_function = get_activation(self.activation)
 
         actor = nn.Dense(
             self.hidden_dim,
@@ -320,7 +324,7 @@ class MAPPODiscretePolicy(nn.Module):
 
     @nn.compact
     def __call__(self, actor_obs, critic_obs):
-        activation_function = _activation_function(self.activation)
+        activation_function = get_activation(self.activation)
 
         actor = nn.Dense(
             self.hidden_dim,
@@ -371,7 +375,7 @@ def _flatten_time_and_environment_axes(x: jax.Array) -> jax.Array:
 
 def _build_network(
     config: _MAPPOConfig | MAPPOPolicyConfig,
-    group: MAPPOExecutionGroup,
+    group: ExecutionGroup,
     action_type: str,
 ) -> MAPPOPolicy | MAPPODiscretePolicy:
     """Build one network for an exact execution signature."""
@@ -398,7 +402,7 @@ def _build_network(
 
 def _critic_input_dim(
     metadata: EnvironmentMetadata,
-    group: MAPPOExecutionGroup,
+    group: ExecutionGroup,
     mode: str,
 ) -> int:
     mode = _validate_critic_input_mode(mode)
@@ -413,7 +417,7 @@ def build_critic_inputs(
     observations: Mapping[str, jax.Array],
     global_observation: jax.Array,
     agent_names: tuple[str, ...],
-    groups: tuple[MAPPOExecutionGroup, ...],
+    groups: tuple[ExecutionGroup, ...],
     mode: str,
 ) -> dict[str, jax.Array]:
     """Build ``c_i`` explicitly at the centralized critic boundary.
@@ -422,7 +426,7 @@ def build_critic_inputs(
     ``(*batch, O_i)``. The returned leaves are agent-major and exact-size.
     """
     mode = _validate_critic_input_mode(mode)
-    local_by_group = _stack_execution_groups(observations, groups)
+    local_by_group = stack_execution_groups(observations, groups)
     central = (
         jnp.concatenate(tuple(observations[name] for name in agent_names), axis=-1)
         if mode == "joint_obs_plus_local"
@@ -445,7 +449,7 @@ def build_critic_inputs(
 
 def _initial_parameters(
     network: MAPPOPolicy | MAPPODiscretePolicy,
-    group: MAPPOExecutionGroup,
+    group: ExecutionGroup,
     critic_input_dim: int,
     key: jax.Array,
 ) -> Any:
@@ -546,11 +550,11 @@ class MAPPOLearner:
 
         self.num_agents = len(self.metadata.agent_names)
         self.agent_names = self.metadata.agent_names
-        self.parameter_group_labels = _parameter_group_labels(
+        self.parameter_group_labels = parameter_group_labels(
             self.agent_names,
             config.agent_parameter_groups,
         )
-        self.execution_groups = _build_execution_groups(
+        self.execution_groups = build_execution_groups(
             self.metadata,
             self.parameter_group_labels,
         )
@@ -700,7 +704,7 @@ class MAPPOLearner:
             reset_keys,
             initial_steps,
         )
-        observations = _stack_execution_groups(
+        observations = stack_execution_groups(
             time_step.observations,
             self.execution_groups,
         )
@@ -856,7 +860,7 @@ class MAPPOLearner:
                 )
                 for group in self.execution_groups
             }
-            sample_keys = _group_rngs(sample_rng, len(self.execution_groups))
+            sample_keys = group_rngs(sample_rng, len(self.execution_groups))
             sampled = {
                 group.key: self._sample_actions(
                     policy_output[group.key],
@@ -884,7 +888,7 @@ class MAPPOLearner:
                 )
                 for group in self.execution_groups
             }
-            env_actions = _unstack_group_values_by_agent(
+            env_actions = unstack_group_values_by_agent(
                 actions,
                 self.execution_groups,
             )
@@ -908,7 +912,7 @@ class MAPPOLearner:
                 candidate_state,
                 current_rollout_state.env_state,
             )
-            candidate_obs = _stack_execution_groups(
+            candidate_obs = stack_execution_groups(
                 time_step.observations,
                 self.execution_groups,
             )
@@ -1061,18 +1065,11 @@ class MAPPOLearner:
         targets: dict[str, jax.Array] = {}
         for group in self.execution_groups:
             key = group.key
-            group_transition = Transition(
-                discount=trajectory_batch.discount[key],
-                valid=trajectory_batch.valid[key],
-                action=trajectory_batch.action[key],
-                value=trajectory_batch.value[key],
-                reward=trajectory_batch.reward[key],
-                log_prob=trajectory_batch.log_prob[key],
-                obs=trajectory_batch.obs[key],
-                info=jnp.zeros_like(trajectory_batch.reward[key]),
-            )
             advantages[key], targets[key] = gae(
-                group_transition,
+                trajectory_batch.reward[key],
+                trajectory_batch.value[key],
+                trajectory_batch.discount[key],
+                trajectory_batch.valid[key],
                 final_values[key],
                 gamma,
                 gae_lambda,
@@ -1083,14 +1080,14 @@ class MAPPOLearner:
         self,
         network: MAPPOPolicy | MAPPODiscretePolicy,
         params,
-        trajectory_batch: Transition,
+        trajectory_batch: MAPPOBatch,
         advantages,
         targets,
     ):
         policy_output = network.apply(
             params,
             trajectory_batch.obs,
-            trajectory_batch.info["critic_obs"],
+            trajectory_batch.critic_obs,
         )
         values = policy_output[1]
         valid = trajectory_batch.valid
@@ -1180,24 +1177,20 @@ class MAPPOLearner:
         advantages,
         targets,
     ):
-        prepared: dict[str, Transition] = {}
+        prepared: dict[str, MAPPOBatch] = {}
         prepared_advantages: dict[str, jax.Array] = {}
         prepared_targets: dict[str, jax.Array] = {}
         for group in self.execution_groups:
             key = group.key
-            prepared[key] = Transition(
-                discount=_flatten_time_and_environment_axes(trajectory_batch.discount[key]),
+            prepared[key] = MAPPOBatch(
                 valid=_flatten_time_and_environment_axes(trajectory_batch.valid[key]),
                 action=_flatten_time_and_environment_axes(trajectory_batch.action[key]),
                 value=_flatten_time_and_environment_axes(trajectory_batch.value[key]),
-                reward=_flatten_time_and_environment_axes(trajectory_batch.reward[key]),
                 log_prob=_flatten_time_and_environment_axes(trajectory_batch.log_prob[key]),
                 obs=_flatten_time_and_environment_axes(trajectory_batch.obs[key]),
-                info={
-                    "critic_obs": _flatten_time_and_environment_axes(
-                        trajectory_batch.critic_obs[key]
-                    )
-                },
+                critic_obs=_flatten_time_and_environment_axes(
+                    trajectory_batch.critic_obs[key]
+                ),
             )
             prepared_advantages[key] = _flatten_time_and_environment_axes(advantages[key])
             prepared_targets[key] = _flatten_time_and_environment_axes(targets[key])
@@ -1554,7 +1547,7 @@ class MAPPOInferencePolicy:
     networks: tuple[MAPPOPolicy | MAPPODiscretePolicy, ...] = struct.field(
         pytree_node=False
     )
-    execution_groups: tuple[MAPPOExecutionGroup, ...] = struct.field(
+    execution_groups: tuple[ExecutionGroup, ...] = struct.field(
         pytree_node=False
     )
     metadata: EnvironmentMetadata = struct.field(pytree_node=False)
@@ -1589,7 +1582,7 @@ class MAPPOInferencePolicy:
         *,
         deterministic: bool,
     ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
-        observations = _stack_execution_groups(
+        observations = stack_execution_groups(
             time_step.observations,
             self.execution_groups,
         )
@@ -1615,7 +1608,7 @@ class MAPPOInferencePolicy:
             )
         }
         if self.metadata.action_type == "continuous":
-            group_keys = _group_rngs(key, len(self.execution_groups))
+            group_keys = group_rngs(key, len(self.execution_groups))
             actions = {}
             values = {}
             log_probabilities = {}
@@ -1646,7 +1639,7 @@ class MAPPOInferencePolicy:
                 actions[group.key] = group_actions
                 log_probabilities[group.key] = group_log_probs
         else:
-            group_keys = _group_rngs(key, len(self.execution_groups))
+            group_keys = group_rngs(key, len(self.execution_groups))
             actions = {}
             values = {}
             log_probabilities = {}
@@ -1670,12 +1663,12 @@ class MAPPOInferencePolicy:
                 actions[group.key] = group_actions
                 log_probabilities[group.key] = jnp.sum(selected_log_probs, axis=-1)
 
-        value_stack = _stack_group_scalars_in_agent_order(
+        value_stack = stack_group_scalars_in_agent_order(
             values,
             self.execution_groups,
             len(self.metadata.agent_names),
         )
-        log_prob_stack = _stack_group_scalars_in_agent_order(
+        log_prob_stack = stack_group_scalars_in_agent_order(
             log_probabilities,
             self.execution_groups,
             len(self.metadata.agent_names),
@@ -1688,7 +1681,7 @@ class MAPPOInferencePolicy:
             )
         )
         return (
-            _unstack_group_values_by_agent(actions, self.execution_groups),
+            unstack_group_values_by_agent(actions, self.execution_groups),
             policy_state,
             diagnostics,
         )
@@ -1763,7 +1756,7 @@ def _load_policy_for_algorithm(
     critic_input_mode = _validate_critic_input_mode(
         artifact.policy_config.critic_input_mode
     )
-    execution_groups = _build_execution_groups(
+    execution_groups = build_execution_groups(
         metadata,
         artifact.policy_config.parameter_group_labels,
     )

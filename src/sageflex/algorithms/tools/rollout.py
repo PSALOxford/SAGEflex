@@ -1,29 +1,7 @@
-"""JAX rollout, masking, GAE, and policy-distribution support."""
-
-from typing import Mapping, NamedTuple
+"""Time slicing, agent observation assembly, and fixed-shape rollout masks."""
 
 import jax
 import jax.numpy as jnp
-
-
-class Transition(NamedTuple):
-    """One PPO transition, batched across time, agents, and environments.
-
-    Collection produces leaves with axes ``(T, A, B, ...)``: timesteps,
-    agents, and parallel environments. Preparation converts them to
-    ``(A, T * B, ...)``; a minibatch has axes ``(A, M, ...)``.
-    ``discount`` is float32 and controls bootstrapping at episode boundaries.
-    ``valid`` is bool and excludes filler after an early task termination.
-    """
-
-    discount: jnp.ndarray
-    valid: jnp.ndarray
-    action: jnp.ndarray
-    value: jnp.ndarray
-    reward: jnp.ndarray
-    log_prob: jnp.ndarray
-    obs: jnp.ndarray
-    info: Mapping[str, jnp.ndarray] | jnp.ndarray
 
 
 #: Update diagnostics shared by the clipped-surrogate learners.
@@ -34,87 +12,6 @@ PPO_DIAGNOSTIC_METRICS = (
     "approx_kl",
     "clip_fraction",
 )
-
-
-def gae(
-    rollout,
-    bootstrap_value,
-    gamma: jax.Array,
-    gae_lambda: jax.Array,
-) -> tuple[jax.Array, jax.Array]:
-    """Compute GAE using environment discounts and fixed-rollout validity.
-
-    Parameters
-    ----------
-    rollout
-        Trajectory to compute GAE on
-    bootstrap_value
-        Value estimate after the final rollout transition
-    gamma
-        Discount factor for future rewards, scalar (0-D) array
-    gae_lambda
-        Hyperparameter that controls the trade-off between bias
-        and variance in the advantage estimate, scalar (0-D) array
-
-    Returns
-    -------
-    tuple[chex.Array, chex.Array]
-        Float32 advantages and value targets with shape ``(T, ...)``. Invalid
-        fixed-length filler is exactly zero in both outputs.
-    """
-
-    def scan_advantages(carry, transition):
-        accumulated_advantage, next_value = carry
-        discount, valid, value, reward = (
-            transition.discount,
-            transition.valid,
-            transition.value,
-            transition.reward,
-        )
-        # Select non-bootstrapping branches before arithmetic: multiplying a
-        # terminal zero discount by a non-finite candidate value is still NaN.
-        safe_discount = jnp.where(valid, discount, jnp.zeros_like(discount))
-        continuing = jnp.logical_and(valid, safe_discount != 0.0)
-        next_value_for_delta = jnp.where(
-            continuing, next_value, jnp.zeros_like(next_value)
-        )
-        next_advantage = jnp.where(
-            continuing,
-            accumulated_advantage,
-            jnp.zeros_like(accumulated_advantage),
-        )
-        safe_value = jnp.where(valid, value, jnp.zeros_like(value))
-        safe_reward = jnp.where(valid, reward, jnp.zeros_like(reward))
-        delta = (
-            safe_reward
-            + gamma * safe_discount * next_value_for_delta
-            - safe_value
-        )
-        accumulated_advantage = jnp.where(
-            valid,
-            delta + gamma * gae_lambda * safe_discount * next_advantage,
-            jnp.zeros_like(delta),
-        )
-        return (accumulated_advantage, safe_value), accumulated_advantage
-
-    _, advantages = jax.lax.scan(
-        scan_advantages,
-        (jnp.zeros_like(bootstrap_value), bootstrap_value),
-        rollout,
-        reverse=True,
-        unroll=8,
-    )
-    safe_values = jnp.where(
-        rollout.valid,
-        rollout.value,
-        jnp.zeros_like(rollout.value),
-    )
-    targets = jnp.where(
-        rollout.valid,
-        advantages + safe_values,
-        jnp.zeros_like(advantages),
-    )
-    return advantages, targets
 
 
 # ---------------------------------------------------------------------------
@@ -235,50 +132,3 @@ def episode_next_time_indices(
             jnp.asarray([episode_length - 1], dtype=jnp.int32),
         )
     )
-
-
-# ---------------------------------------------------------------------------
-# Gaussian policy helpers
-# ---------------------------------------------------------------------------
-
-def gaussian_log_prob(
-    action: jax.Array,
-    mean: jax.Array,
-    log_std: jax.Array,
-) -> jax.Array:
-    """Diagonal-Gaussian log-probability, summed over the last (action) axis."""
-    action = jnp.asarray(action, dtype=jnp.float32)
-    mean = jnp.asarray(mean, dtype=jnp.float32)
-    log_std = jnp.asarray(log_std, dtype=jnp.float32)
-    log_two_pi = jnp.asarray(1.8378770664093453, dtype=jnp.float32)
-    return -0.5 * jnp.sum(
-        ((action - mean) / jnp.exp(log_std)) ** 2
-        + log_two_pi
-        + 2.0 * log_std,
-        axis=-1,
-    )
-
-
-def gaussian_entropy(log_std: jax.Array) -> jax.Array:
-    """Differential entropy of a diagonal Gaussian, summed over the last axis."""
-    log_std = jnp.asarray(log_std, dtype=jnp.float32)
-    entropy_constant = jnp.asarray(1.4189385332046727, dtype=jnp.float32)
-    return jnp.sum(log_std + entropy_constant, axis=-1)
-
-
-def sample_gaussian(mean: jax.Array, log_std: jax.Array, key: jax.Array):
-    """Sample from a diagonal Gaussian and return (action, log_prob).
-
-    Sums over the last (action) axis so the function works correctly whether
-    ``mean`` is a 1-D vector (double-vmap) or a 2-D batch (single-vmap over agents).
-    """
-    mean = jnp.asarray(mean, dtype=jnp.float32)
-    log_std = jnp.asarray(log_std, dtype=jnp.float32)
-    std = jnp.exp(log_std)
-    noise = jax.random.normal(
-        key,
-        shape=mean.shape,
-        dtype=jnp.float32,
-    )
-    action = mean + std * noise
-    return action, gaussian_log_prob(action, mean, log_std)

@@ -21,6 +21,21 @@ networks, rollout, advantages, losses, and updates remain ordinary top-to-bottom
 research code in their own modules. `primal_dual.py` is a smaller constraint
 method reused by the explicit `prdl-ippo` and `prdl-mappo` definitions.
 
+Reuse small components, not another learner's control flow:
+
+| Component | Location | Contract |
+| --- | --- | --- |
+| Gaussian sampling and statistics | `algorithms/tools/distributions.py` | Float32 arrays; sum log probability and entropy over the last action axis. Sampling takes an explicit key. |
+| GAE | `algorithms/tools/advantages.py` | Matching `(T, ...)` reward, value, discount and validity arrays, plus a final `(...)` value. Invalid filler returns zero. |
+| Gaussian policy network | `algorithms/tools/networks.py` | One hidden layer, action means and state-independent log standard deviation. The caller selects dimensions and initialization. |
+| Execution groups | `algorithms/tools/execution_groups.py` | Exact compatible shapes; parameter sharing remains an explicit choice. |
+| Rollout utilities | `algorithms/tools/rollout.py` | Episode slicing, observation assembly and validity masks. No loss or update logic. |
+
+Define your own rollout and learning-batch records. Keep diagnostics separate
+from the inputs to the loss. Construct Optax optimizers in your algorithm so
+the learning rate, clipping and epsilon remain visible. The downloadable
+MADDPG example already follows this approach; it needs no new learner base.
+
 ## 1. Start with the numerical update
 
 Create one importable module beside your experiment config. Give the algorithm

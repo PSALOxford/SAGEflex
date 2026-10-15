@@ -128,7 +128,10 @@ update.
 The two files are standalone algorithm implementations: `gradmap.py` does not
 inherit from or import `gradma.py`. Their common equations are repeated so a
 researcher can read either file from policy network through update without
-jumping across an algorithm hierarchy.
+jumping across an algorithm hierarchy. Their identical Gaussian network is a
+small shared component in `algorithms/tools/networks.py`. Network dimensions,
+optimizer settings, environment objectives and update rules remain explicit
+in each algorithm file.
 
 The primal-dual variants follow the equations and defaults in [GradMAP: Improving
 the Scalability of Gradient-Based Multi-Agent Reinforcement Learning for

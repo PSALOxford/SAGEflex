@@ -33,23 +33,21 @@ from sageflex.algorithms.primal_dual import (
 
 from .tools.checkpoints import restore_learner_state, serialize_learner_state
 from .tools.execution_groups import (
-    ExecutionGroup as IPPOExecutionGroup,
-    build_execution_groups as _build_execution_groups,
-    group_rngs as _group_rngs,
-    unstack_group_values_by_agent as _unstack_group_values_by_agent,
-    parameter_group_labels as _parameter_group_labels,
-    stack_execution_groups as _stack_execution_groups,
-    stack_group_scalars_in_agent_order as _stack_group_scalars_in_agent_order,
+    ExecutionGroup,
+    build_execution_groups,
+    group_rngs,
+    unstack_group_values_by_agent,
+    parameter_group_labels,
+    stack_execution_groups,
+    stack_group_scalars_in_agent_order,
 )
+from .tools.networks import get_activation
+from .tools.distributions import gaussian_entropy, gaussian_log_prob, sample_gaussian
+from .tools.advantages import gae
 from .tools.rollout import (
     PPO_DIAGNOSTIC_METRICS,
-    Transition,
     episode_next_time_indices,
-    gae,
-    gaussian_entropy,
-    gaussian_log_prob,
     masked_mean,
-    sample_gaussian,
     select_environment_rows,
     slice_episode_step,
     stack_agent_observations,
@@ -70,22 +68,13 @@ IPPO_METRICS_TO_TRACK = MetricsToTrack(
 )
 
 
-def _activation_function(name: str):
-    """Return one exact built-in activation without an implicit fallback."""
-    if name == "tanh":
-        return nn.tanh
-    if name == "relu":
-        return nn.relu
-    raise ValueError("activation must be exactly 'tanh' or 'relu'.")
-
-
 def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
     """Validate values required to rebuild an IPPO inference network."""
     if type(config.hidden_dim) is not int or config.hidden_dim <= 0:
         raise ValueError("hidden_dim must be a positive Python int.")
     if not isinstance(config.activation, str):
         raise TypeError("activation must be a string.")
-    _activation_function(config.activation)
+    get_activation(config.activation)
 
     log_std = np.asarray(config.initial_log_std)
     if (
@@ -224,7 +213,7 @@ def _policy_config(
 
 @struct.dataclass
 class IPPOTransition:
-    """Time-major rollout whose policy tensors remain grouped by exact shape."""
+    """Grouped policy tensors (T, A_group, B, ...) plus rollout diagnostics."""
 
     discount: dict[str, jax.Array]
     valid: dict[str, jax.Array]
@@ -234,6 +223,17 @@ class IPPOTransition:
     log_prob: dict[str, jax.Array]
     obs: dict[str, jax.Array]
     info: dict[str, jax.Array]
+
+
+@struct.dataclass
+class IPPOBatch:
+    """Learning tensors with axes (agents, samples, ...), without telemetry."""
+
+    valid: jax.Array
+    action: jax.Array
+    value: jax.Array
+    log_prob: jax.Array
+    obs: jax.Array
 
 
 class IPPOPolicy(nn.Module):
@@ -246,7 +246,7 @@ class IPPOPolicy(nn.Module):
 
     @nn.compact
     def __call__(self, x):
-        activation_function = _activation_function(self.activation)
+        activation_function = get_activation(self.activation)
 
         actor = nn.Dense(
             self.hidden_dim,
@@ -301,7 +301,7 @@ class IPPODiscretePolicy(nn.Module):
 
     @nn.compact
     def __call__(self, x):
-        activation_function = _activation_function(self.activation)
+        activation_function = get_activation(self.activation)
 
         actor = nn.Dense(
             self.hidden_dim,
@@ -352,7 +352,7 @@ def _flatten_time_and_environment_axes(x: jax.Array) -> jax.Array:
 
 def _build_network(
     config: _IPPOConfig | IPPOPolicyConfig,
-    group: IPPOExecutionGroup,
+    group: ExecutionGroup,
     action_type: str,
 ) -> IPPOPolicy | IPPODiscretePolicy:
     """Build one network for an exact execution signature."""
@@ -379,7 +379,7 @@ def _build_network(
 
 def _initial_parameters(
     network: IPPOPolicy | IPPODiscretePolicy,
-    group: IPPOExecutionGroup,
+    group: ExecutionGroup,
     key: jax.Array,
 ) -> Any:
     """Initialise one parameter set per resolved ownership group."""
@@ -466,11 +466,11 @@ class IPPOLearner:
 
         self.num_agents = len(self.metadata.agent_names)
         self.agent_names = self.metadata.agent_names
-        self.parameter_group_labels = _parameter_group_labels(
+        self.parameter_group_labels = parameter_group_labels(
             self.agent_names,
             config.agent_parameter_groups,
         )
-        self.execution_groups = _build_execution_groups(
+        self.execution_groups = build_execution_groups(
             self.metadata,
             self.parameter_group_labels,
         )
@@ -607,7 +607,7 @@ class IPPOLearner:
             reset_keys,
             initial_steps,
         )
-        observations = _stack_execution_groups(
+        observations = stack_execution_groups(
             time_step.observations,
             self.execution_groups,
         )
@@ -746,7 +746,7 @@ class IPPOLearner:
                 )
                 for group in self.execution_groups
             }
-            sample_keys = _group_rngs(sample_rng, len(self.execution_groups))
+            sample_keys = group_rngs(sample_rng, len(self.execution_groups))
             sampled = {
                 group.key: self._sample_actions(
                     policy_output[group.key],
@@ -774,7 +774,7 @@ class IPPOLearner:
                 )
                 for group in self.execution_groups
             }
-            env_actions = _unstack_group_values_by_agent(
+            env_actions = unstack_group_values_by_agent(
                 actions,
                 self.execution_groups,
             )
@@ -798,7 +798,7 @@ class IPPOLearner:
                 candidate_state,
                 current_rollout_state.env_state,
             )
-            candidate_obs = _stack_execution_groups(
+            candidate_obs = stack_execution_groups(
                 time_step.observations,
                 self.execution_groups,
             )
@@ -925,18 +925,11 @@ class IPPOLearner:
         targets: dict[str, jax.Array] = {}
         for group in self.execution_groups:
             key = group.key
-            group_transition = Transition(
-                discount=trajectory_batch.discount[key],
-                valid=trajectory_batch.valid[key],
-                action=trajectory_batch.action[key],
-                value=trajectory_batch.value[key],
-                reward=trajectory_batch.reward[key],
-                log_prob=trajectory_batch.log_prob[key],
-                obs=trajectory_batch.obs[key],
-                info=jnp.zeros_like(trajectory_batch.reward[key]),
-            )
             advantages[key], targets[key] = gae(
-                group_transition,
+                trajectory_batch.reward[key],
+                trajectory_batch.value[key],
+                trajectory_batch.discount[key],
+                trajectory_batch.valid[key],
                 final_values[key],
                 gamma,
                 gae_lambda,
@@ -947,7 +940,7 @@ class IPPOLearner:
         self,
         network: IPPOPolicy | IPPODiscretePolicy,
         params,
-        trajectory_batch: Transition,
+        trajectory_batch: IPPOBatch,
         advantages,
         targets,
     ):
@@ -1040,20 +1033,17 @@ class IPPOLearner:
         advantages,
         targets,
     ):
-        prepared: dict[str, Transition] = {}
+        prepared: dict[str, IPPOBatch] = {}
         prepared_advantages: dict[str, jax.Array] = {}
         prepared_targets: dict[str, jax.Array] = {}
         for group in self.execution_groups:
             key = group.key
-            prepared[key] = Transition(
-                discount=_flatten_time_and_environment_axes(trajectory_batch.discount[key]),
+            prepared[key] = IPPOBatch(
                 valid=_flatten_time_and_environment_axes(trajectory_batch.valid[key]),
                 action=_flatten_time_and_environment_axes(trajectory_batch.action[key]),
                 value=_flatten_time_and_environment_axes(trajectory_batch.value[key]),
-                reward=_flatten_time_and_environment_axes(trajectory_batch.reward[key]),
                 log_prob=_flatten_time_and_environment_axes(trajectory_batch.log_prob[key]),
                 obs=_flatten_time_and_environment_axes(trajectory_batch.obs[key]),
-                info=jnp.zeros_like(_flatten_time_and_environment_axes(advantages[key])),
             )
             prepared_advantages[key] = _flatten_time_and_environment_axes(advantages[key])
             prepared_targets[key] = _flatten_time_and_environment_axes(targets[key])
@@ -1409,7 +1399,7 @@ class IPPOInferencePolicy:
     networks: tuple[IPPOPolicy | IPPODiscretePolicy, ...] = struct.field(
         pytree_node=False
     )
-    execution_groups: tuple[IPPOExecutionGroup, ...] = struct.field(
+    execution_groups: tuple[ExecutionGroup, ...] = struct.field(
         pytree_node=False
     )
     metadata: EnvironmentMetadata = struct.field(pytree_node=False)
@@ -1443,7 +1433,7 @@ class IPPOInferencePolicy:
         *,
         deterministic: bool,
     ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
-        observations = _stack_execution_groups(
+        observations = stack_execution_groups(
             time_step.observations,
             self.execution_groups,
         )
@@ -1461,7 +1451,7 @@ class IPPOInferencePolicy:
             )
         }
         if self.metadata.action_type == "continuous":
-            group_keys = _group_rngs(key, len(self.execution_groups))
+            group_keys = group_rngs(key, len(self.execution_groups))
             actions = {}
             values = {}
             log_probabilities = {}
@@ -1492,7 +1482,7 @@ class IPPOInferencePolicy:
                 actions[group.key] = group_actions
                 log_probabilities[group.key] = group_log_probs
         else:
-            group_keys = _group_rngs(key, len(self.execution_groups))
+            group_keys = group_rngs(key, len(self.execution_groups))
             actions = {}
             values = {}
             log_probabilities = {}
@@ -1516,12 +1506,12 @@ class IPPOInferencePolicy:
                 actions[group.key] = group_actions
                 log_probabilities[group.key] = jnp.sum(selected_log_probs, axis=-1)
 
-        value_stack = _stack_group_scalars_in_agent_order(
+        value_stack = stack_group_scalars_in_agent_order(
             values,
             self.execution_groups,
             len(self.metadata.agent_names),
         )
-        log_prob_stack = _stack_group_scalars_in_agent_order(
+        log_prob_stack = stack_group_scalars_in_agent_order(
             log_probabilities,
             self.execution_groups,
             len(self.metadata.agent_names),
@@ -1534,7 +1524,7 @@ class IPPOInferencePolicy:
             )
         )
         return (
-            _unstack_group_values_by_agent(actions, self.execution_groups),
+            unstack_group_values_by_agent(actions, self.execution_groups),
             policy_state,
             diagnostics,
         )
@@ -1605,7 +1595,7 @@ def _load_policy_for_algorithm(
         )
     if not isinstance(artifact.policy_config, IPPOPolicyConfig):
         raise TypeError("IPPO artifact policy_config must be IPPOPolicyConfig.")
-    execution_groups = _build_execution_groups(
+    execution_groups = build_execution_groups(
         metadata,
         artifact.policy_config.parameter_group_labels,
     )

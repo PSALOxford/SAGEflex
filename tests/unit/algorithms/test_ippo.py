@@ -1,3 +1,4 @@
+from sageflex.algorithms.tools.distributions import sample_gaussian
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ import pytest
 
 from sageflex.algorithms.ippo import (
     IPPO,
-    IPPOExecutionGroup,
+    IPPOBatch,
     IPPOLearner,
     IPPORolloutState,
     IPPOPolicy,
@@ -23,14 +24,13 @@ from sageflex.algorithms.mappo import MAPPO
 from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
-    sample_gaussian,
     stack_agent_observations,
 )
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs import HEMS, build_environment
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
-from sageflex.algorithms.tools.rollout import Transition
+from sageflex.algorithms.tools.execution_groups import ExecutionGroup
 
 
 def _agent_configs():
@@ -189,8 +189,8 @@ class _ParametricScalarPolicy:
         return action_means, values, log_stds
 
 
-def _single_agent_execution_group() -> IPPOExecutionGroup:
-    return IPPOExecutionGroup(
+def _single_agent_execution_group() -> ExecutionGroup:
+    return ExecutionGroup(
         key="group_0",
         agent_names=("agent",),
         agent_indices=(0,),
@@ -355,25 +355,19 @@ def test_ippo_masked_loss_is_unchanged_by_early_termination_filler() -> None:
         entropy_coefficient=0.01,
     )
 
-    base = Transition(
-        discount=jnp.asarray([1.0, 0.0], dtype=jnp.float32),
+    base = IPPOBatch(
         valid=jnp.asarray([True, True], dtype=jnp.bool_),
         action=jnp.zeros((2, 1), dtype=jnp.float32),
         value=jnp.asarray([0.0, 1.0], dtype=jnp.float32),
-        reward=jnp.asarray([1.0, 2.0], dtype=jnp.float32),
         log_prob=jnp.zeros((2,), dtype=jnp.float32),
         obs=jnp.asarray([[0.0], [1.0]], dtype=jnp.float32),
-        info=jnp.zeros((2,), dtype=jnp.float32),
     )
-    padded = Transition(
-        discount=jnp.asarray([1.0, 0.0, 0.0, 0.0], dtype=jnp.float32),
+    padded = IPPOBatch(
         valid=jnp.asarray([True, True, False, False], dtype=jnp.bool_),
         action=jnp.zeros((4, 1), dtype=jnp.float32),
         value=jnp.asarray([0.0, 1.0, 80.0, -80.0], dtype=jnp.float32),
-        reward=jnp.asarray([1.0, 2.0, 90.0, -90.0], dtype=jnp.float32),
         log_prob=jnp.asarray([0.0, 0.0, 40.0, -40.0], dtype=jnp.float32),
         obs=jnp.asarray([[0.0], [1.0], [70.0], [-70.0]], dtype=jnp.float32),
-        info=jnp.zeros((4,), dtype=jnp.float32),
     )
     base_advantages = jnp.asarray([1.0, 2.0], dtype=jnp.float32)
     base_targets = jnp.asarray([0.5, 1.5], dtype=jnp.float32)
@@ -416,15 +410,12 @@ def test_empty_minibatch_preserves_adam_momentum_and_parameters() -> None:
     params = {"group_0": jnp.asarray([0.5], dtype=jnp.float32)}
     opt_state = trainer.optimizer.init(params)
     trajectory = {
-        "group_0": Transition(
-            discount=jnp.ones((1, 1), dtype=jnp.float32),
+        "group_0": IPPOBatch(
             valid=jnp.ones((1, 1), dtype=jnp.bool_),
             action=jnp.zeros((1, 1, 1), dtype=jnp.float32),
             value=jnp.zeros((1, 1), dtype=jnp.float32),
-            reward=jnp.ones((1, 1), dtype=jnp.float32),
             log_prob=jnp.zeros((1, 1), dtype=jnp.float32),
             obs=jnp.ones((1, 1, 1), dtype=jnp.float32),
-            info=jnp.zeros((1, 1), dtype=jnp.float32),
         )
     }
     advantages = {"group_0": jnp.ones((1, 1), dtype=jnp.float32)}
@@ -455,7 +446,7 @@ def test_empty_minibatch_preserves_adam_momentum_and_parameters() -> None:
     )
 
     empty_trajectory = {
-        "group_0": trajectory["group_0"]._replace(
+        "group_0": trajectory["group_0"].replace(
             valid=jnp.zeros((1, 1), dtype=jnp.bool_),
         )
     }

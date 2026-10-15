@@ -1,5 +1,8 @@
 """Exact-shape batching, rollout, masking, and distribution primitives."""
 
+from .advantages import gae
+from .distributions import gaussian_entropy, gaussian_log_prob, sample_gaussian
+from .networks import IndependentGaussianPolicy, get_activation
 from .checkpoints import restore_learner_state, serialize_learner_state
 from .execution_groups import (
     ExecutionGroup,
@@ -13,11 +16,7 @@ from .execution_groups import (
 from .rollout import (
     unstack_agent_actions,
     episode_next_time_indices,
-    gae,
-    gaussian_entropy,
-    gaussian_log_prob,
     masked_mean,
-    sample_gaussian,
     select_environment_rows,
     slice_episode_step,
     stack_agent_observations,
@@ -25,6 +24,8 @@ from .rollout import (
 )
 
 __all__ = (
+    "IndependentGaussianPolicy",
+    "get_activation",
     "ExecutionGroup",
     "unstack_agent_actions",
     "build_execution_groups",

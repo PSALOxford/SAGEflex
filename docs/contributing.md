@@ -35,11 +35,12 @@ relative to `src/sageflex/` unless stated otherwise.
 | Where are costs, constraints, and rewards defined? | `envs/grid_env.py`: `costs`, `constraints`, `rewards` |
 | What objective updates the policy? | `algorithms/ippo.py`: `_compute_advantages`, `_loss`, `_update_epochs` |
 
-`_compute_advantages` uses `gae` in `algorithms/tools/rollout.py` for the
+`_compute_advantages` uses `gae` in `algorithms/tools/advantages.py` for the
 advantage recurrence. Read {doc}`concepts/jax-execution` for `vmap`, `scan`,
 and PyTrees. State records use `.replace(...)` to return a changed copy,
-not to mutate the previous state. Rollout axes are documented on the
-`Transition` record in that same rollout module.
+not to mutate the previous state. Each algorithm declares its rollout record.
+PPO rollout tensors use `(time, agents, environments, ...)`; its learning
+batches use `(agents, samples, ...)` and exclude rollout telemetry.
 
 `IPPOLearner.update` calls the compiled `_update`. Read `_update` for the
 equations and their order. The host runner in `experiments/training.py`
