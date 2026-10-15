@@ -691,6 +691,27 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
     converged = feeder_base_load_scale == 0.2
     assert np.all(rollout.telemetry["network_solver_converged"] == converged)
     trace = build_network_trace(env, rollout)
+    if converged:
+        # Opposing phase deviations must not cancel in a bus's display colour.
+        feeder = env.network.feeder
+        phase_indices = np.asarray(feeder.energised_phase_indices)
+        phase_start = next(
+            start for start in range(0, len(feeder.base_sl), 3)
+            if all(index in phase_indices for index in range(start, start + 3))
+        )
+        voltages = rollout.telemetry["distribution_bus_voltage_pu"].copy()
+        voltages[0, phase_start:phase_start + 3] = [
+            feeder.v_min - 0.03, 1.0, feeder.v_max + 0.01,
+        ]
+        voltages[1, phase_start:phase_start + 3] = [1.01, 1.02, 0.97]
+        display_rollout = replace(rollout, telemetry={
+            **rollout.telemetry, "distribution_bus_voltage_pu": voltages,
+        })
+        display_trace = build_network_trace(env, display_rollout)
+        np.testing.assert_allclose(
+            display_trace.bus_voltages[:, phase_start // 3 + 1],
+            [feeder.v_min - 0.03, 0.97],
+        )
     if not converged:
         assert np.isfinite(rollout.telemetry["distribution_bus_voltage_pu"]).all()
         assert np.isnan(trace.bus_voltages).all()

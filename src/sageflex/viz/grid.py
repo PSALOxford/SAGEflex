@@ -246,7 +246,8 @@ def _compute_device_net_loads(env, rollout: RolloutTrace) -> np.ndarray:
     return device_net_loads
 
 
-def _collapse_bus_voltages(network, v_mag: np.ndarray) -> np.ndarray:
+def _worst_bus_voltage_magnitudes(network, v_mag: np.ndarray) -> np.ndarray:
+    """Select the worst phase by limit violation, then distance from 1 p.u."""
     bus_count = len(network.pf_model.bus_df)
     bus_voltages = np.full((bus_count,), np.nan, dtype=np.float32)
     bus_voltages[0] = 1.0
@@ -263,7 +264,13 @@ def _collapse_bus_voltages(network, v_mag: np.ndarray) -> np.ndarray:
         )
         phase_values = np.asarray(v_mag[phase_slice], dtype=np.float32)
         if np.any(valid_mask):
-            bus_voltages[bus_index] = float(np.mean(phase_values[valid_mask]))
+            phase_voltages = phase_values[valid_mask]
+            violations = np.maximum(
+                np.maximum(network.v_min - phase_voltages, phase_voltages - network.v_max),
+                0.0,
+            )
+            worst_phase = np.lexsort((np.abs(phase_voltages - 1.0), violations))[-1]
+            bus_voltages[bus_index] = float(phase_voltages[worst_phase])
     return bus_voltages
 
 
@@ -284,7 +291,7 @@ def _phase_voltage_span(network, v_mag: np.ndarray) -> tuple[float, float]:
     )
 
 
-def _collapse_line_currents(network, i_mag: np.ndarray) -> np.ndarray:
+def _max_line_current_magnitudes(network, i_mag: np.ndarray) -> np.ndarray:
     line_count = len(network.pf_model.line_df)
     line_currents = np.asarray(i_mag, dtype=np.float32)
     expected_shape = (line_count, 3)
@@ -342,7 +349,7 @@ def build_network_trace(
             )
 
     bus_voltages = np.asarray(
-        [_collapse_bus_voltages(network, values) for values in bus_voltage_pu],
+        [_worst_bus_voltage_magnitudes(network, values) for values in bus_voltage_pu],
         dtype=np.float32,
     )
     phase_voltage_span = np.asarray(
@@ -473,7 +480,7 @@ def animate_rollout_grid(
     timesteps = np.arange(trace.bus_voltages.shape[0], dtype=np.int32)
     line_current_limits = np.maximum(layout.line_current_limits.astype(np.float32), 1e-6)
     line_current_by_line = np.asarray(
-        [_collapse_line_currents(network, line_current) for line_current in trace.line_currents],
+        [_max_line_current_magnitudes(network, line_current) for line_current in trace.line_currents],
         dtype=np.float32,
     )
     line_loading_ratios = line_current_by_line / line_current_limits[None, :]
@@ -645,7 +652,7 @@ def animate_rollout_grid(
     bus_mappable = ScalarMappable(norm=bus_norm, cmap="coolwarm")
     bus_mappable.set_array(np.array([], dtype=np.float32))
     voltage_colorbar = fig.colorbar(bus_mappable, ax=ax_grid, shrink=0.78, pad=0.01)
-    voltage_colorbar.set_label("Bus Voltage (p.u.)")
+    voltage_colorbar.set_label("Worst-phase bus voltage (p.u.)")
     sample_device_artist = next(iter(device_artists.values()), None)
     if sample_device_artist is not None:
         power_mappable = ScalarMappable(norm=power_norm, cmap="PiYG_r")

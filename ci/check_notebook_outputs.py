@@ -20,7 +20,7 @@ TUTORIAL_ROOT = REPOSITORY_ROOT / "docs" / "tutorials"
 CURATED_OUTPUT_CELLS = {
     "01_env_blocks_tutorial.ipynb": (6, 8, 10, 12, 14),
     "02_hems_tutorial.ipynb": (5, 7, 9, 11, 13),
-    "03_distnet_tutorial.ipynb": (3, 5, 7, 9, 11),
+    "03_distnet_tutorial.ipynb": (3, 5, 7, 9, 11, 13),
     "04_training_tutorial_1.ipynb": (3, 5, 7, 9, 11, 13),
     "05_training_tutorial_2.ipynb": (4, 5, 7, 9, 11),
     "07_differentiable_hems.ipynb": (3, 5, 6, 8, 9),
@@ -46,6 +46,7 @@ _MEMORY_ADDRESS = re.compile(r"0x[0-9a-fA-F]{6,}")
 _DISCARDED_LINE_PREFIXES = (
     "WARNING:absl:Grain multiprocess worker profiling",
     "Compiling JAX Power Flow...",
+    "Grid rollout animation saved to ",
 )
 
 _CELL_LINE_PREFIXES = {
@@ -113,7 +114,7 @@ def _sanitise_outputs(
                 notebook_output["text"], notebook_name, cell_index
             )
         for mime_type, payload in notebook_output.get("data", {}).items():
-            if mime_type == "image/png":
+            if mime_type.startswith("image/"):
                 continue
             if isinstance(payload, str):
                 notebook_output["data"][mime_type] = _sanitise_text(
@@ -200,7 +201,7 @@ def check_outputs() -> None:
                 if "text" in output:
                     text_payloads.append(str(output["text"]))
                 for mime_type, payload in output.get("data", {}).items():
-                    if mime_type != "image/png":
+                    if not mime_type.startswith("image/"):
                         text_payloads.append(str(payload))
             output_text = "\n".join(text_payloads)
             for forbidden in (
