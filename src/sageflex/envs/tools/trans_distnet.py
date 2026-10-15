@@ -6,6 +6,8 @@ payload validation out of the researcher-facing environment formulation.
 
 from __future__ import annotations
 
+from sageflex.envs.tools import env_validation
+
 from typing import TYPE_CHECKING, NamedTuple, Protocol, Self
 
 import chex
@@ -313,17 +315,17 @@ def validate_coupled_step(
     transmission = network.transmission
     num_buses = int(transmission.p_inj_base.shape[0])
     num_lines = int(transmission.branch_from.shape[0])
-    env._require_float32_shape(
+    env_validation.require_float32_shape(
         transmission_measurements.bus_voltage_pu,
         "transmission bus_voltage_pu",
         (num_buses,),
     )
-    env._require_float32_shape(
+    env_validation.require_float32_shape(
         transmission_measurements.bus_angle_rad,
         "transmission bus_angle_rad",
         (num_buses,),
     )
-    env._require_float32_shape(
+    env_validation.require_float32_shape(
         transmission_measurements.line_flow_MVA,
         "transmission line_flow_MVA",
         (num_lines,),
@@ -339,7 +341,7 @@ def validate_coupled_step(
         ),
     )
     if transmission.line_constraint == "current":
-        env._require_float32_shape(
+        env_validation.require_float32_shape(
             transmission_measurements.line_current_A, "transmission line_current_A", (num_lines, 2)
         )
         transmission_domain_valid &= jnp.all(

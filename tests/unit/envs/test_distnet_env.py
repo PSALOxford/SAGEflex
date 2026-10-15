@@ -5,6 +5,8 @@ Covers config validation, device/agent initialisation, the reset/step interface,
 observation shapes, and typed timestep and telemetry fields.
 """
 
+from sageflex.envs.tools import device_execution
+
 from dataclasses import replace
 from unittest.mock import patch
 
@@ -26,6 +28,8 @@ from sageflex.envs.types import TimeStep
 from sageflex.viz.dispatch import plot_dispatch
 from sageflex.viz.grid import animate_rollout_grid, build_network_trace
 from sageflex.viz.rollouts import collect_rollout, plot_rollout
+
+from sageflex.envs.tools.grid_runtime import aggregate_agent_metrics
 
 
 # ---------------------------------------------------------------------------
@@ -777,8 +781,8 @@ def test_grid_telemetry_is_explicit_for_custom_transition_contexts():
     """Ordinary rollouts support opaque context; grid capture fails clearly."""
 
     class CustomTelemetryDistNet(DistNetEnv):
-        def transition(self, key, state, actions, next_episode_step, **kwargs):
-            standard = super().transition(
+        def step_env(self, key, state, actions, next_episode_step, **kwargs):
+            standard = super().step_env(
                 key, state, actions, next_episode_step, **kwargs
             )
             return standard._replace(
@@ -877,7 +881,7 @@ def test_passive_blocks_do_not_expand_policy_spaces():
     )
 
     state, time_step = _reset_env(env, jax.random.PRNGKey(0))
-    action_components = env._agent_actions_to_control_components(
+    action_components = device_execution.agent_actions_to_control_components(env,
         {"prosumer": jnp.asarray([0.75], dtype=jnp.float32)}
     )
 
@@ -914,16 +918,16 @@ def test_non_controllable_step_initializes_passive_device_buffer():
         solar={"solar": [1.0]},
     )
 
-    passive_buffers = env._run_non_controllable_blocks(state)
+    passive_buffers = device_execution.run_non_controllable_blocks(env, state)
     np.testing.assert_array_equal(
         np.asarray(passive_buffers.net_load_contributions),
         np.asarray([0.0, 2.0, -1.0], dtype=np.float32),
     )
 
-    action_components = env._agent_actions_to_control_components(
+    action_components = device_execution.agent_actions_to_control_components(env,
         {"prosumer": jnp.asarray([0.0], dtype=jnp.float32)}
     )
-    device_step = env._run_controllable_blocks(
+    device_step = device_execution.run_controllable_blocks(env,
         state,
         action_components,
         passive_buffers,
@@ -1250,7 +1254,7 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
         agent: jnp.ones(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_step = env._step_devices(state, actions)
+    device_step = env.device_step(state, actions)
     device_power_kW = device_step.buffers.net_load_contributions
     meter_p_kW = env.mapping.sum_device_values_to_agents(device_power_kW)
     meter_q_kVAr = env.mapping.sum_device_values_to_agents(
@@ -1259,7 +1263,8 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
     result = env.network.step(
         state.network_state, meter_p_kW, meter_q_kVAr
     )
-    output = env.interpret_network_step(result)
+    metrics = aggregate_agent_metrics(env, state, device_step.buffers)
+    output = env.constraints(state, actions, device_step, metrics, result, state)
     network = env.network.feeder
     voltage = result.measurements.bus_voltage_pu[
         network.energised_phase_indices
@@ -1272,15 +1277,15 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
         legacy_raw
         / ((network.v_max - network.v_min) / 2 * network.episode_length)
     ).astype(jnp.float32)
-    np.testing.assert_allclose(output.raw_constraints["voltage_pu"], legacy_raw)
+    np.testing.assert_allclose(output.raw_global_violations["voltage_pu"], legacy_raw)
     np.testing.assert_allclose(
-        output.normalised_constraints["voltage"], legacy_normalised
+        output.normalised_global_violations["voltage"], legacy_normalised
     )
     np.testing.assert_allclose(
-        jax.nn.relu(output.raw_constraint_margins["voltage_pu"]), legacy_raw
+        jax.nn.relu(output.raw_global_margins["voltage_pu"]), legacy_raw
     )
     np.testing.assert_allclose(
-        jax.nn.relu(output.normalised_constraint_margins["voltage"]),
+        jax.nn.relu(output.normalised_global_margins["voltage"]),
         legacy_normalised,
     )
 

@@ -1,5 +1,7 @@
 """Focused tests for public agent/device row mappings."""
 
+from sageflex.envs.tools import builder, device_execution
+
 from dataclasses import replace
 
 import jax
@@ -276,7 +278,7 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
             ],
         },
     ]
-    layout = ScalarCommandHEMS._build_agent_device_layout(
+    layout = builder.build_agent_device_layout(
         configs,
         "continuous",
         5,
@@ -286,9 +288,9 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
     assert not hasattr(layout, "agent_controllable_device_indices")
     assert not hasattr(layout, "device_to_agent")
     monkeypatch.setattr(
-        ScalarCommandHEMS,
-        "_build_agent_device_layout",
-        staticmethod(lambda *_args: layout),
+        builder,
+        "build_agent_device_layout",
+        lambda *_args: layout,
     )
     env = ScalarCommandHEMS(
         agent_configs=configs,
@@ -318,7 +320,7 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
         "beta": jnp.asarray([-0.5], dtype=jnp.float32),
     }
     mapped_actions = jax.jit(
-        lambda values: env._agent_actions_to_control_components(values)
+        lambda values: device_execution.agent_actions_to_control_components(env, values)
     )(actions)
     np.testing.assert_array_equal(
         mapped_actions,
@@ -354,7 +356,7 @@ def test_device_construction_rejects_controllable_order_mismatch(monkeypatch):
             "devices": [_battery_cfg(device_name="battery_c")],
         },
     ]
-    layout = HEMS._build_agent_device_layout(
+    layout = builder.build_agent_device_layout(
         configs,
         "continuous",
         5,
@@ -367,9 +369,9 @@ def test_device_construction_rejects_controllable_order_mismatch(monkeypatch):
     )
     mismatched_layout = replace(layout, mapping=mismatched_mapping)
     monkeypatch.setattr(
-        HEMS,
-        "_build_agent_device_layout",
-        staticmethod(lambda *_args: mismatched_layout),
+        builder,
+        "build_agent_device_layout",
+        lambda *_args: mismatched_layout,
     )
 
     with pytest.raises(ValueError, match="controllable device order"):

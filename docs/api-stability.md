@@ -78,7 +78,7 @@ The following are the supported entry points in the current source tree:
   The builder resolves a purpose-restricted provider, environment, metadata,
   and (for training) learner without mutating config, and closes its provider
   on context exit. Built-in and project-local environments are both selected
-  by an explicit module-level `SAGEflexBase` class reference. Its inherited
+  by an explicit module-level `GridEnv` class reference. Its inherited
   class declarations are resolved before provider construction. There is no
   name registry, decorator registration, or subclass discovery.
   Config `data_path` values resolve below repository `data/`;
@@ -99,15 +99,15 @@ The following are the supported entry points in the current source tree:
   hours. Assignment is declared separately for agent, device, and network
   owners as `shared`, `unique`, or `sample_with_replacement`; the latter maps
   each target to one source ID once for the complete run.
-- `GridEnv` as the readable grid-control formulation over `SAGEflexBase`
-  execution tools. Its public pre-1.0 authoring surface is `State`/
-  `build_state`, `define_action_spaces`/`apply_actions`, `observe`, `observe_global`, `costs`,
-  `constraints`, `rewards`, `transition`, and the build-time class method
+- `GridEnv` as the single environment base with plain execution tools.
+  Its public pre-1.0 authoring surface is `State`/
+  `build_state`, `define_action_spaces`/`apply_actions`, `get_obs`, `get_global_state`, `costs`,
+  `constraints`, `rewards`, `step_env`, and the build-time class method
   `network_profile_requirements`. `HEMS`, `DistNetEnv`, and
   `TransDistNetEnv` are sibling `GridEnv` subclasses that provide their own
-  `build_network`/`interpret_network_step`; they inherit no physics from each
+  `build_network`, `network_step`, and `constraints`; they inherit no physics from each
   other. See
-  [ADR 004](architecture/adr/004-sibling-network-environments.md).
+  [ADR 020](architecture/adr/020-single-environment-base.md).
 - The documented extension contracts imported as `AgentSpec`, `DeviceSpec`,
   `ConstraintSpec`, `ConstraintNumericBounds`, `DeviceNumericBounds`,
   `StateTelemetry`, and `ProfileTelemetry` from

@@ -5,19 +5,19 @@ import pytest
 import sageflex.envs.tools.construction as construction
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs import HEMS
-from sageflex.envs.tools.env_base import SAGEflexBase
+from sageflex.envs.grid_env import GridEnv
 
 
 PROVIDER = BaseEpisodeProvider()
 
 
-class _ProjectEnvironment(SAGEflexBase):
+class _ProjectEnvironment(GridEnv):
     def __init__(self, **kwargs):
         self.episode_length = 4
         self.kwargs = kwargs
 
 
-class _HorizonMismatchEnvironment(SAGEflexBase):
+class _HorizonMismatchEnvironment(GridEnv):
     def __init__(self, **kwargs):
         del kwargs
         self.episode_length = 5

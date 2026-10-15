@@ -110,8 +110,8 @@ class ResearchHEMS(HEMS):
         # Repeat the home's command across all controllable devices it owns.
         return self.broadcast_agent_commands(actions)
 
-    def observe(self, state, voltage_observation):
-        standard = super().observe(state, voltage_observation)
+    def get_obs(self, state, voltage_observation):
+        standard = super().get_obs(state, voltage_observation)
         cap = jnp.asarray(RESEARCH_SUBSTATION_CAP_KW, dtype=jnp.float32)
         headroom = 1.0 - jnp.abs(state.substation_power) / cap
         memory = state.user_state["cumulative_command"]
@@ -132,7 +132,7 @@ class ResearchHEMS(HEMS):
         actions,
         device_step,
         agent_metrics,
-        network_output,
+        network_step,
         next_state,
     ):
         standard = super().constraints(
@@ -140,7 +140,7 @@ class ResearchHEMS(HEMS):
             actions,
             device_step,
             agent_metrics,
-            network_output,
+            network_step,
             next_state,
         )
         cap = jnp.asarray(RESEARCH_SUBSTATION_CAP_KW, dtype=jnp.float32)
@@ -174,7 +174,7 @@ class ResearchHEMS(HEMS):
         actions,
         device_step,
         agent_metrics,
-        network_output,
+        network_step,
         next_state,
         costs,
         constraints,
@@ -184,7 +184,7 @@ class ResearchHEMS(HEMS):
             actions,
             device_step,
             agent_metrics,
-            network_output,
+            network_step,
             next_state,
             costs,
             constraints,
@@ -200,12 +200,12 @@ class ResearchHEMS(HEMS):
 class StartupLockoutHEMS(ResearchHEMS):
     """Apply zero on the first step, then use requested actions normally."""
 
-    def transition(self, key, state, actions, next_episode_step):
+    def step_env(self, key, state, actions, next_episode_step):
         first_step = state.t == 0
         applied_actions = {
             agent: jnp.where(first_step, jnp.zeros_like(action), action)
             for agent, action in actions.items()
         }
-        return super().transition(
+        return super().step_env(
             key, state, applied_actions, next_episode_step
         )

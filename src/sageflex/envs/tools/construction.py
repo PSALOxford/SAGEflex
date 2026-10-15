@@ -6,7 +6,7 @@ from typing import Any
 
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.envs.device_catalog import AgentSpec, DeviceSpec
-from sageflex.envs.tools.env_base import SAGEflexBase
+from sageflex.envs.grid_env import GridEnv
 from sageflex.envs.tools.interface import validate_env
 
 
@@ -33,7 +33,7 @@ _CONSTRUCTION_ARGUMENTS = {
 }
 
 
-def require_environment_class(config: Any) -> type[SAGEflexBase]:
+def require_environment_class(config: Any) -> type[GridEnv]:
     """Return the explicit module-level environment class from one config."""
     environment_class = getattr(config, "environment", None)
     if not isinstance(environment_class, type):
@@ -41,9 +41,9 @@ def require_environment_class(config: Any) -> type[SAGEflexBase]:
             "config.environment must be an environment class imported "
             "or defined by the Python config."
         )
-    if not issubclass(environment_class, SAGEflexBase):
+    if not issubclass(environment_class, GridEnv):
         raise TypeError(
-            "config.environment must inherit sageflex.envs.SAGEflexBase."
+            "config.environment must inherit sageflex.envs.GridEnv."
         )
     qualified_name = environment_class.__qualname__
     if "<locals>" in qualified_name:
@@ -56,7 +56,7 @@ def require_environment_class(config: Any) -> type[SAGEflexBase]:
 
 def resolve_environment_profile_specs(
     config: Any,
-    environment_class: type[SAGEflexBase],
+    environment_class: type[GridEnv],
 ) -> tuple[AgentSpec, tuple[DeviceSpec, ...]]:
     """Resolve the class-level profile specs used by environment construction."""
     environment_options = getattr(config, "environment_options", None)
@@ -82,7 +82,7 @@ def build_environment(
     *,
     data_split: str,
     episode_provider: BaseEpisodeProvider,
-) -> SAGEflexBase:
+) -> GridEnv:
     """Build the exact environment class referenced by ``config``."""
     if data_split not in ("train", "test"):
         raise ValueError("data_split must be exactly 'train' or 'test'.")

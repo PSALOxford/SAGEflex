@@ -5,21 +5,18 @@ from graphlib import TopologicalSorter
 from pathlib import Path
 
 from sageflex.envs import GridEnv as PublicGridEnv
-from sageflex.envs import SAGEflexBase as PublicBase
 from sageflex.envs.tools.builder import (
     STANDARD_PHYSICAL_STATE_FIELDS,
-    EnvironmentBuilder,
 )
 from sageflex.envs.distnet_env import DistNetEnv
-from sageflex.envs.tools.env_base import SAGEflexBase, gather_profile_values
-from sageflex.envs.hems import HEMS
 from sageflex.envs.grid_env import GridEnv
+from sageflex.envs.tools.env_runtime import gather_profile_values
+from sageflex.envs.hems import HEMS
 from sageflex.envs.trans_distnet_env import TransDistNetEnv
 
 
 def test_env_base_is_the_public_implementation() -> None:
     """The public base points directly to the execution implementation."""
-    assert PublicBase is SAGEflexBase
     assert PublicGridEnv is GridEnv
     assert callable(gather_profile_values)
     assert STANDARD_PHYSICAL_STATE_FIELDS == (
@@ -29,14 +26,14 @@ def test_env_base_is_the_public_implementation() -> None:
     )
 
 
-def test_env_base_inherits_host_builder_once() -> None:
-    """Construction precedes execution without a parallel base-class path."""
-    assert SAGEflexBase.__bases__ == (EnvironmentBuilder,)
+def test_grid_env_is_the_only_environment_base() -> None:
+    """Execution tools do not add a second parent or inject methods."""
+    assert GridEnv.__bases__ == (object,)
 
 
 def test_concrete_environments_are_sibling_grid_subclasses() -> None:
     """Grid models share one readable formulation, not each other's physics."""
-    assert GridEnv.__bases__ == (SAGEflexBase,)
+    assert GridEnv.__bases__ == (object,)
     assert HEMS.__bases__ == (GridEnv,)
     assert DistNetEnv.__bases__ == (GridEnv,)
     assert TransDistNetEnv.__bases__ == (GridEnv,)
@@ -45,14 +42,15 @@ def test_concrete_environments_are_sibling_grid_subclasses() -> None:
         "update_user_state",
         "define_action_spaces",
         "apply_actions",
-        "observe",
+        "get_obs",
         "build_network",
-        "interpret_network_step",
+        "network_step",
+        "device_step",
         "costs",
         "constraints",
         "rewards",
         "termination",
-        "transition",
+        "step_env",
         "telemetry_schema",
         "telemetry",
     }
@@ -61,7 +59,8 @@ def test_concrete_environments_are_sibling_grid_subclasses() -> None:
     for env_type in (HEMS, DistNetEnv, TransDistNetEnv):
         assert {
             "build_network",
-            "interpret_network_step",
+            "network_step",
+            "constraints",
         } <= env_type.__dict__.keys()
 
 

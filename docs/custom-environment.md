@@ -5,9 +5,8 @@ orphan: true
 # Custom environments
 
 This guide describes the research-facing contract for custom SAGEflex
-environments. Grid-control research normally subclasses `GridEnv`, which shows
-the complete shared RL formulation in one file. `SAGEflexBase` is the lower
-execution/tool layer for a genuinely non-grid problem. Do not reimplement
+environments. `GridEnv` is the single base and shows the shared RL formulation
+in one file. Subclass it or an existing concrete environment. Do not reimplement
 public `reset` and `step` unless the runtime protocol itself is the research
 subject.
 
@@ -27,34 +26,31 @@ for a short example using direct class methods.
 | --- | --- |
 | state | `State`, `build_state` |
 | action | `define_action_spaces`, `apply_actions` |
-| observation | `observe` |
-| network block / physics | `build_network`, `interpret_network_step` |
+| observation | `get_obs` |
+| network block / physics | `build_network`, `network_step`, `constraints` |
 | physical/economic cost | `costs` |
 | constraint signals | `constraints` |
 | RL reward | `rewards` |
-| transition | `transition` |
+| transition | `step_env` |
 
-`SAGEflexBase` supplies provider ownership, layout, typed device execution,
-JIT, validation, horizon handling, and `TimeStep` construction. It deliberately
-does not choose rewards, costs, constraints, or a transition. `GridEnv` makes
-those choices as ordinary Python/JAX methods.
+`GridEnv` also owns reset, step, horizon handling and `TimeStep` construction.
+It calls plain construction, batching and validation functions under `tools/`.
+Those functions are not another parent class or a second scientific interface.
 
 The built-in hierarchy is:
 
 ```text
-SAGEflexBase                    execution and validation tools
-└── GridEnv                     readable shared grid RL problem
-    ├── HEMS                    copper-plate physics
-    ├── DistNetEnv              distribution-feeder physics
-    └── TransDistNetEnv         coupled transmission/distribution physics
+GridEnv                        shared grid RL problem and lifecycle
+├── HEMS                       copper-plate physics
+├── DistNetEnv                 distribution-feeder physics
+└── TransDistNetEnv            coupled transmission/distribution physics
 ```
 
 The three concrete environments inherit the formulation rather than each
-other. Each one has two network responsibilities: `build_network` constructs
-and scales the network, while `interpret_network_step` translates one solve
-into state, observation, and constraint signals. Transmission-specific
-telemetry is the only additional hook. For example, reward shaping stays local
-and does not require a new task object:
+other. `build_network` constructs the network. `network_step` runs its physics
+and updates network state fields. `constraints` contains the network constraint
+equations. `network_telemetry` reports additional measurements when requested.
+Reward shaping stays local and does not require a task object.
 
 Researcher-facing formulations and physical blocks stay directly under
 `sageflex/envs/`. Host-side construction, batching, validation, and telemetry
@@ -73,7 +69,7 @@ class ReturnShapedHEMS(HEMS):
         actions,
         device_step,
         agent_metrics,
-        network_output,
+        network_step,
         next_state,
         costs,
         constraints,
@@ -83,7 +79,7 @@ class ReturnShapedHEMS(HEMS):
             actions,
             device_step,
             agent_metrics,
-            network_output,
+            network_step,
             next_state,
             costs,
             constraints,
@@ -94,12 +90,12 @@ class ReturnShapedHEMS(HEMS):
         }
 ```
 
-`GridEnv.transition` visibly follows action → devices → agent
+`GridEnv.step_env` visibly follows action → devices → agent
 aggregation → network → next state → costs/constraints/rewards → termination →
 observation. Experiment-only state belongs in `user_state`; a genuinely new
 physical state leaf requires a matching `State` and `build_state`. Horizon
 truncation, discount, shape checks, and `TimeStep` construction stay in
-`SAGEflexBase`.
+`GridEnv`.
 
 ## Select the environment in a config
 
@@ -197,7 +193,7 @@ class MyEnvironment(HEMS):
         actions,
         device_step,
         agent_metrics,
-        network_output,
+        network_step,
         next_state,
         costs,
         constraints,
@@ -207,7 +203,7 @@ class MyEnvironment(HEMS):
             actions,
             device_step,
             agent_metrics,
-            network_output,
+            network_step,
             next_state,
             costs,
             constraints,
@@ -237,7 +233,7 @@ Run the config through the unchanged CLI:
 sageflex train conf/myenv/ippo.py
 ```
 
-`environment` must be a module-level `SAGEflexBase` subclass. Selection
+`environment` must be a module-level `GridEnv` subclass. Selection
 is explicit: importing the module has no registration side effect, and
 SAGEflex does not scan the directory for subclasses. Run artifacts identify
 the class by `module:qualname` and bind project-local source by hash; the short
@@ -397,10 +393,10 @@ component vector, where `K` is the sum of controllable-device action dimensions.
 
 ### Centralized information
 
-Override `observe_global(state, observations)` for a centralized learner's input.
+Override `get_global_state(state, observations)` for a centralized learner's input.
 It runs on the initialized state at reset and the completed state after each
 transition. Return a fixed-width `float32 (S,)` vector; `S` need not equal the
-sum of local observation widths. Actors still receive only `observe()` outputs.
+sum of local observation widths. Actors still receive only `get_obs()` outputs.
 For example, a critic can read the full current physical state:
 
 ```python
@@ -408,7 +404,7 @@ import jax.numpy as jnp
 from sageflex.envs import HEMS
 
 class CentralHEMS(HEMS):
-    def observe_global(self, state, observations):
+    def get_global_state(self, state, observations):
         return jnp.concatenate((
             state.soc, state.indoor_temp, state.previous_generator_power,
             state.substation_power[None],
@@ -441,9 +437,9 @@ class CommandBudgetHEMS(HEMS):
             **self.global_constraint_raw_names, "command_budget": "command_budget_squared",
         }
 
-    def constraints(self, previous_state, actions, device_step, agent_metrics, network_output, next_state):
+    def constraints(self, previous_state, actions, device_step, agent_metrics, network_step, next_state):
         constraints = super().constraints(
-            previous_state, actions, device_step, agent_metrics, network_output, next_state,
+            previous_state, actions, device_step, agent_metrics, network_step, next_state,
         )
         margin = sum(jnp.sum(command ** 2) for command in actions.values()) - 0.5
         violation = jax.nn.relu(margin)
@@ -460,7 +456,7 @@ Save the class at module scope, import it in your normal experiment config,
 and select `environment=CommandBudgetHEMS`. For fixed-penalty algorithms, add
 `"command_budget": 2.0` to `constraint_penalties`; choose the weight for your
 research objective. Here raw and normalized magnitudes are identical because
-the budget is dimensionless. No `interpret_network_step()` override is needed.
+the budget is dimensionless. No network-step override is needed.
 
 ### Agent/device mapping toolkit
 
@@ -507,7 +503,7 @@ traced; they add no per-step Python dispatch.
 groups directly. The transition writes them to `TimeStep.costs`,
 `TimeStep.constraints`, and `TimeStep.rewards`.
 
-Override `transition` only when the model order cannot use the standard
+Override `step_env` only when the model order cannot use the standard
 pipeline. It receives `(key, state, actions, next_episode_step)` and must return
 a complete `CoreTransition`. Its `EnvState` PyTree, leaf shapes, and leaf dtypes
 must remain fixed. A full transition owns device/network execution, state
@@ -659,7 +655,7 @@ column or provide a runtime default.
 A `GridEnv` subclass declares `agent_spec` and `device_specs` as immutable
 class attributes. The built-in grid aggregation requires the canonical `import_price`
 and `export_price` signals. A custom environment may add exact signals such as
-carbon intensity and consume them directly in `observe`, `costs`, or `rewards`.
+carbon intensity and consume them directly in `get_obs`, `costs`, or `rewards`.
 Removing either tariff is not a supported fallback path.
 
 ## Physical accounting contract
@@ -688,7 +684,7 @@ for train-only normalization and cached numerical bounds.
 
 Without this declaration, a custom passive type still contributes to meter
 accounting and the network through its device-step result, but not to this
-observation feature. Override `observe` for other custom power/state features.
+observation feature. Override `get_obs` for other custom power/state features.
 
 ## Add a device type
 

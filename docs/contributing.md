@@ -29,8 +29,8 @@ relative to `src/sageflex/` unless stated otherwise.
 | How are the data, environment, and learner built? | `experiments/runtime.py`: `build_experiment` |
 | Who calls the learner? | `experiments/training.py`: `_compile_first_update`, `_run_training_updates` |
 | What happens in one learning update? | `algorithms/ippo.py`: `IPPOLearner._update` |
-| How does the policy interact with the environment? | `IPPOLearner._collect_trajectories`, then `envs/tools/env_base.py`: `step` |
-| In what order does physics run? | `envs/grid_env.py`: `transition` |
+| How does the policy interact with the environment? | `IPPOLearner._collect_trajectories`, then `envs/grid_env.py`: `step` |
+| In what order does physics run? | `envs/grid_env.py`: `step_env` |
 | What does a battery action do? | `envs/env_blocks.py`: `BlockBattery.decode_action`, `step_from_requested_power` |
 | Where are costs, constraints, and rewards defined? | `envs/grid_env.py`: `costs`, `constraints`, `rewards` |
 | What objective updates the policy? | `algorithms/ippo.py`: `_compute_advantages`, `_loss`, `_update_epochs` |

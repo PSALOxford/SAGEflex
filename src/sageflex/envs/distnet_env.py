@@ -1,6 +1,6 @@
 """Grouped-agent distribution-network environment.
 
-``GridEnv`` owns the shared grid-control formulation, while ``SAGEflexBase``
+``GridEnv`` owns the shared grid-control formulation, while ``GridEnv``
 owns execution machinery. This module supplies the three-phase feeder physics.
 
 Parameter and measurement checks live in :mod:`sageflex.envs.tools.feeder`;
@@ -23,12 +23,10 @@ from .tools.feeder import (
     validate_feeder_step,
     voltage_constraint_scale,
 )
+from .tools import env_validation
 from .grid_env import GridEnv, State
-from .tools.transition import (
-    NetworkOutput,
-    NetworkStateUpdate,
-)
-from .networks.api import NetworkBlock, NetworkStep
+from .tools.grid_validation import meter_bus_assignments
+from .networks.api import NetworkBlock
 
 
 __all__ = ("DistNetEnv", "EnvironmentParameters", "State")
@@ -110,7 +108,9 @@ class DistNetEnv(GridEnv):
         network_name: str,
     ) -> EnvironmentParameters:
         """Resolve static feeder parameters before device construction."""
-        return resolve_distribution_parameters(self, environment_parameters, network_name)
+        return resolve_distribution_parameters(
+            self, environment_parameters, network_name
+        )
 
     # Network construction -------------------------------------------------
     def build_network(
@@ -140,7 +140,7 @@ class DistNetEnv(GridEnv):
                 i_limit=environment_parameters.line_amp_limit,
                 episode_length=int(round(hours / dt)),
                 feeder_base_load_scale=environment_parameters.feeder_base_load_scale,
-                meter_to_bus=self._meter_bus_assignments(),
+                meter_to_bus=meter_bus_assignments(self),
                 distribution_derivative=(
                     environment_parameters.distribution_derivative
                 ),
@@ -153,16 +153,26 @@ class DistNetEnv(GridEnv):
             )
         feeder = require_distribution_network(network, environment_parameters)
         self.set_network(feeder)
-        self.distribution_voltage_normalisation = voltage_constraint_scale(
-            self, feeder
-        )
+        self.distribution_voltage_normalisation = voltage_constraint_scale(self, feeder)
 
     # Measurements -> RL signals ------------------------------------------
-    def interpret_network_step(
-        self,
-        network_step: NetworkStep,
-    ) -> NetworkOutput:
-        """Map physical feeder outputs into the DistNet RL formulation."""
+    def network_step(self, state, meter_p_kW, meter_q_kVAr):
+        """Solve the network and update its state fields; do not advance time.
+
+        Return the updated environment state, physical NetworkStep, and float32
+        device voltages of shape (num_devices,) used by get_obs.
+        """
+        network_step = self.network.step(
+            state.network_state,
+            meter_p_kW,
+            meter_q_kVAr,
+            state.profile_values,
+        )
+        network_step = env_validation.validate_network_result(
+            self,
+            state.network_state,
+            network_step,
+        )
         feeder = validate_feeder_step(
             self,
             network_step,
@@ -172,7 +182,10 @@ class DistNetEnv(GridEnv):
 
         feeder_measurements = feeder.measurements
         dtype = jnp.float32
-        network_state = NetworkStateUpdate(
+
+        network_step = feeder.network_step
+        next_state = state.replace(
+            network_state=network_step.state,
             substation_power=feeder.network_step.substation_p_kW,
             v_min_A=jnp.nanmin(feeder.phase_a_voltage_pu).astype(dtype),
             v_max_A=jnp.nanmax(feeder.phase_a_voltage_pu).astype(dtype),
@@ -180,46 +193,60 @@ class DistNetEnv(GridEnv):
             v_max_B=jnp.nanmax(feeder.phase_b_voltage_pu).astype(dtype),
             v_min_C=jnp.nanmin(feeder.phase_c_voltage_pu).astype(dtype),
             v_max_C=jnp.nanmax(feeder.phase_c_voltage_pu).astype(dtype),
-            max_line_loading=jnp.max(
-                feeder_measurements.line_current_A
-            ).astype(dtype),
+            max_line_loading=jnp.max(feeder_measurements.line_current_A).astype(dtype),
         )
         voltage_observation = feeder_measurements.meter_voltage_pu[
             self.device_to_agent
-        ].astype(dtype)
+        ].astype(jnp.float32)
+        return next_state, network_step, voltage_observation
 
-        lower_voltage_margin = jnp.max(
-            network.v_min - feeder.valid_bus_voltage_pu
+    def constraints(
+        self,
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        next_state,
+    ):
+        """Return device constraints and this network's physical violations."""
+        device_constraints = super().constraints(
+            previous_state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_step,
+            next_state,
         )
-        upper_voltage_margin = jnp.max(
-            feeder.valid_bus_voltage_pu - network.v_max
-        )
+        network = self.network.feeder
+        dtype = jnp.float32
+        valid_bus_voltage = network_step.measurements.bus_voltage_pu[
+            network.energised_phase_indices
+        ]
+        lower_voltage_margin = jnp.max(network.v_min - valid_bus_voltage)
+        upper_voltage_margin = jnp.max(valid_bus_voltage - network.v_max)
         voltage_violation, voltage_margin = self._two_sided_constraint(
             lower_voltage_margin,
             upper_voltage_margin,
         )
 
-        converged = feeder.network_step.status.converged
+        converged = network_step.status.converged
         voltage_scale = self.distribution_voltage_normalisation
 
-        return NetworkOutput(
-            network_step=feeder.network_step,
-            state_update=network_state,
-            voltage_observation=voltage_observation,
-            normalised_constraints={
+        return device_constraints.replace(
+            normalised_global_violations={
                 "voltage": (voltage_violation / voltage_scale).astype(dtype),
             },
-            raw_constraints={
+            raw_global_violations={
                 "voltage_pu": voltage_violation.astype(dtype),
             },
-            normalised_constraint_margins={
+            normalised_global_margins={
                 "voltage": (voltage_margin / voltage_scale).astype(dtype),
             },
-            raw_constraint_margins={
+            raw_global_margins={
                 "voltage_pu": voltage_margin.astype(dtype),
             },
-            constraint_applicability={
+            global_applicability={
                 "voltage": converged,
             },
-            telemetry={},
         )

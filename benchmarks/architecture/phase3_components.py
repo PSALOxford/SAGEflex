@@ -42,7 +42,7 @@ from sageflex.envs.tools.construction import (
     require_environment_class,
     resolve_environment_profile_specs,
 )
-from sageflex.envs.tools.env_base import gather_profile_values
+from sageflex.envs.tools.env_runtime import gather_profile_values
 
 
 ROOT = Path(__file__).parents[2]

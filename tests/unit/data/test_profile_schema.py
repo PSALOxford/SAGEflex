@@ -31,7 +31,7 @@ from sageflex.envs.device_catalog import (
     build_profile_requirements,
 )
 from sageflex.envs import HEMS
-from sageflex.envs.tools.env_base import gather_profile_values
+from sageflex.envs.tools.env_runtime import gather_profile_values
 
 
 class _ExampleProfileBlock:

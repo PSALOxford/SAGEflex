@@ -38,6 +38,8 @@ from .test_env_base import (
     _single_agent_env,
 )
 
+from sageflex.envs.tools.grid_runtime import aggregate_agent_metrics
+
 
 def test_power_flow_module_import_does_not_change_global_precision_or_warnings(
 ) -> None:
@@ -851,24 +853,28 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
         jnp.asarray([p_kW], dtype=jnp.float32),  # float32 (A,)
         jnp.zeros((1,), dtype=jnp.float32),  # float32 (A,)
     )
-    output = env.interpret_network_step(network_step)
+    state, _ = env.reset(jax.random.PRNGKey(0), _episode_step(env.episode_provider, 0))
+    actions = {agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32) for agent in env.agents}
+    device_step = env.device_step(state, actions)
+    metrics = aggregate_agent_metrics(env, state, device_step.buffers)
+    output = env.constraints(state, actions, device_step, metrics, network_step, state)
 
     np.testing.assert_allclose(network_step.substation_p_kW, p_kW)
     np.testing.assert_allclose(
-        output.raw_constraints["substation_kW"], expected_violation_kW
+        output.raw_global_violations["substation_kW"], expected_violation_kW
     )
     np.testing.assert_allclose(
-        output.raw_constraint_margins["substation_kW"], expected_margin_kW
+        output.raw_global_margins["substation_kW"], expected_margin_kW
     )
     np.testing.assert_allclose(
-        output.normalised_constraints["substation"],
+        output.normalised_global_violations["substation"],
         expected_violation_kW / 240.0,
     )
     np.testing.assert_allclose(
-        output.normalised_constraint_margins["substation"],
+        output.normalised_global_margins["substation"],
         expected_margin_kW / 240.0,
     )
-    assert bool(output.constraint_applicability["substation"])
+    assert bool(output.global_applicability["substation"])
 
 
 def test_network_block_boundary_locks_import_positive_float32_meter_arrays():

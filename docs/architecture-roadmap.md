@@ -1,5 +1,10 @@
 # SAGEflex research architecture roadmap
 
+This is a historical implementation plan, last reviewed in August 2026.
+For the current environment interface, see
+[ADR 020](architecture/adr/020-single-environment-base.md) and the
+[environment contract](reference/environment-contract.md).
+
 **Status:** repository architecture implementation and verification complete;
 the first versioned release is a normal pending maintainer launch
 **Last reviewed:** 2026-08-20

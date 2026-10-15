@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from sageflex.algorithms.api import TrainingResult
     from sageflex.data.providers import BaseEpisodeProvider
-    from sageflex.envs.tools.env_base import SAGEflexBase
+    from sageflex.envs.grid_env import GridEnv
     from sageflex.experiments.evaluator import EvaluationMode, EvaluationResult
     from sageflex.experiments.runtime import ExperimentRuntime, RuntimePurpose
     from sageflex.experiments.sweeps import SweepSelection
@@ -28,7 +28,7 @@ def build_environment(
     *,
     data_split: str,
     episode_provider: BaseEpisodeProvider,
-) -> SAGEflexBase:
+) -> GridEnv:
     """Build one configured environment for training or evaluation."""
     from sageflex.envs.tools.construction import build_environment as _build_environment
 

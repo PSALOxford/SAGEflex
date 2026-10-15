@@ -24,10 +24,10 @@ from .tools.feeder import (
     resolve_distribution_parameters,
     voltage_constraint_scale,
 )
+from .tools import env_validation
+from .tools.grid_validation import meter_bus_assignments
 from .grid_env import GridEnv, State
 from .tools.transition import (
-    NetworkOutput,
-    NetworkStateUpdate,
     TelemetryField,
 )
 from .networks.api import (
@@ -74,7 +74,9 @@ class EnvironmentParameters:
     transmission_line_constraint: str = struct.field(pytree_node=False, default="mva")
     # Current mode: per-branch A, optionally separate (from, to) limits.
     # None derives them from case RATE_A at nominal base kV; +inf is unrated.
-    transmission_line_current_limits_A: tuple | None = struct.field(pytree_node=False, default=None)
+    transmission_line_current_limits_A: tuple | None = struct.field(
+        pytree_node=False, default=None
+    )
     transmission_linear_solver: str = struct.field(
         pytree_node=False,
         default="native_gmres",
@@ -109,7 +111,10 @@ class TransDistNetEnv(GridEnv):
         if feeders is not None:
             requirements = (
                 combine_distribution_requirements(
-                    tuple(distribution_profile_requirement(feeder.network_name) for feeder in feeders),
+                    tuple(
+                        distribution_profile_requirement(feeder.network_name)
+                        for feeder in feeders
+                    ),
                     tuple(feeder.name for feeder in feeders),
                 ),
                 transmission_profile_requirement(
@@ -121,7 +126,9 @@ class TransDistNetEnv(GridEnv):
                 distribution_profile_requirement(config.network_name),
                 transmission_profile_requirement(case_name, connection_bus),
             )
-        return tuple(requirement for requirement in requirements if requirement is not None)
+        return tuple(
+            requirement for requirement in requirements if requirement is not None
+        )
 
     def __init__(
         self,
@@ -146,7 +153,9 @@ class TransDistNetEnv(GridEnv):
         """Build the grouped device layout and one-way coupled network."""
         self.distribution_feeders = distribution_feeders
         if distribution_feeders is not None and transmission_power_scale is not None:
-            raise ValueError("Set power_scale on each DistributionFeeder, not transmission_power_scale.")
+            raise ValueError(
+                "Set power_scale on each DistributionFeeder, not transmission_power_scale."
+            )
         transmission_setup = resolve_transmission_setup(
             environment_parameters,
             connection_bus=transmission_connection_bus,
@@ -161,12 +170,8 @@ class TransDistNetEnv(GridEnv):
         self.transmission_max_iterations = (
             transmission_setup.transmission_max_iterations
         )
-        self.transmission_power_scale = (
-            transmission_setup.transmission_power_scale
-        )
-        self.transmission_tolerance = (
-            transmission_setup.transmission_tolerance
-        )
+        self.transmission_power_scale = transmission_setup.transmission_power_scale
+        self.transmission_tolerance = transmission_setup.transmission_tolerance
         super().__init__(
             agent_configs=agent_configs,
             hours=hours,
@@ -187,10 +192,14 @@ class TransDistNetEnv(GridEnv):
         # Runtime voltage arrays flatten all feeders. Config placements remain
         # feeder-local so the resolved agent configs can build the same grid.
         for distribution, agent_indices in zip(
-            network.distributions, network.agent_indices, strict=True,
+            network.distributions,
+            network.agent_indices,
+            strict=True,
         ):
             for agent_index, local_bus in zip(
-                agent_indices, distribution.meter_to_bus, strict=True,
+                agent_indices,
+                distribution.meter_to_bus,
+                strict=True,
             ):
                 for device in self.agent_configs[int(agent_index)]["devices"]:
                     device["net_index"] = int(local_bus)
@@ -201,7 +210,9 @@ class TransDistNetEnv(GridEnv):
         network_name: str,
     ) -> EnvironmentParameters:
         """Resolve static feeder parameters before device construction."""
-        return resolve_distribution_parameters(self, environment_parameters, network_name)
+        return resolve_distribution_parameters(
+            self, environment_parameters, network_name
+        )
 
     # Network construction -------------------------------------------------
     def build_network(
@@ -249,7 +260,7 @@ class TransDistNetEnv(GridEnv):
                     "feeder_base_load_scale": (
                         environment_parameters.feeder_base_load_scale
                     ),
-                    "meter_to_bus": self._meter_bus_assignments(),
+                    "meter_to_bus": meter_bus_assignments(self),
                     "distribution_derivative": (
                         environment_parameters.distribution_derivative
                     ),
@@ -295,11 +306,23 @@ class TransDistNetEnv(GridEnv):
         ) = transmission_constraint_scales(self, coupled_grid.transmission)
 
     # Measurements -> RL signals ------------------------------------------
-    def interpret_network_step(
-        self,
-        network_step: NetworkStep,
-    ) -> NetworkOutput:
-        """Map feeder-first coupled physics into the TransDistNet task."""
+    def network_step(self, state, meter_p_kW, meter_q_kVAr):
+        """Solve the network and update its state fields; do not advance time.
+
+        Return the updated environment state, physical NetworkStep, and float32
+        device voltages of shape (num_devices,) used by get_obs.
+        """
+        network_step = self.network.step(
+            state.network_state,
+            meter_p_kW,
+            meter_q_kVAr,
+            state.profile_values,
+        )
+        network_step = env_validation.validate_network_result(
+            self,
+            state.network_state,
+            network_step,
+        )
         coupled_step = validate_coupled_step(
             self,
             network_step,
@@ -315,13 +338,13 @@ class TransDistNetEnv(GridEnv):
             )
         )
         network_step = coupled_step.network_step.replace(
-            status=coupled_step.network_step.status.replace(
-                converged=overall_converged
-            )
+            status=coupled_step.network_step.status.replace(converged=overall_converged)
         )
         feeder = coupled_step.feeder
         feeder_measurements = feeder.measurements
-        network_state = NetworkStateUpdate(
+
+        next_state = state.replace(
+            network_state=network_step.state,
             substation_power=feeder.network_step.substation_p_kW,
             v_min_A=jnp.nanmin(feeder.phase_a_voltage_pu).astype(jnp.float32),
             v_max_A=jnp.nanmax(feeder.phase_a_voltage_pu).astype(jnp.float32),
@@ -329,15 +352,34 @@ class TransDistNetEnv(GridEnv):
             v_max_B=jnp.nanmax(feeder.phase_b_voltage_pu).astype(jnp.float32),
             v_min_C=jnp.nanmin(feeder.phase_c_voltage_pu).astype(jnp.float32),
             v_max_C=jnp.nanmax(feeder.phase_c_voltage_pu).astype(jnp.float32),
-            max_line_loading=jnp.max(
-                feeder_measurements.line_current_A
-            ).astype(jnp.float32),
+            max_line_loading=jnp.max(feeder_measurements.line_current_A).astype(
+                jnp.float32
+            ),
         )
         voltage_observation = feeder_measurements.meter_voltage_pu[
             self.device_to_agent
         ].astype(jnp.float32)
+        return next_state, network_step, voltage_observation
 
-        feeder_min, feeder_max = [], []
+    def constraints(
+        self,
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        next_state,
+    ):
+        """Return device constraints and this network's physical violations."""
+        device_constraints = super().constraints(
+            previous_state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_step,
+            next_state,
+        )
+        feeder_measurements = network_step.measurements.distribution
         feeder_lower_margins, feeder_upper_margins = [], []
         phase_offset = 0
         for block in self.network.distributions:
@@ -346,8 +388,6 @@ class TransDistNetEnv(GridEnv):
                 distribution.energised_phase_indices + phase_offset
             ]
             minimum_voltage, maximum_voltage = jnp.min(voltage), jnp.max(voltage)
-            feeder_min.append(minimum_voltage)
-            feeder_max.append(maximum_voltage)
             feeder_lower_margins.append(distribution.v_min - minimum_voltage)
             feeder_upper_margins.append(maximum_voltage - distribution.v_max)
             phase_offset += int(distribution.base_sl.shape[0])
@@ -358,9 +398,7 @@ class TransDistNetEnv(GridEnv):
         (
             distribution_voltage_violation,
             distribution_voltage_margin,
-        ) = self._two_sided_constraint(
-            jnp.max(lower_margins), jnp.max(upper_margins)
-        )
+        ) = self._two_sided_constraint(jnp.max(lower_margins), jnp.max(upper_margins))
         (
             normalised_distribution_voltage_violation,
             normalised_distribution_voltage_margin,
@@ -370,16 +408,12 @@ class TransDistNetEnv(GridEnv):
         )
 
         transmission = self.network.transmission
-        transmission_measurements = coupled_step.transmission_measurements
+        transmission_measurements = network_step.measurements.transmission
         constraint_voltage = transmission_measurements.bus_voltage_pu[
             transmission.voltage_constraint_indices
         ]
-        transmission_lower_margin = jnp.max(
-            transmission.v_min - constraint_voltage
-        )
-        transmission_upper_margin = jnp.max(
-            constraint_voltage - transmission.v_max
-        )
+        transmission_lower_margin = jnp.max(transmission.v_min - constraint_voltage)
+        transmission_upper_margin = jnp.max(constraint_voltage - transmission.v_max)
         (
             transmission_voltage_violation,
             transmission_voltage_margin,
@@ -391,7 +425,6 @@ class TransDistNetEnv(GridEnv):
 
         max_line_mva = jnp.max(transmission_measurements.line_flow_MVA)
         transmission_line_scale = self.transmission_line_normalisation
-        current_telemetry = {}
         if transmission.line_constraint == "current":
             current = transmission_measurements.line_current_A
             limits = transmission.line_current_limits_A
@@ -403,10 +436,6 @@ class TransDistNetEnv(GridEnv):
             raw_line_margin = jnp.max(current - limits)
             raw_line_violation = jax.nn.relu(raw_line_margin)
             line_enabled = True
-            current_telemetry = {
-                "transmission_line_current_A": current,
-                "transmission_line_loading": loading,
-            }
         else:
             # Apparent-power mode uses MVA for both the margin and raw signal.
             line_flow_margin = max_line_mva - transmission.line_mva_limit
@@ -424,23 +453,19 @@ class TransDistNetEnv(GridEnv):
             raw_line_margin = line_flow_margin
             raw_line_violation = line_flow_violation
 
-        return NetworkOutput(
-            network_step=network_step,
-            state_update=network_state,
-            voltage_observation=voltage_observation,
-            normalised_constraints={
+        return device_constraints.replace(
+            normalised_global_violations={
                 "distribution_voltage": (
                     normalised_distribution_voltage_violation
                 ).astype(jnp.float32),
                 "transmission_voltage": (
-                    transmission_voltage_violation
-                    / transmission_voltage_scale
+                    transmission_voltage_violation / transmission_voltage_scale
                 ).astype(jnp.float32),
                 self.transmission_line_constraint_name: (
                     line_flow_violation / transmission_line_scale
                 ).astype(jnp.float32),
             },
-            raw_constraints={
+            raw_global_violations={
                 "distribution_voltage_pu": (
                     distribution_voltage_violation.astype(jnp.float32)
                 ),
@@ -449,10 +474,10 @@ class TransDistNetEnv(GridEnv):
                 ),
                 self.transmission_line_raw_name: raw_line_violation,
             },
-            normalised_constraint_margins={
-                "distribution_voltage": (
-                    normalised_distribution_voltage_margin
-                ).astype(jnp.float32),
+            normalised_global_margins={
+                "distribution_voltage": (normalised_distribution_voltage_margin).astype(
+                    jnp.float32
+                ),
                 "transmission_voltage": (
                     transmission_voltage_margin / transmission_voltage_scale
                 ).astype(jnp.float32),
@@ -460,7 +485,7 @@ class TransDistNetEnv(GridEnv):
                     line_flow_margin / transmission_line_scale
                 ).astype(jnp.float32),
             },
-            raw_constraint_margins={
+            raw_global_margins={
                 "distribution_voltage_pu": (
                     distribution_voltage_margin.astype(jnp.float32)
                 ),
@@ -469,53 +494,71 @@ class TransDistNetEnv(GridEnv):
                 ),
                 self.transmission_line_raw_name: raw_line_margin,
             },
-            constraint_applicability={
+            global_applicability={
                 "distribution_voltage": (
-                    coupled_step.distribution_status.converged
+                    network_step.measurements.distribution_status.converged
                 ),
-                "transmission_voltage": coupled_step.transmission_status.converged,
+                "transmission_voltage": network_step.measurements.transmission_status.converged,
                 self.transmission_line_constraint_name: jnp.asarray(
                     jnp.logical_and(
                         line_enabled,
-                        coupled_step.transmission_status.converged,
+                        network_step.measurements.transmission_status.converged,
                     ),
                     dtype=jnp.bool_,
                 ),
             },
-            telemetry={
-                **current_telemetry,
-                "feeder_p_kW": network_step.measurements.feeder_p_kW,
-                "feeder_converged": network_step.measurements.feeder_status.converged,
-                "feeder_voltage_min_pu": jnp.stack(feeder_min),
-                "feeder_voltage_max_pu": jnp.stack(feeder_max),
-                "distribution_slack_p_kW": network_step.substation_p_kW,
-                "distribution_power_flow_converged": (
-                    coupled_step.distribution_status.converged
-                ),
-                "distribution_power_flow_residual": (
-                    coupled_step.distribution_status.residual
-                ),
-                "distribution_power_flow_iterations": (
-                    coupled_step.distribution_status.iterations
-                ),
-                "transmission_solver_converged": (
-                    coupled_step.transmission_status.converged
-                ),
-                "transmission_solver_residual": (
-                    coupled_step.transmission_status.residual
-                ),
-                "transmission_solver_iterations": (
-                    coupled_step.transmission_status.iterations
-                ),
-                "transmission_lineflow_actual_MVA": max_line_mva,
-                "transmission_constraint_voltage_min_pu": jnp.asarray(
-                    jnp.min(constraint_voltage), dtype=jnp.float32
-                ),
-                "transmission_constraint_voltage_max_pu": jnp.asarray(
-                    jnp.max(constraint_voltage), dtype=jnp.float32
-                ),
-            },
         )
+
+    def network_telemetry(self, network_step: NetworkStep):
+        """Report the completed physical solve without recomputing constraints."""
+        measurements = network_step.measurements
+        feeder_min, feeder_max = [], []
+        phase_offset = 0
+        for block in self.network.distributions:
+            distribution = block.feeder
+            voltage = measurements.distribution.bus_voltage_pu[
+                distribution.energised_phase_indices + phase_offset
+            ]
+            feeder_min.append(jnp.min(voltage))
+            feeder_max.append(jnp.max(voltage))
+            phase_offset += int(distribution.base_sl.shape[0])
+
+        transmission = self.network.transmission
+        transmission_measurements = measurements.transmission
+        constraint_voltage = transmission_measurements.bus_voltage_pu[
+            transmission.voltage_constraint_indices
+        ]
+        current_telemetry = {}
+        if transmission.line_constraint == "current":
+            current = transmission_measurements.line_current_A
+            current_telemetry = {
+                "transmission_line_current_A": current,
+                "transmission_line_loading": current
+                / transmission.line_current_limits_A,
+            }
+        return {
+            **current_telemetry,
+            "feeder_p_kW": measurements.feeder_p_kW,
+            "feeder_converged": measurements.feeder_status.converged,
+            "feeder_voltage_min_pu": jnp.stack(feeder_min),
+            "feeder_voltage_max_pu": jnp.stack(feeder_max),
+            "distribution_slack_p_kW": network_step.substation_p_kW,
+            "distribution_power_flow_converged": measurements.distribution_status.converged,
+            "distribution_power_flow_residual": measurements.distribution_status.residual,
+            "distribution_power_flow_iterations": measurements.distribution_status.iterations,
+            "transmission_solver_converged": measurements.transmission_status.converged,
+            "transmission_solver_residual": measurements.transmission_status.residual,
+            "transmission_solver_iterations": measurements.transmission_status.iterations,
+            "transmission_lineflow_actual_MVA": jnp.max(
+                transmission_measurements.line_flow_MVA
+            ),
+            "transmission_constraint_voltage_min_pu": jnp.asarray(
+                jnp.min(constraint_voltage), dtype=jnp.float32
+            ),
+            "transmission_constraint_voltage_max_pu": jnp.asarray(
+                jnp.max(constraint_voltage), dtype=jnp.float32
+            ),
+        }
 
     def _network_telemetry_schema(self) -> tuple[TelemetryField, ...]:
         """Declare transmission diagnostics kept out of training TimeSteps."""
@@ -534,20 +577,12 @@ class TransDistNetEnv(GridEnv):
             TelemetryField("feeder_voltage_min_pu", feeder_shape, "pu"),
             TelemetryField("feeder_voltage_max_pu", feeder_shape, "pu"),
             TelemetryField("distribution_slack_p_kW", (), "kW"),
-            TelemetryField(
-                "distribution_power_flow_converged", (), "bool", "bool"
-            ),
-            TelemetryField(
-                "distribution_power_flow_residual", (), "solver residual"
-            ),
-            TelemetryField(
-                "distribution_power_flow_iterations", (), "count", "int32"
-            ),
+            TelemetryField("distribution_power_flow_converged", (), "bool", "bool"),
+            TelemetryField("distribution_power_flow_residual", (), "solver residual"),
+            TelemetryField("distribution_power_flow_iterations", (), "count", "int32"),
             TelemetryField("transmission_solver_converged", (), "bool", "bool"),
             TelemetryField("transmission_solver_residual", (), "solver residual"),
-            TelemetryField(
-                "transmission_solver_iterations", (), "count", "int32"
-            ),
+            TelemetryField("transmission_solver_iterations", (), "count", "int32"),
             TelemetryField("transmission_lineflow_actual_MVA", (), "MVA"),
             TelemetryField("transmission_constraint_voltage_min_pu", (), "pu"),
             TelemetryField("transmission_constraint_voltage_max_pu", (), "pu"),

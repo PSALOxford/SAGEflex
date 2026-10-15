@@ -7,6 +7,8 @@ float32 bounds, and typed feeder measurement checks.
 
 from __future__ import annotations
 
+from sageflex.envs.tools import env_validation
+
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import chex
@@ -14,6 +16,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from ..networks.api import NetworkStep
+from .grid_validation import validate_grid_parameters
 from .network_validation import (
     require_non_negative_float,
     require_normal_float32,
@@ -89,7 +92,7 @@ def resolve_distribution_parameters(
         require_distribution_solver_configuration,
     )
 
-    environment_parameters = env._validate_grid_parameters(environment_parameters)
+    environment_parameters = validate_grid_parameters(environment_parameters)
     (
         distribution_power_flow,
         distribution_linear_solver,
@@ -255,17 +258,17 @@ def validate_feeder_measurements(
         raise TypeError(
             "Distribution feeder logic requires DistributionMeasurements."
         )
-    env._require_float32_shape(
+    env_validation.require_float32_shape(
         measurements.bus_voltage_pu,
         "distribution bus_voltage_pu",
         (num_phases,),
     )
-    env._require_float32_shape(
+    env_validation.require_float32_shape(
         measurements.line_current_A,
         "distribution line_current_A",
         (num_lines, 3),
     )
-    env._require_float32_shape(
+    env_validation.require_float32_shape(
         measurements.meter_voltage_pu,
         "distribution meter_voltage_pu",
         (env.num_agents,),

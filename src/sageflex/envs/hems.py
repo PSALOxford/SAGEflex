@@ -16,12 +16,9 @@ from flax import struct
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
 from .tools.hems import copper_plate_constraint_scale, resolve_hems_parameters
-from .tools.transition import (
-    NetworkOutput,
-    NetworkStateUpdate,
-)
+from .tools import env_validation
 from .grid_env import GridEnv, State
-from .networks.api import NetworkBlock, NetworkStep
+from .networks.api import NetworkBlock
 
 
 __all__ = ("HEMS", "EnvironmentParameters", "State")
@@ -120,7 +117,8 @@ class HEMS(GridEnv):
             network = CopperPlateNetwork.create(
                 num_meters=self.num_agents,
                 substation_import_limit_kW=(
-                    environment_parameters.substation_import_limit * environment_parameters.capacity_scale
+                    environment_parameters.substation_import_limit
+                    * environment_parameters.capacity_scale
                 ),
                 substation_export_limit_kW=(
                     environment_parameters.substation_export_limit
@@ -128,21 +126,66 @@ class HEMS(GridEnv):
                 ),
             )
         self.set_network(network)
-        self.substation_constraint_normalisation = (
-            copper_plate_constraint_scale(self, network)
+        self.substation_constraint_normalisation = copper_plate_constraint_scale(
+            self, network
         )
 
-    def interpret_network_step(
-        self,
-        network_step: NetworkStep,
-    ) -> NetworkOutput:
-        """Apply the HEMS capacity constraint to a copper-plate solve."""
+    def network_step(self, state, meter_p_kW, meter_q_kVAr):
+        """Solve the network and update its state fields; do not advance time.
+
+        Return the updated environment state, physical NetworkStep, and float32
+        device voltages of shape (num_devices,) used by get_obs.
+        """
+        network_step = self.network.step(
+            state.network_state,
+            meter_p_kW,
+            meter_q_kVAr,
+            state.profile_values,
+        )
+        network_step = env_validation.validate_network_result(
+            self,
+            state.network_state,
+            network_step,
+        )
         from .networks.copper_plate import CopperPlateMeasurements
 
         if not isinstance(network_step.measurements, CopperPlateMeasurements):
-            raise TypeError(
-                "HEMS default logic requires CopperPlateMeasurements."
-            )
+            raise TypeError("HEMS default logic requires CopperPlateMeasurements.")
+        substation_power = network_step.substation_p_kW
+        dtype = jnp.float32
+        v_const = jnp.asarray(1.0, dtype=dtype)
+        next_state = state.replace(
+            network_state=network_step.state,
+            substation_power=jnp.asarray(substation_power, dtype=dtype),
+            v_min_A=v_const,
+            v_max_A=v_const,
+            v_min_B=v_const,
+            v_max_B=v_const,
+            v_min_C=v_const,
+            v_max_C=v_const,
+            max_line_loading=jnp.asarray(jnp.abs(substation_power), dtype=dtype),
+        )
+        voltage_observation = jnp.ones((self.num_devices,), dtype=dtype)
+        return next_state, network_step, voltage_observation
+
+    def constraints(
+        self,
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        next_state,
+    ):
+        """Return device constraints and this network's physical violations."""
+        device_constraints = super().constraints(
+            previous_state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_step,
+            next_state,
+        )
         network = self.network
         substation_power = network_step.substation_p_kW
         import_margin = substation_power - network.substation_import_limit_kW
@@ -156,40 +199,20 @@ class HEMS(GridEnv):
         normalisation = self.substation_constraint_normalisation
         converged = network_step.status.converged
         dtype = jnp.float32
-        v_const = jnp.asarray(1.0, dtype=dtype)
-        return NetworkOutput(
-            network_step=network_step,
-            state_update=NetworkStateUpdate(
-                substation_power=jnp.asarray(substation_power, dtype=dtype),
-                v_min_A=v_const,
-                v_max_A=v_const,
-                v_min_B=v_const,
-                v_max_B=v_const,
-                v_min_C=v_const,
-                v_max_C=v_const,
-                max_line_loading=jnp.asarray(
-                    jnp.abs(substation_power), dtype=dtype
-                ),
-            ),
-            voltage_observation=jnp.ones((self.num_devices,), dtype=dtype),
-            normalised_constraints={
-                "substation": jnp.asarray(
-                    raw_violation / normalisation, dtype=dtype
-                ),
+        return device_constraints.replace(
+            normalised_global_violations={
+                "substation": jnp.asarray(raw_violation / normalisation, dtype=dtype),
             },
-            raw_constraints={
+            raw_global_violations={
                 "substation_kW": jnp.asarray(raw_violation, dtype=dtype),
             },
-            normalised_constraint_margins={
-                "substation": jnp.asarray(
-                    raw_margin / normalisation, dtype=dtype
-                ),
+            normalised_global_margins={
+                "substation": jnp.asarray(raw_margin / normalisation, dtype=dtype),
             },
-            raw_constraint_margins={
+            raw_global_margins={
                 "substation_kW": jnp.asarray(raw_margin, dtype=dtype),
             },
-            constraint_applicability={
+            global_applicability={
                 "substation": converged,
             },
-            telemetry={},
         )

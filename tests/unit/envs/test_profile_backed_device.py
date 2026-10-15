@@ -223,8 +223,8 @@ class CarbonAwareHEMS(ProfiledLoadHEMS):
 
     agent_spec = AGENT_SPEC_WITH_CARBON
 
-    def observe(self, state, voltage_observation):
-        standard = super().observe(state, voltage_observation)
+    def get_obs(self, state, voltage_observation):
+        standard = super().get_obs(state, voltage_observation)
         carbon = self.profile_signal_values(
             state,
             self.agent_spec.profile_schema,

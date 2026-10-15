@@ -5,12 +5,15 @@ Covers grouped agent/device initialisation, reset/step interface, observation
 shapes, info structure, and simple device physics checks.
 """
 
+from sageflex.envs.tools import builder, device_execution
+
 from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
+from flax import struct
 
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import ProfileRequirement, resolve_profile_plan
@@ -20,6 +23,7 @@ from sageflex.envs.device_catalog import (
     build_profile_requirements,
 )
 from sageflex.envs.hems import HEMS, EnvironmentParameters
+from sageflex.envs.grid_env import State
 from sageflex.envs.tools.interface import validate_env
 from sageflex.envs.types import tree_specs
 from sageflex.jaxmarl_util.spaces import MultiDiscrete
@@ -435,11 +439,11 @@ def test_horizon_requires_an_exact_integral_step_count(
     error_type: type[Exception],
 ) -> None:
     with pytest.raises(error_type, match="hours|integer"):
-        HEMS._validate_horizon(hours, dt)
+        builder.validate_horizon(hours, dt)
 
 
 def test_decimal_timestep_with_integral_horizon_is_valid() -> None:
-    _, _, episode_length = HEMS._validate_horizon(24.0, 0.1)
+    _, _, episode_length = builder.validate_horizon(24.0, 0.1)
 
     assert episode_length == 240
 
@@ -1314,7 +1318,7 @@ def test_passive_blocks_do_not_expand_policy_spaces():
     )
 
     state, time_step = _reset_env(env, jax.random.PRNGKey(0))
-    action_components = env._agent_actions_to_control_components(
+    action_components = device_execution.agent_actions_to_control_components(env,
         {"prosumer": jnp.asarray([0.75], dtype=jnp.float32)}
     )
 
@@ -1501,6 +1505,38 @@ def test_protocol_specs_match_real_reset_without_reading_episode_storage():
     )
 
 
+def test_build_state_updates_custom_derived_fields_on_reset_and_step():
+    @struct.dataclass
+    class ResearchState(State):
+        mean_soc: jax.Array = struct.field(default_factory=lambda: jnp.float32(0))
+
+    class ResearchHEMS(HEMS):
+        State = ResearchState
+
+        def build_state(self, **fields):
+            state = super().build_state(**fields)
+            return state.replace(mean_soc=jnp.mean(state.soc))
+
+    configs = [{"agent_name": "home_0", "devices": [_battery_cfg()]}]
+    env = ResearchHEMS(
+        agent_configs=configs,
+        dt=1.0,
+        environment_parameters=_params(),
+        episode_provider=_provider_for(configs),
+    )
+    state, _ = _reset_env(env, jax.random.PRNGKey(0))
+    np.testing.assert_allclose(state.mean_soc, jnp.mean(state.soc))
+    actions = {
+        "home_0": jnp.ones(env.action_space("home_0").shape, dtype=jnp.float32)
+    }
+    next_state, _ = jax.jit(env.step)(
+        jax.random.PRNGKey(1), state, actions,
+        _episode_step(env.episode_provider, 1),
+    )
+    assert not np.allclose(next_state.soc, state.soc)
+    np.testing.assert_allclose(next_state.mean_soc, jnp.mean(next_state.soc))
+
+
 def test_step_increments_time():
     env = _two_agent_battery_env()
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
@@ -1524,11 +1560,11 @@ def test_public_central_state_and_task_constraint_without_network_placeholders()
         def update_user_state(self, key, previous_state, actions, provisional_next_state):
             return {"central_signal": previous_state.user_state["central_signal"] + 1}
 
-        def observe_global(self, state, observations):
-            return jnp.concatenate((super().observe_global(state, observations), state.user_state["central_signal"][None]))
+        def get_global_state(self, state, observations):
+            return jnp.concatenate((super().get_global_state(state, observations), state.user_state["central_signal"][None]))
 
-        def constraints(self, previous_state, actions, device_step, agent_metrics, network_output, next_state):
-            constraints = super().constraints(previous_state, actions, device_step, agent_metrics, network_output, next_state)
+        def constraints(self, previous_state, actions, device_step, agent_metrics, network_step, next_state):
+            constraints = super().constraints(previous_state, actions, device_step, agent_metrics, network_step, next_state)
             margin = sum(jnp.sum(command ** 2) for command in actions.values()) - 0.5
             violation = jax.nn.relu(margin)
             return constraints.replace(

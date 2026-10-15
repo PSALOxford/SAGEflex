@@ -3,6 +3,9 @@
 The reset/step protocol is **public**. Concrete state fields and telemetry
 dictionaries are **provisional**.
 
+`GridEnv` is the only environment base. HEMS, DistNetEnv and TransDistNetEnv
+inherit it directly. Construction, batching and validation use plain tools.
+
 ## Reset and step
 
 ```python
@@ -60,7 +63,7 @@ physical domain and ordered by `physical_state_fields`.
 | `first`, `terminated`, `truncated` | bool scalar | Boundary flags |
 | `discount` | float32 scalar | `0` after termination or truncation, else `1` |
 
-`observe_global(state, observations)` supplies the centralized input at reset
+`get_global_state(state, observations)` supplies the centralized input at reset
 and after each transition. Its fixed width `S` is independent of the local
 observation widths. The default concatenates locals in agent order; a custom
 implementation may expose current critic-only state without changing actor
@@ -83,10 +86,15 @@ Violations are non-negative. Solver failure is not a learning constraint: it
 remains visible through `SolverStatus`, termination, telemetry, and evaluation
 KPIs, while affected voltage or line constraints become inapplicable.
 
-Network output contributes a subset of the declared global constraints.
-The environment's `constraints()` adds task-level terms, and its final output
+The concrete environment's `constraints()` computes network and task terms.
+The shared GridEnv method supplies device terms. The final output
 must match the complete declared names, scalar shapes, dtypes, and masks.
-An action-budget constraint does not need a placeholder in the network output.
+An action-budget constraint does not need a placeholder network measurement.
+
+`step_env` calls `device_step` and `network_step` in sequence. The latter returns
+the state with network fields updated, the physical `NetworkStep`, and device
+voltages for `get_obs`. It does not call a separate interpretation hook.
+Scientific signal methods receive that physical `NetworkStep` directly.
 
 ## Actions
 

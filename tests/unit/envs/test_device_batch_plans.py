@@ -1,5 +1,7 @@
 """Focused tests for the explicit typed-device execution protocol."""
 
+from sageflex.envs.tools import builder, device_execution, env_runtime, env_validation
+
 from dataclasses import dataclass, replace
 from typing import Any, Mapping
 
@@ -24,6 +26,8 @@ from sageflex.envs.tools.network_validation import validate_meter_injections
 from sageflex.jaxmarl_util.spaces import Box, MultiDiscrete
 
 from .test_env_base import _episode_step, _params, _provider_for
+
+from sageflex.envs.tools.grid_runtime import aggregate_agent_metrics
 
 
 def _battery(
@@ -250,7 +254,7 @@ def test_horizon_and_scaled_battery_defaults_reach_the_block_and_initial_state()
     assert float(block.episode_length) == pytest.approx(96.0)
     assert float(block.battery_capacity) == pytest.approx(20.0)
     assert float(block.end_soc_target) == pytest.approx(10.0)
-    state_arrays = env._default_init_state_arrays(
+    state_arrays = env_runtime.default_init_state_arrays(env,
         use_random_perturbation=False
     )
     soc_position = env.physical_state_fields.index("soc")
@@ -689,7 +693,7 @@ def test_agent_and_global_constraint_names_must_be_disjoint(
     env.global_constraint_names = ["substation"]
     env.global_constraint_raw_names = {"substation": "substation_kW"}
     with pytest.raises(ValueError, match=message):
-        env._validate_constraint_interface()
+        builder.validate_constraint_interface(env)
 
 
 def test_device_specs_require_an_explicit_tuple():
@@ -777,9 +781,9 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     )
     actions = {"home": jnp.asarray([1.0, 1.0, -1.0], dtype=jnp.float32)}
 
-    device_step = env._step_devices(state, actions)
-    metrics = env._aggregate_agent_metrics(state, device_step.buffers)
-    action_components = env._agent_actions_to_control_components(actions)
+    device_step = env.device_step(state, actions)
+    metrics = aggregate_agent_metrics(env, state, device_step.buffers)
+    action_components = device_execution.agent_actions_to_control_components(env, actions)
     # Reconstruct violation buffers directly from the authoritative signed
     # margins, independently of the coordinator's aggregation path.
     legacy_raw = jnp.zeros(
@@ -795,7 +799,7 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
             state,
             action_components[plan.action_positions],
             plan.device_indices,
-            env._batch_profile_values(state, plan),
+            device_execution.batch_profile_values(state, plan),
         )
         for constraint in plan.spec.constraints:
             column = env.constraint_index[constraint.name]
@@ -931,7 +935,7 @@ def test_multi_agent_actions_and_observation_rows_follow_configured_control_orde
         "home_b": jnp.asarray([0.44, 0.55, 0.66], dtype=jnp.float32),
     }
 
-    action_components = env._agent_actions_to_control_components(actions)
+    action_components = device_execution.agent_actions_to_control_components(env, actions)
     assert action_components.shape == (6,)
     assert action_components.dtype == jnp.float32
     np.testing.assert_allclose(
@@ -951,7 +955,7 @@ def test_multi_agent_actions_and_observation_rows_follow_configured_control_orde
             jnp.zeros((10,), dtype=jnp.float32).at[1].set(1.0).at[8].set(4.0)
         ),
     )
-    observations = env._validated_observations(
+    observations = env_validation.validated_observations(env,
         state,
         voltage_observation=jnp.ones((10,), dtype=jnp.float32),
     )
@@ -1422,7 +1426,7 @@ def test_exact_multidimensional_actions_split_plans_and_step(
 
     state = _reset(env, soc=0.0)
     policy_action = jnp.ones((5,), dtype=action_dtype)
-    action_components = env._agent_actions_to_control_components(
+    action_components = device_execution.agent_actions_to_control_components(env,
         {"home": policy_action}
     )
     assert action_components.shape == (5,)

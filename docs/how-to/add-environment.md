@@ -12,14 +12,14 @@ Override only the scientific method that changes:
 | --- | --- |
 | extra fixed-shape state | `State`, `build_state`, `initial_user_state`, `update_user_state` |
 | action leaf or mapping | `define_action_spaces`, `apply_actions` |
-| information available to agents | `observe` |
-| centralized critic-only information | `observe_global(state, observations)` |
+| information available to agents | `get_obs` |
+| centralized critic-only information | `get_global_state(state, observations)` |
 | physical/network cost | `costs` |
 | named violation or margin | `constraints` |
 | learning objective | `rewards` |
 | task end condition | `termination` |
-| genuinely different ordering | `transition` |
-| network physics | `build_network`, `interpret_network_step` |
+| genuinely different ordering | `step_env` |
+| network physics | `build_network`, `network_step`, `constraints` |
 
 `rewards` defines the environment reward. Built-in PPO learners separately
 subtract constraint penalties in `_collect_trajectories`. Changing `rewards`

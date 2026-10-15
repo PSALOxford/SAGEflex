@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from sageflex.envs.tools import env_runtime, env_validation
+
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -58,7 +60,7 @@ def _distribution_measurements(transition: Any) -> DistributionMeasurements:
             "Distribution visualization requires the standard transition "
             "context so it can record the original network measurements."
         )
-    measurements = context.network_output.network_step.measurements
+    measurements = context.network_step.measurements
     if isinstance(measurements, TransmissionDistributionMeasurements):
         measurements = measurements.distribution
     if not isinstance(measurements, DistributionMeasurements):
@@ -90,10 +92,10 @@ def _step_with_distribution_telemetry(
     next_episode_step: Any,
 ) -> tuple[Any, Any, dict[str, jax.Array]]:
     """Step once and append full feeder arrays from that same network solve."""
-    transition = env.transition(key, state, actions, next_episode_step)
-    transition = env._finalize_transition(state, transition)
+    transition = env.step_env(key, state, actions, next_episode_step)
+    transition = env_runtime.finalize_transition(env, state, transition)
     telemetry = env.telemetry(transition)
-    env._validate_telemetry(telemetry)
+    env_validation.validate_telemetry(env, telemetry)
     measurements = _distribution_measurements(transition)
     telemetry = {
         **telemetry,
@@ -103,7 +105,7 @@ def _step_with_distribution_telemetry(
     }
     return (
         transition.next_state,
-        env._time_step_from_transition(state, transition),
+        env_runtime.time_step_from_transition(env, state, transition),
         telemetry,
     )
 

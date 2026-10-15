@@ -121,7 +121,7 @@ class BaseTrainingConfig:
     """Required module-level environment class imported by the Python config.
 
     Built-in and project-local experiments both provide one
-    :class:`~sageflex.envs.SAGEflexBase` subclass directly. The artifact layer
+    :class:`~sageflex.envs.GridEnv` subclass directly. The artifact layer
     records its module-qualified identity and source provenance. The ``None``
     dataclass default supports inherited config schemas only; ``load_config``
     rejects it for every executable experiment.

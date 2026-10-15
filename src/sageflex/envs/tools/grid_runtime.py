@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from sageflex.envs.tools import device_execution, env_validation
+
 import chex
 import jax
 import jax.numpy as jnp
@@ -204,15 +206,15 @@ def device_observation_features(
             state,
             plan.device_indices,
             remaining_episode_fraction,
-            env._batch_profile_values(state, plan),
+            device_execution.batch_profile_values(state, plan),
         )
         batch_size = int(plan.device_indices.shape[0])
-        resource = env._require_float32_batch(
+        resource = env_validation.require_float32_batch(
             resource,
             f"{plan.spec.type_name}.observe resource",
             batch_size,
         )
-        urgency = env._require_float32_batch(
+        urgency = env_validation.require_float32_batch(
             urgency,
             f"{plan.spec.type_name}.observe urgency",
             batch_size,
@@ -239,7 +241,7 @@ def _normalised_outdoor_temperature(env, state: EnvState) -> jnp.ndarray:
         (env.num_controllable_devices,), dtype=jnp.float32
     )
     for plan in env.device_plans_by_type.get("heat_pump", ()):
-        outdoor_temp = env._batch_profile_values(state, plan)["outdoor_temp"]
+        outdoor_temp = device_execution.batch_profile_values(state, plan)["outdoor_temp"]
         target_rows = plan.profile_target_rows
         normalised = (
             outdoor_temp - env.outdoor_temp_min[target_rows]
@@ -342,16 +344,16 @@ def grid_telemetry(
         "agent_cost_GBP": transition.costs.raw_agent,
         "substation_power_kW": next_state.substation_power,
         "substation_reactive_power_kVAr": (
-            context.network_output.network_step.substation_q_kVAr
+            context.network_step.substation_q_kVAr
         ),
         "network_solver_converged": (
-            context.network_output.network_step.status.converged
+            context.network_step.status.converged
         ),
         "network_solver_residual": (
-            context.network_output.network_step.status.residual
+            context.network_step.status.residual
         ),
         "network_solver_iterations": (
-            context.network_output.network_step.status.iterations
+            context.network_step.status.iterations
         ),
         "v_min_A_pu": next_state.v_min_A,
         "v_max_A_pu": next_state.v_max_A,
@@ -360,4 +362,4 @@ def grid_telemetry(
         "v_min_C_pu": next_state.v_min_C,
         "v_max_C_pu": next_state.v_max_C,
     }
-    return {**telemetry, **context.network_output.telemetry}
+    return {**telemetry, **env.network_telemetry(context.network_step)}

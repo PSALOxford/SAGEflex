@@ -22,7 +22,7 @@ Before writing code, decide what kind of change you are making:
 | battery size, power rating, timestep, or an existing limit | `experiment.py` |
 | the physics of one appliance | one device block and `DeviceSpec` |
 | state, actions, observations, costs, constraints, or rewards | a small `GridEnv` subclass |
-| the order of a complete step | the subclass's `transition` method |
+| the order of a complete step | the subclass's `step_env` method |
 | electrical network physics | a `NetworkBlock`; see Tutorial 9 |
 
 The normal physical order remains visible:
@@ -35,7 +35,7 @@ actions -> devices -> home meters -> network -> next state
                                             -> observations
 ```
 
-Override `transition` only if the step order must change.
+Override `step_env` only if the step order must change.
 
 ## 2. Set device parameters
 
@@ -135,16 +135,16 @@ replaced by zero before the physical step.
 
 ```python
 class StartupLockoutHEMS(ResearchHEMS):
-    def transition(self, key, state, actions, next_episode_step):
+    def step_env(self, key, state, actions, next_episode_step):
         first_step = state.t == 0
         applied_actions = {
             agent: jnp.where(first_step, jnp.zeros_like(action), action)
             for agent, action in actions.items()
         }
-        return super().transition(key, state, applied_actions, next_episode_step)
+        return super().step_env(key, state, applied_actions, next_episode_step)
 ```
 
-Calling `super().transition(...)` ensures that device state, network physics,
+Calling `super().step_env(...)` ensures that device state, network physics,
 cost, constraint, reward, observation, and telemetry all see the same applied
 action. This is a startup lockout, not a one-step communication delay: after
 the first step, the current requested action is applied immediately.

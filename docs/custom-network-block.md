@@ -256,7 +256,12 @@ these loads as fake agents or add their data columns to the CLI.
 
 A network with genuinely different measurements or constraints needs a sibling
 environment class that inherits `GridEnv` (imported from `sageflex.envs`) and
-implements `build_network` plus `interpret_network_step`.
+implements `build_network`, `network_step` and `constraints`.
+`network_step(state, meter_p_kW, meter_q_kVAr)` calls the physical block and
+returns `(next_state, network_step, voltage_observation)`. It updates only the
+network fields of `state`; the common `step_env` assembles device fields,
+profiles and time. `voltage_observation` is float32 `(num_devices,)` in device
+order. Put violation equations in `constraints`, not in the physical solve.
 Use the closest of `HEMS`, `DistNetEnv`, or `TransDistNetEnv` as a readable
 reference, but inherit directly from `GridEnv` rather than another concrete
 environment. Keep parameter validation, constraint names, network construction,
