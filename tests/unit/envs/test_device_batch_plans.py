@@ -1045,10 +1045,10 @@ class BlockVectorControl:
         self,
         global_state: Any,
         device_index: int,
-        remaining_steps: Any,
+        remaining_episode_fraction: Any,
         profile_values: Mapping[str, jax.Array],
     ) -> tuple[jax.Array, jax.Array]:
-        del self, remaining_steps, profile_values
+        del self, remaining_episode_fraction, profile_values
         return (
             jnp.asarray(global_state.soc[device_index], dtype=jnp.float32),
             jnp.asarray(0.0, dtype=jnp.float32),
@@ -1104,13 +1104,13 @@ class BlockIntegerObserveControl(BlockVectorControl):
         self,
         global_state: Any,
         device_index: int,
-        remaining_steps: Any,
+        remaining_episode_fraction: Any,
         profile_values: Mapping[str, jax.Array],
     ) -> tuple[jax.Array, jax.Array]:
         resource, urgency = super().observe(
             global_state,
             device_index,
-            remaining_steps,
+            remaining_episode_fraction,
             profile_values,
         )
         return jnp.asarray(resource, dtype=jnp.int32), urgency

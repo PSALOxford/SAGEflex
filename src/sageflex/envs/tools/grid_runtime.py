@@ -186,9 +186,13 @@ def aggregate_agent_net_demand(env, state: EnvState) -> jnp.ndarray:
 def device_observation_features(
     env,
     state: EnvState,
-    remaining_steps: chex.Array,
+    remaining_episode_fraction: chex.Array,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Run typed device observation blocks and restore control-row order."""
+    """Return resource, urgency and weather, each shaped (controllable devices,).
+
+    The time input is a fraction of the episode, not a count of steps. Typed
+    device batches run independently; their outputs return to control order.
+    """
     observation_positions: list[jnp.ndarray] = []
     typed_observations: list[jnp.ndarray] = []
     for plan in env.controllable_device_batch_plans:
@@ -199,7 +203,7 @@ def device_observation_features(
             plan.batched_blocks,
             state,
             plan.device_indices,
-            remaining_steps,
+            remaining_episode_fraction,
             env._batch_profile_values(state, plan),
         )
         batch_size = int(plan.device_indices.shape[0])
@@ -221,6 +225,16 @@ def device_observation_features(
         jnp.concatenate(typed_observations, axis=0)
     )
 
+    outdoor_temperature = _normalised_outdoor_temperature(env, state)
+    return (
+        resource_and_urgency[:, 0],
+        resource_and_urgency[:, 1],
+        outdoor_temperature,
+    )
+
+
+def _normalised_outdoor_temperature(env, state: EnvState) -> jnp.ndarray:
+    """Place heat-pump weather in control order; other device rows are zero."""
     outdoor_temperature = jnp.zeros(
         (env.num_controllable_devices,), dtype=jnp.float32
     )
@@ -233,11 +247,7 @@ def device_observation_features(
         outdoor_temperature = outdoor_temperature.at[
             plan.control_positions
         ].set(normalised)
-    return (
-        resource_and_urgency[:, 0],
-        resource_and_urgency[:, 1],
-        outdoor_temperature,
-    )
+    return outdoor_temperature
 
 
 def grid_telemetry_schema(env) -> tuple[TelemetryField, ...]:

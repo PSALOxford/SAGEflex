@@ -828,16 +828,19 @@ A controllable block additionally implements:
   `MultiDiscrete` vector for several categorical controls;
 - `initial_state_bounds()` returning scalar float32
   `(initial, lower, upper, perturb_scale)`;
-- `observe(state, device_idx, remaining_steps, profile_values)` returning
+- `observe(state, device_idx, remaining_episode_fraction, profile_values)` returning
   scalar float32 `(resource, urgency)`;
 - `step(state, raw_action, device_idx, profile_values)` receiving this device's
   own `(action_dim,)` vector and returning scalar float32
   next-state, net-load, actual-power, and raw-cost fields plus every signed
   margin named by its `ConstraintSpec` values.
 
-`decode_action(...)` is an optional device-local helper, not a coordinator
-hook. The environment validates the vmapped step leaves as float32
-`(N_batch,)` before scattering them into the global buffers.
+Ordinary action-based stepping requires `step`, not a separate decoder.
+The requested-power interface additionally calls `decode_action` and
+`step_from_requested_power`; implement both if the device supports that
+interface. `decode_actions_to_requested_power` uses the decoder to return
+physical kW for derivative checks. The environment validates the vmapped
+step leaves as float32 `(N_batch,)` before scattering them into global buffers.
 
 Continuous IPPO/MAPPO send **raw Gaussian commands**, which may exceed the
 nominal `[-1, 1]` Box. A custom device must bound its execution input locally,
@@ -882,8 +885,8 @@ width, and make `get_action_space()` report the same width. The standard agent
 action concatenates owned device vectors in config order. `define_action_spaces`
 and `apply_actions` may expose a different flat policy interface, but
 `apply_actions` must map it to `float32 (K,)`, where `K` is the total number of
-device-command components. Each block's `decode_action()` then maps its command
-to the requested physical setpoint. The built-in battery, generator, and heat pump
+device-command components. Built-in blocks use `decode_action()` to map their
+commands to requested physical setpoints. The battery, generator, and heat pump
 remain scalar because their present equations each define one control.
 
 The standard transition always keeps float32 `(D,)` arrays named `soc`,

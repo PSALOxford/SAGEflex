@@ -973,28 +973,7 @@ class EnvironmentBuilder:
                 )
                 controllable_action_spaces.append(action_space)
                 action_signature_by_device[device_index] = action_signature
-            block_metadata = block.metadata_values()
-            if not isinstance(block_metadata, tuple) or len(block_metadata) != 4:
-                raise ValueError(
-                    f"{device_type}.metadata_values() must return exactly four "
-                    "numeric scalars."
-                )
-            metadata_values: list[float] = []
-            for value in block_metadata:
-                array = jnp.asarray(value)
-                if array.shape != () or array.dtype == jnp.bool_:
-                    raise ValueError(
-                        f"{device_type}.metadata_values() must return exactly "
-                        "four numeric scalars."
-                    )
-                scalar = float(jnp.asarray(array, dtype=jnp.float32))
-                if not math.isfinite(scalar):
-                    raise ValueError(
-                        f"{device_type}.metadata_values() must remain finite "
-                        "in float32."
-                    )
-                metadata_values.append(scalar)
-            metadata.append(tuple(metadata_values))
+            metadata.append(self._validated_device_metadata(block, device_type))
             numeric_bounds = block.numeric_bounds()
             if not isinstance(numeric_bounds, DeviceNumericBounds):
                 raise TypeError(
@@ -1182,6 +1161,43 @@ class EnvironmentBuilder:
             for device_type, indices in self.device_indices_by_type.items()
         }
 
+        self._build_device_batch_plans(instances_by_type, action_signature_by_device)
+        self._cache_initial_state_metadata()
+
+    @staticmethod
+    def _validated_device_metadata(
+        block: Any, device_type: str,
+    ) -> tuple[float, ...]:
+        """Read the block's four metadata scalars and check float32 finiteness."""
+        block_metadata = block.metadata_values()
+        if not isinstance(block_metadata, tuple) or len(block_metadata) != 4:
+            raise ValueError(
+                f"{device_type}.metadata_values() must return exactly four "
+                "numeric scalars."
+            )
+        metadata_values: list[float] = []
+        for value in block_metadata:
+            array = jnp.asarray(value)
+            if array.shape != () or array.dtype == jnp.bool_:
+                raise ValueError(
+                    f"{device_type}.metadata_values() must return exactly "
+                    "four numeric scalars."
+                )
+            scalar = float(jnp.asarray(array, dtype=jnp.float32))
+            if not math.isfinite(scalar):
+                raise ValueError(
+                    f"{device_type}.metadata_values() must remain finite "
+                    "in float32."
+                )
+            metadata_values.append(scalar)
+        return tuple(metadata_values)
+
+    def _build_device_batch_plans(
+        self,
+        instances_by_type: dict[str, list[tuple[int, Any]]],
+        action_signature_by_device: dict[int, DeviceActionSignature],
+    ) -> None:
+        """Group compatible blocks without padding physical state or actions."""
         plans: list[DeviceBatchPlan] = []
         for spec in self.device_specs:
             typed_instances = instances_by_type[spec.type_name]
@@ -1299,7 +1315,6 @@ class EnvironmentBuilder:
             )
             for spec in self.device_specs
         }
-        self._cache_initial_state_metadata()
 
     @staticmethod
     def _controllable_block_signature(
@@ -1525,7 +1540,13 @@ class EnvironmentBuilder:
 
     # Training-split statistics and finite numeric bounds become static fields.
     def _initialize_profile_statistics(self) -> None:
-        """Initialize train-fitted normalization vectors."""
+        """Load training statistics, normalize observations, then check bounds."""
+        self._load_training_profile_statistics()
+        self._initialize_observation_normalisation()
+        self._validate_runtime_numeric_bounds()
+
+    def _load_training_profile_statistics(self) -> None:
+        """Use training data for normalization, including test environments."""
         episode_split = "train" if self.data_split == "train" else "test"
         self.split_episode_count = self.episode_provider.get_split_episode_count(
             episode_split
@@ -1559,6 +1580,9 @@ class EnvironmentBuilder:
             "outdoor_temp_max",
             self.device_type_counts.get("heat_pump", 0),
         )
+
+    def _initialize_observation_normalisation(self) -> None:
+        """Create finite float32 denominators from the training ranges."""
         denominators: dict[str, np.ndarray] = {}
         for minimum, maximum, name in (
             (self.import_price_min, self.import_price_max, "import_price"),
@@ -1588,6 +1612,8 @@ class EnvironmentBuilder:
             denominators["outdoor_temp"], dtype=jnp.float32
         )
 
+    def _validate_runtime_numeric_bounds(self) -> None:
+        """Check reachable observations, power, constraints, costs and rewards."""
         passive_maximum = self._require_vector(
             self.episode_provider.passive_net_max_abs_by_agent,
             "passive_net_max_abs_by_agent",
@@ -1649,6 +1675,28 @@ class EnvironmentBuilder:
             device_net_load_maximum,
             provider_net_load_maximum,
         ).astype(np.float32)
+        self._validate_observation_bounds(passive_maximum_np, tariff_maximum_np)
+        local_cost_maximum = _owner_reduction_bounds(
+            self.device_local_cost_bounds,
+            owners,
+            self.num_agents,
+            "Maximum aggregated device-local cost",
+        )
+
+        self._initialize_agent_constraint_bounds(owners)
+
+        self._initialize_network_power_bounds(reachable_net_load, owners)
+
+        self._validate_cost_and_reward_bounds(
+            reachable_net_load, tariff_maximum_np, local_cost_maximum
+        )
+
+    def _validate_observation_bounds(
+        self,
+        passive_maximum_np: np.ndarray,
+        tariff_maximum_np: np.ndarray,
+    ) -> None:
+        """Check observation scaling over the declared profile domain."""
         _validate_normalised_interval(
             passive_maximum_np,
             self.net_demand_min,
@@ -1711,13 +1759,12 @@ class EnvironmentBuilder:
                 self.outdoor_temp_normalisation,
                 "outdoor_temp",
             )
-        local_cost_maximum = _owner_reduction_bounds(
-            self.device_local_cost_bounds,
-            owners,
-            self.num_agents,
-            "Maximum aggregated device-local cost",
-        )
 
+    def _initialize_agent_constraint_bounds(
+        self,
+        owners: np.ndarray,
+    ) -> None:
+        """Bound each device-to-agent constraint reduction."""
         raw_constraint_maximum = np.zeros(
             (self.num_agents, self.num_agent_constraints), dtype=np.float32
         )
@@ -1750,6 +1797,12 @@ class EnvironmentBuilder:
             normalised_constraint_maximum
         )
 
+    def _initialize_network_power_bounds(
+        self,
+        reachable_net_load: np.ndarray,
+        owners: np.ndarray,
+    ) -> None:
+        """Bound agent injections and their network-wide sums."""
         try:
             device_q_maximum = np.asarray(
                 [
@@ -1791,6 +1844,13 @@ class EnvironmentBuilder:
         self.network_net_load_abs_bound = network_wide_net_load
         self.network_q_abs_bound = network_wide_q
 
+    def _validate_cost_and_reward_bounds(
+        self,
+        reachable_net_load: np.ndarray,
+        tariff_maximum_np: np.ndarray,
+        local_cost_maximum: np.ndarray,
+    ) -> None:
+        """Check cost and reward bounds in runtime arithmetic order."""
         # Mirror `_aggregate_agent_metrics` exactly: float32 net load is first
         # multiplied by tariff, then by dt, before local cost is added.
         reachable_net_load_f32 = np.asarray(

@@ -43,6 +43,7 @@ class BlockFixedLoad:
         return cls(power_kW=power_kW)
 
     def metadata_values(self) -> tuple[float, float, float, float]:
+        # Max power, unused capacity, temperature setpoint and deadband.
         return float(self.power_kW), 0.0, 0.0, 1.0
 
     def numeric_bounds(self) -> DeviceNumericBounds:

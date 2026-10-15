@@ -83,10 +83,10 @@ class BlockProfiledLoad:
         self,
         global_state: Any,
         device_index: int,
-        remaining_steps: Any,
+        remaining_episode_fraction: Any,
         profile_values: Mapping[str, jax.Array],
     ) -> tuple[jax.Array, jax.Array]:
-        del remaining_steps
+        del remaining_episode_fraction
         previous_power = global_state.previous_generator_power[device_index]
         resource = previous_power / (self.rated_power_kW + 1e-5)
         urgency = 1.0 - profile_values["availability"]

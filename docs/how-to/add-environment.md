@@ -21,6 +21,10 @@ Override only the scientific method that changes:
 | genuinely different ordering | `transition` |
 | network physics | `build_network`, `interpret_network_step` |
 
+`rewards` defines the environment reward. Built-in PPO learners separately
+subtract constraint penalties in `_collect_trajectories`. Changing `rewards`
+does not disable those penalties; see {doc}`../reference/algorithms`.
+
 Preserve exact tree, shape, and dtype across reset and step. Research equations
 must run eagerly and under the JAX transforms claimed by the experiment.
 

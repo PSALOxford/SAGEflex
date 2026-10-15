@@ -49,9 +49,14 @@ class DeviceNumericBounds:
 
 @struct.dataclass
 class BlockStepResult:
-    """Physical device outputs consumed by environment accounting."""
-    # Scalar or typed next state selected by the device specification.
-    next_phys_state: tuple[chex.Array, chex.Array, chex.Array] | chex.Array
+    """Outputs of the built-in scalar-state devices.
+
+    Custom blocks can define their own result PyTree with the four accounting
+    fields below and the margins declared by their DeviceSpec. They need not
+    add fields to this built-in result type.
+    """
+    # One float32 scalar per device; vmap produces (N_group,).
+    next_phys_state: chex.Array
     # Import-positive scalar contribution in kW.
     net_load_contrib: chex.Numeric = 0.0
     actual_power: chex.Numeric = 0.0
@@ -231,7 +236,13 @@ def interpretable_efficiency_curve(
 
 @struct.dataclass
 class BlockBattery:
-    """Battery-storage block with optional nonlinear efficiency."""
+    """Battery storage with optional nonlinear efficiency.
+
+    The state field ``soc`` stores energy in kWh, not a fraction. Requested
+    power is in kW: positive charges the battery; negative discharges it.
+    With constant efficiency, charging at 1 kW for ``dt=0.25`` hours adds
+    ``0.25 * charge_eff`` kWh before capacity clipping.
+    """
 
     # Physical parameters are array leaves so compatible batteries can be batched.
     battery_capacity: chex.Array
@@ -299,7 +310,7 @@ class BlockBattery:
         self,
         global_state: EnvState,
         device_index: int,
-        remaining_steps: chex.Numeric,
+        remaining_episode_fraction: chex.Numeric,
         profile_values: Mapping[str, chex.Array],
     ) -> tuple[chex.Array, chex.Array]:
         """Return float32 scalar normalized resource and terminal urgency."""
@@ -307,7 +318,7 @@ class BlockBattery:
         soc = jnp.asarray(global_state.soc[device_index], dtype=jnp.float32)
         capacity = jnp.asarray(self.battery_capacity, dtype=jnp.float32)
         target = jnp.asarray(self.end_soc_target, dtype=jnp.float32)
-        remaining = jnp.asarray(remaining_steps, dtype=jnp.float32)
+        remaining = jnp.asarray(remaining_episode_fraction, dtype=jnp.float32)
         resource = soc / capacity
         urgency = (target - soc) / remaining / (capacity / 2.0)
         return resource.astype(jnp.float32), urgency.astype(jnp.float32)
@@ -391,7 +402,7 @@ class BlockBattery:
         # 1. Physics: Calculate Next SoC
         soc = global_state.soc[device_index]
 
-        done = global_state.t >= self.episode_length - 1
+        is_final_transition = global_state.t >= self.episode_length - 1
 
         target_power = requested_power_kW
 
@@ -456,7 +467,7 @@ class BlockBattery:
         )
 
         # The terminal constraint is active only on the final transition.
-        end_soc_margin = (self.end_soc_target - new_soc) * done
+        end_soc_margin = (self.end_soc_target - new_soc) * is_final_transition
         # A zero end target is physically valid. Use capacity only for that
         # exact case; positive targets retain the established normalization.
         end_soc_scale = jnp.where(
@@ -550,11 +561,11 @@ class BlockGen:
         self,
         global_state: EnvState,
         device_index: int,
-        remaining_steps: chex.Numeric,
+        remaining_episode_fraction: chex.Numeric,
         profile_values: Mapping[str, chex.Array],
     ) -> tuple[chex.Array, chex.Array]:
         """Return float32 scalar normalized output and zero urgency."""
-        del remaining_steps, profile_values
+        del remaining_episode_fraction, profile_values
         current_power = jnp.asarray(
             global_state.previous_generator_power[device_index],
             dtype=jnp.float32,
@@ -795,7 +806,7 @@ class BlockHeatPump:
         self,
         global_state: EnvState,
         device_index: int,
-        remaining_steps: chex.Numeric,
+        remaining_episode_fraction: chex.Numeric,
         profile_values: Mapping[str, chex.Array],
     ) -> tuple[chex.Array, chex.Array]:
         """Return float32 scalar normalized temperature and terminal urgency."""
@@ -807,7 +818,7 @@ class BlockHeatPump:
         setpoint = jnp.asarray(self.theta_r, dtype=jnp.float32)
         deadband = jnp.asarray(self.deadband, dtype=jnp.float32)
         target = jnp.asarray(self.end_temp_target, dtype=jnp.float32)
-        remaining = jnp.asarray(remaining_steps, dtype=jnp.float32)
+        remaining = jnp.asarray(remaining_episode_fraction, dtype=jnp.float32)
         denominator = deadband
         resource = (indoor_temp - setpoint) / denominator
         urgency = (target - indoor_temp) / remaining / denominator

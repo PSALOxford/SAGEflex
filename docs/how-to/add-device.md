@@ -17,8 +17,25 @@ A controllable block must supply `from_config`, `get_action_space`,
 `initial_state_bounds`, `metadata_values`, `observe`, `numeric_bounds`, and
 `step`. Register it as a JAX PyTree and declare a positive, static `action_dim`.
 
-A passive block must supply `from_config`, `numeric_bounds`, and an exact-size
-`step_batch`. It has no action, physical-state, or constraint fields.
+A passive block must supply `from_config`, `metadata_values`, `numeric_bounds`,
+and an exact-size `step_batch`. It has no action, physical-state, or constraint
+fields.
+
+| Tuple hook | Return order |
+| --- | --- |
+| `metadata_values` | `(max_power, capacity, setpoint, deadband)` |
+| `initial_state_bounds` | `(initial, lower, upper, perturbation_scale)` |
+| `observe` | `(resource_fraction, urgency)` |
+
+The construction code in `envs/tools/builder.py` reads these tuples. Follow
+the physical units of your block. The storage example uses `0.0, 1.0` for
+setpoint and deadband because it has no temperature target; these entries
+keep the shared metadata layout, not a thermal model for the battery.
+
+`observe` receives `remaining_episode_fraction`, not a step count. It is
+`max(1, episode_length - observation_time) / episode_length`, where observation
+time is capped at the last profile sample. Built-in terminal urgency divides
+the target gap by this fraction and a device-specific scale.
 
 Every dynamic result is float32 with exact plan size. The block must declare
 finite construction bounds; SAGEflex will not infer safe meter or reduction
@@ -66,7 +83,10 @@ Its transition is explicit:
 The example defines its own `StorageStep` with these fields. There is no need
 to inherit a result class. If you declare constraints, also return the signed
 raw/normalized margin fields named by each `ConstraintSpec`; positive means
-violated. SAGEflex derives violations and applies terminal applicability.
+violated. SAGEflex derives violations with ReLU and separately reports whether
+each constraint applies. Terminal applicability does not erase raw signals.
+Built-in blocks set terminal margins to zero before the final transition;
+follow that convention if you also want zero raw terminal violations then.
 
 The coordinator vmaps `step` over exact-size typed groups: `raw_action` has
 shape `(action_dim,)`, each result becomes `(N_group,)`, and every device reads

@@ -165,12 +165,18 @@ class GridEnv(SAGEflexBase):
         state: EnvState,
         voltage_observation: chex.Array,
     ) -> dict[str, chex.Array]:
-        """Build time/resource/load/price/weather/urgency/voltage features."""
-        t_safe = jnp.minimum(state.t, self.episode_length - 1)
-        remaining_steps = (
+        """Return one flat float32 observation vector per agent.
+
+        Each controllable device contributes eight columns in the stack below.
+        Device rows follow controllable-device order; agent-owned devices are
+        flattened together at the end. Demand, tariff and weather scales use
+        training profiles; time, resource and voltage scales use model limits.
+        """
+        observation_time = jnp.minimum(state.t, self.episode_length - 1)
+        remaining_episode_fraction = (
             jnp.maximum(
                 jnp.asarray(1.0, dtype=jnp.float32),
-                jnp.asarray(self.episode_length - t_safe, dtype=jnp.float32),
+                jnp.asarray(self.episode_length - observation_time, dtype=jnp.float32),
             )
             * self.inverse_episode_length
         )
@@ -178,7 +184,7 @@ class GridEnv(SAGEflexBase):
         resource, urgency, outdoor_temperature = device_observation_features(
             self,
             state,
-            remaining_steps,
+            remaining_episode_fraction,
         )
 
         net_demand = aggregate_agent_net_demand(self, state)
@@ -192,17 +198,17 @@ class GridEnv(SAGEflexBase):
         export_price = self.profile_signal_values(
             state, agent_schema, "export_price"
         )
-        agent_import_norm = (
+        normalised_import_price = (
             import_price - self.import_price_min
         ) / self.import_price_normalisation
-        agent_export_norm = (
+        normalised_export_price = (
             export_price - self.export_price_min
         ) / self.export_price_normalisation
-        control_indices = self.controllable_indices
-        control_owners = self.mapping.controllable_to_agent
-        t_norm = jnp.full(
+        controlled_device_indices = self.controllable_indices
+        controlling_agents = self.mapping.controllable_to_agent
+        elapsed_episode_fraction = jnp.full(
             (self.num_controllable_devices,),
-            jnp.asarray(t_safe, dtype=jnp.float32)
+            jnp.asarray(observation_time, dtype=jnp.float32)
             * self.inverse_episode_length,
             dtype=jnp.float32,
         )
@@ -213,21 +219,22 @@ class GridEnv(SAGEflexBase):
             ),
             jnp.asarray(1e-6, dtype=jnp.float32),
         )
-        voltage_norm = (
-            jnp.asarray(voltage_observation, dtype=jnp.float32)[control_indices]
+        normalised_voltage = (
+            jnp.asarray(voltage_observation, dtype=jnp.float32)[controlled_device_indices]
             - 1.0
         ) / voltage_half_band
 
+        # (controllable device, feature); shared meter features repeat by owner.
         observations = jnp.stack(
             [
-                t_norm,
+                elapsed_episode_fraction,
                 resource,
-                net_demand_normalised[control_owners],
-                agent_import_norm[control_owners],
-                agent_export_norm[control_owners],
+                net_demand_normalised[controlling_agents],
+                normalised_import_price[controlling_agents],
+                normalised_export_price[controlling_agents],
                 outdoor_temperature,
                 urgency,
-                voltage_norm,
+                normalised_voltage,
             ],
             axis=1,
         ).astype(jnp.float32)
@@ -311,7 +318,12 @@ class GridEnv(SAGEflexBase):
         network_output: NetworkOutput,
         next_state: EnvState,
     ) -> StepCosts:
-        """Return normalized and physical operating costs for this step."""
+        """Return normalized and physical operating costs for this step.
+
+        The learner scale is raw cost / mean controllable-device power * 200.
+        It is a fixed objective scale, not a currency conversion or a statistic
+        fitted to costs. rewards() applies the separate divisor of 1000.
+        """
         del previous_state, actions, device_step, next_state
         normalised_agent = (
             agent_metrics.raw_cost / self.mean_power_scale * 200

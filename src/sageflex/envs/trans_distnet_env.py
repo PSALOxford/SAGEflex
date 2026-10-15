@@ -390,21 +390,7 @@ class TransDistNetEnv(GridEnv):
         transmission_voltage_scale = self.transmission_voltage_normalisation
 
         max_line_mva = jnp.max(transmission_measurements.line_flow_MVA)
-        line_flow_margin = max_line_mva - transmission.line_mva_limit
-        line_enabled = transmission.line_mva_limit > 0.0
-        line_flow_violation = jnp.where(
-            line_enabled,
-            jax.nn.relu(line_flow_margin),
-            0.0,
-        ).astype(jnp.float32)
-        line_flow_margin = jnp.where(
-            line_enabled,
-            line_flow_margin,
-            0.0,
-        ).astype(jnp.float32)
         transmission_line_scale = self.transmission_line_normalisation
-        raw_line_margin = line_flow_margin
-        raw_line_violation = line_flow_violation
         current_telemetry = {}
         if transmission.line_constraint == "current":
             current = transmission_measurements.line_current_A
@@ -421,6 +407,22 @@ class TransDistNetEnv(GridEnv):
                 "transmission_line_current_A": current,
                 "transmission_line_loading": loading,
             }
+        else:
+            # Apparent-power mode uses MVA for both the margin and raw signal.
+            line_flow_margin = max_line_mva - transmission.line_mva_limit
+            line_enabled = transmission.line_mva_limit > 0.0
+            line_flow_violation = jnp.where(
+                line_enabled,
+                jax.nn.relu(line_flow_margin),
+                0.0,
+            ).astype(jnp.float32)
+            line_flow_margin = jnp.where(
+                line_enabled,
+                line_flow_margin,
+                0.0,
+            ).astype(jnp.float32)
+            raw_line_margin = line_flow_margin
+            raw_line_violation = line_flow_violation
 
         return NetworkOutput(
             network_step=network_step,

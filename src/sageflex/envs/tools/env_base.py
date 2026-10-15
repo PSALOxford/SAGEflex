@@ -580,7 +580,11 @@ class SAGEflexBase(EnvironmentBuilder):
         device_step: Any,
         batch_size: int,
     ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-        """Pack violations and signed margins into float32 ``(N_batch, K)``."""
+        """Pack violations and signed margins into float32 ``(N_batch, K)``.
+
+        These are the block's reported signals. Terminal applicability is
+        attached during agent aggregation; it does not mask these violations.
+        """
         fields = {constraint.name: constraint for constraint in spec.constraints}
         zero = jnp.zeros((batch_size,), dtype=jnp.float32)
         missing = jnp.full((batch_size,), -jnp.inf, dtype=jnp.float32)
@@ -1358,7 +1362,15 @@ class SAGEflexBase(EnvironmentBuilder):
         use_random_perturbation: bool = True,
         key: chex.PRNGKey | None = None,
     ) -> tuple[jnp.ndarray, ...]:
-        """Return one float32 ``(D,)`` initial array per physical state field."""
+        """Return one float32 ``(D,)`` initial array per physical state field.
+
+        Device initial_state_bounds() supplies initial, lower, upper and
+        perturbation_scale. Construction stores the scaled span
+        (upper - lower) * perturbation_scale. Reset returns
+        clip(initial + Uniform(-0.5, 0.8) * scaled_span, lower, upper).
+        Keys split in physical_state_fields order. This sampling rule belongs
+        to reset, not to the learner's exploration policy.
+        """
         if key is None:
             key = jax.random.PRNGKey(self.network_seed)
         keys = jax.random.split(key, len(self.physical_state_fields))

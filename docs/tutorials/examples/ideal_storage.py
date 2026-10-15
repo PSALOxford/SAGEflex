@@ -37,6 +37,7 @@ class IdealStorage:
         return cls(jnp.asarray(ratings[0]), jnp.asarray(ratings[1]), jnp.float32(dt))
 
     def metadata_values(self):
+        # Max power, capacity, unused temperature setpoint and deadband.
         return self.max_power, self.capacity, 0.0, 1.0
 
     def numeric_bounds(self):
@@ -52,7 +53,7 @@ class IdealStorage:
         # Initial energy, lower/upper bounds, reset perturbation scale.
         return self.capacity / 2, jnp.float32(0), self.capacity, jnp.float32(0)
 
-    def observe(self, state, device_index, remaining_steps, profile_values):
+    def observe(self, state, device_index, remaining_episode_fraction, profile_values):
         # Resource fraction and urgency; this example has no terminal target.
         return state.soc[device_index] / self.capacity, jnp.float32(0)
 

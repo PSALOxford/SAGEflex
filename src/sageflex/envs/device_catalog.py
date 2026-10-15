@@ -31,7 +31,13 @@ from .tools.device_builders import (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class ConstraintSpec:
-    """Map one trainer-facing constraint to fields in ``BlockStepResult``."""
+    """Map one trainer-facing constraint to fields in a device step result.
+
+    ``terminal`` marks applicability at the final episode transition. It does
+    not change the block's returned margins or the ReLU-derived violations.
+    Built-in blocks gate terminal margins themselves; consumers must respect
+    the separate applicability signal when using constraint values.
+    """
 
     name: str
     raw_name: str
@@ -107,7 +113,21 @@ class ProfileTelemetry:
 
 @dataclass(frozen=True, slots=True, eq=False)
 class DeviceSpec:
-    """Static execution metadata for one homogeneous device batch."""
+    """Static execution metadata for one homogeneous device batch.
+
+    ``block_class`` supplies construction and numerical hooks; it need not
+    inherit a base class. All blocks provide ``from_config``,
+    ``metadata_values`` and ``numeric_bounds``. Passive blocks also provide
+    ``step_batch``; controllable blocks provide ``get_action_space``,
+    ``initial_state_bounds``, ``observe`` and ``step``.
+
+    The tuple hooks have fixed field order:
+    ``metadata_values`` returns (max_power, capacity, setpoint, deadband);
+    ``initial_state_bounds`` returns (initial, lower, upper, perturbation_scale);
+    ``observe`` returns (resource_fraction, urgency). Their units depend on
+    the physical device. Runtime hooks use JAX arrays and exact group sizes.
+    See the add-device guide for a complete block and step-result contract.
+    """
 
     type_name: str
     block_class: type[Any]

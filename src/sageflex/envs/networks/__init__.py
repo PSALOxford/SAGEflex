@@ -1,4 +1,9 @@
-"""Typed network API with solver implementations loaded on demand."""
+"""Environment-facing network blocks, loaded on demand.
+
+Blocks map agent meter injections to physical buses and return measurements
+and solver status. The power-flow equations live in ``sageflex.networks``;
+that lower layer does not define agent rewards or observations.
+"""
 
 from __future__ import annotations
 
