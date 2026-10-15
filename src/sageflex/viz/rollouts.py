@@ -507,6 +507,116 @@ def _profile_history_by_owner(env, group_name, profile_history):
     return by_owner
 
 
+def _plot_device_state(
+    ax: Any, env: Any, telemetry: dict[str, np.ndarray], device_index: int,
+    timesteps: np.ndarray,
+) -> None:
+    """Draw stored energy or temperature with the device's physical limits."""
+    device_type = env.device_types_list[device_index]
+    T = len(timesteps)
+    if device_type == "battery":
+        soc_hist = np.asarray(telemetry["soc_kWh"], dtype=np.float32).T
+        ax.step(timesteps, soc_hist[device_index, :T], where="post", label="SoC")
+        capacity = float(env.capacity_list[device_index])
+        ax.axhline(capacity, color="r", linestyle="--", label="Max SoC")
+        ax.axhline(0.0, color="g", linestyle="--", label="Min SoC")
+        if device_index == 0:
+            ax.set_ylabel("SoC (kWh)")
+    elif device_type == "heat_pump":
+        indoor_temp_hist = np.asarray(
+            telemetry["indoor_temp_degC"], dtype=np.float32
+        ).T
+        ax.step(timesteps, indoor_temp_hist[device_index, :T], where="post", label="Indoor Temp")
+        setpoint = float(env.hp_setpoint_list[device_index])
+        deadband = float(env.hp_deadband_list[device_index])
+        ax.axhline(setpoint, color="r", linestyle="--", label="Setpoint")
+        ax.axhline(setpoint + deadband, color="gray", linestyle="--", label="Upper Band")
+        ax.axhline(setpoint - deadband, color="gray", linestyle="--", label="Lower Band")
+        if device_index == 0:
+            ax.set_ylabel("Indoor Temp (degC)")
+    else:
+        ax.text(
+            0.5,
+            0.5,
+            "NA",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=16,
+            color="gray",
+        )
+        ax.set_xticks([])
+        ax.set_yticks([])
+        ax.grid(False)
+    if device_type != "gen":
+        ax.grid(True)
+
+
+def _plot_device_action(
+    ax: Any, env: Any, device_index: int, timesteps: np.ndarray,
+    power_hist: np.ndarray,
+) -> None:
+    """Draw realised device power and its model-specific action limits."""
+    device_type = env.device_types_list[device_index]
+    T = len(timesteps)
+    if device_type == "battery":
+        power_limit = float(env.max_power_list[device_index])
+        minimum_power = -power_limit
+        maximum_power = power_limit
+    elif device_type == "heat_pump":
+        maximum_power = float(env.max_power_list[device_index])
+        minimum_power = 0.0
+    elif device_type == "gen":
+        generator = env.all_device_instances[device_index]
+        minimum_power = float(jnp.asarray(generator.p_min).reshape(-1)[0])
+        maximum_power = float(jnp.asarray(generator.p_max).reshape(-1)[0])
+    else:
+        minimum_power = None
+        maximum_power = None
+    if minimum_power is not None and maximum_power is not None:
+        ax.axhline(
+            maximum_power,
+            color="r",
+            linestyle="--",
+            label="Max Power",
+        )
+        ax.axhline(
+            minimum_power,
+            color="g",
+            linestyle="--",
+            label="Min Power",
+        )
+        ax.step(
+            timesteps,
+            power_hist[device_index, :T],
+            where="post",
+            label="Actual Power",
+            zorder=3,
+        )
+    elif env.device_specs_by_type[device_type].controllable:
+        ax.step(
+            timesteps,
+            power_hist[device_index, :T],
+            where="post",
+            label="Actual Power",
+            zorder=3,
+        )
+        ax.legend()
+    else:
+        ax.text(
+            0.5,
+            0.5,
+            "Non-controllable device",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            color="gray",
+        )
+    if device_index == 0:
+        ax.set_ylabel("Power (kW)")
+    ax.grid(True)
+
+
 def plot_rollout(
     env: Any,
     rollout: RolloutTrace,
@@ -636,7 +746,6 @@ def plot_rollout(
             axes[row_index, device_index] = fig.add_subplot(gs[row_index, device_index])
 
     for device_index in range(device_count):
-        device_type = env.device_types_list[device_index]
         device_title = env.device_display_names[device_index]
         owner_index = int(env.device_to_agent[device_index])
 
@@ -665,101 +774,12 @@ def plot_rollout(
             ax.legend()
         ax.grid(True)
 
-        ax = axes[2, device_index]
-        if device_type == "battery":
-            soc_hist = np.asarray(telemetry["soc_kWh"], dtype=np.float32).T
-            ax.step(timesteps, soc_hist[device_index, :T], where="post", label="SoC")
-            capacity = float(env.capacity_list[device_index])
-            ax.axhline(capacity, color="r", linestyle="--", label="Max SoC")
-            ax.axhline(0.0, color="g", linestyle="--", label="Min SoC")
-            if device_index == 0:
-                ax.set_ylabel("SoC (kWh)")
-        elif device_type == "heat_pump":
-            indoor_temp_hist = np.asarray(
-                telemetry["indoor_temp_degC"], dtype=np.float32
-            ).T
-            ax.step(timesteps, indoor_temp_hist[device_index, :T], where="post", label="Indoor Temp")
-            setpoint = float(env.hp_setpoint_list[device_index])
-            deadband = float(env.hp_deadband_list[device_index])
-            ax.axhline(setpoint, color="r", linestyle="--", label="Setpoint")
-            ax.axhline(setpoint + deadband, color="gray", linestyle="--", label="Upper Band")
-            ax.axhline(setpoint - deadband, color="gray", linestyle="--", label="Lower Band")
-            if device_index == 0:
-                ax.set_ylabel("Indoor Temp (degC)")
-        else:
-            ax.text(
-                0.5,
-                0.5,
-                "NA",
-                transform=ax.transAxes,
-                ha="center",
-                va="center",
-                fontsize=16,
-                color="gray",
-            )
-            ax.set_xticks([])
-            ax.set_yticks([])
-            ax.grid(False)
-        if device_type != "gen":
-            ax.grid(True)
-
-        ax = axes[3, device_index]
-        if device_type == "battery":
-            power_limit = float(env.max_power_list[device_index])
-            minimum_power = -power_limit
-            maximum_power = power_limit
-        elif device_type == "heat_pump":
-            maximum_power = float(env.max_power_list[device_index])
-            minimum_power = 0.0
-        elif device_type == "gen":
-            generator = env.all_device_instances[device_index]
-            minimum_power = float(jnp.asarray(generator.p_min).reshape(-1)[0])
-            maximum_power = float(jnp.asarray(generator.p_max).reshape(-1)[0])
-        else:
-            minimum_power = None
-            maximum_power = None
-        if minimum_power is not None and maximum_power is not None:
-            ax.axhline(
-                maximum_power,
-                color="r",
-                linestyle="--",
-                label="Max Power",
-            )
-            ax.axhline(
-                minimum_power,
-                color="g",
-                linestyle="--",
-                label="Min Power",
-            )
-            ax.step(
-                timesteps,
-                power_hist[device_index, :T],
-                where="post",
-                label="Actual Power",
-                zorder=3,
-            )
-        elif env.device_specs_by_type[device_type].controllable:
-            ax.step(
-                timesteps,
-                power_hist[device_index, :T],
-                where="post",
-                label="Actual Power",
-                zorder=3,
-            )
-            ax.legend()
-        else:
-            ax.text(
-                0.5,
-                0.5,
-                "Non-controllable device",
-                transform=ax.transAxes,
-                ha="center",
-                va="center",
-                color="gray",
-            )
-        if device_index == 0:
-            ax.set_ylabel("Power (kW)")
-        ax.grid(True)
+        _plot_device_state(
+            axes[2, device_index], env, telemetry, device_index, timesteps,
+        )
+        _plot_device_action(
+            axes[3, device_index], env, device_index, timesteps, power_hist,
+        )
 
     for agent_index, device_indices in enumerate(env.agent_device_indices):
         left_ax = axes[0, int(device_indices[0])]

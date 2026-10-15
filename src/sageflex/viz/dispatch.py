@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +112,122 @@ def _shared_tariff_plot(
     ax.set_ylabel("GBP/kWh")
 
 
+def _plot_system_panel(
+    ax: Any, *, env: Any, interval_edges: np.ndarray,
+    device_net_load: np.ndarray, agent_net_load: np.ndarray,
+    substation_power: np.ndarray,
+) -> None:
+    # Use actual meter contributions for every type, including custom
+    # passive devices. All curves use consumption-positive power.
+    for device_type in dict.fromkeys(env.device_types_list):
+        indices = _device_indices(env, device_type)
+        label = {
+            "demand": "agent base demand",
+            "solar": "PV (− generation)",
+            "battery": "battery (+ charge)",
+            "heat_pump": "heat-pump load",
+            "gen": "generator (− generation)",
+        }.get(device_type, f"{device_type} power")
+        ax.stairs(
+            np.sum(device_net_load[:, indices], axis=1),
+            interval_edges,
+            baseline=None,
+            label=label,
+        )
+    network_exchange = substation_power - agent_net_load.sum(axis=1)
+    if not np.allclose(network_exchange, 0.0, atol=1e-5):
+        ax.stairs(
+            network_exchange,
+            interval_edges,
+            baseline=None,
+            label="network demand and losses",
+        )
+    ax.stairs(
+        substation_power,
+        interval_edges,
+        baseline=None,
+        color="black",
+        linewidth=2.0,
+        label="grid import",
+    )
+    network = env.network
+    if hasattr(network, "substation_import_limit_kW"):
+        ax.axhline(
+            float(network.substation_import_limit_kW),
+            color="red",
+            linestyle="--",
+            label="network import rating",
+        )
+    if hasattr(network, "substation_export_limit_kW"):
+        ax.axhline(
+            -float(network.substation_export_limit_kW),
+            color="green",
+            linestyle="--",
+            label="network export rating",
+        )
+    ax.set_title("System power and grid exchange")
+    ax.set_ylabel("Power (kW)")
+
+
+def _plot_battery_soc_panel(
+    ax: Any, *, env: Any, telemetry: dict[str, np.ndarray],
+    state_hours: np.ndarray, battery_indices: tuple[int, ...],
+) -> None:
+    soc = np.asarray(telemetry["soc_kWh"], dtype=np.float32)
+    capacities = np.asarray(env.capacity_list)[list(battery_indices)]
+    soc_percent = 100.0 * (soc[:, battery_indices] / capacities)
+    _plot_population(
+        ax, state_hours, soc_percent,
+        [env.device_display_names[index] for index in battery_indices],
+    )
+    targets = np.asarray([
+        float(np.asarray(env.all_device_instances[index].end_soc_target).reshape(-1)[0])
+        for index in battery_indices
+    ]) * 100.0 / capacities
+    if len(battery_indices) > _MAX_INDIVIDUAL_TRACES:
+        ax.axhline(targets.min(), linestyle=":", color="black", label="min end target")
+        ax.axhline(targets.max(), linestyle=":", color="gray", label="max end target")
+    else:
+        for line, target in zip(tuple(ax.lines), targets, strict=True):
+            ax.axhline(target, color=line.get_color(), linestyle=":", alpha=0.65)
+    ax.axhline(0.0, color="gray", linestyle="--", linewidth=0.8, label="physical limits")
+    ax.axhline(100.0, color="gray", linestyle="--", linewidth=0.8)
+    # Unclipped experiments may leave the physical range; show those violations.
+    ax.set_ylim(
+        min(-3.0, float(soc_percent.min()) - 3.0),
+        max(103.0, float(soc_percent.max()) + 3.0),
+    )
+    ax.set_title("Battery SOC (dotted: end target)")
+    ax.set_ylabel("SOC (%)")
+
+
+def _plot_indoor_temperature_panel(
+    ax: Any, *, env: Any, telemetry: dict[str, np.ndarray],
+    state_hours: np.ndarray, heat_pump_indices: tuple[int, ...],
+) -> None:
+    indoor_temperature = np.asarray(
+        telemetry["indoor_temp_degC"], dtype=np.float32
+    )
+    _plot_population(
+        ax, state_hours, indoor_temperature[:, heat_pump_indices],
+        [env.device_display_names[index] for index in heat_pump_indices],
+    )
+    setpoints = np.asarray(env.hp_setpoint_list)[list(heat_pump_indices)]
+    deadbands = np.asarray(env.hp_deadband_list)[list(heat_pump_indices)]
+    if len(heat_pump_indices) > _MAX_INDIVIDUAL_TRACES:
+        ax.axhline((setpoints - deadbands).min(), linestyle=":", color="black", label="lowest comfort limit")
+        ax.axhline((setpoints + deadbands).max(), linestyle=":", color="gray", label="highest comfort limit")
+        ax.set_title("Indoor temperature (device-specific comfort limits)")
+    else:
+        for line, setpoint, deadband in zip(ax.lines, setpoints, deadbands, strict=True):
+            ax.axhspan(
+                setpoint - deadband, setpoint + deadband,
+                color=line.get_color(), alpha=0.06,
+            )
+        ax.set_title("Indoor temperature (shading: comfort band)")
+    ax.set_ylabel("Temperature (°C)")
+
+
 def plot_dispatch(
     env: Any,
     rollout: RolloutTrace,
@@ -208,57 +325,14 @@ def plot_dispatch(
     generator_indices = selected_devices("gen")
     panels: list[Callable[[Any], None]] = []
 
-    def system_panel(ax: Any) -> None:
-        # Use actual meter contributions for every type, including custom
-        # passive devices. All curves use consumption-positive power.
-        for device_type in dict.fromkeys(env.device_types_list):
-            indices = _device_indices(env, device_type)
-            label = {
-                "demand": "agent base demand",
-                "solar": "PV (− generation)",
-                "battery": "battery (+ charge)",
-                "heat_pump": "heat-pump load",
-                "gen": "generator (− generation)",
-            }.get(device_type, f"{device_type} power")
-            ax.stairs(
-                np.sum(device_net_load[:, indices], axis=1),
-                interval_edges,
-                baseline=None,
-                label=label,
-            )
-        network_exchange = substation_power - agent_net_load.sum(axis=1)
-        if not np.allclose(network_exchange, 0.0, atol=1e-5):
-            ax.stairs(
-                network_exchange,
-                interval_edges,
-                baseline=None,
-                label="network demand and losses",
-            )
-        ax.stairs(
-            substation_power,
-            interval_edges,
-            baseline=None,
-            color="black",
-            linewidth=2.0,
-            label="grid import",
-        )
-        network = env.network
-        if hasattr(network, "substation_import_limit_kW"):
-            ax.axhline(
-                float(network.substation_import_limit_kW),
-                color="red",
-                linestyle="--",
-                label="network import rating",
-            )
-        if hasattr(network, "substation_export_limit_kW"):
-            ax.axhline(
-                -float(network.substation_export_limit_kW),
-                color="green",
-                linestyle="--",
-                label="network export rating",
-            )
-        ax.set_title("System power and grid exchange")
-        ax.set_ylabel("Power (kW)")
+    system_panel = partial(
+        _plot_system_panel,
+        env=env,
+        interval_edges=interval_edges,
+        device_net_load=device_net_load,
+        agent_net_load=agent_net_load,
+        substation_power=substation_power,
+    )
 
     panels.append(system_panel)
 
@@ -285,33 +359,13 @@ def plot_dispatch(
             )
         )
 
-        def battery_soc_panel(ax: Any) -> None:
-            soc = np.asarray(telemetry["soc_kWh"], dtype=np.float32)
-            capacities = np.asarray(env.capacity_list)[list(battery_indices)]
-            soc_percent = 100.0 * (soc[:, battery_indices] / capacities)
-            _plot_population(
-                ax, state_hours, soc_percent,
-                [env.device_display_names[index] for index in battery_indices],
-            )
-            targets = np.asarray([
-                float(np.asarray(env.all_device_instances[index].end_soc_target).reshape(-1)[0])
-                for index in battery_indices
-            ]) * 100.0 / capacities
-            if len(battery_indices) > _MAX_INDIVIDUAL_TRACES:
-                ax.axhline(targets.min(), linestyle=":", color="black", label="min end target")
-                ax.axhline(targets.max(), linestyle=":", color="gray", label="max end target")
-            else:
-                for line, target in zip(tuple(ax.lines), targets, strict=True):
-                    ax.axhline(target, color=line.get_color(), linestyle=":", alpha=0.65)
-            ax.axhline(0.0, color="gray", linestyle="--", linewidth=0.8, label="physical limits")
-            ax.axhline(100.0, color="gray", linestyle="--", linewidth=0.8)
-            # Unclipped experiments may leave the physical range; show those violations.
-            ax.set_ylim(
-                min(-3.0, float(soc_percent.min()) - 3.0),
-                max(103.0, float(soc_percent.max()) + 3.0),
-            )
-            ax.set_title("Battery SOC (dotted: end target)")
-            ax.set_ylabel("SOC (%)")
+        battery_soc_panel = partial(
+            _plot_battery_soc_panel,
+            env=env,
+            telemetry=telemetry,
+            state_hours=state_hours,
+            battery_indices=battery_indices,
+        )
 
         panels.append(battery_soc_panel)
 
@@ -328,28 +382,13 @@ def plot_dispatch(
             )
         )
 
-        def indoor_temperature_panel(ax: Any) -> None:
-            indoor_temperature = np.asarray(
-                telemetry["indoor_temp_degC"], dtype=np.float32
-            )
-            _plot_population(
-                ax, state_hours, indoor_temperature[:, heat_pump_indices],
-                [env.device_display_names[index] for index in heat_pump_indices],
-            )
-            setpoints = np.asarray(env.hp_setpoint_list)[list(heat_pump_indices)]
-            deadbands = np.asarray(env.hp_deadband_list)[list(heat_pump_indices)]
-            if len(heat_pump_indices) > _MAX_INDIVIDUAL_TRACES:
-                ax.axhline((setpoints - deadbands).min(), linestyle=":", color="black", label="lowest comfort limit")
-                ax.axhline((setpoints + deadbands).max(), linestyle=":", color="gray", label="highest comfort limit")
-                ax.set_title("Indoor temperature (device-specific comfort limits)")
-            else:
-                for line, setpoint, deadband in zip(ax.lines, setpoints, deadbands, strict=True):
-                    ax.axhspan(
-                        setpoint - deadband, setpoint + deadband,
-                        color=line.get_color(), alpha=0.06,
-                    )
-                ax.set_title("Indoor temperature (shading: comfort band)")
-            ax.set_ylabel("Temperature (°C)")
+        indoor_temperature_panel = partial(
+            _plot_indoor_temperature_panel,
+            env=env,
+            telemetry=telemetry,
+            state_hours=state_hours,
+            heat_pump_indices=heat_pump_indices,
+        )
 
         panels.append(indoor_temperature_panel)
 
