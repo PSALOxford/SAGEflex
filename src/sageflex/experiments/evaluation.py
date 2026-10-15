@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 import json
+from functools import partial
 from os import PathLike
 from pathlib import Path
 from typing import Any
 
 import jax
 
+from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.scenario import EpisodeBatchWithMetadata
 from sageflex.utils.config_loader import load_config
 
@@ -17,8 +19,6 @@ from .artifacts import (
     MetricRecord,
     RunBundle,
     build_run_identity,
-    capture_runtime_provenance,
-    capture_source_provenance,
     environment_metadata_document,
     evaluation_report_fingerprint,
     file_sha256,
@@ -32,6 +32,8 @@ from .artifacts import (
 )
 from .evaluator import EvaluationResult, aggregate_metrics, evaluate_policy
 from .provenance import (
+    capture_source_provenance,
+    capture_runtime_provenance,
     dataset_provenance,
     environment_document,
     to_json_value,
@@ -101,49 +103,17 @@ def run_evaluation(
                 runtime.environment_metadata,
             )
 
-            def episode_batches() -> Iterator[EpisodeBatchWithMetadata]:
-                if mode == "chronological_carry":
-                    episode_count = (
-                        runtime.episode_provider.get_split_episode_count("test")
-                    )
-                    if max_episodes is not None:
-                        episode_count = min(episode_count, max_episodes)
-                    yield runtime.episode_provider.contiguous(
-                        split="test",
-                        start=0,
-                        count=episode_count,
-                    )
-                    return
-
-                # The iterator seed is inert when shuffle=False.
-                iterator = runtime.episode_provider.batches(
-                    split="test",
-                    batch_size=config.evaluation_batch_size,
-                    seed=0,
-                    shuffle=False,
-                    repeat=False,
-                )
-                try:
-                    episode_count = 0
-                    for batch in iterator:
-                        if max_episodes is not None and episode_count >= max_episodes:
-                            break
-                        if max_episodes is not None:
-                            remaining = max_episodes - episode_count
-                            batch = EpisodeBatchWithMetadata(
-                                profiles=jax.tree.map(lambda rows: rows[:remaining], batch.profiles),
-                                metadata=batch.metadata[:remaining],
-                            )
-                        episode_count += len(batch.metadata)
-                        yield batch
-                finally:
-                    iterator.close()
-
             failure_stage = "rollout"
             evaluation = evaluate_policy(
                 runtime.environment,
                 policy,
-                episode_batches,
+                partial(
+                    _test_episode_batches,
+                    runtime.episode_provider,
+                    mode=mode,
+                    batch_size=config.evaluation_batch_size,
+                    max_episodes=max_episodes,
+                ),
                 evaluation_seeds=seeds,
                 mode=mode,
                 deterministic=deterministic,
@@ -456,3 +426,49 @@ def _selected_policy_path(run_directory: Path) -> Path:
         relative,
         label="selection.json policy",
     )
+
+
+def _test_episode_batches(
+    provider: BaseEpisodeProvider,
+    *,
+    mode: str,
+    batch_size: int,
+    max_episodes: int | None,
+) -> Iterator[EpisodeBatchWithMetadata]:
+    """Yield chronological test episodes; carry mode keeps one contiguous block."""
+    if mode == "chronological_carry":
+        episode_count = (
+            provider.get_split_episode_count("test")
+        )
+        if max_episodes is not None:
+            episode_count = min(episode_count, max_episodes)
+        yield provider.contiguous(
+            split="test",
+            start=0,
+            count=episode_count,
+        )
+        return
+
+    # The iterator seed is inert when shuffle=False.
+    iterator = provider.batches(
+        split="test",
+        batch_size=batch_size,
+        seed=0,
+        shuffle=False,
+        repeat=False,
+    )
+    try:
+        episode_count = 0
+        for batch in iterator:
+            if max_episodes is not None and episode_count >= max_episodes:
+                break
+            if max_episodes is not None:
+                remaining = max_episodes - episode_count
+                batch = EpisodeBatchWithMetadata(
+                    profiles=jax.tree.map(lambda rows: rows[:remaining], batch.profiles),
+                    metadata=batch.metadata[:remaining],
+                )
+            episode_count += len(batch.metadata)
+            yield batch
+    finally:
+        iterator.close()

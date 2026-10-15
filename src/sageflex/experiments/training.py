@@ -29,14 +29,13 @@ from .artifacts import (
     MetricRecord,
     NormalizationProvenance,
     RunBundle,
+    RestoredCheckpoint,
     RunnerCounters,
     EpisodeScheduleState,
     SeedRecord,
     SourceProvenance,
     append_metric,
     build_run_identity,
-    capture_runtime_provenance,
-    capture_source_provenance,
     environment_metadata_document,
     file_sha256,
     _fsync_directory,
@@ -52,6 +51,8 @@ from .artifacts import (
 )
 from .evaluator import EvaluationResult, aggregate_metrics, evaluate_policy
 from .provenance import (
+    capture_source_provenance,
+    capture_runtime_provenance,
     dataset_provenance,
     environment_document,
     lockfile_record,
@@ -95,6 +96,16 @@ class _ValidationSelection:
     normalized_constraint_violation: float
     feasibility_tolerance: float | None
     feasible: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class _ResumedTraining:
+    """Checkpoint progress and its matching episode and metric history."""
+
+    checkpoint: RestoredCheckpoint
+    iterator: EpisodeBatchIterator
+    metrics: np.ndarray
+    best_validation: _ValidationSelection | None
 
 
 def run_training(
@@ -235,64 +246,16 @@ def _run_training_with_verified_config(
             previous_end_to_end_seconds = float(
                 previous_details.get("end_to_end_training_seconds", 0.0)
             )
-            current_identity = build_run_identity(
-                runtime.resolved.algorithm_definition.name,
-                documents.environment,
-                documents.shapes,
-                documents.normalization,
-                documents.config,
-                documents.dataset,
-                documents.source,
+            resumed = _restore_training_progress(
+                runtime, documents, bundle, learner, learner_state, iterator
             )
-            checkpoint_path = _latest_checkpoint(bundle.path)
-            restored = load_checkpoint(
-                checkpoint_path,
-                expected_identity=current_identity,
-                deserialize_learner=lambda payload: learner.restore_state(
-                    learner_state, payload
-                ),
-            )
-            learner_state = restored.learner_state
-            bundle.update_details({
-                "last_resume_operational_config": {
-                    name: documents.config[name]
-                    for name in sorted(_OPERATIONAL_CONFIG_FIELDS)
-                },
-            })
-            completed_updates = restored.runner.update_count
-            sample_count = restored.runner.sample_count
-            chunk_count = restored.runner.chunk_count
-            iterator.close()
-            iterator = runtime.episode_provider.restore_batches(
-                restored.episode_schedule.to_snapshot()
-            )
-            metrics_path = bundle.path / "metrics.jsonl"
-            if not metrics_path.exists():
-                raise FileNotFoundError(
-                    f"Resumable run has no metrics file: {metrics_path}"
-                )
-            truncate_metrics(metrics_path, max_step=completed_updates)
-            saved_records = read_metrics(metrics_path)
-            last_training = next(
-                record for record in reversed(saved_records) if record.kind == "train"
-            )
-            saved_training_metrics = np.asarray(
-                [last_training.metrics[name] for name in learner.metric_names],
-                dtype=np.float32,
-            )
-            best_validation = _best_validation(
-                saved_records,
-                config.constraint_mode,
-                config.feasibility_tolerance,
-                config.validation_seeds,
-            )
-            if best_validation is not None:
-                _write_validation_selection(
-                    bundle,
-                    best_validation,
-                    config.validation_seeds,
-                )
-            print(f"Resuming {bundle.path} after {completed_updates} updates.")
+            learner_state = resumed.checkpoint.learner_state
+            completed_updates = resumed.checkpoint.runner.update_count
+            sample_count = resumed.checkpoint.runner.sample_count
+            chunk_count = resumed.checkpoint.runner.chunk_count
+            iterator = resumed.iterator
+            saved_training_metrics = resumed.metrics
+            best_validation = resumed.best_validation
 
         if completed_updates == learner.total_updates:
             # A failure during validation/export can leave all updates saved.
@@ -556,48 +519,16 @@ def _run_training_with_verified_config(
                     learner.metric_names,
                     last_metrics,
                 )
-                invalid_gradient_fraction = training_metric_summary.get(
-                    "invalid_environment_gradient_fraction", 0.0
+                (
+                    gradient_warning_shown,
+                    all_gradients_rejected_warning_shown,
+                ) = _warn_about_rejected_environment_gradients(
+                    training_metric_summary,
+                    completed_updates,
+                    updates_completed_now,
+                    gradient_warning_shown,
+                    all_gradients_rejected_warning_shown,
                 )
-                # Float32 means can round an all-rejected batch slightly below 1.
-                if (
-                    invalid_gradient_fraction >= 1.0 - np.finfo(np.float32).eps
-                    and not all_gradients_rejected_warning_shown
-                ):
-                    print(
-                        "\nCRITICAL WARNING: ALL ENVIRONMENT GRADIENTS REJECTED\n"
-                        f"Updates {completed_updates - updates_completed_now + 1}"
-                        f"-{completed_updates}: every rollout row was rejected. "
-                        "There was no usable environment-gradient learning signal "
-                        "in this chunk. Do not interpret run completion as "
-                        "successful training.\n"
-                        "Training will continue and save diagnostics/checkpoints. "
-                        "Inspect solver convergence, custom action gradients, "
-                        "and invalid_environment_gradient_fraction in metrics.jsonl. "
-                        "Consider SpineAX/cuDSS on supported NVIDIA GPUs "
-                        "(CUDA 13 + cuda13-spineax; distribution requires "
-                        "implicit_zbus); this does not guarantee convergence or "
-                        "finite gradients. No solver is switched automatically. "
-                        "See docs/reproducibility/power-flow-solvers.md.\n",
-                        file=sys.stderr,
-                        flush=True,
-                    )
-                    all_gradients_rejected_warning_shown = True
-                    gradient_warning_shown = True
-                elif invalid_gradient_fraction > 0.0 and not gradient_warning_shown:
-                    print(
-                        "WARNING: Skipped environment-gradient rollout rows "
-                        f"({invalid_gradient_fraction:.2%} in this chunk): "
-                        "forward solver failure or non-finite action gradients. "
-                        "For iterative power-flow linear solves, consider "
-                        "SpineAX/cuDSS for improved linear-solve robustness "
-                        "on supported NVIDIA GPUs (CUDA 13 + cuda13-spineax; "
-                        "distribution requires implicit_zbus). This does not "
-                        "guarantee convergence or finite gradients. "
-                        "See docs/reproducibility/power-flow-solvers.md. "
-                        "Further fractions remain in metrics.jsonl."
-                    )
-                    gradient_warning_shown = True
                 tracker.log_chunk(
                     completed_updates,
                     _select_metrics_to_track(
@@ -681,128 +612,28 @@ def _run_training_with_verified_config(
         finally:
             iterator.close()
 
-        failure_stage = "final_policy_export"
-        try:
-            # Export only inference parameters; optimizer and RNG state remain
-            # in the resumable checkpoint.
-            policy_artifact = learner.export_policy(
-                learner_state, runtime.environment_metadata,
-            )
-            failure_stage = "final_policy_publication"
-            save_policy_artifact(
-                bundle.path / "policies" / "final.msgpack",
-                policy_artifact,
-                environment_metadata=environment_metadata_document(runtime.environment_metadata),
-            )
-            failure_stage = "final_policy_tracking"
-            tracker.log_artifact_metadata(
-                "final_policy",
-                {
-                    "path": "policies/final.msgpack",
-                    "format": "sageflex-policy-v1",
-                    "completed_updates": completed_updates,
-                },
-            )
-            if config.selection_strategy == "final":
-                failure_stage = "selection_publication"
-                write_json_document(
-                    bundle.path / "selection.json",
-                    {
-                        "schema_version": "1.0.0",
-                        "strategy": "final",
-                        "constraint_mode": config.constraint_mode,
-                        "rule": "final_training_checkpoint",
-                        "split": "train",
-                        "metric": None,
-                        "score": None,
-                        "step": completed_updates,
-                        "policy": "policies/final.msgpack",
-                    },
-                )
-            elif best_validation is None:
-                raise RuntimeError(
-                    "Validation selection completed without a selected policy."
-                )
-
-            failure_stage = "final_metadata"
-            segment_seconds = time.perf_counter() - training_start
-            timing_details = _cumulative_timing_details(
-                previous_learner_seconds=previous_learner_seconds,
-                previous_validation_seconds=(
-                    previous_validation_seconds_including_compile
-                ),
-                previous_end_to_end_seconds=previous_end_to_end_seconds,
-                learner_seconds_segment=learner_seconds_segment,
-                validation_seconds_segment=(
-                    validation_seconds_including_compile_segment
-                ),
-                end_to_end_seconds_segment=segment_seconds,
-            )
-            learner_seconds = timing_details["learner_seconds"]
-            final_details = {
-                "status": "interrupted" if interrupted else "completed",
-                **timing_details,
-                "completed_updates": completed_updates,
-                "sample_count": sample_count,
-                "environment_steps_per_second": (
-                    sample_count / learner_seconds if learner_seconds else 0.0
-                ),
-                "profile_cache_hit": runtime.episode_provider.profile_cache_hit,
-                "data_storage": runtime.episode_provider.data_storage,
-                "host_compact_bytes": runtime.episode_provider.compact_bytes,
-                "episode_batch_bytes": runtime.episode_provider.episode_batch_bytes,
-                "resumed": resume_from is not None,
-                "selection": (
-                    _validation_selection_document(
-                        best_validation,
-                        config.validation_seeds,
-                        policy=None,
-                    )
-                    if best_validation is not None
-                    else {
-                        "split": "train",
-                        "strategy": "final",
-                        "constraint_mode": config.constraint_mode,
-                        "metric": None,
-                        "score": None,
-                        "step": completed_updates,
-                    }
-                ),
-            }
-            if resume_from is not None:
-                final_details["last_resume_compile_seconds"] = compile_seconds
-                final_details["last_resume_learner_seconds"] = learner_seconds_segment
-                final_details["last_resume_validation_seconds_including_compile"] = (
-                    validation_seconds_including_compile_segment
-                )
-                final_details["last_resume_end_to_end_seconds"] = segment_seconds
-            bundle.update_details(final_details)
-        except BaseException as error:
-            failed_segment_seconds = time.perf_counter() - training_start
-            bundle.update_details(
-                {
-                    "status": "failed",
-                    "last_failure": {
-                        "stage": failure_stage,
-                        "error_type": type(error).__name__,
-                    },
-                    **_cumulative_timing_details(
-                        previous_learner_seconds=previous_learner_seconds,
-                        previous_validation_seconds=(
-                            previous_validation_seconds_including_compile
-                        ),
-                        previous_end_to_end_seconds=previous_end_to_end_seconds,
-                        learner_seconds_segment=learner_seconds_segment,
-                        validation_seconds_segment=(
-                            validation_seconds_including_compile_segment
-                        ),
-                        end_to_end_seconds_segment=failed_segment_seconds,
-                    ),
-                }
-            )
-            raise
-        finally:
-            tracker.finish()
+        segment_seconds = _finalize_training(
+            runtime=runtime,
+            bundle=bundle,
+            learner_state=learner_state,
+            tracker=tracker,
+            completed_updates=completed_updates,
+            sample_count=sample_count,
+            best_validation=best_validation,
+            interrupted=interrupted,
+            resumed=resume_from is not None,
+            training_start=training_start,
+            compile_seconds=compile_seconds,
+            previous_learner_seconds=previous_learner_seconds,
+            previous_validation_seconds_including_compile=(
+                previous_validation_seconds_including_compile
+            ),
+            previous_end_to_end_seconds=previous_end_to_end_seconds,
+            learner_seconds_segment=learner_seconds_segment,
+            validation_seconds_including_compile_segment=(
+                validation_seconds_including_compile_segment
+            ),
+        )
         print(
             f"Training {'interrupted' if interrupted else 'completed'}: "
             f"{completed_updates}/{learner.total_updates} updates in "
@@ -823,6 +654,223 @@ def _run_training_with_verified_config(
             metric_summary=_named_metrics(learner.metric_names, last_metrics),
             interrupted=interrupted,
         )
+
+
+def _finalize_training(
+    *,
+    runtime: ExperimentRuntime,
+    bundle: RunBundle,
+    learner_state: Any,
+    tracker: ExperimentTracker,
+    completed_updates: int,
+    sample_count: int,
+    best_validation: _ValidationSelection | None,
+    interrupted: bool,
+    resumed: bool,
+    training_start: float,
+    compile_seconds: float,
+    previous_learner_seconds: float,
+    previous_validation_seconds_including_compile: float,
+    previous_end_to_end_seconds: float,
+    learner_seconds_segment: float,
+    validation_seconds_including_compile_segment: float,
+) -> float:
+    """Publish inference policy and run status, including failed finalization."""
+    learner = runtime.learner
+    assert learner is not None
+    config = runtime.resolved.config
+    failure_stage = "final_policy_export"
+    try:
+        # Export only inference parameters; optimizer and RNG state remain
+        # in the resumable checkpoint.
+        policy_artifact = learner.export_policy(
+            learner_state, runtime.environment_metadata,
+        )
+        failure_stage = "final_policy_publication"
+        save_policy_artifact(
+            bundle.path / "policies" / "final.msgpack",
+            policy_artifact,
+            environment_metadata=environment_metadata_document(runtime.environment_metadata),
+        )
+        failure_stage = "final_policy_tracking"
+        tracker.log_artifact_metadata(
+            "final_policy",
+            {
+                "path": "policies/final.msgpack",
+                "format": "sageflex-policy-v1",
+                "completed_updates": completed_updates,
+            },
+        )
+        if config.selection_strategy == "final":
+            failure_stage = "selection_publication"
+            write_json_document(
+                bundle.path / "selection.json",
+                {
+                    "schema_version": "1.0.0",
+                    "strategy": "final",
+                    "constraint_mode": config.constraint_mode,
+                    "rule": "final_training_checkpoint",
+                    "split": "train",
+                    "metric": None,
+                    "score": None,
+                    "step": completed_updates,
+                    "policy": "policies/final.msgpack",
+                },
+            )
+        elif best_validation is None:
+            raise RuntimeError(
+                "Validation selection completed without a selected policy."
+            )
+
+        failure_stage = "final_metadata"
+        segment_seconds = time.perf_counter() - training_start
+        timing_details = _cumulative_timing_details(
+            previous_learner_seconds=previous_learner_seconds,
+            previous_validation_seconds=(
+                previous_validation_seconds_including_compile
+            ),
+            previous_end_to_end_seconds=previous_end_to_end_seconds,
+            learner_seconds_segment=learner_seconds_segment,
+            validation_seconds_segment=(
+                validation_seconds_including_compile_segment
+            ),
+            end_to_end_seconds_segment=segment_seconds,
+        )
+        learner_seconds = timing_details["learner_seconds"]
+        final_details = {
+            "status": "interrupted" if interrupted else "completed",
+            **timing_details,
+            "completed_updates": completed_updates,
+            "sample_count": sample_count,
+            "environment_steps_per_second": (
+                sample_count / learner_seconds if learner_seconds else 0.0
+            ),
+            "profile_cache_hit": runtime.episode_provider.profile_cache_hit,
+            "data_storage": runtime.episode_provider.data_storage,
+            "host_compact_bytes": runtime.episode_provider.compact_bytes,
+            "episode_batch_bytes": runtime.episode_provider.episode_batch_bytes,
+            "resumed": resumed,
+            "selection": (
+                _validation_selection_document(
+                    best_validation,
+                    config.validation_seeds,
+                    policy=None,
+                )
+                if best_validation is not None
+                else {
+                    "split": "train",
+                    "strategy": "final",
+                    "constraint_mode": config.constraint_mode,
+                    "metric": None,
+                    "score": None,
+                    "step": completed_updates,
+                }
+            ),
+        }
+        if resumed:
+            final_details["last_resume_compile_seconds"] = compile_seconds
+            final_details["last_resume_learner_seconds"] = learner_seconds_segment
+            final_details["last_resume_validation_seconds_including_compile"] = (
+                validation_seconds_including_compile_segment
+            )
+            final_details["last_resume_end_to_end_seconds"] = segment_seconds
+        bundle.update_details(final_details)
+    except BaseException as error:
+        failed_segment_seconds = time.perf_counter() - training_start
+        bundle.update_details(
+            {
+                "status": "failed",
+                "last_failure": {
+                    "stage": failure_stage,
+                    "error_type": type(error).__name__,
+                },
+                **_cumulative_timing_details(
+                    previous_learner_seconds=previous_learner_seconds,
+                    previous_validation_seconds=(
+                        previous_validation_seconds_including_compile
+                    ),
+                    previous_end_to_end_seconds=previous_end_to_end_seconds,
+                    learner_seconds_segment=learner_seconds_segment,
+                    validation_seconds_segment=(
+                        validation_seconds_including_compile_segment
+                    ),
+                    end_to_end_seconds_segment=failed_segment_seconds,
+                ),
+            }
+        )
+        raise
+    finally:
+        tracker.finish()
+    return segment_seconds
+
+
+def _restore_training_progress(
+    runtime: ExperimentRuntime,
+    documents: _RunDocuments,
+    bundle: RunBundle,
+    learner: Learner,
+    learner_state: Any,
+    iterator: EpisodeBatchIterator,
+) -> _ResumedTraining:
+    """Restore the checkpoint, then align data order and metrics to its step."""
+    config = runtime.resolved.config
+    current_identity = build_run_identity(
+        runtime.resolved.algorithm_definition.name,
+        documents.environment,
+        documents.shapes,
+        documents.normalization,
+        documents.config,
+        documents.dataset,
+        documents.source,
+    )
+    checkpoint_path = _latest_checkpoint(bundle.path)
+    restored = load_checkpoint(
+        checkpoint_path,
+        expected_identity=current_identity,
+        deserialize_learner=lambda payload: learner.restore_state(
+            learner_state, payload
+        ),
+    )
+    bundle.update_details({
+        "last_resume_operational_config": {
+            name: documents.config[name]
+            for name in sorted(_OPERATIONAL_CONFIG_FIELDS)
+        },
+    })
+    completed_updates = restored.runner.update_count
+    iterator.close()
+    iterator = runtime.episode_provider.restore_batches(
+        restored.episode_schedule.to_snapshot()
+    )
+    metrics_path = bundle.path / "metrics.jsonl"
+    if not metrics_path.exists():
+        raise FileNotFoundError(
+            f"Resumable run has no metrics file: {metrics_path}"
+        )
+    truncate_metrics(metrics_path, max_step=completed_updates)
+    saved_records = read_metrics(metrics_path)
+    last_training = next(
+        record for record in reversed(saved_records) if record.kind == "train"
+    )
+    saved_training_metrics = np.asarray(
+        [last_training.metrics[name] for name in learner.metric_names],
+        dtype=np.float32,
+    )
+    best_validation = _best_validation(
+        saved_records,
+        config.constraint_mode,
+        config.feasibility_tolerance,
+        config.validation_seeds,
+    )
+    if best_validation is not None:
+        _write_validation_selection(
+            bundle,
+            best_validation,
+            config.validation_seeds,
+        )
+    print(f"Resuming {bundle.path} after {completed_updates} updates.")
+
+    return _ResumedTraining(restored, iterator, saved_training_metrics, best_validation)
 
 
 def _cumulative_timing_details(
@@ -1623,3 +1671,56 @@ def _print_metrics(
         f"{name}={float(values[index]):.4f}" for index, name in enumerate(names)
     )
     print(f"{label} | step={step} | {rendered}")
+
+
+def _warn_about_rejected_environment_gradients(
+    training_metric_summary: dict[str, float],
+    completed_updates: int,
+    updates_completed_now: int,
+    gradient_warning_shown: bool,
+    all_gradients_rejected_warning_shown: bool,
+) -> tuple[bool, bool]:
+    """Report rejected gradients once per severity; return the shown flags."""
+    invalid_gradient_fraction = training_metric_summary.get(
+        "invalid_environment_gradient_fraction", 0.0
+    )
+    # Float32 means can round an all-rejected batch slightly below 1.
+    if (
+        invalid_gradient_fraction >= 1.0 - np.finfo(np.float32).eps
+        and not all_gradients_rejected_warning_shown
+    ):
+        print(
+            "\nCRITICAL WARNING: ALL ENVIRONMENT GRADIENTS REJECTED\n"
+            f"Updates {completed_updates - updates_completed_now + 1}"
+            f"-{completed_updates}: every rollout row was rejected. "
+            "There was no usable environment-gradient learning signal "
+            "in this chunk. Do not interpret run completion as "
+            "successful training.\n"
+            "Training will continue and save diagnostics/checkpoints. "
+            "Inspect solver convergence, custom action gradients, "
+            "and invalid_environment_gradient_fraction in metrics.jsonl. "
+            "Consider SpineAX/cuDSS on supported NVIDIA GPUs "
+            "(CUDA 13 + cuda13-spineax; distribution requires "
+            "implicit_zbus); this does not guarantee convergence or "
+            "finite gradients. No solver is switched automatically. "
+            "See docs/reproducibility/power-flow-solvers.md.\n",
+            file=sys.stderr,
+            flush=True,
+        )
+        all_gradients_rejected_warning_shown = True
+        gradient_warning_shown = True
+    elif invalid_gradient_fraction > 0.0 and not gradient_warning_shown:
+        print(
+            "WARNING: Skipped environment-gradient rollout rows "
+            f"({invalid_gradient_fraction:.2%} in this chunk): "
+            "forward solver failure or non-finite action gradients. "
+            "For iterative power-flow linear solves, consider "
+            "SpineAX/cuDSS for improved linear-solve robustness "
+            "on supported NVIDIA GPUs (CUDA 13 + cuda13-spineax; "
+            "distribution requires implicit_zbus). This does not "
+            "guarantee convergence or finite gradients. "
+            "See docs/reproducibility/power-flow-solvers.md. "
+            "Further fractions remain in metrics.jsonl."
+        )
+        gradient_warning_shown = True
+    return gradient_warning_shown, all_gradients_rejected_warning_shown

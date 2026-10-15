@@ -119,6 +119,27 @@ def _build_config(
         ),
     )
 
+    _validate_environment_and_profiles(config)
+    _validate_run_schedule(config)
+    _validate_constraints_and_outputs(config)
+
+    return config
+
+
+def load_config(config_path: str | PathLike[str]) -> Any:
+    config_source_path = str(Path(config_path).resolve())
+    raw_config, loaded_source_hashes = _load_config_source(config_source_path)
+    algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
+    return _build_config(
+        algorithm_definition.config_class,
+        raw_config,
+        config_source_path=config_source_path,
+        loaded_source_hashes=loaded_source_hashes,
+    )
+
+
+def _validate_environment_and_profiles(config: BaseTrainingConfig) -> None:
+    """Check the selected environment, horizon and explicit dataset assignment."""
     require_environment_class(config)
 
     if type(config.num_parallel_envs) is not int or config.num_parallel_envs < 1:
@@ -135,7 +156,7 @@ def _build_config(
             f"environment_options entries: {horizon_overrides}."
         )
     if (
-        algorithm_definition.requires_complete_episodes
+        config.algorithm.requires_complete_episodes
         and config.steps_per_environment_per_update != config.episode_length
     ):
         raise ValueError(
@@ -169,6 +190,10 @@ def _build_config(
             "config.data_storage must be 'auto', 'memory', or 'disk'."
         )
 
+
+
+def _validate_run_schedule(config: BaseTrainingConfig) -> None:
+    """Check random seeds, update intervals and policy-selection protocol."""
     for name in (
         "seed",
         "training_episode_order_seed",
@@ -233,7 +258,11 @@ def _build_config(
             "config.selection_strategy='final' requires empty "
             "config.validation_seeds."
         )
-    constraint_mode = algorithm_definition.constraint_mode
+
+
+def _validate_constraints_and_outputs(config: BaseTrainingConfig) -> None:
+    """Check constraint-mode options and local/optional remote run outputs."""
+    constraint_mode = config.algorithm.constraint_mode
     if constraint_mode in ("soft", "hard"):
         if config.constraint_mode == "soft":
             if config.feasibility_tolerance is not None:
@@ -281,17 +310,3 @@ def _build_config(
         raise ValueError(
             "W&B offline/online tracking requires an explicit tracking_entity."
         )
-
-    return config
-
-
-def load_config(config_path: str | PathLike[str]) -> Any:
-    config_source_path = str(Path(config_path).resolve())
-    raw_config, loaded_source_hashes = _load_config_source(config_source_path)
-    algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
-    return _build_config(
-        algorithm_definition.config_class,
-        raw_config,
-        config_source_path=config_source_path,
-        loaded_source_hashes=loaded_source_hashes,
-    )

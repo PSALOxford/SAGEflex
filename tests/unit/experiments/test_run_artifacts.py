@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from sageflex.algorithms.api import PolicyArtifact
-from sageflex.experiments import artifacts
+from sageflex.experiments import artifacts, provenance
 from sageflex.experiments.artifacts import (
     CallableProvenance,
     CheckpointRecord,
@@ -28,8 +28,6 @@ from sageflex.experiments.artifacts import (
     append_metric,
     build_run_identity,
     canonical_json,
-    capture_callable_provenance,
-    capture_source_provenance,
     environment_metadata_document,
     fingerprint_environment_metadata,
     fingerprint_json,
@@ -42,6 +40,8 @@ from sageflex.experiments.artifacts import (
     write_json_document,
 )
 from sageflex.experiments.provenance import (
+    capture_callable_provenance,
+    capture_source_provenance,
     collect_runtime_callables,
     resolved_config_document,
 )
@@ -808,7 +808,7 @@ def test_source_capture_records_current_git_commit_and_dirty_state():
 
 
 def test_source_capture_supports_an_installed_package(monkeypatch):
-    monkeypatch.setattr(artifacts, "_find_git_root", lambda _path: None)
+    monkeypatch.setattr(provenance, "_find_git_root", lambda _path: None)
 
     source, patch, local_sources = capture_source_provenance(
         Path.cwd(),
@@ -873,17 +873,17 @@ def test_source_capture_rejects_an_untracked_wheel_inside_a_git_repo(
 ):
     repository = Path.cwd().resolve()
     monkeypatch.setattr(
-        artifacts,
+        provenance,
         "_find_git_root",
         lambda _path: repository,
     )
     monkeypatch.setattr(
-        artifacts.subprocess,
+        provenance.subprocess,
         "run",
         lambda *_args, **_kwargs: SimpleNamespace(returncode=1),
     )
 
-    assert artifacts._tracked_package_git_root(repository) is None
+    assert provenance._tracked_package_git_root(repository) is None
 
 
 def test_source_capture_copies_an_untracked_config_local_callable(
@@ -902,7 +902,7 @@ def test_source_capture_copies_an_untracked_config_local_callable(
     )
     monkeypatch.syspath_prepend(str(tmp_path))
     reward = _load_raw_config(str(config_path))["reward"]
-    monkeypatch.setattr(artifacts, "_git_tracks", lambda *_args: True)
+    monkeypatch.setattr(provenance, "_git_tracks", lambda *_args: True)
 
     source, patch, local_sources = capture_source_provenance(
         Path.cwd(), {"environment.reward": reward}, config_path=config_path
@@ -1054,7 +1054,7 @@ def test_config_source_capture_skips_checkout_local_site_packages(
         encoding="utf-8",
     )
 
-    captured = artifacts._capture_config_local_modules(
+    captured = provenance._capture_config_local_modules(
         config_path,
         source_root=tmp_path,
         git_root=None,

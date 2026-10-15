@@ -22,13 +22,15 @@ from sageflex.utils.local_imports import ProjectImports
 
 from .artifacts import (
     RunBundle,
-    _capture_config_local_modules,
     _identity_config_document,
     canonical_json,
-    capture_source_provenance,
     fingerprint_json,
     read_metrics,
     write_json_document,
+)
+from .provenance import (
+    capture_source_provenance,
+    _capture_config_local_modules,
 )
 from .sweeps import (
     ChildRunResult,
