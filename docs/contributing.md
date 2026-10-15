@@ -17,6 +17,51 @@
 extension table below to find the files for your change. The detailed ownership
 map is in `.agent/architecture.toml`.
 
+## First source reading
+
+After the quickstart, follow one IPPO update in this order. Paths below are
+relative to `src/sageflex/` unless stated otherwise.
+
+| Question | Read |
+| --- | --- |
+| What does the experiment select? | `conf/hems/ippo_smoke_2node.py` at the repository root |
+| Who turns the config dictionary into a validated object? | `utils/config_loader.py`: `load_config`, `_build_config` |
+| How are the data, environment, and learner built? | `experiments/runtime.py`: `build_experiment` |
+| Who calls the learner? | `experiments/training.py`: `_compile_first_update`, `_run_training_updates` |
+| What happens in one learning update? | `algorithms/ippo.py`: `IPPOLearner._update` |
+| How does the policy interact with the environment? | `IPPOLearner._collect_trajectories`, then `envs/tools/env_base.py`: `step` |
+| In what order does physics run? | `envs/grid_env.py`: `transition` |
+| What does a battery action do? | `envs/env_blocks.py`: `BlockBattery.decode_action`, `step_from_requested_power` |
+| Where are costs, constraints, and rewards defined? | `envs/grid_env.py`: `costs`, `constraints`, `rewards` |
+| What objective updates the policy? | `algorithms/ippo.py`: `_compute_advantages`, `_loss`, `_update_epochs` |
+
+`_compute_advantages` uses `gae` in `algorithms/tools/rollout.py` for the
+advantage recurrence. Read {doc}`concepts/jax-execution` for `vmap`, `scan`,
+and PyTrees. State records use `.replace(...)` to return a changed copy,
+not to mutate the previous state. Rollout axes are documented on the
+`Transition` record in that same rollout module.
+
+`IPPOLearner.update` calls the compiled `_update`. Read `_update` for the
+equations and their order. The host runner in `experiments/training.py`
+controls checkpoints, validation, and logging; skip its resume and artifact
+handling on the first pass.
+
+Two network layers serve different tasks. `envs/networks/` connects agents to
+buses and returns environment measurements. `networks/` solves the physical
+power-flow equations. Change the former for an agent/network interface and
+the latter for a numerical solver.
+
+Batching does not imply parameter sharing. For three agents A, B, and C with
+matching observation/action shapes and network structure, one execution group
+can evaluate all three. Independent parameters use indices `[0, 1, 2]`;
+sharing only A and B uses `[0, 0, 1]`. These are `parameter_set_indices` in
+`algorithms/tools/execution_groups.py`. The config's `agent_parameter_groups`
+selects sharing; shape compatibility selects execution groups.
+`_apply_policy` in `algorithms/ippo.py` uses those indices to select weights.
+Keep three batches distinct: parallel environments are simulation copies;
+agent execution groups batch neural-network calls; device groups batch
+physical updates.
+
 ## Experiment lifecycle invariants
 
 Keep algorithm equations separate from the code that runs experiments:

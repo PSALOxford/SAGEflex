@@ -25,6 +25,10 @@ not add universal padding to make unrelated device states fit one array.
 
 ## PyTrees and static structure
 
+Think of a PyTree as a nested container: for example, a dictionary of arrays
+or a state record containing arrays. Its individual arrays are called leaves.
+An array's dtype specifies its number format, such as `float32`.
+
 State, `TimeStep`, learner state, network state, and profile values are PyTrees.
 When you use `jit`, `vmap`, or `scan`, keep the tree structure, leaf shapes, and
 leaf dtypes fixed. A custom transition can update values. It cannot
@@ -54,9 +58,11 @@ evaluation randomness according to the declared protocol.
 ## `jit`, `vmap`, and `scan`
 
 - `jit` compiles the environment and learner entry points.
-- `vmap` executes compatible environment, agent-network, and device batches.
-- `scan` carries fixed-shape state through rollout timesteps and repeated
-  update structure.
+- `vmap` applies the same function across an array axis, like calling a
+  function for each row. SAGEflex uses it for compatible environment,
+  agent-network, and device batches.
+- `scan` is a loop that passes state from one iteration to the next. SAGEflex
+  uses it for rollout timesteps and repeated updates. State shapes stay fixed.
 
 Python loops over build-time device plans are traced and unrolled; they are not
 runtime dynamic dispatch.

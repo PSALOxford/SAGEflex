@@ -203,3 +203,5 @@ check.
 
 Read {doc}`concepts/scientific-semantics` before interpreting reward or
 constraint values, then use {doc}`training` for resume and validation details.
+To read the implementation, follow the
+[first source reading](contributing.md#first-source-reading) route.
