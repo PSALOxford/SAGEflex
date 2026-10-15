@@ -535,11 +535,6 @@ def _load_profile_cache(
                         f"{(len(source_ids), timeline.shape[0])}."
                     )
                 compact_signals[group_name][signal_name] = values
-    except Exception:
-        _close_compact_memmaps(compact_signals)
-        raise
-
-    try:
         profile_plan = resolve_profile_plan(
             profile_requirements,
             source_ids_by_group=source_ids_by_group,
@@ -551,49 +546,48 @@ def _load_profile_cache(
             profile_plan=profile_plan,
             manifest=manifest,
         )
+        raw_passive_maxima = np.asarray(
+            cache["passive_net_max_abs_by_agent"]
+        )
+        expected_agent_shape = (len(profile_requirements[0].targets),)
+        if (
+            raw_passive_maxima.dtype != np.float64
+            or raw_passive_maxima.shape != expected_agent_shape
+            or not np.isfinite(raw_passive_maxima).all()
+            or np.any(raw_passive_maxima < 0.0)
+        ):
+            raise ValueError(
+                f"{cache_manifest_path} has invalid passive net-demand maxima."
+            )
+        passive_maxima = raw_passive_maxima.astype(np.float32)
+        if not np.isfinite(passive_maxima).all():
+            raise ValueError(
+                f"{cache_manifest_path} passive maxima must remain finite in float32."
+            )
+        passive_maxima.setflags(write=False)
+        agent_group = profile_plan.group(AGENT_DATA_GROUP)
+        tariff_source_maxima = np.maximum(
+            maxima_by_group[AGENT_DATA_GROUP]["import_price"],
+            maxima_by_group[AGENT_DATA_GROUP]["export_price"],
+        )
+        tariff_maxima = np.asarray(
+            tariff_source_maxima[agent_group.source_rows], dtype=np.float32
+        )
+        tariff_maxima.setflags(write=False)
+        profile_data = (
+            timeline,
+            compact_signals,
+            profile_plan,
+            agent_layout,
+            device_layouts,
+            assignments,
+            len(flat_devices),
+        )
+        return profile_data, passive_maxima, tariff_maxima, dataset_identity
+
     except Exception:
         _close_compact_memmaps(compact_signals)
         raise
-    raw_passive_maxima = np.asarray(
-        cache["passive_net_max_abs_by_agent"]
-    )
-    expected_agent_shape = (len(profile_requirements[0].targets),)
-    if (
-        raw_passive_maxima.dtype != np.float64
-        or raw_passive_maxima.shape != expected_agent_shape
-        or not np.isfinite(raw_passive_maxima).all()
-        or np.any(raw_passive_maxima < 0.0)
-    ):
-        _close_compact_memmaps(compact_signals)
-        raise ValueError(
-            f"{cache_manifest_path} has invalid passive net-demand maxima."
-        )
-    passive_maxima = raw_passive_maxima.astype(np.float32)
-    if not np.isfinite(passive_maxima).all():
-        _close_compact_memmaps(compact_signals)
-        raise ValueError(
-            f"{cache_manifest_path} passive maxima must remain finite in float32."
-        )
-    passive_maxima.setflags(write=False)
-    agent_group = profile_plan.group(AGENT_DATA_GROUP)
-    tariff_source_maxima = np.maximum(
-        maxima_by_group[AGENT_DATA_GROUP]["import_price"],
-        maxima_by_group[AGENT_DATA_GROUP]["export_price"],
-    )
-    tariff_maxima = np.asarray(
-        tariff_source_maxima[agent_group.source_rows], dtype=np.float32
-    )
-    tariff_maxima.setflags(write=False)
-    profile_data = (
-        timeline,
-        compact_signals,
-        profile_plan,
-        agent_layout,
-        device_layouts,
-        assignments,
-        len(flat_devices),
-    )
-    return profile_data, passive_maxima, tariff_maxima, dataset_identity
 
 
 def load_cached_profile_data(

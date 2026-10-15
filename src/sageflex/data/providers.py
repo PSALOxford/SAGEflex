@@ -976,93 +976,90 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         }
 
     def _build_normalization_stats(self) -> dict[str, dict[str, chex.Array]]:
-        """Fit agent tariff/net-demand and device temperature extrema by split."""
-        stats_by_split: dict[str, dict[str, chex.Array]] = {}
-        for split, block_ids in (
-            ("train", self._split_epoch_blocks["train"]),
-        ):
-            if block_ids.size == 0:
-                continue
+        """Fit tariff, net-demand and temperature extrema on training episodes only."""
+        training_block_ids = self._split_epoch_blocks["train"]
+        if training_block_ids.size == 0:
+            return {}
 
-            import_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
-            import_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
-            export_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
-            export_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
-            net_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
-            net_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
-            agent_source_indices = self.agent_layout["source_indices"]
-            agent_signals = self._signal_data[AGENT_DATA_GROUP]
-            hp_layout = self.device_layouts.get("heat_pump")
-            num_heat_pumps = (
-                0 if hp_layout is None else len(hp_layout["device_indices"])
+        import_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
+        import_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
+        export_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
+        export_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
+        net_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
+        net_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
+        agent_source_indices = self.agent_layout["source_indices"]
+        agent_signals = self._signal_data[AGENT_DATA_GROUP]
+        heat_pump_layout = self.device_layouts.get("heat_pump")
+        num_heat_pumps = (
+            0 if heat_pump_layout is None else len(heat_pump_layout["device_indices"])
+        )
+        outdoor_min = np.zeros((num_heat_pumps,), dtype=np.float32)
+        outdoor_max = np.zeros((num_heat_pumps,), dtype=np.float32)
+        profile_temperature_min: np.ndarray | None = None
+        profile_temperature_max: np.ndarray | None = None
+        if heat_pump_layout is not None:
+            num_temperature_profiles = len(heat_pump_layout["source_ids"])
+            profile_temperature_min = np.full(
+                (num_temperature_profiles,), np.inf, dtype=np.float32
             )
-            outdoor_min = np.zeros((num_heat_pumps,), dtype=np.float32)
-            outdoor_max = np.zeros((num_heat_pumps,), dtype=np.float32)
-            hp_source_min: np.ndarray | None = None
-            hp_source_max: np.ndarray | None = None
-            if hp_layout is not None:
-                num_hp_sources = len(hp_layout["source_ids"])
-                hp_source_min = np.full(
-                    (num_hp_sources,), np.inf, dtype=np.float32
-                )
-                hp_source_max = np.full(
-                    (num_hp_sources,), -np.inf, dtype=np.float32
-                )
+            profile_temperature_max = np.full(
+                (num_temperature_profiles,), -np.inf, dtype=np.float32
+            )
 
-            for block_id in block_ids:
-                start = int(block_id) * self.episode_length
-                end = start + self.episode_length
+        for block_id in training_block_ids:
+            start = int(block_id) * self.episode_length
+            end = start + self.episode_length
 
-                import_price = agent_signals["import_price"][
-                    agent_source_indices, start:end
+            import_price = agent_signals["import_price"][
+                agent_source_indices, start:end
+            ]
+            export_price = agent_signals["export_price"][
+                agent_source_indices, start:end
+            ]
+            import_min = np.minimum(import_min, import_price.min(axis=1))
+            import_max = np.maximum(import_max, import_price.max(axis=1))
+            export_min = np.minimum(export_min, export_price.min(axis=1))
+            export_max = np.maximum(export_max, export_price.max(axis=1))
+
+            # One float32 (A, T) block preserves owner-wise semantics.
+            agent_net_demand = aggregate_agent_net_demand_profiles(
+                self._signal_data, self.profile_plan, start, end,
+            )
+            net_min = np.minimum(net_min, agent_net_demand.min(axis=1))
+            net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
+
+            if heat_pump_layout is not None:
+                outdoor_temp = self._signal_data["heat_pump"]["outdoor_temp"][
+                    :, start:end
                 ]
-                export_price = agent_signals["export_price"][
-                    agent_source_indices, start:end
-                ]
-                import_min = np.minimum(import_min, import_price.min(axis=1))
-                import_max = np.maximum(import_max, import_price.max(axis=1))
-                export_min = np.minimum(export_min, export_price.min(axis=1))
-                export_max = np.maximum(export_max, export_price.max(axis=1))
-
-                # One float32 (A, T) block preserves owner-wise semantics.
-                agent_net_demand = aggregate_agent_net_demand_profiles(
-                    self._signal_data, self.profile_plan, start, end,
+                assert profile_temperature_min is not None
+                assert profile_temperature_max is not None
+                profile_temperature_min = np.minimum(
+                    profile_temperature_min,
+                    outdoor_temp.min(axis=1),
                 )
-                net_min = np.minimum(net_min, agent_net_demand.min(axis=1))
-                net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
+                profile_temperature_max = np.maximum(
+                    profile_temperature_max,
+                    outdoor_temp.max(axis=1),
+                )
 
-                if hp_layout is not None:
-                    outdoor_temp = self._signal_data["heat_pump"]["outdoor_temp"][
-                        :, start:end
-                    ]
-                    assert hp_source_min is not None
-                    assert hp_source_max is not None
-                    hp_source_min = np.minimum(
-                        hp_source_min,
-                        outdoor_temp.min(axis=1),
-                    )
-                    hp_source_max = np.maximum(
-                        hp_source_max,
-                        outdoor_temp.max(axis=1),
-                    )
+        if heat_pump_layout is not None:
+            assert profile_temperature_min is not None
+            assert profile_temperature_max is not None
+            outdoor_min = profile_temperature_min[heat_pump_layout["source_indices"]]
+            outdoor_max = profile_temperature_max[heat_pump_layout["source_indices"]]
 
-            if hp_layout is not None:
-                assert hp_source_min is not None
-                assert hp_source_max is not None
-                outdoor_min = hp_source_min[hp_layout["source_indices"]]
-                outdoor_max = hp_source_max[hp_layout["source_indices"]]
-
-            stats_by_split[split] = {
-                "import_price_min": jnp.asarray(import_min, dtype=jnp.float32),
-                "import_price_max": jnp.asarray(import_max, dtype=jnp.float32),
-                "export_price_min": jnp.asarray(export_min, dtype=jnp.float32),
-                "export_price_max": jnp.asarray(export_max, dtype=jnp.float32),
-                "net_demand_min": jnp.asarray(net_min, dtype=jnp.float32),
-                "net_demand_max": jnp.asarray(net_max, dtype=jnp.float32),
-                "outdoor_temp_min": jnp.asarray(outdoor_min, dtype=jnp.float32),
-                "outdoor_temp_max": jnp.asarray(outdoor_max, dtype=jnp.float32),
-            }
-        return stats_by_split
+        training_statistics = {
+            "import_price_min": jnp.asarray(import_min, dtype=jnp.float32),
+            "import_price_max": jnp.asarray(import_max, dtype=jnp.float32),
+            "export_price_min": jnp.asarray(export_min, dtype=jnp.float32),
+            "export_price_max": jnp.asarray(export_max, dtype=jnp.float32),
+            "net_demand_min": jnp.asarray(net_min, dtype=jnp.float32),
+            "net_demand_max": jnp.asarray(net_max, dtype=jnp.float32),
+            "outdoor_temp_min": jnp.asarray(outdoor_min, dtype=jnp.float32),
+            "outdoor_temp_max": jnp.asarray(outdoor_max, dtype=jnp.float32),
+        }
+        return {"train": training_statistics}
 
     def get_normalization_stats(
         self,
