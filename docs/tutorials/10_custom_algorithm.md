@@ -293,7 +293,7 @@ separate budgets rather than quantities that should be set equal.
 The common runner needs one explicit module-level definition:
 
 ```python
-MADDPG_DEFINITION = AlgorithmDefinition(
+MADDPG = AlgorithmDefinition(
     name="tutorial_maddpg",
     config_class=TrainingConfig,
     build_learner=build_learner,
@@ -323,14 +323,14 @@ Read that file in mathematical order:
 2. `ReplayState`, `Transition`, and rollout collection;
 3. `_critic_loss` and `_actor_loss`;
 4. `_optimise_replay`, `_soft_update`, and `_update`;
-5. policy export/loading and `MADDPG_DEFINITION`.
+5. policy export/loading and `MADDPG`.
 
 ## 9. Create the experiment config
 
 Download {download}`maddpg_experiment.py <examples/maddpg_experiment.py>` and
 save it as `projects/maddpg/experiment.py`.
 
-The downloaded config imports `MADDPG_DEFINITION` and assigns it directly as
+The downloaded config imports `MADDPG` and assigns it directly as
 `algorithm`. Its stable artifact name is `tutorial_maddpg`. It also contains
 the complete three-home fleet, data assignment, 500-update training protocol,
 and validation settings described above.

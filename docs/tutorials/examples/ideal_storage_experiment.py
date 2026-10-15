@@ -1,11 +1,11 @@
 """Four-step CPU authoring smoke, not a trained storage-control baseline."""
 
 from ideal_storage import StorageHEMS
-from sageflex.algorithms.ippo import IPPO_DEFINITION
+from sageflex.algorithms.ippo import IPPO
 
 config = dict(
     data_path="ideal-storage",
-    algorithm=IPPO_DEFINITION,
+    algorithm=IPPO,
     environment=StorageHEMS,
     network_name="hems",
     action_type="continuous",

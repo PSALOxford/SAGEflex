@@ -1,13 +1,13 @@
 """Complete 500-update primal-dual IPPO experiment for HEMS."""
 
-from sageflex.algorithms.ippo import PRDL_IPPO_DEFINITION
+from sageflex.algorithms.ippo import PRDL_IPPO
 from ippo_500 import config as ippo_config
 
 
 config = {
     **ippo_config,
     "data_path": "hems",
-    "algorithm": PRDL_IPPO_DEFINITION,
+    "algorithm": PRDL_IPPO,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {
         # Required: create and verify this package before training.

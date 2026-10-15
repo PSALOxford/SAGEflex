@@ -6,6 +6,32 @@ the same runner, chronological profile splits, environment interface, policy
 artifact, evaluator, and dispatch path. The implementations and configuration
 dataclasses remain **provisional research interfaces** before SAGEflex 1.0.
 
+## Select an algorithm
+
+Import the algorithm object directly. It is an `AlgorithmDefinition` instance,
+not a learner class; do not call it.
+
+```python
+from sageflex.algorithms.ippo import IPPO
+
+config = dict(algorithm=IPPO)
+```
+
+This fragment selects the algorithm; use a maintained `conf/` file for a
+complete experiment configuration.
+
+| Module | Fixed penalties | Primal-dual |
+| --- | --- | --- |
+| `sageflex.algorithms.ippo` | `IPPO` | `PRDL_IPPO` |
+| `sageflex.algorithms.mappo` | `MAPPO` | `PRDL_MAPPO` |
+| `sageflex.algorithms.qmix` | `QMIX` | `PRDL_QMIX` |
+| `sageflex.algorithms.gradma` | `GRADMA` | `PRDL_GRADMA` |
+| `sageflex.algorithms.gradmap` | `GRADMAP` | `PRDL_GRADMAP` |
+
+Project-local algorithms follow the same convention, for example
+`from maddpg import MADDPG`. The object type and extension contract remain
+`AlgorithmDefinition`; see {doc}`../custom-algorithm`.
+
 | Name | Actions | Learning signal | Constraint method |
 | --- | --- | --- | --- |
 | `ippo` | continuous or discrete | clipped policy gradient, local critic | fixed penalties |

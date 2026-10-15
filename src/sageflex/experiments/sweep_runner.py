@@ -665,7 +665,7 @@ def _write_generated_config(
             "",
         )
     )
-    payload = "\n".join(lines)
+    config_text = "\n".join(lines)
     _prepare_generated_config_directory(config_directory)
     local_sources = _capture_config_local_modules(
         base_config_path,
@@ -678,10 +678,10 @@ def _write_generated_config(
             f"Generated config path cannot be a symbolic link: {config_path}"
         )
     if config_path.exists():
-        if config_path.read_text(encoding="utf-8") != payload:
+        if config_path.read_text(encoding="utf-8") != config_text:
             raise ValueError(f"Generated child config changed: {config_path}")
         return config_path
-    _atomic_write_text(config_path, payload)
+    _atomic_write_text(config_path, config_text)
     return config_path
 
 
@@ -690,7 +690,7 @@ def _write_generated_local_sources(
     local_sources: Mapping[str, bytes],
 ) -> None:
     """Publish the config-local imports needed by generated sweep configs."""
-    for relative_path, payload in sorted(local_sources.items()):
+    for relative_path, source_bytes in sorted(local_sources.items()):
         relative = PurePosixPath(relative_path)
         if (
             relative.is_absolute()
@@ -727,12 +727,12 @@ def _write_generated_local_sources(
                 raise ValueError(
                     f"Generated config-local source is not a file: {destination}"
                 )
-            if destination.read_bytes() != payload:
+            if destination.read_bytes() != source_bytes:
                 raise ValueError(
                     f"Generated config-local source changed: {destination}"
                 )
             continue
-        _atomic_write_bytes(destination, payload)
+        _atomic_write_bytes(destination, source_bytes)
 
 
 def _prepare_generated_config_directory(config_directory: Path) -> None:

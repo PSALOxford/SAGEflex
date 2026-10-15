@@ -310,7 +310,7 @@ def _initial_agent_parameters(
     group: QMixExecutionGroup,
     key: jax.Array,
 ) -> Any:
-    keys = jax.random.split(key, group.num_parameters)
+    keys = jax.random.split(key, group.num_parameter_sets)
     dummy = jnp.zeros((group.observation_dim,), dtype=jnp.float32)
     return jax.vmap(network.init, in_axes=(0, None))(keys, dummy)
 
@@ -319,15 +319,15 @@ def _apply_agent_network(
     network: AgentQNetwork,
     parameters: Any,
     observations: jax.Array,
-    parameter_indices: tuple[int, ...],
+    parameter_set_indices: tuple[int, ...],
 ) -> jax.Array:
     """Return ``(A_group, ..., J_group)`` local Q values."""
     # Shared occurrences contribute through the exact chain-rule gradient of
     # the single team Bellman loss; unlike PPO, there are no per-agent losses.
-    if len(parameter_indices) > 1 and len(set(parameter_indices)) == 1:
+    if len(parameter_set_indices) > 1 and len(set(parameter_set_indices)) == 1:
         shared = jax.tree.map(lambda value: value[0], parameters)
         return network.apply(shared, observations)
-    indices = jnp.asarray(parameter_indices, dtype=jnp.int32)
+    indices = jnp.asarray(parameter_set_indices, dtype=jnp.int32)
     # Flax restores NumPy leaves; keep indexing JAX-native when JIT captures them.
     by_agent = jax.tree.map(lambda value: jnp.asarray(value)[indices], parameters)
     return jax.vmap(network.apply)(by_agent, observations)
@@ -796,7 +796,7 @@ class QMixLearner:
                 network,
                 agent_parameters[group.key],
                 observations[group.key],
-                group.parameter_indices,
+                group.parameter_set_indices,
             )
             for group, network in zip(
                 self.execution_groups,
@@ -1365,7 +1365,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
                 network,
                 self.parameters[group.key],
                 observations[group.key],
-                group.parameter_indices,
+                group.parameter_set_indices,
             )
             for group, network in zip(
                 self.execution_groups,
@@ -1502,7 +1502,7 @@ def _validate_probability(value: Any, name: str) -> None:
         raise ValueError(f"{name} must be a finite number in [0, 1].")
 
 
-QMIX_DEFINITION = AlgorithmDefinition(
+QMIX = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
     build_learner=_build_learner,
@@ -1512,7 +1512,7 @@ QMIX_DEFINITION = AlgorithmDefinition(
     metrics_to_track=QMIX_METRICS_TO_TRACK,
 )
 
-PRDL_QMIX_DEFINITION = AlgorithmDefinition(
+PRDL_QMIX = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
     build_learner=_build_learner,

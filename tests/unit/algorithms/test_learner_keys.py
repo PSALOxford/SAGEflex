@@ -15,12 +15,12 @@ from envs.test_distnet_env import _provider_for
 @pytest.mark.parametrize(
     ("module", "definition", "implementation"),
     (
-        (ippo, ippo.IPPO_DEFINITION, "threefry2x32"),
-        (mappo, mappo.MAPPO_DEFINITION, "threefry2x32"),
-        (qmix, qmix.QMIX_DEFINITION, "threefry2x32"),
-        (gradma, gradma.GRADMA_DEFINITION, "threefry2x32"),
-        (gradmap, gradmap.GRADMAP_DEFINITION, "threefry2x32"),
-        (gradmap, gradmap.GRADMAP_DEFINITION, "rbg"),
+        (ippo, ippo.IPPO, "threefry2x32"),
+        (mappo, mappo.MAPPO, "threefry2x32"),
+        (qmix, qmix.QMIX, "threefry2x32"),
+        (gradma, gradma.GRADMA, "threefry2x32"),
+        (gradmap, gradmap.GRADMAP, "threefry2x32"),
+        (gradmap, gradmap.GRADMAP, "rbg"),
     ),
     ids=("ippo", "mappo", "qmix", "gradma", "gradmap", "gradmap-rbg"),
 )

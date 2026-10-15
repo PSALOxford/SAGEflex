@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from sageflex.algorithms.qmix import (
-    QMIX_DEFINITION,
+    QMIX,
     QMixer,
     TrainingConfig,
     _decode_joint_action,
@@ -55,7 +55,7 @@ def test_qmix_replay_respects_the_last_available_transition(rollout_steps) -> No
         episode_provider=provider,
     )
     config = TrainingConfig(
-        algorithm=QMIX_DEFINITION, environment=HEMS, action_type="discrete",
+        algorithm=QMIX, environment=HEMS, action_type="discrete",
         agent_configs=agents, num_parallel_envs=2, hours=2, dt=0.5,
         steps_per_environment_per_update=rollout_steps, training_updates=1,
         hidden_dim=4, mixer_embedding_dim=4, mixer_hypernet_hidden_dim=4,
@@ -65,7 +65,7 @@ def test_qmix_replay_respects_the_last_available_transition(rollout_steps) -> No
     episode_batch = next(provider)
     replay_snapshots = []
     for n_step in (1, 3):
-        learner = QMIX_DEFINITION.build_learner(replace(config, n_step=n_step), env)
+        learner = QMIX.build_learner(replace(config, n_step=n_step), env)
         initial_state = learner.initialize(jax.random.key(7))
         updated_state, metrics = learner.update(initial_state, episode_batch)
         assert np.all(np.isfinite(metrics.metric_values))

@@ -13,7 +13,7 @@ import numpy as np
 from ..device_catalog import DeviceSpec
 
 
-def _canonical_indices(
+def _build_int32_index_arrays(
     values: Sequence[int] | chex.Array,
     name: str,
 ) -> tuple[jnp.ndarray, np.ndarray]:
@@ -66,7 +66,7 @@ class AgentDeviceMapping:
             raise ValueError("agent_names must be a non-empty tuple of unique strings.")
 
         num_agents = len(self.agent_names)
-        device_to_agent, device_to_agent_np = _canonical_indices(
+        device_to_agent, device_to_agent_np = _build_int32_index_arrays(
             self.device_to_agent,
             "device_to_agent",
         )
@@ -78,7 +78,7 @@ class AgentDeviceMapping:
         ):
             raise ValueError("device_to_agent contains an invalid agent index.")
 
-        controllable_indices, controllable_indices_np = _canonical_indices(
+        controllable_indices, controllable_indices_np = _build_int32_index_arrays(
             self.controllable_device_indices,
             "controllable_device_indices",
         )
@@ -198,7 +198,7 @@ class AgentDeviceMapping:
         values: chex.Array,
     ) -> dict[str, jnp.ndarray]:
         """Split float32 ``(A, *F)`` rows into the static agent-key order."""
-        array = self._require_float32_leading(
+        array = self._validate_float32_batch_array(
             values,
             "values",
             self.num_agents,
@@ -215,12 +215,12 @@ class AgentDeviceMapping:
         device_indices: chex.Array | None = None,
     ) -> jnp.ndarray:
         """Gather float32 ``(A, *F)`` values into all or selected device rows."""
-        array = self._require_float32_leading(
+        array = self._validate_float32_batch_array(
             values,
             "values",
             self.num_agents,
         )
-        owners, _ = self._selected_owners(device_indices)
+        owners, _ = self._selected_device_agent_indices(device_indices)
         return array[owners]
 
     def sum_device_values_to_agents(
@@ -230,13 +230,13 @@ class AgentDeviceMapping:
         device_indices: chex.Array | None = None,
     ) -> jnp.ndarray:
         """Scatter-sum float32 device rows into owner-agent rows."""
-        owners, num_rows = self._selected_owners(device_indices)
-        array = self._require_float32_leading(values, "values", num_rows)
+        owners, num_rows = self._selected_device_agent_indices(device_indices)
+        array = self._validate_float32_batch_array(values, "values", num_rows)
         output_shape = (self.num_agents, *array.shape[1:])
         return jnp.zeros(output_shape, dtype=jnp.float32).at[owners].add(array)
 
     @staticmethod
-    def _require_float32_leading(
+    def _validate_float32_batch_array(
         values: chex.Array,
         name: str,
         leading_size: int,
@@ -255,7 +255,7 @@ class AgentDeviceMapping:
             )
         return jnp.asarray(values)
 
-    def _selected_owners(
+    def _selected_device_agent_indices(
         self,
         device_indices: chex.Array | None,
     ) -> tuple[jnp.ndarray, int]:

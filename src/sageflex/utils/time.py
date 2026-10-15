@@ -18,12 +18,12 @@ def resolve_regular_horizon(
         if isinstance(value, bool) or not isinstance(value, Real):
             raise TypeError(f"{name} must be a finite positive real scalar.")
         scalar = float(value)
-        runtime = np.float32(scalar)
+        float32_value = np.float32(scalar)
         if (
             not math.isfinite(scalar)
             or scalar <= 0.0
-            or not np.isfinite(runtime)
-            or runtime <= 0.0
+            or not np.isfinite(float32_value)
+            or float32_value <= 0.0
         ):
             raise ValueError(f"{name} must remain finite and positive in float32.")
         validated.append(scalar)

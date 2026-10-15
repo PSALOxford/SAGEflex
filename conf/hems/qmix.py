@@ -1,6 +1,6 @@
 """Complete 1000-update feed-forward QMIX experiment for discrete HEMS."""
 
-from sageflex.algorithms.qmix import QMIX_DEFINITION
+from sageflex.algorithms.qmix import QMIX
 from sageflex.envs import HEMS
 
 from ippo import config as hems_reference
@@ -9,7 +9,7 @@ from ippo import config as hems_reference
 config = dict(
     # Experiment and data ---------------------------------------------------
     data_path="hems",
-    algorithm=QMIX_DEFINITION,
+    algorithm=QMIX,
     environment=HEMS,
     network_name="hems",
     action_type="discrete",

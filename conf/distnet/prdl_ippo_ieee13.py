@@ -1,12 +1,12 @@
 """Primal-dual IPPO baseline for the shared 10-agent IEEE-13 comparison."""
 
-from sageflex.algorithms.ippo import PRDL_IPPO_DEFINITION
+from sageflex.algorithms.ippo import PRDL_IPPO
 from prdl_gradmap_ieee13 import _comparison_config
 
 
 config = {
     **_comparison_config(),
-    "algorithm": PRDL_IPPO_DEFINITION,
+    "algorithm": PRDL_IPPO,
     "learning_rate": 5e-4,
     "dual_updates": 40,
     "policy_updates_per_dual_update": 30,

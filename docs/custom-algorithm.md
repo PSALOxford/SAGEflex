@@ -336,7 +336,7 @@ def _decode_policy_config(type_name, fields) -> MyPolicyConfig:
     return MyPolicyConfig(**fields)
 
 
-MY_ALGORITHM_DEFINITION = AlgorithmDefinition(
+MY_ALGORITHM = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
     build_learner=_build_learner,
@@ -361,7 +361,7 @@ ordinary Python config:
 
 ```python
 # projects/my_study/experiment.py
-from my_algorithm import MY_ALGORITHM_DEFINITION
+from my_algorithm import MY_ALGORITHM
 ```
 
 The config loader reads `config["algorithm"].config_class`; training calls its
@@ -389,12 +389,12 @@ Create a normal Python config. The exact `algorithm` value selects the definitio
 
 ```python
 # projects/my_study/experiment.py
-from my_algorithm import MY_ALGORITHM_DEFINITION
+from my_algorithm import MY_ALGORITHM
 from sageflex.envs import HEMS
 
 config = dict(
     data_path="hems",
-    algorithm=MY_ALGORITHM_DEFINITION,
+    algorithm=MY_ALGORITHM,
     environment=HEMS,
     network_name="hems",
     action_type="continuous",
@@ -460,7 +460,7 @@ sageflex evaluate runs/<run>
 The shared runner creates the compact provider, passes one explicit
 `EpisodeBatch` to each learner update, atomically checkpoints the complete
 learner state, selects only from validation metrics, and later loads the
-inference parameters through `MY_ALGORITHM_DEFINITION.load_policy`. Evaluation never
+inference parameters through `MY_ALGORITHM.load_policy`. Evaluation never
 reconstructs `MyLearner` or its optimizer.
 
 The run bundle records the exact algorithm name, environment and array shapes,
@@ -479,7 +479,7 @@ do not rely on the original `__file__` parent-directory layout.
 
 Place tests under `tests/unit/algorithms/`. A useful minimum is:
 
-1. config loading resolves `MY_ALGORITHM_DEFINITION` and creates
+1. config loading resolves `MY_ALGORITHM` and creates
    `TrainingConfig`;
 2. the algorithm's local checks report incompatible observation/action shapes
    before JIT;
@@ -492,7 +492,7 @@ Place tests under `tests/unit/algorithms/`. A useful minimum is:
 An artifact round-trip test should exercise the public boundary:
 
 ```python
-definition = MY_ALGORITHM_DEFINITION
+definition = MY_ALGORITHM
 learner = definition.build_learner(config, env)
 metadata = build_environment_metadata(env)
 state = learner.initialize(jax.random.PRNGKey(0))

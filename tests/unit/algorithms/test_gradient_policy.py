@@ -10,14 +10,14 @@ import pytest
 
 from sageflex.algorithms.api import build_environment_metadata
 from sageflex.algorithms.gradma import (
-    GRADMA_DEFINITION,
-    PRDL_GRADMA_DEFINITION,
+    GRADMA,
+    PRDL_GRADMA,
     PrimalDualTrainingConfig as PrimalDualGradMAConfig,
     TrainingConfig as GradMAConfig,
 )
 from sageflex.algorithms.gradmap import (
-    GRADMAP_DEFINITION,
-    PRDL_GRADMAP_DEFINITION,
+    GRADMAP,
+    PRDL_GRADMAP,
     PrimalDualTrainingConfig as PrimalDualGradMAPConfig,
     TrainingConfig as GradMAPConfig,
 )
@@ -63,10 +63,10 @@ def _agent_configs() -> list[dict]:
 @pytest.mark.parametrize(
     ("algorithm_definition", "config_factory"),
     (
-        (GRADMA_DEFINITION, GradMAConfig),
-        (PRDL_GRADMA_DEFINITION, PrimalDualGradMAConfig),
-        (GRADMAP_DEFINITION, GradMAPConfig),
-        (PRDL_GRADMAP_DEFINITION, PrimalDualGradMAPConfig),
+        (GRADMA, GradMAConfig),
+        (PRDL_GRADMA, PrimalDualGradMAConfig),
+        (GRADMAP, GradMAPConfig),
+        (PRDL_GRADMAP, PrimalDualGradMAPConfig),
     ),
 )
 def test_gradient_policy_updates_and_reloads_on_distnet(
@@ -160,7 +160,7 @@ def test_gradient_policy_updates_and_reloads_on_distnet(
 
 @pytest.mark.parametrize(
     ("algorithm_definition", "config_factory"),
-    ((GRADMA_DEFINITION, GradMAConfig), (GRADMAP_DEFINITION, GradMAPConfig)),
+    ((GRADMA, GradMAConfig), (GRADMAP, GradMAPConfig)),
 )
 def test_gradient_policy_excludes_forward_power_flow_failures(
     algorithm_definition, config_factory,
@@ -255,7 +255,7 @@ def test_gradma_reads_solver_status_without_a_named_voltage_constraint() -> None
         episode_provider=provider,
     )
     config = GradMAConfig(
-        algorithm=GRADMA_DEFINITION,
+        algorithm=GRADMA,
         environment=HEMS,
         network_name="hems",
         action_type="continuous",
@@ -268,7 +268,7 @@ def test_gradma_reads_solver_status_without_a_named_voltage_constraint() -> None
         agent_configs=agent_configs,
         profile_assignments={},
     )
-    learner = GRADMA_DEFINITION.build_learner(config, environment)
+    learner = GRADMA.build_learner(config, environment)
     learner_state = learner.initialize(jax.random.PRNGKey(0))
     _, metrics = learner.update(learner_state, next(provider))
     metrics_by_name = dict(
@@ -295,7 +295,7 @@ class _EarlyTerminatingHEMS(HEMS):
 
 @pytest.mark.parametrize(
     ("algorithm_definition", "config_factory"),
-    ((GRADMA_DEFINITION, GradMAConfig), (GRADMAP_DEFINITION, GradMAPConfig)),
+    ((GRADMA, GradMAConfig), (GRADMAP, GradMAPConfig)),
 )
 def test_gradient_policy_masks_completed_episodes(
     algorithm_definition, config_factory,
@@ -322,7 +322,7 @@ def test_gradient_policy_masks_completed_episodes(
     )
     options = (
         {"proximal_updates": 2}
-        if algorithm_definition is GRADMAP_DEFINITION
+        if algorithm_definition is GRADMAP
         else {}
     )
     config = config_factory(

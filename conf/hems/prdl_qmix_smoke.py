@@ -1,13 +1,13 @@
 """One-update primal-dual QMIX/HEMS smoke experiment."""
 
-from sageflex.algorithms.qmix import PRDL_QMIX_DEFINITION
+from sageflex.algorithms.qmix import PRDL_QMIX
 from qmix_smoke import config as qmix_config
 
 
 config = {
     **qmix_config,
     "data_path": "hems",
-    "algorithm": PRDL_QMIX_DEFINITION,
+    "algorithm": PRDL_QMIX,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {
         # Required: create and verify this package before training.

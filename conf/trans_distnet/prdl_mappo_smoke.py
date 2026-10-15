@@ -1,6 +1,6 @@
 """Minimal TransDistNet prdl-mappo smoke config."""
 
-from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
+from sageflex.algorithms.mappo import PRDL_MAPPO
 from sageflex.envs import TransDistNetEnv
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
@@ -22,7 +22,7 @@ dual_learning_rates = {
 
 config = dict(
     data_path="trans_distnet",
-    algorithm=PRDL_MAPPO_DEFINITION,
+    algorithm=PRDL_MAPPO,
     critic_input_mode="global_state_plus_local",
     feasibility_tolerance=1e-3,
     environment=TransDistNetEnv,

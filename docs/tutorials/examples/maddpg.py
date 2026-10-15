@@ -1008,7 +1008,7 @@ def decode_policy_config(type_name: str, fields: dict[str, Any]) -> PolicyConfig
     return PolicyConfig(**fields)
 
 
-MADDPG_DEFINITION = AlgorithmDefinition(
+MADDPG = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
     build_learner=build_learner,

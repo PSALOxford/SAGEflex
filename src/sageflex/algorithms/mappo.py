@@ -490,7 +490,7 @@ def _initial_parameters(
     dummy_critic_observation = jnp.zeros(
         (critic_input_dim,), dtype=jnp.float32
     )
-    parameter_keys = jax.random.split(key, group.num_parameters)
+    parameter_keys = jax.random.split(key, group.num_parameter_sets)
     return jax.vmap(network.init, in_axes=(0, None, None))(
         parameter_keys,
         dummy_observation,
@@ -503,10 +503,10 @@ def _apply_policy(
     parameters: Any,
     observations: jax.Array,
     critic_observations: jax.Array,
-    parameter_indices: tuple[int, ...],
+    parameter_set_indices: tuple[int, ...],
 ) -> tuple[jax.Array, ...]:
     """Apply shared or independent parameters to one exact-shape agent batch."""
-    if len(parameter_indices) > 1 and len(set(parameter_indices)) == 1:
+    if len(parameter_set_indices) > 1 and len(set(parameter_set_indices)) == 1:
         shared_parameters = jax.tree.map(lambda value: value[0], parameters)
         outputs = network.apply(
             shared_parameters,
@@ -522,7 +522,7 @@ def _apply_policy(
             return action_mean, values, log_std
         return outputs
 
-    indices = jnp.asarray(parameter_indices, dtype=jnp.int32)
+    indices = jnp.asarray(parameter_set_indices, dtype=jnp.int32)
     # Flax restores NumPy leaves; keep indexing JAX-native when JIT captures them.
     parameters_by_agent = jax.tree.map(
         lambda value: jnp.asarray(value)[indices],
@@ -794,7 +794,7 @@ class MAPPOLearner:
                     params[group.key],
                     policy_obs[group.key],
                     policy_critic_obs[group.key],
-                    group.parameter_indices,
+                    group.parameter_set_indices,
                 )
                 for group, network in zip(
                     self.execution_groups,
@@ -1051,7 +1051,7 @@ class MAPPOLearner:
                     params[group.key],
                     final_policy_obs[group.key],
                     final_critic_obs[group.key],
-                    group.parameter_indices,
+                    group.parameter_set_indices,
                 )[1],
                 final_rollout_state.active,
                 env_axis=1,
@@ -1226,7 +1226,7 @@ class MAPPOLearner:
             self.networks,
             strict=True,
         ):
-            indices = jnp.asarray(group.parameter_indices, dtype=jnp.int32)
+            indices = jnp.asarray(group.parameter_set_indices, dtype=jnp.int32)
             parameters_by_agent = jax.tree.map(
                 lambda value: value[indices],
                 params[group.key],
@@ -1248,13 +1248,13 @@ class MAPPOLearner:
                 targets[group.key],
             )
             parameter_counts = tuple(
-                group.parameter_indices.count(parameter_index)
-                for parameter_index in range(group.num_parameters)
+                group.parameter_set_indices.count(parameter_set_index)
+                for parameter_set_index in range(group.num_parameter_sets)
             )
             gradient_weights = jnp.asarray(
                 tuple(
-                    1.0 / parameter_counts[parameter_index]
-                    for parameter_index in group.parameter_indices
+                    1.0 / parameter_counts[parameter_set_index]
+                    for parameter_set_index in group.parameter_set_indices
                 ),
                 dtype=jnp.float32,
             )
@@ -1620,7 +1620,7 @@ class MAPPOInferencePolicy:
                 self.parameters[group.key],
                 observations[group.key],
                 critic_observations[group.key],
-                group.parameter_indices,
+                group.parameter_set_indices,
             )
             for group, network in zip(
                 self.execution_groups,
@@ -1800,7 +1800,7 @@ def _load_primal_dual_policy(
     )
 
 
-MAPPO_DEFINITION = AlgorithmDefinition(
+MAPPO = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
     build_learner=_build_learner,
@@ -1810,7 +1810,7 @@ MAPPO_DEFINITION = AlgorithmDefinition(
     metrics_to_track=MAPPO_METRICS_TO_TRACK,
 )
 
-PRDL_MAPPO_DEFINITION = AlgorithmDefinition(
+PRDL_MAPPO = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
     build_learner=_build_learner,

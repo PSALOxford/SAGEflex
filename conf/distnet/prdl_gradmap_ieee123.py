@@ -1,6 +1,6 @@
 """Standalone-comparable IEEE-123 Primal-Dual GradMAP experiment."""
 
-from sageflex.algorithms.gradmap import PRDL_GRADMAP_DEFINITION
+from sageflex.algorithms.gradmap import PRDL_GRADMAP
 import numpy as np
 
 from sageflex.envs import DistNetEnv
@@ -175,7 +175,7 @@ def _standalone_comparison_config() -> dict:
 
 config = {
     **_standalone_comparison_config(),
-    "algorithm": PRDL_GRADMAP_DEFINITION,
+    "algorithm": PRDL_GRADMAP,
     "learning_rate": 5e-4,
     "entropy_coefficient": 0.01,
     "initial_log_std": -2.0,

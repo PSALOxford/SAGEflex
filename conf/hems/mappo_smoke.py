@@ -1,13 +1,13 @@
 """Minimal MAPPO smoke config for the grouped-agent HEMS environment."""
 
-from sageflex.algorithms.mappo import MAPPO_DEFINITION
+from sageflex.algorithms.mappo import MAPPO
 from ippo_smoke import config as ippo_config
 
 
 config = {
     **ippo_config,
     "data_path": "hems",
-    "algorithm": MAPPO_DEFINITION,
+    "algorithm": MAPPO,
     "profile_assignments": {
         # Required: create and verify this package before training.
         "assignment": {

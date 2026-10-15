@@ -1,12 +1,12 @@
 """Minimal primal-dual IPPO smoke config for initialized HEMS data."""
 
-from sageflex.algorithms.ippo import PRDL_IPPO_DEFINITION
+from sageflex.algorithms.ippo import PRDL_IPPO
 from sageflex.envs import HEMS
 
 
 config = dict(
     data_path="hems",
-    algorithm=PRDL_IPPO_DEFINITION,
+    algorithm=PRDL_IPPO,
     feasibility_tolerance=1e-3,
     environment=HEMS,
     network_name="hems",

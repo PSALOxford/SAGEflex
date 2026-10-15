@@ -4,7 +4,7 @@ Requires Linux, a compatible NVIDIA GPU and the cuda13-spineax extra.
 This is a soft-penalty experiment, not a guarantee of constraint satisfaction.
 """
 
-from sageflex.algorithms.gradmap import GRADMAP_DEFINITION
+from sageflex.algorithms.gradmap import GRADMAP
 from sageflex.envs import TransDistNetEnv
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
@@ -14,7 +14,7 @@ config = dict(
     # A verified package below data/. Prepare it with init-data --config.
     # The full comparison uses 365 daily episodes at 15-minute resolution.
     data_path="trans_distnet",
-    algorithm=GRADMAP_DEFINITION,
+    algorithm=GRADMAP,
     environment=TransDistNetEnv,
     network_name="ieee13",
     seed=42,

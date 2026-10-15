@@ -18,8 +18,8 @@ class ExecutionGroup:
     key: str
     agent_names: tuple[str, ...]
     agent_indices: tuple[int, ...]
-    parameter_indices: tuple[int, ...]
-    num_parameters: int
+    parameter_set_indices: tuple[int, ...]
+    num_parameter_sets: int
     observation_dim: int
     action_dim: int
     action_cardinalities: tuple[int, ...]
@@ -113,7 +113,7 @@ def build_execution_groups(
     groups: list[ExecutionGroup] = []
     for group_number, indices in enumerate(grouped_indices):
         parameter_keys: list[tuple[str, str]] = []
-        parameter_indices: list[int] = []
+        parameter_set_indices: list[int] = []
         for agent_index in indices:
             agent_name = metadata.agent_names[agent_index]
             label = labels[agent_index]
@@ -124,7 +124,7 @@ def build_execution_groups(
             )
             if parameter_key not in parameter_keys:
                 parameter_keys.append(parameter_key)
-            parameter_indices.append(parameter_keys.index(parameter_key))
+            parameter_set_indices.append(parameter_keys.index(parameter_key))
 
         first_index = indices[0]
         cardinalities = metadata.action_cardinalities[first_index]
@@ -133,8 +133,8 @@ def build_execution_groups(
                 key=f"group_{group_number}",
                 agent_names=tuple(metadata.agent_names[index] for index in indices),
                 agent_indices=tuple(indices),
-                parameter_indices=tuple(parameter_indices),
-                num_parameters=len(parameter_keys),
+                parameter_set_indices=tuple(parameter_set_indices),
+                num_parameter_sets=len(parameter_keys),
                 observation_dim=metadata.observation_specs[first_index].shape[0],
                 action_dim=metadata.action_specs[first_index].shape[0],
                 action_cardinalities=cardinalities,

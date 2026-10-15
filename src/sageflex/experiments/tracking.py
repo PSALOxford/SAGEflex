@@ -126,10 +126,10 @@ class WandbExperimentTracker:
             "step": _non_negative_integer(step, "step"),
             "scalars": values,
         }
-        payload = {f"train/{name}": value for name, value in values.items()}
+        metrics = {f"train/{name}": value for name, value in values.items()}
         self._mirror(
             "log_chunk",
-            {"kind": "log", "payload": payload, "step": step},
+            {"kind": "log", "payload": metrics, "step": step},
             event,
         )
 
@@ -174,7 +174,7 @@ class WandbExperimentTracker:
             "scalars": values,
         }
         protocol = evaluation_id or "training"
-        payload = {
+        metrics = {
             f"{split}/{protocol}/{scope_name}/{name}": value
             for name, value in values.items()
         }
@@ -182,11 +182,11 @@ class WandbExperimentTracker:
         if evaluation_id is not None:
             # A held-out evaluation has a separate protocol identity. Retain
             # its checkpoint update without joining the training-curve axis.
-            payload[f"{split}/{protocol}/{scope_name}/training_step"] = float(step)
+            metrics[f"{split}/{protocol}/{scope_name}/training_step"] = float(step)
             mirror_step = None
         self._mirror(
             "log_evaluation",
-            {"kind": "log", "payload": payload, "step": mirror_step},
+            {"kind": "log", "payload": metrics, "step": mirror_step},
             event,
         )
 
@@ -718,12 +718,12 @@ def _execute_mirror_call(run: Any, call: Mapping[str, Any]) -> None:
     if call["kind"] == "finish":
         run.finish()
         return
-    payload = dict(call["payload"])
+    metrics = dict(call["payload"])
     if call["step"] is not None:
-        payload["training_step"] = call["step"]
+        metrics["training_step"] = call["step"]
     # SDK history counts log writes, not learner updates. Metadata, evaluation
     # and recovery can all write after the original update was committed.
-    run.log(payload)
+    run.log(metrics)
 
 
 def _define_training_axis(run: Any) -> None:

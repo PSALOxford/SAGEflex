@@ -763,8 +763,8 @@ class RunBundle:
                 _atomic_write(staging / "config.py", config_text.encode("utf-8"))
             if tracked_source_patch is not None:
                 _atomic_write(staging / "source.patch", tracked_source_patch)
-            for relative_path, payload in source_files.items():
-                _atomic_write(staging / relative_path, payload)
+            for relative_path, source_bytes in source_files.items():
+                _atomic_write(staging / relative_path, source_bytes)
             for directory in ("checkpoints", "policies", "figures"):
                 (staging / directory).mkdir()
             os.replace(staging, destination)
@@ -1379,9 +1379,9 @@ def _capture_callable_provenance(
                     "module path"
                 )
             else:
-                payload = config_source_path.read_bytes()
+                source_bytes = config_source_path.read_bytes()
                 relative_source = captured_path
-                captured_source = (captured_path, payload)
+                captured_source = (captured_path, source_bytes)
         else:
             try:
                 repository_relative = config_source_path.relative_to(repository_path)
@@ -1397,9 +1397,9 @@ def _capture_callable_provenance(
                     and config_directory is not None
                     and _is_relative_to(config_source_path, config_directory)
                 ):
-                    payload = config_source_path.read_bytes()
+                    source_bytes = config_source_path.read_bytes()
                     relative_source = captured_path
-                    captured_source = (captured_path, payload)
+                    captured_source = (captured_path, source_bytes)
                 else:
                     reason = "callable source is outside the recorded repository"
             else:
@@ -1418,9 +1418,9 @@ def _capture_callable_provenance(
                                 "reconstructed from local_source"
                             )
                         else:
-                            payload = config_source_path.read_bytes()
+                            source_bytes = config_source_path.read_bytes()
                             relative_source = captured_path
-                            captured_source = (captured_path, payload)
+                            captured_source = (captured_path, source_bytes)
                 elif not relative_source.startswith("sageflex/"):
                     captured_path = _captured_module_path(module, config_source_path)
                     config_directory = (
@@ -1433,9 +1433,9 @@ def _capture_callable_provenance(
                         and config_directory is not None
                         and _is_relative_to(config_source_path, config_directory)
                     ):
-                        payload = config_source_path.read_bytes()
+                        source_bytes = config_source_path.read_bytes()
                         relative_source = captured_path
-                        captured_source = (captured_path, payload)
+                        captured_source = (captured_path, source_bytes)
                     else:
                         reason = "callable source is outside the installed package"
 
@@ -1558,9 +1558,9 @@ def capture_source_provenance(
     for _, captured_source in captures:
         if captured_source is None:
             continue
-        path, payload = captured_source
-        existing = local_sources.setdefault(path, payload)
-        if existing != payload:
+        path, source_bytes = captured_source
+        existing = local_sources.setdefault(path, source_bytes)
+        if existing != source_bytes:
             raise ValueError(f"Conflicting captured source module: {path}")
     captured_files: dict[str, str] = {}
     if config_path is not None:
@@ -1569,8 +1569,8 @@ def capture_source_provenance(
         ).encode("utf-8")
         captured_files["config.py"] = hashlib.sha256(config_payload).hexdigest()
     captured_files.update(
-        (path, hashlib.sha256(payload).hexdigest())
-        for path, payload in sorted(local_sources.items())
+        (path, hashlib.sha256(source_bytes).hexdigest())
+        for path, source_bytes in sorted(local_sources.items())
     )
     reasons = tuple(
         callable_record.reason
@@ -1660,9 +1660,9 @@ def _capture_config_local_modules(
                 "Config imports a local module without a portable Python source "
                 f"path: {module_name}"
             )
-        payload = config_source_path.read_bytes()
-        previous = captured.setdefault(captured_path, payload)
-        if previous != payload:
+        source_bytes = config_source_path.read_bytes()
+        previous = captured.setdefault(captured_path, source_bytes)
+        if previous != source_bytes:
             raise ValueError(f"Conflicting local module sources: {module_name}")
 
         package = (
@@ -2104,11 +2104,11 @@ def _validate_captured_files(
         actual["config.py"] = hashlib.sha256(
             config_text.encode("utf-8")
         ).hexdigest()
-    for path, payload in local_sources.items():
+    for path, source_bytes in local_sources.items():
         _validate_captured_path(path)
-        if not isinstance(payload, bytes):
+        if not isinstance(source_bytes, bytes):
             raise TypeError(f"Captured source {path!r} must contain bytes.")
-        actual[path] = hashlib.sha256(payload).hexdigest()
+        actual[path] = hashlib.sha256(source_bytes).hexdigest()
     if actual != dict(source.captured_files):
         raise ValueError("Captured source files do not match source provenance.")
 

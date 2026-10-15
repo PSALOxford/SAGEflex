@@ -15,7 +15,7 @@ initially zero requested-SOC violations become small positive residuals.
 See docs/reproducibility/joint-constraints.md for measurements and limitations.
 """
 
-from sageflex.algorithms.gradmap import PRDL_GRADMAP_DEFINITION
+from sageflex.algorithms.gradmap import PRDL_GRADMAP
 from sageflex.envs import TransDistNetEnv
 from sageflex.envs.trans_distnet_env import DistributionFeeder, EnvironmentParameters
 
@@ -23,7 +23,7 @@ from sageflex.envs.trans_distnet_env import DistributionFeeder, EnvironmentParam
 config = dict(
     # Run init-data and verify-data first; at least 15 unique demand IDs.
     data_path="trans_distnet",
-    algorithm=PRDL_GRADMAP_DEFINITION,
+    algorithm=PRDL_GRADMAP,
     environment=TransDistNetEnv,
     network_name="ieee13",
     seed=42,

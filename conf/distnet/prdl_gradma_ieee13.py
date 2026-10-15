@@ -1,12 +1,12 @@
 """Primal-dual GradMA baseline for the IEEE-13 comparison."""
 
-from sageflex.algorithms.gradma import PRDL_GRADMA_DEFINITION
+from sageflex.algorithms.gradma import PRDL_GRADMA
 from prdl_gradmap_ieee13 import _comparison_config
 
 
 config = {
     **_comparison_config(),
-    "algorithm": PRDL_GRADMA_DEFINITION,
+    "algorithm": PRDL_GRADMA,
     "learning_rate": 2e-3,
     "entropy_coefficient": 0.01,
     "initial_log_std": -2.0,

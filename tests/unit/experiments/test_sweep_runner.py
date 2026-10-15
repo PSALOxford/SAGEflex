@@ -191,11 +191,11 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
     base_config.write_text(
         BASE_CONFIG.read_text(encoding="utf-8")
         .replace(
-            "from sageflex.algorithms.ippo import IPPO_DEFINITION",
+            "from sageflex.algorithms.ippo import IPPO",
             "from algorithm import DEFINITION",
             1,
         )
-        .replace("algorithm=IPPO_DEFINITION", "algorithm=DEFINITION", 1),
+        .replace("algorithm=IPPO", "algorithm=DEFINITION", 1),
         encoding="utf-8",
     )
 

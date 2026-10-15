@@ -1,6 +1,6 @@
 """Primal-dual MAPPO config for three heterogeneous IEEE13 agents."""
 
-from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
+from sageflex.algorithms.mappo import PRDL_MAPPO
 from sageflex.envs import DistNetEnv
 from sageflex.envs.distnet_env import EnvironmentParameters
 
@@ -9,7 +9,7 @@ enable_voltage_penalty = False
 
 config = dict(
     data_path="distnet",
-    algorithm=PRDL_MAPPO_DEFINITION,
+    algorithm=PRDL_MAPPO,
     critic_input_mode="global_state_plus_local",
     feasibility_tolerance=1e-3,
     environment=DistNetEnv,

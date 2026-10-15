@@ -106,13 +106,13 @@ truncation, discount, shape checks, and `TimeStep` construction stay in
 Python configs import the exact environment class they use:
 
 ```python
-from sageflex.algorithms.ippo import IPPO_DEFINITION
+from sageflex.algorithms.ippo import IPPO
 from sageflex.envs import HEMS
 
 
 config = dict(
     data_path="myenv",
-    algorithm=IPPO_DEFINITION,
+    algorithm=IPPO,
     environment=HEMS,
     network_name="hems",
     action_type="continuous",
@@ -221,12 +221,12 @@ class MyEnvironment(HEMS):
 ```python
 # conf/myenv/ippo.py
 from env import MyEnvironment
-from sageflex.algorithms.ippo import IPPO_DEFINITION
+from sageflex.algorithms.ippo import IPPO
 
 
 config = dict(
     environment=MyEnvironment,
-    algorithm=IPPO_DEFINITION,
+    algorithm=IPPO,
     # ordinary experiment fields...
 )
 ```

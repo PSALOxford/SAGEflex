@@ -10,7 +10,7 @@ import optax
 import pytest
 
 from sageflex.algorithms.ippo import (
-    IPPO_DEFINITION,
+    IPPO,
     IPPOExecutionGroup,
     IPPOLearner,
     IPPORolloutState,
@@ -19,7 +19,7 @@ from sageflex.algorithms.ippo import (
     _apply_policy,
 )
 from sageflex.algorithms.api import build_environment_metadata
-from sageflex.algorithms.mappo import MAPPO_DEFINITION
+from sageflex.algorithms.mappo import MAPPO
 from sageflex.algorithms.tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
@@ -194,8 +194,8 @@ def _single_agent_execution_group() -> IPPOExecutionGroup:
         key="group_0",
         agent_names=("agent",),
         agent_indices=(0,),
-        parameter_indices=(0,),
-        num_parameters=1,
+        parameter_set_indices=(0,),
+        num_parameter_sets=1,
         observation_dim=1,
         action_dim=1,
         action_cardinalities=(),
@@ -524,7 +524,7 @@ def test_ippo_discrete_sampling_stays_int32_with_x64_enabled() -> None:
 def test_ippo_policy_builds_for_grouped_hems_env(verified_profile_data: Path):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        algorithm=IPPO_DEFINITION,
+        algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -557,7 +557,7 @@ def test_ippo_policy_builds_for_grouped_hems_env(verified_profile_data: Path):
         model,
         params,
         obs_stack,
-        group.parameter_indices,
+        group.parameter_set_indices,
     )
 
     assert action_means.shape[0] == env.num_agents
@@ -602,7 +602,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
         num_parallel_envs=1,
     )
     config = TrainingConfig(
-        algorithm=IPPO_DEFINITION,
+        algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -636,10 +636,10 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
             (group.observation_dim, group.action_dim)
             for group in learner.execution_groups
         ) == ((8, 1), (16, 2))
-        assert learner.execution_groups[0].parameter_indices == (0, 0)
-        assert learner.execution_groups[0].num_parameters == 1
-        assert learner.execution_groups[1].parameter_indices == (0, 1)
-        assert learner.execution_groups[1].num_parameters == 2
+        assert learner.execution_groups[0].parameter_set_indices == (0, 0)
+        assert learner.execution_groups[0].num_parameter_sets == 1
+        assert learner.execution_groups[1].parameter_set_indices == (0, 1)
+        assert learner.execution_groups[1].num_parameter_sets == 2
 
         state = learner.initialize(jax.random.PRNGKey(17))
         state, metrics = learner.update(state, next(iter(provider)))
@@ -667,7 +667,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
         assert info.agent_diagnostics.shape == (4, 2)
 
         artifact = learner.export_policy(state, build_environment_metadata(env))
-        restored = IPPO_DEFINITION.load_policy(artifact, build_environment_metadata(env))
+        restored = IPPO.load_policy(artifact, build_environment_metadata(env))
         restored_actions, _, _ = restored.act(
             (),
             time_step,
@@ -685,7 +685,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
         provider.close()
 
 
-@pytest.mark.parametrize("definition", (IPPO_DEFINITION, MAPPO_DEFINITION), ids=("ippo", "mappo"))
+@pytest.mark.parametrize("definition", (IPPO, MAPPO), ids=("ippo", "mappo"))
 def test_ppo_inference_preserves_unsquashed_mean_commands(
     definition, verified_profile_data: Path,
 ) -> None:
@@ -754,7 +754,7 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         num_parallel_envs=1,
     )
     config = TrainingConfig(
-        algorithm=IPPO_DEFINITION,
+        algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
         action_type=action_type,
@@ -805,7 +805,7 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        algorithm=IPPO_DEFINITION,
+        algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -832,7 +832,7 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact(
             policy_config=replace(artifact.policy_config, activation="gelu"),
         )
         with pytest.raises(ValueError, match="exactly 'tanh' or 'relu'"):
-            IPPO_DEFINITION.load_policy(invalid_artifact, build_environment_metadata(env))
+            IPPO.load_policy(invalid_artifact, build_environment_metadata(env))
     finally:
         provider.close()
 
@@ -854,7 +854,7 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        algorithm=IPPO_DEFINITION,
+        algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -890,7 +890,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
 ) -> None:
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        algorithm=IPPO_DEFINITION,
+        algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -915,7 +915,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
             ),
         )
         with pytest.raises((TypeError, ValueError), match=field):
-            IPPO_DEFINITION.load_policy(invalid_artifact, metadata)
+            IPPO.load_policy(invalid_artifact, metadata)
     finally:
         provider.close()
 
@@ -923,7 +923,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
 def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        algorithm=IPPO_DEFINITION,
+        algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,
@@ -987,7 +987,7 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls(
 ):
     provider = _provider(verified_profile_data)
     config = TrainingConfig(
-        algorithm=IPPO_DEFINITION,
+        algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
         num_parallel_envs=1,

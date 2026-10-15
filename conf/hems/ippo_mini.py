@@ -1,12 +1,12 @@
 """Compact IPPO config for the grouped-agent HEMS environment."""
 
-from sageflex.algorithms.ippo import IPPO_DEFINITION
+from sageflex.algorithms.ippo import IPPO
 from sageflex.envs import HEMS
 
 
 config = dict(
     data_path="hems",
-    algorithm=IPPO_DEFINITION,
+    algorithm=IPPO,
     environment=HEMS,
     network_name="hems",
     action_type="discrete",  # 'continuous' or 'discrete'

@@ -5,7 +5,7 @@ ascent changes constraint weights, not device physics or network limits.
 No learned policy is guaranteed feasible; inspect component violations.
 """
 
-from sageflex.algorithms.gradmap import PRDL_GRADMAP_DEFINITION
+from sageflex.algorithms.gradmap import PRDL_GRADMAP
 from sageflex.envs import TransDistNetEnv
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
@@ -14,7 +14,7 @@ config = dict(
     # Required verified package below data/. The recorded study uses 365 days
     # at 15-minute resolution: 183 train, 91 validation, 91 test.
     data_path="trans_distnet",
-    algorithm=PRDL_GRADMAP_DEFINITION,
+    algorithm=PRDL_GRADMAP,
     environment=TransDistNetEnv,
     network_name="ieee13",
     seed=42,

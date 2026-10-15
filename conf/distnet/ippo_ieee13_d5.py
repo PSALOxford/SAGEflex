@@ -1,6 +1,6 @@
 """IPPO config for 5-agent discrete IEEE13 DistNet batteries."""
 
-from sageflex.algorithms.ippo import IPPO_DEFINITION
+from sageflex.algorithms.ippo import IPPO
 from sageflex.envs import DistNetEnv
 from sageflex.envs.distnet_env import EnvironmentParameters
 
@@ -18,7 +18,7 @@ config = dict(
     # Required subpath below repository data/. Examples: "distnet" or
     # "case-studies/ieee13". Absolute paths and ".." are rejected.
     data_path="distnet",
-    algorithm=IPPO_DEFINITION,
+    algorithm=IPPO,
     environment=DistNetEnv,
     network_name="ieee13",
     action_type="discrete",

@@ -5,7 +5,7 @@ and demand trajectories differ. This isolates storage/congestion coordination;
 it is not the heating-constrained case14 study. No safety guarantee is implied.
 """
 
-from sageflex.algorithms.gradmap import PRDL_GRADMAP_DEFINITION
+from sageflex.algorithms.gradmap import PRDL_GRADMAP
 from sageflex.envs import TransDistNetEnv
 from sageflex.envs.trans_distnet_env import DistributionFeeder, EnvironmentParameters
 
@@ -13,7 +13,7 @@ from sageflex.envs.trans_distnet_env import DistributionFeeder, EnvironmentParam
 config = dict(
     # Initialize/verify once; the same package can serve different feeder counts.
     data_path="trans_distnet",
-    algorithm=PRDL_GRADMAP_DEFINITION,
+    algorithm=PRDL_GRADMAP,
     environment=TransDistNetEnv,
     network_name="ieee13",
     seed=42,

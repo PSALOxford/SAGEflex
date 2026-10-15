@@ -1,13 +1,13 @@
 """Complete 500-update primal-dual MAPPO experiment for HEMS."""
 
-from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
+from sageflex.algorithms.mappo import PRDL_MAPPO
 from mappo_500 import config as mappo_config
 
 
 config = {
     **mappo_config,
     "data_path": "hems",
-    "algorithm": PRDL_MAPPO_DEFINITION,
+    "algorithm": PRDL_MAPPO,
     "feasibility_tolerance": 1e-3,
     "profile_assignments": {
         # Required: create and verify this package before training.

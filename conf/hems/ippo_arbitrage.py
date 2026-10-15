@@ -5,7 +5,7 @@ from dataclasses import replace
 from flax import struct
 import jax.numpy as jnp
 
-from sageflex.algorithms.ippo import IPPO_DEFINITION
+from sageflex.algorithms.ippo import IPPO
 from sageflex.envs import HEMS
 from sageflex.envs.device_catalog import DEVICE_SPECS
 from sageflex.envs.env_blocks import BlockBattery
@@ -31,7 +31,7 @@ class ArbitrageHEMS(HEMS):
 config = dict(
     data_path="hems",
     environment=ArbitrageHEMS,
-    algorithm=IPPO_DEFINITION,
+    algorithm=IPPO,
     network_name="hems",
     action_type="continuous",
     seed=7,

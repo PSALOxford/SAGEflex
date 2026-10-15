@@ -40,7 +40,7 @@ def _load_raw_config(config_path: str) -> dict[str, Any]:
     return raw_config
 
 
-def _populate_dataclass(
+def _build_config(
     config_class: type[ConfigT],
     raw_config: dict[str, Any],
     *,
@@ -289,7 +289,7 @@ def load_config(config_path: str | PathLike[str]) -> Any:
     config_source_path = str(Path(config_path).resolve())
     raw_config, loaded_source_hashes = _load_config_source(config_source_path)
     algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
-    return _populate_dataclass(
+    return _build_config(
         algorithm_definition.config_class,
         raw_config,
         config_source_path=config_source_path,

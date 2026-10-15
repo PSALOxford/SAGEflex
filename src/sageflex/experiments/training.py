@@ -21,7 +21,7 @@ import numpy as np
 from sageflex.algorithms.api import Learner, MetricsToTrack, TrainingResult
 from sageflex.data.providers import EpisodeBatchIterator
 from sageflex.data.profile_source import format_data_assignments
-from sageflex.utils.config_loader import _populate_dataclass, load_config
+from sageflex.utils.config_loader import _build_config, load_config
 
 from .artifacts import (
     CheckpointRecord,
@@ -126,7 +126,7 @@ def run_training(
             for field in fields(config)
             if field.init and field.name not in {"config_source_path", "_loaded_source_hashes"}
         }
-        config = _populate_dataclass(
+        config = _build_config(
             type(config), {**raw_config, **resume_options},
             config_source_path=str(config_path),
             loaded_source_hashes=config._loaded_source_hashes,

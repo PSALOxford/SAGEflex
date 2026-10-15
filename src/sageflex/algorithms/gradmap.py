@@ -262,7 +262,7 @@ def _initial_parameters(
     key: jax.Array,
 ) -> Any:
     dummy_observation = jnp.zeros((group.observation_dim,), dtype=jnp.float32)
-    parameter_keys = jax.random.split(key, group.num_parameters)
+    parameter_keys = jax.random.split(key, group.num_parameter_sets)
     return jax.vmap(network.init, in_axes=(0, None))(
         parameter_keys,
         dummy_observation,
@@ -1266,7 +1266,7 @@ def _decode_policy_config(
     return GradMAPInferenceConfig(hidden_dim, activation, initial_log_std)
 
 
-GRADMAP_DEFINITION = AlgorithmDefinition(
+GRADMAP = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
     build_learner=_build_learner,
@@ -1276,7 +1276,7 @@ GRADMAP_DEFINITION = AlgorithmDefinition(
     metrics_to_track=GRADMAP_METRICS_TO_TRACK,
 )
 
-PRDL_GRADMAP_DEFINITION = AlgorithmDefinition(
+PRDL_GRADMAP = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
     build_learner=_build_learner,

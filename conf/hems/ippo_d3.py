@@ -5,13 +5,13 @@ Compare the complete fleet and training settings before comparing results
 with ``conf/hems/ippo.py``.
 """
 
-from sageflex.algorithms.ippo import IPPO_DEFINITION
+from sageflex.algorithms.ippo import IPPO
 from sageflex.envs import HEMS
 
 
 config = dict(
     data_path="hems",
-    algorithm=IPPO_DEFINITION,
+    algorithm=IPPO,
     environment=HEMS,
     network_name="hems",
     action_type="discrete",

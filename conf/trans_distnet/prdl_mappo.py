@@ -1,6 +1,6 @@
 """Primal-dual MAPPO config for hierarchical case14 + IEEE13 TransDistNet."""
 
-from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
+from sageflex.algorithms.mappo import PRDL_MAPPO
 from sageflex.envs import TransDistNetEnv
 from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
@@ -24,7 +24,7 @@ config = dict(
     # Required subpath below repository data/. One verified package may be
     # reused by compatible transmission-distribution experiments.
     data_path="trans_distnet",
-    algorithm=PRDL_MAPPO_DEFINITION,
+    algorithm=PRDL_MAPPO,
     critic_input_mode="global_state_plus_local",
     feasibility_tolerance=1e-3,
     environment=TransDistNetEnv,

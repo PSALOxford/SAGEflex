@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 
 from sageflex.algorithms.api import Learner, MetricsToTrack, TrainingMetrics
-from sageflex.algorithms.ippo import IPPO_DEFINITION
-from sageflex.algorithms.mappo import PRDL_MAPPO_DEFINITION
+from sageflex.algorithms.ippo import IPPO
+from sageflex.algorithms.mappo import PRDL_MAPPO
 from sageflex.data.scenario import (
     EpisodeMetadata,
     EpisodeBatchWithMetadata,
@@ -415,7 +415,7 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
     }
 
     assert training._select_metrics_to_track(
-        IPPO_DEFINITION.metrics_to_track, metrics
+        IPPO.metrics_to_track, metrics
     ) == {
         "episode_return_mean": 3.0,
         "cost": 2.0,
@@ -428,7 +428,7 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "policy_std_mean": 0.8,
     }
     assert training._select_metrics_to_track(
-        PRDL_MAPPO_DEFINITION.metrics_to_track, metrics
+        PRDL_MAPPO.metrics_to_track, metrics
     ) == {
         "episode_return_mean": 3.0,
         "cost": 2.0,
