@@ -61,7 +61,7 @@ class PolicyDiagnostics:
 
 @struct.dataclass
 class TrainingMetrics:
-    """Reduced values in the learner's declared static metric order."""
+    """One update's values in static metric order; JAX transforms add axes."""
 
     metric_values: chex.Array  # float32 (M,)
 
@@ -120,6 +120,13 @@ class PolicyArtifact:
 @dataclass(frozen=True, slots=True)
 class Learner:
     """Algorithm-local functions called at explicit experiment boundaries.
+
+    ``initialize(key)`` and ``update(state, profiles)`` are pure JAX functions.
+    The runner calls updates from Python and uses ``vmap`` for parallel seeds.
+    State structure, shapes and dtypes stay fixed across updates. Store RNG keys,
+    optimizer state and any replay buffer in the state, not in mutable Python
+    attributes. Initialization
+    uses the supplied key rather than a seed captured during construction.
 
     ``build_policy`` and ``export_policy`` receive the current learner state
     without a runner-wide host copy. It may contain host arrays after checkpoint

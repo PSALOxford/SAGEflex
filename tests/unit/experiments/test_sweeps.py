@@ -572,6 +572,28 @@ def test_sweep_rejects_dataset_or_resolved_config_drift_across_seeds(
         )
 
 
+def test_candidate_selection_accepts_distinct_hardware_compilation_signatures(tmp_path):
+    spec = _grid_spec(
+        _write_config(tmp_path),
+        parameters={"algorithm.hidden_dim": Grid((8,))},
+        candidate_count=1,
+        compilation_signature=None,
+    )
+    child = _successful_child(tmp_path, [])
+
+    def run_on_distinct_hardware(config_path, overrides, seed, device):
+        return replace(
+            child(config_path, overrides, seed, device),
+            compilation_signature=f"hardware-{seed}",
+        )
+
+    output = tmp_path / "sweep"
+    selection = run_sweep(output, spec, run_child=run_on_distinct_hardware)
+    assert selection.aggregate_validation_value == 1.0
+    selected = json.loads((output / "selection.json").read_text())
+    assert selected["compilation_signatures"] == ["hardware-3", "hardware-7"]
+
+
 def test_failures_and_minimum_seed_count_control_median_selection(
     tmp_path: Path,
 ) -> None:
@@ -802,6 +824,45 @@ def test_repeated_random_candidates_share_one_gpu_child_run(tmp_path):
         assert len({record["run_directory"] for record in repeated}) == 1
     run_sweep(tmp_path / "repeated-sweep", spec, run_child=_gpu_child)
     assert _records(tmp_path / "repeated-sweep" / "child_runs.jsonl") == records
+
+
+def test_repeated_seed_groups_keep_valid_results_when_one_member_is_invalid(tmp_path):
+    spec = _grid_spec(
+        _write_config(tmp_path),
+        parameters={"algorithm.hidden_dim": Choice((8,))},
+        train_seeds=(3, 7),
+        num_parallel_seeds=2,
+        min_successful_seeds=1,
+        candidate_count=3,
+    )
+    calls = []
+
+    def run_one(*args):
+        raise AssertionError("An explicit seed batch must use the batch callback.")
+
+    def run_group(config_path, overrides, seeds, device):
+        calls.append(seeds)
+        directory = tmp_path / "shared-run"
+        directory.mkdir()  # A second execution would fail rather than hide duplication.
+        valid = ChildRunResult(
+            str(directory), 1.0, 0.0, True, RUN_IDENTITY,
+            DATASET_FINGERPRINT, CONFIG_FINGERPRINT,
+            CANDIDATE_CONFIG_FINGERPRINT, BASE_CONFIG_FINGERPRINT,
+            compilation_signature=spec.compilation_signature,
+        )
+        return (valid, replace(valid, validation_value=float("nan")))
+
+    output = tmp_path / "sweep"
+    selected = run_sweep(output, spec, run_child=run_one, run_seed_batch=run_group)
+    records = _records(output / "child_runs.jsonl")
+    assert calls == [(3, 7)]
+    assert len(records) == 6
+    assert all(record["status"] == "completed" for record in records if record["seed"] == 3)
+    assert all(record["status"] == "failed" for record in records if record["seed"] == 7)
+    assert selected.aggregate_validation_value == 1.0
+    assert run_sweep(output, spec, run_child=run_one, run_seed_batch=run_group) == selected
+    assert calls == [(3, 7)]
+    assert _records(output / "child_runs.jsonl") == records
 
 
 def test_sweep_spec_rejects_invalid_constraint_protocol(tmp_path: Path) -> None:

@@ -972,6 +972,19 @@ def test_sparse_y_rejects_unrolled_distribution_derivative() -> None:
         )
 
 
+def test_sparse_y_solver_rejects_direct_unrolled_call() -> None:
+    from sageflex.networks.Network_3ph_pf_jax import Network_3ph_jax
+
+    solver = Network_3ph_jax(power_flow="implicit_zbus")
+    _, wye_power, delta_power = solver.get_zbus_pf_inps_from_bus_df()
+    with pytest.raises(ValueError, match="implicit_zbus requires the implicit"):
+        solver.zbus_pf_jax_imp(
+            S_PQ_wye=wye_power,
+            S_PQ_del=delta_power,
+            method="unrolled",
+        )
+
+
 def test_unrolled_derivative_reports_fixed_step_failure_status() -> None:
     network = DistributionNetwork.create(
         network_name="ieee13",

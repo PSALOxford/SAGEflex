@@ -296,7 +296,7 @@ def test_injected_feeders_use_their_own_voltage_bands(
                 assert "Distribution voltage (all phases)" in axes
 
             if env is not standard:
-                with patch("sageflex.viz.rollouts.plt.show"):
+                with patch("sageflex.viz.rollout_plots.plt.show"):
                     plot_rollout(env, trace, save_path=tmp_path / "grouped-limits.png")
                 figure = plt.gcf()
                 try:

@@ -16,6 +16,7 @@ from sageflex.envs.networks.transmission_distribution import (
 )
 
 from .rollouts import RolloutTrace
+from .network_series import substation_power_series
 
 
 _MAX_INDIVIDUAL_TRACES = 8
@@ -305,9 +306,7 @@ def plot_dispatch(
         telemetry.get("distribution_power_flow_converged", network_converged),
         dtype=bool,
     )
-    # Grid exchange is measured at the distribution substations, not the
-    # transmission slack bus. Preserve it when only the transmission solve fails.
-    substation_power = np.where(distribution_converged, substation_power, np.nan)
+    substation_power = substation_power_series(telemetry)
 
     selected_agents = tuple(env.agents if agents is None else agents)
     if not selected_agents or set(selected_agents) - set(env.agents):

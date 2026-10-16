@@ -10,9 +10,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
+from sageflex.experiments import dispatch as dispatch_runner
 from sageflex.experiments.dispatch import _replayed_economic_cost
+from sageflex.experiments.evaluation import run_evaluation
 from sageflex.experiments.evaluator import evaluate_policy
 from sageflex.experiments.runtime import build_experiment
+from sageflex.experiments.training import run_training
 from sageflex.utils.config_loader import load_config
 from sageflex.viz.dispatch import plot_dispatch
 from sageflex.viz.rollouts import collect_policy_rollout, collect_rollout
@@ -81,7 +84,8 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
         "config['data_path'] = 'profiles'\n"
         "config['agent_configs'][0]['devices'].append(\n"
         "    dict(type='fixed_load', device_name='always_on', power_kW=0.5)\n"
-        ")\n",
+        ")\n"
+        f"config['runs_directory'] = {str(tmp_path / 'runs')!r}\n",
         encoding="utf-8",
     )
     config = load_config(config_path)
@@ -187,3 +191,24 @@ def test_dispatch_replays_a_later_evaluation_episode_and_plots(
 
     assert output.is_file()
     assert output.stat().st_size > 0
+
+    trained = run_training(config)
+    run_evaluation(trained.run_directory, evaluation_seeds=(19,))
+    shared_output = tmp_path / "shared-output.png"
+    later_output = tmp_path / "later-output.png"
+    with patch.object(
+        dispatch_runner, "plot_dispatch_trace", wraps=plot_dispatch,
+    ) as draw:
+        saved_paths = dispatch_runner.plot_dispatches(
+            trained.run_directory,
+            evaluation_seed=19,
+            episode_indices=(1, 0, 1),
+            output_paths=(shared_output, shared_output, later_output),
+        )
+    assert saved_paths == (shared_output, shared_output, later_output)
+    # Replay order must not change which request owns a repeated destination.
+    assert [
+        (call.args[1].episode_index, call.kwargs["save_path"])
+        for call in draw.call_args_list
+    ] == [(0, shared_output), (1, later_output)]
+    assert all(path.is_file() and path.stat().st_size > 0 for path in saved_paths)

@@ -603,79 +603,6 @@ def _implicit_y_fixed_point_core(
     )
 
 
-def _implicit_y_fixed_trace_core(
-    solve_y,
-    y_sparse,
-    Yns,
-    Ysn,
-    Yss,
-    vs_pattern,
-    line_idx_from,
-    line_idx_to,
-    line_Yseries,
-    N_iter,
-    S_PQ_wye,
-    S_PQ_del,
-):
-    """Readable fixed nonlinear trace used by direct unrolling."""
-    iteration_count = min(N_iter, 20)
-    n_buses_ns = S_PQ_wye.shape[0] // 3
-    initial_voltage = jnp.tile(vs_pattern, n_buses_ns)
-    initial_current = _calc_current_injections(
-        initial_voltage,
-        S_PQ_wye,
-        S_PQ_del,
-    )
-    slack_current = jnp.matmul(Yns, vs_pattern)
-
-    def iteration_step(carry, _):
-        previous_voltage, previous_current, _, _ = carry
-        voltage = solve_y(previous_current - slack_current)
-        current = _calc_current_injections(
-            voltage,
-            S_PQ_wye,
-            S_PQ_del,
-        )
-        voltage_change = jnp.sum(jnp.abs(voltage - previous_voltage))
-        current_change = jnp.sum(jnp.abs(current - previous_current))
-        return (voltage, current, voltage_change, current_change), None
-
-    (voltage, current, voltage_change, current_change), _ = jax.lax.scan(
-        iteration_step,
-        (
-            initial_voltage,
-            initial_current,
-            jnp.sum(jnp.abs(initial_voltage)),
-            jnp.sum(jnp.abs(initial_current)),
-        ),
-        None,
-        length=iteration_count,
-    )
-    outputs = _finalize_pf_outputs(
-        voltage,
-        Ysn,
-        Yss,
-        vs_pattern,
-        line_idx_from,
-        line_idx_to,
-        line_Yseries,
-    )
-    kcl_residual = jnp.max(
-        jnp.abs(y_sparse @ voltage + slack_current - current)
-    )
-    current_residual = jnp.maximum(current_change, kcl_residual)
-    return (
-        outputs[0],
-        voltage_change,
-        current_residual,
-        outputs[1],
-        outputs[2],
-        outputs[3],
-        outputs[4],
-        iteration_count,
-    )
-
-
 def _solve_ybus_transpose_cudss(
     apply_transpose_jacobian,
     output_cotangent,
@@ -1036,13 +963,6 @@ class Network_3ph_jax(Network_3ph):
                     self.tol_i,
                 )
             )
-            self.fast_pf_dscan = jax.jit(
-                partial(
-                    _implicit_y_fixed_trace_core,
-                    *common_y_arguments,
-                    self.N_iter,
-                )
-            )
             self.fast_pf_imp = jax.jit(
                 partial(
                     _implicit_y_vjp_core,
@@ -1189,7 +1109,11 @@ class Network_3ph_jax(Network_3ph):
             # Call the compiled implicitly differentiated function
             return self.fast_pf_imp(S_PQ_wye, S_PQ_del)
         elif method == "unrolled":
-             # Call the compiled directly unrolled function
+            if self.power_flow == "implicit_zbus":
+                raise ValueError(
+                    "implicit_zbus requires the implicit derivative; "
+                    "use explicit_zbus for an unrolled comparison."
+                )
             return self.fast_pf_dscan(S_PQ_wye, S_PQ_del)
         else:
             raise ValueError(

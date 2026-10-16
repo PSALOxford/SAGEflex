@@ -1419,7 +1419,7 @@ class MAPPOLearner:
         learner_state: MAPPOLearnerState,
         episode_batch: EpisodeBatch,
     ) -> tuple[MAPPOLearnerState, TrainingMetrics]:
-        """Run one rollout and PPO update through the sole compilation boundary."""
+        """Run one rollout and PPO update."""
         return self._compiled_update(learner_state, episode_batch)
 
     def _update(

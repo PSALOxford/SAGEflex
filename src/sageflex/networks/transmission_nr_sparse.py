@@ -591,9 +591,8 @@ class TransmissionNRSparse:
                 _make_transmission_cudss_transpose_solve(cudss)
             )
 
-            @jax.custom_vjp
             @custom_vmap
-            def direct_solve(
+            def direct_solve_primal(
                 p_inj,
                 q_inj,
                 solver_state,
@@ -610,7 +609,7 @@ class TransmissionNRSparse:
                     convergence_tolerance,
                 )
 
-            @direct_solve.def_vmap
+            @direct_solve_primal.def_vmap
             def direct_solve_batch(
                 axis_size,
                 input_batching,
@@ -657,7 +656,9 @@ class TransmissionNRSparse:
                     solver_state,
                     state_is_batched,
                 )
-                solve_outputs = self._batch_solve_direct_impl(
+                # Re-enter the batching boundary so outer seed axes join the
+                # same block system before cuDSS consumes its factor tokens.
+                solve_outputs = direct_solve_primal(
                     p_inj,
                     q_inj,
                     solver_state,
@@ -672,6 +673,8 @@ class TransmissionNRSparse:
                     jax.tree.map(lambda _: True, solve_outputs[3]),
                 )
                 return solve_outputs, output_batching
+
+            direct_solve = jax.custom_vjp(direct_solve_primal)
 
             def direct_solve_forward(
                 p_inj,

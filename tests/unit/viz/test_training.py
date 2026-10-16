@@ -304,5 +304,9 @@ def test_plot_run_costs_rejects_unbound_test_evidence(
         encoding="utf-8",
     )
 
-    with pytest.raises(ValueError, match="different selected policy artifact"):
+    message = (
+        "invalid evaluation identity" if tamper_protocol
+        else "different selected policy artifact"
+    )
+    with pytest.raises(ValueError, match=message):
         plot_run_costs(tmp_path)

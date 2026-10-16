@@ -15,6 +15,8 @@ sweep = SweepSpec(
         "algorithm.learning_rate": Grid(learning_rates),
     },
     train_seeds=training_seeds,
+    # Train two independent seeds together; the third uses its actual batch size.
+    num_parallel_seeds=1 if is_ci else 2,
     seed_aggregation="mean",
     min_successful_seeds=len(training_seeds),
     candidate_count=len(learning_rates),

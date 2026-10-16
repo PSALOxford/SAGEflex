@@ -453,15 +453,11 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             profile_requirements=profile_requirements,
             episode_length=episode_length,
         )
-        (
-            self.timeline,
-            loaded_signal_data,
-            self.profile_plan,
-            self.agent_layout,
-            self.device_layouts,
-            self.data_assignments,
-            self.num_devices,
-        ) = cached_profiles["profile_data"]
+        profile_data = cached_profiles["profile_data"]
+        self.timeline = profile_data.timeline
+        self.profile_plan = profile_data.profile_plan
+        self.data_assignments = profile_data.assignments
+        self.num_devices = profile_data.num_devices
         self.profile_cache_path = cached_profiles["path"]
         self.profile_cache_hit = cached_profiles["cache_hit"]
         self.cache_key = cached_profiles["cache_key"]
@@ -471,7 +467,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         ]
         self.dataset_manifest_step = cached_profiles["manifest_step"]
         self.interval_seconds = cached_profiles["interval_seconds"]
-        self._signal_data = loaded_signal_data
+        self._signal_data = profile_data.signals
         flat_devices = flatten_config_devices(agent_configs)
         self.agent_signature = tuple(
             agent_config["agent_name"]
@@ -772,9 +768,6 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         snapshot: EpisodeScheduleSnapshot,
     ) -> EpisodeBatchIterator:
         """Restore an explicit iterator without replacing the default reader."""
-        self._ensure_open()
-        if type(snapshot) is not EpisodeScheduleSnapshot:
-            raise TypeError("snapshot must be an EpisodeScheduleSnapshot.")
         return EpisodeBatchIterator(self, snapshot)
 
     def restore(self, snapshot: EpisodeScheduleSnapshot) -> EpisodeBatchIterator:
@@ -987,18 +980,25 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         export_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
         net_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
         net_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
-        agent_source_indices = self.agent_layout["source_indices"]
+        agent_source_indices = self.profile_plan.group(AGENT_DATA_GROUP).source_rows
         agent_signals = self._signal_data[AGENT_DATA_GROUP]
-        heat_pump_layout = self.device_layouts.get("heat_pump")
+        heat_pump_plan = next(
+            (
+                group for group in self.profile_plan.groups
+                if group.group == "heat_pump"
+                and group.requirement.target_kind == "device"
+            ),
+            None,
+        )
         num_heat_pumps = (
-            0 if heat_pump_layout is None else len(heat_pump_layout["device_indices"])
+            0 if heat_pump_plan is None else len(heat_pump_plan.target_indices)
         )
         outdoor_min = np.zeros((num_heat_pumps,), dtype=np.float32)
         outdoor_max = np.zeros((num_heat_pumps,), dtype=np.float32)
         profile_temperature_min: np.ndarray | None = None
         profile_temperature_max: np.ndarray | None = None
-        if heat_pump_layout is not None:
-            num_temperature_profiles = len(heat_pump_layout["source_ids"])
+        if heat_pump_plan is not None:
+            num_temperature_profiles = len(heat_pump_plan.source_ids)
             profile_temperature_min = np.full(
                 (num_temperature_profiles,), np.inf, dtype=np.float32
             )
@@ -1028,7 +1028,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             net_min = np.minimum(net_min, agent_net_demand.min(axis=1))
             net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
 
-            if heat_pump_layout is not None:
+            if heat_pump_plan is not None:
                 outdoor_temp = self._signal_data["heat_pump"]["outdoor_temp"][
                     :, start:end
                 ]
@@ -1043,11 +1043,11 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                     outdoor_temp.max(axis=1),
                 )
 
-        if heat_pump_layout is not None:
+        if heat_pump_plan is not None:
             assert profile_temperature_min is not None
             assert profile_temperature_max is not None
-            outdoor_min = profile_temperature_min[heat_pump_layout["source_indices"]]
-            outdoor_max = profile_temperature_max[heat_pump_layout["source_indices"]]
+            outdoor_min = profile_temperature_min[heat_pump_plan.source_rows]
+            outdoor_max = profile_temperature_max[heat_pump_plan.source_rows]
 
         training_statistics = {
             "import_price_min": jnp.asarray(import_min, dtype=jnp.float32),

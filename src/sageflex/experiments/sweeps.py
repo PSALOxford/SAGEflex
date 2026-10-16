@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from concurrent.futures import Future, ProcessPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 from dataclasses import dataclass
@@ -19,7 +19,7 @@ import re
 import tempfile
 from statistics import mean, median
 from types import MappingProxyType
-from typing import Any, Literal, TypeAlias
+from typing import Any, Literal, TypeAlias, cast
 
 import numpy as np
 
@@ -197,6 +197,7 @@ class SweepSpec:
     tie_break: TieBreak = "candidate_id"
     constraint_mode: ConstraintMode | None = None
     feasibility_tolerance: float | None = None
+    num_parallel_seeds: int = 1
 
     def __post_init__(self) -> None:
         if (
@@ -213,8 +214,6 @@ class SweepSpec:
             for path in paths
         ):
             raise ValueError("Every parameter key must be an explicit dotted path.")
-        if len(set(paths)) != len(paths):
-            raise ValueError("Parameter paths must be unique.")
         distributions = tuple(self.parameters.values())
         if any(
             not isinstance(
@@ -237,6 +236,8 @@ class SweepSpec:
             raise ValueError("train_seeds must contain integers in the uint32 range.")
         if len(set(seeds)) != len(seeds):
             raise ValueError("train_seeds must be unique.")
+        if _require_non_negative_integer(self.num_parallel_seeds, "num_parallel_seeds") == 0:
+            raise ValueError("num_parallel_seeds must be positive.")
         if self.constraint_mode is None:
             if self.feasibility_tolerance is not None:
                 raise ValueError(
@@ -341,6 +342,7 @@ class SweepSpec:
                 for path, distribution in self.parameters.items()
             },
             "train_seeds": list(self.train_seeds),
+            "num_parallel_seeds": self.num_parallel_seeds,
             "constraint_mode": self.constraint_mode,
             "feasibility_tolerance": self.feasibility_tolerance,
             "validation_objective": self.validation_objective,
@@ -409,6 +411,9 @@ class SweepSelection:
 RunChild: TypeAlias = Callable[
     [str, Mapping[str, JsonValue], int, int | None], ChildRunResult
 ]
+RunSeedBatch: TypeAlias = Callable[
+    [str, Mapping[str, JsonValue], tuple[int, ...], int | None], Sequence[ChildRunResult]
+]
 RunFinal: TypeAlias = Callable[
     [str, Mapping[str, JsonValue], str], FinalRunResult
 ]
@@ -449,9 +454,7 @@ def _generate_candidates(
 ) -> tuple[tuple[_Candidate, ...], dict[str, Any]]:
     if spec.strategy == "grid":
         paths = tuple(spec.parameters)
-        grid_distributions = tuple(spec.parameters[path] for path in paths)
-        if any(not isinstance(value, Grid) for value in grid_distributions):
-            raise RuntimeError("Grid strategy contains a random distribution.")
+        grid_distributions = cast(tuple[Grid, ...], tuple(spec.parameters.values()))
         value_axes = tuple(value.values for value in grid_distributions)
         assignments = tuple(itertools.product(*value_axes))
         if len(assignments) != spec.candidate_count:
@@ -474,12 +477,9 @@ def _generate_candidates(
     else:
         rng = np.random.default_rng(spec.sampler_seed)
         initial_state = deepcopy(rng.bit_generator.state)
-        random_distributions = tuple(spec.parameters.items())
-        if any(
-            isinstance(distribution, Grid)
-            for _, distribution in random_distributions
-        ):
-            raise RuntimeError("Random strategy contains a Grid distribution.")
+        random_distributions = cast(
+            Mapping[str, RandomDistribution], spec.parameters,
+        ).items()
         overrides = tuple(
             {
                 path: distribution.sample(rng)
@@ -761,122 +761,111 @@ def _record_child(
     _append_jsonl(path, document)
 
 
-def _run_tasks_sequentially(
+def _seed_batch_index(task_index: int, spec: SweepSpec) -> int:
+    """Keep a seed group on the same worker when completed runs are filtered."""
+    candidate_index, seed_index = divmod(task_index, len(spec.train_seeds))
+    groups_per_candidate = math.ceil(len(spec.train_seeds) / spec.num_parallel_seeds)
+    return candidate_index * groups_per_candidate + seed_index // spec.num_parallel_seeds
+
+
+def _execute_seed_group(
+    run_child: RunChild,
+    run_seed_batch: RunSeedBatch | None,
+    base_config_path: str,
+    overrides: Mapping[str, JsonValue],
+    seeds: tuple[int, ...],
+    device: int | None,
+) -> Sequence[ChildRunResult]:
+    """Worker entry: ordinary single-seed training or explicit seed batching."""
+    if run_seed_batch is None:
+        return (run_child(base_config_path, overrides, seeds[0], device),)
+    return run_seed_batch(base_config_path, overrides, seeds, device)
+
+
+def _record_seed_group(
+    wait_for_results: Callable[[], Sequence[ChildRunResult]],
     tasks: Sequence[tuple[int, _Candidate, int]],
     *,
-    run_child: RunChild,
-    base_config_path: str,
-    sweep_id: str,
-    spec: SweepSpec,
-    child_path: Path,
-) -> None:
-    for _, candidate, seed in tasks:
-        _finish_child(
-            partial(
-                run_child,
-                base_config_path,
-                candidate.overrides,
-                seed,
-                None,
-            ),
-            candidate=candidate,
-            seed=seed,
-            device=None,
-            child_path=child_path,
-            sweep_id=sweep_id,
-            spec=spec,
-        )
-
-
-def _finish_child(
-    wait_for_child_result: Callable[[], ChildRunResult],
-    *,
-    candidate: _Candidate,
-    seed: int,
     device: int | None,
     child_path: Path,
     sweep_id: str,
     spec: SweepSpec,
 ) -> None:
-    pruning_reason: str | None = None
-    error: Exception | None = None
+    unique_indices = tuple(dict.fromkeys(index for index, _, _ in tasks))
+    group_error: Exception | None = None
+    results_by_index = {}
     try:
-        completed = _validate_child_run_result(
-            wait_for_child_result(), spec
+        results = tuple(wait_for_results())
+        if len(results) != len(unique_indices):
+            raise ValueError("A seed batch must return one result per requested seed.")
+        results_by_index = dict(zip(unique_indices, results, strict=True))
+    except Exception as error:
+        group_error = error
+
+    for index, candidate, seed in tasks:
+        completed = None
+        error = group_error
+        if error is None:
+            try:
+                completed = _validate_child_run_result(results_by_index[index], spec)
+            except Exception as invalid_result:
+                error = invalid_result
+        _record_child(
+            child_path, sweep_id=sweep_id, spec=spec, candidate=candidate,
+            seed=seed, device=device, completed=completed,
+            pruning_reason=error.reason if isinstance(error, PrunedChildRun) else None,
+            error=None if isinstance(error, PrunedChildRun) else error,
         )
-    except PrunedChildRun as pruned:
-        completed = None
-        pruning_reason = pruned.reason
-    except Exception as failure:
-        completed = None
-        error = failure
-    _record_child(
-        child_path,
-        sweep_id=sweep_id,
-        spec=spec,
-        candidate=candidate,
-        seed=seed,
-        device=device,
-        completed=completed,
-        pruning_reason=pruning_reason,
-        error=error,
-    )
 
 
-def _run_tasks_on_gpus(
+def _run_seed_groups(
     tasks: Sequence[tuple[int, _Candidate, int]],
     *,
     run_child: RunChild,
+    run_seed_batch: RunSeedBatch | None,
     base_config_path: str,
     sweep_id: str,
     spec: SweepSpec,
     child_path: Path,
 ) -> None:
-    context = multiprocessing.get_context("spawn")
-    with ExitStack() as stack:
+    """Schedule seed groups; only submission differs between local and GPU runs."""
+    groups: dict[int, list[tuple[int, _Candidate, int]]] = {}
+    for task in tasks:
+        groups.setdefault(_seed_batch_index(task[0], spec), []).append(task)
+    batch_runner = run_seed_batch if spec.num_parallel_seeds > 1 else None
+    with ExitStack() as workers:
         executors = tuple(
-            stack.enter_context(
-                ProcessPoolExecutor(
-                    max_workers=1,
-                    mp_context=context,
-                    initializer=_set_visible_gpu,
-                    initargs=(device,),
-                )
-            )
+            workers.enter_context(ProcessPoolExecutor(
+                max_workers=1, mp_context=multiprocessing.get_context("spawn"),
+                initializer=_set_visible_gpu, initargs=(device,),
+            ))
             for device in spec.gpu_devices
         )
-        submitted: dict[
-            Future[ChildRunResult], list[tuple[_Candidate, int, int]]
-        ] = {}
-        runs_by_task_index: dict[int, Future[ChildRunResult]] = {}
-        for task_index, candidate, seed in tasks:
-            device = spec.gpu_devices[task_index % len(spec.gpu_devices)]
-            # Random search can repeat a configuration. Its run directory is
-            # shared, so never start concurrent writers for the same seed.
-            if task_index not in runs_by_task_index:
-                future = executors[task_index % len(executors)].submit(
-                    run_child,
-                    base_config_path,
-                    candidate.overrides,
-                    seed,
-                    device,
+        submitted = {}
+        for group_index, group in groups.items():
+            seeds_by_task = {index: seed for index, _, seed in group}
+            device = (
+                spec.gpu_devices[group_index % len(spec.gpu_devices)]
+                if executors else None
+            )
+            execute = partial(
+                _execute_seed_group, run_child, batch_runner, base_config_path,
+                group[0][1].overrides, tuple(seeds_by_task.values()), device,
+            )
+            if executors:
+                future = executors[group_index % len(executors)].submit(execute)
+                submitted[future] = (group, device)
+            else:
+                _record_seed_group(
+                    execute, group, device=device, child_path=child_path,
+                    sweep_id=sweep_id, spec=spec,
                 )
-                runs_by_task_index[task_index] = future
-                submitted[future] = []
-            future = runs_by_task_index[task_index]
-            submitted[future].append((candidate, seed, device))
-
         for future in as_completed(submitted):
-            for candidate, seed, device in submitted[future]:
-                _finish_child(
-                    future.result,
-                    candidate=candidate,
-                    seed=seed,
-                    device=device,
-                    child_path=child_path,
-                    sweep_id=sweep_id,
-                    spec=spec,
-                )
+            group, device = submitted[future]
+            _record_seed_group(
+                future.result, group, device=device, child_path=child_path,
+                sweep_id=sweep_id, spec=spec,
+            )
 
 
 def _latest_child_records(
@@ -909,7 +898,7 @@ def _validate_stored_child_records(
         device = (
             None
             if spec.execution == "sequential"
-            else spec.gpu_devices[task_index % len(spec.gpu_devices)]
+            else spec.gpu_devices[_seed_batch_index(task_index, spec) % len(spec.gpu_devices)]
         )
         expected_headers[child_id] = {
             "sweep_id": sweep_id,
@@ -1124,11 +1113,6 @@ def _candidate_summaries(
         signatures = sorted(
             {record["compilation_signature"] for record in successes}
         )
-        if len(signatures) > 1:
-            raise ValueError(
-                f"Candidate {candidate.candidate_id} reported inconsistent "
-                "compilation signatures across seeds."
-            )
         candidate_config_fingerprints = {
             record["candidate_config_fingerprint"] for record in successes
         }
@@ -1293,6 +1277,7 @@ def run_sweep(
     spec: SweepSpec,
     *,
     run_child: RunChild,
+    run_seed_batch: RunSeedBatch | None = None,
     run_final: RunFinal | None = None,
     context_identity: Mapping[str, Any] | None = None,
     validate_completed_child: ValidateCompletedChild | None = None,
@@ -1304,6 +1289,7 @@ def run_sweep(
             output,
             spec,
             run_child=run_child,
+            run_seed_batch=run_seed_batch,
             run_final=run_final,
             context_identity=context_identity,
             validate_completed_child=validate_completed_child,
@@ -1315,6 +1301,7 @@ def _run_sweep_unlocked(
     spec: SweepSpec,
     *,
     run_child: RunChild,
+    run_seed_batch: RunSeedBatch | None = None,
     run_final: RunFinal | None = None,
     context_identity: Mapping[str, Any] | None = None,
     validate_completed_child: ValidateCompletedChild | None = None,
@@ -1322,6 +1309,8 @@ def _run_sweep_unlocked(
     """Run or resume one deterministic validation-selected local sweep."""
     if type(spec) is not SweepSpec:
         raise TypeError("spec must be SweepSpec.")
+    if spec.num_parallel_seeds > 1 and run_seed_batch is None:
+        raise ValueError("num_parallel_seeds > 1 requires a run_seed_batch callable.")
     if not callable(run_child):
         raise TypeError("run_child must be callable.")
     if run_final is not None and not callable(run_final):
@@ -1375,144 +1364,39 @@ def _run_sweep_unlocked(
     candidate_path.touch(exist_ok=True)
     child_path.touch(exist_ok=True)
 
-    if selection_path.is_file():
-        stored_child_records = _read_jsonl(child_path)
-        _validate_stored_child_records(
-            stored_child_records,
-            spec,
-            candidates,
-            sweep_id,
-        )
-        child_records = _latest_child_records(stored_child_records)
-        _validate_completed_children(child_records, validate_completed_child)
-        dataset_fingerprint = _locked_dataset_fingerprint(
-            child_records,
-            expected_dataset_fingerprint,
-        )
-        base_config_fingerprint = _locked_base_config_fingerprint(
-            child_records,
-            expected_base_config_fingerprint,
-        )
-        summaries = list(
-            _candidate_summaries(candidates, spec, child_records, sweep_id)
-        )
-        expected = _select_summary(summaries, spec)
-        for summary in summaries:
-            summary["selected"] = (
-                summary["candidate_id"] == expected["candidate_id"]
-            )
-        if _read_jsonl(candidate_path) != tuple(summaries):
-            raise ValueError(
-                "candidates.jsonl does not match completed child records."
-            )
-        selection = _read_json(selection_path)
-        selected_candidate = next(
-            (
-                candidate
-                for candidate in candidates
-                if candidate.candidate_id == selection.get("candidate_id")
-            ),
-            None,
-        )
-        if (
-            selection.get("sweep_id") != sweep_id
-            or selection.get("locked") is not True
-            or selected_candidate is None
-            or selection.get("overrides") != selected_candidate.overrides
-            or selection.get("candidate_id") != expected["candidate_id"]
-            or selection.get("aggregate_validation_value")
-            != expected["aggregate_validation_value"]
-            or selection.get("aggregate_normalized_constraint_violation")
-            != expected["aggregate_normalized_constraint_violation"]
-            or selection.get("feasible") != expected["feasible"]
-            or selection.get("successful_seeds")
-            != expected["successful_seeds"]
-            or selection.get("compilation_signatures")
-            != expected["compilation_signatures"]
-            or selection.get("config_fingerprints")
-            != expected["config_fingerprints"]
-            or selection.get("candidate_config_fingerprint")
-            != expected["candidate_config_fingerprint"]
-            or selection.get("base_config_fingerprint")
-            != base_config_fingerprint
-            or selection.get("dataset_fingerprint") != dataset_fingerprint
-        ):
-            raise ValueError("selection.json does not match the locked sweep identity.")
-        selection = _complete_final_run(
-            selection_path,
-            selection,
-            run_final=run_final,
-            base_config_path=str(base_config),
-        )
-        return _selection_from_document(selection)
-
-    child_records = _read_jsonl(child_path)
-    _validate_stored_child_records(
-        child_records,
-        spec,
-        candidates,
-        sweep_id,
+    selection_locked = selection_path.is_file()
+    latest_children, dataset_fingerprint, base_config_fingerprint = _read_child_progress(
+        child_path, spec, candidates, sweep_id, validate_completed_child,
+        expected_dataset_fingerprint, expected_base_config_fingerprint,
     )
-    latest_children = _latest_child_records(child_records)
-    _validate_completed_children(latest_children, validate_completed_child)
-    _locked_dataset_fingerprint(
-        latest_children,
-        expected_dataset_fingerprint,
-    )
-    _locked_base_config_fingerprint(
-        latest_children,
-        expected_base_config_fingerprint,
-    )
-    terminal_ids = {
-        child_id
-        for child_id, record in latest_children.items()
-        if record.get("status") in {"completed", "pruned"}
-    }
-    tasks = _child_tasks(candidates, spec, terminal_ids)
-    if spec.execution == "sequential":
-        _run_tasks_sequentially(
-            tasks,
-            run_child=run_child,
-            base_config_path=str(base_config),
-            sweep_id=sweep_id,
-            spec=spec,
-            child_path=child_path,
+    if not selection_locked:
+        terminal_ids = {
+            child_id for child_id, record in latest_children.items()
+            if record.get("status") in {"completed", "pruned"}
+        }
+        _run_seed_groups(
+            _child_tasks(candidates, spec, terminal_ids),
+            run_child=run_child, run_seed_batch=run_seed_batch,
+            base_config_path=str(base_config), sweep_id=sweep_id,
+            spec=spec, child_path=child_path,
         )
-    else:
-        _run_tasks_on_gpus(
-            tasks,
-            run_child=run_child,
-            base_config_path=str(base_config),
-            sweep_id=sweep_id,
-            spec=spec,
-            child_path=child_path,
+        latest_children, dataset_fingerprint, base_config_fingerprint = _read_child_progress(
+            child_path, spec, candidates, sweep_id, validate_completed_child,
+            expected_dataset_fingerprint, expected_base_config_fingerprint,
         )
 
-    stored_child_records = _read_jsonl(child_path)
-    _validate_stored_child_records(
-        stored_child_records,
-        spec,
-        candidates,
-        sweep_id,
-    )
-    latest_children = _latest_child_records(stored_child_records)
-    _validate_completed_children(latest_children, validate_completed_child)
-    dataset_fingerprint = _locked_dataset_fingerprint(
-        latest_children,
-        expected_dataset_fingerprint,
-    )
-    base_config_fingerprint = _locked_base_config_fingerprint(
-        latest_children,
-        expected_base_config_fingerprint,
-    )
-    summaries = list(
-        _candidate_summaries(candidates, spec, latest_children, sweep_id)
-    )
-    _write_jsonl(candidate_path, summaries)
+    summaries = list(_candidate_summaries(candidates, spec, latest_children, sweep_id))
+    if not selection_locked:
+        # Keep failed-candidate evidence even if no candidate can be selected.
+        _write_jsonl(candidate_path, summaries)
     selected = _select_summary(summaries, spec)
     for summary in summaries:
         summary["selected"] = summary["candidate_id"] == selected["candidate_id"]
-    _write_jsonl(candidate_path, summaries)
+    if selection_locked:
+        if _read_jsonl(candidate_path) != tuple(summaries):
+            raise ValueError("candidates.jsonl does not match completed child records.")
+    else:
+        _write_jsonl(candidate_path, summaries)
 
     selection = {
         "format_version": SWEEP_FORMAT_VERSION,
@@ -1543,7 +1427,22 @@ def _run_sweep_unlocked(
         "final_run_directory": None,
         "final_error": None,
     }
-    write_json_document(selection_path, selection)
+    if selection_locked:
+        saved_selection = _read_json(selection_path)
+        selection_fields = (
+            "sweep_id", "candidate_id", "overrides",
+            "aggregate_validation_value", "aggregate_normalized_constraint_violation",
+            "feasible", "successful_seeds", "compilation_signatures",
+            "config_fingerprints", "candidate_config_fingerprint",
+            "base_config_fingerprint", "dataset_fingerprint",
+        )
+        if saved_selection.get("locked") is not True or any(
+            saved_selection.get(name) != selection[name] for name in selection_fields
+        ):
+            raise ValueError("selection.json does not match the locked sweep identity.")
+        selection = saved_selection
+    else:
+        write_json_document(selection_path, selection)
     selection = _complete_final_run(
         selection_path,
         selection,
@@ -1551,6 +1450,29 @@ def _run_sweep_unlocked(
         base_config_path=str(base_config),
     )
     return _selection_from_document(selection)
+
+
+def _read_child_progress(
+    child_path: Path,
+    spec: SweepSpec,
+    candidates: Sequence[_Candidate],
+    sweep_id: str,
+    validate_completed_child: ValidateCompletedChild | None,
+    expected_dataset_fingerprint: str | None,
+    expected_base_config_fingerprint: str | None,
+) -> tuple[dict[str, dict[str, Any]], str | None, str | None]:
+    """Read the journal and check completed runs against the parent identity."""
+    records = _read_jsonl(child_path)
+    _validate_stored_child_records(records, spec, candidates, sweep_id)
+    latest = _latest_child_records(records)
+    _validate_completed_children(latest, validate_completed_child)
+    dataset_fingerprint = _locked_dataset_fingerprint(
+        latest, expected_dataset_fingerprint,
+    )
+    base_config_fingerprint = _locked_base_config_fingerprint(
+        latest, expected_base_config_fingerprint,
+    )
+    return latest, dataset_fingerprint, base_config_fingerprint
 
 
 def _validate_completed_children(

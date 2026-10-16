@@ -53,9 +53,21 @@ and `dt` define that horizon exactly. Static shapes, profile assignments,
 device batches, and neural execution groups are resolved before compilation.
 
 `updates_per_chunk` controls how many learner updates run before normal host
-logging, validation, and checkpoint boundaries. Keep
-`log_each_update=False` for performance; enabling it deliberately adds host
-synchronization.
+logging, validation, and checkpoint boundaries. Python reads one episode batch
+and calls `learner.update` on each iteration. It does not stack an entire chunk
+of profile inputs or compile the outer loop with `scan`.
+
+With `num_parallel_seeds > 1` in a sweep, the runner applies `vmap` to one
+learner update across independent seed states. Data loading stays in the Python
+loop. Single-seed training calls `learner.update` directly.
+
+Startup executes one discarded update to compile and warm up the learner. The
+saved learner state and episode cursor remain unchanged. The reported
+`compile_seconds` includes this warm-up, not just compilation. Include startup
+when comparing total run time.
+
+`log_each_update=True` prints metrics after each update. This requires a host
+synchronization. Keep it disabled when individual update logs are not needed.
 
 Validation builds an inference policy directly from the current learner state.
 The runner transfers the complete state, including any replay buffer, to the

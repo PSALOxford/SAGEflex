@@ -179,7 +179,7 @@ an environment-only test needs explicit lifecycle control.
 - Environment class methods, class-level `agent_spec` / `device_specs`, and
   layout helpers. Stable specification types do not make a particular device
   catalogue membership stable.
-- `GrainEpisodeProvider`, `build_episode_provider`, split selection,
+- `GrainEpisodeProvider`, split selection,
   normalization statistics, and provider memory accounting.
 - `TimeStep.costs`, signed raw/normalised constraint margins, non-negative
   violations, and their applicability masks under `TimeStep.constraints`.

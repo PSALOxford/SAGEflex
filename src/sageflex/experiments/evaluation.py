@@ -18,31 +18,22 @@ from sageflex.utils.config_loader import load_config
 from .artifacts import (
     MetricRecord,
     RunBundle,
-    build_run_identity,
-    environment_metadata_document,
     evaluation_report_fingerprint,
     file_sha256,
     fingerprint_json,
-    load_policy_artifact,
     read_metrics,
     replace_evaluation_metrics,
-    resolve_run_artifact,
     write_json_document,
     without_wall_times,
 )
 from .evaluator import EvaluationResult, aggregate_metrics, evaluate_policy
 from .provenance import (
-    capture_source_provenance,
     capture_runtime_provenance,
-    dataset_provenance,
-    environment_document,
     to_json_value,
-    normalization_provenance,
     resolved_config_document,
-    collect_runtime_callables,
-    shape_document,
 )
-from .runtime import ExperimentRuntime, build_experiment
+from .runtime import build_experiment
+from .saved_run import load_selected_policy, resolve_config_path, verify_run_compatibility
 from .tracking import create_experiment_tracker
 
 
@@ -59,7 +50,7 @@ def run_evaluation(
     bundle = RunBundle.open(run_directory)
     failure_stage = "configuration"
     try:
-        config_path = _resolve_config_path(bundle.path)
+        config_path = resolve_config_path(bundle.path)
         config = load_config(str(config_path))
         dataset_document = json.loads(
             (bundle.path / "dataset.json").read_text(encoding="utf-8")
@@ -84,23 +75,11 @@ def run_evaluation(
             saved_split_episode_ids=dataset_document["split_episode_ids"],
         ) as runtime:
             failure_stage = "compatibility"
-            _verify_run_compatibility(bundle, runtime)
+            verify_run_compatibility(bundle, runtime)
 
             failure_stage = "policy_load"
-            algorithm_definition = runtime.resolved.algorithm_definition
-            policy_path = _selected_policy_path(bundle.path)
-            stored = load_policy_artifact(
-                policy_path,
-                expected_algorithm=algorithm_definition.name,
-                expected_environment_metadata=environment_metadata_document(
-                    runtime.environment_metadata
-                ),
-                decode_policy_config=algorithm_definition.decode_policy_config,
-            )
-            selected_policy_sha256 = stored.artifact_sha256
-            policy = algorithm_definition.load_policy(
-                stored.policy,
-                runtime.environment_metadata,
+            policy, policy_path, selected_policy_sha256 = load_selected_policy(
+                bundle, runtime,
             )
 
             failure_stage = "rollout"
@@ -143,7 +122,6 @@ def run_evaluation(
             selected_policy_sha256=selected_policy_sha256,
         )
         report = to_json_value(evaluation, path="evaluation")
-        assert isinstance(report, dict)
         report["schema_version"] = "1.1.0"
         report["protocol"] = protocol
         report["protocol_id"] = fingerprint_json(protocol)
@@ -330,77 +308,6 @@ def _evaluation_protocol(
     }
 
 
-def _verify_run_compatibility(
-    bundle: RunBundle,
-    runtime: ExperimentRuntime,
-) -> None:
-    repository = Path(__file__).resolve().parents[3]
-    source, _, _ = capture_source_provenance(
-        repository,
-        collect_runtime_callables(runtime),
-        config_path=runtime.resolved.config_path,
-    )
-    current = build_run_identity(
-        runtime.resolved.algorithm_definition.name,
-        environment_document(
-            runtime.environment_metadata,
-            runtime.environment,
-        ),
-        shape_document(
-            runtime.environment_metadata,
-            runtime.environment,
-            runtime.episode_provider,
-            runtime.resolved.config.num_parallel_envs,
-        ),
-        normalization_provenance(runtime.episode_provider),
-        resolved_config_document(runtime.resolved.config),
-        dataset_provenance(runtime.episode_provider),
-        source,
-    )
-    fields = (
-        "algorithm",
-        "environment_fingerprint",
-        "shape_fingerprint",
-        "source_fingerprint",
-        "dataset_fingerprint",
-        "normalization_fingerprint",
-        "config_fingerprint",
-    )
-    mismatches = [
-        field
-        for field in fields
-        if getattr(current, field) != getattr(bundle.identity, field)
-    ]
-    if mismatches:
-        source_hint = ""
-        if "source_fingerprint" in mismatches:
-            recorded_source = json.loads(
-                (bundle.path / "source.json").read_text(encoding="utf-8")
-            )["source"]
-            source_hint = (
-                ". Package or captured local source contents differ; use the "
-                "recorded implementation. Git history and outside-package "
-                "documentation are not part of this execution check."
-                if "package_tree_sha256" in recorded_source else
-                ". This legacy run has no portable package-content identity; "
-                "use its recorded exact source/version. It is not upgraded automatically."
-            )
-        raise ValueError(
-            "Run evaluation compatibility mismatch: " + ", ".join(mismatches)
-            + source_hint
-        )
-
-
-def _resolve_config_path(run_directory: Path) -> Path:
-    copied = run_directory / "config.py"
-    if not copied.is_file():
-        raise FileNotFoundError(
-            "This run has no reconstructable config.py; train from a config "
-            "file before evaluating by run directory."
-        )
-    return copied
-
-
 def _completed_updates(run_directory: Path) -> int:
     # Final metadata can be absent or stale after a failed training segment.
     # Use persisted training progress, not the selected policy's update number.
@@ -408,23 +315,6 @@ def _completed_updates(run_directory: Path) -> int:
         record.step
         for record in read_metrics(run_directory / "metrics.jsonl")
         if record.kind == "train"
-    )
-
-
-def _selected_policy_path(run_directory: Path) -> Path:
-    selection_path = run_directory / "selection.json"
-    if not selection_path.is_file():
-        raise FileNotFoundError(
-            f"Run selection record is unavailable: {selection_path}"
-        )
-    selection = json.loads(selection_path.read_text(encoding="utf-8"))
-    relative = selection.get("policy")
-    if not isinstance(relative, str) or not relative:
-        raise ValueError("selection.json policy must be a non-empty path.")
-    return resolve_run_artifact(
-        run_directory,
-        relative,
-        label="selection.json policy",
     )
 
 

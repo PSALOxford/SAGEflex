@@ -1272,7 +1272,7 @@ class IPPOLearner:
         learner_state: IPPOLearnerState,
         episode_batch: EpisodeBatch,
     ) -> tuple[IPPOLearnerState, TrainingMetrics]:
-        """Run one rollout and PPO update through the sole compilation boundary."""
+        """Run one rollout and PPO update."""
         return self._compiled_update(learner_state, episode_batch)
 
     def _update(

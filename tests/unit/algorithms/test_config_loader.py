@@ -67,10 +67,10 @@ def _valid_raw_config(algorithm=IPPO) -> dict:
 
 def test_constraint_mode_is_derived_from_algorithm():
     assert _build_config(
-        IPPOTrainingConfig, _valid_raw_config()
+        _valid_raw_config()
     ).constraint_mode == "soft"
     assert _build_config(
-        PrimalDualTrainingConfig, _valid_raw_config(PRDL_IPPO)
+        _valid_raw_config(PRDL_IPPO)
     ).constraint_mode == "hard"
 
 
@@ -78,7 +78,7 @@ def test_user_config_cannot_override_derived_constraint_mode():
     raw = _valid_raw_config()
     raw["constraint_mode"] = "hard"
     with pytest.raises(ValueError, match="derived from config.algorithm"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_data_path_is_only_a_repository_data_subpath():
@@ -86,7 +86,7 @@ def test_data_path_is_only_a_repository_data_subpath():
         raw = _valid_raw_config()
         raw["data_path"] = invalid
         with pytest.raises((TypeError, ValueError), match="data_path"):
-            _build_config(IPPOTrainingConfig, raw)
+            _build_config(raw)
 
 
 def test_inherited_example_configs_honor_their_explicit_data_path(tmp_path):
@@ -112,7 +112,7 @@ def test_hard_constraint_mode_rejects_fixed_penalties():
     hard["constraint_penalties"] = {"soc_step": 1.0}
 
     with pytest.raises(ValueError, match="does not use constraint_penalties"):
-        _build_config(PrimalDualTrainingConfig, hard)
+        _build_config(hard)
 
 
 def test_ippo_run_config_requires_complete_episode_rollouts():
@@ -120,7 +120,7 @@ def test_ippo_run_config_requires_complete_episode_rollouts():
     soft["steps_per_environment_per_update"] = 2
 
     with pytest.raises(ValueError, match="complete episodes"):
-        _build_config(IPPOTrainingConfig, soft)
+        _build_config(soft)
 
 
 def _write_config_dict(tmp_path: Path, config: dict) -> Path:
@@ -323,7 +323,7 @@ def test_build_config_missing_agent_configs_raises():
     raw = _valid_raw_config(PRDL_IPPO)
     del raw["agent_configs"]
     with pytest.raises(ValueError, match="agent_configs must be provided"):
-        _build_config(PrimalDualTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_requires_explicit_environment():
@@ -331,7 +331,7 @@ def test_build_config_requires_explicit_environment():
     del raw["environment"]
 
     with pytest.raises(TypeError, match="config.environment"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_rejects_non_environment_class():
@@ -339,7 +339,7 @@ def test_build_config_rejects_non_environment_class():
     raw["environment"] = object
 
     with pytest.raises(TypeError, match="must inherit"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_sets_fields_without_rewriting_algorithm():
@@ -349,7 +349,7 @@ def test_build_config_sets_fields_without_rewriting_algorithm():
     raw["dt"] = 0.25
     raw["steps_per_environment_per_update"] = 96
     raw["num_parallel_envs"] = 7
-    config = _build_config(PrimalDualTrainingConfig, raw)
+    config = _build_config(raw)
 
     assert config.algorithm is PRDL_IPPO
     assert config.algorithm_name == "prdl-ippo"
@@ -364,14 +364,14 @@ def test_build_config_requires_explicit_num_parallel_envs():
     del raw["num_parallel_envs"]
 
     with pytest.raises(ValueError, match="num_parallel_envs must be set"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
     raw["episodes_per_batch"] = 1
     with pytest.raises(
         ValueError,
         match="episodes_per_batch was renamed to config.num_parallel_envs",
     ):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
     del raw["episodes_per_batch"]
     raw["rollout_steps"] = 4
@@ -379,12 +379,12 @@ def test_build_config_requires_explicit_num_parallel_envs():
         ValueError,
         match="rollout_steps was renamed to.*steps_per_environment_per_update",
     ):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_derives_episode_length_from_required_hours_and_dt():
     raw = _valid_raw_config()
-    config = _build_config(IPPOTrainingConfig, raw)
+    config = _build_config(raw)
 
     assert config.hours == 1.0
     assert config.dt == 0.25
@@ -393,16 +393,16 @@ def test_build_config_derives_episode_length_from_required_hours_and_dt():
 
     raw["episode_length"] = 4
     with pytest.raises(ValueError, match="episode_length is derived"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
     del raw["episode_length"]
     del raw["dt"]
     with pytest.raises(ValueError, match="top-level hours and dt"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
     raw["dt"] = 0.3
     with pytest.raises(ValueError, match="hours / dt must be a positive integer"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_rejects_duplicate_env_horizon_fields():
@@ -410,7 +410,7 @@ def test_build_config_rejects_duplicate_env_horizon_fields():
     raw["environment_options"] = {"dt": 0.25}
 
     with pytest.raises(ValueError, match="top-level fields"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_requires_explicit_profile_data():
@@ -418,7 +418,7 @@ def test_build_config_requires_explicit_profile_data():
     del raw["profile_assignments"]
 
     with pytest.raises(ValueError, match="explicitly define profile assignments"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_requires_explicit_selection_strategy():
@@ -426,7 +426,7 @@ def test_build_config_requires_explicit_selection_strategy():
     del raw["selection_strategy"]
 
     with pytest.raises(ValueError, match="selection_strategy must be declared"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_validation_selection_requires_split_and_seeds():
@@ -434,11 +434,11 @@ def test_validation_selection_requires_split_and_seeds():
     raw["selection_strategy"] = "validation"
 
     with pytest.raises(ValueError, match="validation_fraction > 0"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
     raw["validation_fraction"] = 0.25
     with pytest.raises(ValueError, match="validation_seeds"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_validation_selection_accepts_multiple_unique_seeds():
@@ -449,7 +449,7 @@ def test_validation_selection_accepts_multiple_unique_seeds():
         validation_seeds=(3, 7, 11),
     )
 
-    config = _build_config(IPPOTrainingConfig, raw)
+    config = _build_config(raw)
 
     assert config.validation_seeds == (3, 7, 11)
 
@@ -480,7 +480,7 @@ def test_validation_selection_rejects_invalid_seeds(validation_seeds):
     )
 
     with pytest.raises((TypeError, ValueError), match="validation_seeds"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_final_selection_rejects_reserved_validation_data():
@@ -488,7 +488,7 @@ def test_final_selection_rejects_reserved_validation_data():
     raw["validation_fraction"] = 0.25
 
     with pytest.raises(ValueError, match="requires config.validation_fraction=0"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_rejects_non_dict_profile_data():
@@ -496,7 +496,7 @@ def test_build_config_rejects_non_dict_profile_data():
     raw["profile_assignments"] = []
 
     with pytest.raises(ValueError, match="explicitly define profile assignments"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_counts_agents_from_agent_configs():
@@ -510,7 +510,7 @@ def test_build_config_counts_agents_from_agent_configs():
         }
         for index in range(3)
     ]
-    config = _build_config(IPPOTrainingConfig, raw)
+    config = _build_config(raw)
 
     assert config.num_agents == 3
 
@@ -520,7 +520,7 @@ def test_build_config_rejects_removed_environment_type_alias():
     raw["environment_type"] = raw.pop("environment")
 
     with pytest.raises(ValueError, match="Unknown config fields.*environment_type"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_build_config_validates_data_storage():
@@ -528,7 +528,7 @@ def test_build_config_validates_data_storage():
     raw["data_storage"] = "cache"
 
     with pytest.raises(ValueError, match="data_storage"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 @pytest.mark.parametrize("mode", ["offline", "online"])
@@ -537,7 +537,7 @@ def test_enabled_tracking_requires_an_explicit_entity(mode):
     raw["tracking_mode"] = mode
 
     with pytest.raises(ValueError, match="tracking_entity"):
-        _build_config(IPPOTrainingConfig, raw)
+        _build_config(raw)
 
 
 def test_enabled_tracking_accepts_an_explicit_entity():
@@ -545,7 +545,7 @@ def test_enabled_tracking_accepts_an_explicit_entity():
     raw["tracking_mode"] = "offline"
     raw["tracking_entity"] = "research-group"
 
-    config = _build_config(IPPOTrainingConfig, raw)
+    config = _build_config(raw)
 
     assert config.tracking_entity == "research-group"
 

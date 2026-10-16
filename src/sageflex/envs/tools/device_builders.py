@@ -11,6 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from .numerics import (
+    float32_product_upper_bound,
     float32_ceiling as _float32_ceiling,
     float32_division_upper_bound as _float32_division_upper_bound,
 )
@@ -90,25 +91,6 @@ def _require_stable_efficiency(fraction: np.float32, name: str) -> None:
     _float32_division_upper_bound(1.0, float(fraction), f"{name} reciprocal")
 
 
-def _float32_product_upper_bound(
-    name: str,
-    *values: float,
-) -> np.float32:
-    """Propagate a directed upper bound through non-negative products."""
-    bound = np.float32(1.0)
-    for index, value in enumerate(values):
-        factor = np.float32(value)
-        if not np.isfinite(factor) or factor < 0.0:
-            raise ValueError(
-                f"{name} factor {index} must be finite and non-negative."
-            )
-        bound = _float32_ceiling(
-            float(bound) * float(factor),
-            name,
-        )
-    return bound
-
-
 def _generator_maximum_fuel_cost(
     maximum_power: float,
     linear_coefficient: float,
@@ -116,13 +98,13 @@ def _generator_maximum_fuel_cost(
     dt: float,
 ) -> np.float32:
     """Return a conservative float32 bound for maximum generator cost."""
-    linear_cost = _float32_product_upper_bound(
+    linear_cost = float32_product_upper_bound(
         "generator maximum fuel cost (linear term)",
         maximum_power,
         linear_coefficient,
         dt,
     )
-    quadratic_cost = _float32_product_upper_bound(
+    quadratic_cost = float32_product_upper_bound(
         "generator maximum fuel cost (quadratic term)",
         maximum_power,
         quadratic_coefficient,
@@ -595,7 +577,7 @@ def build_battery(
         config.get("deg_cost_coeff", 0.005),
         "battery.deg_cost_coeff",
     )
-    _float32_product_upper_bound(
+    float32_product_upper_bound(
         "battery maximum local cost",
         max_power,
         deg_cost_coeff,
@@ -707,10 +689,10 @@ def build_generator(
         cost_coeff_quad,
         runtime_dt,
     )
-    _float32_product_upper_bound(
+    float32_product_upper_bound(
         "generator ramp-up power", ramp_up, p_max, runtime_dt
     )
-    _float32_product_upper_bound(
+    float32_product_upper_bound(
         "generator ramp-down power", ramp_down, p_max, runtime_dt
     )
     with np.errstate(
@@ -1026,7 +1008,7 @@ def build_heat_pump(
         float(maximum_actual_power),
         "heat-pump maximum reachable actual power",
     )
-    _float32_product_upper_bound(
+    float32_product_upper_bound(
         "heat-pump maximum local cost",
         maximum_actual_power,
         deg_cost_coeff,

@@ -378,22 +378,22 @@ def test_compact_batches_are_nested_fixed_size_and_infinite(
             ("home_1", "heat_pump", "heat_pump", 1.0),
         )
         np.testing.assert_array_equal(
-            provider.agent_layout["source_indices"],
+            provider.profile_plan.group("agent").source_rows,
             np.asarray([0, 1], dtype=np.int32),
         )
         np.testing.assert_array_equal(
-            provider.device_layouts["demand"]["device_indices"],
+            provider.profile_plan.group("demand").target_indices,
             np.asarray([1, 5], dtype=np.int32),
         )
         np.testing.assert_array_equal(
-            provider.device_layouts["solar"]["device_indices"],
+            provider.profile_plan.group("solar").target_indices,
             np.asarray([2, 6], dtype=np.int32),
         )
         np.testing.assert_array_equal(
-            provider.device_layouts["heat_pump"]["device_indices"],
+            provider.profile_plan.group("heat_pump").target_indices,
             np.asarray([3, 8], dtype=np.int32),
         )
-        assert set(provider.device_layouts).isdisjoint({"battery", "gen"})
+        assert set(provider.profile_plan.group_names).isdisjoint({"battery", "gen"})
         assert all(
             mapping_name not in group_signals
             for group_signals in batch.values()
@@ -1233,14 +1233,12 @@ def test_cache_publish_accepts_an_identical_concurrent_winner(
     provider = _build_provider(mixed_config, data_storage="memory")
     _, profile_assignments = mixed_config
     cache_path = profile_cache_module.resolve_profile_cache_directory() / "concurrent-cache"
-    profile_data = (
-        provider.timeline,
-        provider._signal_data,
-        provider.profile_plan,
-        provider.agent_layout,
-        provider.device_layouts,
-        provider.data_assignments,
-        provider.num_devices,
+    profile_data = profile_source_module.LoadedProfileData(
+        timeline=provider.timeline,
+        signals=provider._signal_data,
+        profile_plan=provider.profile_plan,
+        assignments=provider.data_assignments,
+        num_devices=provider.num_devices,
     )
     try:
         profile_cache_module._write_profile_cache(
@@ -1418,7 +1416,7 @@ def test_training_normalization_uses_only_training_episode_ids(
         test_ids = provider.get_split_episode_ids("test")
         assert set(train_ids).isdisjoint(test_ids)
 
-        source_rows = provider.agent_layout["source_indices"]
+        source_rows = provider.profile_plan.group("agent").source_rows
         import_profiles = provider._signal_data["agent"]["import_price"]
         # Selected training data is float32 (A, N_train * T).
         selected_training_values = np.concatenate(

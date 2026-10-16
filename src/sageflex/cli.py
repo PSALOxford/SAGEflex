@@ -216,7 +216,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         terminal_ui = DataTerminalUI.for_current_terminal()
         if terminal_ui is not None:
             terminal_ui.show_header("Verify Profile Data", cancellable=False)
-        from sageflex.data.setup import verify_data_package
+        from sageflex.data.verification import verify_data_package
         from sageflex.utils.config_loader import load_config
 
         try:

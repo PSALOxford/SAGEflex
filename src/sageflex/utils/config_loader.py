@@ -7,15 +7,13 @@ from dataclasses import fields
 import math
 from os import PathLike
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from sageflex.algorithms.api import require_algorithm_definition
 from sageflex.algorithms.config import BaseTrainingConfig
 from sageflex.data.profile_manifest import require_data_subpath
 from sageflex.envs.tools.construction import require_environment_class
 from sageflex.utils.local_imports import ProjectImports
-
-ConfigT = TypeVar("ConfigT")
 
 
 def _load_config_source(
@@ -35,18 +33,23 @@ def _load_config_source(
 
 
 def _load_raw_config(config_path: str) -> dict[str, Any]:
-    """Load only the serializable config mapping for tooling and sweeps."""
+    """Load the Python mapping without constructing a training config."""
     raw_config, _ = _load_config_source(config_path)
     return raw_config
 
 
 def _build_config(
-    config_class: type[ConfigT],
     raw_config: dict[str, Any],
     *,
     config_source_path: str | None = None,
     loaded_source_hashes: dict[str, str] | None = None,
-) -> ConfigT:
+) -> BaseTrainingConfig:
+    algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
+    config_class = algorithm_definition.config_class
+    if not issubclass(config_class, BaseTrainingConfig):
+        raise TypeError(
+            "AlgorithmDefinition.config_class must inherit BaseTrainingConfig."
+        )
     field_names = {
         field.name
         for field in fields(config_class)
@@ -89,17 +92,6 @@ def _build_config(
             "Config files must declare top-level hours and dt; missing="
             f"{missing_horizon}. episode_length is derived as hours / dt."
         )
-    algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
-    if not issubclass(algorithm_definition.config_class, BaseTrainingConfig):
-        raise TypeError(
-            "AlgorithmDefinition.config_class must inherit BaseTrainingConfig."
-        )
-    if config_class is not algorithm_definition.config_class:
-        raise TypeError(
-            "Config loader selected a different AlgorithmDefinition.config_class: "
-            f"{config_class.__name__} != "
-            f"{algorithm_definition.config_class.__name__}."
-        )
     values = deepcopy({
         name: value
         for name, value in raw_config.items()
@@ -129,9 +121,7 @@ def _build_config(
 def load_config(config_path: str | PathLike[str]) -> Any:
     config_source_path = str(Path(config_path).resolve())
     raw_config, loaded_source_hashes = _load_config_source(config_source_path)
-    algorithm_definition = require_algorithm_definition(raw_config.get("algorithm"))
     return _build_config(
-        algorithm_definition.config_class,
         raw_config,
         config_source_path=config_source_path,
         loaded_source_hashes=loaded_source_hashes,

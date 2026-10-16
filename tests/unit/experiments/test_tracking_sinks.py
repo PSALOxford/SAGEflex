@@ -151,6 +151,25 @@ def test_disabled_mode_never_imports_wandb(tmp_path, monkeypatch):
     assert not (directory / "tracking-events.jsonl").exists()
 
 
+def test_invalid_evaluation_event_does_not_change_tracking_state(tmp_path):
+    directory = _run_directory(tmp_path)
+    wandb = _FakeWandb()
+    tracker = _create(directory, mode="offline", wandb_module=wandb)
+    tracker.log_chunk(1, {"cost": 2.0})
+    state_before = (directory / "tracking.json").read_bytes()
+    events_before = (directory / "tracking-events.jsonl").read_bytes()
+    logs_before = list(wandb.run.logs)
+
+    with pytest.raises(ValueError, match="cannot name a seed"):
+        tracker.log_evaluation(
+            1, "validation", {"cost": 2.0}, seed=7, scope="aggregate",
+        )
+
+    assert (directory / "tracking.json").read_bytes() == state_before
+    assert (directory / "tracking-events.jsonl").read_bytes() == events_before
+    assert wandb.run.logs == logs_before
+
+
 def test_reopening_tracking_preserves_and_checks_local_identity(tmp_path):
     directory = _run_directory(tmp_path)
     _create(directory, mode="disabled")

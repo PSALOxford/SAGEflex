@@ -93,7 +93,7 @@ include = [
     "src/sageflex/data/grain_sources.py",
     "src/sageflex/data/profile_manifest.py",
     "src/sageflex/data/profile_schema.py",
-    "src/sageflex/data/runner_support.py",
+    "src/sageflex/data/verification.py",
     "src/sageflex/envs/device_catalog.py",
     "src/sageflex/envs/networks/copper_plate.py",
     "src/sageflex/envs/networks/profiles.py",

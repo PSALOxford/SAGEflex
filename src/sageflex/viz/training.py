@@ -10,11 +10,11 @@ import numpy as np
 
 from sageflex.experiments.artifacts import (
     MetricRecord,
-    evaluation_report_fingerprint,
     file_sha256,
     read_metrics,
     resolve_run_artifact,
 )
+from sageflex.experiments.saved_run import read_latest_evaluation
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,7 +65,8 @@ def _evaluation_cost_series(
     if not test_records:
         raise ValueError("Run metrics contain no untouched test evaluation.")
 
-    # One validation point is the equal-seed mean used by policy selection.
+    # Aggregate once in host precision. Selection checks use these float64
+    # values; only the plotted series is converted to float32 below.
     ordered_steps = tuple(sorted(records_by_step))
     validation_steps = np.asarray(ordered_steps, dtype=np.int32)
     validation_costs = np.asarray(
@@ -78,7 +79,7 @@ def _evaluation_cost_series(
             )
             for step in ordered_steps
         ],
-        dtype=np.float32,
+        dtype=np.float64,
     )
     validation_return_presence = tuple(
         "episode_return_mean" in record.metrics
@@ -99,13 +100,13 @@ def _evaluation_cost_series(
                 )
                 for step in ordered_steps
             ],
-            dtype=np.float32,
+            dtype=np.float64,
         )
     else:
         validation_returns = np.full(
             validation_steps.shape,
             np.nan,
-            dtype=np.float32,
+            dtype=np.float64,
         )
     validation_worst_violations = np.asarray(
         [
@@ -117,7 +118,7 @@ def _evaluation_cost_series(
             )
             for step in ordered_steps
         ],
-        dtype=np.float32,
+        dtype=np.float64,
     )
     test_costs = np.asarray(
         [record.metrics["economic_cost_mean"] for record in test_records],
@@ -145,38 +146,16 @@ def _evaluation_cost_series(
     # Test records describe when evaluation ran. The policy itself came from
     # selected_step, so every test point belongs at that checkpoint on the plot.
     test_steps = np.full(test_costs.shape, selected_step, dtype=np.int32)
+    selected_index = ordered_steps.index(selected_step)
     return _EvaluationCostSeries(
         validation_steps=validation_steps,
-        validation_costs=validation_costs,
-        validation_returns=validation_returns,
-        validation_worst_violations=validation_worst_violations,
+        validation_costs=validation_costs.astype(np.float32),
+        validation_returns=validation_returns.astype(np.float32),
+        validation_worst_violations=validation_worst_violations.astype(np.float32),
         selected_step=selected_step,
-        selected_cost=float(
-            np.mean(
-                [
-                    record.metrics["economic_cost_mean"]
-                    for record in records_by_step[selected_step]
-                ]
-            )
-        ),
-        selected_return=float(
-            np.mean(
-                [
-                    record.metrics["episode_return_mean"]
-                    for record in records_by_step[selected_step]
-                ]
-            )
-            if all(validation_return_presence)
-            else np.nan
-        ),
-        selected_worst_violation=float(
-            np.max(
-                [
-                    record.metrics["normalized_constraint_violation_mean"]
-                    for record in records_by_step[selected_step]
-                ]
-            )
-        ),
+        selected_cost=float(validation_costs[selected_index]),
+        selected_return=float(validation_returns[selected_index]),
+        selected_worst_violation=float(validation_worst_violations[selected_index]),
         test_steps=test_steps,
         test_costs=test_costs,
         test_returns=test_returns,
@@ -234,9 +213,7 @@ def plot_run_costs(
             "economic_cost_mean."
         )
     selected_step = selection["step"]
-    latest_report = json.loads(
-        (run_path / "evaluation.json").read_text(encoding="utf-8")
-    )
+    latest_report = read_latest_evaluation(run_path)
     # Do not average different protocols/backends or count a repeated seed twice.
     records = tuple(
         record for record in records
@@ -311,25 +288,15 @@ def plot_run_costs(
         for record in records
         if record.kind == "evaluation" and record.split == "test"
     )
-    evaluation_ids = {record.evaluation_id for record in test_records}
-    for evaluation_id in evaluation_ids:
-        report = json.loads(
-            (run_path / "evaluations" / f"{evaluation_id}.json").read_text(
-                encoding="utf-8"
-            )
+    protocol = latest_report["protocol"]
+    if (
+        protocol.get("selected_policy") != selection["policy"]
+        or protocol.get("selected_policy_sha256") != selected_policy_sha256
+    ):
+        raise ValueError(
+            "Test metrics were produced by a different selected policy artifact; "
+            "run evaluation again before plotting."
         )
-        protocol = report.get("protocol")
-        if (
-            report.get("evaluation_id") != evaluation_id
-            or not isinstance(protocol, dict)
-            or evaluation_report_fingerprint(report) != evaluation_id
-            or protocol.get("selected_policy") != selection["policy"]
-            or protocol.get("selected_policy_sha256") != selected_policy_sha256
-        ):
-            raise ValueError(
-                "Test metrics were produced by a different selected policy artifact; "
-                "run evaluation again before plotting."
-            )
     # Host plotting arrays: frequencies float32 (C,), one per configured constraint.
     validation_frequencies = np.asarray(
         [

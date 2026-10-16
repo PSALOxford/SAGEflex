@@ -23,7 +23,8 @@ from sageflex.data.profile_schema import (
 )
 from sageflex.data.profile_source import load_profile_data
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.data.setup import initialise_data_package, verify_data_package
+from sageflex.data.setup import initialise_data_package
+from sageflex.data.verification import verify_data_package
 from sageflex.envs.device_catalog import (
     AgentSpec,
     DEVICE_SPECS,
@@ -356,7 +357,7 @@ def test_profile_bounds_use_stored_float32_endpoints(tmp_path: Path) -> None:
     )
     signal = bounded_spec.profile_schema.signals[0]
     agent_configs = _example_agents()
-    _, values, *_ = load_profile_data(
+    profiles = load_profile_data(
         agent_configs=agent_configs,
         profile_assignments=_write_example_dataset(tmp_path),
         profile_requirements=build_profile_requirements(
@@ -364,7 +365,7 @@ def test_profile_bounds_use_stored_float32_endpoints(tmp_path: Path) -> None:
             (*DEVICE_SPECS, bounded_spec),
         ),
     )
-    stored = values["example_profile_load"]["availability"]
+    stored = profiles.signals["example_profile_load"]["availability"]
 
     assert signal.minimum == float(np.float32(-0.5))
     assert signal.maximum == float(np.float32(0.2))
@@ -398,7 +399,7 @@ def test_decimal_bound_accepts_its_exact_csv_endpoint(
         ),
     )
     agent_configs = _example_agents()
-    _, values, *_ = load_profile_data(
+    profiles = load_profile_data(
         agent_configs=agent_configs,
         profile_assignments=profile_assignments,
         profile_requirements=build_profile_requirements(
@@ -406,7 +407,7 @@ def test_decimal_bound_accepts_its_exact_csv_endpoint(
             (*DEVICE_SPECS, endpoint_spec),
         ),
     )
-    stored = values["example_profile_load"]["availability"]
+    stored = profiles.signals["example_profile_load"]["availability"]
 
     if bound_name == "minimum":
         assert np.all(stored >= signal.minimum)
@@ -531,7 +532,7 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
     )
     assert cached["cache_hit"] is False
     cache_path = cached["path"]
-    for group_signals in cached["profile_data"][1].values():
+    for group_signals in cached["profile_data"].signals.values():
         for values in group_signals.values():
             if isinstance(values, np.memmap) and values._mmap is not None:
                 values._mmap.close()
@@ -555,7 +556,7 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
         ),
     )
     assert cached_again["cache_hit"] is True
-    for group_signals in cached_again["profile_data"][1].values():
+    for group_signals in cached_again["profile_data"].signals.values():
         for values in group_signals.values():
             if isinstance(values, np.memmap) and values._mmap is not None:
                 values._mmap.close()

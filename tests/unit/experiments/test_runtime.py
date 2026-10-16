@@ -1,7 +1,11 @@
 from dataclasses import FrozenInstanceError, replace
+from pathlib import Path
+
+import numpy as np
 
 import pytest
 
+from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.experiments.runtime import build_experiment
 from sageflex.experiments.provenance import shape_document
 from sageflex.envs import HEMS
@@ -123,3 +127,96 @@ def test_runtime_rejects_unknown_purpose() -> None:
 
     with pytest.raises(ValueError, match="exactly 'training' or 'evaluation'"):
         build_experiment(config, purpose="benchmark")
+
+
+def test_runtime_builds_compact_grain_profiles(
+    verified_profile_data: Path,
+) -> None:
+    agent_configs = [
+        {
+            "agent_name": f"home_{index}",
+            "devices": [
+                {"type": "battery", "device_name": "battery"},
+                {
+                    "type": "demand",
+                    "device_name": "demand",
+                    "peak_power_kW": 4.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar",
+                    "peak_power_kW": 3.0,
+                },
+                {"type": "heat_pump", "device_name": "heat_pump"},
+            ],
+        }
+        for index in range(2)
+    ]
+
+    config = replace(
+        load_config(CONFIG_PATH),
+        agent_configs=agent_configs,
+        profile_assignments={
+            "assignment": {
+                "agents": "shared",
+                "devices": {
+                    "demand": "unique",
+                    "solar": "shared",
+                    "heat_pump": "shared",
+                },
+                "network": {},
+            },
+            "assignment_seed": 7,
+        },
+        hours=1,
+        dt=0.25,
+        steps_per_environment_per_update=4,
+        num_parallel_envs=1,
+        test_fraction=0.0,
+        validation_fraction=0.0,
+        seed=7,
+        selection_strategy="final",
+        validation_seeds=(),
+        data_storage="memory",
+    )
+    with build_experiment(
+        config, purpose="training", data_path=verified_profile_data,
+    ) as runtime:
+        provider = runtime.episode_provider
+        assert isinstance(provider, GrainEpisodeProvider)
+        assert provider.data_storage == "memory"
+        assert provider.num_agents == 2
+        assert provider.num_devices == 8
+        assert [
+            assignment["source_id"]
+            for assignment in provider.data_assignments
+        ] == [
+            "octopus_agile_2025",
+            "octopus_agile_2025",
+            "clnr_home_00",
+            "clnr_home_01",
+            "oxford_pv_2023",
+            "oxford_pv_2023",
+            "oxford_weather_2023",
+            "oxford_weather_2023",
+        ]
+
+        batch = next(iter(provider))
+        assert set(batch) == {"agent", "demand", "solar", "heat_pump"}
+        expected_shapes = {
+            ("agent", "import_price"): (1, 1, 4),
+            ("agent", "export_price"): (1, 1, 4),
+            ("demand", "demand"): (1, 2, 4),
+            ("solar", "solar"): (1, 1, 4),
+            ("heat_pump", "outdoor_temp"): (1, 1, 4),
+        }
+        for (group_name, signal_name), expected_shape in expected_shapes.items():
+            values = batch[group_name][signal_name]
+            assert values.dtype == np.float32
+            assert values.shape == expected_shape
+
+        # Static target/source mappings do not enter the episode batch tree.
+        assert all(
+            "source_indices" not in group_signals
+            for group_signals in batch.values()
+        )

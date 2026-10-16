@@ -86,6 +86,14 @@ class MyLearnerState:
 Every signal leaf is `float32 (B, P_group, T)`: batch, retained source profiles,
 and episode time. Keep file I/O and profile lookup out of the compiled update.
 
+The runner calls `Learner.update` from a Python loop. Seed-parallel sweeps apply
+`vmap` to this update. Keep the learner state's PyTree structure, shapes and
+dtypes fixed across updates. Put parameters, optimizer state, RNG keys and
+replay buffers in this state. Do not mutate Python objects
+during an update. Use the key passed to `initialize`, not a training seed captured
+when constructing the learner. This also lets independent seeds use the same
+numerical function without sharing their training state.
+
 The implementation class may own algorithm-specific helpers, but the public
 training boundary stays small. The update below is intentionally a data-flow
 example: replace `_loss` with the actual objective and keep the

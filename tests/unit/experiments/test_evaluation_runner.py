@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from sageflex.experiments import evaluation
+from sageflex.experiments import evaluation, provenance, saved_run
 from sageflex.experiments.artifacts import read_metrics
 
 
@@ -160,7 +160,7 @@ def _prepare_evaluation_shell(
     monkeypatch.setattr(evaluation.RunBundle, "open", staticmethod(lambda path: bundle))
     monkeypatch.setattr(evaluation, "load_config", lambda path: config)
     monkeypatch.setattr(evaluation, "build_experiment", experiment)
-    monkeypatch.setattr(evaluation, "_verify_run_compatibility", lambda *args: None)
+    monkeypatch.setattr(evaluation, "verify_run_compatibility", lambda *args: None)
     monkeypatch.setattr(
         evaluation, "capture_runtime_provenance",
         lambda: {"jax": {"backend": "cpu"}},
@@ -173,12 +173,12 @@ def _prepare_evaluation_shell(
             artifact_sha256=hashlib.sha256(artifact_bytes).hexdigest(),
         )
 
-    monkeypatch.setattr(evaluation, "load_policy_artifact", load_policy_artifact)
+    monkeypatch.setattr(saved_run, "load_policy_artifact", load_policy_artifact)
     monkeypatch.setattr(
-        evaluation, "environment_metadata_document", lambda metadata: {}
+        saved_run, "environment_metadata_document", lambda metadata: {}
     )
     monkeypatch.setattr(
-        evaluation, "_selected_policy_path", lambda path: path / "policy"
+        saved_run, "selected_policy_path", lambda path: path / "policy"
     )
     monkeypatch.setattr(
         evaluation,
@@ -278,28 +278,28 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
         ),
     )
     monkeypatch.setattr(
-        evaluation, "collect_runtime_callables", lambda runtime: {}
+        provenance, "collect_runtime_callables", lambda runtime: {}
     )
     monkeypatch.setattr(
-        evaluation,
+        provenance,
         "capture_source_provenance",
         lambda *args, **kwargs: (object(), None, {}),
     )
-    monkeypatch.setattr(evaluation, "environment_document", lambda *args: {})
-    monkeypatch.setattr(evaluation, "shape_document", lambda *args: {})
+    monkeypatch.setattr(provenance, "environment_document", lambda *args: {})
+    monkeypatch.setattr(provenance, "shape_document", lambda *args: {})
     monkeypatch.setattr(
-        evaluation, "normalization_provenance", lambda scenarios: object()
+        provenance, "normalization_provenance", lambda scenarios: object()
     )
-    monkeypatch.setattr(evaluation, "resolved_config_document", lambda config: {})
-    monkeypatch.setattr(evaluation, "dataset_provenance", lambda scenarios: object())
+    monkeypatch.setattr(provenance, "resolved_config_document", lambda config: {})
+    monkeypatch.setattr(provenance, "dataset_provenance", lambda scenarios: object())
     monkeypatch.setattr(
-        evaluation,
+        saved_run,
         "build_run_identity",
         lambda *args: identity("current-shape"),
     )
 
     with pytest.raises(ValueError, match="shape_fingerprint"):
-        evaluation._verify_run_compatibility(bundle, runtime)
+        saved_run.verify_run_compatibility(bundle, runtime)
 
 
 def test_metric_records_preserve_each_seed_operation_duration(

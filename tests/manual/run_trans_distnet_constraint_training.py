@@ -24,8 +24,7 @@ from sageflex.algorithms.mappo import (
     PRDL_MAPPO,
     PrimalDualTrainingConfig as TrainingConfig,
 )
-from sageflex.data.providers import BaseEpisodeProvider
-from sageflex.data.runner_support import build_episode_provider
+from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
 from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
 
 
@@ -224,7 +223,7 @@ def run_training(args) -> pd.DataFrame:
     for run_name, dual_learning_rates in runs.items():
         print(f"\n=== {run_name} ===")
         config = make_config(args, dual_learning_rates)
-        provider = build_episode_provider(
+        provider = GrainEpisodeProvider(
             agent_configs=config.agent_configs,
             profile_requirements=build_profile_requirements(
                 config.agent_configs,
@@ -236,7 +235,7 @@ def run_training(args) -> pd.DataFrame:
             test_fraction=config.test_fraction,
             validation_fraction=config.validation_fraction,
             seed=config.seed,
-            purpose="training",
+            allowed_splits=("train", "validation"),
             data_storage=config.data_storage,
         )
         config.episode_provider = provider

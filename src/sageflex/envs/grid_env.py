@@ -17,6 +17,7 @@ import jax.numpy as jnp
 from ..jaxmarl_util.spaces import Space
 from .device_catalog import AGENT_SPEC, DEVICE_SPECS
 from .tools.env_runtime import gather_profile_values
+from .tools.numeric_bounds import validate_network_numeric_bounds
 from .tools import builder, device_execution, env_runtime, env_validation
 from .tools.grid_runtime import (
     aggregate_agent_metrics,
@@ -557,7 +558,7 @@ class GridEnv:
                 "the installed NetworkBlock."
             )
         self.network = network
-        builder.validate_network_numeric_bounds(self)
+        validate_network_numeric_bounds(self)
 
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
         """Return updated network fields, the solve, and device observation voltages."""

@@ -17,7 +17,8 @@ import pytest
 
 from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.data.setup import initialise_data_package, verify_data_package
+from sageflex.data.setup import initialise_data_package
+from sageflex.data.verification import verify_data_package
 from sageflex.envs.device_catalog import (
     DEVICE_SPECS,
     AgentSpec,

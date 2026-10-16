@@ -21,7 +21,6 @@ from .profile_manifest import (
 )
 from .profile_schema import (
     ProfileRequirement,
-    ResolvedProfilePlan,
     require_non_empty_string,
     resolve_profile_plan,
 )
@@ -30,8 +29,8 @@ from .profile_source import (
     CompactProfileData,
     LoadedProfileData,
     aggregate_agent_net_demand_profiles,
-    build_profile_layouts,
-    load_profile_data,
+    build_data_assignments,
+    load_resolved_profile_data,
     resolve_profile_loading,
     validate_scaled_profile_maxima,
 )
@@ -193,7 +192,9 @@ def _profile_cache_metadata(
     dataset_identity: DatasetIdentity,
 ) -> dict[str, Any]:
     """Describe one int64 ``(L,)`` timeline and float32 ``(P_group, L)`` leaves."""
-    timeline, signals, profile_plan, *_ = profile_data
+    timeline = profile_data.timeline
+    signals = profile_data.signals
+    profile_plan = profile_data.profile_plan
     source_ids_by_group = {
         group.group: group.source_ids for group in profile_plan.groups
     }
@@ -242,7 +243,9 @@ def _passive_net_max_abs_by_agent(
     profile_data: LoadedProfileData,
 ) -> np.ndarray:
     """Validate and summarize declared net-demand signals when building a cache."""
-    timeline, signals, profile_plan, *_ = profile_data
+    timeline = profile_data.timeline
+    signals = profile_data.signals
+    profile_plan = profile_data.profile_plan
     agent_targets = profile_plan.group(AGENT_DATA_GROUP).requirement.targets
     maxima = np.zeros((len(agent_targets),), dtype=np.float32)  # float32 (A,)
     chunk_size = 65_536
@@ -281,7 +284,8 @@ def _write_profile_cache(
     metadata = _profile_cache_metadata(
         profile_data, cache_key, dataset_identity
     )
-    timeline, signals, *_ = profile_data
+    timeline = profile_data.timeline
+    signals = profile_data.signals
 
     with tempfile.TemporaryDirectory(
         prefix=".building-",
@@ -542,7 +546,7 @@ def _load_profile_cache(
             assignment_seed=assignment_seed,
         )
         validate_scaled_profile_maxima(maxima_by_group, profile_plan)
-        agent_layout, device_layouts, assignments = build_profile_layouts(
+        assignments = build_data_assignments(
             profile_plan=profile_plan,
             manifest=manifest,
         )
@@ -574,14 +578,12 @@ def _load_profile_cache(
             tariff_source_maxima[agent_group.source_rows], dtype=np.float32
         )
         tariff_maxima.setflags(write=False)
-        profile_data = (
-            timeline,
-            compact_signals,
-            profile_plan,
-            agent_layout,
-            device_layouts,
-            assignments,
-            len(flat_devices),
+        profile_data = LoadedProfileData(
+            timeline=timeline,
+            signals=compact_signals,
+            profile_plan=profile_plan,
+            assignments=assignments,
+            num_devices=len(flat_devices),
         )
         return profile_data, passive_maxima, tariff_maxima, dataset_identity
 
@@ -602,46 +604,35 @@ def load_cached_profile_data(
     Cache hits trust the cheap local ``cache_key`` and reuse the stored source
     digest, so disk-mode startup does not scan every large CSV byte.
     """
-    (
-        flat_devices,
-        requirements,
-        dataset_root,
-        assignment,
-        assignment_seed,
-        manifest,
-    ) = resolve_profile_loading(
+    request = resolve_profile_loading(
         agent_configs=agent_configs,
         profile_assignments=profile_assignments,
         profile_requirements=profile_requirements,
     )
     if episode_length is not None:
-        require_episode_within_profile_segment(manifest, episode_length)
+        require_episode_within_profile_segment(request.manifest, episode_length)
     cache_key = _profile_cache_key(
-        dataset_root=dataset_root,
-        manifest=manifest,
-        profile_requirements=requirements,
-        assignment=assignment,
-        assignment_seed=assignment_seed,
+        dataset_root=request.dataset_root,
+        manifest=request.manifest,
+        profile_requirements=request.requirements,
+        assignment=request.assignment,
+        assignment_seed=request.assignment_seed,
     )
     cache_path = resolve_profile_cache_directory() / cache_key
     cache_hit = cache_path.is_dir()
     if not cache_hit:
-        source_data = load_profile_data(
-            agent_configs=agent_configs,
-            profile_assignments=profile_assignments,
-            profile_requirements=requirements,
-        )
+        source_data = load_resolved_profile_data(request)
         dataset_identity = build_portable_dataset_identity(
-            dataset_root=dataset_root,
-            manifest=manifest,
-            profile_requirements=requirements,
+            dataset_root=request.dataset_root,
+            manifest=request.manifest,
+            profile_requirements=request.requirements,
         )
         current_cache_key = _profile_cache_key(
-            dataset_root=dataset_root,
-            manifest=manifest,
-            profile_requirements=requirements,
-            assignment=assignment,
-            assignment_seed=assignment_seed,
+            dataset_root=request.dataset_root,
+            manifest=request.manifest,
+            profile_requirements=request.requirements,
+            assignment=request.assignment,
+            assignment_seed=request.assignment_seed,
         )
         if current_cache_key != cache_key:
             raise RuntimeError(
@@ -659,11 +650,11 @@ def load_cached_profile_data(
         _load_profile_cache(
             cache_path=cache_path,
             cache_key=cache_key,
-            flat_devices=flat_devices,
-            profile_requirements=requirements,
-            manifest=manifest,
-            assignment=assignment,
-            assignment_seed=assignment_seed,
+            flat_devices=request.flat_devices,
+            profile_requirements=request.requirements,
+            manifest=request.manifest,
+            assignment=request.assignment,
+            assignment_seed=request.assignment_seed,
         )
     )
     return {
@@ -671,11 +662,11 @@ def load_cached_profile_data(
         "path": cache_path,
         "cache_hit": cache_hit,
         "cache_key": cache_key,
-        "dataset_root": dataset_root,
+        "dataset_root": request.dataset_root,
         "dataset_identity": dataset_identity,
-        "manifest_step": manifest["time_step"],
-        "interval_seconds": manifest["interval_seconds"],
-        "independent_segment_seconds": manifest["independent_segment_seconds"],
+        "manifest_step": request.manifest["time_step"],
+        "interval_seconds": request.manifest["interval_seconds"],
+        "independent_segment_seconds": request.manifest["independent_segment_seconds"],
         "passive_net_max_abs_by_agent": passive_maxima,
         "tariff_max_abs_by_agent": tariff_maxima,
     }

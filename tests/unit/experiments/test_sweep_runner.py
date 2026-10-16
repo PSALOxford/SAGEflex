@@ -23,7 +23,7 @@ from sageflex.experiments.sweep_runner import (
     SweepRunValidator,
     SweepTrainingRun,
     _runner_context,
-    _run_deterministic_training,
+    _run_or_resume_training,
     _write_generated_config,
 )
 from sageflex.experiments.sweeps import Grid, SweepSpec, run_sweep
@@ -68,9 +68,11 @@ def test_sweep_files_import_their_own_sibling_parameters(tmp_path):
             sys.modules["sweep_parameters"] = previous_parameters
 
 
+@pytest.mark.parametrize("num_parallel_seeds", (1, 2))
 def test_repeated_candidates_do_not_duplicate_run_timings(
-    tmp_path, verified_profile_data,
+    tmp_path, verified_profile_data, num_parallel_seeds,
 ):
+    seeds = (3,) if num_parallel_seeds == 1 else (3, 7, 11)
     base_config = _write_preflight_config(tmp_path, verified_profile_data)
     base_config.write_text(
         base_config.read_text(encoding="utf-8")
@@ -85,7 +87,8 @@ def test_repeated_candidates_do_not_duplicate_run_timings(
         "from sageflex.experiments.sweeps import Choice, SweepSpec\n"
         f"sweep = SweepSpec(base_config_path={base_config.name!r}, "
         "parameters={'learning_rate': Choice((0.001,))}, "
-        "train_seeds=(3,), seed_aggregation='mean', min_successful_seeds=1, "
+        f"train_seeds={seeds!r}, num_parallel_seeds={num_parallel_seeds}, "
+        "seed_aggregation='mean', min_successful_seeds=1, "
         "candidate_count=2, sampler_seed=19, execution='sequential')\n",
         encoding="utf-8",
     )
@@ -95,11 +98,11 @@ def test_repeated_candidates_do_not_duplicate_run_timings(
     )
 
     report = json.loads((output / "compilation_groups.json").read_text())
-    assert len(report["run_identities"]) == 1
+    assert len(report["run_identities"]) == len(seeds)
     assert len(report["groups"]) == 1
     group = next(iter(report["groups"].values()))
-    assert group["run_count"] == 1
-    assert len(group["compile_seconds"]) == len(group["steady_seconds"]) == 1
+    assert group["run_count"] == len(seeds)
+    assert len(group["compile_seconds"]) == len(group["steady_seconds"]) == len(seeds)
 
 
 def test_generated_child_config_round_trips_overrides_and_selection(tmp_path):
@@ -363,15 +366,13 @@ def test_deterministic_training_reuses_a_completed_orphan_run(
         fail_training,
     )
 
-    result = _run_deterministic_training(
-        object(),
-        config_path=BASE_CONFIG,
-        run_directory=run_directory,
+    result = _run_or_resume_training(
+        ((object(), BASE_CONFIG, run_directory),),
         sweep_id="sweep-1",
         data_path=tmp_path / "data" / "profiles",
     )
 
-    assert result is expected
+    assert result == (expected,)
 
 
 def test_official_gpu_child_rejects_cpu_fallback(tmp_path, monkeypatch):
@@ -391,7 +392,8 @@ def test_official_gpu_child_rejects_cpu_fallback(tmp_path, monkeypatch):
         encoding="utf-8",
     )
 
-    def train_on_cpu(_config, *, run_directory, **_kwargs):
+    def train_on_cpu(planned, **_kwargs):
+        _, _, run_directory = planned[0]
         run_directory.mkdir(parents=True)
         (run_directory / "metadata.json").write_text(
             json.dumps(
@@ -403,17 +405,17 @@ def test_official_gpu_child_rejects_cpu_fallback(tmp_path, monkeypatch):
             ),
             encoding="utf-8",
         )
-        return SimpleNamespace(
+        return (SimpleNamespace(
             identity=SimpleNamespace(
                 fingerprint="a" * 64,
                 dataset_fingerprint="b" * 64,
                 config_fingerprint="c" * 64,
             )
-        )
+        ),)
 
     monkeypatch.setattr(
         sweep_runner,
-        "_run_deterministic_training",
+        "_run_or_resume_training",
         train_on_cpu,
     )
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
@@ -717,7 +719,8 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
         compilation_signature="hems-a1-t96",
     )
 
-    def materialize_run(config, *, run_directory, data_path, **_kwargs):
+    def materialize_run(planned, *, data_path, **_kwargs):
+        config, _, run_directory = planned[0]
         assert data_path == base_config.parent / "data" / "profiles"
         run_directory.mkdir(parents=True)
         document = resolved_config_document(config)
@@ -729,7 +732,7 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
         config_fingerprint = fingerprint_json(
             _identity_config_document(document)
         )
-        return SimpleNamespace(
+        return (SimpleNamespace(
             identity=SimpleNamespace(
                 fingerprint=fingerprint_json(
                     {"config_fingerprint": config_fingerprint}
@@ -739,11 +742,11 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
                 ],
                 config_fingerprint=config_fingerprint,
             )
-        )
+        ),)
 
     monkeypatch.setattr(
         sweep_runner,
-        "_run_deterministic_training",
+        "_run_or_resume_training",
         materialize_run,
     )
     monkeypatch.setattr(
@@ -796,10 +799,8 @@ def _write_preflight_config(
     *,
     helper_module: str | None = None,
 ) -> Path:
-    from sageflex.data.setup import (
-        initialise_data_package,
-        verify_data_package,
-    )
+    from sageflex.data.setup import initialise_data_package
+    from sageflex.data.verification import verify_data_package
 
     del dataset
     (root / "src" / "sageflex").mkdir(parents=True, exist_ok=True)
@@ -998,7 +999,7 @@ def test_final_fit_rejects_post_selection_intent_drift_before_training(
     evaluation_calls = []
     monkeypatch.setattr(
         sweep_runner,
-        "_run_deterministic_training",
+        "_run_or_resume_training",
         lambda *_args, **_kwargs: training_calls.append("train"),
     )
     evaluation_module = ModuleType("sageflex.experiments.evaluation")
@@ -1282,13 +1283,13 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     final_configs = []
 
     def train_final(
-        config,
+        planned,
         *,
-        run_directory,
         data_path,
         saved_split_episode_ids,
         **_kwargs,
     ):
+        config, _, run_directory = planned[0]
         assert data_path == base_config.parent / "data" / "profiles"
         final_configs.append(config)
         final_split_calls.append(saved_split_episode_ids)
@@ -1304,11 +1305,11 @@ def test_final_adapter_opens_test_only_after_locked_selection(
             ),
             encoding="utf-8",
         )
-        return final_bundle
+        return (final_bundle,)
 
     monkeypatch.setattr(
         sweep_runner,
-        "_run_deterministic_training",
+        "_run_or_resume_training",
         train_final,
     )
 

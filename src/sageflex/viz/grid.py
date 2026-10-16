@@ -22,6 +22,7 @@ from sageflex.envs.networks.transmission_distribution import (
 )
 
 from .rollouts import RolloutTrace
+from .network_series import substation_power_series
 
 
 @dataclass(frozen=True, slots=True)
@@ -696,17 +697,13 @@ def animate_rollout_grid(
     network_converged = np.asarray(
         rollout.telemetry["network_solver_converged"], dtype=bool,
     )
-    substation_hist = np.where(
-        network_converged,
-        np.asarray(rollout.telemetry["substation_power_kW"], dtype=np.float32).reshape(-1),
-        np.nan,
-    )
+    substation_hist = substation_power_series(rollout.telemetry).reshape(-1)
     ax_power.plot(
         timesteps,
         substation_hist,
         color="#2563eb",
         linewidth=1.7,
-        marker="o" if np.count_nonzero(network_converged) == 1 else None,
+        marker="o" if np.count_nonzero(np.isfinite(substation_hist)) == 1 else None,
         markersize=3,
         label="Substation power",
     )

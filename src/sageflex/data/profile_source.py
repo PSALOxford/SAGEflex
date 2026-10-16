@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections import Counter
 import csv
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypeAlias, TypedDict
+from typing import Any, TypeAlias
 
 import numpy as np
 import pandas as pd
@@ -33,32 +34,29 @@ AGENT_DATA_GROUP = "agent"
 # Every compact leaf is a float32 array with shape (P_group, L).
 CompactProfileData: TypeAlias = dict[str, dict[str, np.ndarray]]
 DataAssignment: TypeAlias = dict[str, str | int | Path]
-LoadedProfileData: TypeAlias = tuple[
-    np.ndarray,  # int64 (L,) shared timeline
-    CompactProfileData,
-    ResolvedProfilePlan,
-    "AgentLayout",
-    dict[str, "DeviceLayout"],
-    list[DataAssignment],
-    int,
-]
 
 
-class AgentLayout(TypedDict):
-    """Map configured agents to compact agent-profile sources."""
+@dataclass(frozen=True, slots=True)
+class LoadedProfileData:
+    """Compact source arrays, their static assignment plan, and log records."""
 
-    source_indices: np.ndarray  # int32 (A,)
-    source_ids: tuple[str, ...]  # length P_agent
+    timeline: np.ndarray  # int64 (L,) shared timeline
+    signals: CompactProfileData  # float32 (P_group, L) per signal
+    profile_plan: ResolvedProfilePlan
+    assignments: list[DataAssignment]
+    num_devices: int
 
 
-class DeviceLayout(TypedDict):
-    """Map configured devices to compact device-profile sources."""
+@dataclass(frozen=True, slots=True)
+class ProfileLoadRequest:
+    """Validated source locations and assignments, before CSV rows are read."""
 
-    device_indices: np.ndarray  # int32 (N_type,)
-    agent_indices: np.ndarray  # int32 (N_type,)
-    source_indices: np.ndarray  # int32 (N_type,)
-    profile_scales: np.ndarray  # float32 (N_type,)
-    source_ids: tuple[str, ...]  # length P_type
+    flat_devices: list[dict[str, str | int]]
+    requirements: tuple[ProfileRequirement, ...]
+    dataset_root: Path
+    assignment: dict[str, str]
+    assignment_seed: int
+    manifest: DatasetManifest
 
 
 def flatten_config_devices(
@@ -343,14 +341,7 @@ def resolve_profile_loading(
     agent_configs: list[dict[str, Any]],
     profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
-) -> tuple[
-    list[dict[str, str | int]],
-    tuple[ProfileRequirement, ...],
-    Path,
-    dict[str, str],
-    int,
-    DatasetManifest,
-]:
+) -> ProfileLoadRequest:
     """Validate the config and manifest without reading profile CSV rows."""
     validate_profile_requirements(profile_requirements)
     if (
@@ -389,34 +380,26 @@ def resolve_profile_loading(
             requirement.schema,
         )
 
-    return (
-        flat_devices,
-        profile_requirements,
-        dataset_root,
-        assignment,
-        assignment_seed,
-        manifest,
+    return ProfileLoadRequest(
+        flat_devices=flat_devices,
+        requirements=profile_requirements,
+        dataset_root=dataset_root,
+        assignment=assignment,
+        assignment_seed=assignment_seed,
+        manifest=manifest,
     )
 
 
-def build_profile_layouts(
+def build_data_assignments(
     *,
     profile_plan: ResolvedProfilePlan,
     manifest: DatasetManifest,
-) -> tuple[
-    AgentLayout,
-    dict[str, DeviceLayout],
-    list[DataAssignment],
-]:
-    """Project the resolved plan into the current environment-facing layouts."""
+) -> list[DataAssignment]:
+    """Describe the plan's source assignments for startup logs and run artifacts."""
     agent_plan = profile_plan.group(AGENT_DATA_GROUP)
     if agent_plan.requirement.target_kind != AGENT_DATA_GROUP:
         raise ValueError("Profile group 'agent' must target agents.")
     agent_group = manifest["groups"][AGENT_DATA_GROUP]
-    agent_layout: AgentLayout = {
-        "source_indices": agent_plan.source_rows,
-        "source_ids": agent_plan.source_ids,
-    }
     assignments: list[DataAssignment] = [
         {
             "target_kind": AGENT_DATA_GROUP,
@@ -432,7 +415,6 @@ def build_profile_layouts(
         for target_position, target in enumerate(agent_plan.requirement.targets)
     ]
 
-    device_layouts: dict[str, DeviceLayout] = {}
     for group_plan in profile_plan.groups[1:]:
         group_name = group_plan.group
         group = manifest["groups"][group_name]
@@ -458,13 +440,6 @@ def build_profile_layouts(
             raise ValueError(
                 f"Profile group {group_name!r} must target devices or network loads."
             )
-        device_layouts[group_name] = {
-            "device_indices": group_plan.target_indices,
-            "agent_indices": group_plan.owner_indices,
-            "source_indices": group_plan.source_rows,
-            "profile_scales": group_plan.scales,
-            "source_ids": group_plan.source_ids,
-        }
         assignments.extend(
             {
                 "target_kind": "device",
@@ -484,7 +459,7 @@ def build_profile_layouts(
             )
         )
 
-    return agent_layout, device_layouts, assignments
+    return assignments
 
 
 def load_profile_data(
@@ -495,27 +470,25 @@ def load_profile_data(
 ) -> LoadedProfileData:
     """Load and validate compact profile groups directly from source CSVs.
 
-    The returned tuple contains the shared ``(L,)`` int64 timeline, compact
-    ``(P, L)`` float32 signal arrays, the resolved static plan, readable
-    startup-log assignments, and the total physical-device count.
+    Return the shared ``(L,)`` int64 timeline, compact ``(P, L)`` float32
+    signals, static plan, startup-log assignments and physical-device count.
     """
-    (
-        flat_devices,
-        requirements,
-        _,
-        assignment,
-        assignment_seed,
-        manifest,
-    ) = resolve_profile_loading(
+    request = resolve_profile_loading(
         agent_configs=agent_configs,
         profile_assignments=profile_assignments,
         profile_requirements=profile_requirements,
     )
 
+    return load_resolved_profile_data(request)
+
+
+def load_resolved_profile_data(request: ProfileLoadRequest) -> LoadedProfileData:
+    """Read CSV rows for a request already resolved by the source or cache path."""
+    manifest = request.manifest
     compact_signals: CompactProfileData = {}
     source_ids_by_group: dict[str, tuple[str, ...]] = {}
     shared_timeline: np.ndarray | None = None
-    for requirement in requirements:
+    for requirement in request.requirements:
         group_name = requirement.schema.group
         group = manifest["groups"][group_name]
         timeline, signals, source_ids = _load_profile_csv(
@@ -524,7 +497,7 @@ def load_profile_data(
             time_column=manifest["time_column"],
             time_step=manifest["time_step"],
             num_targets=len(requirement.targets),
-            assignment_mode=assignment[group_name],
+            assignment_mode=request.assignment[group_name],
             signals=requirement.schema.signals,
         )
         if shared_timeline is None:
@@ -539,24 +512,22 @@ def load_profile_data(
 
     assert shared_timeline is not None
     profile_plan = resolve_profile_plan(
-        requirements,
+        request.requirements,
         source_ids_by_group=source_ids_by_group,
-        assignment_by_group=assignment,
-        assignment_seed=assignment_seed,
+        assignment_by_group=request.assignment,
+        assignment_seed=request.assignment_seed,
     )
     validate_scaled_profile_values(compact_signals, profile_plan)
-    agent_layout, device_layouts, assignments = build_profile_layouts(
+    assignments = build_data_assignments(
         profile_plan=profile_plan,
         manifest=manifest,
     )
-    return (
-        shared_timeline,
-        compact_signals,
-        profile_plan,
-        agent_layout,
-        device_layouts,
-        assignments,
-        len(flat_devices),
+    return LoadedProfileData(
+        timeline=shared_timeline,
+        signals=compact_signals,
+        profile_plan=profile_plan,
+        assignments=assignments,
+        num_devices=len(request.flat_devices),
     )
 
 

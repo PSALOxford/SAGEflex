@@ -19,8 +19,7 @@ from sageflex.algorithms.api import (
 )
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.profile_manifest import resolve_config_data_path
-from sageflex.data.runner_support import build_episode_provider
-from sageflex.data.setup import require_verified_data
+from sageflex.data.verification import require_verified_data
 from sageflex.envs.device_catalog import build_profile_requirements
 from sageflex.envs.networks.profiles import build_network_profile_requirements
 from sageflex.envs.tools.interface import SAGEflexEnv
@@ -114,7 +113,7 @@ def build_experiment(
         profile_requirements,
         config_path=resolved_config_path,
     )
-    episode_provider = build_episode_provider(
+    episode_provider = GrainEpisodeProvider(
         agent_configs=config.agent_configs,
         profile_requirements=profile_requirements,
         profile_assignments=profile_assignments,
@@ -125,7 +124,11 @@ def build_experiment(
         test_fraction=config.test_fraction,
         validation_fraction=config.validation_fraction,
         seed=config.training_episode_order_seed,
-        purpose=purpose,
+        allowed_splits=(
+            ("train", "validation")
+            if purpose == "training"
+            else ("train", "test")
+        ),
         data_storage=config.data_storage,
         saved_split_episode_ids=saved_split_episode_ids,
     )

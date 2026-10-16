@@ -123,7 +123,7 @@ class WandbExperimentTracker:
         event = {
             "schema_version": TRACKING_VERSION,
             "kind": "chunk",
-            "step": _non_negative_integer(step, "step"),
+            "step": step,
             "scalars": values,
         }
         metrics = {f"train/{name}": value for name, value in values.items()}
@@ -143,30 +143,11 @@ class WandbExperimentTracker:
         evaluation_id: str | None = None,
         scope: Literal["seed", "aggregate"] = "seed",
     ) -> None:
-        if split not in {"train", "validation", "test"}:
-            raise ValueError("split must be train, validation, or test.")
-        if evaluation_id is not None and re.fullmatch(
-            r"[0-9a-f]{64}", evaluation_id
-        ) is None:
-            raise ValueError("evaluation_id must be a lowercase SHA-256 digest.")
-        if split == "test" and evaluation_id is None:
-            raise ValueError("test tracking requires an evaluation_id.")
-        if scope == "seed":
-            if seed is None:
-                raise ValueError("seed-scoped evaluation tracking requires a seed.")
-            _non_negative_integer(seed, "evaluation seed")
-            scope_name = f"seed_{seed}"
-        elif scope == "aggregate":
-            if seed is not None:
-                raise ValueError("aggregate evaluation tracking cannot have a seed.")
-            scope_name = "aggregate"
-        else:
-            raise ValueError("scope must be 'seed' or 'aggregate'.")
         values = _scalar_document(scalars)
         event = {
             "schema_version": TRACKING_VERSION,
             "kind": "evaluation",
-            "step": _non_negative_integer(step, "step"),
+            "step": step,
             "split": split,
             "seed": seed,
             "evaluation_id": evaluation_id,
@@ -174,6 +155,7 @@ class WandbExperimentTracker:
             "scalars": values,
         }
         protocol = evaluation_id or "training"
+        scope_name = f"seed_{seed}" if scope == "seed" else "aggregate"
         metrics = {
             f"{split}/{protocol}/{scope_name}/{name}": value
             for name, value in values.items()
@@ -195,11 +177,7 @@ class WandbExperimentTracker:
         name: str,
         metadata: Mapping[str, Any],
     ) -> None:
-        _non_empty_text(name, "artifact name")
         document = dict(metadata)
-        encoded = canonical_json(document)
-        if len(encoded) > 65_536:
-            raise ValueError("Artifact metadata must not exceed 64 KiB.")
         event = {
             "schema_version": TRACKING_VERSION,
             "kind": "artifact_metadata",
@@ -226,6 +204,10 @@ class WandbExperimentTracker:
         event: Mapping[str, Any] | None = None,
     ) -> None:
         """Keep a remote outage from changing the authoritative local run."""
+        if event is not None:
+            # Use the same rules for new events and saved history. Reject an
+            # invalid event before changing either the retry queue or its log.
+            _validate_tracking_event(event)
         state = _read_state(self.run_directory)
         pending_call = dict(call)
         pending_mirrors = state["pending_mirrors"]
@@ -285,6 +267,7 @@ def create_experiment_tracker(
     entity: str | None,
     project: str,
     resolved_config: Mapping[str, Any],
+    multiple_runs: bool = False,
     wandb_module: Any | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> ExperimentTracker:
@@ -313,7 +296,7 @@ def create_experiment_tracker(
     state_path = directory / TRACKING_STATE_FILE
     if state_path.exists():
         state = _read_state(directory)
-        _validate_local_events(directory)
+        _read_local_events(directory)
         effective_run_id = (
             state["local_run_id"] if local_run_id is None else local_run_id
         )
@@ -365,6 +348,7 @@ def create_experiment_tracker(
         config=mirror_config,
         mode=mode,
         dir=str(directory),
+        **({"reinit": "create_new"} if multiple_runs else {}),
         resume=(
             "must"
             if mode == "online" and recorded_remote_run_id is not None
@@ -803,11 +787,6 @@ def _append_local_event(directory: Path, event: Mapping[str, Any]) -> None:
         stream.write(payload)
         stream.flush()
         os.fsync(stream.fileno())
-
-
-def _validate_local_events(directory: Path) -> None:
-    """Validate historical mirror records once when a tracking segment opens."""
-    _read_local_events(directory)
 
 
 def _read_local_events(directory: Path) -> tuple[dict[str, Any], ...]:

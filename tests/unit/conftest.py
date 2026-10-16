@@ -5,7 +5,8 @@ from typing import Any
 import pytest
 
 import sageflex.data.profile_cache as profile_cache_module
-from sageflex.data.setup import initialise_data_package, verify_data_package
+from sageflex.data.setup import initialise_data_package
+from sageflex.data.verification import verify_data_package
 
 
 def _create_verified_data_package(

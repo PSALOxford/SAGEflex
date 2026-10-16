@@ -21,13 +21,11 @@ from sageflex.data.scenario import (
     EpisodeScheduleSnapshot,
 )
 from sageflex.experiments import tracking as tracking_module
-from sageflex.experiments import training
+from sageflex.experiments import training, validation
 from sageflex.experiments.artifacts import MetricRecord, read_metrics
 from sageflex.experiments.training import (
-    _best_validation,
     _create_bundle,
-    _run_training_updates,
-    _publish_validation,
+    _compute_training_group,
     _verified_config_path,
     _compile_first_update,
     run_training,
@@ -264,11 +262,6 @@ def _run_with_recording_shell(
         lambda *args, **kwargs: tracker,
     )
     monkeypatch.setattr(
-        training,
-        "_select_metrics_to_track",
-        lambda algorithm, metrics: dict(metrics),
-    )
-    monkeypatch.setattr(
         "sageflex.experiments.training.environment_metadata_document",
         lambda metadata: {},
     )
@@ -308,51 +301,58 @@ def test_warmup_compiles_without_consuming_a_scenario() -> None:
     assert episode_ids == (0,)
 
 
+def _toy_training_run(learner, state, iterator):
+    return SimpleNamespace(
+        learner=learner, learner_state=state, iterator=iterator,
+        runtime=SimpleNamespace(
+            episode_provider=_ToyScenarios(),
+            resolved=SimpleNamespace(config=SimpleNamespace(log_each_update=False, seed=0)),
+        ),
+        completed_updates=0, interrupted=False,
+    )
+
+
 def test_common_chunk_dispatch_retains_only_metric_vectors() -> None:
     learner = _learner()
     state = learner.initialize(jax.random.PRNGKey(0))
-    runtime = SimpleNamespace(episode_provider=_ToyScenarios())
+    calls = []
 
-    state, iterator, rows, episode_ids, interrupted = _run_training_updates(
-        learner,
-        state,
-        _ToyIterator(),
-        runtime,
-        3,
-        0,
-        log_each_update=False,
+    class RecordingIterator(_ToyIterator):
+        def __next__(self):
+            calls.append("read")
+            return super().__next__()
+
+    def update(state, profiles):
+        calls.append("update")
+        return learner.update(state, profiles)
+
+    run = _toy_training_run(
+        replace(learner, update=update), state, RecordingIterator(),
     )
+    ((rows, episode_ids),) = _compute_training_group((run,), 3, {})
 
-    assert not interrupted
-    assert float(state.value) == 6.0
-    assert int(state.update_count) == 3
+    assert not run.interrupted
+    assert calls == ["read", "update"] * 3
+    assert float(run.learner_state.value) == 6.0
+    assert int(run.learner_state.update_count) == 3
     assert episode_ids == (0, 1, 2)
     assert len(rows) == 3
     assert all(row.shape == (1,) and row.dtype == jnp.float32 for row in rows)
-    assert iterator.snapshot().cursor == 0
+    assert run.iterator.snapshot().cursor == 0
 
 
 def test_interrupted_chunk_rolls_back_state_and_scenario_schedule() -> None:
     learner = _learner()
     initial_state = learner.initialize(jax.random.PRNGKey(0))
-    runtime = SimpleNamespace(episode_provider=_ToyScenarios())
+    run = _toy_training_run(learner, initial_state, _InterruptingIterator())
+    ((rows, episode_ids),) = _compute_training_group((run,), 3, {})
 
-    state, iterator, rows, episode_ids, interrupted = _run_training_updates(
-        learner,
-        initial_state,
-        _InterruptingIterator(),
-        runtime,
-        3,
-        0,
-        log_each_update=False,
-    )
-
-    assert interrupted
+    assert run.interrupted
     assert rows == []
     assert episode_ids == ()
-    assert float(state.value) == float(initial_state.value) == 0.0
-    assert int(state.update_count) == 0
-    assert iterator.snapshot().cursor == 0
+    assert float(run.learner_state.value) == float(initial_state.value) == 0.0
+    assert int(run.learner_state.update_count) == 0
+    assert run.iterator.snapshot().cursor == 0
 
 
 def test_training_rejects_a_config_source_with_different_resolved_values() -> None:
@@ -392,7 +392,7 @@ def test_soft_validation_selection_maximizes_episode_return() -> None:
         for step, value in ((1, 2.0), (2, 4.0), (3, 4.0))
     )
 
-    selected = _best_validation(records, "soft", None, (0,))
+    selected = validation.select_best_validation(records, "soft", None, (0,))
     assert selected is not None
     assert selected.episode_return_mean == 4.0
     assert selected.step == 2
@@ -414,9 +414,7 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "lam_soc_step": 5.0,
     }
 
-    assert training._select_metrics_to_track(
-        IPPO.metrics_to_track, metrics
-    ) == {
+    assert IPPO.metrics_to_track.select(metrics) == {
         "episode_return_mean": 3.0,
         "cost": 2.0,
         "normalized_constraint_violation_mean": 0.1,
@@ -427,9 +425,7 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "clip_fraction": 0.15,
         "policy_std_mean": 0.8,
     }
-    assert training._select_metrics_to_track(
-        PRDL_MAPPO.metrics_to_track, metrics
-    ) == {
+    assert PRDL_MAPPO.metrics_to_track.select(metrics) == {
         "episode_return_mean": 3.0,
         "cost": 2.0,
         "normalized_constraint_violation_mean": 0.1,
@@ -463,7 +459,7 @@ def test_hard_validation_selection_is_feasibility_first() -> None:
         )
     )
 
-    selected = _best_validation(records, "hard", 1e-3, (3, 7))
+    selected = validation.select_best_validation(records, "hard", 1e-3, (3, 7))
 
     assert selected is not None
     assert selected.feasible is True
@@ -520,12 +516,12 @@ def test_publish_validation_records_each_seed_and_reports_selection(
         ),
     )
     monkeypatch.setattr(
-        training,
+        validation,
         "aggregate_metrics",
         lambda aggregate: aggregate.metrics,
     )
     monkeypatch.setattr(
-        training,
+        validation,
         "environment_metadata_document",
         lambda metadata: {},
     )
@@ -534,10 +530,10 @@ def test_publish_validation_records_each_seed_and_reports_selection(
         del args, kwargs
         path.write_bytes(b"policy")
 
-    monkeypatch.setattr(training, "save_policy_artifact", save)
+    monkeypatch.setattr(validation, "save_policy_artifact", save)
 
     tracker = _RecordingTracker()
-    selected = _publish_validation(
+    selected = validation.publish_validation(
         runtime,
         learner,
         object(),
@@ -627,31 +623,28 @@ def test_validation_tracking_recovers_only_missing_persisted_events(tmp_path):
 
     interrupted = PersistingSink(fail_on_call=1)
     with pytest.raises(RuntimeError, match="tracking interrupted"):
-        training._log_validation_tracking(
+        validation.log_validation_tracking(
             interrupted,
             run_directory,
             records,
-            constraint_mode="soft",
-            feasibility_tolerance=None,
+            validation.selection_from_records(records, "soft", None),
         )
 
     resumed = PersistingSink()
-    training._log_validation_tracking(
+    validation.log_validation_tracking(
         resumed,
         run_directory,
         records,
-        constraint_mode="soft",
-        feasibility_tolerance=None,
+        validation.selection_from_records(records, "soft", None),
     )
     assert resumed.calls == [("aggregate", None)]
 
     already_complete = PersistingSink()
-    training._log_validation_tracking(
+    validation.log_validation_tracking(
         already_complete,
         run_directory,
         records,
-        constraint_mode="soft",
-        feasibility_tolerance=None,
+        validation.selection_from_records(records, "soft", None),
     )
     assert already_complete.calls == []
 

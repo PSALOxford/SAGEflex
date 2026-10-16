@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import gc
 import json
 from pathlib import Path
+import weakref
 
 import jax
+import numpy as np
 import pytest
 
 from sageflex.algorithms.ippo import IPPOLearnerState
-from sageflex.experiments import training
+from sageflex.experiments import training, validation
 from sageflex.experiments.artifacts import RunBundle, read_metrics
 from sageflex.experiments.evaluation import run_evaluation
 from sageflex.utils.config_loader import load_config
@@ -78,6 +81,120 @@ def _bundle_bytes(run_directory: Path) -> dict[str, bytes]:
         for path in run_directory.rglob("*")
         if path.is_file()
     }
+
+
+def test_seed_batch_retains_independent_metrics_and_policy_selection(
+    tmp_path, create_verified_data_package, monkeypatch,
+):
+    """Batching must not mix seed state, episode schedules, or validation scores."""
+    learner_references = []
+    build_experiment = training.build_experiment
+
+    def record_learner_lifetime(*args, **kwargs):
+        runtime = build_experiment(*args, **kwargs)
+        learner_references.append(weakref.ref(runtime.learner.update.__self__))
+        return runtime
+
+    monkeypatch.setattr(training, "build_experiment", record_learner_lifetime)
+    base = _validation_config_file(tmp_path, create_verified_data_package)
+    paths = []
+    for seed in (3, 7):
+        path = tmp_path / f"seed_{seed}.py"
+        path.write_text(base.read_text() + f"\nconfig['seed'] = {seed}\n")
+        paths.append(path)
+    configs = tuple(load_config(path) for path in paths)
+    serial = tuple(
+        training.run_training(config, output_directory=tmp_path / f"serial_{config.seed}")
+        for config in configs
+    )
+    batched = training.run_seed_training(
+        configs, output_directories=tuple(tmp_path / f"batch_{config.seed}" for config in configs),
+    )
+    for reference, observed in zip(serial, batched, strict=True):
+        assert observed.completed_updates == reference.completed_updates == 4
+        expected_metrics = _scientific_metrics(reference.run_directory)
+        actual_metrics = _scientific_metrics(observed.run_directory)
+        assert len(actual_metrics) == len(expected_metrics)
+        for expected, actual in zip(expected_metrics, actual_metrics, strict=True):
+            assert {k: v for k, v in actual.items() if k != "metrics"} == {
+                k: v for k, v in expected.items() if k != "metrics"
+            }
+            assert actual["metrics"].keys() == expected["metrics"].keys()
+            np.testing.assert_allclose(
+                list(actual["metrics"].values()), list(expected["metrics"].values()),
+                rtol=2e-5, atol=2e-6,
+            )
+        expected_selection = json.loads((reference.run_directory / "selection.json").read_text())
+        actual_selection = json.loads((observed.run_directory / "selection.json").read_text())
+        assert actual_selection["step"] == expected_selection["step"]
+        assert RunBundle.open(observed.run_directory).identity == RunBundle.open(reference.run_directory).identity
+
+    # A completed sweep must not retain learners through a global JIT cache.
+    gc.collect()
+    assert all(reference() is None for reference in learner_references)
+
+
+def test_seed_batch_resumes_uneven_checkpoints_and_stops_all_groups(
+    tmp_path, create_verified_data_package, monkeypatch,
+):
+    """A failed seed write and later Ctrl-C must not reset or advance peer seeds."""
+    base = _config_file(tmp_path, create_verified_data_package)
+    paths = []
+    for seed in (3, 7):
+        path = tmp_path / f"seed_{seed}.py"
+        path.write_text(
+            base.read_text() + f"\nconfig['seed'] = {seed}\nconfig['updates_per_chunk'] = 3\n"
+        )
+        paths.append(path)
+    configs = tuple(load_config(path) for path in paths)
+    directories = tuple(tmp_path / f"batch_{config.seed}" for config in configs)
+    save_checkpoint = training._save_resume_checkpoint
+
+    def fail_second_seed(
+        bundle, learner, host_state, iterator, normalization,
+        completed_updates, sample_count, chunk_count, config,
+    ):
+        if config.seed == 7 and completed_updates == 3:
+            raise OSError("checkpoint disk failure")
+        return save_checkpoint(
+            bundle, learner, host_state, iterator, normalization,
+            completed_updates, sample_count, chunk_count, config,
+        )
+
+    with monkeypatch.context() as failure:
+        failure.setattr(training, "_save_resume_checkpoint", fail_second_seed)
+        with pytest.raises(OSError, match="checkpoint disk failure"):
+            training.run_seed_training(configs, output_directories=directories)
+    stages = [
+        json.loads((directory / "metadata.json").read_text())["details"]["last_failure"]["stage"]
+        for directory in directories
+    ]
+    assert stages == ["peer_run_failure", "checkpoint_publication"]
+
+    read_batch = training.EpisodeBatchIterator.__next__
+    reads = 0
+
+    def interrupt_first_compute(*args, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads == 3:  # Both restored seeds have completed diagnostic warm-up.
+            raise KeyboardInterrupt
+        return read_batch(*args, **kwargs)
+
+    with monkeypatch.context() as interruption:
+        interruption.setattr(training.EpisodeBatchIterator, "__next__", interrupt_first_compute)
+        stopped = training.run_seed_training(
+            configs, output_directories=directories, resume_from=directories,
+        )
+    assert reads == 3  # The second, longer group must not run after Ctrl-C.
+    assert [run.completed_updates for run in stopped] == [3, 0]
+    assert all(run.interrupted for run in stopped)
+    resumed = training.run_seed_training(
+        configs, output_directories=directories, resume_from=directories,
+    )
+    assert all(run.completed_updates == 4 and not run.interrupted for run in resumed)
+    for directory in directories:
+        assert [record.step for record in read_metrics(directory / "metrics.jsonl") if record.kind == "train"] == [0, 3, 4]
 
 
 def test_finalization_resume_preserves_recorded_training_metrics(
@@ -307,20 +424,20 @@ def test_interrupted_resume_matches_uninterrupted_run(
             config, resume_from=uninterrupted.run_directory / "policies" / "final.msgpack",
         )
 
-    original = training._run_training_updates
+    original = training._compute_training_group
     chunk_calls = 0
 
     def interrupt_second_chunk(*args, **kwargs):
         nonlocal chunk_calls
         chunk_calls += 1
         if chunk_calls == 2:
-            learner_state = args[1]
-            iterator = args[2]
-            return learner_state, iterator, [], (), True
+            for run in args[0]:
+                run.interrupted = True
+            return tuple(([], ()) for _ in args[0])
         return original(*args, **kwargs)
 
     monkeypatch.setattr(
-        training, "_run_training_updates", interrupt_second_chunk
+        training, "_compute_training_group", interrupt_second_chunk
     )
     interrupted = training.run_training(config)
     assert interrupted.interrupted
@@ -345,7 +462,7 @@ def test_interrupted_resume_matches_uninterrupted_run(
     if max_resume_checkpoints == 1:
         (interrupted.run_directory / "checkpoints" / "resume_00000000.msgpack").mkdir()
 
-    monkeypatch.setattr(training, "_run_training_updates", original)
+    monkeypatch.setattr(training, "_compute_training_group", original)
     original_config = config_path.read_text()
     if max_resume_checkpoints is None:
         interrupted_bytes = _bundle_bytes(interrupted.run_directory)
@@ -502,7 +619,7 @@ def test_evaluating_a_failed_run_does_not_break_resume(
         _validation_config_file(tmp_path, create_verified_data_package)
     )
     failed_run = tmp_path / "failed_validation"
-    original_evaluate = training._evaluate_validation
+    original_evaluate = validation.evaluate_validation
     validation_calls = 0
 
     def fail_second_validation(*args, **kwargs):
@@ -513,7 +630,7 @@ def test_evaluating_a_failed_run_does_not_break_resume(
         return original_evaluate(*args, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(training, "_evaluate_validation", fail_second_validation)
+        patch.setattr(validation, "evaluate_validation", fail_second_validation)
         with pytest.raises(RuntimeError, match="validation interrupted"):
             training.run_training(config, output_directory=failed_run)
 
@@ -543,7 +660,7 @@ def test_validation_publication_failure_resumes_without_repeating_update_zero(
     )
     uninterrupted = training.run_training(config)
     failed_run = tmp_path / "validation_tracking_failure"
-    original_log = training._log_validation_tracking
+    original_log = validation.log_validation_tracking
     publication_calls = 0
 
     def fail_first_tracking_publication(*args, **kwargs):
@@ -554,8 +671,8 @@ def test_validation_publication_failure_resumes_without_repeating_update_zero(
         return original_log(*args, **kwargs)
 
     monkeypatch.setattr(
-        training,
-        "_log_validation_tracking",
+        validation,
+        "log_validation_tracking",
         fail_first_tracking_publication,
     )
     with pytest.raises(RuntimeError, match="validation tracking interrupted"):
@@ -571,8 +688,8 @@ def test_validation_publication_failure_resumes_without_repeating_update_zero(
         (0, 7),
     ]
 
-    monkeypatch.setattr(training, "_log_validation_tracking", original_log)
-    original_evaluate = training._evaluate_validation
+    monkeypatch.setattr(validation, "log_validation_tracking", original_log)
+    original_evaluate = validation.evaluate_validation
     resumed_evaluations = 0
 
     def count_resumed_evaluations(*args, **kwargs):
@@ -581,8 +698,8 @@ def test_validation_publication_failure_resumes_without_repeating_update_zero(
         return original_evaluate(*args, **kwargs)
 
     monkeypatch.setattr(
-        training,
-        "_evaluate_validation",
+        validation,
+        "evaluate_validation",
         count_resumed_evaluations,
     )
     resumed = training.run_training(config, resume_from=failed_run)

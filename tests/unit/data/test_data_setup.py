@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from sageflex.data.setup import (
+from sageflex.data.setup import initialise_data_package
+from sageflex.data.verification import (
     CERTIFICATE_FILENAME,
-    initialise_data_package,
     require_verified_data,
     verify_data_package,
 )

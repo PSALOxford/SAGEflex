@@ -181,15 +181,11 @@ def _load_mixed(tmp_path: Path):
 def test_load_profile_data_keeps_compact_groups_and_static_layouts(
     tmp_path: Path,
 ) -> None:
-    (
-        timeline,
-        signals,
-        profile_plan,
-        agent_layout,
-        device_layouts,
-        assignments,
-        num_devices,
-    ) = _load_mixed(tmp_path)
+    profiles = _load_mixed(tmp_path)
+    timeline = profiles.timeline
+    signals = profiles.signals
+    profile_plan = profiles.profile_plan
+    assignments = profiles.assignments
 
     assert timeline.dtype == np.int64
     assert timeline.shape == (8,)
@@ -227,34 +223,34 @@ def test_load_profile_data_keeps_compact_groups_and_static_layouts(
     )
 
     np.testing.assert_array_equal(
-        agent_layout["source_indices"],
+        profile_plan.group("agent").source_rows,
         np.asarray([0, 1], dtype=np.int32),
     )
-    assert agent_layout["source_ids"] == ("tariff_a", "tariff_z")
-    assert num_devices == 9
-    assert set(device_layouts) == {"demand", "solar", "heat_pump"}
+    assert profile_plan.group("agent").source_ids == ("tariff_a", "tariff_z")
+    assert profiles.num_devices == 9
+    assert set(profile_plan.group_names[1:]) == {"demand", "solar", "heat_pump"}
     np.testing.assert_array_equal(
-        device_layouts["demand"]["device_indices"],
+        profile_plan.group("demand").target_indices,
         np.asarray([1, 5], dtype=np.int32),
     )
     np.testing.assert_array_equal(
-        device_layouts["demand"]["agent_indices"],
+        profile_plan.group("demand").owner_indices,
         np.asarray([0, 1], dtype=np.int32),
     )
     np.testing.assert_array_equal(
-        device_layouts["demand"]["profile_scales"],
+        profile_plan.group("demand").scales,
         np.asarray([4.0, 5.0], dtype=np.float32),
     )
     np.testing.assert_array_equal(
-        device_layouts["solar"]["source_indices"],
+        profile_plan.group("solar").source_rows,
         np.asarray([0, 0], dtype=np.int32),
     )
     np.testing.assert_array_equal(
-        device_layouts["solar"]["profile_scales"],
+        profile_plan.group("solar").scales,
         np.asarray([3.0, 2.0], dtype=np.float32),
     )
     np.testing.assert_array_equal(
-        device_layouts["heat_pump"]["device_indices"],
+        profile_plan.group("heat_pump").target_indices,
         np.asarray([3, 8], dtype=np.int32),
     )
     assert [assignment["source_id"] for assignment in assignments] == [
@@ -277,19 +273,19 @@ def test_shared_group_uses_one_compact_source(tmp_path: Path) -> None:
     profile_assignments = _write_dataset(tmp_path)
     profile_assignments["assignment"]["agents"] = "shared"
 
-    _, signals, _, agent_layout, _, assignments, _ = load_profile_data(
+    profiles = load_profile_data(
         agent_configs=_agents(),
         profile_assignments=profile_assignments,
         profile_requirements=_requirements(),
     )
 
-    assert signals["agent"]["import_price"].shape == (1, 8)
-    assert agent_layout["source_ids"] == ("tariff_a",)
+    assert profiles.signals["agent"]["import_price"].shape == (1, 8)
+    assert profiles.profile_plan.group("agent").source_ids == ("tariff_a",)
     np.testing.assert_array_equal(
-        agent_layout["source_indices"],
+        profiles.profile_plan.group("agent").source_rows,
         np.asarray([0, 0], dtype=np.int32),
     )
-    assert [assignment["source_id"] for assignment in assignments[:2]] == [
+    assert [assignment["source_id"] for assignment in profiles.assignments[:2]] == [
         "tariff_a",
         "tariff_a",
     ]
@@ -304,15 +300,14 @@ def test_lexical_source_ids_preserve_leading_zeros(tmp_path: Path) -> None:
         source_values={"001": 300.0, "1": 400.0},
     )
 
-    _, signals, plan, _, device_layouts, _, _ = load_profile_data(
+    profiles = load_profile_data(
         agent_configs=_agents(),
         profile_assignments=profile_assignments,
         profile_requirements=_requirements(),
     )
 
-    assert plan.group("demand").source_ids == ("001", "1")
-    assert device_layouts["demand"]["source_ids"] == ("001", "1")
-    assert signals["demand"]["demand"].shape == (2, 8)
+    assert profiles.profile_plan.group("demand").source_ids == ("001", "1")
+    assert profiles.signals["demand"]["demand"].shape == (2, 8)
 
 
 def test_manifest_can_map_problem_specific_column_names(tmp_path: Path) -> None:
@@ -327,13 +322,13 @@ def test_manifest_can_map_problem_specific_column_names(tmp_path: Path) -> None:
     )
     frame.to_csv(demand_path, index=False)
 
-    _, signals, *_ = load_profile_data(
+    profiles = load_profile_data(
         agent_configs=_agents(),
         profile_assignments=profile_assignments,
         profile_requirements=_requirements(),
     )
 
-    assert signals["demand"]["demand"].shape == (2, 8)
+    assert profiles.signals["demand"]["demand"].shape == (2, 8)
 
 
 def test_manifest_rejects_wrong_runtime_unit(tmp_path: Path) -> None:
@@ -633,14 +628,14 @@ def test_manifest_time_step_controls_timeline_validation(tmp_path: Path) -> None
         )
     _write_manifest(tmp_path, time_step=15)
 
-    loaded_timeline, *_ = load_profile_data(
+    profiles = load_profile_data(
         agent_configs=_agents(),
         profile_assignments=profile_assignments,
         profile_requirements=_requirements(),
     )
 
     np.testing.assert_array_equal(
-        loaded_timeline,
+        profiles.timeline,
         np.asarray(timeline, dtype=np.int64),
     )
 

@@ -11,7 +11,6 @@ import numpy as np
 
 from ..jaxmarl_util.spaces import Box, Discrete
 from .tools.device_builders import (
-    _float32_product_upper_bound,
     _generator_maximum_fuel_cost,
     build_battery,
     build_demand,
@@ -19,6 +18,7 @@ from .tools.device_builders import (
     build_heat_pump,
     build_solar,
 )
+from .tools.numerics import float32_product_upper_bound
 from .types import EnvState
 
 @dataclass(frozen=True, slots=True)
@@ -334,7 +334,7 @@ class BlockBattery:
         maximum_power = float(self.max_power)
         return DeviceNumericBounds(
             net_load_abs_kW=np.float32(maximum_power),
-            local_cost_abs=_float32_product_upper_bound(
+            local_cost_abs=float32_product_upper_bound(
                 "battery maximum local cost",
                 maximum_power,
                 self.deg_cost_coeff,
@@ -835,7 +835,7 @@ class BlockHeatPump:
         maximum_power = float(self.max_actual_power)
         return DeviceNumericBounds(
             net_load_abs_kW=np.float32(maximum_power),
-            local_cost_abs=_float32_product_upper_bound(
+            local_cost_abs=float32_product_upper_bound(
                 "heat-pump maximum local cost",
                 maximum_power,
                 self.deg_cost_coeff,

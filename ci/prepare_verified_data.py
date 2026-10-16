@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from sageflex.data.profile_manifest import resolve_config_data_path
-from sageflex.data.setup import initialise_data_package, verify_data_package
+from sageflex.data.setup import initialise_data_package
+from sageflex.data.verification import verify_data_package
 from sageflex.utils.config_loader import load_config
 
 

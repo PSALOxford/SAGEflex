@@ -588,6 +588,49 @@ def test_transmission_plot_uses_the_network_voltage_bounds(
         rollout.telemetry["transmission_constraint_voltage_min_pu"][0],
         rollout.telemetry["transmission_constraint_voltage_max_pu"][0],
     ])
+
+
+def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
+    from unittest.mock import patch
+
+    from sageflex.viz.dispatch import plot_dispatch
+    from sageflex.viz.grid import animate_rollout_grid
+
+    env = _env()
+    _force_solver_status(
+        env, distribution_converged=True, transmission_converged=False,
+    )
+
+    def zero_action(_time_step, _state, key):
+        return {"home_0": jnp.zeros((1,), dtype=jnp.float32)}, key
+
+    rollout = collect_rollout(
+        env, zero_action, jax.random.PRNGKey(0), include_grid_telemetry=True,
+    )
+    expected_power = rollout.telemetry["substation_power_kW"].copy()
+    assert not np.any(rollout.telemetry["network_solver_converged"])
+    assert np.all(rollout.telemetry["distribution_power_flow_converged"])
+
+    animation = animate_rollout_grid(env, rollout, show=False)
+    try:
+        power_curve = next(
+            line for axis in animation._fig.axes for line in axis.lines
+            if line.get_label() == "Substation power"
+        )
+        np.testing.assert_array_equal(power_curve.get_ydata(), expected_power)
+        assert power_curve.get_marker() == "o"
+    finally:
+        animation._draw_was_started = True
+        plt.close(animation._fig)
+
+    with patch("sageflex.viz.dispatch.plt.close", wraps=plt.close) as close:
+        plot_dispatch(env, rollout, save_path=tmp_path / "partial-failure.png", title="Feeder power")
+    grid_import = next(
+        curve for curve in close.call_args.args[0].axes[0].patches
+        if curve.get_label() == "grid import"
+    )
+    np.testing.assert_array_equal(grid_import.get_data().values, expected_power)
+    np.testing.assert_array_equal(rollout.telemetry["substation_power_kW"], expected_power)
     for axis in plt.gcf().axes:
         for line in axis.lines:
             if len(line.get_xdata()) == 1:

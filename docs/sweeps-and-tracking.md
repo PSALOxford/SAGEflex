@@ -21,6 +21,7 @@ sweep = SweepSpec(
         "algorithm.learning_rate": Grid((3e-4, 6e-4)),
     },
     train_seeds=(3, 7, 11),
+    num_parallel_seeds=1,  # Use 2 to execute seeds (3, 7), then seed (11,).
     seed_aggregation="mean",
     min_successful_seeds=3,
     candidate_count=2,
@@ -32,6 +33,29 @@ sweep = SweepSpec(
     tie_break="candidate_id",
 )
 ```
+
+`num_parallel_seeds` defaults to `1`. A larger value uses `vmap` to train
+independent seeds of one candidate together. It does not share network
+parameters, optimizer state, replay buffers, or dual variables. It also does
+not increase `num_parallel_envs`: that setting applies within each seed.
+The last seed batch uses its actual size, without padding.
+
+The runner keeps its Python update loop and applies `vmap` to one
+`learner.update` call at a time. Data loading, validation, and file writes stay
+outside that call. Seeds with the same episode schedule share profile inputs.
+Resumed seeds keep their own checkpoints and cursors, including different progress.
+Final refits use the same seed batch limit; test evaluation starts only after
+all selected seeds finish their final fit.
+
+More parallel seeds require more device memory, especially for replay-based
+algorithms. Benchmark the intended setting. A batched solver or learner error
+is reported; SAGEflex does not silently retry with serial execution.
+
+For custom learners that retain cuDSS network solver state: each factor state
+belongs to its complete block-system batch. Do not slice or combine factor
+tokens to change that layout. Recreate solver state with `initial_state()`
+for a new layout, while preserving the physical state. Built-in learners
+reset network solver state at each rollout.
 
 Sweep files can import sibling Python modules, just like experiment configs.
 Local module names are isolated between projects; `base_config_path` is resolved
@@ -72,10 +96,11 @@ For random search, use `Choice`, `Uniform`, `LogUniform`, or `IntUniform` for
 every parameter and set the number of sampled candidates explicitly. Grid and
 random distributions are not mixed in one spec. The recorded sampler seed and
 complete RNG state make candidate generation reproducible.
-Repeated random candidates with identical overrides and training seed reuse one
-child run. In multi-GPU execution they share one submitted job, preventing
-concurrent writes to the same run directory; each candidate retains its own
-selection record. The compilation report counts each distinct run only once.
+Repeated random candidates with identical overrides and training seed share
+one execution in both sequential and multi-GPU modes. This also applies to
+custom child callbacks. Each candidate retains its own selection record.
+Multi-GPU workers never write concurrently to the same run directory.
+The compilation report counts each distinct run only once.
 
 The executable tutorial is
 `conf/sweeps/hems/ippo_validation_tutorial.py`; {doc}`tutorials/08_validation_sweep`
@@ -193,9 +218,18 @@ Every completed child records a compilation signature derived from algorithm,
 environment, exact shapes, structural hyperparameters, backend, accelerator
 kind, JAX/JAXLIB versions, x64 and precision settings, PRNG implementation, and
 platform runtime. A physical device ID is deliberately excluded, so identical
-GPUs remain one group while CPU/GPU or materially different compiler runtimes
-cannot be mixed. The report groups compile time separately from steady training
+GPUs remain one timing group. Different hardware or compiler runtimes use
+separate timing groups, but can contribute seeds to the same candidate when
+their scientific configuration matches. The report groups compile time separately from steady training
 time so a sweep does not hide recompilation behind a single throughput number.
+
+For seed batching, `seed_batch_sizes` records the actual execution sizes.
+Shared learner and compilation time is allocated equally to participating seeds.
+`seed_executions` records each shared execution once, with its run directories
+and elapsed time. Do not sum per-run end-to-end times when
+`end_to_end_time_scope` is `shared_seed_execution`: those intervals overlap.
+Startup diagnostics are included in `compile_seconds`; they are not extra
+training updates. Whole-process wall time also includes data and run setup.
 
 ## One process per GPU
 
@@ -211,7 +245,8 @@ sweep = SweepSpec(
 
 SAGEflex starts one spawned worker process per listed GPU, sets that process's
 `CUDA_VISIBLE_DEVICES` before it imports JAX, and assigns distinct
-configuration/seed pairs round-robin. Each worker runs one child at a time, avoiding several independent
+seed batches round-robin. With `num_parallel_seeds=1`, each batch is one seed.
+Each worker runs one batch at a time, avoiding several independent
 JAX clients competing for one device. The completed run metadata must report a
 GPU backend and exactly one visible JAX device; a CPU fallback or lost physical
 assignment fails the child. `execution="sequential"` requires an empty GPU list

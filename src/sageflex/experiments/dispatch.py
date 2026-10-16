@@ -12,56 +12,19 @@ import numpy as np
 
 from sageflex.utils.config_loader import load_config
 from sageflex.viz.dispatch import plot_dispatch as plot_dispatch_trace
-from sageflex.viz.rollouts import collect_policy_rollout
+from sageflex.viz.rollouts import iter_policy_rollouts
 
 from .artifacts import (
     RunBundle,
-    environment_metadata_document,
-    evaluation_report_fingerprint,
     file_sha256,
-    load_policy_artifact,
 )
-from .evaluation import (
-    _resolve_config_path,
-    _selected_policy_path,
-    _verify_run_compatibility,
+from .saved_run import (
+    load_selected_policy,
+    read_latest_evaluation,
+    resolve_config_path,
+    verify_run_compatibility,
 )
 from .runtime import build_experiment
-
-
-def _latest_evaluation(run_path: Path) -> dict[str, Any]:
-    latest_path = run_path / "evaluation.json"
-    if not latest_path.is_file():
-        raise FileNotFoundError(
-            f"No test evaluation is available at {latest_path}. Run "
-            f"'sageflex evaluate {run_path}' before plotting dispatch."
-        )
-    latest = json.loads(latest_path.read_text(encoding="utf-8"))
-    evaluation_id = latest.get("evaluation_id")
-    protocol = latest.get("protocol")
-    if (
-        not isinstance(evaluation_id, str)
-        or not evaluation_id
-        or not isinstance(protocol, dict)
-        or evaluation_report_fingerprint(latest) != evaluation_id
-    ):
-        raise ValueError("evaluation.json has an invalid evaluation identity.")
-    immutable_path = run_path / "evaluations" / f"{evaluation_id}.json"
-    if not immutable_path.is_file():
-        raise FileNotFoundError(
-            f"The immutable evaluation report is unavailable: {immutable_path}."
-        )
-    immutable = json.loads(immutable_path.read_text(encoding="utf-8"))
-    if immutable != latest:
-        raise ValueError(
-            "evaluation.json does not match its immutable evaluation report."
-        )
-    if protocol.get("mode") != "independent":
-        raise ValueError(
-            "plot-dispatch currently requires an independent evaluation; run "
-            "'sageflex evaluate RUN --mode independent' first."
-        )
-    return immutable
 
 
 def _selected_episode(
@@ -177,13 +140,20 @@ def plot_dispatches(
 
     Each episode retains the same replay checks as :func:`plot_dispatch`.
     Optional output paths correspond one-to-one with the requested indices.
+    Replay is chronological; returned paths retain the requested order. The
+    last request wins when several requests use the same output path.
     """
     if not episode_indices:
         raise ValueError("episode_indices must contain at least one episode.")
     if output_paths is not None and len(output_paths) != len(episode_indices):
         raise ValueError("output_paths must match the number of episode_indices.")
     bundle = RunBundle.open(run_directory)
-    report = _latest_evaluation(bundle.path)
+    report = read_latest_evaluation(bundle.path)
+    if report["protocol"].get("mode") != "independent":
+        raise ValueError(
+            "plot-dispatch currently requires an independent evaluation; run "
+            "'sageflex evaluate RUN --mode independent' first."
+        )
     if report.get("run_identity") != bundle.identity.to_document():
         raise ValueError(
             "The latest evaluation report belongs to a different run identity."
@@ -192,13 +162,28 @@ def plot_dispatches(
         _selected_episode(report, evaluation_seed=evaluation_seed, episode_index=index)
         for index in episode_indices
     ]
-    saved_paths = []
+    positions_by_episode: dict[int, list[int]] = {}
+    for position, episode_index in enumerate(episode_indices):
+        positions_by_episode.setdefault(episode_index, []).append(position)
+    saved_paths = tuple(
+        (
+            bundle.path / f"dispatch_test_seed{selected[0]}_episode{episode_index}.png"
+            if output_paths is None
+            else Path(output_paths[position])
+        ).resolve()
+        for position, (episode_index, selected) in enumerate(
+            zip(episode_indices, selected_episodes, strict=True)
+        )
+    )
+    last_request_by_path = {
+        path: position for position, path in enumerate(saved_paths)
+    }
     protocol = report["protocol"]
     deterministic = protocol.get("deterministic")
     if type(deterministic) is not bool:
         raise ValueError("Evaluation protocol deterministic must be a Boolean.")
 
-    config_path = _resolve_config_path(bundle.path)
+    config_path = resolve_config_path(bundle.path)
     config = load_config(str(config_path))
     dataset_document = json.loads(
         (bundle.path / "dataset.json").read_text(encoding="utf-8")
@@ -211,10 +196,11 @@ def plot_dispatches(
         data_path=resolved_data_path,
         saved_split_episode_ids=dataset_document["split_episode_ids"],
     ) as runtime:
-        _verify_run_compatibility(bundle, runtime)
-        policy_path = _selected_policy_path(bundle.path)
+        verify_run_compatibility(bundle, runtime)
+        policy, policy_path, selected_policy_sha256 = load_selected_policy(
+            bundle, runtime,
+        )
         selected_policy = policy_path.relative_to(bundle.path.resolve()).as_posix()
-        selected_policy_sha256 = file_sha256(policy_path)
         if (
             protocol.get("selected_policy") != selected_policy
             or protocol.get("selected_policy_sha256") != selected_policy_sha256
@@ -223,33 +209,20 @@ def plot_dispatches(
                 "The latest evaluation was produced by a different selected "
                 "policy artifact; run evaluation again before plotting."
             )
-        algorithm_definition = runtime.resolved.algorithm_definition
-        stored = load_policy_artifact(
-            policy_path,
-            expected_algorithm=algorithm_definition.name,
-            expected_environment_metadata=environment_metadata_document(
-                runtime.environment_metadata
-            ),
-            decode_policy_config=algorithm_definition.decode_policy_config,
+        selected_step = json.loads(
+            (bundle.path / "selection.json").read_text(encoding="utf-8")
+        )["step"]
+        rollouts = iter_policy_rollouts(
+            runtime.environment,
+            policy,
+            evaluation_seed=selected_episodes[0][0],
+            episode_indices=episode_indices,
+            deterministic=deterministic,
         )
-        if stored.artifact_sha256 != selected_policy_sha256:
-            raise ValueError("The selected policy changed while it was being loaded.")
-        policy = algorithm_definition.load_policy(
-            stored.policy,
-            runtime.environment_metadata,
-        )
-        for position, (episode_index, selected_episode) in enumerate(
-            zip(episode_indices, selected_episodes, strict=True)
-        ):
-            selected_seed, expected_episode, protocol_episode = selected_episode
-            output_path = None if output_paths is None else output_paths[position]
-            rollout = collect_policy_rollout(
-                runtime.environment,
-                policy,
-                evaluation_seed=selected_seed,
-                episode_index=episode_index,
-                deterministic=deterministic,
-            )
+        for rollout in rollouts:
+            episode_index = rollout.episode_index
+            positions = positions_by_episode[episode_index]
+            selected_seed, expected_episode, protocol_episode = selected_episodes[positions[0]]
             metadata = runtime.episode_provider.get_episode_metadata(
                 episode_index, split="test"
             )
@@ -292,35 +265,30 @@ def plot_dispatches(
                     "Replayed episode cost does not match the immutable evaluation "
                     f"report: replay={replayed_cost}, report={expected_cost}."
                 )
-            selected_step = json.loads(
-                (bundle.path / "selection.json").read_text(encoding="utf-8")
-            )["step"]
-            destination = (
-                bundle.path
-                / f"dispatch_test_seed{selected_seed}_episode{episode_index}.png"
-                if output_path is None
-                else Path(output_path)
-            )
             title = (
                 f"Selected policy dispatch — test seed {selected_seed}, "
                 f"episode {episode_index}, source block {metadata.source_block_id}\n"
                 f"checkpoint {selected_step}, episode economic cost "
                 f"{replayed_cost:.2f} GBP"
             )
-            if file_sha256(policy_path) != selected_policy_sha256:
-                raise ValueError("The selected policy changed during dispatch replay.")
-            saved_path = plot_dispatch_trace(
-                runtime.environment,
-                rollout,
-                save_path=destination,
-                title=title,
-                agents=agents,
-            )
-            print(
-                f"Dispatch | seed={selected_seed} | episode={episode_index} | "
-                f"economic_cost={replayed_cost:.4f} GBP"
-            )
-            print(f"Figure: {saved_path}")
-            saved_paths.append(saved_path)
+            for position in positions:
+                destination = saved_paths[position]
+                if position != last_request_by_path[destination]:
+                    continue
+                if file_sha256(policy_path) != selected_policy_sha256:
+                    raise ValueError("The selected policy changed during dispatch replay.")
+                plot_dispatch_trace(
+                    runtime.environment,
+                    rollout,
+                    save_path=destination,
+                    title=title,
+                    agents=agents,
+                )
+                print(
+                    f"Dispatch | seed={selected_seed} | episode={episode_index} | "
+                    f"economic_cost={replayed_cost:.4f} GBP"
+                )
+                print(f"Figure: {destination}")
+            del rollout
 
-    return tuple(saved_paths)
+    return saved_paths

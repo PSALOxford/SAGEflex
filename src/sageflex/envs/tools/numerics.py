@@ -106,3 +106,22 @@ def float32_reduction_upper_bound(
     if not np.isfinite(rounded):
         raise ValueError(f"{name} must remain finite under float32 reduction.")
     return np.float32(rounded)
+
+
+def float32_product_upper_bound(
+    name: str,
+    *values: float,
+) -> np.float32:
+    """Propagate a directed upper bound through non-negative products."""
+    bound = np.float32(1.0)
+    for index, value in enumerate(values):
+        factor = np.float32(value)
+        if not np.isfinite(factor) or factor < 0.0:
+            raise ValueError(
+                f"{name} factor {index} must be finite and non-negative."
+            )
+        bound = float32_ceiling(
+            float(bound) * float(factor),
+            name,
+        )
+    return bound
