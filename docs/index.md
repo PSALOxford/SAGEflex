@@ -13,7 +13,7 @@ html_theme.sidebar_secondary.remove: true
     </div>
     <div class="sf-eyebrow"><span></span> JAX-native multi-agent research</div>
     <a class="sf-maturity" href="api-stability.html">Pre-1.0 · research software</a>
-    <h1 id="sf-hero-title">Control and coordination of<br><em>grid-edge flexibility.</em></h1>
+    <h1 id="sf-hero-title"><span>Control and coordination of</span><br><em>grid-edge flexibility</em></h1>
     <p class="sf-hero-lead">
       <strong>SAGEflex</strong> — Scaling-up Agents-based Grid-Edge
       Flexibility — is a JAX-native research platform for studying how
@@ -59,12 +59,9 @@ html_theme.sidebar_secondary.remove: true
   </div>
   <div class="sf-terminal" role="region" aria-label="Quickstart commands">
     <div class="sf-terminal-bar"><i></i><i></i><i></i><span>terminal</span></div>
-    <pre><code><b>$</b> uv run sageflex init-data \
-    --config conf/hems/ippo_smoke_2node.py
-<b>$</b> uv run sageflex verify-data data/hems \
-    --config conf/hems/ippo_smoke_2node.py
-<b>$</b> uv run sageflex train \
-    conf/hems/ippo_smoke_2node.py</code></pre>
+    <pre><code><b>$</b> uv run sageflex init-data --config conf/hems/ippo_smoke_2node.py
+<b>$</b> uv run sageflex verify-data data/hems --config conf/hems/ippo_smoke_2node.py
+<b>$</b> uv run sageflex train conf/hems/ippo_smoke_2node.py</code></pre>
     <div class="sf-terminal-output"><span>✓</span> versioned run bundle ready for evaluation</div>
   </div>
 </section>
@@ -73,27 +70,48 @@ html_theme.sidebar_secondary.remove: true
 ```{raw} html
 <section class="sf-section sf-rollout" aria-labelledby="sf-rollout-title">
   <div class="sf-section-copy">
-    <div class="sf-kicker">Executable grid rollout</div>
-    <h2 id="sf-rollout-title">Inspect dispatch in its physical context.</h2>
+    <div class="sf-kicker">Trained policy dispatch</div>
+    <h2 id="sf-rollout-title">From local devices to coupled grids.</h2>
     <p>
-      This animation is generated from one seeded 24-step DistNet rollout.
-      It combines device net load, bus voltage, line loading, and substation
-      power without running a second simulation.
+      GradMAP policies on held-out profiles, rendered with one reusable tool.
+      The network experiments use cuDSS; HEMS has no power-flow solver.
     </p>
     <p class="sf-rollout-note">
-      The tutorial uses random actions to run the environment.
-      This animation is a visualization example, not a trained-policy result.
+      Single-seed examples, not safety guarantees or algorithm comparisons.
+      Bus colors show voltage; device colors show net power. Each image links to its full-size animation.
     </p>
-    <a class="sf-text-link" href="tutorials/03_distnet_tutorial.html">Reproduce the animation in Tutorial 3 <span>→</span></a>
+    <a class="sf-text-link" href="reproducibility/policy-gallery.html">Configs, commands, and measured results <span>→</span></a>
   </div>
-  <figure class="sf-rollout-figure">
-    <img
-      src="_static/tutorials/distnet-rollout.gif"
-      alt="Animated IEEE 13-bus rollout showing device net load, bus voltage, line loading, and substation power"
-      loading="lazy"
-    >
-    <figcaption>One rollout, shown as synchronized network state and telemetry.</figcaption>
-  </figure>
+  <div class="sf-policy-gallery">
+    <figure>
+      <a href="_static/gallery/hems.gif"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="_static/gallery/hems.png">
+        <img src="_static/gallery/hems.gif" alt="Trained HEMS policy: agent and device exchange, dispatch, and stored energy" loading="lazy" width="1550" height="1180">
+      </picture></a>
+      <figcaption>HEMS · 3 heterogeneous agents</figcaption>
+    </figure>
+    <figure>
+      <a href="_static/gallery/ieee13.gif"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="_static/gallery/ieee13.png">
+        <img src="_static/gallery/ieee13.gif" alt="Trained IEEE13 policy: bus voltage, line loading, and device power" loading="lazy" width="1550" height="1180">
+      </picture></a>
+      <figcaption>IEEE13 · 10 battery sites</figcaption>
+    </figure>
+    <figure>
+      <a href="_static/gallery/ieee123.gif"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="_static/gallery/ieee123.png">
+        <img src="_static/gallery/ieee123.gif" alt="Trained IEEE123 policy: 60 agents on the complete feeder topology" loading="lazy" width="1550" height="1180">
+      </picture></a>
+      <figcaption>IEEE123 · 60 heterogeneous agents</figcaption>
+    </figure>
+    <figure>
+      <a href="_static/gallery/transdistnet.gif"><picture>
+        <source media="(prefers-reduced-motion: reduce)" srcset="_static/gallery/transdistnet.png">
+        <img src="_static/gallery/transdistnet.gif" alt="Trained coupled policy: case30 transmission mesh and three IEEE13 feeders" loading="lazy" width="1550" height="1180">
+      </picture></a>
+      <figcaption>Case30 + 3 IEEE13 feeders · 9 agents</figcaption>
+    </figure>
+  </div>
 </section>
 ```
 

@@ -27,6 +27,7 @@ constraint satisfaction. Read each record's notice before reusing a number.
 :maxdepth: 1
 
 power-flow-solvers
+policy-gallery
 joint-constraints
 coupled-gradmap
 multiple-feeders

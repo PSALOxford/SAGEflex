@@ -20,9 +20,17 @@ data, and multi-agent learning in one experiment. Its built-in environments
 support home energy management, distribution networks, and coupled
 transmission-distribution studies.
 
-<p align="center">
-  <img src="docs/_static/brand/sageflex-grid-animation.svg" alt="Flexible homes coordinated through distribution feeders and a transmission network" width="680">
-</p>
+### Trained policy dispatch
+
+GradMAP on held-out profiles. Network examples use cuDSS; HEMS has no
+power-flow solver. These single-seed examples illustrate dispatch, not safety
+or algorithm superiority. [Configs, commands, and measurements](docs/reproducibility/policy-gallery.md).
+
+| HEMS · 3 agents | IEEE13 · 10 agents |
+| --- | --- |
+| ![Trained HEMS dispatch](docs/_static/gallery/hems.gif) | ![Trained IEEE13 dispatch](docs/_static/gallery/ieee13.gif) |
+| **IEEE123 · 60 agents** | **Case30 + 3 IEEE13 feeders · 9 agents** |
+| ![Trained IEEE123 dispatch](docs/_static/gallery/ieee123.gif) | ![Trained transmission-distribution dispatch](docs/_static/gallery/transdistnet.gif) |
 
 ## Prerequisites
 

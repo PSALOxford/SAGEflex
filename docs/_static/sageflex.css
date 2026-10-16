@@ -242,10 +242,14 @@ html[data-theme="dark"] .sf-eyebrow {
   max-width: 760px;
   margin: 0 auto;
   color: var(--sf-ink);
-  font-size: clamp(2.8rem, 5vw, 4.55rem);
+  font-size: clamp(1rem, 6vw, 3.6rem);
   font-weight: 760;
   letter-spacing: -0.055em;
   line-height: 0.98;
+}
+
+.sf-hero h1 > span {
+  white-space: nowrap;
 }
 
 .sf-hero h1 em {
@@ -400,9 +404,8 @@ html[data-theme="dark"] .sf-grid-animation {
 
 .sf-quickstart {
   display: grid;
-  grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr);
-  gap: clamp(2rem, 6vw, 6rem);
-  align-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(1.5rem, 3vw, 2.5rem);
 }
 
 .sf-section-copy p {
@@ -509,24 +512,24 @@ html[data-theme="dark"] .sf-rollout {
   justify-content: center;
 }
 
-.sf-rollout-figure {
-  max-width: 1050px;
-  margin: 0 auto;
+.sf-policy-gallery {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 2.2rem;
 }
 
-.sf-rollout-figure img {
+.sf-policy-gallery figure { margin: 0; min-width: 0; }
+.sf-policy-gallery img {
   display: block;
   width: 100%;
   height: auto;
   border: 1px solid var(--sf-line);
-  border-radius: 16px;
-  background: #fff;
+  border-radius: 12px;
 }
-
-.sf-rollout-figure figcaption {
-  margin-top: 0.7rem;
+.sf-policy-gallery figcaption {
+  padding-top: 0.6rem;
   color: var(--sf-muted);
-  font-size: 0.76rem;
+  font-size: 0.85rem;
   text-align: center;
 }
 
@@ -651,7 +654,6 @@ html[data-theme="dark"] .sf-rollout {
 .sf-path-featured > span { color: #68ceff; }
 
 @media (max-width: 1100px) {
-  .sf-quickstart { grid-template-columns: 1fr; }
   .sf-surface-grid,
   .sf-path-grid { grid-template-columns: 1fr; }
 
@@ -689,7 +691,6 @@ html[data-theme="dark"] .sf-rollout {
   }
 
   .sf-hero-brand { width: min(92%, 350px); }
-  .sf-hero h1 { font-size: clamp(2.55rem, 14vw, 3.8rem); }
   .sf-grid-animation {
     object-position: 50% 50%;
     opacity: 0.36;

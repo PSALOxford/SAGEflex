@@ -1,0 +1,27 @@
+"""GradMAP gallery: 60 agents on IEEE123, sparse Y and cuDSS."""
+
+from copy import deepcopy
+
+from ieee13 import config as ieee13_config
+from sageflex.envs.distnet_env import EnvironmentParameters
+from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
+
+agents = []
+for group in range(20):
+    for agent in heterogeneous_grid_agent_configs():
+        agent["agent_name"] = f"group_{group}_{agent['agent_name']}"
+        agents.append(agent)
+
+config = deepcopy(ieee13_config)
+config.update(
+    network_name="ieee123",
+    run_name="gallery_ieee123",
+    agent_configs=agents,
+    environment_options={"environment_parameters": EnvironmentParameters(
+        capacity_scale=1.0, feeder_base_load_scale=0.2,
+        distribution_power_flow="implicit_zbus",
+        distribution_linear_solver="spineax_cudss",
+        distribution_derivative="implicit",
+    )},
+)
+config["profile_assignments"]["assignment"]["devices"]["heat_pump"] = "shared"
