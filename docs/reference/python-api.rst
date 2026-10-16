@@ -38,6 +38,18 @@ Direct construction does not create or own an episode provider. Prefer
 
 .. autofunction:: sageflex.sweep
 
+Policy animations
+-----------------
+
+The provisional visualization API works with saved runs or recorded traces.
+See :doc:`../evaluation` for replay and sign conventions.
+
+.. autofunction:: sageflex.viz.animate_run
+
+.. autofunction:: sageflex.viz.animate_rollout
+
+.. autoclass:: sageflex.viz.AnimationTopology
+
 Only names exported from ``sageflex.__all__`` are part of this top-level public
 surface. Internal learner buffers, factories, cache objects, and solver states
 are intentionally absent.

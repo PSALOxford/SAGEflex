@@ -103,6 +103,13 @@ def _step_with_distribution_telemetry(
         "distribution_line_current_A": measurements.line_current_A,
         "distribution_meter_voltage_pu": measurements.meter_voltage_pu,
     }
+    network_measurements = transition.telemetry_context.network_step.measurements
+    if isinstance(network_measurements, TransmissionDistributionMeasurements):
+        transmission = network_measurements.transmission
+        telemetry["transmission_bus_voltage_pu"] = transmission.bus_voltage_pu
+        telemetry["transmission_line_flow_MVA"] = transmission.line_flow_MVA
+        if transmission.line_current_A is not None:
+            telemetry["transmission_line_current_A"] = transmission.line_current_A
     return (
         transition.next_state,
         env_runtime.time_step_from_transition(env, state, transition),
@@ -301,12 +308,15 @@ def collect_policy_rollout(
     evaluation_seed: int,
     episode_index: int,
     deterministic: bool,
+    include_grid_telemetry: bool = False,
 ) -> RolloutTrace:
     """Reproduce one independent evaluator episode with full telemetry.
 
     Earlier test episodes are replayed before ``episode_index`` so policy state and
     the separate action/environment RNG streams match :func:`evaluate_policy`.
     Only the requested episode is transferred to the host.
+    ``include_grid_telemetry`` retains bus voltages and line measurements from
+    the same solve for grid animations; it does not change the transition.
     """
     return next(iter_policy_rollouts(
         env,
@@ -314,6 +324,7 @@ def collect_policy_rollout(
         evaluation_seed=evaluation_seed,
         episode_indices=(episode_index,),
         deterministic=deterministic,
+        include_grid_telemetry=include_grid_telemetry,
     ))
 
 
@@ -324,6 +335,7 @@ def iter_policy_rollouts(
     evaluation_seed: int,
     episode_indices: Sequence[int],
     deterministic: bool,
+    include_grid_telemetry: bool = False,
 ) -> Iterator[RolloutTrace]:
     """Replay independent test episodes once and yield each requested trace.
 
@@ -331,9 +343,12 @@ def iter_policy_rollouts(
     uses the evaluator's policy preparation/reset and separate action/environment
     keys. Unique requested traces move to the host in chronological order. The
     iterator retains no trace history; an empty request yields no traces.
+    Set ``include_grid_telemetry`` for full distribution/transmission arrays.
     """
     if env.data_split != "test":
         raise ValueError("Policy rollout collection requires an evaluation environment.")
+    if include_grid_telemetry:
+        _require_distribution_network(env)
     if isinstance(evaluation_seed, bool) or not isinstance(evaluation_seed, int):
         raise TypeError("evaluation_seed must be an integer.")
     if not 0 <= evaluation_seed <= np.iinfo(np.uint32).max:
@@ -396,14 +411,18 @@ def iter_policy_rollouts(
             candidate_environment_key, step_key = jax.random.split(
                 current_environment_key
             )
-            candidate_state, candidate_time_step, telemetry = (
-                env.step_with_telemetry(
+            if include_grid_telemetry:
+                candidate_state, candidate_time_step, telemetry = _step_with_distribution_telemetry(
+                    env, step_key, current_state, actions,
+                    slice_episode_step(episode, next_time_index),
+                )
+            else:
+                candidate_state, candidate_time_step, telemetry = env.step_with_telemetry(
                     step_key,
                     current_state,
                     actions,
                     slice_episode_step(episode, next_time_index),
                 )
-            )
             next_state = _select_active(active, candidate_state, current_state)
             next_time_step = _select_active(
                 active, candidate_time_step, current_time_step

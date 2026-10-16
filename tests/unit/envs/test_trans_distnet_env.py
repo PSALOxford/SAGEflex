@@ -590,6 +590,55 @@ def test_transmission_plot_uses_the_network_voltage_bounds(
     ])
 
 
+def test_policy_grid_telemetry_preserves_actions_and_environment_outputs():
+    from flax import struct
+    from types import SimpleNamespace
+    from sageflex.algorithms.api import PolicyDiagnostics
+    from sageflex.viz.rollouts import collect_policy_rollout
+
+    @struct.dataclass
+    class ZeroPolicy:
+        diagnostic_names = ()
+
+        def initial_state(self, batch_shape):
+            return jnp.zeros(batch_shape)
+
+        def prepare_episode(self, state, context):
+            return state
+
+        def reset(self, state, episode_start):
+            return state
+
+        def act(self, state, time_step, key, *, deterministic):
+            return ({"home_0": jnp.zeros((1,), dtype=jnp.float32)}, state,
+                    PolicyDiagnostics(jnp.empty((1, 0))))
+
+    class EvaluationProvider(_DummyEpisodeProvider):
+        def get_episode_metadata(self, index, split):
+            return SimpleNamespace(source_block_id=index)
+
+    env = _env()
+    env.episode_provider = EvaluationProvider()
+    plain, detailed = [
+        collect_policy_rollout(env, ZeroPolicy(), evaluation_seed=19,
+                               episode_index=0, deterministic=True,
+                               include_grid_telemetry=include)
+        for include in (False, True)
+    ]
+    for first, second in zip(jax.tree.leaves((plain.actions, plain.states, plain.time_steps)),
+                             jax.tree.leaves((detailed.actions, detailed.states, detailed.time_steps)),
+                             strict=True):
+        np.testing.assert_allclose(first, second, atol=2e-6, rtol=2e-6)
+    assert detailed.telemetry["transmission_bus_voltage_pu"].shape == (1, 14)
+    assert "distribution_line_current_A" in detailed.telemetry
+    assert "transmission_line_flow_MVA" in detailed.telemetry
+    from sageflex.viz.grid import build_network_trace
+    display = build_network_trace(env, detailed)
+    num_transmission_lines = len(env.network.transmission.branch_from)
+    assert np.all(np.isnan(display.line_loading_ratios[:, :num_transmission_lines]))
+    assert np.all(np.isfinite(display.line_loading_ratios[:, num_transmission_lines:]))
+
+
 def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
     from unittest.mock import patch
 

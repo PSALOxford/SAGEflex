@@ -4,6 +4,77 @@ orphan: true
 
 # Evaluation
 
+## Animate a saved policy
+
+```python
+from sageflex.viz import animate_run
+
+animation = animate_run(
+    "runs/<run>",
+    save_path="dispatch.gif",
+    evaluation_seed=1001,
+    episode_index=0,
+    show_device_history=True,  # Optional; defaults to False.
+)
+```
+
+This replays the selected policy on the first test episode with deterministic
+actions. It checks the saved configuration, dataset, and source identity.
+It does not replace full held-out evaluation. See the
+{doc}`reproducibility/policy-gallery` for complete training examples.
+
+`show_device_history=True` adds a fixed bottom row to `animate_run`,
+`animate_rollout`, or `animate_rollout_grid`:
+
+- Battery SOC: `100 × sum(stored energy) / sum(capacity)` (%).
+- Heat pumps: arithmetic mean indoor temperature (°C).
+- Generators: total electrical output (kW, positive generation).
+
+Missing device types leave their panels blank. Other device types do not add
+panels. The default is `False`; the website gallery enables all three panels.
+These aggregate curves do not show individual devices' constraint compliance.
+
+For an existing `RolloutTrace`, use `animate_rollout(env, trace, ...)` instead.
+For grid animations, collect the trace with `include_grid_telemetry=True`.
+This option is available in `collect_rollout` and `collect_policy_rollout`;
+`animate_run` selects it automatically.
+The plot does not run a second simulation. It shows agent net power, device
+dispatch, and available network measurements. HEMS shows agent/device ownership;
+DistNet shows physical feeder connections; TransDistNet includes the transmission
+mesh and every feeder. Layout coordinates are schematic, not geographic.
+Grid plots use the tutorial style: bus color shows voltage, line color shows
+loading, and device color shows net power. HEMS uses ownership links and stored
+energy instead of voltage and line current.
+
+```python
+from sageflex.viz import animate_rollout
+
+animation = animate_rollout(env, trace, save_path="dispatch.gif", show=False)
+```
+
+The complete trace sets the color and axis limits once. Histories appear up to
+the current transition; future samples remain hidden. Positive net power means
+import; negative means export.
+The agent sum excludes fixed network demand and network losses. The substation
+curve includes them, so these two curves need not coincide.
+Failed network solves leave gaps in the voltage history and show a warning in
+the corresponding frame. Neither a valid power-flow solve nor an animation
+proves constraint satisfaction.
+
+Custom environments can supply `AnimationTopology(positions, edges,
+agent_nodes, labels)`. `positions` is a finite `(nodes, 2)` NumPy array; `edges`
+contains zero-based node pairs; `agent_nodes` follows `env.agents` order.
+Without a supported network or supplied topology, the tool draws agent
+ownership, not an inferred electrical network. Without standard power telemetry,
+it displays rewards and normalized violations from `TimeStep`.
+
+Use `frame_stride=2` to display alternate frames without discarding recorded
+samples. GIF needs no external encoder; MP4 needs FFmpeg. In a notebook, retain
+the returned animation and display `HTML(animation.to_jshtml())`. These are
+host-side visualization functions, not JAX-transformed runtime functions.
+
+## Evaluate a saved policy
+
 Evaluate the policy selected by a saved run:
 
 ```bash
