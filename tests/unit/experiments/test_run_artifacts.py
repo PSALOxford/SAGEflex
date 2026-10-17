@@ -150,8 +150,9 @@ def _seeds() -> SeedRecord:
     )
 
 
-def _create_bundle(path: Path) -> RunBundle:
-    config_text = "config = {'algorithm': 'ippo'}\n"
+def _create_bundle(
+    path: Path, *, config_text: str = "config = {'algorithm': 'ippo'}\n"
+) -> RunBundle:
     source = _source_with_config(config_text)
     return RunBundle.create(
         path,
@@ -295,8 +296,11 @@ def test_environment_metadata_document_records_specs():
     assert document["observation_specs"] == [{"shape": [7], "dtype": "float32"}]
 
 
-def test_run_bundle_is_published_with_versioned_canonical_documents(tmp_path):
-    bundle = _create_bundle(tmp_path / "run-001")
+@pytest.mark.parametrize("newline", ("\n", "\r\n"))
+def test_run_bundle_is_published_with_versioned_canonical_documents(tmp_path, newline):
+    config_text = f"config = {{'algorithm': 'ippo'}}{newline}"
+    bundle = _create_bundle(tmp_path / "run-001", config_text=config_text)
+    assert (bundle.path / "config.py").read_bytes() == config_text.encode("utf-8")
 
     assert bundle.path.is_dir()
     assert {"checkpoints", "policies", "figures"} <= {

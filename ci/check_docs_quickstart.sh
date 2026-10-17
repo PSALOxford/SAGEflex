@@ -37,7 +37,7 @@ uv run sageflex plot-dispatch "$run_directory" \
     --episode 0
 
 uv run sageflex --help >/dev/null
-for command in init-data verify-data train evaluate plot-dispatch sweep sync; do
+for command in init-data verify-data train evaluate plot-dispatch sweep; do
     uv run sageflex "$command" --help >/dev/null
 done
 

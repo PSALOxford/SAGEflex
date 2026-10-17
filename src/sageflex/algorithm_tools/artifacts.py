@@ -593,7 +593,7 @@ class RunBundle:
         for file_name, document in documents.items():
             write_json_document(destination / file_name, document)
         if config_text is not None:
-            (destination / "config.py").write_text(config_text, encoding="utf-8")
+            (destination / "config.py").write_bytes(config_text.encode("utf-8"))
         if tracked_source_patch is not None:
             (destination / "source.patch").write_bytes(tracked_source_patch)
         for relative_path, source_bytes in source_files.items():
