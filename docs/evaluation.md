@@ -7,7 +7,7 @@ orphan: true
 ## Animate a saved policy
 
 ```python
-from sageflex.viz import animate_run
+from sageflex.evaluation.runs import animate_run
 
 animation = animate_run(
     "runs/<run>",
@@ -47,7 +47,7 @@ loading, and device color shows net power. HEMS uses ownership links and stored
 energy instead of voltage and line current.
 
 ```python
-from sageflex.viz import animate_rollout
+from sageflex.viz_tools import animate_rollout
 
 animation = animate_rollout(env, trace, save_path="dispatch.gif", show=False)
 ```
@@ -217,7 +217,7 @@ print(result.aggregate.economic_cost_mean)
 Save a learning-curve figure to `runs/<run>/learning.png`:
 
 ```python
-from sageflex.viz import plot_run_costs
+from sageflex.viz_tools import plot_run_costs
 
 plot_run_costs("runs/<run>")
 ```
@@ -266,18 +266,17 @@ figures = sageflex.plot_dispatches(
 )
 ```
 
-This returns a tuple of PNG paths and applies the same checks to every episode.
+This returns a tuple of PNG paths in the requested order. Use a distinct output
+path for each requested episode.
 It still replays preceding episodes to preserve each selected episode's RNG
 and policy history; it does not cache or silently reuse a different run.
 
-This is a replay of an evaluated result, not a new unrecorded scenario. SAGEflex
-loads only the policy named by `selection.json`, verifies the run source,
-dataset, configuration, policy hash, immutable evaluation protocol, source
-block, and real timeline, then reproduces the evaluator's separate reset,
-action, and environment random streams. Plotting a later episode first replays
-the earlier episodes so its RNG and policy state are unchanged. The command
-also checks that the replayed physical cost matches the immutable report before
-saving the figure.
+SAGEflex loads the policy named by `selection.json`, checks run compatibility,
+and uses the latest evaluation's deterministic/stochastic setting. Plotting a
+later episode first replays the earlier episodes so its RNG and policy state
+are unchanged. The title reports the cost computed from this replay. Plotting
+does not audit the replay against each field of the saved report. Do not change
+the selected policy or dataset between evaluation and plotting.
 
 The compact figure uses these conventions:
 

@@ -26,7 +26,7 @@ instructions.
 
 Inject the instance through `environment_options["network"]` or construct it in a
 project-local environment's `build_network`. Validate meter injections with
-`sageflex.envs.tools.validate_meter_injections`.
+`sageflex.networks.api.validate_meter_injections`.
 
 Run the focused contract checks and the executable tutorial:
 

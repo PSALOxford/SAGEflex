@@ -55,7 +55,7 @@ Reward shaping stays local and does not require a task object.
 Researcher-facing formulations and physical blocks stay directly under
 `sageflex/envs/`. Host-side construction, batching, validation, and telemetry
 assembly live under
-`sageflex/envs/tools/`. Put a new equation in the environment or block that
+`sageflex/env_tools/`. Put a new equation in the environment or block that
 owns its scientific meaning; put repeated execution machinery in `tools/`.
 
 ```python
@@ -406,8 +406,8 @@ from sageflex.envs import HEMS
 class CentralHEMS(HEMS):
     def get_global_state(self, state, observations):
         return jnp.concatenate((
-            state.soc, state.indoor_temp, state.previous_generator_power,
-            state.substation_power[None],
+            state.stored_energy_kWh, state.indoor_temperature_degC, state.previous_generator_power_kW,
+            state.substation_p_kW[None],
         ))
 ```
 
@@ -559,7 +559,7 @@ import jax
 import jax.numpy as jnp
 import sageflex
 
-from sageflex.viz.rollouts import collect_rollout
+from sageflex.evaluation.rollouts import collect_rollout
 
 
 config = sageflex.load_config("conf/my_experiment.py")
@@ -689,11 +689,11 @@ observation feature. Override `get_obs` for other custom power/state features.
 ## Add a device type
 
 Device execution is explicit rather than discovered through imports. The
-default catalog in `sageflex.envs.device_catalog` defines the built-in types
+default specifications in `sageflex.devices` define the built-in types
 and their order within each execution phase:
 
 ```python
-from sageflex.envs.device_catalog import DEVICE_SPECS
+from sageflex.devices import DEVICE_SPECS
 
 
 tuple(
@@ -775,7 +775,7 @@ Add it to one explicit environment subclass:
 
 ```python
 from sageflex.envs import DeviceSpec
-from sageflex.envs.device_catalog import DEVICE_SPECS
+from sageflex.devices import DEVICE_SPECS
 from sageflex.envs.hems import HEMS
 
 
@@ -885,8 +885,8 @@ device-command components. Built-in blocks use `decode_action()` to map their
 commands to requested physical setpoints. The battery, generator, and heat pump
 remain scalar because their present equations each define one control.
 
-The standard transition always keeps float32 `(D,)` arrays named `soc`,
-`indoor_temp`, and `previous_generator_power`, even when the selected catalog omits one of
+The standard transition always keeps float32 `(D,)` arrays named `stored_energy_kWh`,
+`indoor_temperature_degC`, and `previous_generator_power_kW`, even when the selected catalog omits one of
 their built-in device types. A new block that reuses one of those state
 semantics needs only the block, its `DeviceSpec`, and the replaced
 `device_specs` tuple. Additional experiment state belongs in `user_state`. A

@@ -24,6 +24,10 @@ uses legacy keys. This does not bypass run source-compatibility checks.
 
 ## Resume
 
+Resume uses an explicitly saved checkpoint. The runner propagates exceptions
+and interrupts; it does not roll back a partial chunk or repair a partially
+written run. Check that the run contains a complete checkpoint before resuming.
+
 In a notebook or Python session, call `load_config` again after editing the
 config or an already imported local extension. Training rejects a stale loaded
 config before creating a run. Otherwise, Python could execute the old reward

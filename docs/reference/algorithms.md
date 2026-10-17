@@ -1,8 +1,8 @@
 # Algorithm contracts
 
-Each imported algorithm definition selects a learner and its artifact decoder.
-All learners use
-the same runner, chronological profile splits, environment interface, policy
+Each imported algorithm definition selects its own learning loop, learner and
+artifact decoder. Algorithms share
+chronological profile splits, environment interface, policy
 artifact, evaluator, and dispatch path. The implementations and configuration
 dataclasses remain **provisional research interfaces** before SAGEflex 1.0.
 
@@ -129,7 +129,7 @@ The two files are standalone algorithm implementations: `gradmap.py` does not
 inherit from or import `gradma.py`. Their common equations are repeated so a
 researcher can read either file from policy network through update without
 jumping across an algorithm hierarchy. Their identical Gaussian network is a
-small shared component in `algorithms/tools/networks.py`. Network dimensions,
+small shared component in `agents/networks.py`. Network dimensions,
 optimizer settings, environment objectives and update rules remain explicit
 in each algorithm file.
 

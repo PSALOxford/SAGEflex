@@ -29,6 +29,8 @@ contributors; it is not the first-run path.
 ../architecture/adr/018-multiple-distribution-feeders
 ../architecture/adr/019-project-local-import-lifetime
 ../architecture/adr/020-single-environment-base
+../architecture/adr/021-direct-research-execution
+../architecture/adr/022-domain-packages
 ../architecture/adr/template
 ```
 

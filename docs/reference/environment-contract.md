@@ -33,8 +33,8 @@ The transition order is:
 6. compute costs, constraints, reward, and accounting;
 7. compute termination from that accounting;
 8. observe the completed next state;
-9. construct one `TimeStep`, then apply horizon truncation and discount in the
-   outer environment step.
+9. advance the core clock and construct one `TimeStep` with horizon truncation
+   and discount in the outer environment step.
 
 ## State
 
@@ -44,9 +44,32 @@ The common dynamic leaves use `int32` for completed-step index `t` and
 `float32` for physical arrays. Profile leaves are exact-size `float32` vectors.
 Network-specific state may extend the tree without changing the protocol.
 
-`reset_from_state` is the eager host boundary for explicit physical initial
-arrays. Those arrays must be finite `float32 (D,)` leaves in the declared
-physical domain and ordered by `physical_state_fields`.
+The built-in physical state fields are:
+
+| Field | Unit | Meaning |
+| --- | --- | --- |
+| `stored_energy_kWh` | kWh | Battery energy, not fractional SOC |
+| `indoor_temperature_degC` | °C | Indoor temperature |
+| `previous_generator_power_kW` | kW | Previous output; positive means generation |
+| `substation_p_kW` | kW | Network exchange; positive means import |
+
+The first three fields use device order and shape `(D,)`; substation power is
+a scalar. `build_state` receives these names at both reset and step. Custom
+derived fields must be computed there. The provisional `max_line_loading`
+field retains its existing environment-specific units: amperes for grid
+environments, absolute substation power in kW for HEMS. Use named telemetry
+fields when comparing different environments.
+
+These state names replace `soc`, `indoor_temp`, `previous_generator_power`,
+and `substation_power`. Equations, array order, telemetry names and constraint
+names are unchanged. Old checkpoints retain their recorded source version;
+do not rewrite their state keys to bypass artifact compatibility checks.
+
+`reset_from_state` accepts physical initial arrays in `physical_state_fields`
+order and converts them to `float32`. Supply `(D,)` arrays with the documented
+units. Researchers are responsible for their values and physical validity.
+The runtime does not pre-check shapes, state ranges, observations, or telemetry.
+Use `validate_env` explicitly when you want an interface check.
 
 ## TimeStep
 

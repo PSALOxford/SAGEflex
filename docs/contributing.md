@@ -5,11 +5,16 @@
 | Location | Responsibility |
 | --- | --- |
 | `conf/` | Maintained executable experiment configs. |
-| `src/sageflex/envs/` | Research-facing environment equations, devices, and network blocks; construction machinery stays under `envs/tools/`. |
-| `src/sageflex/algorithms/` | One self-contained module per learner plus genuinely shared execution tools. |
+| `src/sageflex/envs/` | GridEnv and the three standalone grid environments. |
+| `src/sageflex/devices/` | Battery, heat-pump, generator, demand and solar models with their profile schemas. |
+| `src/sageflex/agents/` | Device ownership, policy networks and exact-size neural batches. |
+| `src/sageflex/env_tools/` | Construction, exact-size batching, and explicit diagnostics. |
+| `src/sageflex/networks/` | Network blocks and power-flow solvers. |
+| `src/sageflex/algorithms/` | Standalone algorithms, each with its own learning loop. |
+| `src/sageflex/algorithm_tools/` | Small mathematical operations, config loading, sweeps, recording and checkpoint I/O. |
 | `src/sageflex/data/` | Profile schemas, strict manifests, verified sources, Grain providers, and scenarios. |
-| `src/sageflex/experiments/` | Build, train, evaluate, sweep, tracking, provenance, and versioned artifact shells. |
-| `src/sageflex/viz/` | Standard rollout, learning, dispatch, and grid visualizations. |
+| `src/sageflex/evaluation/` | Policy evaluation, validation, selected-run loading and chronological replay. |
+| `src/sageflex/viz_tools/` | Standard rollout, learning, dispatch, and grid visualizations. |
 | `docs/`, `ci/`, `tests/` | Public contracts and tutorials, reproducible automation, and focused executable evidence. |
 | `runs/`, `sweeps/` | Generated authoritative experiment artifacts; never implementation source. |
 
@@ -25,17 +30,17 @@ relative to `src/sageflex/` unless stated otherwise.
 | Question | Read |
 | --- | --- |
 | What does the experiment select? | `conf/hems/ippo_smoke_2node.py` at the repository root |
-| Who turns the config dictionary into a validated object? | `utils/config_loader.py`: `load_config`, `_build_config` |
-| How are the data, environment, and learner built? | `experiments/runtime.py`: `build_experiment` |
-| Who calls the learner? | `experiments/training.py`: `_compile_first_update`, `_run_training_updates` |
+| Who loads the Python config and constructs its dataclass? | `algorithm_tools/configuration.py`: `load_config`, `_build_config` |
+| How are the data, environment, and learner built? | `api.py`: `build_experiment` |
+| Who calls the learner? | `algorithms/ippo.py`: `learn`, `_update_chunk` |
 | What happens in one learning update? | `algorithms/ippo.py`: `IPPOLearner._update` |
 | How does the policy interact with the environment? | `IPPOLearner._collect_trajectories`, then `envs/grid_env.py`: `step` |
 | In what order does physics run? | `envs/grid_env.py`: `step_env` |
-| What does a battery action do? | `envs/env_blocks.py`: `BlockBattery.decode_action`, `step_from_requested_power` |
+| What does a battery action do? | `devices/battery.py`: `BlockBattery.decode_action`, `step_from_requested_power` |
 | Where are costs, constraints, and rewards defined? | `envs/grid_env.py`: `costs`, `constraints`, `rewards` |
 | What objective updates the policy? | `algorithms/ippo.py`: `_compute_advantages`, `_loss`, `_update_epochs` |
 
-`_compute_advantages` uses `gae` in `algorithms/tools/advantages.py` for the
+`_compute_advantages` uses `gae` in `algorithm_tools/advantages.py` for the
 advantage recurrence. Read {doc}`concepts/jax-execution` for `vmap`, `scan`,
 and PyTrees. State records use `.replace(...)` to return a changed copy,
 not to mutate the previous state. Each algorithm declares its rollout record.
@@ -43,20 +48,19 @@ PPO rollout tensors use `(time, agents, environments, ...)`; its learning
 batches use `(agents, samples, ...)` and exclude rollout telemetry.
 
 `IPPOLearner.update` calls the compiled `_update`. Read `_update` for the
-equations and their order. The host runner in `experiments/training.py`
-controls checkpoints, validation, and logging; skip its resume and artifact
-handling on the first pass.
+equations and their order. Its local `learn` function controls the update loop.
+Shared operations in `algorithm_tools/training.py` record checkpoints,
+validation and logs; skip artifact handling on the first pass.
 
-Two network layers serve different tasks. `envs/networks/` connects agents to
-buses and returns environment measurements. `networks/` solves the physical
-power-flow equations. Change the former for an agent/network interface and
-the latter for a numerical solver.
+`networks/` contains both network blocks and numerical solvers. Blocks connect
+agent meters to buses; solvers compute voltages and flows. All production module
+paths have at most three components, such as `sageflex.networks.distribution`.
 
 Batching does not imply parameter sharing. For three agents A, B, and C with
 matching observation/action shapes and network structure, one execution group
 can evaluate all three. Independent parameters use indices `[0, 1, 2]`;
 sharing only A and B uses `[0, 0, 1]`. These are `parameter_set_indices` in
-`algorithms/tools/execution_groups.py`. The config's `agent_parameter_groups`
+`agents/batching.py`. The config's `agent_parameter_groups`
 selects sharing; shape compatibility selects execution groups.
 `_apply_policy` in `algorithms/ippo.py` uses those indices to select weights.
 Keep three batches distinct: parallel environments are simulation copies;
@@ -69,20 +73,22 @@ Keep algorithm equations separate from the code that runs experiments:
 
 - a learner owns JAX state, one compiled update, policy export, and exact state
   serialization/restoration;
-- the runner controls reporting intervals, checkpoints, validation, metrics, provenance,
-  tracking, interruption, and resume;
+- the algorithm's `learn` owns the host loop; shared operations handle
+  recording, checkpoints, validation, tracking and explicit resume;
 - evaluation loads an inference-only policy from a validated run directory and
   never rebuilds trainer internals;
 - test data is unavailable to training/model selection;
 - local run and sweep files remain the experiment record, even when W&B
   stores a copy.
 
-When changing the runner or an algorithm, add a focused test for checkpoint
-compatibility and, where relevant, an interrupt/resume comparison against an
-uninterrupted run on the same network. Metrics are complete JSONL records;
-writers must preserve all complete lines after interruption. New artifact
-fields require a schema/version decision and hash/tamper tests rather than an
-unvalidated optional dictionary.
+When changing checkpoints, compare an explicit resume from a saved checkpoint
+with uninterrupted execution. The runner does not promise recovery from arbitrary
+interruptions. New artifact fields need a schema/version decision.
+
+Let Python and JAX report invalid inputs. Do not duplicate shape, type, unit,
+or time-boundary checks throughout execution. Document the requirements instead.
+Keep physical equations, solver status, and explicit diagnostic tools. See
+[ADR 021](architecture/adr/021-direct-research-execution.md).
 
 Use `updates_per_chunk` for normal reporting. Do not add per-environment-step or
 per-update `device_get` calls to the production path; per-update synchronization
@@ -97,11 +103,11 @@ listed files and focused tests, not unrelated runner or environment layers.
 | --- | --- | --- |
 | Experiment parameters only | one file under `conf/` | training/evaluation command and recorded run identity |
 | Manifest-backed dataset | dataset `manifest.json` and group CSVs; no Python when an existing schema fits | dataset-authoring guide and data schema tests |
-| Built-in device type | `envs/device_catalog.py`, its physical block in `envs/env_blocks.py`, and only the relevant standard environment method | device equation, layout, JIT, accounting, and tutorial tests |
+| Built-in device type | Its physical model and `DEVICE_SPEC` in `devices/`, and only the relevant standard environment method | device equation, layout, JIT, accounting, and tutorial tests |
 | Grid state, action, observation, cost, constraint, reward, or transition | `envs/grid_env.py` or one focused `GridEnv` subclass | focused environment-method test and customization guide |
-| Network block | one implementation under `envs/networks/`; construction helpers, if needed, stay under `envs/tools/` | network contract, trusted numerical case, config, and tutorial |
+| Network block | one implementation under `networks/`; construction helpers, if needed, stay under `env_tools/` | network contract, trusted numerical case, config, and tutorial |
 | Algorithm | one readable module exporting an `AlgorithmDefinition`; the experiment imports that object directly | learner/policy, checkpoint, resume, evaluation, guide, and executable tutorial |
-| Public artifact field | `experiments/artifacts.py`, its versioned JSON schema, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |
+| Public artifact field | `algorithm_tools/artifacts.py`, its format version, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |
 
 Start with {doc}`custom-environment` or {doc}`custom-algorithm`; both show the
 exact contract before framework-level changes are needed.
@@ -178,8 +184,9 @@ absolute path, while `tests.sh` intentionally uses the caller's project.
 bash ci/tests.sh
 ```
 
-Runs the full unit suite with `pytest -q`. Tests are discovered from
-`tests/unit/`. To check one affected area, pass pytest arguments:
+Runs the unit suite with `pytest -q --ignore=tests/unit/benchmarks`. Tests are
+discovered from `tests/unit/`; benchmark-specific tests are excluded from CI
+and local preflight. To check one affected area, pass pytest arguments:
 
 ```shell
 bash ci/tests.sh tests/unit/test_cli.py
@@ -202,8 +209,8 @@ architecture, and dependency changes require:
 bash ci/check_pr_build.sh --full
 ```
 
-The full mode replaces the portability subset with all unit tests; data setup
-and both smoke runs are unchanged. Documentation-only edits need the strict
+The full mode replaces the portability subset with all non-benchmark unit tests;
+data setup and both smoke runs are unchanged. Documentation-only edits need the strict
 documentation build and any changed executable examples, not learner tests.
 For workflow edits, run actionlint and check the affected commands and triggers.
 
@@ -211,9 +218,9 @@ GitHub Actions uses this schedule:
 
 | Trigger | Checks |
 | --- | --- |
-| Code/config/test PR | Full Linux unit suite and typing; macOS/Windows portability subset; two installed training smokes on each OS. |
+| Code/config/test PR | Non-benchmark Linux unit suite and typing; macOS/Windows portability subset; two installed training smokes on each OS. |
 | Relevant push to `main` | Linux portability subset, typing, and two installed training smokes. |
-| Manual `tests` workflow | Full unit suite and installed smokes on Linux, macOS, and Windows; typing. |
+| Manual `tests` workflow | Non-benchmark unit suite and installed smokes on Linux, macOS, and Windows; typing. |
 | Relevant documentation changes | Separate `docs` workflow: CPU quickstart, strict Sphinx build, and internal links. |
 | Relevant tutorial changes | Separate `notebooks` workflow: execute tutorials with a reduced CPU budget and check curated outputs. |
 
@@ -222,6 +229,7 @@ notebook workflows because they can break executable examples. Prose and brand
 asset edits do not run the numerical suite. Exact path filters live in
 `.github/workflows/`; newer runs cancel superseded runs of the same PR.
 Long training and GPU benchmarks are not automatic CI jobs.
+Benchmark-only changes do not trigger the `tests` workflow.
 
 Before a release or dependency upgrade, select the candidate branch under
 **Actions → tests → Run workflow** for the full three-platform check. A manual

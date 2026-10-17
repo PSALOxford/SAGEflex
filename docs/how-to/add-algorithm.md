@@ -1,7 +1,8 @@
 # Add an algorithm or policy network
 
-A project-local algorithm provides one `AlgorithmDefinition` containing config,
-learner, and inference-policy construction. The common runner never branches
+A project-local algorithm provides one `AlgorithmDefinition` containing its
+config class, learning loop, learner builder and inference-policy loader.
+The run shell never branches
 on the algorithm name.
 
 ## Boundaries to implement
@@ -16,12 +17,12 @@ Policy
   does not rebuild trainer internals.
 
 AlgorithmDefinition
-: Names the method and config class, builds the learner, and
+: Names the method and config class, selects its local `learn` function, builds the learner, and
   reconstructs policies from saved artifacts.
 
 Keep the module reading order close to the mathematics: networks, rollout,
-targets/advantages, losses, update, definition. Reuse only genuinely common
-exact-shape and probability primitives from `sageflex.algorithms.tools`.
+targets/advantages, losses, update, learn, definition. Reuse only genuinely common
+exact-shape and probability primitives from `sageflex.algorithm_tools`.
 
 ## Complete MADDPG example
 

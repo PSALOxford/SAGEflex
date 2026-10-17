@@ -229,7 +229,7 @@ errors.
 
 ### 4. The experiment shell knows every algorithm's internals
 
-`src/train.py`, `src/test.py`, and `src/sageflex/utils/config_loader.py` each
+`src/train.py`, `src/test.py`, and `src/sageflex/algorithm_tools/configuration.py` each
 branch on IPPO versus primal-dual MARL. Evaluation reconstructs model-specific
 networks, observations, parameters, and action selection.
 
@@ -635,9 +635,9 @@ envs/distnet_env.py    distribution experiment formulation
 envs/trans_distnet_env.py coupled experiment formulation
 envs/device_catalog.py explicit device and constraint metadata
 envs/env_blocks.py     coherent typed physical device implementations
-envs/networks/         network blocks and numerical solvers
+networks/         network blocks and numerical solvers
 envs/types.py          researcher-facing state and step value types
-envs/tools/            construction, validation, execution, and telemetry tools
+env_tools/            construction, validation, execution, and telemetry tools
 ```
 
 This is a target responsibility map, not a mandate to create many tiny files.
@@ -1749,7 +1749,8 @@ Acceptance:
   the algorithm's deterministic tolerance;
 - two runs with identical config, portable data identity, and seed record matching
   identities and reproducible metrics within documented hardware tolerances;
-- interrupted metric files remain readable up to the last complete line;
+- metric files contain ordinary JSONL records; partial-line repair is no longer
+  provided (superseded by ADR 021);
 - metadata distinguishes training seeds, evaluation seeds, episode-order seeds, and
   episode IDs, and records training-only normalization provenance;
 - chronological reports prove from real time ranges and manifest step size that

@@ -53,11 +53,12 @@ and `dt` define that horizon exactly. Static shapes, profile assignments,
 device batches, and neural execution groups are resolved before compilation.
 
 `updates_per_chunk` controls how many learner updates run before normal host
-logging, validation, and checkpoint boundaries. Python reads one episode batch
+logging, validation, and checkpoint boundaries. Each algorithm's `learn` function
+owns this Python loop. It reads one episode batch
 and calls `learner.update` on each iteration. It does not stack an entire chunk
 of profile inputs or compile the outer loop with `scan`.
 
-With `num_parallel_seeds > 1` in a sweep, the runner applies `vmap` to one
+With `num_parallel_seeds > 1` in a sweep, the learning loop applies `vmap` to one
 learner update across independent seed states. Data loading stays in the Python
 loop. Single-seed training calls `learner.update` directly.
 

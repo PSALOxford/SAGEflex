@@ -41,7 +41,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from sageflex.viz import plot_training_curves
+from sageflex.viz_tools import plot_training_curves
 
 run = Path("runs/<run-id>")
 training = [
@@ -62,7 +62,7 @@ updates. Without `update_steps`, the figure labels its x-axis as the metric
 record index instead of implying a training-update count.
 
 For **validation-selected** runs that have also been evaluated on test data,
-`from sageflex.viz import plot_run_costs; plot_run_costs(run)` adds checkpoint
+`from sageflex.viz_tools import plot_run_costs; plot_run_costs(run)` adds checkpoint
 selection and validation/test evidence. It is not applicable to
 `selection_strategy="final"`.
 

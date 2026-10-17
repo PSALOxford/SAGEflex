@@ -90,14 +90,14 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.envs import HEMS
-from sageflex.envs.networks import (
+from sageflex.networks import (
     CopperPlateMeasurements,
     NetworkNumericBounds,
     NetworkStep,
     SolverStatus,
     StatelessNetworkState,
 )
-from sageflex.envs.tools import validate_meter_injections
+from sageflex.networks.api import validate_meter_injections
 
 
 @struct.dataclass

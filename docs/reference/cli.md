@@ -64,13 +64,12 @@ panels, not system totals. Groups above eight traces use population summaries.
 
 ```text
 sageflex sweep SPEC [--output SWEEP_DIR] [--no-final-evaluation]
-sageflex sync RUN_OR_SWEEP_DIR --wandb
 ```
 
-`SPEC` defines one `SweepSpec` named `sweep`. Reuse the same output directory
-to resume. Test evaluation happens only after validation selection unless
-`--no-final-evaluation` is supplied. W&B is an optional mirror; `sync` uploads
-pending offline records and never replaces local artifacts as authority.
+`SPEC` defines one `SweepSpec` named `sweep`. Use a new output directory for
+each sweep; interrupted sweeps are not resumed. Test evaluation happens only after validation selection unless
+`--no-final-evaluation` is supplied. W&B is an optional mirror. Use W&B's own
+tools to upload offline files; local artifacts remain authoritative.
 
 ## Exit and error behaviour
 

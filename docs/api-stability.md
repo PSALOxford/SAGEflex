@@ -49,9 +49,8 @@ The following are the supported entry points in the current source tree:
   Their side effects match the corresponding commands; their rich result
   dataclasses remain provisional.
 - `sageflex sweep SPEC [--output SWEEP_DIR]` and top-level
-  `sageflex.sweep(...)` for validation-selected local sweeps, plus
-  `sageflex sync RUN_OR_SWEEP_DIR --wandb` for pending offline segments or
-  failed online mirror calls.
+  `sageflex.sweep(...)` for validation-selected local sweeps. Optional W&B
+  logging supports disabled, offline and online modes; W&B owns uploads.
 - Python experiment configuration loaded by top-level `sageflex.load_config`,
   including `agent_configs`, IPPO/MAPPO/QMIX's explicit
   `agent_parameter_groups`, MAPPO's `critic_input_mode`, QMIX's replay,
@@ -70,7 +69,7 @@ The following are the supported entry points in the current source tree:
   The pre-1.0 field formerly named `episodes_per_batch` is now
   `num_parallel_envs`; current configs accept only the latter so that the
   vectorized execution meaning is explicit.
-- Strict environment construction through top-level
+- Environment construction through top-level
   `sageflex.build_environment(config, data_split="train" | "test",
   episode_provider=provider)` and context-managed
   `sageflex.build_experiment(config, purpose="training" | "evaluation")`, plus
@@ -85,9 +84,9 @@ The following are the supported entry points in the current source tree:
   the evaluator's `data_path=` argument is an explicit non-identity relocation
   override. `reset` and `step`
   return `(EnvState, TimeStep)`; the core never auto-resets. `reset_from_state`
-  is the eager host boundary for an explicit physical initial state: leaves
-  follow `physical_state_fields` order and must be exact finite `float32 (D,)`
-  arrays inside the configured device domain.
+  accepts an explicit physical initial state. Leaves follow
+  `physical_state_fields` order, with shape `(D,)` inside the device domain.
+  They are converted to float32. The caller owns input validity.
 - Run bundle, resume-checkpoint, inference-policy, and metric schema version
   `1.0.0`. Bundle opening and model loading validate identity fingerprints and
   payload hashes. A policy export is intentionally not a resumable learner
@@ -116,12 +115,11 @@ The following are the supported entry points in the current source tree:
   `ResolvedProfilePlan` from `sageflex.data`; and `NetworkBlock`,
   `NetworkNumericBounds`, `NetworkStep`, and `SolverStatus` from
   `sageflex.envs`, plus `validate_meter_injections` from
-  `sageflex.envs.tools`. They use exact shapes and reject malformed device
-  results,
-  profile steps, and meter injections
-  instead of coercing them. Every custom device returns exact float32
-  construction bounds through `numeric_bounds()` so meter, local-cost, and
-  named violation reductions that could overflow are rejected before tracing.
+  `sageflex.networks.api`. Models use exact shapes. Call
+  `validate_meter_injections` explicitly when developing a custom network;
+  normal execution does not audit every input. Every custom device supplies
+  float32 construction bounds through `numeric_bounds()` for meter, local-cost
+  and named violation reductions.
   Every network block also declares a finite float32
   `injection_component_abs_limit` covering each meter and aggregate P/Q input,
   plus experiment-specific successful substation P/Q, voltage, current, and
@@ -142,11 +140,9 @@ next_state, next_time_step = env.step(
 )
 ```
 
-`reset` remains valid under `jax.jit`. Explicit user-supplied initial arrays go
-through `reset_from_state` outside JIT so shape, dtype, finiteness, and physical
-bounds are rejected deterministically before tracing. Compiled evaluation
-validates those arrays once and then uses the internal reset path with the
-validated values.
+`reset` and `reset_from_state` compose with `jax.jit`. The latter uses explicit
+physical state arrays rather than sampling them. Supply compatible shapes and
+physically valid values; execution does not repair them or add input audits.
 
 `TimeStep` stores per-agent `observations` and `rewards`, one non-repeated
 `global_observation`, typed `costs` and `constraints`, scalar `first`,
@@ -185,7 +181,7 @@ an environment-only test needs explicit lifecycle control.
   violations, and their applicability masks under `TimeStep.constraints`.
 - `AlgorithmDefinition`, `Learner`, `Policy`, algorithm configuration
   dataclasses, direct `config["algorithm"]` references, and the documented
-  exact-shape/rollout/distribution helpers under `sageflex.algorithms.tools`.
+  exact-shape/rollout/distribution helpers under `sageflex.algorithm_tools`.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
 - `SweepSpec`, its distribution classes, parent sweep record details, and W&B
   tracker implementations. The CLI semantics and local-authority rule

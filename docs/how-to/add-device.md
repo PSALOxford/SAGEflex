@@ -5,7 +5,7 @@ when the device needs new physics; a new dataset alone does not require Python.
 
 ## Interfaces involved
 
-- physical block: `src/sageflex/envs/env_blocks.py` or a project environment module;
+- physical model: the matching module in `src/sageflex/devices/` or a project module;
 - schema and execution metadata: `DeviceSpec` from `sageflex.envs`;
 - selected catalog: the environment class attribute `device_specs`;
 - optional profile schema: `ProfileSchema` and `ProfileSignal` from
@@ -27,7 +27,7 @@ fields.
 | `initial_state_bounds` | `(initial, lower, upper, perturbation_scale)` |
 | `observe` | `(resource_fraction, urgency)` |
 
-The construction code in `envs/tools/builder.py` reads these tuples. Follow
+The construction code in `env_tools/builder.py` reads these tuples. Follow
 the physical units of your block. The storage example uses `0.0, 1.0` for
 setpoint and deadband because it has no temperature target; these entries
 keep the shared metadata layout, not a thermal model for the battery.
@@ -48,7 +48,7 @@ parameter. `init-data --config` reads that same declaration.
 ## Select the device explicitly
 
 ```python
-from sageflex.envs.device_catalog import DEVICE_SPECS
+from sageflex.devices import DEVICE_SPECS
 from sageflex.envs import HEMS
 
 class ResearchHEMS(HEMS):
@@ -94,8 +94,8 @@ the same previous state. `action_dim` is static; physical parameter arrays are
 PyTree leaves. Do not put file I/O or dynamic component discovery in `step` or
 `observe`. Do not convert JAX tracers to Python numbers in these methods.
 
-The standard state slots are `soc`, `indoor_temp`, and
-`previous_generator_power`; the example uses `soc` in kWh. Additional task
+The standard state slots are `stored_energy_kWh`, `indoor_temperature_degC`, and
+`previous_generator_power_kW`; the example uses `stored_energy_kWh` in kWh. Additional task
 memory belongs in environment `user_state`. A genuinely new first-class
 physical state layout requires an environment/transition extension, not merely
 an arbitrary `state_field` string.

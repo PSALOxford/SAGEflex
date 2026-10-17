@@ -12,7 +12,7 @@ A sweep file defines exactly one `SweepSpec` named `sweep`:
 
 ```python
 # conf/sweeps/hems/my_ippo_sweep.py
-from sageflex.experiments.sweeps import Grid, SweepSpec
+from sageflex.algorithm_tools.sweeps import Grid, SweepSpec
 
 
 sweep = SweepSpec(
@@ -23,13 +23,10 @@ sweep = SweepSpec(
     train_seeds=(3, 7, 11),
     num_parallel_seeds=1,  # Use 2 to execute seeds (3, 7), then seed (11,).
     seed_aggregation="mean",
-    min_successful_seeds=3,
     candidate_count=2,
     sampler_seed=17,
     execution="sequential",
     final_fit_data="train_only",
-    failed_seed_treatment="exclude",
-    pruned_seed_treatment="exclude",
     tie_break="candidate_id",
 )
 ```
@@ -43,7 +40,6 @@ The last seed batch uses its actual size, without padding.
 The runner keeps its Python update loop and applies `vmap` to one
 `learner.update` call at a time. Data loading, validation, and file writes stay
 outside that call. Seeds with the same episode schedule share profile inputs.
-Resumed seeds keep their own checkpoints and cursors, including different progress.
 Final refits use the same seed batch limit; test evaluation starts only after
 all selected seeds finish their final fit.
 
@@ -86,11 +82,9 @@ data or split IDs. Every value in a grid spec is `Grid`, and
 
 The base config fixes the dataset, chronological split proportions, and a positive
 `validation_fraction`; those are experiment protocol rather than hyperparameters.
-Before the first child starts, the parent locks the resolved non-swept
-scientific config, recursively captured config-local source, portable dataset
-content identity, and explicit train/validation/test episode IDs. Resume
-recomputes this context before scheduling, so source, data, or non-sweep config
-drift cannot mix children inside one sweep.
+The sweep records the base scientific config, source identity, dataset identity,
+and chronological split IDs. Each child also saves its own run bundle.
+Keep source files and datasets unchanged during the sweep.
 
 For random search, use `Choice`, `Uniform`, `LogUniform`, or `IntUniform` for
 every parameter and set the number of sampled candidates explicitly. Grid and
@@ -121,18 +115,9 @@ sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
   --output sweeps/ippo-validation-tutorial
 ```
 
-Reuse the exact same spec and output path to resume. Every candidate/seed owns
-a deterministic run directory. A completed directory is opened and verified
-instead of being trained again, including when a process stopped after run
-publication but before the parent journal update. An interrupted published run
-resumes from its exact checkpoint; failed attempts remain explicit in the
-parent journal. A controller file lock prevents two processes from mutating one
-sweep concurrently:
-
-```bash
-sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
-  --output sweeps/ippo-validation-tutorial
-```
+Use a new output directory for each sweep. A sweep does not repair or resume
+partial output. An exception stops execution. Completed child runs remain
+available for evaluation or explicit checkpoint resume with `sageflex train`.
 
 ## Validation discipline
 
@@ -144,16 +129,9 @@ seed reuses the same chronological validation timeline and changes only the
 environment RNG. Soft selection averages returns; hard selection averages cost
 but uses the worst seed violation for feasibility. Across training seeds,
 SAGEflex applies the sweep's declared mean or median to return/cost, preserves
-worst-seed hard feasibility, requires
-`min_successful_seeds`, and breaks exact score ties by stable candidate ID.
-Failed and intentionally pruned seeds are listed separately and excluded from
-the aggregate; a candidate remains eligible only when its successful count
-reaches the declared minimum. The initial contract fixes these rules as
-`failed_seed_treatment="exclude"`, `pruned_seed_treatment="exclude"`, and
-`tie_break="candidate_id"` so they are part of the sweep identity rather than
-hidden controller behavior. A custom child runner may raise
-`PrunedChildRun("reason")` to write an explicit terminal `pruned` record. The
-built-in runner does not invent an automatic early-stopping rule.
+worst-seed hard feasibility, and breaks exact score ties by stable candidate ID.
+All declared training seeds must finish. There is no pruning callback or failed
+seed recovery. The runner propagates errors instead of changing the experiment.
 
 The controller writes and locks `selection.json` before any selected test split
 is opened. It then creates a fresh final-fit run for every declared training
@@ -197,7 +175,7 @@ One sweep directory contains:
 sweeps/<sweep>/
   sweep.json                 exact spec, base-config hash, source and sampler state
   candidates.jsonl          cross-seed summaries and selected flag
-  child_runs.jsonl          completed/failed/pruned children and GPU assignment
+  child_runs.jsonl          completed children and GPU assignment
   selection.json            locked validation choice and final status
   final_evaluations.json    final-fit test reports and aggregate, when requested
   compilation_groups.json  compile and steady timings grouped by JAX structure
@@ -207,12 +185,9 @@ sweeps/<sweep>/
   final_runs/                fresh final-fit ordinary run bundles
 ```
 
-Append-only child records keep complete lines readable after interruption.
-Resume validates the exact sweep spec, base config, recursively captured source
-context, parent resolved-intent fingerprint, portable dataset and explicit
-splits, child run identities, per-candidate resolved config fingerprints,
-validation objective, and locked selection. Changing scientific intent
-requires a new sweep directory.
+Each sweep writes to a new directory. Interrupted sweeps are not repaired or
+resumed automatically. Individual training runs retain explicit checkpoint
+resume.
 
 Every completed child records a compilation signature derived from algorithm,
 environment, exact shapes, structural hyperparameters, backend, accelerator
@@ -286,7 +261,7 @@ The modes have exact meanings:
 Both enabled modes require an explicit `tracking_entity` user or organization.
 Together, `tracking_entity`, `tracking_project`, and the per-run stable local
 tracking ID define the remote identity. SAGEflex allocates that opaque ID once,
-records it in the run directory, and supplies it again on resume and sync
+records it in the run directory, and supplies it to each W&B session
 instead of depending on a machine's current default account. Offline capture
 still needs no credentials.
 
@@ -300,83 +275,38 @@ Both offline and online modes mirror only resolved config, local run/sweep IDs,
 chunk-level training scalars, validation/test summaries, and small artifact
 metadata. Datasets, checkpoints, source trees/patches, and figures are not
 uploaded by default. `tracking.json` records this policy and
-`tracking-events.jsonl` records the local mirror events. The same state file
-stores an ordered `pending_mirrors` list containing only small W&B log calls
-(payload plus explicit step, or `null` when the call had no step) and finish
-calls that still require replay.
+`tracking-events.jsonl` records the local mirror events before each SDK call.
 
 Training and in-training validation use a custom **`training_step`** axis,
 measured in completed learner updates. W&B's internal history step instead
 advances with each log write. Keeping these separate prevents metadata,
 resumed training, or delayed validation from discarding records as out of order.
-Queued calls retain their original update number and use the same axis on replay.
 Test summaries append to history with their own namespaced `training_step` scalar.
 The authoritative step remains in the local metrics, evaluation report, and
 `tracking-events.jsonl`. Older W&B history is not backfilled with the new axis;
 use local artifacts for complete curves spanning that change.
 
-At each established tracking boundary, the authoritative local metric, checkpoint,
-or artifact publication occurs first. The intended mirror call is then written
-ahead to `pending_mirrors` before the optional tracking event and W&B call, and
-is acknowledged locally only after the SDK call returns. A synchronous SDK
-failure warns without rewriting the scientific artifact, while a process
-interruption inside that call leaves it recoverable. W&B remains responsible
-for retrying failures inside its own background service after an SDK call has
-returned. All later mirror calls queue behind pending work so their event order
-cannot change. Finishing the tracker still closes its current SDK session;
-the queued finish remains after the pending logs for replay. Failed tracker
-setup and replay also attempt to close their session, so later experiments or
-sync attempts in the same process are not blocked by a stale active run.
+Local scientific records are written before their tracking summaries.
+SAGEflex calls the W&B SDK directly. SDK errors propagate; SAGEflex does not
+queue or replay failed online calls. W&B manages its own background transport.
+Resuming a checkpoint does not backfill earlier validation events. Saved local
+metrics and selection records remain available even if remote logging failed.
 Missing dependencies, online credentials, or a failure to
 initialize the requested tracker fail explicitly; the mode never silently changes.
 
-## Optional authenticated W&B sync
+## Offline W&B files
 
-The commands in this section send experiment summaries to an external service.
-They are not part of normal credential-free CI. Run them explicitly from an
-authenticated account when the selected experiment is intended to be mirrored.
-
-After an offline run completes, authenticate and synchronize it:
-
-```bash
-wandb login
-sageflex sync runs/<run> --wandb
-```
-
-Training, resume, and later evaluation may create several W&B offline segments
-for the same authoritative local run. `tracking.json` records every segment and
-which segments have already synced. The command uploads only pending segments,
-creates the first remote run once, appends later segments to that same run,
-then resumes that exact remote run to replay any ordered `pending_mirrors`.
-Segment and mirror-call acknowledgements are published atomically after each
-successful operation. The pending flag clears only when both collections are
-complete. Repeating the command returns the recorded remote ID instead of
-creating a duplicate remote run or uploading work that already has a local
-acknowledgement. If a process dies after W&B accepts an operation but before
-that acknowledgement is persisted, the operation is deliberately replayed at
-least once against the same remote run. SAGEflex does not guarantee
-exactly-once delivery across the local filesystem and W&B.
+Offline tracking writes W&B files below the run's `wandb/` directory.
+`tracking.json` lists the segment paths. Use W&B's own upload tools if you
+want to publish them. SAGEflex does not manage uploads, retries, or upload
+acknowledgements. Training, resume, and evaluation can create separate segments
+for the same run ID. Check that ID when uploading multiple segments.
 
 Each fresh local run directory receives its own opaque tracking run ID, even
 when another run has the same scientific identity, resolved configuration, and
 seeds. Reopening, resuming, or evaluating that directory reuses the ID recorded
 in its `tracking.json`. Scientific identity remains in the authoritative run
 bundle fingerprints; it is not used as the remote W&B run ID.
-
-An online run can also become pending if a remote log or finish call fails.
-After credentials or connectivity recover, use the same command. It resumes
-the recorded remote run ID with no offline-segment upload, replays payloads at
-their original steps in order, and finishes that resumed run. A replay failure
-leaves the failed call and every later call pending for the next invocation.
-
-The same command on a sweep directory finds every unique completed
-validation-stage and final-fit offline run without repeating locally
-acknowledged work, and writes
-`wandb-sync.json`:
-
-```bash
-sageflex sync sweeps/<sweep> --wandb
-```
 
 W&B is a view and transport for small summaries. It is never the source of
 truth for candidate generation, validation selection, checkpoints, or

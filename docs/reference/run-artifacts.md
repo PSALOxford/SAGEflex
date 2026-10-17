@@ -31,6 +31,12 @@ runs/<timestamp>_<name>/
 
 Evaluation and figure files appear only after those operations run. A dirty
 source tree may make `source.patch` non-empty; this is evidence, not an error.
+Run creation writes directly into this directory. A failed or interrupted
+creation may leave partial files; SAGEflex does not repair them automatically.
+
+`metrics.jsonl` uses ordinary JSONL reads and appends. Partial records left by
+an interrupted write are not repaired automatically. Explicit checkpoint resume
+removes complete records whose update exceeds the checkpoint update.
 
 Resume checkpoints contain full learner state; off-policy replay buffers can
 make them large. `max_resume_checkpoints=None` keeps every checkpoint. Set a
@@ -84,6 +90,10 @@ checkpoint still supports resume; policy artifacts alone do not.
   Identical editable and wheel package contents are compatible. Legacy records
   lacking this digest retain their original strict-source identity; they are
   not automatically upgraded.
+  Untracked package files do not block an experiment. They contribute to the
+  package digest, but the Git patch does not contain them. Such a run records
+  `source.reconstructable=false` and the reason. Config-local modules are still
+  copied into `local_source/`.
 
 `metrics.jsonl`
 : Complete metric records. Each row states its step, split/event,
@@ -98,8 +108,8 @@ checkpoint still supports resume; policy artifacts alone do not.
   results.
 
 `tracking.json`
-: Local execution identity and optional W&B mirror state. It may record pending
-  synchronization without weakening the completed local run.
+: Local execution identity and optional W&B mirror state, including offline
+  segment paths. Upload status is managed by W&B, not SAGEflex.
 
 `evaluation.json`
 : Pointer/summary for the latest evaluation. The immutable report under

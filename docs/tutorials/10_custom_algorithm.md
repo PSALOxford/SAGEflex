@@ -290,12 +290,13 @@ separate budgets rather than quantities that should be set equal.
 
 ## 7. Connect the algorithm to SAGEflex
 
-The common runner needs one explicit module-level definition:
+The experiment config selects one explicit module-level definition:
 
 ```python
 MADDPG = AlgorithmDefinition(
     name="tutorial_maddpg",
     config_class=TrainingConfig,
+    learn=learn,
     build_learner=build_learner,
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,
@@ -307,6 +308,11 @@ MADDPG = AlgorithmDefinition(
 This is not decorator registration. The experiment config imports this exact
 object and assigns it directly to `config["algorithm"]`. Built-in and
 project-local algorithms use the same path; there is no catalogue.
+
+The module's `learn` function owns its host-side training loop. `_update_chunk`
+reads one profile batch per numerical update, with optional seed batching.
+Shared training operations record metrics, checkpoints and validation results;
+they do not implement the algorithm's loop or losses.
 
 ## 8. Download the algorithm module
 
@@ -323,7 +329,8 @@ Read that file in mathematical order:
 2. `ReplayState`, `Transition`, and rollout collection;
 3. `_critic_loss` and `_actor_loss`;
 4. `_optimise_replay`, `_soft_update`, and `_update`;
-5. policy export/loading and `MADDPG`.
+5. policy export/loading;
+6. `_update_chunk`, `learn` and `MADDPG`.
 
 ## 9. Create the experiment config
 

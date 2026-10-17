@@ -23,6 +23,11 @@ The checked-in science records are historical protocol calibrations, not
 claims that one algorithm has converged, dominates another, or guarantees
 constraint satisfaction. Read each record's notice before reusing a number.
 
+The domain-package refactor did not change benchmark scripts or rerun timing
+campaigns. Some frozen scripts still import old internal paths. Use the source
+version recorded by each measurement for exact replay; those scripts need a
+separate import migration before they can run against the current package.
+
 ```{toctree}
 :maxdepth: 1
 

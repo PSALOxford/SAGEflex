@@ -44,11 +44,11 @@ Policy animations
 The provisional visualization API works with saved runs or recorded traces.
 See :doc:`../evaluation` for replay and sign conventions.
 
-.. autofunction:: sageflex.viz.animate_run
+.. autofunction:: sageflex.evaluation.runs.animate_run
 
-.. autofunction:: sageflex.viz.animate_rollout
+.. autofunction:: sageflex.viz_tools.animation.animate_rollout
 
-.. autoclass:: sageflex.viz.AnimationTopology
+.. autoclass:: sageflex.viz_tools.animation.AnimationTopology
 
 Only names exported from ``sageflex.__all__`` are part of this top-level public
 surface. Internal learner buffers, factories, cache objects, and solver states
@@ -58,9 +58,9 @@ Domain errors
 -------------
 
 Errors raised for SAGEflex-specific workflow restrictions live in the
-``sageflex.errors`` namespace rather than reusing operating-system exception
+``sageflex.data.scenario`` module rather than reusing operating-system exception
 types.
 
-.. autoclass:: sageflex.errors.SAGEflexError
+.. autoclass:: sageflex.data.scenario.SAGEflexError
 
-.. autoclass:: sageflex.errors.DatasetSplitAccessError
+.. autoclass:: sageflex.data.scenario.DatasetSplitAccessError
