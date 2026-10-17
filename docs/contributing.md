@@ -218,7 +218,7 @@ GitHub Actions uses this schedule:
 
 | Trigger | Checks |
 | --- | --- |
-| Code/config/test PR | Non-benchmark Linux unit suite and typing; macOS/Windows portability subset; two installed training smokes on each OS. |
+| Code/config/test PR | Linux portability subset, typing, and two installed training smokes. |
 | Relevant push to `main` | Linux portability subset, typing, and two installed training smokes. |
 | Manual `tests` workflow | Non-benchmark unit suite and installed smokes on Linux, macOS, and Windows; typing. |
 | Relevant documentation changes | Separate `docs` workflow: CPU quickstart, strict Sphinx build, and internal links. |
@@ -233,7 +233,11 @@ Benchmark-only changes do not trigger the `tests` workflow.
 
 Before a release or dependency upgrade, select the candidate branch under
 **Actions → tests → Run workflow** for the full three-platform check. A manual
-dispatch does not publish anything. If branch protection is enabled later,
+dispatch also runs the full non-benchmark unit suite. Run it when a change
+needs remote numerical or cross-platform validation; ordinary PRs do not run
+that suite. This does not replace the local full preflight required for broad
+scientific or architecture changes. A manual dispatch does not publish
+anything. If branch protection is enabled later,
 account for path-filtered workflows: an untriggered workflow cannot supply a
 required check.
 

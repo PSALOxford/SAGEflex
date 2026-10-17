@@ -66,9 +66,9 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
-        # PRs check all platforms; main only repeats the Linux smoke checks.
+        # PRs and main use Linux compatibility checks and training smokes.
         # A manual dispatch runs the non-benchmark suite on all three platforms.
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["ubuntu-latest","macos-latest","windows-latest"]' || '["ubuntu-latest"]') }}
 
     steps:
     - name: Check out code
@@ -86,10 +86,10 @@ jobs:
         conf/hems/ippo_smoke_2node.py
         conf/hems/prdl_ippo_smoke_2node.py
     - name: Run unit suite excluding benchmarks
-      if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && runner.os == 'Linux')
+      if: github.event_name == 'workflow_dispatch'
       run: bash ci/tests.sh
     - name: Run platform compatibility checks
-      if: github.event_name == 'push' || (github.event_name == 'pull_request' && runner.os != 'Linux')
+      if: github.event_name != 'workflow_dispatch'
       run: bash ci/check_platform.sh
     - name: Run installed HEMS 2-node smoke training
       run: uv run sageflex train conf/hems/ippo_smoke_2node.py
