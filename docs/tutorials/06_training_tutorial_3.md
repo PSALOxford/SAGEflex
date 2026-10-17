@@ -1,7 +1,7 @@
 # Tutorial 6: Customize a research environment
 
-Create a custom environment and config, prepare data, then train and evaluate
-from the terminal.
+Create a custom environment and config. Prepare data in the terminal, then
+train and evaluate in Python.
 
 The final project contains only two files:
 
@@ -213,8 +213,11 @@ environment class.
 
 Check the files with the normal loader:
 
-```bash
-uv run python -c "from sageflex import load_config; c = load_config('projects/custom_env/experiment.py'); print(c.environment.__name__, c.episode_length)"
+```python
+import sageflex
+
+config = sageflex.load_config('projects/custom_env/experiment.py')
+print(config.environment.__name__, config.episode_length)
 ```
 
 Expected output ends with:
@@ -257,17 +260,22 @@ schema, range, resolution, source-count, or assignment error before training.
 
 ## 10. Train, evaluate, and inspect dispatch
 
-```bash
-uv run sageflex train projects/custom_env/experiment.py
+Continue in Python with the config loaded above:
+
+```python
+training = sageflex.train(config)
 ```
 
 The supplied config runs only three IPPO updates. It checks the complete custom
-environment lifecycle; it is not a converged performance claim. Replace
-`<run>` with the printed run directory:
+environment lifecycle; it is not a converged performance claim.
 
-```bash
-uv run sageflex evaluate runs/<run> --seeds 101 202
-uv run sageflex plot-dispatch runs/<run> --seed 101 --episode 0
+```python
+evaluation = sageflex.evaluate(
+    training.run_directory, evaluation_seeds=(101, 202),
+)
+dispatch_path = sageflex.plot_dispatch(
+    training.run_directory, evaluation_seed=101, episode_index=0,
+)
 ```
 
 The run bundle captures `research_hems.py` under `local_source/`. Evaluation

@@ -344,8 +344,14 @@ and validation settings described above.
 
 Check both files before preparing data:
 
-```bash
-uv run python -c "from sageflex import load_config; c = load_config('projects/maddpg/experiment.py'); print(type(c).__name__, c.algorithm_name, c.episode_length, c.total_updates)"
+```python
+import sageflex
+
+config = sageflex.load_config('projects/maddpg/experiment.py')
+print(
+    type(config).__name__, config.algorithm_name,
+    config.episode_length, config.total_updates,
+)
 ```
 
 Expected output ends with:
@@ -384,10 +390,11 @@ capacity-incompatible certificate before JAX compilation.
 
 ## 11. Train
 
-The default command launches the complete 500-update experiment:
+Continue in Python with the config loaded above. Its default budget is
+500 updates:
 
-```bash
-uv run sageflex train projects/maddpg/experiment.py
+```python
+training = sageflex.train(config)
 ```
 
 Use `total_updates` to shorten the training run. Here `n_step` has the narrower
@@ -409,16 +416,20 @@ exploration_decay_updates=4,
 Keep `hours=24`, `dt=0.25`, and `steps_per_environment_per_update=96` unchanged so
 episode semantics remain valid, and keep `n_step=8` if you want the same
 learning equation. This quick configuration is an integration check, not a
-performance result.
+performance result. Reload the edited file with `sageflex.load_config` before
+calling `sageflex.train`.
 
 ## 12. Evaluate the selected policy and inspect dispatch
 
-The config selects checkpoints on chronological validation episodes.
-Replace `<run>` with the directory printed by training:
+The config selects checkpoints on chronological validation episodes:
 
-```bash
-uv run sageflex evaluate runs/<run> --seeds 1001 1002
-uv run sageflex plot-dispatch runs/<run> --seed 1001 --episode 0
+```python
+evaluation = sageflex.evaluate(
+    training.run_directory, evaluation_seeds=(1001, 1002),
+)
+dispatch_path = sageflex.plot_dispatch(
+    training.run_directory, evaluation_seed=1001, episode_index=0,
+)
 ```
 
 Interpret performance using validation/test episode return, economic cost, and
