@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Reuse the portability-sensitive tests without recompiling every learner
-# and numerical case on each operating system. Linux PRs still run all tests.
+# and numerical case on each operating system. Linux PRs run the non-benchmark suite.
 bash ci/tests.sh \
   tests/unit/test_cli.py \
   tests/unit/test_packaging.py \

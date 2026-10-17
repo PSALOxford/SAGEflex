@@ -10,7 +10,7 @@ case "$*" in
   -h|--help)
     echo "Usage: bash ci/check_pr_build.sh [--full]"
     echo "Default: verified data, platform compatibility tests, and two CPU training smokes."
-    echo "--full: replace the compatibility subset with the complete unit suite."
+    echo "--full: run all non-benchmark unit tests instead of the compatibility subset."
     exit 0
     ;;
   *)

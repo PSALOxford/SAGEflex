@@ -6,13 +6,13 @@ on:
     paths:
     - '.github/workflows/tests.yml'
     - 'src/sageflex/**'
-    - 'benchmarks/epymarl/**'
     - 'conf/**'
     - 'ci/tests.sh'
     - 'ci/check_pr_build.sh'
     - 'ci/check_platform.sh'
     - 'ci/prepare_verified_data.py'
     - 'tests/**'
+    - '!tests/unit/benchmarks/**'
     - 'docs/**/*.py'
     - pyproject.toml
     - uv.lock
@@ -21,13 +21,13 @@ on:
     paths:
     - '.github/workflows/tests.yml'
     - 'src/sageflex/**'
-    - 'benchmarks/epymarl/**'
     - 'conf/**'
     - 'ci/tests.sh'
     - 'ci/check_pr_build.sh'
     - 'ci/check_platform.sh'
     - 'ci/prepare_verified_data.py'
     - 'tests/**'
+    - '!tests/unit/benchmarks/**'
     - 'docs/**/*.py'
     - pyproject.toml
     - uv.lock
@@ -67,7 +67,7 @@ jobs:
     strategy:
       matrix:
         # PRs check all platforms; main only repeats the Linux smoke checks.
-        # A manual dispatch runs the full suite on all three platforms.
+        # A manual dispatch runs the non-benchmark suite on all three platforms.
         os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
 
     steps:
@@ -85,7 +85,7 @@ jobs:
         uv run python ci/prepare_verified_data.py
         conf/hems/ippo_smoke_2node.py
         conf/hems/prdl_ippo_smoke_2node.py
-    - name: Run full unit suite
+    - name: Run unit suite excluding benchmarks
       if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && runner.os == 'Linux')
       run: bash ci/tests.sh
     - name: Run platform compatibility checks
