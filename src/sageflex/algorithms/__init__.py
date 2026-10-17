@@ -13,7 +13,6 @@ from .api import (
     TrainingMetrics,
     align_constraint_weights,
     build_environment_metadata,
-    require_algorithm_definition,
 )
 from .config import BaseTrainingConfig
 from .primal_dual import (
@@ -38,7 +37,6 @@ __all__ = (
     "TrainingMetrics",
     "align_constraint_weights",
     "build_environment_metadata",
-    "require_algorithm_definition",
     "resolve_constraint_schedule",
     "reward_penalties",
     "update_multipliers",

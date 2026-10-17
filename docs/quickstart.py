@@ -1,7 +1,7 @@
 """Train, evaluate, and plot the maintained three-home CUDA tutorial."""
 
 import sageflex
-from sageflex.viz import plot_run_costs
+from sageflex.viz_tools import plot_run_costs
 
 config = sageflex.load_config("conf/hems/ippo_quickstart.py")
 training_result = sageflex.train(config)

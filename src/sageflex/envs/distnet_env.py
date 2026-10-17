@@ -1,12 +1,4 @@
-"""Grouped-agent distribution-network environment.
-
-``GridEnv`` owns the shared grid-control formulation, while ``GridEnv``
-owns execution machinery. This module supplies the three-phase feeder physics.
-
-Parameter and measurement checks live in :mod:`sageflex.envs.tools.feeder`;
-the scientific state, observation, and constraint equations remain visible
-here.
-"""
+"""Multi-agent control of devices on a three-phase distribution feeder."""
 
 from __future__ import annotations
 
@@ -17,16 +9,15 @@ from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
-from .tools.feeder import (
-    require_distribution_network,
+from sageflex.env_tools.feeder import (
     resolve_distribution_parameters,
-    validate_feeder_step,
+    validate_feeder_measurements,
+    phase_voltage_ranges,
     voltage_constraint_scale,
 )
-from .tools import env_validation
+from sageflex.networks.api import validate_network_power
 from .grid_env import GridEnv, State
-from .tools.grid_validation import meter_bus_assignments
-from .networks.api import NetworkBlock
+from sageflex.networks.api import NetworkBlock
 
 
 __all__ = ("DistNetEnv", "EnvironmentParameters", "State")
@@ -68,7 +59,7 @@ class DistNetEnv(GridEnv):
         cls, config: Any
     ) -> tuple[ProfileRequirement, ...]:
         """Declare the configured feeder's fixed-demand profile group."""
-        from .networks.profiles import distribution_profile_requirement
+        from sageflex.networks.profiles import distribution_profile_requirement
 
         del cls
         return (distribution_profile_requirement(config.network_name),)
@@ -124,7 +115,7 @@ class DistNetEnv(GridEnv):
         network: NetworkBlock | None,
     ) -> None:
         """Build the feeder and its voltage constraint."""
-        from .networks.distribution import DistributionNetwork
+        from sageflex.networks.distribution import DistributionNetwork
 
         self.global_constraint_names = ["voltage"]
         self.global_constraint_raw_names = {
@@ -140,7 +131,7 @@ class DistNetEnv(GridEnv):
                 i_limit=environment_parameters.line_amp_limit,
                 episode_length=int(round(hours / dt)),
                 feeder_base_load_scale=environment_parameters.feeder_base_load_scale,
-                meter_to_bus=meter_bus_assignments(self),
+                meter_to_bus=self.meter_bus_indices,
                 distribution_derivative=(
                     environment_parameters.distribution_derivative
                 ),
@@ -151,7 +142,7 @@ class DistNetEnv(GridEnv):
                     environment_parameters.distribution_linear_solver
                 ),
             )
-        feeder = require_distribution_network(network, environment_parameters)
+        feeder = network
         self.set_network(feeder)
         self.distribution_voltage_normalisation = voltage_constraint_scale(self, feeder)
 
@@ -168,31 +159,26 @@ class DistNetEnv(GridEnv):
             meter_q_kVAr,
             state.profile_values,
         )
-        network_step = env_validation.validate_network_result(
-            self,
-            state.network_state,
-            network_step,
-        )
-        feeder = validate_feeder_step(
-            self,
-            network_step,
-            self.network,
-        )
+        network_step = validate_network_power(network_step, self.network_numeric_bounds)
         network = self.network.feeder
-
-        feeder_measurements = feeder.measurements
+        network_step = validate_feeder_measurements(
+            self,
+            network_step,
+        )
+        feeder_measurements = network_step.measurements
+        phase_a, phase_b, phase_c = phase_voltage_ranges(
+            feeder_measurements.bus_voltage_pu, network.energised_phase_indices
+        )
         dtype = jnp.float32
-
-        network_step = feeder.network_step
         next_state = state.replace(
             network_state=network_step.state,
-            substation_power=feeder.network_step.substation_p_kW,
-            v_min_A=jnp.nanmin(feeder.phase_a_voltage_pu).astype(dtype),
-            v_max_A=jnp.nanmax(feeder.phase_a_voltage_pu).astype(dtype),
-            v_min_B=jnp.nanmin(feeder.phase_b_voltage_pu).astype(dtype),
-            v_max_B=jnp.nanmax(feeder.phase_b_voltage_pu).astype(dtype),
-            v_min_C=jnp.nanmin(feeder.phase_c_voltage_pu).astype(dtype),
-            v_max_C=jnp.nanmax(feeder.phase_c_voltage_pu).astype(dtype),
+            substation_p_kW=network_step.substation_p_kW,
+            v_min_A=phase_a[0],
+            v_max_A=phase_a[1],
+            v_min_B=phase_b[0],
+            v_max_B=phase_b[1],
+            v_min_C=phase_c[0],
+            v_max_C=phase_c[1],
             max_line_loading=jnp.max(feeder_measurements.line_current_A).astype(dtype),
         )
         voltage_observation = feeder_measurements.meter_voltage_pu[

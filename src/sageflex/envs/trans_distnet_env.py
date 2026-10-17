@@ -6,7 +6,7 @@ transmission-side Q at the connection bus is solved by the NR system.
 
 This environment is a **sibling** of
 :class:`~sageflex.envs.distnet_env.DistNetEnv`, not a subclass. Shared feeder
-validation lives in :mod:`sageflex.envs.tools`; the coupled scientific
+validation lives in :mod:`sageflex.env_tools`; the coupled scientific
 equations remain visible here.
 """
 
@@ -16,31 +16,27 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
-from .tools.feeder import (
+from sageflex.env_tools.feeder import (
+    phase_voltage_ranges,
+    validate_feeder_measurements,
     resolve_distribution_parameters,
     voltage_constraint_scale,
 )
-from .tools import env_validation
-from .tools.grid_validation import meter_bus_assignments
+from sageflex.networks.api import validate_network_power
 from .grid_env import GridEnv, State
-from .tools.transition import (
+from sageflex.env_tools.telemetry import (
     TelemetryField,
 )
-from .networks.api import (
+from sageflex.networks.api import (
     NetworkBlock,
     NetworkStep,
 )
-from .networks.feeder_config import DistributionFeeder
-from .tools.trans_distnet import (
-    require_transmission_distribution_network,
-    resolve_transmission_setup,
-    transmission_constraint_scales,
-    validate_coupled_step,
-)
+from sageflex.networks.feeder_config import DistributionFeeder
 
 
 __all__ = ("TransDistNetEnv", "EnvironmentParameters", "DistributionFeeder", "State")
@@ -96,7 +92,7 @@ class TransDistNetEnv(GridEnv):
         cls, config: Any
     ) -> tuple[ProfileRequirement, ...]:
         """Declare distribution and transmission fixed-demand profiles."""
-        from .networks.profiles import (
+        from sageflex.networks.profiles import (
             combine_distribution_requirements,
             distribution_profile_requirement,
             transmission_profile_requirement,
@@ -156,22 +152,33 @@ class TransDistNetEnv(GridEnv):
             raise ValueError(
                 "Set power_scale on each DistributionFeeder, not transmission_power_scale."
             )
-        transmission_setup = resolve_transmission_setup(
-            environment_parameters,
-            connection_bus=transmission_connection_bus,
-            max_iterations=transmission_max_iterations,
-            power_scale=transmission_power_scale,
-            tolerance=transmission_tolerance,
+        from sageflex.networks.linear_solvers import require_sparse_linear_solver
+
+        line_limit = environment_parameters.transmission_line_mva_limit
+        environment_parameters = environment_parameters.replace(
+            transmission_v_min=float(
+                np.float32(float(environment_parameters.transmission_v_min))
+            ),
+            transmission_v_max=float(
+                np.float32(float(environment_parameters.transmission_v_max))
+            ),
+            transmission_line_mva_limit=(
+                None if line_limit is None else float(np.float32(float(line_limit)))
+            ),
+            transmission_linear_solver=require_sparse_linear_solver(
+                environment_parameters.transmission_linear_solver,
+                "transmission_linear_solver",
+            ),
         )
         self.transmission_case = transmission_case
-        self.transmission_connection_bus = (
-            transmission_setup.transmission_connection_bus
+        self.transmission_connection_bus = int(transmission_connection_bus)
+        self.transmission_max_iterations = int(transmission_max_iterations)
+        self.transmission_power_scale = (
+            None
+            if transmission_power_scale is None
+            else float(np.float32(float(transmission_power_scale)))
         )
-        self.transmission_max_iterations = (
-            transmission_setup.transmission_max_iterations
-        )
-        self.transmission_power_scale = transmission_setup.transmission_power_scale
-        self.transmission_tolerance = transmission_setup.transmission_tolerance
+        self.transmission_tolerance = float(np.float32(float(transmission_tolerance)))
         super().__init__(
             agent_configs=agent_configs,
             hours=hours,
@@ -179,7 +186,7 @@ class TransDistNetEnv(GridEnv):
             data_split=data_split,
             network_seed=network_seed,
             network_name=network_name,
-            environment_parameters=transmission_setup.environment_parameters,
+            environment_parameters=environment_parameters,
             action_type=action_type,
             discrete_action_bins=discrete_action_bins,
             episode_provider=episode_provider,
@@ -226,7 +233,7 @@ class TransDistNetEnv(GridEnv):
         network: NetworkBlock | None,
     ) -> None:
         """Build the coupled grid and its three continuous constraints."""
-        from .networks.transmission_distribution import (
+        from sageflex.networks.transmission_distribution import (
             TransmissionDistributionNetwork,
         )
 
@@ -260,7 +267,7 @@ class TransDistNetEnv(GridEnv):
                     "feeder_base_load_scale": (
                         environment_parameters.feeder_base_load_scale
                     ),
-                    "meter_to_bus": meter_bus_assignments(self),
+                    "meter_to_bus": self.meter_bus_indices,
                     "distribution_derivative": (
                         environment_parameters.distribution_derivative
                     ),
@@ -289,10 +296,7 @@ class TransDistNetEnv(GridEnv):
                 transmission_line_constraint=environment_parameters.transmission_line_constraint,
                 transmission_line_current_limits_A=environment_parameters.transmission_line_current_limits_A,
             )
-        coupled_grid = require_transmission_distribution_network(
-            network,
-            environment_parameters,
-        )
+        coupled_grid = network
         self.set_network(coupled_grid)
         self.distribution_voltage_normalisation = jnp.stack(
             [
@@ -300,10 +304,27 @@ class TransDistNetEnv(GridEnv):
                 for block in coupled_grid.distributions
             ]
         )
-        (
-            self.transmission_voltage_normalisation,
-            self.transmission_line_normalisation,
-        ) = transmission_constraint_scales(self, coupled_grid.transmission)
+        transmission = coupled_grid.transmission
+        self.transmission_voltage_normalisation = jnp.asarray(
+            np.float32(
+                float(
+                    (transmission.v_max - transmission.v_min)
+                    / 2.0
+                    * self.episode_length
+                )
+            ),
+            dtype=jnp.float32,
+        )
+        self.transmission_line_normalisation = jnp.asarray(
+            np.float32(
+                float(
+                    self.episode_length
+                    if transmission.line_constraint == "current"
+                    else max(transmission.line_mva_limit * self.episode_length, 1e-06)
+                )
+            ),
+            dtype=jnp.float32,
+        )
 
     # Measurements -> RL signals ------------------------------------------
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
@@ -318,40 +339,80 @@ class TransDistNetEnv(GridEnv):
             meter_q_kVAr,
             state.profile_values,
         )
-        network_step = env_validation.validate_network_result(
-            self,
-            state.network_state,
-            network_step,
+        network_step = validate_network_power(network_step, self.network_numeric_bounds)
+        measurements = network_step.measurements
+
+        distribution_step = network_step.replace(
+            measurements=measurements.distribution,
+            status=measurements.distribution_status,
         )
-        coupled_step = validate_coupled_step(
+        distribution_step = validate_feeder_measurements(
             self,
-            network_step,
-            self.network,
+            distribution_step,
+        )
+
+        transmission_measurements = measurements.transmission
+
+        transmission = self.network.transmission
+        transmission_domain_valid = jnp.logical_and(
+            jnp.all(
+                jnp.abs(transmission_measurements.bus_voltage_pu)
+                <= self.network_numeric_bounds.voltage_abs_pu
+            ),
+            jnp.all(
+                jnp.abs(transmission_measurements.line_flow_MVA)
+                <= self.network_numeric_bounds.line_flow_abs_MVA
+            ),
+        )
+        if transmission.line_constraint == "current":
+            transmission_domain_valid &= jnp.all(
+                jnp.abs(transmission_measurements.line_current_A)
+                <= self.network_numeric_bounds.line_current_abs_A
+            )
+        distribution_status = distribution_step.status
+        transmission_status = measurements.transmission_status.replace(
+            converged=jnp.logical_and(
+                measurements.transmission_status.converged,
+                transmission_domain_valid,
+            )
+        )
+        measurements = measurements.replace(
+            distribution_status=distribution_status,
+            transmission_status=transmission_status,
         )
         overall_converged = jnp.all(
             jnp.stack(
                 (
-                    coupled_step.network_step.status.converged,
-                    coupled_step.distribution_status.converged,
-                    coupled_step.transmission_status.converged,
+                    network_step.status.converged,
+                    distribution_status.converged,
+                    transmission_status.converged,
                 )
             )
         )
-        network_step = coupled_step.network_step.replace(
-            status=coupled_step.network_step.status.replace(converged=overall_converged)
+        network_step = network_step.replace(
+            measurements=measurements,
+            status=network_step.status.replace(converged=overall_converged),
         )
-        feeder = coupled_step.feeder
-        feeder_measurements = feeder.measurements
+        feeder_measurements = network_step.measurements.distribution
+        phase_offset = 0
+        energised_indices = []
+        for distribution in self.network.distributions:
+            feeder = distribution.feeder
+            energised_indices.append(feeder.energised_phase_indices + phase_offset)
+            phase_offset += int(feeder.base_sl.shape[0])
+        phase_a, phase_b, phase_c = phase_voltage_ranges(
+            feeder_measurements.bus_voltage_pu, jnp.concatenate(energised_indices)
+        )
 
         next_state = state.replace(
             network_state=network_step.state,
-            substation_power=feeder.network_step.substation_p_kW,
-            v_min_A=jnp.nanmin(feeder.phase_a_voltage_pu).astype(jnp.float32),
-            v_max_A=jnp.nanmax(feeder.phase_a_voltage_pu).astype(jnp.float32),
-            v_min_B=jnp.nanmin(feeder.phase_b_voltage_pu).astype(jnp.float32),
-            v_max_B=jnp.nanmax(feeder.phase_b_voltage_pu).astype(jnp.float32),
-            v_min_C=jnp.nanmin(feeder.phase_c_voltage_pu).astype(jnp.float32),
-            v_max_C=jnp.nanmax(feeder.phase_c_voltage_pu).astype(jnp.float32),
+            substation_p_kW=network_step.substation_p_kW,
+            v_min_A=phase_a[0],
+            v_max_A=phase_a[1],
+            v_min_B=phase_b[0],
+            v_max_B=phase_b[1],
+            v_min_C=phase_c[0],
+            v_max_C=phase_c[1],
             max_line_loading=jnp.max(feeder_measurements.line_current_A).astype(
                 jnp.float32
             ),

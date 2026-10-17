@@ -14,30 +14,27 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 
-from ..jaxmarl_util.spaces import Space
-from .device_catalog import AGENT_SPEC, DEVICE_SPECS
-from .tools.env_runtime import gather_profile_values
-from .tools.numeric_bounds import validate_network_numeric_bounds
-from .tools import builder, device_execution, env_runtime, env_validation
-from .tools.grid_runtime import (
-    aggregate_agent_metrics,
-    aggregate_agent_net_demand,
-    broadcast_agent_commands as broadcast_grid_agent_commands,
-    define_grid_action_spaces,
-    device_observation_features,
+from sageflex.env_tools.spaces import Box, Discrete, MultiDiscrete, Space
+from sageflex.agents.agent import AGENT_SPEC
+from sageflex.devices import DEVICE_SPECS
+from sageflex.data.assignments import gather_profile_values
+from sageflex.env_tools.numeric_bounds import initialize_network_numeric_bounds
+from sageflex.env_tools import builder, device_batching
+
+from sageflex.env_tools.telemetry import (
     grid_telemetry,
     grid_telemetry_schema,
-)
-from .tools.transition import (
     CoreTransition,
     TelemetryField,
     TransitionContext,
 )
-from .networks.api import (
+from sageflex.networks.api import (
     NetworkBlock,
     NetworkStep,
 )
 from .types import (
+    array_spec,
+    tree_specs,
     AgentStepMetrics,
     ConstraintValues,
     DeviceStep,
@@ -45,6 +42,7 @@ from .types import (
     EpisodeStep,
     ProfileValues,
     StepCosts,
+    StepBuffers,
     TimeStep,
 )
 
@@ -53,7 +51,7 @@ from .types import (
 class State(EnvState):
     """Fixed-shape physical and network state for grid-control problems."""
 
-    substation_power: chex.Array  # float32 scalar, kW
+    substation_p_kW: chex.Array  # float32 scalar, kW
     v_min_A: chex.Array  # float32 scalar, pu
     v_max_A: chex.Array  # float32 scalar, pu
     v_min_B: chex.Array  # float32 scalar, pu
@@ -132,11 +130,11 @@ class GridEnv:
     def build_state(
         self,
         t: chex.Array,
-        soc: chex.Array,
-        indoor_temp: chex.Array,
-        previous_generator_power: chex.Array,
+        stored_energy_kWh: chex.Array,
+        indoor_temperature_degC: chex.Array,
+        previous_generator_power_kW: chex.Array,
         profile_values: ProfileValues,
-        substation_power: chex.Array,
+        substation_p_kW: chex.Array,
         v_min_A: chex.Array,
         v_max_A: chex.Array,
         v_min_B: chex.Array,
@@ -151,11 +149,13 @@ class GridEnv:
         dtype = jnp.float32
         return self.State(
             t=jnp.asarray(t, dtype=jnp.int32),
-            soc=jnp.asarray(soc, dtype=dtype),
-            indoor_temp=jnp.asarray(indoor_temp, dtype=dtype),
-            previous_generator_power=jnp.asarray(previous_generator_power, dtype=dtype),
+            stored_energy_kWh=jnp.asarray(stored_energy_kWh, dtype=dtype),
+            indoor_temperature_degC=jnp.asarray(indoor_temperature_degC, dtype=dtype),
+            previous_generator_power_kW=jnp.asarray(
+                previous_generator_power_kW, dtype=dtype
+            ),
             profile_values=profile_values,
-            substation_power=jnp.asarray(substation_power, dtype=dtype),
+            substation_p_kW=jnp.asarray(substation_p_kW, dtype=dtype),
             v_min_A=jnp.asarray(v_min_A, dtype=dtype),
             v_max_A=jnp.asarray(v_max_A, dtype=dtype),
             v_min_B=jnp.asarray(v_min_B, dtype=dtype),
@@ -187,6 +187,45 @@ class GridEnv:
         del key, actions, provisional_next_state
         return previous_state.user_state
 
+    def initial_state_arrays(
+        self,
+        use_random_perturbation: bool = True,
+        key: chex.PRNGKey | None = None,
+    ) -> tuple[jnp.ndarray, ...]:
+        """Return one float32 ``(D,)`` initial array per physical state field.
+
+        Device initial_state_bounds() supplies initial, lower, upper and
+        perturbation_scale. Construction stores the scaled span
+        (upper - lower) * perturbation_scale. Reset returns
+        clip(initial + Uniform(-0.5, 0.8) * scaled_span, lower, upper).
+        Keys split in physical_state_fields order. This sampling rule belongs
+        to reset, not to the learner's exploration policy.
+        """
+        if key is None:
+            key = jax.random.PRNGKey(self.network_seed)
+        keys = jax.random.split(key, len(self.physical_state_fields))
+        values: list[jnp.ndarray] = []
+        for field, field_key in zip(self.physical_state_fields, keys):
+            initial = self.initial_state_values[field]
+            if use_random_perturbation:
+                random_offset = jax.random.uniform(
+                    field_key,
+                    shape=(self.num_devices,),
+                    minval=-0.5,
+                    maxval=0.8,
+                    dtype=jnp.float32,
+                )
+                initial = initial + (
+                    random_offset * self.state_perturbation_spans[field]
+                )
+                initial = jnp.clip(
+                    initial,
+                    self.state_lower_bounds[field],
+                    self.state_upper_bounds[field],
+                )
+            values.append(jnp.asarray(initial, dtype=jnp.float32))
+        return tuple(values)
+
     def reset_env(
         self,
         key: chex.PRNGKey,
@@ -196,20 +235,9 @@ class GridEnv:
         """Implement reset once for both compiled execution and static specs."""
         user_state_key, init_state_key = jax.random.split(key)
         if init_state_arrays is None:
-            init_state_arrays = env_runtime.default_init_state_arrays(
-                self, key=init_state_key
-            )
-        if len(init_state_arrays) != len(self.physical_state_fields):
-            raise ValueError(
-                f"init_state_arrays must contain {len(self.physical_state_fields)} "
-                f"arrays in field order {self.physical_state_fields}."
-            )
+            init_state_arrays = self.initial_state_arrays(key=init_state_key)
         physical_state = {
-            field: env_validation.require_float32_batch(
-                values,
-                f"init_state_arrays[{field!r}]",
-                self.num_devices,
-            )
+            field: values
             for field, values in zip(
                 self.physical_state_fields,
                 init_state_arrays,
@@ -221,11 +249,11 @@ class GridEnv:
         )
         state = self.build_state(
             t=0,
-            soc=physical_state["soc"],
-            indoor_temp=physical_state["indoor_temp"],
-            previous_generator_power=physical_state["previous_generator_power"],
+            stored_energy_kWh=physical_state["stored_energy_kWh"],
+            indoor_temperature_degC=physical_state["indoor_temperature_degC"],
+            previous_generator_power_kW=physical_state["previous_generator_power_kW"],
             profile_values=profile_values,
-            substation_power=0.0,
+            substation_p_kW=0.0,
             v_min_A=1.0,
             v_max_A=1.0,
             v_min_B=1.0,
@@ -237,16 +265,42 @@ class GridEnv:
             network_state=self.network.initial_state(),
         )
         user_state = self.initial_user_state(user_state_key, state)
-        env_validation.tree_signature(user_state, "initial user_state")
         state = state.replace(user_state=user_state)
         voltage = jnp.ones((self.num_devices,), dtype=jnp.float32)
-        observations = env_validation.validated_observations(self, state, voltage)
+        observations = self.get_obs(state, voltage)
         agent_zeros = jnp.zeros((self.num_agents,), dtype=jnp.float32)
+        scalar_zero = jnp.asarray(0.0, dtype=jnp.float32)
+        agent_false = jnp.zeros((self.num_agents,), dtype=jnp.bool_)
+        scalar_false = jnp.asarray(False, dtype=jnp.bool_)
+        normalised_agent = {name: agent_zeros for name in self.agent_constraint_names}
+        raw_agent = {
+            constraint.raw_name: agent_zeros
+            for constraint in self.agent_constraint_specs
+        }
+        normalised_global = {name: scalar_zero for name in self.global_constraint_names}
+        raw_global = {
+            raw_name: scalar_zero
+            for raw_name in self.global_constraint_raw_names.values()
+        }
+        constraints = ConstraintValues(
+            normalised_agent_violations=normalised_agent,
+            raw_agent_violations=raw_agent,
+            normalised_global_violations=normalised_global,
+            raw_global_violations=raw_global,
+            normalised_agent_margins=normalised_agent,
+            raw_agent_margins=raw_agent,
+            normalised_global_margins=normalised_global,
+            raw_global_margins=raw_global,
+            agent_applicability={
+                name: agent_false for name in self.agent_constraint_names
+            },
+            global_applicability={
+                name: scalar_false for name in self.global_constraint_names
+            },
+        )
         time_step = TimeStep(
             observations=observations,
-            global_observation=env_validation.validated_global_observation(
-                self, state, observations
-            ),
+            global_observation=self.get_global_state(state, observations),
             rewards={
                 agent: agent_zeros[agent_index]
                 for agent_index, agent in enumerate(self.agents)
@@ -261,7 +315,7 @@ class GridEnv:
                 normalised_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
                 raw_global_extra=jnp.asarray(0.0, dtype=jnp.float32),
             ),
-            constraints=env_runtime.zero_constraint_values(self),
+            constraints=constraints,
         )
         return state, time_step
 
@@ -280,16 +334,47 @@ class GridEnv:
         episode_step: EpisodeStep,
         init_state_arrays: tuple[chex.Array, ...],
     ) -> tuple[EnvState, TimeStep]:
-        """Validate an explicit host ``x_0`` before environment arithmetic."""
-        validated = env_validation.validate_initial_state_arrays(
-            self, init_state_arrays
+        """Reset from explicit arrays in physical_state_fields order."""
+        initial_state = tuple(
+            jnp.asarray(array, dtype=jnp.float32) for array in init_state_arrays
         )
-        return self.reset_env(key, episode_step, validated)
+        return self.reset_env(key, episode_step, initial_state)
 
     # Actions and device physics
     def define_action_spaces(self) -> dict[str, Space]:
-        """Define one flat action vector for each agent's controllable devices."""
-        return define_grid_action_spaces(self)
+        """Flatten each agent's configured device-action vectors in device order."""
+        action_spaces: dict[str, Space] = {}
+        for agent_index, agent in enumerate(self.agents):
+            component_spaces = tuple(
+                self.controllable_action_spaces[int(position)]
+                for position in self.mapping.agent_controllable_positions[agent_index]
+            )
+            if self.action_type == "continuous":
+                action_spaces[agent] = Box(
+                    -1.0,
+                    1.0,
+                    (self.agent_action_dims[agent_index],),
+                    dtype=jnp.float32,
+                )
+            elif self.action_type == "discrete":
+                category_counts: list[int] = []
+                for space in component_spaces:
+                    if isinstance(space, Discrete):
+                        category_counts.append(int(space.n))
+                    elif isinstance(space, MultiDiscrete):
+                        category_counts.extend(
+                            int(value) for value in space.num_categories.tolist()
+                        )
+                    else:  # Construction validates every device space first.
+                        raise TypeError(
+                            f"Device action space for {agent!r} is not categorical."
+                        )
+                action_spaces[agent] = MultiDiscrete(tuple(category_counts))
+            else:
+                raise ValueError(
+                    f"Unsupported environment action_type={self.action_type!r}."
+                )
+        return action_spaces
 
     def action_space(self, agent: str) -> Any:
         return self.action_spaces[agent]
@@ -299,17 +384,6 @@ class GridEnv:
         specs: dict[str, ArraySpec] = {}
         for agent in self.agents:
             space = self.action_spaces[agent]
-            if not isinstance(space.shape, tuple) or any(
-                type(size) is not int or size < 0 for size in space.shape
-            ):
-                raise TypeError(
-                    f"Action space for {agent!r} must expose a tuple of "
-                    "non-negative integer dimensions."
-                )
-            if not hasattr(space, "dtype"):
-                raise TypeError(
-                    f"Action space for {agent!r} must expose an explicit dtype."
-                )
             specs[agent] = ArraySpec(
                 shape=space.shape,
                 dtype=jnp.dtype(space.dtype),
@@ -331,7 +405,8 @@ class GridEnv:
         actions: dict[str, chex.Array],
     ) -> jnp.ndarray:
         """Repeat one scalar command per agent across all owned components."""
-        return broadcast_grid_agent_commands(self, actions)
+        commands = self.mapping.stack_agent_dict(actions)
+        return commands[:, 0][self.action_component_to_agent]
 
     def decode_actions_to_requested_power(
         self,
@@ -343,9 +418,7 @@ class GridEnv:
         component order. This separates policy encoding from the physical
         device equations used in numerical derivative checks.
         """
-        action_components = device_execution.agent_actions_to_control_components(
-            self, actions
-        )
+        action_components = self.apply_actions(actions)
         requested_power_kW = jnp.zeros((self.num_action_components,), dtype=jnp.float32)
         for plan in self.controllable_device_batch_plans:
             decoded_power_kW = jax.vmap(
@@ -355,16 +428,6 @@ class GridEnv:
                 plan.batched_blocks,
                 action_components[plan.action_positions],
             )
-            expected_shape = tuple(plan.action_positions.shape)
-            if (
-                decoded_power_kW.dtype != jnp.float32
-                or decoded_power_kW.shape != expected_shape
-            ):
-                raise ValueError(
-                    f"{plan.spec.type_name}.decode_action() must return "
-                    f"float32 with shape {expected_shape}; received "
-                    f"{decoded_power_kW.dtype} {decoded_power_kW.shape}."
-                )
             requested_power_kW = requested_power_kW.at[plan.action_positions].set(
                 decoded_power_kW
             )
@@ -376,11 +439,9 @@ class GridEnv:
         actions: dict[str, chex.Array],
     ) -> DeviceStep:
         """Execute passive then controllable batches in catalog protocol order."""
-        buffers = device_execution.run_non_controllable_blocks(self, state)
-        action_components = device_execution.agent_actions_to_control_components(
-            self, actions
-        )
-        return device_execution.run_controllable_blocks(
+        buffers = device_batching.run_non_controllable_blocks(self, state)
+        action_components = self.apply_actions(actions)
+        return device_batching.run_controllable_blocks(
             self, state, action_components, buffers
         )
 
@@ -390,16 +451,75 @@ class GridEnv:
         requested_power_kW: chex.Array,
     ) -> DeviceStep:
         """Execute device physics from decoded requested powers in kW."""
-        buffers = device_execution.run_non_controllable_blocks(self, state)
-        requested_power_kW = env_validation.require_requested_power(
-            self, requested_power_kW
-        )
-        return device_execution.run_controllable_blocks(
+        buffers = device_batching.run_non_controllable_blocks(self, state)
+
+        return device_batching.run_controllable_blocks(
             self,
             state,
             requested_power_kW,
             buffers,
             uses_requested_power=True,
+        )
+
+    def aggregate_agent_metrics(
+        self,
+        state: EnvState,
+        buffers: StepBuffers,
+    ) -> AgentStepMetrics:
+        """Aggregate device accounting and apply the meter import/export tariff."""
+        device_metrics = jnp.concatenate(
+            [
+                buffers.net_load_contributions[:, None],
+                buffers.local_raw_cost[:, None],
+                buffers.raw_constraints,
+                buffers.normalised_constraints,
+            ],
+            axis=1,
+        )
+        metrics = self.mapping.sum_device_values_to_agents(device_metrics)
+        constraint_start = 2
+        normalised_start = constraint_start + self.num_agent_constraints
+        agent_net_load = metrics[:, 0]
+        agent_schema = self.agent_spec.profile_schema
+        import_price = self.profile_signal_values(state, agent_schema, "import_price")
+        export_price = self.profile_signal_values(state, agent_schema, "export_price")
+        energy_cost = (
+            jax.nn.relu(agent_net_load) * import_price
+            - jax.nn.relu(-agent_net_load) * export_price
+        ) * self.dt
+
+        # A constraint owned by several devices uses the worst signed margin.
+        margin_shape = (self.num_agents, self.num_agent_constraints)
+        missing_margins = jnp.full(margin_shape, -jnp.inf, dtype=jnp.float32)
+        raw_margins = missing_margins.at[self.device_to_agent].max(
+            buffers.raw_constraint_margins
+        )
+        normalised_margins = missing_margins.at[self.device_to_agent].max(
+            buffers.normalised_constraint_margins
+        )
+        # Ownership is static; a terminal target is checked only at the horizon.
+        terminal_constraints = jnp.asarray(
+            [constraint.terminal for constraint in self.agent_constraint_specs],
+            dtype=jnp.bool_,
+        )
+        is_final_transition = state.t >= self.episode_length - 1
+        applicability = self.agent_constraint_applicability & (
+            ~terminal_constraints | is_final_transition
+        )
+        return AgentStepMetrics(
+            net_load=agent_net_load.astype(jnp.float32),
+            raw_cost=(metrics[:, 1] + energy_cost).astype(jnp.float32),
+            raw_constraints=metrics[:, constraint_start:normalised_start].astype(
+                jnp.float32
+            ),
+            normalised_constraints=metrics[:, normalised_start:].astype(jnp.float32),
+            raw_constraint_margins=jnp.where(applicability, raw_margins, 0.0).astype(
+                jnp.float32
+            ),
+            normalised_constraint_margins=jnp.where(
+                applicability, normalised_margins, 0.0
+            ).astype(jnp.float32),
+            constraint_applicability=applicability,
         )
 
     # Observations
@@ -424,13 +544,34 @@ class GridEnv:
             * self.inverse_episode_length
         )
 
-        resource, urgency, outdoor_temperature = device_observation_features(
-            self,
-            state,
-            remaining_episode_fraction,
+        resource, urgency, outdoor_temperature = (
+            device_batching.device_observation_features(
+                self,
+                state,
+                remaining_episode_fraction,
+            )
         )
 
-        net_demand = aggregate_agent_net_demand(self, state)
+        net_demand = jnp.zeros((self.num_agents,), dtype=jnp.float32)
+        for spec in self.device_specs:
+            telemetry = spec.profile_telemetry
+            if telemetry is None or telemetry.net_demand_sign == 0.0:
+                continue
+            device_type = spec.type_name
+            if self.device_type_counts.get(device_type, 0) == 0:
+                continue
+            schema = spec.profile_schema
+
+            values = self.profile_signal_values(
+                state,
+                schema,
+                telemetry.signal,
+            )
+            owners = jnp.asarray(
+                self.episode_provider.profile_plan.group(schema.group).owner_indices,
+                dtype=jnp.int32,
+            )
+            net_demand = net_demand.at[owners].add(telemetry.net_demand_sign * values)
         net_demand_normalised = (
             net_demand - self.net_demand_min
         ) / self.net_demand_normalisation
@@ -480,8 +621,15 @@ class GridEnv:
             ],
             axis=1,
         ).astype(jnp.float32)
-        grouped = env_runtime.build_agent_obs(self, observations)
-        return {agent: grouped[index] for index, agent in enumerate(self.agents)}
+        agent_observations = {}
+        start = 0
+        for agent, device_count in zip(
+            self.agents, self.agent_controllable_device_counts
+        ):
+            end = start + device_count
+            agent_observations[agent] = jnp.reshape(observations[start:end], (-1,))
+            start = end
+        return agent_observations
 
     def get_global_state(
         self,
@@ -497,17 +645,49 @@ class GridEnv:
         del state
         return jnp.concatenate(tuple(observations[agent] for agent in self.agents))
 
+    def _specs(
+        self,
+    ) -> tuple[dict[str, ArraySpec], Any, TimeStep]:
+        """Derive reset-output specs eagerly, without provider I/O or JIT."""
+        if self._protocol_specs is None:
+            episode_step = {
+                group.group: {
+                    signal_name: jnp.zeros(
+                        (len(group.source_ids),),
+                        dtype=jnp.float32,
+                    )
+                    for signal_name in group.signal_names
+                }
+                for group in self.episode_provider.profile_plan.groups
+            }
+            initial_state = self.initial_state_arrays(use_random_perturbation=False)
+            state, time_step = self.reset_env(
+                jax.random.PRNGKey(0),
+                episode_step,
+                initial_state,
+            )
+            observation_specs = {
+                agent: array_spec(time_step.observations[agent])
+                for agent in self.agents
+            }
+            self._protocol_specs = (
+                observation_specs,
+                tree_specs(state),
+                tree_specs(time_step),
+            )
+        return self._protocol_specs
+
     def observation_spec(self) -> dict[str, ArraySpec]:
         """Return reset-derived local observation specs in agent order."""
-        return dict(env_runtime.get_protocol_specs(self)[0])
+        return dict(self._specs()[0])
 
     def state_spec(self) -> Any:
         """Return the reset-derived state PyTree with ``ArraySpec`` leaves."""
-        return env_runtime.get_protocol_specs(self)[1]
+        return self._specs()[1]
 
     def time_step_spec(self) -> TimeStep:
         """Return the reset-derived ``TimeStep`` tree with ``ArraySpec`` leaves."""
-        return env_runtime.get_protocol_specs(self)[2]
+        return self._specs()[2]
 
     @staticmethod
     def profile_signal_values(
@@ -558,7 +738,7 @@ class GridEnv:
                 "the installed NetworkBlock."
             )
         self.network = network
-        validate_network_numeric_bounds(self)
+        initialize_network_numeric_bounds(self)
 
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
         """Return updated network fields, the solve, and device observation voltages."""
@@ -626,12 +806,30 @@ class GridEnv:
     ) -> ConstraintValues:
         """Return named device and network violations, margins, and masks."""
         del previous_state, actions, device_step, next_state
-        normalised_violations, raw_violations = env_runtime.agent_constraint_infos(
-            self, agent_metrics
-        )
-        normalised_margins, raw_margins, applicability = env_runtime.agent_margin_infos(
-            self, agent_metrics
-        )
+        normalised_violations = {
+            constraint.name: agent_metrics.normalised_constraints[:, constraint_index]
+            for constraint_index, constraint in enumerate(self.agent_constraint_specs)
+        }
+        raw_violations = {
+            constraint.raw_name: agent_metrics.raw_constraints[:, constraint_index]
+            for constraint_index, constraint in enumerate(self.agent_constraint_specs)
+        }
+        normalised_margins = {
+            constraint.name: agent_metrics.normalised_constraint_margins[
+                :, constraint_index
+            ]
+            for constraint_index, constraint in enumerate(self.agent_constraint_specs)
+        }
+        raw_margins = {
+            constraint.raw_name: agent_metrics.raw_constraint_margins[
+                :, constraint_index
+            ]
+            for constraint_index, constraint in enumerate(self.agent_constraint_specs)
+        }
+        applicability = {
+            constraint.name: agent_metrics.constraint_applicability[:, constraint_index]
+            for constraint_index, constraint in enumerate(self.agent_constraint_specs)
+        }
         return ConstraintValues(
             normalised_agent_violations=normalised_violations,
             raw_agent_violations=raw_violations,
@@ -708,7 +906,7 @@ class GridEnv:
                 state,
                 requested_power_kW,
             )
-        agent_metrics = aggregate_agent_metrics(self, state, device_step.buffers)
+        agent_metrics = self.aggregate_agent_metrics(state, device_step.buffers)
         meter_q_kVAr = self.mapping.sum_device_values_to_agents(
             self.device_q_over_p * device_step.buffers.net_load_contributions
         ).astype(jnp.float32)
@@ -717,11 +915,6 @@ class GridEnv:
             agent_metrics.net_load.astype(jnp.float32),
             meter_q_kVAr,
         )
-        env_validation.require_float32_shape(
-            voltage_observation,
-            "network voltage_observation",
-            (self.num_devices,),
-        )
 
         next_profiles = gather_profile_values(
             next_episode_step,
@@ -729,11 +922,15 @@ class GridEnv:
         )
         provisional_state = self.build_state(
             t=state.t + 1,
-            soc=device_step.state_updates["soc"],
-            indoor_temp=device_step.state_updates["indoor_temp"],
-            previous_generator_power=device_step.state_updates["previous_generator_power"],
+            stored_energy_kWh=device_step.state_updates["stored_energy_kWh"],
+            indoor_temperature_degC=device_step.state_updates[
+                "indoor_temperature_degC"
+            ],
+            previous_generator_power_kW=device_step.state_updates[
+                "previous_generator_power_kW"
+            ],
             profile_values=next_profiles,
-            substation_power=state_after_network.substation_power,
+            substation_p_kW=state_after_network.substation_p_kW,
             v_min_A=state_after_network.v_min_A,
             v_max_A=state_after_network.v_max_A,
             v_min_B=state_after_network.v_min_B,
@@ -750,7 +947,6 @@ class GridEnv:
             actions,
             provisional_state,
         )
-        env_validation.validate_user_state_update(self, state.user_state, user_state)
         next_state = provisional_state.replace(user_state=user_state)
 
         costs = self.costs(
@@ -787,12 +983,7 @@ class GridEnv:
             constraints,
             network_step,
         )
-        env_validation.require_bool_shape(terminated, "termination() result", ())
-        observations = env_validation.validated_observations(
-            self,
-            next_state,
-            voltage_observation,
-        )
+        observations = self.get_obs(next_state, voltage_observation)
         return CoreTransition(
             next_state=next_state,
             observations=observations,
@@ -811,6 +1002,34 @@ class GridEnv:
             ),
         )
 
+    def _complete_transition(
+        self,
+        previous_state: EnvState,
+        transition: CoreTransition,
+    ) -> tuple[CoreTransition, TimeStep]:
+        """Apply the shared clock and episode boundary."""
+        next_t = previous_state.t + jnp.asarray(1, dtype=jnp.int32)
+        # Time is an environment-boundary value, not a custom logic output.
+        transition = transition._replace(
+            next_state=transition.next_state.replace(t=next_t)
+        )
+        truncated = jnp.asarray(next_t >= self.episode_length, dtype=jnp.bool_)
+        ended = jnp.logical_or(transition.terminated, truncated)
+        time_step = TimeStep(
+            observations=transition.observations,
+            global_observation=self.get_global_state(
+                transition.next_state, transition.observations
+            ),
+            rewards=transition.rewards,
+            first=jnp.asarray(False, dtype=jnp.bool_),
+            terminated=transition.terminated,
+            truncated=truncated,
+            discount=jnp.where(ended, 0.0, 1.0).astype(jnp.float32),
+            costs=transition.costs,
+            constraints=transition.constraints,
+        )
+        return transition, time_step
+
     @partial(jax.jit, static_argnums=(0,))
     def step(
         self,
@@ -821,10 +1040,8 @@ class GridEnv:
     ) -> tuple[EnvState, TimeStep]:
         """Execute one transition without automatic reset or telemetry."""
         transition = self.step_env(key, state, actions, next_episode_step)
-        transition = env_runtime.finalize_transition(self, state, transition)
-        return transition.next_state, env_runtime.time_step_from_transition(
-            self, state, transition
-        )
+        transition, time_step = self._complete_transition(state, transition)
+        return transition.next_state, time_step
 
     @partial(jax.jit, static_argnums=(0,))
     def step_with_telemetry(
@@ -836,10 +1053,8 @@ class GridEnv:
     ) -> tuple[EnvState, TimeStep, dict[str, chex.Array]]:
         """Execute one transition and create its declared telemetry once."""
         transition = self.step_env(key, state, actions, next_episode_step)
-        transition = env_runtime.finalize_transition(self, state, transition)
+        transition, time_step = self._complete_transition(state, transition)
         telemetry = self.telemetry(transition)
-        env_validation.validate_telemetry(self, telemetry)
-        time_step = env_runtime.time_step_from_transition(self, state, transition)
         return transition.next_state, time_step, telemetry
 
     @partial(jax.jit, static_argnums=(0,))
@@ -856,33 +1071,12 @@ class GridEnv:
         action decoding and any custom action-dependent scientific hooks.
         """
         transition = self.step_env(key, state, actions, next_episode_step)
-        transition = env_runtime.finalize_transition(self, state, transition)
+        transition, time_step = self._complete_transition(state, transition)
         return (
             transition.next_state,
-            env_runtime.time_step_from_transition(self, state, transition),
+            time_step,
             transition.telemetry_context.network_step.status.converged,
         )
-
-    def _transition_from_requested_power(
-        self,
-        key: chex.PRNGKey,
-        state: EnvState,
-        requested_power_kW: chex.Array,
-        next_episode_step: EpisodeStep,
-        policy_actions: dict[str, chex.Array] | None,
-    ) -> CoreTransition:
-        """Build one finalized transition from decoded device power in kW."""
-        requested_power_kW = env_validation.require_requested_power(
-            self, requested_power_kW
-        )
-        transition = self.step_env(
-            key,
-            state,
-            {} if policy_actions is None else policy_actions,
-            next_episode_step,
-            requested_power_kW=requested_power_kW,
-        )
-        return env_runtime.finalize_transition(self, state, transition)
 
     @partial(jax.jit, static_argnums=(0,))
     def step_from_requested_power(
@@ -902,18 +1096,16 @@ class GridEnv:
         A custom hook that depends on actions requires the policy commands:
         clipping prevents reconstruction of the original commands.
         """
-        transition = self._transition_from_requested_power(
+
+        transition = self.step_env(
             key,
             state,
-            requested_power_kW,
+            {} if policy_actions is None else policy_actions,
             next_episode_step,
-            policy_actions,
+            requested_power_kW=requested_power_kW,
         )
-        return transition.next_state, env_runtime.time_step_from_transition(
-            self,
-            state,
-            transition,
-        )
+        transition, time_step = self._complete_transition(state, transition)
+        return transition.next_state, time_step
 
     @partial(jax.jit, static_argnums=(0,))
     def step_from_requested_power_with_solver_status(
@@ -926,19 +1118,21 @@ class GridEnv:
         policy_actions: dict[str, chex.Array] | None = None,
     ) -> tuple[EnvState, TimeStep, chex.Array]:
         """Execute a physical step and also return network convergence."""
-        transition = self._transition_from_requested_power(
+
+        transition = self.step_env(
             key,
             state,
-            requested_power_kW,
+            {} if policy_actions is None else policy_actions,
             next_episode_step,
-            policy_actions,
+            requested_power_kW=requested_power_kW,
         )
+        transition, time_step = self._complete_transition(state, transition)
         network_solver_converged = (
             transition.telemetry_context.network_step.status.converged
         )
         return (
             transition.next_state,
-            env_runtime.time_step_from_transition(self, state, transition),
+            time_step,
             network_solver_converged,
         )
 

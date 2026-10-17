@@ -149,7 +149,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     sweep_parser = commands.add_parser(
         "sweep",
-        help="Run or resume a validation-selected local sweep.",
+        help="Run a validation-selected local sweep.",
     )
     sweep_parser.add_argument(
         "spec",
@@ -158,7 +158,7 @@ def build_parser() -> argparse.ArgumentParser:
     sweep_parser.add_argument(
         "--output",
         default=None,
-        help="Sweep directory; reuse the same path to resume.",
+        help="New directory for the sweep output.",
     )
     sweep_parser.add_argument(
         "--no-final-evaluation",
@@ -166,17 +166,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Lock validation selection without opening selected test splits.",
     )
 
-    sync_parser = commands.add_parser(
-        "sync",
-        help="Synchronize a completed offline tracking mirror.",
-    )
-    sync_parser.add_argument("path", help="Run or sweep directory.")
-    sync_parser.add_argument(
-        "--wandb",
-        action="store_true",
-        required=True,
-        help="Synchronize the recorded offline W&B run.",
-    )
     return parser
 
 
@@ -184,13 +173,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     """Parse one command and import its numerical implementation lazily."""
     args = build_parser().parse_args(argv)
     if args.command == "init-data":
-        from sageflex.tools.data_terminal import DataTerminalUI
+        from sageflex.data.terminal import DataTerminalUI
 
         terminal_ui = DataTerminalUI.for_current_terminal()
         if terminal_ui is not None:
             terminal_ui.show_header("Reusable Data Setup", cancellable=True)
         from sageflex.data.setup import DataSetupCancelled, initialise_data_package
-        from sageflex.utils.config_loader import load_config
+        from sageflex.algorithm_tools.configuration import load_config
 
         try:
             config = None if args.config is None else load_config(args.config)
@@ -211,13 +200,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
 
     if args.command == "verify-data":
-        from sageflex.tools.data_terminal import DataTerminalUI
+        from sageflex.data.terminal import DataTerminalUI
 
         terminal_ui = DataTerminalUI.for_current_terminal()
         if terminal_ui is not None:
             terminal_ui.show_header("Verify Profile Data", cancellable=False)
         from sageflex.data.verification import verify_data_package
-        from sageflex.utils.config_loader import load_config
+        from sageflex.algorithm_tools.configuration import load_config
 
         try:
             config = None if args.config is None else load_config(args.config)
@@ -235,8 +224,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
 
     if args.command == "train":
-        from sageflex.utils.config_loader import load_config
-        from sageflex.experiments.training import run_training
+        from sageflex.algorithm_tools.configuration import load_config
+        from sageflex.algorithm_tools.training import run_training
 
         config = load_config(args.config)
         run_training(
@@ -247,14 +236,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         return
 
-    if args.command == "sync":
-        from sageflex.experiments.tracking import sync_wandb
-
-        sync_wandb(args.path)
-        return
-
     if args.command == "sweep":
-        from sageflex.experiments.sweep_runner import run_sweep_file
+        from sageflex.algorithm_tools.sweeps import run_sweep_file
 
         run_sweep_file(
             args.spec,
@@ -264,7 +247,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         return
 
     if args.command == "plot-dispatch":
-        from sageflex.experiments.dispatch import plot_dispatch
+        from sageflex.evaluation.runs import plot_dispatch
 
         plot_dispatch(
             args.run_directory,
@@ -276,7 +259,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         return
 
-    from sageflex.experiments.evaluation import run_evaluation
+    from sageflex.evaluation.runs import run_evaluation
 
     run_evaluation(
         args.run_directory,

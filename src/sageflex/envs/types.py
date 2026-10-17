@@ -82,9 +82,11 @@ class EnvState:
 
     # int32 scalar: completed actions; current profile row is min(t, T - 1).
     t: chex.Array
-    soc: chex.Array  # float32 (D,): battery state of charge
-    indoor_temp: chex.Array  # float32 (D,): indoor temperature
-    previous_generator_power: chex.Array  # float32 (D,): previous generator power
+    stored_energy_kWh: chex.Array  # float32 (D,): battery energy, not a fraction
+    indoor_temperature_degC: (
+        chex.Array
+    )  # float32 (D,): indoor temperature in degrees Celsius
+    previous_generator_power_kW: chex.Array  # float32 (D,): positive generation
     profile_values: ProfileValues
     user_state: Any  # fixed-structure experiment-specific PyTree
 

@@ -20,6 +20,16 @@ import optax
 from flax import serialization, struct
 from flax.linen.initializers import constant, orthogonal
 
+from collections.abc import Sequence
+from contextlib import ExitStack
+from functools import partial
+import time
+from typing import TYPE_CHECKING, cast
+from sageflex.algorithms.api import TrainingResult
+
+if TYPE_CHECKING:
+    from sageflex.algorithm_tools.training import TrainingRun
+
 from sageflex.algorithms.api import (
     AlgorithmDefinition,
     PolicyEpisodeContext,
@@ -39,8 +49,11 @@ from sageflex.algorithms.primal_dual import (
     update_multipliers,
 )
 
-from .tools.checkpoints import restore_learner_state, serialize_learner_state
-from .tools.execution_groups import (
+from sageflex.algorithm_tools.checkpoints import (
+    restore_learner_state,
+    serialize_learner_state,
+)
+from sageflex.agents.batching import (
     ExecutionGroup,
     build_execution_groups,
     group_rngs,
@@ -48,7 +61,7 @@ from .tools.execution_groups import (
     parameter_group_labels,
     stack_execution_groups,
 )
-from .tools.rollout import (
+from sageflex.algorithm_tools.rollout import (
     episode_next_time_indices,
     masked_mean,
     select_environment_rows,
@@ -213,9 +226,7 @@ class QMixer(nn.Module):
             kernel_init=orthogonal(0.1),
             bias_init=constant(0.0),
         )(state_features)
-        hidden = nn.elu(
-            jnp.einsum("...a,...ae->...e", agent_q_values, w1) + b1
-        )
+        hidden = nn.elu(jnp.einsum("...a,...ae->...e", agent_q_values, w1) + b1)
 
         w2 = jnp.abs(
             HyperNetwork(
@@ -234,10 +245,7 @@ class QMixer(nn.Module):
             kernel_init=orthogonal(0.01),
             bias_init=constant(0.0),
         )(baseline_hidden)
-        return (
-            jnp.einsum("...e,...e->...", hidden, w2)
-            + jnp.squeeze(baseline, axis=-1)
-        )
+        return jnp.einsum("...e,...e->...", hidden, w2) + jnp.squeeze(baseline, axis=-1)
 
 
 def _joint_action_count(cardinalities: tuple[int, ...]) -> int:
@@ -376,9 +384,7 @@ def _n_step_transition(
 
     for offset in range(n_step):
         weight = continuation * gamma_value**offset
-        discounted_base_reward += weight * _shift_time(
-            trajectory.base_reward, offset
-        )
+        discounted_base_reward += weight * _shift_time(trajectory.base_reward, offset)
         discounted_penalties += weight[..., None] * _shift_time(
             trajectory.penalty_features, offset
         )
@@ -465,9 +471,7 @@ def _replay_add(
         _flatten_time_agent_and_environment_axes, trajectory.observations
     )
     count = next(iter(observations.values())).shape[0]
-    positions = (
-        replay.position + jnp.arange(count, dtype=jnp.int32)
-    ) % capacity
+    positions = (replay.position + jnp.arange(count, dtype=jnp.int32)) % capacity
 
     def write(storage, values):
         return storage.at[positions].set(values)
@@ -485,9 +489,7 @@ def _replay_add(
         actions=jax.tree.map(
             write,
             replay.actions,
-            jax.tree.map(
-                _flatten_time_agent_and_environment_axes, trajectory.actions
-            ),
+            jax.tree.map(_flatten_time_agent_and_environment_axes, trajectory.actions),
         ),
         global_observation=write(
             replay.global_observation,
@@ -663,9 +665,7 @@ class QMixLearner:
         if config.learning_starts > config.replay_capacity:
             raise ValueError("learning_starts must not exceed replay_capacity.")
         if config.n_step > config.steps_per_environment_per_update:
-            raise ValueError(
-                "n_step must not exceed steps_per_environment_per_update."
-            )
+            raise ValueError("n_step must not exceed steps_per_environment_per_update.")
         if config.action_type != "discrete":
             raise ValueError("QMIX requires config.action_type='discrete'.")
         _validate_probability(config.gamma, "gamma")
@@ -707,9 +707,7 @@ class QMixLearner:
             for group in self.execution_groups
         }
         actions = {
-            group.key: jnp.zeros(
-                (capacity, len(group.agent_names)), dtype=jnp.int32
-            )
+            group.key: jnp.zeros((capacity, len(group.agent_names)), dtype=jnp.int32)
             for group in self.execution_groups
         }
         global_shape = self.metadata.global_observation_spec.shape
@@ -718,16 +716,12 @@ class QMixLearner:
             observations=observations,
             next_observations=jax.tree.map(jnp.zeros_like, observations),
             actions=actions,
-            global_observation=jnp.zeros(
-                (capacity,) + global_shape, dtype=jnp.float32
-            ),
+            global_observation=jnp.zeros((capacity,) + global_shape, dtype=jnp.float32),
             next_global_observation=jnp.zeros(
                 (capacity,) + global_shape, dtype=jnp.float32
             ),
             base_reward=jnp.zeros((capacity,), dtype=jnp.float32),
-            penalty_features=jnp.zeros(
-                (capacity, constraint_count), dtype=jnp.float32
-            ),
+            penalty_features=jnp.zeros((capacity, constraint_count), dtype=jnp.float32),
             discount=jnp.zeros((capacity,), dtype=jnp.float32),
             valid=jnp.zeros((capacity,), dtype=jnp.bool_),
             position=jnp.asarray(0, dtype=jnp.int32),
@@ -784,9 +778,7 @@ class QMixLearner:
         episode_batch: EpisodeBatch,
     ) -> QMixRolloutState:
         reset_key, next_key = jax.random.split(key)
-        reset_keys = jax.random.split(
-            reset_key, int(self.config.num_parallel_envs)
-        )
+        reset_keys = jax.random.split(reset_key, int(self.config.num_parallel_envs))
         initial_steps = slice_episode_step(episode_batch, 0)
         env_state, time_step = jax.vmap(self.env.reset)(reset_keys, initial_steps)
         return QMixRolloutState(
@@ -798,9 +790,7 @@ class QMixLearner:
             global_observation=jnp.asarray(
                 time_step.global_observation, dtype=jnp.float32
             ),
-            active=jnp.ones(
-                (int(self.config.num_parallel_envs),), dtype=jnp.bool_
-            ),
+            active=jnp.ones((int(self.config.num_parallel_envs),), dtype=jnp.bool_),
             rng=next_key,
         )
 
@@ -853,12 +843,8 @@ class QMixLearner:
             dual_parts.append(global_values)
         empty = jnp.zeros((batch_size, 0), dtype=jnp.float32)
         return (
-            jnp.concatenate(tuple(penalty_parts), axis=-1)
-            if penalty_parts
-            else empty,
-            jnp.concatenate(tuple(dual_parts), axis=-1)
-            if dual_parts
-            else empty,
+            jnp.concatenate(tuple(penalty_parts), axis=-1) if penalty_parts else empty,
+            jnp.concatenate(tuple(dual_parts), axis=-1) if dual_parts else empty,
         )
 
     def _collect_trajectories(
@@ -878,15 +864,11 @@ class QMixLearner:
                 )
                 for group in self.execution_groups
             }
-            q_values = self._agent_q_values(
-                params["agents"], policy_observations
-            )
+            q_values = self._agent_q_values(params["agents"], policy_observations)
             group_keys = group_rngs(action_key, len(self.execution_groups))
             joint_actions = {
                 group.key: _epsilon_greedy(q_values[group.key], key, epsilon)
-                for group, key in zip(
-                    self.execution_groups, group_keys, strict=True
-                )
+                for group, key in zip(self.execution_groups, group_keys, strict=True)
             }
             component_actions = {
                 group.key: _decode_joint_action(
@@ -898,12 +880,8 @@ class QMixLearner:
                 component_actions,
                 self.execution_groups,
             )
-            step_keys = jax.random.split(
-                env_key, int(self.config.num_parallel_envs)
-            )
-            next_episode_step = slice_episode_step(
-                episode_batch, next_time_index
-            )
+            step_keys = jax.random.split(env_key, int(self.config.num_parallel_envs))
+            next_episode_step = slice_episode_step(episode_batch, next_time_index)
             candidate_state, time_step = jax.vmap(self.env.step)(
                 step_keys,
                 current.env_state,
@@ -952,16 +930,10 @@ class QMixLearner:
             cost = jnp.sum(
                 jnp.asarray(time_step.costs.raw_agent, dtype=jnp.float32),
                 axis=-1,
-            ) + jnp.asarray(
-                time_step.costs.raw_global_extra, dtype=jnp.float32
-            )
+            ) + jnp.asarray(time_step.costs.raw_global_extra, dtype=jnp.float32)
             base_reward = jnp.where(active, base_reward, 0.0)
-            penalty_features = jnp.where(
-                active[:, None], penalty_features, 0.0
-            )
-            dual_violations = jnp.where(
-                active[:, None], dual_violations, 0.0
-            )
+            penalty_features = jnp.where(active[:, None], penalty_features, 0.0)
+            dual_violations = jnp.where(active[:, None], dual_violations, 0.0)
             cost = jnp.where(active, cost, 0.0)
             discount = jnp.where(
                 active,
@@ -1050,29 +1022,21 @@ class QMixLearner:
             params["mixer"], chosen_agent_q, batch.global_observation
         )
 
-        online_next_q = self._agent_q_values(
-            params["agents"], next_observations
-        )
+        online_next_q = self._agent_q_values(params["agents"], next_observations)
         greedy_next_actions = {
-            key: jnp.swapaxes(
-                jnp.argmax(values, axis=-1).astype(jnp.int32), 0, 1
-            )
+            key: jnp.swapaxes(jnp.argmax(values, axis=-1).astype(jnp.int32), 0, 1)
             for key, values in online_next_q.items()
         }
-        target_next_q = self._agent_q_values(
-            target_params["agents"], next_observations
-        )
-        selected_target_q = self._selected_agent_q(
-            target_next_q, greedy_next_actions
-        )
+        target_next_q = self._agent_q_values(target_params["agents"], next_observations)
+        selected_target_q = self._selected_agent_q(target_next_q, greedy_next_actions)
         target_q_tot = self.mixer.apply(
             target_params["mixer"],
             selected_target_q,
             batch.next_global_observation,
         )
-        reward = batch.base_reward - (
-            batch.penalty_features @ penalties
-        ) / jnp.float32(1000.0)
+        reward = batch.base_reward - (batch.penalty_features @ penalties) / jnp.float32(
+            1000.0
+        )
         td_target = reward + (
             jnp.asarray(self.config.gamma, dtype=jnp.float32)
             * batch.discount
@@ -1135,11 +1099,13 @@ class QMixLearner:
                 )
                 return (updated_parameters, updated_optimizer_state, next_key), metrics
 
-            (updated_parameters, updated_optimizer_state, next_key), metrics = jax.lax.scan(
-                gradient_step,
-                (current_parameters, current_optimizer_state, current_key),
-                None,
-                length=self.config.gradient_steps_per_update,
+            (updated_parameters, updated_optimizer_state, next_key), metrics = (
+                jax.lax.scan(
+                    gradient_step,
+                    (current_parameters, current_optimizer_state, current_key),
+                    None,
+                    length=self.config.gradient_steps_per_update,
+                )
             )
             return (
                 updated_parameters,
@@ -1173,13 +1139,9 @@ class QMixLearner:
         learner_state: QMixLearnerState,
         episode_batch: EpisodeBatch,
     ) -> tuple[QMixLearnerState, TrainingMetrics]:
-        next_key, rollout_key, update_key = jax.random.split(
-            learner_state.rng, 3
-        )
+        next_key, rollout_key, update_key = jax.random.split(learner_state.rng, 3)
         epsilon = self._epsilon(learner_state.update_count)
-        rollout_state = self._initialize_rollout_state(
-            rollout_key, episode_batch
-        )
+        rollout_state = self._initialize_rollout_state(rollout_key, episode_batch)
         _, trajectory = self._collect_trajectories(
             learner_state.params,
             rollout_state,
@@ -1219,9 +1181,10 @@ class QMixLearner:
             learner_state.target_params,
         )
 
-        mean_violations = jnp.mean(
-            jnp.sum(trajectory.dual_violations, axis=0), axis=0
-        ) / self.constraint_denoms
+        mean_violations = (
+            jnp.mean(jnp.sum(trajectory.dual_violations, axis=0), axis=0)
+            / self.constraint_denoms
+        )
         multipliers = update_multipliers(
             self.constraint_schedule,
             learner_state.constraint_multipliers,
@@ -1294,9 +1257,7 @@ class QMixLearner:
 class QMixInferencePolicy(struct.PyTreeNode):
     parameters: Any
     networks: tuple[AgentQNetwork, ...] = struct.field(pytree_node=False)
-    execution_groups: tuple[ExecutionGroup, ...] = struct.field(
-        pytree_node=False
-    )
+    execution_groups: tuple[ExecutionGroup, ...] = struct.field(pytree_node=False)
     metadata: EnvironmentMetadata = struct.field(pytree_node=False)
     evaluation_epsilon: float = struct.field(pytree_node=False)
     diagnostic_names: ClassVar[tuple[str, ...]] = ("q_value",)
@@ -1357,9 +1318,7 @@ class QMixInferencePolicy(struct.PyTreeNode):
                     jnp.asarray(self.evaluation_epsilon, dtype=jnp.float32),
                 )
             )
-            for group, group_key in zip(
-                self.execution_groups, group_keys, strict=True
-            )
+            for group, group_key in zip(self.execution_groups, group_keys, strict=True)
         }
         selected = {
             group.key: jnp.take_along_axis(
@@ -1420,9 +1379,7 @@ def _decode_policy_config(
     decoded = dict(fields)
     labels = decoded.get("parameter_group_labels")
     if not isinstance(labels, (list, tuple)):
-        raise TypeError(
-            "QMIX policy config parameter_group_labels must be a sequence."
-        )
+        raise TypeError("QMIX policy config parameter_group_labels must be a sequence.")
     decoded["parameter_group_labels"] = tuple(labels)
     config = QMixPolicyConfig(**decoded)
     _validate_positive_int(config.hidden_dim, "hidden_dim")
@@ -1433,7 +1390,6 @@ def _decode_policy_config(
                 "QMIX parameter-group labels must be non-empty strings or null."
             )
     return config
-
 
 
 def _load_policy_for_algorithm(
@@ -1483,9 +1439,7 @@ def _load_primal_dual_policy(
     artifact: PolicyArtifact,
     metadata: EnvironmentMetadata,
 ) -> QMixInferencePolicy:
-    return _load_policy_for_algorithm(
-        artifact, metadata, PRIMAL_DUAL_ALGORITHM_NAME
-    )
+    return _load_policy_for_algorithm(artifact, metadata, PRIMAL_DUAL_ALGORITHM_NAME)
 
 
 def _validate_positive_int(value: Any, name: str) -> None:
@@ -1503,9 +1457,139 @@ def _validate_probability(value: Any, name: str) -> None:
         raise ValueError(f"{name} must be a finite number in [0, 1].")
 
 
+def _update_chunk(
+    runs: Sequence["TrainingRun"],
+    update_count: int,
+    compiled_updates: dict[tuple[int, bool], Any],
+) -> tuple[tuple[list[jax.Array], tuple[int, ...]], ...]:
+    """Read one batch per update and advance independent learner states."""
+    from sageflex.algorithm_tools.training import print_metrics, update_seeds
+
+    single_seed = len(runs) == 1
+    snapshots = tuple(run.iterator.snapshot() for run in runs)
+    shared_profiles = all(
+        run.runtime.episode_provider is runs[0].runtime.episode_provider
+        and snapshot == snapshots[0]
+        for run, snapshot in zip(runs[1:], snapshots[1:], strict=True)
+    )
+    state = (
+        runs[0].learner_state
+        if single_seed
+        else tuple(run.learner_state for run in runs)
+    )
+    metric_rows: list[list[jax.Array]] = [[] for _ in runs]
+    episode_ids: list[list[int]] = [[] for _ in runs]
+    signature = (len(runs), shared_profiles)
+    update = runs[0].learner.update
+    if not single_seed:
+        update = compiled_updates.get(signature)
+    for offset in range(update_count):
+        if shared_profiles:
+            batch = next(runs[0].iterator)
+            profiles = batch.profiles
+            batches = (batch,) * len(runs)
+        else:
+            batches = tuple(next(run.iterator) for run in runs)
+            profiles = jax.tree.map(
+                lambda *arrays: jnp.stack(arrays),
+                *(batch.profiles for batch in batches),
+            )
+        if update is None:
+            compile_start = time.perf_counter()
+            batched_update = jax.jit(
+                partial(
+                    update_seeds,
+                    runs[0].learner.update,
+                    shared_profiles=shared_profiles,
+                )
+            )
+            update = batched_update.lower(state, profiles).compile()
+            compiled_updates[signature] = update
+            seconds_per_seed = (time.perf_counter() - compile_start) / len(runs)
+            for run in runs:
+                run.compile_seconds += seconds_per_seed
+        state, metrics = update(state, profiles)
+        metric_values = cast(jax.Array, metrics.metric_values)
+        rows = (metric_values,) if single_seed else metric_values
+        for index, (run, batch, row) in enumerate(
+            zip(runs, batches, rows, strict=True)
+        ):
+            metric_rows[index].append(row)
+            episode_ids[index].extend(
+                episode.source_block_id for episode in batch.metadata
+            )
+            if run.runtime.config.log_each_update:
+                print_metrics(
+                    f"Debug seed={run.runtime.config.seed} update",
+                    run.completed_updates + offset + 1,
+                    run.learner.metric_names,
+                    jax.device_get(row),
+                )
+    jax.block_until_ready((state, metric_rows))
+    if shared_profiles:
+        next_snapshot = runs[0].iterator.snapshot()
+        for run in runs[1:]:
+            run.iterator.close()
+            run.iterator = run.runtime.episode_provider.restore_batches(next_snapshot)
+
+    states = (state,) if single_seed else state
+    for run, next_state in zip(runs, states, strict=True):
+        run.learner_state = next_state
+    return tuple(
+        (rows, tuple(ids)) for rows, ids in zip(metric_rows, episode_ids, strict=True)
+    )
+
+
+def learn(
+    runs: Sequence["TrainingRun"],
+    *,
+    sweep_id: str | None = None,
+) -> tuple[TrainingResult, ...]:
+    """Train this algorithm with one profile batch per learner update."""
+    from sageflex.algorithm_tools.training import (
+        finish_training_runs,
+        record_training_chunk,
+        start_training_run,
+    )
+
+    compiled_updates: dict[tuple[int, bool], Any] = {}
+    with ExitStack() as trackers:
+        with ExitStack() as iterators:
+            for run in runs:
+                # Shared-profile batches can replace a seed iterator.
+                iterators.callback(lambda run=run: run.iterator.close())
+            for run in runs:
+                run.execution_seed_count = len(runs)
+                start_training_run(run, sweep_id, trackers, multiple_runs=len(runs) > 1)
+            while True:
+                groups: dict[int, list[TrainingRun]] = {}
+                for run in runs:
+                    if run.completed_updates == run.learner.total_updates:
+                        continue
+                    requested = min(
+                        run.runtime.config.updates_per_chunk,
+                        run.learner.total_updates - run.completed_updates,
+                    )
+                    groups.setdefault(requested, []).append(run)
+                if not groups:
+                    break
+                for requested, group in groups.items():
+                    for run in group:
+                        if len(group) not in run.seed_batch_sizes:
+                            run.seed_batch_sizes += (len(group),)
+                    previous_compile_seconds = sum(run.compile_seconds for run in group)
+                    started = time.perf_counter()
+                    chunks = _update_chunk(group, requested, compiled_updates)
+                    record_training_chunk(
+                        group, chunks, started, previous_compile_seconds
+                    )
+        return finish_training_runs(runs)
+
+
 QMIX = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
+    learn=learn,
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
@@ -1516,6 +1600,7 @@ QMIX = AlgorithmDefinition(
 PRDL_QMIX = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
+    learn=learn,
     build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,

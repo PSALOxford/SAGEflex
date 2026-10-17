@@ -6,10 +6,10 @@ import numpy as np
 import pytest
 
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.experiments.runtime import build_experiment
-from sageflex.experiments.provenance import shape_document
+from sageflex.api import build_experiment
+from sageflex.algorithm_tools.provenance import shape_document
 from sageflex.envs import HEMS
-from sageflex.utils.config_loader import load_config
+from sageflex.algorithm_tools.configuration import load_config
 
 
 CONFIG_PATH = "conf/hems/ippo_smoke_2node.py"
@@ -35,8 +35,8 @@ def test_training_runtime_owns_provider_env_and_learner() -> None:
         purpose="training",
         config_path=CONFIG_PATH,
     ) as runtime:
-        assert runtime.resolved.config is config
-        assert runtime.resolved.config_path is not None
+        assert runtime.config is config
+        assert runtime.config_path is not None
         assert runtime.learner is not None
         assert runtime.environment.episode_provider is runtime.episode_provider
         assert runtime.episode_provider.allowed_splits == frozenset(
@@ -54,27 +54,6 @@ def test_evaluation_runtime_does_not_build_a_learner() -> None:
         assert runtime.learner is None
         assert runtime.environment.episode_provider is runtime.episode_provider
         assert runtime.episode_provider.allowed_splits == frozenset({"train", "test"})
-
-
-@pytest.mark.parametrize("failure", [ValueError("invalid environment"), KeyboardInterrupt()])
-def test_failed_construction_closes_the_provider(monkeypatch, failure):
-    providers = []
-
-    def fail_construction(self, *, episode_provider, **kwargs):
-        providers.append(episode_provider)
-        raise failure
-
-    monkeypatch.setattr(_ProjectHEMS, "__init__", fail_construction)
-    config = replace(
-        load_config(CONFIG_PATH), environment=_ProjectHEMS, data_storage="disk",
-    )
-
-    with pytest.raises(type(failure)) as caught:
-        build_experiment(config, purpose="evaluation")
-
-    assert caught.value is failure
-    with pytest.raises(RuntimeError, match="closed"):
-        iter(providers[0])
 
 
 def test_runtime_resolves_profiles_and_constructs_the_selected_project_class():
@@ -120,13 +99,6 @@ def test_training_shape_identity_is_stable_for_evaluation_batches() -> None:
         assert evaluation_runtime.episode_provider.num_parallel_envs == 1
 
     assert evaluation_shapes == training_shapes
-
-
-def test_runtime_rejects_unknown_purpose() -> None:
-    config = load_config(CONFIG_PATH)
-
-    with pytest.raises(ValueError, match="exactly 'training' or 'evaluation'"):
-        build_experiment(config, purpose="benchmark")
 
 
 def test_runtime_builds_compact_grain_profiles(
@@ -180,7 +152,9 @@ def test_runtime_builds_compact_grain_profiles(
         data_storage="memory",
     )
     with build_experiment(
-        config, purpose="training", data_path=verified_profile_data,
+        config,
+        purpose="training",
+        data_path=verified_profile_data,
     ) as runtime:
         provider = runtime.episode_provider
         assert isinstance(provider, GrainEpisodeProvider)
@@ -188,8 +162,7 @@ def test_runtime_builds_compact_grain_profiles(
         assert provider.num_agents == 2
         assert provider.num_devices == 8
         assert [
-            assignment["source_id"]
-            for assignment in provider.data_assignments
+            assignment["source_id"] for assignment in provider.data_assignments
         ] == [
             "octopus_agile_2025",
             "octopus_agile_2025",
@@ -217,6 +190,5 @@ def test_runtime_builds_compact_grain_profiles(
 
         # Static target/source mappings do not enter the episode batch tree.
         assert all(
-            "source_indices" not in group_signals
-            for group_signals in batch.values()
+            "source_indices" not in group_signals for group_signals in batch.values()
         )

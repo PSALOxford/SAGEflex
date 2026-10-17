@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-from numbers import Real
 import operator
 from types import TracebackType
 from collections.abc import Mapping, Sequence
@@ -14,8 +12,6 @@ import grain
 import jax
 import jax.numpy as jnp
 import numpy as np
-
-from sageflex.errors import DatasetSplitAccessError
 
 from .grain_sources import CompactEpisode, GrainEpisodeDataSource
 from .profile_cache import load_cached_profile_data
@@ -28,6 +24,7 @@ from .profile_source import (
 )
 from .profile_schema import ProfileRequirement, ResolvedProfilePlan
 from .scenario import (
+    DatasetSplitAccessError,
     DatasetIdentity,
     Episode,
     EpisodeBatch,
@@ -43,44 +40,6 @@ DeviceStructureSignature: TypeAlias = tuple[tuple[str, str, str, float], ...]
 AUTO_MEMORY_LIMIT_BYTES = 512 * 1024 * 1024
 DATA_STORAGE_OPTIONS = ("auto", "memory", "disk")
 SPLIT_NAMES = ("train", "validation", "test")
-
-
-def _require_split_fraction(value: object, name: str) -> float:
-    """Require an exact finite real split fraction in ``[0, 1)``."""
-    if isinstance(value, bool) or not isinstance(value, Real):
-        raise TypeError(f"{name} must be a real scalar, not {value!r}.")
-    fraction = float(value)
-    if not math.isfinite(fraction):
-        raise ValueError(f"{name} must be finite.")
-    if not 0.0 <= fraction < 1.0:
-        raise ValueError(f"{name} must be in [0, 1).")
-    return fraction
-
-
-def _require_non_negative_integer(value: object, name: str) -> int:
-    """Require a genuine non-negative integer."""
-    if isinstance(value, bool):
-        raise TypeError(f"{name} must be an integer, not bool.")
-    try:
-        integer = operator.index(value)
-    except TypeError as error:
-        raise TypeError(f"{name} must be an integer, not {value!r}.") from error
-    if integer < 0:
-        raise ValueError(f"{name} must be non-negative.")
-    return int(integer)
-
-
-def _require_positive_integer(value: object, name: str) -> int:
-    integer = _require_non_negative_integer(value, name)
-    if integer == 0:
-        raise ValueError(f"{name} must be positive.")
-    return integer
-
-
-def _require_bool(value: object, name: str) -> bool:
-    if type(value) is not bool:
-        raise TypeError(f"{name} must be bool, not {value!r}.")
-    return value
 
 
 class EpisodeBatchIterator:
@@ -101,69 +60,21 @@ class EpisodeBatchIterator:
             provider._episode_batch_iterators.add(self)
 
     def _restore_fields(self, snapshot: EpisodeScheduleSnapshot) -> None:
-        if type(snapshot) is not EpisodeScheduleSnapshot:
-            raise TypeError("snapshot must be an EpisodeScheduleSnapshot.")
-        self.split = self._provider._validate_split(snapshot.split)
-        self.batch_size = _require_positive_integer(
-            snapshot.batch_size, "snapshot.batch_size"
-        )
-        self.seed = _require_non_negative_integer(
-            snapshot.seed, "snapshot.seed"
-        )
-        self.shuffle = _require_bool(snapshot.shuffle, "snapshot.shuffle")
-        self.repeat = _require_bool(snapshot.repeat, "snapshot.repeat")
-        self.cursor = _require_non_negative_integer(
-            snapshot.cursor, "snapshot.cursor"
-        )
-        self.repeat_count = _require_non_negative_integer(
-            snapshot.repeat_count, "snapshot.repeat_count"
-        )
-
-        if type(snapshot.order) is not tuple or not snapshot.order:
-            raise ValueError("snapshot.order must be a non-empty tuple.")
-        order = tuple(
-            _require_non_negative_integer(block_id, "snapshot.order item")
-            for block_id in snapshot.order
-        )
-        split_ids = self._provider.get_split_episode_ids(self.split)
-        if self.split != "train":
-            if self.shuffle:
-                raise ValueError(
-                    "Validation and test snapshots must set shuffle=False."
-                )
-            if self.repeat:
-                raise ValueError(
-                    "Validation and test snapshots must set repeat=False."
-                )
-            if order != split_ids:
-                raise ValueError(
-                    "Validation and test snapshot.order must preserve the "
-                    "canonical chronological episode IDs."
-                )
-        if len(order) != len(set(order)) or set(order) != set(split_ids):
-            raise ValueError(
-                "snapshot.order must be a permutation of the selected split IDs."
-            )
-        if self.repeat and self.cursor >= len(order):
-            raise ValueError(
-                "A repeating snapshot cursor must index snapshot.order."
-            )
-        elif self.cursor > len(order):
-            raise ValueError(
-                "A finite snapshot cursor cannot exceed snapshot.order length."
-            )
-        if not self.repeat and self.repeat_count != 0:
-            raise ValueError("A finite snapshot must have repeat_count=0.")
-        self.order = order
+        self.split = snapshot.split
+        self.batch_size = snapshot.batch_size
+        self.seed = snapshot.seed
+        self.shuffle = snapshot.shuffle
+        self.repeat = snapshot.repeat
+        self.cursor = snapshot.cursor
+        self.repeat_count = snapshot.repeat_count
+        self.order = snapshot.order
 
     def _start_grain_reader(self) -> None:
         if not self.repeat and self.cursor == len(self.order):
             return
 
         if self.repeat:
-            scheduled_ids = (
-                self.order[self.cursor :] + self.order[: self.cursor]
-            )
+            scheduled_ids = self.order[self.cursor :] + self.order[: self.cursor]
         else:
             scheduled_ids = self.order[self.cursor :]
 
@@ -185,7 +96,8 @@ class EpisodeBatchIterator:
             grain.ReadOptions(num_threads=0, prefetch_buffer_size=0)
         )
         iter_dataset = grain.experimental.ThreadPrefetchIterDataset(
-            iter_dataset, prefetch_buffer_size=1,
+            iter_dataset,
+            prefetch_buffer_size=1,
         )
         self._grain_iterator = iter(iter_dataset)
 
@@ -205,15 +117,14 @@ class EpisodeBatchIterator:
             if self.repeat
             else min(self.batch_size, len(self.order) - self.cursor)
         )
-        positions = (
-            self.cursor + np.arange(row_count, dtype=np.int64)
-        ) % len(self.order)
+        positions = (self.cursor + np.arange(row_count, dtype=np.int64)) % len(
+            self.order
+        )
         block_ids = tuple(self.order[int(position)] for position in positions)
         raw_batch = next(self._grain_iterator)
-        profiles = self._provider._convert_raw_batch(raw_batch, row_count)
+        profiles = self._provider._convert_raw_batch(raw_batch)
         metadata = tuple(
-            self._provider._metadata_for_block_id(block_id)
-            for block_id in block_ids
+            self._provider._metadata_for_block_id(block_id) for block_id in block_ids
         )
 
         next_cursor = self.cursor + row_count
@@ -275,17 +186,6 @@ class BaseEpisodeProvider:
         *,
         allowed_splits: tuple[str, ...] = SPLIT_NAMES,
     ) -> None:
-        if (
-            not isinstance(allowed_splits, tuple)
-            or not allowed_splits
-            or len(set(allowed_splits)) != len(allowed_splits)
-            or any(split not in SPLIT_NAMES for split in allowed_splits)
-            or "train" not in allowed_splits
-        ):
-            raise ValueError(
-                "allowed_splits must be a non-empty unique subset of "
-                f"{SPLIT_NAMES} containing 'train'."
-            )
         self.allowed_splits = frozenset(allowed_splits)
         self.split = "train"
 
@@ -322,21 +222,12 @@ class BaseEpisodeProvider:
         validation_fraction: float,
     ) -> dict[str, np.ndarray]:
         """Split complete episode blocks into chronological train/validation/test."""
-        test_fraction = _require_split_fraction(test_fraction, "test_fraction")
-        validation_fraction = _require_split_fraction(
-            validation_fraction, "validation_fraction"
-        )
-        if test_fraction + validation_fraction >= 1.0:
-            raise ValueError("test_fraction + validation_fraction must be < 1.0.")
+        test_fraction = float(test_fraction)
+        validation_fraction = float(validation_fraction)
 
         num_test = int(np.floor(num_episode_blocks * test_fraction))
         num_validation = int(np.floor(num_episode_blocks * validation_fraction))
         num_train = num_episode_blocks - num_test - num_validation
-        if num_train <= 0:
-            raise ValueError(
-                "Split configuration leaves no train episodes. "
-                "Adjust test_fraction and validation_fraction."
-            )
 
         return {
             "train": np.arange(0, num_train, dtype=np.int32),
@@ -415,25 +306,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
     ) -> None:
         super().__init__(allowed_splits=allowed_splits)
-        if type(episode_length) is not int or episode_length <= 0:
-            raise ValueError("episode_length must be a positive integer.")
-        if type(num_parallel_envs) is not int or num_parallel_envs <= 0:
-            raise ValueError("num_parallel_envs must be a positive integer.")
 
-        if type(data_storage) is not str:
-            raise TypeError("data_storage must be a string.")
-        if data_storage not in DATA_STORAGE_OPTIONS:
-            raise ValueError(
-                f"data_storage must be one of {DATA_STORAGE_OPTIONS}, "
-                f"got {data_storage!r}."
-            )
-        test_fraction = _require_split_fraction(test_fraction, "test_fraction")
-        validation_fraction = _require_split_fraction(
-            validation_fraction, "validation_fraction"
-        )
-        if test_fraction + validation_fraction >= 1.0:
-            raise ValueError("test_fraction + validation_fraction must be < 1.0.")
-        seed = _require_non_negative_integer(seed, "seed")
+        test_fraction = float(test_fraction)
+        validation_fraction = float(validation_fraction)
+        seed = int(operator.index(seed))
 
         self.episode_length = episode_length
         self.num_parallel_envs = num_parallel_envs
@@ -462,16 +338,13 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self.profile_cache_hit = cached_profiles["cache_hit"]
         self.cache_key = cached_profiles["cache_key"]
         self.dataset_root = cached_profiles["dataset_root"]
-        self.dataset_identity: DatasetIdentity = cached_profiles[
-            "dataset_identity"
-        ]
+        self.dataset_identity: DatasetIdentity = cached_profiles["dataset_identity"]
         self.dataset_manifest_step = cached_profiles["manifest_step"]
         self.interval_seconds = cached_profiles["interval_seconds"]
         self._signal_data = profile_data.signals
         flat_devices = flatten_config_devices(agent_configs)
         self.agent_signature = tuple(
-            agent_config["agent_name"]
-            for agent_config in agent_configs
+            agent_config["agent_name"] for agent_config in agent_configs
         )
         profile_scales = np.ones((len(flat_devices),), dtype=np.float32)
         for group in self.profile_plan.groups:
@@ -488,11 +361,6 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         )
         self.num_agents = len(self.agent_signature)
         num_steps = int(self.timeline.shape[0])
-        if num_steps % self.episode_length != 0:
-            raise ValueError(
-                f"Dataset length {num_steps} must be divisible by "
-                f"episode_length={self.episode_length}."
-            )
 
         self.num_episode_blocks = num_steps // self.episode_length
         segment_seconds = cached_profiles["independent_segment_seconds"]
@@ -500,13 +368,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self._episode_metadata_by_block_id = tuple(
             EpisodeMetadata(
                 source_block_id=block_id,
-                timeline_start=int(
-                    self.timeline[block_id * self.episode_length]
-                ),
+                timeline_start=int(self.timeline[block_id * self.episode_length]),
                 timeline_end=int(
-                    self.timeline[
-                        (block_id + 1) * self.episode_length - 1
-                    ]
+                    self.timeline[(block_id + 1) * self.episode_length - 1]
                 ),
                 manifest_step=self.dataset_manifest_step,
                 # Segment boundaries start at the first source row, not at a
@@ -522,9 +386,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self.passive_net_max_abs_by_agent = cached_profiles[
             "passive_net_max_abs_by_agent"
         ]
-        self.tariff_max_abs_by_agent = cached_profiles[
-            "tariff_max_abs_by_agent"
-        ]
+        self.tariff_max_abs_by_agent = cached_profiles["tariff_max_abs_by_agent"]
         self.compact_bytes = sum(
             int(values.nbytes)
             for group_signals in self._signal_data.values()
@@ -569,24 +431,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 validation_fraction=self.validation_fraction,
             )
         else:
-            self._split_epoch_blocks = (
-                self._validate_saved_split_matches_current_dataset(
-                    saved_split_episode_ids
-                )
-            )
-        if self.test_fraction > 0.0 and not self._split_epoch_blocks["test"].size:
-            raise ValueError(
-                f"test_fraction={self.test_fraction} produces no test episodes from "
-                f"{self.num_episode_blocks} episode blocks."
-            )
-        if (
-            self.validation_fraction > 0.0
-            and not self._split_epoch_blocks["validation"].size
-        ):
-            raise ValueError(
-                f"validation_fraction={self.validation_fraction} produces no validation "
-                f"episodes from {self.num_episode_blocks} episode blocks."
-            )
+            self._split_epoch_blocks = {
+                split: np.asarray(saved_split_episode_ids[split], dtype=np.int32)
+                for split in SPLIT_NAMES
+            }
         self._split_sources = {
             split: GrainEpisodeDataSource(
                 signal_data=self._signal_data,
@@ -596,75 +444,6 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             for split, block_ids in self._split_epoch_blocks.items()
         }
         self._normalization_stats = self._build_normalization_stats()
-
-    def _validate_saved_split_matches_current_dataset(
-        self,
-        saved_split_episode_ids: Mapping[str, Sequence[int]],
-    ) -> dict[str, np.ndarray]:
-        """Verify that a saved run still uses this dataset's canonical split.
-
-        Resume, evaluation, and dispatch restore episode membership recorded in
-        the original run artifact. This is a reproducibility check, not a split
-        customisation hook: the saved membership must exactly match the split
-        implied by the current dataset size and split proportions.
-        """
-        if not isinstance(saved_split_episode_ids, Mapping) or set(
-            saved_split_episode_ids
-        ) != set(SPLIT_NAMES):
-            raise ValueError(
-                "saved_split_episode_ids must contain exactly "
-                f"{SPLIT_NAMES}."
-            )
-        expected_counts = {
-            "test": int(np.floor(self.num_episode_blocks * self.test_fraction)),
-            "validation": int(
-                np.floor(self.num_episode_blocks * self.validation_fraction)
-            ),
-        }
-        expected_counts["train"] = self.num_episode_blocks - sum(
-            expected_counts.values()
-        )
-        splits: dict[str, np.ndarray] = {}
-        for split in SPLIT_NAMES:
-            values = tuple(saved_split_episode_ids[split])
-            if any(type(value) is not int for value in values):
-                raise TypeError(
-                    "saved_split_episode_ids"
-                    f"[{split!r}] must contain integers."
-                )
-            if len(values) != expected_counts[split]:
-                raise ValueError(
-                    "saved_split_episode_ids"
-                    f"[{split!r}] has {len(values)} episodes; expected "
-                    f"{expected_counts[split]}."
-                )
-            splits[split] = np.asarray(values, dtype=np.int32)
-
-        all_ids = tuple(
-            block_id
-            for split in SPLIT_NAMES
-            for block_id in splits[split].tolist()
-        )
-        if sorted(all_ids) != list(range(self.num_episode_blocks)):
-            raise ValueError(
-                "saved_split_episode_ids must assign every episode exactly once."
-            )
-        # Saved artifacts may restore the original membership, but they may not
-        # redefine the chronological split protocol for the current dataset.
-        expected = self.build_split_epoch_blocks(
-            num_episode_blocks=self.num_episode_blocks,
-            test_fraction=self.test_fraction,
-            validation_fraction=self.validation_fraction,
-        )
-        if any(
-            not np.array_equal(splits[split], expected[split])
-            for split in SPLIT_NAMES
-        ):
-            raise ValueError(
-                "saved_split_episode_ids must preserve chronological "
-                "train/validation/test boundaries."
-            )
-        return splits
 
     @staticmethod
     def _resolve_data_storage(requested_storage: str, compact_bytes: int) -> str:
@@ -710,7 +489,9 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
     def __next__(self) -> EpisodeBatch:
         self._ensure_open()
         if self._iterator is None:
-            raise RuntimeError("Call iter(provider) before requesting an episode batch.")
+            raise RuntimeError(
+                "Call iter(provider) before requesting an episode batch."
+            )
 
         return next(self._iterator).profiles
 
@@ -725,21 +506,13 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
     ) -> EpisodeBatchIterator:
         """Create one explicit ID schedule and its Grain-backed batch reader."""
         split_name = self._validate_split(split)
-        batch_size = _require_positive_integer(batch_size, "batch_size")
-        seed = _require_non_negative_integer(seed, "seed")
-        shuffle = _require_bool(shuffle, "shuffle")
-        repeat = _require_bool(repeat, "repeat")
+        batch_size = int(operator.index(batch_size))
+        seed = int(operator.index(seed))
         if split_name != "train" and shuffle:
-            raise ValueError(
-                "Validation and test batches must set shuffle=False."
-            )
+            raise ValueError("Validation and test batches must set shuffle=False.")
         if split_name != "train" and repeat:
-            raise ValueError(
-                "Validation and test batches must set repeat=False."
-            )
-        order = np.asarray(
-            self.get_split_episode_ids(split_name), dtype=np.int32
-        )
+            raise ValueError("Validation and test batches must set repeat=False.")
+        order = np.asarray(self.get_split_episode_ids(split_name), dtype=np.int32)
         if order.size == 0:
             raise ValueError(f"The {split_name} split contains no episodes.")
         if shuffle and order.size > 1:
@@ -781,25 +554,13 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
     def _convert_raw_batch(
         self,
         raw_batch: CompactEpisode,
-        batch_size: int,
     ) -> EpisodeBatch:
-        """Validate and transfer one compact Grain batch to the JAX device."""
+        """Transfer one compact Grain batch to the JAX device."""
         batch: EpisodeBatch = {}
         for group_name, group_signals in self._signal_data.items():
             batch[group_name] = {}
             for signal_name, source_values in group_signals.items():
                 values = np.asarray(raw_batch[group_name][signal_name])
-                expected_shape = (
-                    batch_size,
-                    int(source_values.shape[0]),
-                    self.episode_length,
-                )
-                if values.dtype != np.float32 or values.shape != expected_shape:
-                    raise ValueError(
-                        f"Grain batch {group_name}/{signal_name} has "
-                        f"{values.dtype} {values.shape}, expected float32 "
-                        f"{expected_shape}."
-                    )
                 # Grain's batch-size-one fast path can retain a strided view.
                 contiguous = np.ascontiguousarray(values, dtype=np.float32)
                 # A contiguous view can still reference the mapped file. Own
@@ -820,9 +581,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         """Return owned float32 ``(P_group, T)`` arrays, valid after close()."""
         self._ensure_open()
         split_name = self._validate_split(split)
-        split_index = _require_non_negative_integer(
-            split_index, "split_index"
-        )
+        split_index = int(operator.index(split_index))
         source = self._split_sources[split_name]
         episode = source[split_index]
         return {
@@ -853,14 +612,12 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         their real timeline start. The method never clamps or wraps.
         """
         split_name = self._validate_split(split)
-        start_index = _require_non_negative_integer(start, "start")
-        episode_count = _require_positive_integer(count, "count")
+        start_index = int(operator.index(start))
+        episode_count = int(operator.index(count))
         split_ids = self._split_epoch_blocks[split_name]
         ordered_ids = sorted(
             (int(block_id) for block_id in split_ids),
-            key=lambda block_id: self._metadata_for_block_id(
-                block_id
-            ).timeline_start,
+            key=lambda block_id: self._metadata_for_block_id(block_id).timeline_start,
         )
         end_index = start_index + episode_count
         if end_index > len(ordered_ids):
@@ -870,8 +627,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             )
         selected_ids = ordered_ids[start_index:end_index]
         metadata = tuple(
-            self._metadata_for_block_id(block_id)
-            for block_id in selected_ids
+            self._metadata_for_block_id(block_id) for block_id in selected_ids
         )
         for previous, current in zip(metadata, metadata[1:], strict=False):
             if current.independent_segment_id != previous.independent_segment_id:
@@ -886,13 +642,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
                 != previous.timeline_end + previous.manifest_step
             ):
                 raise ValueError(
-                    "Selected episodes are not contiguous on the manifest "
-                    "timeline."
+                    "Selected episodes are not contiguous on the manifest timeline."
                 )
 
-        positions = {
-            int(block_id): index for index, block_id in enumerate(split_ids)
-        }
+        positions = {int(block_id): index for index, block_id in enumerate(split_ids)}
         episodes = [
             self.get_episode_profiles(positions[block_id], split_name)
             for block_id in selected_ids
@@ -901,10 +654,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             group_name: {
                 signal_name: jnp.asarray(
                     np.stack(
-                        [
-                            episode[group_name][signal_name]
-                            for episode in episodes
-                        ],
+                        [episode[group_name][signal_name] for episode in episodes],
                         axis=0,
                     ),
                     dtype=jnp.float32,
@@ -923,9 +673,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         """Return real inclusive timeline bounds for one split-relative row."""
         self._ensure_open()
         split_name = self._validate_split(split)
-        split_index = _require_non_negative_integer(
-            split_index, "split_index"
-        )
+        split_index = int(operator.index(split_index))
         split_ids = self._split_epoch_blocks[split_name]
         if split_index >= int(split_ids.size):
             raise IndexError(f"Episode index out of range: {split_index}")
@@ -937,9 +685,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
     def get_split_episode_ids(self, split: str = "train") -> tuple[int, ...]:
         """Return immutable global episode-block IDs for one data split."""
         split_name = self._validate_split(split)
-        return tuple(
-            int(block_id) for block_id in self._split_epoch_blocks[split_name]
-        )
+        return tuple(int(block_id) for block_id in self._split_epoch_blocks[split_name])
 
     @property
     def splits(self) -> dict[str, tuple[int, ...]]:
@@ -984,7 +730,8 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         agent_signals = self._signal_data[AGENT_DATA_GROUP]
         heat_pump_plan = next(
             (
-                group for group in self.profile_plan.groups
+                group
+                for group in self.profile_plan.groups
                 if group.group == "heat_pump"
                 and group.requirement.target_kind == "device"
             ),
@@ -1023,7 +770,10 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
 
             # One float32 (A, T) block preserves owner-wise semantics.
             agent_net_demand = aggregate_agent_net_demand_profiles(
-                self._signal_data, self.profile_plan, start, end,
+                self._signal_data,
+                self.profile_plan,
+                start,
+                end,
             )
             net_min = np.minimum(net_min, agent_net_demand.min(axis=1))
             net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
@@ -1065,9 +815,7 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         self,
         split: str | None = None,
     ) -> dict[str, chex.Array]:
-        split_name = self._validate_split(
-            self.split if split is None else split
-        )
+        split_name = self._validate_split(self.split if split is None else split)
         if split_name != "train":
             raise DatasetSplitAccessError(
                 "Normalization statistics are fitted on the training split only."

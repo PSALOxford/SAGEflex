@@ -6,7 +6,7 @@ case. The budget calibrates the protocol and does not claim convergence.
 
 from sageflex.algorithms.mappo import PRDL_MAPPO
 from sageflex.envs import TransDistNetEnv
-from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
+from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
 
 

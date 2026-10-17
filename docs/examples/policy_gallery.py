@@ -11,7 +11,7 @@ from PIL import Image
 matplotlib.use("Agg")
 
 from sageflex import load_config, train, evaluate
-from sageflex.viz import animate_run
+from sageflex.evaluation.runs import animate_run
 
 
 def main():

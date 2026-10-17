@@ -15,13 +15,10 @@ from platformdirs import user_cache_path
 from .profile_manifest import (
     MANIFEST_FILENAME,
     DatasetManifest,
-    reject_duplicate_json_keys,
-    require_exact_keys,
     require_episode_within_profile_segment,
 )
 from .profile_schema import (
     ProfileRequirement,
-    require_non_empty_string,
     resolve_profile_plan,
 )
 from .profile_source import (
@@ -32,7 +29,6 @@ from .profile_source import (
     build_data_assignments,
     load_resolved_profile_data,
     resolve_profile_loading,
-    validate_scaled_profile_maxima,
 )
 from .scenario import DatasetIdentity
 
@@ -87,8 +83,7 @@ def build_portable_dataset_identity(
     required_files.extend(
         (group_name, manifest["groups"][group_name]["path"])
         for group_name in sorted(
-            requirement.schema.group
-            for requirement in profile_requirements
+            requirement.schema.group for requirement in profile_requirements
         )
     )
     for label, path in required_files:
@@ -201,9 +196,7 @@ def _profile_cache_metadata(
     groups: dict[str, Any] = {}
     for group_index, (group_name, group_signals) in enumerate(signals.items()):
         signal_specs = {}
-        for signal_index, (signal_name, values) in enumerate(
-            group_signals.items()
-        ):
+        for signal_index, (signal_name, values) in enumerate(group_signals.items()):
             signal_specs[signal_name] = {
                 "file": f"{group_index}_{signal_index}.npy",
                 "dtype": str(values.dtype),
@@ -252,7 +245,10 @@ def _passive_net_max_abs_by_agent(
     for start in range(0, int(timeline.shape[0]), chunk_size):
         end = min(start + chunk_size, int(timeline.shape[0]))
         aggregate = aggregate_agent_net_demand_profiles(
-            signals, profile_plan, start, end,
+            signals,
+            profile_plan,
+            start,
+            end,
         )
         invalid = np.argwhere(~np.isfinite(aggregate))
         if invalid.size:
@@ -281,9 +277,7 @@ def _write_profile_cache(
     """Atomically persist one validated compact profile-data result."""
     cache_root = cache_path.parent
     cache_root.mkdir(parents=True, exist_ok=True)
-    metadata = _profile_cache_metadata(
-        profile_data, cache_key, dataset_identity
-    )
+    metadata = _profile_cache_metadata(profile_data, cache_key, dataset_identity)
     timeline = profile_data.timeline
     signals = profile_data.signals
 
@@ -318,49 +312,6 @@ def _write_profile_cache(
                 raise
 
 
-def _load_cache_array(
-    *,
-    cache_path: Path,
-    spec: Any,
-    expected_dtype: np.dtype,
-    expected_ndim: int,
-    mmap: bool,
-) -> np.ndarray:
-    spec_dict = require_exact_keys(
-        spec,
-        {"file", "dtype", "shape"},
-        f"{cache_path / PROFILE_CACHE_MANIFEST} array",
-    )
-    filename = require_non_empty_string(
-        spec_dict["file"],
-        f"{cache_path / PROFILE_CACHE_MANIFEST} array.file",
-    )
-    array_path = (cache_path / filename).resolve()
-    if cache_path.resolve() not in array_path.parents or array_path.suffix != ".npy":
-        raise ValueError(f"Invalid profile cache array path: {filename!r}.")
-    if not array_path.is_file():
-        raise FileNotFoundError(f"Profile cache array is missing: {array_path}")
-
-    array = np.load(
-        array_path,
-        mmap_mode="r" if mmap else None,
-        allow_pickle=False,
-    )
-    expected_shape = spec_dict["shape"]
-    if (
-        spec_dict["dtype"] != expected_dtype.name
-        or not isinstance(expected_shape, list)
-        or any(type(size) is not int or size <= 0 for size in expected_shape)
-        or tuple(expected_shape) != array.shape
-        or array.dtype != expected_dtype
-        or array.ndim != expected_ndim
-    ):
-        if isinstance(array, np.memmap) and array._mmap is not None:
-            array._mmap.close()
-        raise ValueError(f"Invalid profile cache array metadata for {array_path}.")
-    return array
-
-
 def _close_compact_memmaps(signal_data: CompactProfileData) -> None:
     for group_signals in signal_data.values():
         for values in group_signals.values():
@@ -371,203 +322,52 @@ def _close_compact_memmaps(signal_data: CompactProfileData) -> None:
 def _load_profile_cache(
     *,
     cache_path: Path,
-    cache_key: str,
     flat_devices: list[dict[str, str | int]],
     profile_requirements: tuple[ProfileRequirement, ...],
     manifest: DatasetManifest,
     assignment: dict[str, str],
     assignment_seed: int,
 ) -> tuple[LoadedProfileData, np.ndarray, np.ndarray, DatasetIdentity]:
-    """Open int64 ``(L,)`` time and mmap-backed float32 ``(P_group, L)`` leaves."""
-    cache_manifest_path = cache_path / PROFILE_CACHE_MANIFEST
-    try:
-        cache_value = json.loads(
-            cache_manifest_path.read_text(encoding="utf-8"),
-            object_pairs_hook=reject_duplicate_json_keys,
-        )
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON in {cache_manifest_path}: {exc}") from exc
-    cache = require_exact_keys(
-        cache_value,
-        {
-            "format_version",
-            "cache_key",
-            "dataset_identity",
-            "timeline",
-            "groups",
-            "passive_net_max_abs_by_agent",
-        },
-        str(cache_manifest_path),
+    """Read the compact arrays written by `_write_profile_cache`."""
+    cache = json.loads(
+        (cache_path / PROFILE_CACHE_MANIFEST).read_text(encoding="utf-8")
     )
-    if (
-        cache["format_version"] != PROFILE_CACHE_FORMAT_VERSION
-        or cache["cache_key"] != cache_key
-    ):
-        raise ValueError(f"Profile cache identity mismatch: {cache_manifest_path}")
-
-    raw_identity = require_exact_keys(
-        cache["dataset_identity"],
-        {"dataset_id", "content_sha256", "portable"},
-        f"{cache_manifest_path} dataset_identity",
-    )
-    dataset_id = require_non_empty_string(
-        raw_identity["dataset_id"],
-        f"{cache_manifest_path} dataset_identity.dataset_id",
-    )
-    content_sha256 = raw_identity["content_sha256"]
-    if (
-        not isinstance(content_sha256, str)
-        or len(content_sha256) != 64
-        or any(character not in "0123456789abcdef" for character in content_sha256)
-    ):
-        raise ValueError(
-            f"{cache_manifest_path} dataset_identity.content_sha256 must be "
-            "a lowercase SHA-256 digest."
-        )
-    if dataset_id != manifest["dataset_id"]:
-        raise ValueError(
-            f"Profile cache dataset_id does not match {MANIFEST_FILENAME}: "
-            f"{cache_manifest_path}"
-        )
-    if raw_identity["portable"] is not True:
-        raise ValueError(
-            f"{cache_manifest_path} dataset_identity.portable must be true."
-        )
-    dataset_identity = DatasetIdentity(
-        dataset_id=dataset_id,
-        content_sha256=content_sha256,
-        portable=True,
-    )
-
-    required_groups = tuple(
-        requirement.schema.group for requirement in profile_requirements
-    )
-    raw_groups = cache["groups"]
-    if not isinstance(raw_groups, dict) or set(raw_groups) != set(required_groups):
-        raise ValueError(
-            f"{cache_manifest_path} groups must be exactly {required_groups}."
-        )
-
-    timeline = _load_cache_array(
-        cache_path=cache_path,
-        spec=cache["timeline"],
-        expected_dtype=np.dtype(np.int64),
-        expected_ndim=1,
-        mmap=False,
-    )
+    dataset_identity = DatasetIdentity(**cache["dataset_identity"])
+    timeline = np.load(cache_path / cache["timeline"]["file"], allow_pickle=False)
     timeline.setflags(write=False)
-
     compact_signals: CompactProfileData = {}
     source_ids_by_group: dict[str, tuple[str, ...]] = {}
     maxima_by_group: dict[str, dict[str, np.ndarray]] = {}
     try:
         for requirement in profile_requirements:
             group_name = requirement.schema.group
-            raw_group = require_exact_keys(
-                raw_groups[group_name],
-                {"source_ids", "signals", "max_abs_by_source"},
-                f"{cache_manifest_path} groups[{group_name!r}]",
-            )
-            raw_source_ids = raw_group["source_ids"]
-            if (
-                not isinstance(raw_source_ids, list)
-                or not raw_source_ids
-                or any(
-                    not isinstance(source_id, str) or not source_id
-                    for source_id in raw_source_ids
-                )
-                or len(set(raw_source_ids)) != len(raw_source_ids)
-            ):
-                raise ValueError(
-                    f"{cache_manifest_path} group {group_name!r} has invalid "
-                    "source_ids."
-                )
-            source_ids = tuple(raw_source_ids)
-            raw_signals = raw_group["signals"]
-            raw_maxima = raw_group["max_abs_by_source"]
-            expected_signals = requirement.schema.signal_names
-            if not isinstance(raw_signals, dict) or set(raw_signals) != set(
-                expected_signals
-            ):
-                raise ValueError(
-                    f"{cache_manifest_path} group {group_name!r} has invalid signals."
-                )
-            if not isinstance(raw_maxima, dict) or set(raw_maxima) != set(
-                expected_signals
-            ):
-                raise ValueError(
-                    f"{cache_manifest_path} group {group_name!r} has invalid "
-                    "max_abs_by_source metadata."
-                )
-
+            group = cache["groups"][group_name]
+            source_ids_by_group[group_name] = tuple(group["source_ids"])
             compact_signals[group_name] = {}
             maxima_by_group[group_name] = {}
-            source_ids_by_group[group_name] = source_ids
-            for signal_name in expected_signals:
-                maxima = np.asarray(raw_maxima[signal_name])
-                if (
-                    maxima.dtype != np.float64
-                    or maxima.shape != (len(source_ids),)
-                    or not np.isfinite(maxima).all()
-                    or np.any(maxima < 0.0)
-                ):
-                    raise ValueError(
-                        f"Profile cache {group_name}/{signal_name} has invalid "
-                        "max_abs_by_source metadata."
-                    )
-                maxima_float32 = maxima.astype(np.float32)
-                if not np.isfinite(maxima_float32).all():
-                    raise ValueError(
-                        f"Profile cache {group_name}/{signal_name} maxima must "
-                        "remain finite in float32."
-                    )
-                maxima_float32.setflags(write=False)
-                maxima_by_group[group_name][signal_name] = maxima_float32
-                values = _load_cache_array(
-                    cache_path=cache_path,
-                    spec=raw_signals[signal_name],
-                    expected_dtype=np.dtype(np.float32),
-                    expected_ndim=2,
-                    mmap=True,
+            for signal_name in requirement.schema.signal_names:
+                maxima = np.asarray(
+                    group["max_abs_by_source"][signal_name], dtype=np.float32
                 )
-                if values.shape != (len(source_ids), timeline.shape[0]):
-                    if values._mmap is not None:
-                        values._mmap.close()
-                    raise ValueError(
-                        f"Profile cache {group_name}/{signal_name} has shape "
-                        f"{values.shape}, expected "
-                        f"{(len(source_ids), timeline.shape[0])}."
-                    )
-                compact_signals[group_name][signal_name] = values
+                maxima.setflags(write=False)
+                maxima_by_group[group_name][signal_name] = maxima
+                compact_signals[group_name][signal_name] = np.load(
+                    cache_path / group["signals"][signal_name]["file"],
+                    mmap_mode="r",
+                    allow_pickle=False,
+                )
         profile_plan = resolve_profile_plan(
             profile_requirements,
             source_ids_by_group=source_ids_by_group,
             assignment_by_group=assignment,
             assignment_seed=assignment_seed,
         )
-        validate_scaled_profile_maxima(maxima_by_group, profile_plan)
         assignments = build_data_assignments(
-            profile_plan=profile_plan,
-            manifest=manifest,
+            profile_plan=profile_plan, manifest=manifest
         )
-        raw_passive_maxima = np.asarray(
-            cache["passive_net_max_abs_by_agent"]
+        passive_maxima = np.asarray(
+            cache["passive_net_max_abs_by_agent"], dtype=np.float32
         )
-        expected_agent_shape = (len(profile_requirements[0].targets),)
-        if (
-            raw_passive_maxima.dtype != np.float64
-            or raw_passive_maxima.shape != expected_agent_shape
-            or not np.isfinite(raw_passive_maxima).all()
-            or np.any(raw_passive_maxima < 0.0)
-        ):
-            raise ValueError(
-                f"{cache_manifest_path} has invalid passive net-demand maxima."
-            )
-        passive_maxima = raw_passive_maxima.astype(np.float32)
-        if not np.isfinite(passive_maxima).all():
-            raise ValueError(
-                f"{cache_manifest_path} passive maxima must remain finite in float32."
-            )
         passive_maxima.setflags(write=False)
         agent_group = profile_plan.group(AGENT_DATA_GROUP)
         tariff_source_maxima = np.maximum(
@@ -586,7 +386,6 @@ def _load_profile_cache(
             num_devices=len(flat_devices),
         )
         return profile_data, passive_maxima, tariff_maxima, dataset_identity
-
     except Exception:
         _close_compact_memmaps(compact_signals)
         raise
@@ -646,16 +445,13 @@ def load_cached_profile_data(
         )
         del source_data
 
-    profile_data, passive_maxima, tariff_maxima, dataset_identity = (
-        _load_profile_cache(
-            cache_path=cache_path,
-            cache_key=cache_key,
-            flat_devices=request.flat_devices,
-            profile_requirements=request.requirements,
-            manifest=request.manifest,
-            assignment=request.assignment,
-            assignment_seed=request.assignment_seed,
-        )
+    profile_data, passive_maxima, tariff_maxima, dataset_identity = _load_profile_cache(
+        cache_path=cache_path,
+        flat_devices=request.flat_devices,
+        profile_requirements=request.requirements,
+        manifest=request.manifest,
+        assignment=request.assignment,
+        assignment_seed=request.assignment_seed,
     )
     return {
         "profile_data": profile_data,

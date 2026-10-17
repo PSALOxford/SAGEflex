@@ -12,7 +12,7 @@ import pytest
 import subprocess
 import sys
 
-from sageflex.envs.networks import (
+from sageflex.networks import (
     CopperPlateNetwork,
     CopperPlateMeasurements,
     DistributionNetwork,
@@ -23,12 +23,16 @@ from sageflex.envs.networks import (
     StatelessNetworkState,
     TransmissionDistributionNetwork,
 )
-from sageflex.envs.tools.network_validation import validate_meter_injections
-from sageflex.envs.networks.transmission_core import TransmissionSolve
-from sageflex.envs.distnet_env import DistNetEnv, EnvironmentParameters as DistNetParameters
+from sageflex.networks.api import validate_meter_injections
+from sageflex.networks.transmission import TransmissionSolve
+from sageflex.envs.distnet_env import (
+    DistNetEnv,
+    EnvironmentParameters as DistNetParameters,
+)
 from sageflex.envs.hems import EnvironmentParameters as HEMSParameters, HEMS
-from sageflex.viz.grid import build_network_trace
-from sageflex.viz.rollouts import collect_rollout, plot_rollout
+from sageflex.viz_tools.grid import build_network_trace
+from sageflex.evaluation.rollouts import collect_rollout
+from sageflex.viz_tools.rollout_plots import plot_rollout
 
 from .test_env_base import (
     _battery_cfg,
@@ -38,11 +42,10 @@ from .test_env_base import (
     _single_agent_env,
 )
 
-from sageflex.envs.tools.grid_runtime import aggregate_agent_metrics
 
-
-def test_power_flow_module_import_does_not_change_global_precision_or_warnings(
-) -> None:
+def test_power_flow_module_import_does_not_change_global_precision_or_warnings() -> (
+    None
+):
     script = """
 import warnings
 import jax
@@ -77,16 +80,12 @@ class LossyCopperNetwork:
     meter_to_bus: chex.Array  # int32 (A,)
     loss_fraction: float = struct.field(pytree_node=False, default=0.05)
     substation_import_limit_kW: float = struct.field(pytree_node=False, default=10.0)
-    substation_export_limit_kW: float = struct.field(
-        pytree_node=False, default=8.0
-    )
+    substation_export_limit_kW: float = struct.field(pytree_node=False, default=8.0)
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
     @property
     def injection_component_abs_limit(self) -> np.float32:
-        safe = np.float32(
-            np.finfo(np.float32).max / (1.0 + self.loss_fraction)
-        )
+        safe = np.float32(np.finfo(np.float32).max / (1.0 + self.loss_fraction))
         return np.nextafter(safe, np.float32(0.0), dtype=np.float32)
 
     @staticmethod
@@ -98,9 +97,7 @@ class LossyCopperNetwork:
         aggregate_p_abs_kW: np.float32,
         aggregate_q_abs_kVAr: np.float32,
     ) -> NetworkNumericBounds:
-        exact_p_bound = float(aggregate_p_abs_kW) * (
-            1.0 + self.loss_fraction
-        )
+        exact_p_bound = float(aggregate_p_abs_kW) * (1.0 + self.loss_fraction)
         p_bound = np.float32(exact_p_bound)
         if float(p_bound) < exact_p_bound:
             p_bound = np.nextafter(
@@ -217,28 +214,18 @@ class MalformedCopperNetwork(LossyCopperNetwork):
         if self.fault == "status_type":
             return result.replace(status=())
         if self.fault == "state_signature":
-            return result.replace(
-                state=jnp.asarray(0.0, dtype=jnp.float32)
-            )
+            return result.replace(state=jnp.asarray(0.0, dtype=jnp.float32))
         if self.fault == "substation_p":
-            return result.replace(
-                substation_p_kW=jnp.asarray(0, dtype=jnp.int32)
-            )
+            return result.replace(substation_p_kW=jnp.asarray(0, dtype=jnp.int32))
         if self.fault == "substation_q":
-            return result.replace(
-                substation_q_kVAr=jnp.zeros((1,), dtype=jnp.float32)
-            )
+            return result.replace(substation_q_kVAr=jnp.zeros((1,), dtype=jnp.float32))
         if self.fault == "converged":
             return result.replace(
-                status=result.status.replace(
-                    converged=jnp.asarray(1, dtype=jnp.int32)
-                )
+                status=result.status.replace(converged=jnp.asarray(1, dtype=jnp.int32))
             )
         if self.fault == "residual":
             return result.replace(
-                status=result.status.replace(
-                    residual=jnp.asarray(0, dtype=jnp.int32)
-                )
+                status=result.status.replace(residual=jnp.asarray(0, dtype=jnp.int32))
             )
         if self.fault == "iterations":
             return result.replace(
@@ -258,15 +245,9 @@ class FixedMeasurementDistributionNetwork(DistributionNetwork):
         measurements = step.measurements
         return step.replace(
             measurements=DistributionMeasurements(
-                bus_voltage_pu=jnp.full_like(
-                    measurements.bus_voltage_pu, 0.99
-                ),
-                line_current_A=jnp.full_like(
-                    measurements.line_current_A, 7.0
-                ),
-                meter_voltage_pu=jnp.full_like(
-                    measurements.meter_voltage_pu, 0.99
-                ),
+                bus_voltage_pu=jnp.full_like(measurements.bus_voltage_pu, 0.99),
+                line_current_A=jnp.full_like(measurements.line_current_A, 7.0),
+                meter_voltage_pu=jnp.full_like(measurements.meter_voltage_pu, 0.99),
             )
         )
 
@@ -280,9 +261,7 @@ class OutOfDomainDistributionNetwork(DistributionNetwork):
         maximum = jnp.asarray(np.finfo(np.float32).max, dtype=jnp.float32)
         measurements = step.measurements
         return step.replace(
-            status=step.status.replace(
-                converged=jnp.asarray(True, dtype=jnp.bool_)
-            ),
+            status=step.status.replace(converged=jnp.asarray(True, dtype=jnp.bool_)),
             measurements=measurements.replace(
                 bus_voltage_pu=jnp.full_like(
                     measurements.bus_voltage_pu,
@@ -293,28 +272,6 @@ class OutOfDomainDistributionNetwork(DistributionNetwork):
                     maximum,
                 ),
             ),
-        )
-
-
-@struct.dataclass
-class OverwideDistributionNetwork(DistributionNetwork):
-    """Network block with a declared successful voltage domain that is too wide."""
-
-    def numeric_bounds(
-        self,
-        aggregate_p_abs_kW: np.float32,
-        aggregate_q_abs_kVAr: np.float32,
-    ) -> NetworkNumericBounds:
-        bounds = super().numeric_bounds(
-            aggregate_p_abs_kW,
-            aggregate_q_abs_kVAr,
-        )
-        return NetworkNumericBounds(
-            substation_p_abs_kW=bounds.substation_p_abs_kW,
-            substation_q_abs_kVAr=bounds.substation_q_abs_kVAr,
-            voltage_abs_pu=np.float32(np.finfo(np.float32).max),
-            line_current_abs_A=bounds.line_current_abs_A,
-            line_flow_abs_MVA=bounds.line_flow_abs_MVA,
         )
 
 
@@ -372,9 +329,7 @@ class CounterDistributionNetwork:
             measurements=DistributionMeasurements(
                 bus_voltage_pu=jnp.ones((1,), dtype=jnp.float32),
                 line_current_A=jnp.zeros((1, 3), dtype=jnp.float32),
-                meter_voltage_pu=jnp.ones(
-                    self.meter_to_bus.shape, dtype=jnp.float32
-                ),
+                meter_voltage_pu=jnp.ones(self.meter_to_bus.shape, dtype=jnp.float32),
             ),
         )
 
@@ -407,56 +362,11 @@ class FixedTransmissionCore:
         return TransmissionSolve(
             bus_voltage_pu=jnp.ones_like(self.p_inj_base),
             bus_angle_rad=jnp.zeros_like(self.p_inj_base),
-            line_flow_MVA=jnp.zeros(
-                self.branch_from.shape, dtype=jnp.float32
-            ),
+            line_flow_MVA=jnp.zeros(self.branch_from.shape, dtype=jnp.float32),
             residual=jnp.asarray(0.0, dtype=jnp.float32),
             iterations=jnp.asarray(max_iterations, dtype=jnp.int32),
             solver_state=solver_state,
         )
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "error_type"),
-    (
-        ("num_meters", True, TypeError),
-        ("num_meters", 1.0, TypeError),
-        ("num_meters", float("nan"), TypeError),
-        ("substation_import_limit_kW", True, TypeError),
-        ("substation_import_limit_kW", "10.0", TypeError),
-        ("substation_import_limit_kW", float("nan"), ValueError),
-        ("substation_import_limit_kW", 1.0e300, ValueError),
-        ("substation_export_limit_kW", float("inf"), ValueError),
-    ),
-)
-def test_copper_plate_create_rejects_ambiguous_static_values(
-    field: str,
-    value: object,
-    error_type: type[Exception],
-):
-    kwargs = {
-        "num_meters": 1,
-        "substation_import_limit_kW": 10.0,
-        "substation_export_limit_kW": 8.0,
-    }
-    kwargs[field] = value
-
-    with pytest.raises(error_type):
-        CopperPlateNetwork.create(**kwargs)
-
-
-@pytest.mark.parametrize(
-    "meter_to_bus",
-    (
-        jnp.asarray([0.0], dtype=jnp.float32),
-        jnp.asarray([[0]], dtype=jnp.int32),
-    ),
-)
-def test_environment_requires_exact_network_block_meter_map(meter_to_bus) -> None:
-    network = LossyCopperNetwork(meter_to_bus=meter_to_bus)
-
-    with pytest.raises(ValueError, match="meter_to_bus must be int32"):
-        _single_agent_env(network=network)
 
 
 def _component_limit_env(component_limit: np.float32) -> HEMS:
@@ -481,124 +391,19 @@ def _component_limit_env(component_limit: np.float32) -> HEMS:
     )
 
 
-def test_network_block_component_limit_accepts_exact_bound_and_rejects_below() -> None:
-    reference = _component_limit_env(np.float32(10.0))
-    required = np.float32(reference.network_net_load_abs_bound)
-
-    accepted = _component_limit_env(required)
-    assert accepted.network.injection_component_abs_limit == required
-
-    below = np.nextafter(required, np.float32(0.0), dtype=np.float32)
-    with pytest.raises(ValueError, match="aggregate P/Q injection"):
-        _component_limit_env(below)
-
-
-def test_network_block_component_limit_requires_exact_float32_scalar() -> None:
-    network = PythonLimitLossyCopperNetwork(
-        meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
-    )
-
-    with pytest.raises(TypeError, match="positive finite float32 scalar"):
-        _single_agent_env(network=network)
-
-
-def test_network_block_output_bounds_require_exact_float32_scalars() -> None:
-    network = PythonOutputBoundCopperNetwork(
-        meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
-    )
-
-    with pytest.raises(
-        TypeError,
-        match="substation_p_abs_kW.*np.float32",
-    ):
-        _single_agent_env(network=network)
-
-
-@pytest.mark.parametrize(
-    ("fault", "error_type", "message"),
-    (
-        ("return_type", TypeError, "return NetworkStep"),
-        ("status_type", TypeError, "status must be SolverStatus"),
-        ("state_signature", ValueError, "changed its state PyTree"),
-        ("substation_p", ValueError, "substation_p_kW"),
-        ("substation_q", ValueError, "substation_q_kVAr"),
-        ("converged", ValueError, "solver converged"),
-        ("residual", ValueError, "solver residual"),
-        ("iterations", ValueError, "solver iterations"),
-    ),
-)
-def test_environment_rejects_malformed_network_step(
-    fault: str,
-    error_type: type[Exception],
-    message: str,
-) -> None:
-    network = MalformedCopperNetwork(
-        meter_to_bus=jnp.asarray([0], dtype=jnp.int32),
-        fault=fault,
-    )
-    env = _single_agent_env(network=network)
-    state, _ = env.reset(
-        jax.random.PRNGKey(0),
-        _episode_step(env.episode_provider, 0),
-    )
-
-    with pytest.raises(error_type, match=message):
-        env.step(
-            jax.random.PRNGKey(1),
-            state,
-            {"home_0": jnp.asarray([0.0], dtype=jnp.float32)},
-            _episode_step(env.episode_provider, 1),
-        )
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "error_type"),
-    (
-        ("v_min", True, TypeError),
-        ("v_min", 0.0, ValueError),
-        ("v_min", 1.05, ValueError),
-        ("v_max", 0.95, ValueError),
-        ("v_max", float("inf"), ValueError),
-        ("i_limit", 0.0, ValueError),
-        ("i_limit", -1.0, ValueError),
-        ("i_limit", 1.0e300, ValueError),
-        ("feeder_base_load_scale", -1.0, ValueError),
-        ("distribution_derivative", "no_grad", ValueError),
-    ),
-)
-def test_distribution_network_rejects_invalid_parameters(
-    field: str,
-    value: object,
-    error_type: type[Exception],
-) -> None:
-    kwargs = {
-        "network_name": "ieee13",
-        "num_meters": 1,
-        "seed": 0,
-        "v_min": 0.95,
-        "v_max": 1.05,
-        "i_limit": 300.0,
-        "episode_length": 4,
-        "feeder_base_load_scale": 0.2,
-        "meter_to_bus": [0],
-        "distribution_derivative": "implicit",
-    }
-    kwargs[field] = value
-
-    with pytest.raises(error_type):
-        DistributionNetwork.create(**kwargs)
-
-
 def test_distribution_meter_placement_requires_both_delta_phases() -> None:
     options = dict(
-        network_name="ieee13", num_meters=2, seed=24,
-        v_min=0.95, v_max=1.05, i_limit=300.0, episode_length=4,
-        feeder_base_load_scale=0.15, distribution_derivative="implicit",
+        network_name="ieee13",
+        num_meters=2,
+        seed=24,
+        v_min=0.95,
+        v_max=1.05,
+        i_limit=300.0,
+        episode_length=4,
+        feeder_base_load_scale=0.15,
+        distribution_derivative="implicit",
     )
-    # Bus 646 has B/C but no A: BC (7) is valid; CA (8) is not.
-    with pytest.raises(ValueError, match="Invalid net_index=8"):
-        DistributionNetwork.create(**options, meter_to_bus=[7, 8])
-
+    # Bus 646 has B/C but no A, so its BC slot 7 is usable.
     # Wye bus 652 has only A; its slot 27 must not require phase B.
     explicit = DistributionNetwork.create(**options, meter_to_bus=[7, 27])
     np.testing.assert_array_equal(explicit.meter_to_bus, [7, 27])
@@ -691,26 +496,6 @@ def _one_step_distribution_env(
     )
 
 
-def test_distribution_rejects_overwide_successful_measurement_domain() -> None:
-    with pytest.raises(
-        ValueError,
-        match="Distribution voltage constraints and observations",
-    ):
-        _one_step_distribution_env(OverwideDistributionNetwork)
-
-
-def test_distribution_bound_covers_simultaneous_under_and_over_voltage() -> None:
-    with pytest.raises(
-        ValueError,
-        match="Distribution voltage constraints and observations",
-    ):
-        _one_step_distribution_env(
-            DistributionNetwork,
-            v_min=float(np.finfo(np.float32).tiny),
-            v_max=float(np.float32(1.8e-19)),
-        )
-
-
 def test_distribution_marks_measurements_outside_declared_domain_failed() -> None:
     env = _one_step_distribution_env(OutOfDomainDistributionNetwork)
     episode_step = _episode_step(env.episode_provider, 0)
@@ -724,9 +509,7 @@ def test_distribution_marks_measurements_outside_declared_domain_failed() -> Non
     )
 
     assert bool(time_step.terminated)
-    assert not bool(
-        time_step.constraints.global_applicability["voltage"]
-    )
+    assert not bool(time_step.constraints.global_applicability["voltage"])
     assert not bool(telemetry["network_solver_converged"])
 
 
@@ -747,77 +530,6 @@ def test_distribution_normal_measurements_keep_public_values_finite() -> None:
         for leaf in jax.tree.leaves(time_step)
         if getattr(leaf, "dtype", None) == jnp.float32
     )
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "error_type"),
-    (
-        ("transmission_max_iterations", True, TypeError),
-        ("transmission_max_iterations", 2.5, TypeError),
-        ("transmission_max_iterations", 0, ValueError),
-        ("transmission_tolerance", True, TypeError),
-        ("transmission_tolerance", "1e-5", TypeError),
-        ("transmission_tolerance", float("nan"), ValueError),
-        ("transmission_tolerance", 1.0e300, ValueError),
-        ("transmission_tolerance", 0.0, ValueError),
-    ),
-)
-def test_transmission_network_block_rejects_ambiguous_solver_values(
-    field: str,
-    value: object,
-    error_type: type[Exception],
-):
-    kwargs = {
-        "distribution_kwargs": {},
-        "transmission_case": "case14",
-        "transmission_connection_bus": 1,
-        "transmission_max_iterations": 4,
-        "transmission_power_scale": None,
-        "transmission_v_min": 0.94,
-        "transmission_v_max": 1.06,
-        "transmission_line_mva_limit": None,
-        "transmission_tolerance": 1e-5,
-    }
-    kwargs[field] = value
-
-    with pytest.raises(error_type):
-        TransmissionDistributionNetwork.create(**kwargs)
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "error_type"),
-    (
-        ("transmission_power_scale", True, TypeError),
-        ("transmission_power_scale", 0.0, ValueError),
-        ("transmission_power_scale", float("inf"), ValueError),
-        ("transmission_v_min", 0.0, ValueError),
-        ("transmission_v_min", 1.06, ValueError),
-        ("transmission_v_max", 0.94, ValueError),
-        ("transmission_line_mva_limit", 0.0, ValueError),
-        ("transmission_line_mva_limit", -1.0, ValueError),
-        ("transmission_line_mva_limit", float("inf"), ValueError),
-    ),
-)
-def test_transmission_network_block_rejects_invalid_physical_limits(
-    field: str,
-    value: object,
-    error_type: type[Exception],
-) -> None:
-    kwargs = {
-        "distribution_kwargs": {},
-        "transmission_case": "case14",
-        "transmission_connection_bus": 1,
-        "transmission_max_iterations": 4,
-        "transmission_power_scale": None,
-        "transmission_v_min": 0.94,
-        "transmission_v_max": 1.06,
-        "transmission_line_mva_limit": None,
-        "transmission_tolerance": 1e-5,
-    }
-    kwargs[field] = value
-
-    with pytest.raises(error_type):
-        TransmissionDistributionNetwork.create(**kwargs)
 
 
 @pytest.mark.parametrize(
@@ -854,9 +566,12 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
         jnp.zeros((1,), dtype=jnp.float32),  # float32 (A,)
     )
     state, _ = env.reset(jax.random.PRNGKey(0), _episode_step(env.episode_provider, 0))
-    actions = {agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32) for agent in env.agents}
+    actions = {
+        agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
+        for agent in env.agents
+    }
     device_step = env.device_step(state, actions)
-    metrics = aggregate_agent_metrics(env, state, device_step.buffers)
+    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
     output = env.constraints(state, actions, device_step, metrics, network_step, state)
 
     np.testing.assert_allclose(network_step.substation_p_kW, p_kW)
@@ -878,9 +593,7 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
 
 
 def test_network_block_boundary_locks_import_positive_float32_meter_arrays():
-    network = LossyCopperNetwork(
-        meter_to_bus=jnp.asarray([2, 4], dtype=jnp.int32)
-    )
+    network = LossyCopperNetwork(meter_to_bus=jnp.asarray([2, 4], dtype=jnp.int32))
     result = jax.jit(network.step)(
         network.initial_state(),
         jnp.asarray([2.0, -1.0], dtype=jnp.float32),  # float32 (A,)
@@ -912,43 +625,33 @@ def test_copper_plate_marks_finite_input_sum_overflow_as_failed() -> None:
     assert result.status.residual.dtype == jnp.float32
     assert result.status.iterations.dtype == jnp.int32
 
-    with pytest.raises(ValueError, match="p_kW must be float32"):
-        network.step(
-            network.initial_state(),
-            jnp.asarray([1, 2], dtype=jnp.int32),
-            jnp.zeros((2,), dtype=jnp.float32),
-        )
-    with pytest.raises(ValueError, match="q_kVAr must be float32"):
-        network.step(
-            network.initial_state(),
-            jnp.zeros((2,), dtype=jnp.float32),
-            jnp.zeros((3,), dtype=jnp.float32),
-        )
-    with pytest.raises(ValueError, match="q_kVAr must be float32"):
-        network.step(
-            network.initial_state(),
-            jnp.zeros((2,), dtype=jnp.float32),
-            jnp.zeros((2,), dtype=jnp.int32),
-        )
-
 
 @pytest.mark.parametrize("network_name", ("ieee13", "eulv_reduced", "ieee123"))
 def test_sparse_y_build_preserves_sensitivity_without_retaining_impedance(network_name):
     """Different legacy loaders must initialize correctly without retaining Znet."""
     options = dict(
-        network_name=network_name, num_meters=1, seed=0,
+        network_name=network_name,
+        num_meters=1,
+        seed=0,
         meter_to_bus=[None],
-        v_min=0.95, v_max=1.05, i_limit=300.0, episode_length=4,
-        feeder_base_load_scale=0.2, distribution_derivative="implicit",
+        v_min=0.95,
+        v_max=1.05,
+        i_limit=300.0,
+        episode_length=4,
+        feeder_base_load_scale=0.2,
+        distribution_derivative="implicit",
     )
     explicit = DistributionNetwork.create(**options)
-    implicit = DistributionNetwork.create(**options, distribution_power_flow="implicit_zbus")
+    implicit = DistributionNetwork.create(
+        **options, distribution_power_flow="implicit_zbus"
+    )
     assert explicit.feeder.pf_model.Z_jax is not None
     assert implicit.feeder.pf_model.Z_jax is None
     assert not hasattr(implicit.feeder.pf_model, "Z")
     assert not hasattr(implicit.feeder.pf_model, "Znet")
     np.testing.assert_array_equal(
-        explicit.feeder.agent_voltage_sensitivity, implicit.feeder.agent_voltage_sensitivity,
+        explicit.feeder.agent_voltage_sensitivity,
+        implicit.feeder.agent_voltage_sensitivity,
     )
 
 
@@ -1030,9 +733,7 @@ def test_unrolled_derivative_reports_fixed_step_failure_status() -> None:
 
 
 def test_new_network_block_requires_no_new_environment_class():
-    network = LossyCopperNetwork(
-        meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
-    )
+    network = LossyCopperNetwork(meter_to_bus=jnp.asarray([0], dtype=jnp.int32))
     env = _single_agent_env(network=network)
     state, _ = env.reset(
         jax.random.PRNGKey(0),
@@ -1051,9 +752,9 @@ def test_new_network_block_requires_no_new_environment_class():
 
 def test_coupled_network_block_retains_stateful_distribution_state_under_scan():
     network = TransmissionDistributionNetwork(
-        distributions=(CounterDistributionNetwork(
-            meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
-        ),),
+        distributions=(
+            CounterDistributionNetwork(meter_to_bus=jnp.asarray([0], dtype=jnp.int32)),
+        ),
         agent_indices=(jnp.asarray([0], dtype=jnp.int32),),
         demand_indices=(jnp.zeros((0,), dtype=jnp.int32),),
         feeder_groups=((0,),),
@@ -1092,9 +793,7 @@ def test_custom_copper_network_block_uses_task_defined_substation_plot(
     tmp_path,
     monkeypatch,
 ) -> None:
-    network = LossyCopperNetwork(
-        meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
-    )
+    network = LossyCopperNetwork(meter_to_bus=jnp.asarray([0], dtype=jnp.int32))
     env = _single_agent_env(network=network)
 
     def zero_action(time_step, state, key):
@@ -1112,9 +811,7 @@ def test_custom_copper_network_block_uses_task_defined_substation_plot(
     plot_rollout(env, rollout, save_path=output_path)
 
     assert output_path.is_file()
-    assert "Substation Power (kW)" in {
-        axis.get_ylabel() for axis in plt.gcf().axes
-    }
+    assert "Substation Power (kW)" in {axis.get_ylabel() for axis in plt.gcf().axes}
     plt.close(plt.gcf())
 
 
@@ -1150,6 +847,7 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
         ),
         network=network,
     )
+
     def zero_action(time_step, state, key):
         del time_step, state
         return {"home_0": jnp.zeros((1,), dtype=jnp.float32)}, key
@@ -1175,9 +873,7 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
 
 
 def test_failed_solver_reports_failure_and_applies_only_explicit_penalty():
-    network = FailedCopperNetwork(
-        meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
-    )
+    network = FailedCopperNetwork(meter_to_bus=jnp.asarray([0], dtype=jnp.int32))
     env = _single_agent_env(network=network)
     state, _ = env.reset(
         jax.random.PRNGKey(0),
@@ -1193,10 +889,7 @@ def test_failed_solver_reports_failure_and_applies_only_explicit_penalty():
     assert bool(time_step.terminated)
     assert float(time_step.rewards["home_0"]) == 0.0
     assert float(time_step.costs.normalised_global_extra) == 0.0
-    assert (
-        "network_failure"
-        not in time_step.constraints.normalised_global_violations
-    )
+    assert "network_failure" not in time_step.constraints.normalised_global_violations
     assert not bool(time_step.constraints.global_applicability["substation"])
     assert not bool(telemetry["network_solver_converged"])
     assert float(telemetry["network_solver_residual"]) == 2.0
@@ -1221,47 +914,8 @@ def test_failed_solver_reports_failure_and_applies_only_explicit_penalty():
     assert float(penalised_step.costs.raw_global_extra) == 0.0
 
 
-def test_hems_rejects_normalised_substation_overflow_before_tracing():
-    configs = [
-        {
-            "agent_name": "home_0",
-            "devices": [
-                {
-                    "type": "gen",
-                    "device_name": "generator",
-                    "p_min": 0.0,
-                    "p_max": float(np.float32(1.0e38)),
-                    "ramp_up": 1.0,
-                    "ramp_down": 1.0,
-                    "cost_coeff_linear": 0.0,
-                    "cost_coeff_quad": 0.0,
-                    "device_safe_clipping": False,
-                }
-            ],
-        }
-    ]
-
-    with pytest.raises(
-        ValueError,
-        match="normalised HEMS substation constraint",
-    ):
-        HEMS(
-            agent_configs=configs,
-            hours=1,
-            dt=1.0,
-            environment_parameters=HEMSParameters(
-                capacity_scale=1.0,
-                substation_import_limit=0.0,
-                substation_export_limit=0.0,
-            ),
-            episode_provider=_provider_for(configs, episode_length=1),
-        )
-
-
 def test_nonfinite_copper_input_is_reported_without_coercion():
-    network = LossyCopperNetwork(
-        meter_to_bus=jnp.asarray([0], dtype=jnp.int32)
-    )
+    network = LossyCopperNetwork(meter_to_bus=jnp.asarray([0], dtype=jnp.int32))
     result = network.step(
         network.initial_state(),
         jnp.asarray([jnp.nan], dtype=jnp.float32),

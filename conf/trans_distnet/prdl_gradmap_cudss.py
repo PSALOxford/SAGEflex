@@ -8,7 +8,7 @@ No learned policy is guaranteed feasible; inspect component violations.
 from sageflex.algorithms.gradmap import PRDL_GRADMAP
 from sageflex.envs import TransDistNetEnv
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
-from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
+from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 
 config = dict(
     # Required verified package below data/. The recorded study uses 365 days

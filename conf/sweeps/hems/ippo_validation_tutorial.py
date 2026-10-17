@@ -2,7 +2,7 @@
 
 import os
 
-from sageflex.experiments.sweeps import Grid, SweepSpec
+from sageflex.algorithm_tools.sweeps import Grid, SweepSpec
 
 
 is_ci = os.environ.get("SAGEFLEX_TUTORIAL_MODE", "full") == "ci"
@@ -18,7 +18,6 @@ sweep = SweepSpec(
     # Train two independent seeds together; the third uses its actual batch size.
     num_parallel_seeds=1 if is_ci else 2,
     seed_aggregation="mean",
-    min_successful_seeds=len(training_seeds),
     candidate_count=len(learning_rates),
     sampler_seed=17,
     execution="sequential",

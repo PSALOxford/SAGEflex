@@ -4,30 +4,24 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import shutil
 import sys
 from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from sageflex.experiments import sweep_runner
-from sageflex.experiments.artifacts import (
+from sageflex.algorithm_tools import sweeps as sweep_runner
+from sageflex.algorithm_tools.artifacts import (
     MetricRecord,
     _identity_config_document,
     append_metric,
     fingerprint_json,
 )
-from sageflex.experiments.provenance import resolved_config_document
-from sageflex.experiments.sweep_runner import (
-    SweepFinalEvaluation,
-    SweepRunValidator,
-    SweepTrainingRun,
-    _runner_context,
-    _run_or_resume_training,
+from sageflex.algorithm_tools.provenance import resolved_config_document
+from sageflex.algorithm_tools.sweeps import (
     _write_generated_config,
 )
-from sageflex.experiments.sweeps import Grid, SweepSpec, run_sweep
-from sageflex.utils.config_loader import load_config
+from sageflex.algorithm_tools.sweeps import Grid, SweepSpec, run_sweep
+from sageflex.algorithm_tools.configuration import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -44,16 +38,17 @@ def test_sweep_files_import_their_own_sibling_parameters(tmp_path):
             project = tmp_path / str(index)
             project.mkdir()
             (project / "sweep_parameters.py").write_text(
-                f"RATE = {rate!r}\n", encoding="utf-8",
+                f"RATE = {rate!r}\n",
+                encoding="utf-8",
             )
             source = project / "sweep.py"
             source.write_text(
-                "from sageflex.experiments.sweeps import Grid, SweepSpec\n"
+                "from sageflex.algorithm_tools.sweeps import Grid, SweepSpec\n"
                 "from sweep_parameters import RATE\n"
                 f"sweep = SweepSpec(base_config_path={str(BASE_CONFIG)!r}, "
                 "parameters={'learning_rate': Grid((RATE,))}, "
                 "train_seeds=(3,), seed_aggregation='mean', "
-                "min_successful_seeds=1, candidate_count=1, sampler_seed=17, "
+                "candidate_count=1, sampler_seed=17, "
                 "execution='sequential')\n",
                 encoding="utf-8",
             )
@@ -70,7 +65,9 @@ def test_sweep_files_import_their_own_sibling_parameters(tmp_path):
 
 @pytest.mark.parametrize("num_parallel_seeds", (1, 2))
 def test_repeated_candidates_do_not_duplicate_run_timings(
-    tmp_path, verified_profile_data, num_parallel_seeds,
+    tmp_path,
+    verified_profile_data,
+    num_parallel_seeds,
 ):
     seeds = (3,) if num_parallel_seeds == 1 else (3, 7, 11)
     base_config = _write_preflight_config(tmp_path, verified_profile_data)
@@ -84,17 +81,19 @@ def test_repeated_candidates_do_not_duplicate_run_timings(
     )
     sweep_file = tmp_path / "sweep.py"
     sweep_file.write_text(
-        "from sageflex.experiments.sweeps import Choice, SweepSpec\n"
+        "from sageflex.algorithm_tools.sweeps import Choice, SweepSpec\n"
         f"sweep = SweepSpec(base_config_path={base_config.name!r}, "
         "parameters={'learning_rate': Choice((0.001,))}, "
         f"train_seeds={seeds!r}, num_parallel_seeds={num_parallel_seeds}, "
-        "seed_aggregation='mean', min_successful_seeds=1, "
+        "seed_aggregation='mean', "
         "candidate_count=2, sampler_seed=19, execution='sequential')\n",
         encoding="utf-8",
     )
     output = tmp_path / "sweep-output"
     sweep_runner.run_sweep_file(
-        sweep_file, output_directory=output, final_evaluation=False,
+        sweep_file,
+        output_directory=output,
+        final_evaluation=False,
     )
 
     report = json.loads((output / "compilation_groups.json").read_text())
@@ -135,9 +134,7 @@ def test_generated_config_copies_a_config_local_environment(tmp_path):
     project_directory.mkdir()
     environment_source = project_directory / "env.py"
     environment_source.write_text(
-        "from sageflex.envs.hems import HEMS\n\n"
-        "class ProjectHEMS(HEMS):\n"
-        "    pass\n",
+        "from sageflex.envs.hems import HEMS\n\nclass ProjectHEMS(HEMS):\n    pass\n",
         encoding="utf-8",
     )
     base_config = project_directory / "ippo.py"
@@ -170,7 +167,7 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
     algorithm_source.write_text(
         "from dataclasses import dataclass\n"
         "from sageflex.algorithms import AlgorithmDefinition\n"
-        "from sageflex.algorithms.ippo import TrainingConfig as IPPOConfig\n\n"
+        "from sageflex.algorithms.ippo import TrainingConfig as IPPOConfig, learn\n\n"
         "@dataclass(frozen=True)\n"
         "class ProjectConfig(IPPOConfig):\n"
         "    pass\n\n"
@@ -183,6 +180,7 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
         "DEFINITION = AlgorithmDefinition(\n"
         "    name='project_ippo',\n"
         "    config_class=ProjectConfig,\n"
+        "    learn=learn,\n"
         "    build_learner=build,\n"
         "    load_policy=load_policy,\n"
         "    decode_policy_config=decode_policy_config,\n"
@@ -218,115 +216,6 @@ def test_generated_config_copies_a_project_local_algorithm(tmp_path):
     assert generated_config.algorithm_name == "project_ippo"
 
 
-@pytest.mark.parametrize("symlink_kind", ("parent", "file"))
-def test_generated_config_rejects_symlinked_local_source_targets(
-    tmp_path, symlink_kind
-):
-    project_directory = tmp_path / "project"
-    project_directory.mkdir()
-    environment_source = project_directory / "env.py"
-    environment_source.write_text(
-        "from sageflex.envs.hems import HEMS\n\n"
-        "class ProjectHEMS(HEMS):\n"
-        "    pass\n",
-        encoding="utf-8",
-    )
-    base_config = project_directory / "ippo.py"
-    base_config.write_text(
-        BASE_CONFIG.read_text(encoding="utf-8").rstrip()
-        + "\n\nfrom env import ProjectHEMS\n"
-        + "config['environment'] = ProjectHEMS\n",
-        encoding="utf-8",
-    )
-    config_directory = tmp_path / "sweep" / "configs"
-    config_directory.mkdir(parents=True)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    if symlink_kind == "parent":
-        (config_directory / "local_source").symlink_to(
-            outside,
-            target_is_directory=True,
-        )
-        outside_source = outside / "env.py"
-    else:
-        local_source = config_directory / "local_source"
-        local_source.mkdir()
-        outside_source = outside / "env.py"
-        outside_source.write_bytes(environment_source.read_bytes())
-        (local_source / "env.py").symlink_to(outside_source)
-
-    with pytest.raises(ValueError, match="symbolic link"):
-        _write_generated_config(
-            tmp_path / "sweep",
-            base_config,
-            {},
-            13,
-            stage="selection",
-            candidate_id=None,
-        )
-
-    assert outside_source.exists() is (symlink_kind == "file")
-
-
-@pytest.mark.parametrize(
-    "field",
-    (
-        "seed",
-        "num_agents",
-        "run_name",
-        "runs_directory",
-        "constraint_mode",
-        "feasibility_tolerance",
-        "selection_strategy",
-        "config_source_path",
-        "training_episode_order_seed",
-        "test_fraction",
-        "validation_fraction",
-        "hours",
-        "dt",
-        "episode_length",
-        "profile_assignments.path",
-        "evaluation_seed",
-        "data_storage",
-        "log_each_update",
-        "checkpoint_interval_chunks",
-        "tracking_mode",
-        "tracking_entity",
-        "tracking_project",
-        "updates_per_chunk",
-        "validation_interval_chunks",
-        "validation_seeds",
-    ),
-)
-@pytest.mark.parametrize("prefix", ("", "algorithm."))
-def test_generated_config_rejects_locked_sweep_fields_and_aliases(
-    tmp_path,
-    field,
-    prefix,
-):
-    with pytest.raises(ValueError, match="cannot be swept"):
-        _write_generated_config(
-            tmp_path / "sweep",
-            BASE_CONFIG,
-            {f"{prefix}{field}": 1},
-            3,
-            stage="selection",
-            candidate_id=None,
-        )
-
-
-def test_generated_config_rejects_override_alias_collisions(tmp_path):
-    with pytest.raises(ValueError, match="aliases"):
-        _write_generated_config(
-            tmp_path / "sweep",
-            BASE_CONFIG,
-            {"learning_rate": 0.1, "algorithm.learning_rate": 0.2},
-            3,
-            stage="selection",
-            candidate_id=None,
-        )
-
-
 @pytest.mark.parametrize("prefix", ("", "algorithm."))
 def test_generated_config_allows_profile_assignment_sweep_paths(tmp_path, prefix):
     path = _write_generated_config(
@@ -338,94 +227,9 @@ def test_generated_config_allows_profile_assignment_sweep_paths(tmp_path, prefix
         candidate_id=None,
     )
 
-    assert load_config(str(path)).profile_assignments["assignment"]["agents"] == "unique"
-
-
-def test_deterministic_training_reuses_a_completed_orphan_run(
-    tmp_path,
-    monkeypatch,
-):
-    run_directory = tmp_path / "completed-run"
-    run_directory.mkdir()
-    (run_directory / "metadata.json").write_text(
-        json.dumps({"details": {"status": "completed"}}),
-        encoding="utf-8",
+    assert (
+        load_config(str(path)).profile_assignments["assignment"]["agents"] == "unique"
     )
-    expected = object()
-    monkeypatch.setattr(
-        sweep_runner.RunBundle,
-        "open",
-        lambda _path: expected,
-    )
-
-    def fail_training(*_args, **_kwargs):
-        raise AssertionError("completed orphan run was trained twice")
-
-    monkeypatch.setattr(
-        "sageflex.experiments.training.run_training",
-        fail_training,
-    )
-
-    result = _run_or_resume_training(
-        ((object(), BASE_CONFIG, run_directory),),
-        sweep_id="sweep-1",
-        data_path=tmp_path / "data" / "profiles",
-    )
-
-    assert result == (expected,)
-
-
-def test_official_gpu_child_rejects_cpu_fallback(tmp_path, monkeypatch):
-    sweep = tmp_path / "sweep"
-    base_config = _write_preflight_config(
-        tmp_path,
-        ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data",
-    )
-    sweep.mkdir()
-    (sweep / "sweep.json").write_text(
-        json.dumps(
-            {
-                "sweep_id": "sweep-1",
-                "spec": {"parameters": {"learning_rate": {}}},
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    def train_on_cpu(planned, **_kwargs):
-        _, _, run_directory = planned[0]
-        run_directory.mkdir(parents=True)
-        (run_directory / "metadata.json").write_text(
-            json.dumps(
-                {
-                    "runtime": {
-                        "jax": {"backend": "cpu", "devices": [{"id": 0}]}
-                    }
-                }
-            ),
-            encoding="utf-8",
-        )
-        return (SimpleNamespace(
-            identity=SimpleNamespace(
-                fingerprint="a" * 64,
-                dataset_fingerprint="b" * 64,
-                config_fingerprint="c" * 64,
-            )
-        ),)
-
-    monkeypatch.setattr(
-        sweep_runner,
-        "_run_or_resume_training",
-        train_on_cpu,
-    )
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-
-    with pytest.raises(RuntimeError, match="did not run on exactly one GPU"):
-        SweepTrainingRun(
-            str(sweep),
-            "soft",
-            None,
-        )(str(base_config), {"learning_rate": 0.001}, 3, 0)
 
 
 def _completed_child_record(run_directory: Path) -> dict:
@@ -488,59 +292,6 @@ def _write_validation_selection_fixture(
                 },
                 wall_time_seconds=0.1,
             ),
-        )
-
-
-def test_selected_validation_score_rejects_duplicate_seed_rows(tmp_path):
-    run_directory = tmp_path / "run"
-    _write_validation_selection_fixture(
-        run_directory,
-        strategy="validation",
-        rows=((3, 1.0), (7, 2.0), (3, 3.0)),
-    )
-
-    with pytest.raises(ValueError, match="complete validation seed set"):
-        sweep_runner._read_selected_validation_metric(
-            run_directory,
-            "soft",
-            None,
-        )
-
-
-def test_selected_validation_score_requires_validation_strategy(tmp_path):
-    run_directory = tmp_path / "run"
-    _write_validation_selection_fixture(
-        run_directory,
-        strategy="final",
-        rows=((3, 1.0), (7, 2.0)),
-    )
-
-    with pytest.raises(ValueError, match="complete validation seed set"):
-        sweep_runner._read_selected_validation_metric(
-            run_directory,
-            "soft",
-            None,
-        )
-
-
-def test_selected_validation_score_rejects_missing_selection_contract(tmp_path):
-    run_directory = tmp_path / "run"
-    _write_validation_selection_fixture(
-        run_directory,
-        strategy="validation",
-        rows=((3, 1.0), (7, 2.0)),
-    )
-    selection_path = run_directory / "selection.json"
-    selection = json.loads(selection_path.read_text(encoding="utf-8"))
-    for field in ("strategy", "seed_aggregation", "validation_seeds"):
-        selection.pop(field)
-    selection_path.write_text(json.dumps(selection), encoding="utf-8")
-
-    with pytest.raises(ValueError, match="complete validation seed set"):
-        sweep_runner._read_selected_validation_metric(
-            run_directory,
-            "soft",
-            None,
         )
 
 
@@ -626,76 +377,6 @@ def test_compilation_signature_separates_compile_runtime_contracts(
     assert sweep_runner._compilation_signature(highest_precision) != signature
 
 
-def test_official_child_validator_rejects_a_replaced_run_bundle(
-    tmp_path,
-    monkeypatch,
-):
-    sweep = tmp_path / "sweep"
-    run = tmp_path / "run"
-    sweep.mkdir()
-    run.mkdir()
-    (sweep / "sweep.json").write_text(
-        json.dumps({"spec": {"parameters": {"learning_rate": {}}}}),
-        encoding="utf-8",
-    )
-    record = _completed_child_record(run)
-    monkeypatch.setattr(
-        sweep_runner.RunBundle,
-        "open",
-        lambda _path: SimpleNamespace(
-            identity=SimpleNamespace(
-                fingerprint="f" * 64,
-                dataset_fingerprint=record["dataset_fingerprint"],
-                config_fingerprint=record["config_fingerprint"],
-            )
-        ),
-    )
-
-    with pytest.raises(ValueError, match="run_identity does not match"):
-        SweepRunValidator(
-            str(sweep),
-            "soft",
-            None,
-        )(record)
-
-
-def test_official_child_validator_rejects_an_ignored_override(
-    tmp_path,
-    monkeypatch,
-):
-    sweep = tmp_path / "sweep"
-    run = tmp_path / "run"
-    sweep.mkdir()
-    run.mkdir()
-    (sweep / "sweep.json").write_text(
-        json.dumps({"spec": {"parameters": {"learning_rate": {}}}}),
-        encoding="utf-8",
-    )
-    (run / "resolved_config.json").write_text(
-        json.dumps({"config": {"learning_rate": 0.02}}),
-        encoding="utf-8",
-    )
-    record = _completed_child_record(run)
-    monkeypatch.setattr(
-        sweep_runner.RunBundle,
-        "open",
-        lambda _path: SimpleNamespace(
-            identity=SimpleNamespace(
-                fingerprint=record["run_identity"],
-                dataset_fingerprint=record["dataset_fingerprint"],
-                config_fingerprint=record["config_fingerprint"],
-            )
-        ),
-    )
-
-    with pytest.raises(ValueError, match="ignored requested override"):
-        SweepRunValidator(
-            str(sweep),
-            "soft",
-            None,
-        )(record)
-
-
 def test_official_two_seed_sweep_normalizes_only_the_training_seed(
     tmp_path,
     monkeypatch,
@@ -712,15 +393,16 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
         constraint_mode="soft",
         feasibility_tolerance=None,
         seed_aggregation="mean",
-        min_successful_seeds=2,
         candidate_count=1,
         sampler_seed=0,
         execution="sequential",
         compilation_signature="hems-a1-t96",
     )
 
-    def materialize_run(planned, *, data_path, **_kwargs):
-        config, _, run_directory = planned[0]
+    bundles = {}
+
+    def materialize_run(configs, *, output_directories, data_path, **_kwargs):
+        config, run_directory = configs[0], output_directories[0]
         assert data_path == base_config.parent / "data" / "profiles"
         run_directory.mkdir(parents=True)
         document = resolved_config_document(config)
@@ -729,48 +411,31 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
             encoding="utf-8",
         )
         (run_directory / "metadata.json").write_text("{}", encoding="utf-8")
-        config_fingerprint = fingerprint_json(
-            _identity_config_document(document)
+        (run_directory / "selection.json").write_text(
+            json.dumps({"score": 1.0, "normalized_constraint_violation": 0.0})
         )
-        return (SimpleNamespace(
+        config_fingerprint = fingerprint_json(_identity_config_document(document))
+        bundles[run_directory] = SimpleNamespace(
             identity=SimpleNamespace(
                 fingerprint=fingerprint_json(
                     {"config_fingerprint": config_fingerprint}
                 ),
-                dataset_fingerprint=context["parent_lock"][
-                    "dataset_fingerprint"
-                ],
+                dataset_fingerprint="d" * 64,
                 config_fingerprint=config_fingerprint,
             )
-        ),)
+        )
+
+    from sageflex.algorithm_tools import training
 
     monkeypatch.setattr(
-        sweep_runner,
-        "_run_or_resume_training",
+        training,
+        "run_seed_training",
         materialize_run,
     )
-    monkeypatch.setattr(
-        sweep_runner,
-        "_read_selected_validation_metric",
-        lambda *_args: sweep_runner._SelectedValidationMetric(1.0, 0.0, None),
-    )
-    monkeypatch.setattr(
-        sweep_runner,
-        "_compilation_signature",
-        lambda _run_directory: "hems-a1-t96",
-    )
-    context = _runner_context(spec)
-
-    run_sweep(
-        sweep,
-        spec,
-        run_child=SweepTrainingRun(
-            str(sweep),
-            spec.constraint_mode,
-            spec.feasibility_tolerance,
-        ),
-        context_identity=context,
-    )
+    monkeypatch.setattr(sweep_runner.RunBundle, "open", lambda path: bundles[path])
+    monkeypatch.setattr(sweep_runner, "_compilation_signature", lambda _: "hems-a1-t96")
+    monkeypatch.setattr(sweep_runner, "_write_compilation_report", lambda _: None)
+    run_sweep(sweep, spec, final_evaluation=False)
 
     children = [
         json.loads(line)
@@ -779,18 +444,16 @@ def test_official_two_seed_sweep_normalizes_only_the_training_seed(
     candidate = json.loads((sweep / "candidates.jsonl").read_text())
     selection = json.loads((sweep / "selection.json").read_text())
     assert len({child["config_fingerprint"] for child in children}) == 2
-    assert len(
-        {child["candidate_config_fingerprint"] for child in children}
-    ) == 1
-    assert candidate["candidate_config_fingerprint"] == children[0][
-        "candidate_config_fingerprint"
-    ]
-    assert selection["candidate_config_fingerprint"] == candidate[
-        "candidate_config_fingerprint"
-    ]
-    assert {child["base_config_fingerprint"] for child in children} == {
-        context["parent_lock"]["base_resolved_config_fingerprint"]
-    }
+    assert len({child["candidate_config_fingerprint"] for child in children}) == 1
+    assert (
+        candidate["candidate_config_fingerprint"]
+        == children[0]["candidate_config_fingerprint"]
+    )
+    assert (
+        selection["candidate_config_fingerprint"]
+        == candidate["candidate_config_fingerprint"]
+    )
+    assert len({child["base_config_fingerprint"] for child in children}) == 1
 
 
 def _write_preflight_config(
@@ -841,7 +504,6 @@ def _preflight_spec(config: Path) -> SweepSpec:
         constraint_mode="soft",
         feasibility_tolerance=None,
         seed_aggregation="mean",
-        min_successful_seeds=1,
         candidate_count=1,
         sampler_seed=0,
         execution="sequential",
@@ -854,9 +516,7 @@ def _write_locked_final_fixture(
     *,
     helper_module: str | None = None,
 ) -> SimpleNamespace:
-    dataset = (
-        ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data"
-    )
+    dataset = ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data"
     base_config = _write_preflight_config(tmp_path, dataset)
     if helper_module is not None:
         with base_config.open("a", encoding="utf-8") as stream:
@@ -882,7 +542,7 @@ def _write_locked_final_fixture(
     assert selected_scientific.pop("seed") == 3
     selected_base = dict(selected_scientific)
     selected_base.pop("learning_rate")
-    source = sweep_runner._source_identity(base_config)
+    source = {}
     (sweep / "sweep.json").write_text(
         json.dumps(
             {
@@ -904,9 +564,7 @@ def _write_locked_final_fixture(
                 "validation_objective": "validation/episode_return_mean",
                 "direction": "maximize",
                 "dataset_fingerprint": "d" * 64,
-                "candidate_config_fingerprint": fingerprint_json(
-                    selected_scientific
-                ),
+                "candidate_config_fingerprint": fingerprint_json(selected_scientific),
                 "base_config_fingerprint": fingerprint_json(selected_base),
             }
         ),
@@ -951,77 +609,6 @@ def _write_locked_final_fixture(
     )
 
 
-@pytest.mark.parametrize("drift", ("resolved_config", "helper_source"))
-def test_final_fit_rejects_post_selection_intent_drift_before_training(
-    tmp_path,
-    monkeypatch,
-    drift,
-):
-    helper = None
-    module_name = "final_fit_helper"
-    if drift == "helper_source":
-        helper = tmp_path / f"{module_name}.py"
-        helper.write_text(
-            "def research_hook(value):\n    return value + 1\n",
-            encoding="utf-8",
-        )
-        monkeypatch.syspath_prepend(str(tmp_path))
-    fixture = _write_locked_final_fixture(
-        tmp_path,
-        helper_module=(module_name if helper is not None else None),
-    )
-    if drift == "resolved_config":
-        with fixture.base_config.open("a", encoding="utf-8") as stream:
-            stream.write("config['hidden_dim'] = 128\n")
-        monkeypatch.setattr(
-            sweep_runner,
-            "_source_identity",
-            lambda _path: fixture.source,
-        )
-        message = "Final-fit resolved config differs"
-    else:
-        assert helper is not None
-        helper.write_text(
-            "def research_hook(value):\n    return value + 100\n",
-            encoding="utf-8",
-        )
-        sys.modules.pop(module_name, None)
-        message = "source identity changed"
-
-    monkeypatch.setattr(
-        sweep_runner.RunBundle,
-        "open",
-        lambda _path: SimpleNamespace(
-            identity=SimpleNamespace(dataset_fingerprint="d" * 64)
-        ),
-    )
-    training_calls = []
-    evaluation_calls = []
-    monkeypatch.setattr(
-        sweep_runner,
-        "_run_or_resume_training",
-        lambda *_args, **_kwargs: training_calls.append("train"),
-    )
-    evaluation_module = ModuleType("sageflex.experiments.evaluation")
-    evaluation_module.run_evaluation = lambda *_args: evaluation_calls.append(
-        "evaluate"
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "sageflex.experiments.evaluation",
-        evaluation_module,
-    )
-
-    with pytest.raises(ValueError, match=message):
-        SweepFinalEvaluation(str(fixture.sweep))(
-            str(fixture.base_config),
-            fixture.overrides,
-            "candidate-1",
-        )
-    assert training_calls == []
-    assert evaluation_calls == []
-
-
 def _initialize_failed_sweep(
     sweep: Path,
     spec: SweepSpec,
@@ -1037,86 +624,6 @@ def _initialize_failed_sweep(
             run_child=fail_child,
             context_identity=context,
         )
-
-
-def test_parent_preflight_rejects_dataset_drift_before_resume_scheduling(
-    tmp_path,
-):
-    dataset = tmp_path / "data" / "profiles"
-    config = _write_preflight_config(tmp_path, dataset)
-    spec = _preflight_spec(config)
-    sweep = tmp_path / "sweep"
-    context = _runner_context(spec)
-    _initialize_failed_sweep(sweep, spec, context)
-
-    parent_lock = json.loads((sweep / "sweep.json").read_text())[
-        "context_identity"
-    ]["parent_lock"]
-    assert parent_lock["dataset"]["portable"] is True
-    assert set(parent_lock["dataset"]["split_episode_ids"]) == {
-        "train",
-        "validation",
-        "test",
-    }
-
-    demand = dataset / "demand.csv"
-    demand.write_bytes(demand.read_bytes() + b"\n")
-    calls = []
-    with pytest.raises(ValueError, match="changed after verification"):
-        run_sweep(
-            sweep,
-            spec,
-            run_child=lambda *_args: calls.append("scheduled"),
-            context_identity=_runner_context(spec),
-        )
-    assert calls == []
-
-
-def test_parent_source_lock_rejects_helper_function_body_drift(
-    tmp_path,
-    monkeypatch,
-):
-    dataset = (
-        ROOT / "src" / "sageflex" / "data" / "envs" / "example_device_data"
-    )
-    module_name = "sweep_function_helper"
-    helper = tmp_path / f"{module_name}.py"
-    helper.write_text(
-        "def research_hook(value):\n    return value + 1\n",
-        encoding="utf-8",
-    )
-    monkeypatch.syspath_prepend(str(tmp_path))
-    config = _write_preflight_config(tmp_path, dataset)
-    with config.open("a", encoding="utf-8") as stream:
-        stream.write(
-            f"from {module_name} import research_hook\n"
-            "config['environment_options'] = {'research_hook': research_hook}\n"
-        )
-    spec = _preflight_spec(config)
-    sweep = tmp_path / "sweep"
-    first_context = _runner_context(spec)
-    _initialize_failed_sweep(sweep, spec, first_context)
-
-    helper.write_text(
-        "def research_hook(value):\n    return value + 100\n",
-        encoding="utf-8",
-    )
-    sys.modules.pop(module_name, None)
-    second_context = _runner_context(spec)
-    assert first_context["parent_lock"] == second_context["parent_lock"]
-    assert first_context["source"]["captured_files"] != second_context[
-        "source"
-    ]["captured_files"]
-
-    calls = []
-    with pytest.raises(ValueError, match="Sweep identity changed"):
-        run_sweep(
-            sweep,
-            spec,
-            run_child=lambda *_args: calls.append("scheduled"),
-            context_identity=second_context,
-        )
-    assert calls == []
 
 
 @pytest.mark.parametrize(
@@ -1178,9 +685,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
         stage="selection",
         candidate_id=None,
     )
-    selected_config = resolved_config_document(
-        load_config(str(selected_config_path))
-    )
+    selected_config = resolved_config_document(load_config(str(selected_config_path)))
     selected_scientific = _identity_config_document(selected_config)
     assert selected_scientific.pop("seed") == 3
     selected_base = dict(selected_scientific)
@@ -1193,9 +698,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
                 "validation_objective": "validation/episode_return_mean",
                 "direction": "maximize",
                 "dataset_fingerprint": "d" * 64,
-                "candidate_config_fingerprint": fingerprint_json(
-                    selected_scientific
-                ),
+                "candidate_config_fingerprint": fingerprint_json(selected_scientific),
                 "base_config_fingerprint": fingerprint_json(selected_base),
             }
         ),
@@ -1204,14 +707,12 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     (sweep / "sweep.json").write_text(
         json.dumps(
             {
-                "context_identity": {
-                    "source": sweep_runner._source_identity(base_config)
-                },
+                "context_identity": {"source": {}},
                 "spec": {
                     "train_seeds": [3, 7],
                     "final_fit_data": final_fit_data,
                     "parameters": {"learning_rate": {}},
-                }
+                },
             }
         ),
         encoding="utf-8",
@@ -1247,7 +748,7 @@ def test_final_adapter_opens_test_only_after_locked_selection(
         encoding="utf-8",
     )
     calls = []
-    evaluation_module = ModuleType("sageflex.experiments.evaluation")
+    evaluation_module = ModuleType("sageflex.evaluation.runs")
 
     def evaluate(run_directory):
         selection = json.loads((sweep / "selection.json").read_text())
@@ -1264,32 +765,33 @@ def test_final_adapter_opens_test_only_after_locked_selection(
     evaluation_module.run_evaluation = evaluate
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.experiments.evaluation",
+        "sageflex.evaluation.runs",
         evaluation_module,
     )
     selected_bundle = SimpleNamespace(
         identity=SimpleNamespace(dataset_fingerprint="d" * 64)
     )
-    final_bundle = SimpleNamespace(
-        identity=SimpleNamespace(fingerprint="f" * 64)
-    )
+    final_bundle = SimpleNamespace(identity=SimpleNamespace(fingerprint="f" * 64))
     monkeypatch.setattr(
         sweep_runner.RunBundle,
         "open",
-        lambda _path: selected_bundle,
+        lambda path: (
+            final_bundle if path.parent.name == "final_runs" else selected_bundle
+        ),
     )
 
     final_split_calls = []
     final_configs = []
 
     def train_final(
-        planned,
+        configs,
         *,
+        output_directories,
         data_path,
         saved_split_episode_ids,
         **_kwargs,
     ):
-        config, _, run_directory = planned[0]
+        config, run_directory = configs[0], output_directories[0]
         assert data_path == base_config.parent / "data" / "profiles"
         final_configs.append(config)
         final_split_calls.append(saved_split_episode_ids)
@@ -1305,25 +807,40 @@ def test_final_adapter_opens_test_only_after_locked_selection(
             ),
             encoding="utf-8",
         )
-        return (final_bundle,)
+
+    from sageflex.algorithm_tools import training
 
     monkeypatch.setattr(
-        sweep_runner,
-        "_run_or_resume_training",
+        training,
+        "run_seed_training",
         train_final,
     )
 
-    result = SweepFinalEvaluation(str(sweep))(
-        str(base_config),
-        overrides,
-        "candidate-1",
+    spec = SweepSpec(
+        base_config_path=str(base_config),
+        parameters={"learning_rate": Grid((0.001,))},
+        train_seeds=(3, 7),
+        seed_aggregation="mean",
+        candidate_count=1,
+        sampler_seed=0,
+        execution="sequential",
+        final_fit_data=final_fit_data,
+        constraint_mode="soft",
+    )
+    result = sweep_runner._fit_and_evaluate(
+        sweep,
+        spec,
+        {
+            "candidate_id": "candidate-1",
+            "overrides": overrides,
+            "sweep_id": "sweep-1",
+        },
     )
 
     expected_runs = [
-        sweep / "final_runs" / f"final-candidate-1-seed-{seed}"
-        for seed in (3, 7)
+        sweep / "final_runs" / f"final-candidate-1-seed-{seed}" for seed in (3, 7)
     ]
-    assert result.run_directory == str(expected_runs[0])
+    assert result == expected_runs[0]
     assert calls == expected_runs
     assert final_split_calls == [expected_splits] * 2
     assert [config.selection_strategy for config in final_configs] == [

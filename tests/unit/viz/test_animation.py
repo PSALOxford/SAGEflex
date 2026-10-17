@@ -6,11 +6,10 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-import pytest
 from PIL import Image
 
-from sageflex.viz import AnimationTopology, animate_rollout
-from sageflex.viz.rollouts import RolloutTrace
+from sageflex.viz_tools import AnimationTopology, animate_rollout
+from sageflex.evaluation.rollouts import RolloutTrace
 
 
 def custom_trace():
@@ -48,11 +47,6 @@ def test_custom_environment_animation_without_grid_telemetry(tmp_path):
     plt.close(animation._fig)
 
 
-def test_custom_topology_rejects_negative_node_indices():
-    env, trace = custom_trace()
-    topology = AnimationTopology(np.array([[0., 0.], [1., 1.]]), ((0, 1),), (0, -1), ("a", "b"))
-    with pytest.raises(ValueError, match="Topology indices"):
-        animate_rollout(env, trace, topology=topology, show=False)
 
 
 def test_optional_device_history_uses_fixed_panels_and_physical_aggregates():

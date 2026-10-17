@@ -23,7 +23,7 @@ from sageflex.envs.types import (
 
 @struct.dataclass
 class _HEMSEnvState(EnvState):
-    substation_power: jax.Array  # float32 scalar
+    substation_p_kW: jax.Array  # float32 scalar
 
 
 def _float_scalar(value: float = 0.0) -> jax.Array:
@@ -35,9 +35,9 @@ def _state(num_agents: int = 2, num_devices: int = 3) -> EnvState:
     agent_values = jnp.arange(num_agents, dtype=jnp.float32)
     return EnvState(
         t=jnp.asarray(0, dtype=jnp.int32),
-        soc=device_values,
-        indoor_temp=device_values + 20.0,
-        previous_generator_power=device_values,
+        stored_energy_kWh=device_values,
+        indoor_temperature_degC=device_values + 20.0,
+        previous_generator_power_kW=device_values,
         profile_values=freeze(
             {
                 "agent": {
@@ -55,7 +55,7 @@ def _state(num_agents: int = 2, num_devices: int = 3) -> EnvState:
 
 def _constraints(num_agents: int = 2) -> ConstraintValues:
     agent_float = {
-        "soc": jnp.arange(num_agents, dtype=jnp.float32),
+        "stored_energy_kWh": jnp.arange(num_agents, dtype=jnp.float32),
     }
     global_float = {"substation": _float_scalar(0.25)}
     return ConstraintValues(
@@ -68,7 +68,7 @@ def _constraints(num_agents: int = 2) -> ConstraintValues:
         normalised_global_margins=global_float,
         raw_global_margins=global_float,
         agent_applicability={
-            "soc": jnp.ones((num_agents,), dtype=jnp.bool_),
+            "stored_energy_kWh": jnp.ones((num_agents,), dtype=jnp.bool_),
         },
         global_applicability={"substation": jnp.asarray(True, dtype=jnp.bool_)},
     )
@@ -115,7 +115,11 @@ def test_env_state_is_a_fixed_dtype_pytree() -> None:
 
     assert jax.tree.structure(state) == jax.tree.structure(_state())
     _assert_spec(specs.t, (), np.int32)
-    for field_name in ("soc", "indoor_temp", "previous_generator_power"):
+    for field_name in (
+        "stored_energy_kWh",
+        "indoor_temperature_degC",
+        "previous_generator_power_kW",
+    ):
         _assert_spec(getattr(specs, field_name), (3,), np.float32)
     _assert_spec(specs.profile_values["demand"]["demand"], (3,), np.float32)
     _assert_spec(specs.profile_values["solar"]["solar"], (3,), np.float32)
@@ -140,11 +144,11 @@ def test_env_state_is_a_fixed_dtype_pytree() -> None:
 def test_hems_state_can_append_network_specific_fields() -> None:
     state = _HEMSEnvState(
         **vars(_state()),
-        substation_power=_float_scalar(2.0),
+        substation_p_kW=_float_scalar(2.0),
     )
 
     assert isinstance(state, EnvState)
-    _assert_spec(array_spec(state.substation_power), (), np.float32)
+    _assert_spec(array_spec(state.substation_p_kW), (), np.float32)
 
 
 def test_timestep_has_exact_public_shapes_and_dtypes() -> None:
@@ -174,7 +178,7 @@ def test_timestep_has_exact_public_shapes_and_dtypes() -> None:
         constraints.normalised_agent_margins,
         constraints.raw_agent_margins,
     ):
-        _assert_spec(values["soc"], (2,), np.float32)
+        _assert_spec(values["stored_energy_kWh"], (2,), np.float32)
     for values in (
         constraints.normalised_global_violations,
         constraints.raw_global_violations,
@@ -182,7 +186,7 @@ def test_timestep_has_exact_public_shapes_and_dtypes() -> None:
         constraints.raw_global_margins,
     ):
         _assert_spec(values["substation"], (), np.float32)
-    _assert_spec(constraints.agent_applicability["soc"], (2,), np.bool_)
+    _assert_spec(constraints.agent_applicability["stored_energy_kWh"], (2,), np.bool_)
     _assert_spec(constraints.global_applicability["substation"], (), np.bool_)
 
 
@@ -213,10 +217,11 @@ def test_vmap_batches_one_global_observation_per_environment() -> None:
     assert batched.observations["home_1"].shape == (4, 3)
     assert batched.global_observation.shape == (4, 5)
     assert batched.costs.normalised_agent.shape == (4, 2)
-    assert batched.constraints.normalised_agent_margins["soc"].shape == (4, 2)
-    assert batched.constraints.normalised_global_margins["substation"].shape == (
+    assert batched.constraints.normalised_agent_margins["stored_energy_kWh"].shape == (
         4,
+        2,
     )
+    assert batched.constraints.normalised_global_margins["substation"].shape == (4,)
 
 
 def test_tree_specs_preserves_recursive_container_structure() -> None:

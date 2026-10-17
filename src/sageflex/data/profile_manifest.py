@@ -10,7 +10,6 @@ from typing import Any, TypedDict
 
 from .profile_schema import (
     ProfileRequirement,
-    require_assignment_mode,
     require_non_empty_string,
 )
 
@@ -364,83 +363,19 @@ def parse_profile_config(
     profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
 ) -> tuple[Path, dict[str, str], int]:
-    """Validate the dataset path and readable ownership-based assignments."""
-    config = require_exact_keys(
-        profile_assignments,
-        {"path", "assignment", "assignment_seed"},
-        "config.profile_assignments",
+    """Read the dataset path and each required group's assignment mode."""
+    assignment = profile_assignments["assignment"]
+    assignment_by_group = {}
+    for requirement in profile_requirements:
+        group = requirement.schema.group
+        if requirement.target_kind == "agent":
+            mode = assignment["agents"]
+        else:
+            owner = "devices" if requirement.target_kind == "device" else "network"
+            mode = assignment[owner][group]
+        assignment_by_group[group] = mode
+    return (
+        Path(profile_assignments["path"]),
+        assignment_by_group,
+        profile_assignments["assignment_seed"],
     )
-    configured_path = config["path"]
-    if not isinstance(configured_path, (str, Path)):
-        raise TypeError("config.profile_assignments['path'] must be str or Path.")
-    dataset_root = Path(configured_path)
-    if not dataset_root.is_dir():
-        raise FileNotFoundError(
-            f"config.profile_assignments['path'] must be an existing directory: "
-            f"{dataset_root}"
-        )
-
-    assignment = require_exact_keys(
-        config["assignment"],
-        {"agents", "devices", "network"},
-        "config.profile_assignments['assignment']",
-    )
-    required_by_owner = {
-        "agents": tuple(
-            requirement.schema.group
-            for requirement in profile_requirements
-            if requirement.target_kind == "agent"
-        ),
-        "devices": tuple(
-            requirement.schema.group
-            for requirement in profile_requirements
-            if requirement.target_kind == "device"
-        ),
-        "network": tuple(
-            requirement.schema.group
-            for requirement in profile_requirements
-            if requirement.target_kind == "network"
-        ),
-    }
-    agent_groups = required_by_owner["agents"]
-    if len(agent_groups) != 1:
-        raise ValueError(
-            "Profile requirements must contain exactly one agent group."
-        )
-    assignment_by_group = {
-        agent_groups[0]: require_assignment_mode(
-            assignment["agents"],
-            "config.profile_assignments['assignment']['agents']",
-        )
-    }
-    for owner_key in ("devices", "network"):
-        owner_assignment = assignment[owner_key]
-        if not isinstance(owner_assignment, dict):
-            raise TypeError(
-                f"config.profile_assignments['assignment'][{owner_key!r}] must be a dict."
-            )
-        required_groups = required_by_owner[owner_key]
-        if set(owner_assignment) != set(required_groups):
-            missing = sorted(set(required_groups) - set(owner_assignment))
-            unused = sorted(set(owner_assignment) - set(required_groups))
-            raise ValueError(
-                f"config.profile_assignments['assignment'][{owner_key!r}] must match "
-                f"the configured groups; missing={missing}, unused={unused}."
-            )
-        assignment_by_group.update(
-            {
-                group_name: require_assignment_mode(
-                    mode,
-                    "config.profile_assignments['assignment']"
-                    f"[{owner_key!r}][{group_name!r}]",
-                )
-                for group_name, mode in owner_assignment.items()
-            }
-        )
-
-    assignment_seed = config["assignment_seed"]
-    if type(assignment_seed) is not int or assignment_seed < 0:
-        raise ValueError(
-            "config.profile_assignments['assignment_seed'] must be a non-negative int."
-        )
-    return dataset_root, assignment_by_group, assignment_seed

@@ -27,7 +27,7 @@ from .profile_schema import ProfileRequirement, ProfileSchema
 from .profile_source import _load_profile_csv, validate_manifest_group_schema
 
 if TYPE_CHECKING:
-    from sageflex.tools.data_terminal import DataTerminalUI
+    from sageflex.data.terminal import DataTerminalUI
 
 
 PLAN_FILENAME = "data-plan.json"
@@ -47,16 +47,14 @@ class ProfileDataGroup:
 
 
 def _build_profile_data_groups(config: Any | None = None) -> dict[str, ProfileDataGroup]:
-    from sageflex.envs.device_catalog import AGENT_SPEC, DEVICE_SPECS
-    from sageflex.envs.networks.profiles import (
+    from sageflex.agents.agent import AGENT_SPEC
+    from sageflex.devices import DEVICE_SPECS
+    from sageflex.networks.profiles import (
         DISTRIBUTION_DEMAND_SCHEMA,
         TRANSMISSION_DEMAND_SCHEMA,
         build_network_profile_requirements,
     )
-    from sageflex.envs.tools.construction import (
-        require_environment_class,
-        resolve_environment_profile_specs,
-    )
+
 
     if config is None:
         agent_spec = AGENT_SPEC
@@ -66,11 +64,8 @@ def _build_profile_data_groups(config: Any | None = None) -> dict[str, ProfileDa
             TRANSMISSION_DEMAND_SCHEMA,
         )
     else:
-        environment_class = require_environment_class(config)
-        agent_spec, device_specs = resolve_environment_profile_specs(
-            config,
-            environment_class,
-        )
+        environment_class = config.environment
+        agent_spec, device_specs = (environment_class.agent_spec, environment_class.device_specs)
         network_schemas = tuple(
             requirement.schema
             for requirement in build_network_profile_requirements(
@@ -336,7 +331,7 @@ def verify_data_package(
 ) -> dict[str, Any]:
     """Validate all package groups and optionally write a passed certificate."""
     if terminal_ui is None and print_fn is print:
-        from sageflex.tools.data_terminal import DataTerminalUI
+        from sageflex.data.terminal import DataTerminalUI
 
         terminal_ui = DataTerminalUI.for_current_terminal()
     if terminal_ui is not None:

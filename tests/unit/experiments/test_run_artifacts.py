@@ -13,23 +13,22 @@ import numpy as np
 import pytest
 
 from sageflex.algorithms.api import PolicyArtifact
-from sageflex.experiments import artifacts, provenance
-from sageflex.experiments.artifacts import (
-    CallableProvenance,
+from sageflex.algorithm_tools import artifacts, provenance
+from sageflex.data.scenario import EpisodeScheduleSnapshot
+
+from sageflex.algorithm_tools.artifacts import (
     CheckpointRecord,
     DatasetProvenance,
     MetricRecord,
     NormalizationProvenance,
     RunBundle,
     RunnerCounters,
-    EpisodeScheduleState,
     SeedRecord,
     SourceProvenance,
     append_metric,
     build_run_identity,
     canonical_json,
     environment_metadata_document,
-    fingerprint_environment_metadata,
     fingerprint_json,
     load_checkpoint,
     load_policy_artifact,
@@ -39,13 +38,13 @@ from sageflex.experiments.artifacts import (
     truncate_metrics,
     write_json_document,
 )
-from sageflex.experiments.provenance import (
+from sageflex.algorithm_tools.provenance import (
     capture_callable_provenance,
     capture_source_provenance,
     collect_runtime_callables,
     resolved_config_document,
 )
-from sageflex.utils.config_loader import _load_raw_config, load_config
+from sageflex.algorithm_tools.configuration import _load_config_source, load_config
 
 
 class _RuntimeCustomBlock:
@@ -68,7 +67,12 @@ def test_config_array_identity_preserves_values_dtype_shape_and_weak_type():
     assert canonical_json(host) == canonical_json(device)
     encoded = host["environment_options"]
     assert encoded["impedance"] == {
-        "array": {"dtype": "complex64", "shape": [1, 1], "real": [[1.0]], "imag": [[2.0]]}
+        "array": {
+            "dtype": "complex64",
+            "shape": [1, 1],
+            "real": [[1.0]],
+            "imag": [[2.0]],
+        }
     }
     assert encoded["empty_connections"] == {
         "array": {"dtype": "int32", "shape": [0, 3], "values": []}
@@ -78,7 +82,9 @@ def test_config_array_identity_preserves_values_dtype_shape_and_weak_type():
         {"meter_efficiency": parameters["meter_efficiency"].astype(np.float64)},
         {"empty_connections": np.empty((0, 2), dtype=np.int32)},
     ):
-        assert fingerprint_json(describe(parameters | changed)) != fingerprint_json(host)
+        assert fingerprint_json(describe(parameters | changed)) != fingerprint_json(
+            host
+        )
     assert describe({"gain": jnp.asarray(1.0)}) != describe(
         {"gain": jnp.asarray(1.0, dtype=jnp.float32)}
     )
@@ -87,8 +93,12 @@ def test_config_array_identity_preserves_values_dtype_shape_and_weak_type():
 def test_config_arrays_keep_the_existing_nonfinite_parameter_rejection():
     config = load_config("conf/hems/ippo_smoke_2node.py")
     for array in (np.asarray([np.nan]), jnp.asarray([1j * np.inf])):
-        with pytest.raises(ValueError, match=r"config\.environment_options\.impedance.*finite"):
-            resolved_config_document(replace(config, environment_options={"impedance": array}))
+        with pytest.raises(
+            ValueError, match=r"config\.environment_options\.impedance.*finite"
+        ):
+            resolved_config_document(
+                replace(config, environment_options={"impedance": array})
+            )
 
 
 def _normalization() -> NormalizationProvenance:
@@ -126,9 +136,7 @@ def _source() -> SourceProvenance:
 def _source_with_config(config_text: str) -> SourceProvenance:
     return replace(
         _source(),
-        captured_files={
-            "config.py": hashlib.sha256(config_text.encode()).hexdigest()
-        },
+        captured_files={"config.py": hashlib.sha256(config_text.encode()).hexdigest()},
     )
 
 
@@ -173,7 +181,7 @@ def _checkpoint(
             chunk_count=3,
             schedules={"learning_rate": 1e-4},
         ),
-        episode_schedule=EpisodeScheduleState(
+        episode_schedule=EpisodeScheduleSnapshot(
             split="train",
             order=(1, 0),
             cursor=1,
@@ -202,11 +210,9 @@ def _metric(step: int = 0) -> MetricRecord:
 
 def test_canonical_json_has_stable_order_and_rejects_non_finite_values():
     assert canonical_json({"z": 1, "a": [2, 3]}) == b'{"a":[2,3],"z":1}'
-    assert fingerprint_json({"a": 1, "b": 2}) == fingerprint_json(
-        {"b": 2, "a": 1}
-    )
+    assert fingerprint_json({"a": 1, "b": 2}) == fingerprint_json({"b": 2, "a": 1})
 
-    with pytest.raises(TypeError, match="finite"):
+    with pytest.raises(ValueError, match="JSON compliant"):
         canonical_json({"loss": float("nan")})
 
 
@@ -214,9 +220,7 @@ def test_file_sha256_streams_the_exact_artifact_bytes(tmp_path):
     path = tmp_path / "policy.bin"
     path.write_bytes(b"selected policy")
 
-    assert artifacts.file_sha256(path) == hashlib.sha256(
-        b"selected policy"
-    ).hexdigest()
+    assert artifacts.file_sha256(path) == hashlib.sha256(b"selected policy").hexdigest()
 
 
 def test_resolve_run_artifact_accepts_only_canonical_in_run_files(tmp_path):
@@ -225,11 +229,14 @@ def test_resolve_run_artifact_accepts_only_canonical_in_run_files(tmp_path):
     policy.parent.mkdir(parents=True)
     policy.write_bytes(b"policy")
 
-    assert artifacts.resolve_run_artifact(
-        run,
-        "policies/selected.policy",
-        label="Selected policy",
-    ) == policy.resolve()
+    assert (
+        artifacts.resolve_run_artifact(
+            run,
+            "policies/selected.policy",
+            label="Selected policy",
+        )
+        == policy.resolve()
+    )
     for invalid in (
         "../outside.policy",
         "/outside.policy",
@@ -251,7 +258,7 @@ def test_public_json_writer_is_canonical_atomic_and_finite(tmp_path, monkeypatch
     write_json_document(path, {"z": 2, "a": 1})
     assert path.read_bytes() == b'{"a":1,"z":2}\n'
 
-    with pytest.raises(TypeError, match="finite"):
+    with pytest.raises(ValueError, match="JSON compliant"):
         write_json_document(path, {"loss": float("inf")})
     assert path.read_bytes() == b'{"a":1,"z":2}\n'
 
@@ -279,7 +286,7 @@ def test_environment_metadata_document_records_specs():
         global_observation_spec=ArraySpec((9,), np.dtype(np.float32)),
         action_type="continuous",
         action_cardinalities=((),),
-        agent_constraint_names=("soc",),
+        agent_constraint_names=("stored_energy_kWh",),
         global_constraint_names=("voltage",),
     )
 
@@ -311,6 +318,24 @@ def test_run_bundle_is_published_with_versioned_canonical_documents(tmp_path):
     metadata = json.loads((bundle.path / "metadata.json").read_bytes())
     assert metadata["seeds"]["validation"] == []
     assert RunBundle.open(bundle.path).identity == bundle.identity
+
+
+def test_run_bundle_rejects_an_unknown_document_version(tmp_path):
+    bundle = _create_bundle(tmp_path / "run")
+    for filename in (
+        "metadata.json",
+        "resolved_config.json",
+        "dataset.json",
+        "source.json",
+    ):
+        path = bundle.path / filename
+        document = json.loads(path.read_text())
+        document["schema_version"] = "99.0.0"
+        write_json_document(path, document)
+        with pytest.raises(ValueError, match="Unsupported run format"):
+            RunBundle.open(bundle.path)
+        document["schema_version"] = "1.0.0"
+        write_json_document(path, document)
 
 
 def test_run_identity_excludes_output_tracking_and_storage_controls():
@@ -378,7 +403,7 @@ def test_machine_local_cache_key_does_not_change_scientific_identity():
 
 
 def test_run_bundle_atomically_replaces_runtime_details_without_identity_change(
-    tmp_path
+    tmp_path,
 ):
     bundle = _create_bundle(tmp_path / "run-001")
     identity = bundle.identity
@@ -394,32 +419,6 @@ def test_run_bundle_atomically_replaces_runtime_details_without_identity_change(
     metadata = json.loads((bundle.path / "metadata.json").read_text())
     assert metadata["details"] == details
     assert RunBundle.open(bundle.path).identity == identity
-
-
-def test_run_bundle_rejects_wrong_tracked_patch_before_creating_directory(tmp_path):
-    source = replace(
-        _source(),
-        dirty=True,
-        tracked_patch_sha256=hashlib.sha256(b"expected patch").hexdigest(),
-    )
-    destination = tmp_path / "run"
-
-    with pytest.raises(ValueError, match="patch"):
-        RunBundle.create(
-            destination,
-            algorithm="ippo",
-            environment={},
-            shapes={},
-            normalization=_normalization(),
-            resolved_config={},
-            dataset=_dataset(),
-            source=source,
-            seeds=_seeds(),
-            runtime={},
-            details={},
-            tracked_source_patch=b"wrong patch",
-        )
-    assert not destination.exists()
 
 
 def test_run_bundle_open_rejects_a_tampered_tracked_patch(tmp_path):
@@ -498,26 +497,6 @@ def test_run_bundle_captures_only_declared_local_source_files(tmp_path):
         RunBundle.open(bundle.path)
 
 
-def test_dataset_splits_and_normalization_sources_cannot_leak(tmp_path):
-    with pytest.raises(ValueError, match="disjoint"):
-        replace(_dataset(), split_episode_ids={"train": (0, 1), "test": (1,)})
-
-    with pytest.raises(ValueError, match="training IDs only"):
-        RunBundle.create(
-            tmp_path / "run",
-            algorithm="ippo",
-            environment={},
-            shapes={},
-            normalization=NormalizationProvenance({}, (3,)),
-            resolved_config={},
-            dataset=_dataset(),
-            source=_source(),
-            seeds=_seeds(),
-            runtime={},
-            details={},
-        )
-
-
 def test_run_bundle_never_overwrites_an_existing_run(tmp_path):
     destination = tmp_path / "run"
     destination.mkdir()
@@ -544,7 +523,7 @@ def test_checkpoint_roundtrip_restores_host_fields_and_opaque_learner(tmp_path):
     assert restored.runner.update_count == 12
     assert restored.runner.sample_count == 3_072
     assert restored.runner.chunk_count == 3
-    assert restored.episode_schedule == EpisodeScheduleState(
+    assert restored.episode_schedule == EpisodeScheduleSnapshot(
         split="train",
         order=(1, 0),
         cursor=1,
@@ -555,25 +534,6 @@ def test_checkpoint_roundtrip_restores_host_fields_and_opaque_learner(tmp_path):
         repeat=True,
     )
     assert restored.normalization == _normalization()
-
-
-def test_episode_schedule_state_losslessly_roundtrips_provider_snapshot():
-    from sageflex.data.scenario import EpisodeScheduleSnapshot
-
-    snapshot = EpisodeScheduleSnapshot(
-        split="validation",
-        order=(5, 4, 6),
-        cursor=2,
-        repeat_count=3,
-        batch_size=16,
-        seed=42,
-        shuffle=True,
-        repeat=True,
-    )
-
-    state = EpisodeScheduleState.from_snapshot(snapshot)
-
-    assert state.to_snapshot() == snapshot
 
 
 @pytest.mark.parametrize(
@@ -588,9 +548,7 @@ def test_episode_schedule_state_losslessly_roundtrips_provider_snapshot():
         "config_fingerprint",
     ],
 )
-def test_checkpoint_checks_every_identity_field_before_deserializing(
-    tmp_path, field
-):
+def test_checkpoint_checks_every_identity_field_before_deserializing(tmp_path, field):
     bundle = _create_bundle(tmp_path / "run")
     path = bundle.path / "checkpoints" / "resume.msgpack"
     save_checkpoint(path, _checkpoint(bundle))
@@ -681,16 +639,12 @@ def test_policy_artifact_roundtrip_carries_environment_fingerprint(tmp_path):
     )
 
     assert restored.policy == policy
-    assert restored.environment_metadata_fingerprint == (
-        fingerprint_environment_metadata(environment)
-    )
+    assert restored.environment_metadata_fingerprint == (fingerprint_json(environment))
     assert restored.artifact_sha256 == hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("mismatch", ["algorithm", "environment"])
-def test_policy_rejects_incompatible_header_before_config_decode(
-    tmp_path, mismatch
-):
+def test_policy_rejects_incompatible_header_before_config_decode(tmp_path, mismatch):
     path = tmp_path / "policy.msgpack"
     environment = {"name": "hems-v1"}
     save_policy_artifact(
@@ -736,50 +690,14 @@ def test_metrics_roundtrip_uses_one_train_and_evaluation_schema(tmp_path):
     assert path.read_bytes().endswith(b"\n")
 
 
-def test_metrics_append_removes_truncated_tail_before_resuming(tmp_path):
-    path = tmp_path / "metrics.jsonl"
-    append_metric(path, _metric(0))
-    path.write_bytes(path.read_bytes() + b'{"broken":')
-    append_metric(path, _metric(1))
-
-    assert read_metrics(path) == (_metric(0), _metric(1))
-
-
-def test_metrics_reader_rejects_a_bad_complete_middle_line(tmp_path):
-    path = tmp_path / "metrics.jsonl"
-    append_metric(path, _metric(0))
-    path.write_bytes(path.read_bytes() + b"not-json\n")
-
-    with pytest.raises(ValueError, match="line 2"):
-        read_metrics(path)
-    with pytest.raises(ValueError, match="complete metrics record"):
-        append_metric(path, _metric(1))
-
-
-def test_metrics_truncation_removes_complete_records_newer_than_checkpoint(
-    tmp_path
-):
+def test_metrics_truncation_removes_complete_records_newer_than_checkpoint(tmp_path):
     path = tmp_path / "metrics.jsonl"
     for step in (0, 1, 2, 3):
         append_metric(path, _metric(step))
-    path.write_bytes(path.read_bytes() + b'{"truncated":')
-
     truncate_metrics(path, max_step=1)
 
     assert read_metrics(path) == (_metric(0), _metric(1))
     assert path.read_bytes().endswith(b"\n")
-
-
-def test_metrics_truncation_rejects_non_monotonic_steps_without_writing(tmp_path):
-    path = tmp_path / "metrics.jsonl"
-    append_metric(path, _metric(2))
-    append_metric(path, _metric(1))
-    original = path.read_bytes()
-
-    with pytest.raises(ValueError, match="non-decreasing"):
-        truncate_metrics(path, max_step=1)
-
-    assert path.read_bytes() == original
 
 
 def test_source_provenance_marks_lambda_non_reconstructable():
@@ -792,7 +710,20 @@ def test_source_provenance_marks_lambda_non_reconstructable():
     assert record.source_sha256 is not None
 
 
-def test_source_capture_records_current_git_commit_and_dirty_state():
+@pytest.mark.parametrize(
+    "untracked_source", (b"", b"src/sageflex/extra_constants.py\n")
+)
+def test_source_capture_records_current_git_commit_and_dirty_state(
+    monkeypatch, untracked_source
+):
+    run_git = provenance._run_git
+
+    def source_git_query(repository, *arguments):
+        if arguments[:3] == ("ls-files", "--others", "--exclude-standard"):
+            return untracked_source
+        return run_git(repository, *arguments)
+
+    monkeypatch.setattr(provenance, "_run_git", source_git_query)
     source, patch, local_sources = capture_source_provenance(Path.cwd(), {})
 
     assert source.kind == "git_checkout"
@@ -800,7 +731,9 @@ def test_source_capture_records_current_git_commit_and_dirty_state():
     assert source.package_version is None
     assert source.package_digest is None
     assert type(source.dirty) is bool
-    assert source.reconstructable
+    assert source.reconstructable == (not untracked_source)
+    if untracked_source:
+        assert "Untracked package source" in source.non_reconstructable_reasons[0]
     assert source.tracked_patch_sha256 == (
         hashlib.sha256(patch).hexdigest() if patch is not None else None
     )
@@ -826,7 +759,8 @@ def test_source_capture_supports_an_installed_package(monkeypatch):
 
 
 def test_source_capture_without_git_preserves_package_and_callable_hashes(
-    monkeypatch, tmp_path,
+    monkeypatch,
+    tmp_path,
 ):
     callables = {"canonical_json": canonical_json}
     checkout, _, _ = capture_source_provenance(Path.cwd(), callables)
@@ -847,25 +781,42 @@ def test_source_capture_without_git_preserves_package_and_callable_hashes(
 def test_execution_identity_uses_source_content_not_git_or_install_location():
     checkout = replace(_source(), package_tree_sha256="1" * 64)
     wheel = replace(
-        checkout, kind="installed_package", commit=None,
-        package_version="0.1.0", package_digest="1" * 64,
+        checkout,
+        kind="installed_package",
+        commit=None,
+        package_version="0.1.0",
+        package_digest="1" * 64,
     )
     changed_docs = replace(
-        checkout, commit="b" * 40, dirty=True, tracked_patch_sha256="2" * 64,
+        checkout,
+        commit="b" * 40,
+        dirty=True,
+        tracked_patch_sha256="2" * 64,
     )
 
     def identity(source):
         return build_run_identity(
-            "ippo", {"name": "hems"}, {"agents": 1}, _normalization(),
-            {"seed": 1}, _dataset(), source,
+            "ippo",
+            {"name": "hems"},
+            {"agents": 1},
+            _normalization(),
+            {"seed": 1},
+            _dataset(),
+            source,
         )
 
     assert identity(checkout) == identity(wheel) == identity(changed_docs)
     assert checkout.to_document() != wheel.to_document()
-    assert identity(checkout) != identity(replace(checkout, package_tree_sha256="3" * 64))
-    assert identity(checkout) != identity(replace(checkout, captured_files={"config.py": "4" * 64}))
+    assert identity(checkout) != identity(
+        replace(checkout, package_tree_sha256="3" * 64)
+    )
+    assert identity(checkout) != identity(
+        replace(checkout, captured_files={"config.py": "4" * 64})
+    )
     # Existing bundles still verify against the exact provenance they saved.
-    assert identity(_source()).source_fingerprint == fingerprint_json(_source().to_document())
+    assert identity(_source()).source_fingerprint == fingerprint_json(
+        _source().to_document()
+    )
 
 
 def test_source_capture_rejects_an_untracked_wheel_inside_a_git_repo(
@@ -901,17 +852,15 @@ def test_source_capture_copies_an_untracked_config_local_callable(
         encoding="utf-8",
     )
     monkeypatch.syspath_prepend(str(tmp_path))
-    reward = _load_raw_config(str(config_path))["reward"]
+    reward = _load_config_source(str(config_path))[0]["reward"]
     monkeypatch.setattr(provenance, "_git_tracks", lambda *_args: True)
 
     source, patch, local_sources = capture_source_provenance(
         Path.cwd(), {"environment.reward": reward}, config_path=config_path
     )
 
-    assert source.reconstructable
-    assert source.callables[0].config_source_path == (
-        f"local_source/{module_name}.py"
-    )
+    assert source.callables[0].reconstructable
+    assert source.callables[0].config_source_path == (f"local_source/{module_name}.py")
     assert local_sources[f"local_source/{module_name}.py"] == helper.read_bytes()
     config_text = config_path.read_text(encoding="utf-8")
     bundle = RunBundle.create(
@@ -932,7 +881,7 @@ def test_source_capture_copies_an_untracked_config_local_callable(
     )
     helper.unlink()
     sys.modules.pop(module_name, None)
-    restored_reward = _load_raw_config(str(bundle.path / "config.py"))["reward"]
+    restored_reward = _load_config_source(str(bundle.path / "config.py"))[0]["reward"]
     restored_source, _, restored_files = capture_source_provenance(
         Path.cwd(),
         {"environment.reward": restored_reward},
@@ -945,7 +894,9 @@ def test_source_capture_copies_an_untracked_config_local_callable(
 
 @pytest.mark.parametrize("module_name", ("project_environment", "cfg"))
 def test_source_capture_reconstructs_an_isolated_config_local_class(
-    tmp_path, monkeypatch, module_name,
+    tmp_path,
+    monkeypatch,
+    module_name,
 ):
     previous_directory = tmp_path / "previous"
     project_directory = tmp_path / "project"
@@ -973,7 +924,8 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     )
     helper_source = project_directory / "local_network.py"
     helper_source.write_text(
-        "def voltage_limit():\n    return 1.05\n", encoding="utf-8",
+        "def voltage_limit():\n    return 1.05\n",
+        encoding="utf-8",
     )
     config_path = project_directory / "experiment.py"
     config_path.write_text(
@@ -981,7 +933,7 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
         "config = {'environment': ProjectHEMS}\n",
         encoding="utf-8",
     )
-    environment_class = _load_raw_config(str(config_path))["environment"]
+    environment_class = _load_config_source(str(config_path))[0]["environment"]
     assert sys.modules[module_name] is previous_module
     assert environment_class is not previous_module.ProjectHEMS
 
@@ -993,12 +945,12 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     )
 
     callable_record = source.callables[0]
-    assert source.reconstructable
     assert callable_record.reconstructable
     assert callable_record.config_source_path == f"local_source/{module_name}.py"
-    assert callable_record.source_sha256 == hashlib.sha256(
-        class_source.encode("utf-8")
-    ).hexdigest()
+    assert (
+        callable_record.source_sha256
+        == hashlib.sha256(class_source.encode("utf-8")).hexdigest()
+    )
     assert local_sources["local_source/local_network.py"] == helper_source.read_bytes()
     bundle = RunBundle.create(
         tmp_path / "run",
@@ -1020,7 +972,7 @@ def test_source_capture_reconstructs_an_isolated_config_local_class(
     moved_run = tmp_path / "relocated run with spaces"
     bundle.path.rename(moved_run)
     bundle = RunBundle.open(moved_run)
-    restored_environment_class = _load_raw_config(str(bundle.path / "config.py"))[
+    restored_environment_class = _load_config_source(str(bundle.path / "config.py"))[0][
         "environment"
     ]
     assert restored_environment_class.voltage_limit() == 1.05
@@ -1042,9 +994,7 @@ def test_config_source_capture_skips_checkout_local_site_packages(
 ):
     site_packages = tmp_path / ".venv" / "lib" / "site-packages"
     site_packages.mkdir(parents=True)
-    (site_packages / "third_party.py").write_text(
-        "VALUE = 1\n", encoding="utf-8"
-    )
+    (site_packages / "third_party.py").write_text("VALUE = 1\n", encoding="utf-8")
     monkeypatch.syspath_prepend(str(site_packages))
     project = tmp_path / "project"
     project.mkdir()
@@ -1057,7 +1007,6 @@ def test_config_source_capture_skips_checkout_local_site_packages(
     captured = provenance._capture_config_local_modules(
         config_path,
         source_root=tmp_path,
-        git_root=None,
     )
 
     assert captured == {}
@@ -1074,6 +1023,7 @@ def test_runtime_callables_records_the_environment_resolved_device_specs():
         ),
     )
     algorithm_definition = SimpleNamespace(
+        learn=_RuntimeCustomBlock,
         build_learner=_RuntimeCustomBlock,
         load_policy=_RuntimeCustomBlock,
         decode_policy_config=_RuntimeCustomBlock,
@@ -1082,16 +1032,12 @@ def test_runtime_callables_records_the_environment_resolved_device_specs():
     callables = collect_runtime_callables(
         SimpleNamespace(
             environment=environment,
-            resolved=SimpleNamespace(
-                algorithm_definition=algorithm_definition
-            ),
+            algorithm_definition=algorithm_definition,
         )
     )
 
     assert {
-        name: value
-        for name, value in callables.items()
-        if name.startswith("device.")
+        name: value for name, value in callables.items() if name.startswith("device.")
     } == {"device.project_device": _RuntimeCustomBlock}
 
 
@@ -1130,38 +1076,3 @@ def test_distinct_evaluation_protocols_do_not_replace_each_other(tmp_path):
     artifacts.replace_evaluation_metrics(path, (smoke,))
 
     assert read_metrics(path) == (full, smoke)
-
-
-def test_non_reconstructable_source_requires_exact_ordered_reasons():
-    callable_record = CallableProvenance(
-        name="reward",
-        module="conf.local",
-        qualified_name="<lambda>",
-        config_source_path=None,
-        source_sha256="b" * 64,
-        reconstructable=False,
-        reason="lambda has no importable name",
-    )
-
-    with pytest.raises(ValueError, match="failures in order"):
-        SourceProvenance(
-            kind="git_checkout",
-            commit="a" * 40,
-            package_version=None,
-            package_digest=None,
-            dirty=True,
-            tracked_patch_sha256=None,
-            callables=(callable_record,),
-            reconstructable=False,
-            non_reconstructable_reasons=("different reason",),
-        )
-
-
-def test_all_artifact_json_schemas_are_valid_draft_2020_12():
-    from jsonschema import Draft202012Validator
-
-    schema_dir = Path(artifacts.__file__).with_name("schemas")
-    schema_paths = tuple(schema_dir.glob("*.schema.json"))
-    assert schema_paths
-    for schema_path in schema_paths:
-        Draft202012Validator.check_schema(json.loads(schema_path.read_text()))

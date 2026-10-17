@@ -9,8 +9,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.envs import DeviceNumericBounds, DeviceSpec, HEMS
-from sageflex.envs.device_catalog import DEVICE_SPECS
-from sageflex.jaxmarl_util.spaces import Box
+from sageflex.devices import DEVICE_SPECS
+from sageflex.env_tools.spaces import Box
 
 
 RESEARCH_SUBSTATION_CAP_KW = 5.0
@@ -113,7 +113,7 @@ class ResearchHEMS(HEMS):
     def get_obs(self, state, voltage_observation):
         standard = super().get_obs(state, voltage_observation)
         cap = jnp.asarray(RESEARCH_SUBSTATION_CAP_KW, dtype=jnp.float32)
-        headroom = 1.0 - jnp.abs(state.substation_power) / cap
+        headroom = 1.0 - jnp.abs(state.substation_p_kW) / cap
         memory = state.user_state["cumulative_command"]
         return {
             agent: jnp.concatenate(
@@ -144,7 +144,7 @@ class ResearchHEMS(HEMS):
             next_state,
         )
         cap = jnp.asarray(RESEARCH_SUBSTATION_CAP_KW, dtype=jnp.float32)
-        margin_kW = (jnp.abs(next_state.substation_power) - cap).astype(
+        margin_kW = (jnp.abs(next_state.substation_p_kW) - cap).astype(
             jnp.float32
         )
         violation_kW = jax.nn.relu(margin_kW).astype(jnp.float32)

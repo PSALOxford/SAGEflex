@@ -7,8 +7,8 @@ import jax.numpy as jnp
 
 from sageflex.algorithms.ippo import IPPO
 from sageflex.envs import HEMS
-from sageflex.envs.device_catalog import DEVICE_SPECS
-from sageflex.envs.env_blocks import BlockBattery
+from sageflex.devices import DEVICE_SPECS
+from sageflex.devices.battery import BlockBattery
 
 
 @struct.dataclass

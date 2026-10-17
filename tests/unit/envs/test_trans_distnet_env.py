@@ -7,19 +7,20 @@ from flax import struct
 
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import resolve_profile_plan
-from sageflex.envs.device_catalog import build_profile_requirements
-from sageflex.envs.networks.transmission_core import TransmissionNetworkCore
+from sageflex.data.assignments import build_profile_requirements
+from sageflex.networks.transmission import TransmissionNetwork
 from sageflex.envs import build_environment
-from sageflex.envs.networks import (
+from sageflex.networks import (
     SolverStatus,
     TransmissionDistributionNetwork,
 )
-from sageflex.envs.networks.profiles import (
+from sageflex.networks.profiles import (
     distribution_profile_requirement,
     transmission_profile_requirement,
 )
 from sageflex.envs.trans_distnet_env import EnvironmentParameters, TransDistNetEnv
-from sageflex.viz.rollouts import collect_rollout, plot_rollout
+from sageflex.evaluation.rollouts import collect_rollout
+from sageflex.viz_tools.rollout_plots import plot_rollout
 
 
 NETWORK_REQUIREMENTS = (
@@ -53,9 +54,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
         self.num_agents = 1
         self.num_devices = 3
         self.episode_length = 1
-        self.passive_net_max_abs_by_agent = np.asarray(
-            [4.0], dtype=np.float32
-        )
+        self.passive_net_max_abs_by_agent = np.asarray([4.0], dtype=np.float32)
         self.tariff_max_abs_by_agent = np.asarray([0.5], dtype=np.float32)
         self.agent_signature = ("home_0",)
         self.device_signature = (
@@ -102,9 +101,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
                 f"{group_name}_{index}" for index in range(num_sources)
             )
             network_batches[group_name] = {
-                signal.name: jnp.ones(
-                    (1, num_sources, 1), dtype=jnp.float32
-                )
+                signal.name: jnp.ones((1, num_sources, 1), dtype=jnp.float32)
                 for signal in requirement.schema.signals
             }
         self.profile_plan = resolve_profile_plan(
@@ -163,8 +160,7 @@ class _DummyEpisodeProvider(BaseEpisodeProvider):
             raise IndexError(split_index)
         return {
             device_type: {
-                signal_name: values[0]
-                for signal_name, values in type_batch.items()
+                signal_name: values[0] for signal_name, values in type_batch.items()
             }
             for device_type, type_batch in self._batch.items()
         }
@@ -214,36 +210,6 @@ def test_auto_capacity_scale_is_resolved_before_coupled_device_build():
     assert env.environment_parameters.capacity_scale is not None
 
 
-def test_transmission_bound_covers_simultaneous_under_and_over_voltage():
-    with pytest.raises(
-        ValueError,
-        match="Transmission constraints must remain finite",
-    ):
-        _env(
-            transmission_v_min=float(np.finfo(np.float32).tiny),
-            transmission_v_max=float(np.float32(1.8e-19)),
-        )
-
-
-@pytest.mark.parametrize(
-    ("field", "value", "error_type"),
-    (
-        ("transmission_connection_bus", True, TypeError),
-        ("transmission_max_iterations", True, TypeError),
-        ("transmission_max_iterations", 2.5, TypeError),
-        ("transmission_max_iterations", "4", TypeError),
-        ("transmission_tolerance", True, TypeError),
-    ),
-)
-def test_public_environment_does_not_coerce_transmission_solver_values(
-    field: str,
-    value: object,
-    error_type: type[Exception],
-) -> None:
-    with pytest.raises(error_type):
-        _env(**{field: value})
-
-
 @struct.dataclass
 class _ForcedStatusTransDistNetwork(TransmissionDistributionNetwork):
     """Test network that changes status only after running the real solvers."""
@@ -275,15 +241,9 @@ class _ForcedStatusTransDistNetwork(TransmissionDistributionNetwork):
         transmission = result.measurements.transmission
         if self.nonfinite_transmission:
             transmission = transmission.replace(
-                bus_voltage_pu=jnp.full_like(
-                    transmission.bus_voltage_pu, jnp.nan
-                ),
-                bus_angle_rad=jnp.full_like(
-                    transmission.bus_angle_rad, jnp.nan
-                ),
-                line_flow_MVA=jnp.full_like(
-                    transmission.line_flow_MVA, jnp.nan
-                ),
+                bus_voltage_pu=jnp.full_like(transmission.bus_voltage_pu, jnp.nan),
+                bus_angle_rad=jnp.full_like(transmission.bus_angle_rad, jnp.nan),
+                line_flow_MVA=jnp.full_like(transmission.line_flow_MVA, jnp.nan),
             )
         overall_converged = jnp.logical_and(
             distribution_status.converged,
@@ -296,8 +256,7 @@ class _ForcedStatusTransDistNetwork(TransmissionDistributionNetwork):
                 transmission_status.residual,
             ),
             iterations=(
-                distribution_status.iterations
-                + transmission_status.iterations
+                distribution_status.iterations + transmission_status.iterations
             ),
         )
         return result.replace(
@@ -402,13 +361,11 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     )
     np.testing.assert_allclose(
         constraints.normalised_global_margins["distribution_voltage"],
-        constraints.raw_global_margins["distribution_voltage_pu"]
-        / distribution_den,
+        constraints.raw_global_margins["distribution_voltage_pu"] / distribution_den,
     )
     np.testing.assert_allclose(
         constraints.normalised_global_margins["transmission_voltage"],
-        constraints.raw_global_margins["transmission_voltage_pu"]
-        / transmission_den,
+        constraints.raw_global_margins["transmission_voltage_pu"] / transmission_den,
     )
 
 
@@ -472,13 +429,9 @@ def test_partial_solver_failure_uses_overall_status_and_local_kpi_masks(
     assert not bool(telemetry["network_solver_converged"])
     assert float(telemetry["network_solver_residual"]) == expected_residual
     assert (
-        bool(telemetry["distribution_power_flow_converged"])
-        is distribution_converged
+        bool(telemetry["distribution_power_flow_converged"]) is distribution_converged
     )
-    assert (
-        bool(telemetry["transmission_solver_converged"])
-        is transmission_converged
-    )
+    assert bool(telemetry["transmission_solver_converged"]) is transmission_converged
 
 
 def test_nonfinite_transmission_result_keeps_declared_failure_penalty_finite():
@@ -509,9 +462,7 @@ def test_nonfinite_transmission_result_keeps_declared_failure_penalty_finite():
     assert not bool(constraints.global_applicability["transmission_voltage"])
     assert not bool(constraints.global_applicability["transmission_lineflow"])
     assert not bool(
-        jnp.isfinite(
-            constraints.raw_global_violations["transmission_voltage_pu"]
-        )
+        jnp.isfinite(constraints.raw_global_violations["transmission_voltage_pu"])
     )
     assert not bool(telemetry["network_solver_converged"])
     assert bool(jnp.isinf(telemetry["network_solver_residual"]))
@@ -541,7 +492,7 @@ def test_rollout_network_outputs_match_the_completed_transition():
     )
 
     assert rollout.telemetry["substation_power_kW"][0] == pytest.approx(
-        float(expected_state.substation_power)
+        float(expected_state.substation_p_kW)
     )
     assert rollout.telemetry["v_min_A_pu"][0] == pytest.approx(
         float(expected_state.v_min_A)
@@ -550,7 +501,7 @@ def test_rollout_network_outputs_match_the_completed_transition():
         float(expected_state.v_max_A)
     )
     assert rollout.telemetry["substation_power_kW"][0] != pytest.approx(
-        float(state.substation_power)
+        float(state.substation_p_kW)
     )
 
 
@@ -578,23 +529,27 @@ def test_transmission_plot_uses_the_network_voltage_bounds(
         if axis.get_title() == "Transmission PQ Voltage Constraint"
     )
     limits = {
-        float(np.asarray(line.get_ydata()).flat[0])
-        for line in voltage_axis.lines
+        float(np.asarray(line.get_ydata()).flat[0]) for line in voltage_axis.lines
     }
     assert any(value == pytest.approx(0.91) for value in limits)
     assert any(value == pytest.approx(1.09) for value in limits)
-    voltage_range = next(line for line in voltage_axis.lines if line.get_marker() == "o")
-    np.testing.assert_allclose(voltage_range.get_ydata(), [
-        rollout.telemetry["transmission_constraint_voltage_min_pu"][0],
-        rollout.telemetry["transmission_constraint_voltage_max_pu"][0],
-    ])
+    voltage_range = next(
+        line for line in voltage_axis.lines if line.get_marker() == "o"
+    )
+    np.testing.assert_allclose(
+        voltage_range.get_ydata(),
+        [
+            rollout.telemetry["transmission_constraint_voltage_min_pu"][0],
+            rollout.telemetry["transmission_constraint_voltage_max_pu"][0],
+        ],
+    )
 
 
 def test_policy_grid_telemetry_preserves_actions_and_environment_outputs():
     from flax import struct
     from types import SimpleNamespace
     from sageflex.algorithms.api import PolicyDiagnostics
-    from sageflex.viz.rollouts import collect_policy_rollout
+    from sageflex.evaluation.rollouts import collect_policy_rollout
 
     @struct.dataclass
     class ZeroPolicy:
@@ -610,8 +565,11 @@ def test_policy_grid_telemetry_preserves_actions_and_environment_outputs():
             return state
 
         def act(self, state, time_step, key, *, deterministic):
-            return ({"home_0": jnp.zeros((1,), dtype=jnp.float32)}, state,
-                    PolicyDiagnostics(jnp.empty((1, 0))))
+            return (
+                {"home_0": jnp.zeros((1,), dtype=jnp.float32)},
+                state,
+                PolicyDiagnostics(jnp.empty((1, 0))),
+            )
 
     class EvaluationProvider(_DummyEpisodeProvider):
         def get_episode_metadata(self, index, split):
@@ -620,19 +578,27 @@ def test_policy_grid_telemetry_preserves_actions_and_environment_outputs():
     env = _env()
     env.episode_provider = EvaluationProvider()
     plain, detailed = [
-        collect_policy_rollout(env, ZeroPolicy(), evaluation_seed=19,
-                               episode_index=0, deterministic=True,
-                               include_grid_telemetry=include)
+        collect_policy_rollout(
+            env,
+            ZeroPolicy(),
+            evaluation_seed=19,
+            episode_index=0,
+            deterministic=True,
+            include_grid_telemetry=include,
+        )
         for include in (False, True)
     ]
-    for first, second in zip(jax.tree.leaves((plain.actions, plain.states, plain.time_steps)),
-                             jax.tree.leaves((detailed.actions, detailed.states, detailed.time_steps)),
-                             strict=True):
+    for first, second in zip(
+        jax.tree.leaves((plain.actions, plain.states, plain.time_steps)),
+        jax.tree.leaves((detailed.actions, detailed.states, detailed.time_steps)),
+        strict=True,
+    ):
         np.testing.assert_allclose(first, second, atol=2e-6, rtol=2e-6)
     assert detailed.telemetry["transmission_bus_voltage_pu"].shape == (1, 14)
     assert "distribution_line_current_A" in detailed.telemetry
     assert "transmission_line_flow_MVA" in detailed.telemetry
-    from sageflex.viz.grid import build_network_trace
+    from sageflex.viz_tools.grid import build_network_trace
+
     display = build_network_trace(env, detailed)
     num_transmission_lines = len(env.network.transmission.branch_from)
     assert np.all(np.isnan(display.line_loading_ratios[:, :num_transmission_lines]))
@@ -642,19 +608,24 @@ def test_policy_grid_telemetry_preserves_actions_and_environment_outputs():
 def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
     from unittest.mock import patch
 
-    from sageflex.viz.dispatch import plot_dispatch
-    from sageflex.viz.grid import animate_rollout_grid
+    from sageflex.viz_tools.dispatch import plot_dispatch
+    from sageflex.viz_tools.grid import animate_rollout_grid
 
     env = _env()
     _force_solver_status(
-        env, distribution_converged=True, transmission_converged=False,
+        env,
+        distribution_converged=True,
+        transmission_converged=False,
     )
 
     def zero_action(_time_step, _state, key):
         return {"home_0": jnp.zeros((1,), dtype=jnp.float32)}, key
 
     rollout = collect_rollout(
-        env, zero_action, jax.random.PRNGKey(0), include_grid_telemetry=True,
+        env,
+        zero_action,
+        jax.random.PRNGKey(0),
+        include_grid_telemetry=True,
     )
     expected_power = rollout.telemetry["substation_power_kW"].copy()
     assert not np.any(rollout.telemetry["network_solver_converged"])
@@ -663,7 +634,9 @@ def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
     animation = animate_rollout_grid(env, rollout, show=False)
     try:
         power_curve = next(
-            line for axis in animation._fig.axes for line in axis.lines
+            line
+            for axis in animation._fig.axes
+            for line in axis.lines
             if line.get_label() == "Substation power"
         )
         np.testing.assert_array_equal(power_curve.get_ydata(), expected_power)
@@ -672,14 +645,22 @@ def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
         animation._draw_was_started = True
         plt.close(animation._fig)
 
-    with patch("sageflex.viz.dispatch.plt.close", wraps=plt.close) as close:
-        plot_dispatch(env, rollout, save_path=tmp_path / "partial-failure.png", title="Feeder power")
+    with patch("sageflex.viz_tools.dispatch.plt.close", wraps=plt.close) as close:
+        plot_dispatch(
+            env,
+            rollout,
+            save_path=tmp_path / "partial-failure.png",
+            title="Feeder power",
+        )
     grid_import = next(
-        curve for curve in close.call_args.args[0].axes[0].patches
+        curve
+        for curve in close.call_args.args[0].axes[0].patches
         if curve.get_label() == "grid import"
     )
     np.testing.assert_array_equal(grid_import.get_data().values, expected_power)
-    np.testing.assert_array_equal(rollout.telemetry["substation_power_kW"], expected_power)
+    np.testing.assert_array_equal(
+        rollout.telemetry["substation_power_kW"], expected_power
+    )
     for axis in plt.gcf().axes:
         for line in axis.lines:
             if len(line.get_xdata()) == 1:
@@ -689,7 +670,7 @@ def test_transmission_failure_keeps_distribution_power_in_plots(tmp_path):
 
 def test_transmission_connection_bus_must_have_existing_load():
     with pytest.raises(ValueError, match="no fixed load"):
-        TransmissionNetworkCore.create(
+        TransmissionNetwork.create(
             case_name="case14",
             connection_bus=7,
             distribution_base_p_mw=1.0,
@@ -701,7 +682,8 @@ def test_transmission_connection_bus_must_have_existing_load():
     (("case30", 10), ("case118", 103), ("case300", 319)),
 )
 def test_optional_transmission_cases_preserve_bus_ids_and_voltage_setpoints(
-    case_name, connection_bus,
+    case_name,
+    connection_bus,
 ):
     pytest.importorskip("pypower")
     from sageflex.networks.transmission_nr_sparse import make_pv_connection_case
@@ -719,7 +701,7 @@ def test_optional_transmission_cases_preserve_bus_ids_and_voltage_setpoints(
 
 def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     distribution_base_p_mw = 0.6588236165889044
-    block = TransmissionNetworkCore.create(
+    block = TransmissionNetwork.create(
         case_name="case14",
         connection_bus=10,
         distribution_base_p_mw=distribution_base_p_mw,

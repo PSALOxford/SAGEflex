@@ -26,7 +26,7 @@ from .verification import (
 )
 
 if TYPE_CHECKING:
-    from sageflex.tools.data_terminal import DataTerminalUI
+    from sageflex.data.terminal import DataTerminalUI
 
 
 REALISTIC_DEFAULT_PROFILE_ROOT = (
@@ -543,7 +543,7 @@ def initialise_data_package(
 ) -> Path:
     """Run the English interactive setup and create one reusable package."""
     if terminal_ui is None and input_fn is input and print_fn is print:
-        from sageflex.tools.data_terminal import DataTerminalUI
+        from sageflex.data.terminal import DataTerminalUI
 
         terminal_ui = DataTerminalUI.for_current_terminal()
     if terminal_ui is not None:

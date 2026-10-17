@@ -12,7 +12,6 @@ import numpy as np
 import pandas as pd
 
 from .profile_manifest import (
-    MANIFEST_FILENAME,
     DatasetManifest,
     ManifestGroup,
     load_profile_manifest,
@@ -23,9 +22,7 @@ from .profile_schema import (
     ProfileSchema,
     ProfileSignal,
     ResolvedProfilePlan,
-    require_non_empty_string,
     resolve_profile_plan,
-    validate_profile_requirements,
 )
 
 
@@ -64,58 +61,17 @@ def flatten_config_devices(
 ) -> list[dict[str, str | int]]:
     """Return all concrete devices in agent order, then local device order."""
     flat_devices: list[dict[str, str | int]] = []
-    used_agent_names: set[str] = set()
-
     for agent_index, agent_config in enumerate(agent_configs):
-        if not isinstance(agent_config, dict):
-            raise TypeError(f"agent_configs[{agent_index}] must be a dict.")
-
-        agent_name = require_non_empty_string(
-            agent_config.get("agent_name"),
-            f"agent_configs[{agent_index}].agent_name",
-        )
-        if agent_name in used_agent_names:
-            raise ValueError(f"Duplicate agent_name {agent_name!r}.")
-        used_agent_names.add(agent_name)
-
-        devices = agent_config.get("devices")
-        if not isinstance(devices, list) or not devices:
-            raise ValueError(
-                f"agent_configs[{agent_index}] must define a non-empty devices list."
-            )
-
-        used_device_names: set[str] = set()
-        for local_index, device_config in enumerate(devices):
-            if not isinstance(device_config, dict):
-                raise TypeError(
-                    f"agent_configs[{agent_index}].devices[{local_index}] "
-                    "must be a dict."
-                )
-
-            context = f"agent_configs[{agent_index}].devices[{local_index}]"
-            device_type = require_non_empty_string(
-                device_config.get("type"), f"{context}.type"
-            )
-            device_name = require_non_empty_string(
-                device_config.get("device_name"), f"{context}.device_name"
-            )
-            if device_name in used_device_names:
-                raise ValueError(
-                    f"agent_configs[{agent_index}] has duplicate device_name "
-                    f"{device_name!r}."
-                )
-            used_device_names.add(device_name)
-
+        for device_config in agent_config["devices"]:
             flat_devices.append(
                 {
                     "global_index": len(flat_devices),
                     "agent_index": agent_index,
-                    "agent_name": agent_name,
-                    "device_name": device_name,
-                    "device_type": device_type,
+                    "agent_name": agent_config["agent_name"],
+                    "device_name": device_config["device_name"],
+                    "device_type": device_config["type"],
                 }
             )
-
     return flat_devices
 
 
@@ -342,38 +298,14 @@ def resolve_profile_loading(
     profile_assignments: dict[str, Any],
     profile_requirements: tuple[ProfileRequirement, ...],
 ) -> ProfileLoadRequest:
-    """Validate the config and manifest without reading profile CSV rows."""
-    validate_profile_requirements(profile_requirements)
-    if (
-        profile_requirements[0].target_kind != AGENT_DATA_GROUP
-        or profile_requirements[0].schema.group != AGENT_DATA_GROUP
-    ):
-        raise ValueError(
-            "The first profile requirement must be the 'agent' target/group."
-        )
-
+    """Resolve assignments and check the manifest against the requested schemas."""
     flat_devices = flatten_config_devices(agent_configs)
-    num_agents = len(agent_configs)
-    if num_agents == 0 or not flat_devices:
-        raise ValueError(
-            "agent_configs must contain at least one agent and concrete device."
-        )
-
-    required_groups = tuple(
-        requirement.schema.group for requirement in profile_requirements
-    )
     dataset_root, assignment, assignment_seed = parse_profile_config(
         profile_assignments,
         profile_requirements,
     )
     manifest = load_profile_manifest(dataset_root)
 
-    missing_groups = sorted(set(required_groups) - set(manifest["groups"]))
-    if missing_groups:
-        raise ValueError(
-            f"{dataset_root / MANIFEST_FILENAME} is missing required groups: "
-            f"{missing_groups}"
-        )
     for requirement in profile_requirements:
         validate_manifest_group_schema(
             manifest["groups"][requirement.schema.group],
@@ -395,70 +327,27 @@ def build_data_assignments(
     profile_plan: ResolvedProfilePlan,
     manifest: DatasetManifest,
 ) -> list[DataAssignment]:
-    """Describe the plan's source assignments for startup logs and run artifacts."""
-    agent_plan = profile_plan.group(AGENT_DATA_GROUP)
-    if agent_plan.requirement.target_kind != AGENT_DATA_GROUP:
-        raise ValueError("Profile group 'agent' must target agents.")
-    agent_group = manifest["groups"][AGENT_DATA_GROUP]
-    assignments: list[DataAssignment] = [
-        {
-            "target_kind": AGENT_DATA_GROUP,
-            "profile_group": AGENT_DATA_GROUP,
-            "target_index": target.target_index,
-            "agent_name": target.agent_name,
-            "source_id": agent_plan.source_ids[
-                int(agent_plan.source_rows[target_position])
-            ],
-            "path": agent_group["path"],
-            "assignment_mode": agent_plan.assignment_mode,
-        }
-        for target_position, target in enumerate(agent_plan.requirement.targets)
-    ]
-
-    for group_plan in profile_plan.groups[1:]:
-        group_name = group_plan.group
-        group = manifest["groups"][group_name]
-        if group_plan.requirement.target_kind == "network":
-            assignments.extend(
-                {
-                    "target_kind": "network",
-                    "profile_group": group_name,
-                    "target_index": target.target_index,
-                    "network_target_name": target.network_target_name or "",
-                    "source_id": group_plan.source_ids[
-                        int(group_plan.source_rows[target_position])
-                    ],
-                    "path": group["path"],
-                    "assignment_mode": group_plan.assignment_mode,
-                }
-                for target_position, target in enumerate(
-                    group_plan.requirement.targets
-                )
-            )
-            continue
-        if group_plan.requirement.target_kind != "device":
-            raise ValueError(
-                f"Profile group {group_name!r} must target devices or network loads."
-            )
-        assignments.extend(
-            {
-                "target_kind": "device",
-                "profile_group": group_name,
+    """Describe source assignments for startup logs and run artifacts."""
+    assignments: list[DataAssignment] = []
+    for group in profile_plan.groups:
+        target_kind = group.requirement.target_kind
+        for position, target in enumerate(group.requirement.targets):
+            assignment: DataAssignment = {
+                "target_kind": target_kind,
+                "profile_group": group.group,
                 "target_index": target.target_index,
-                "agent_name": target.agent_name,
-                "device_name": target.device_name,
-                "device_type": group_name,
-                "source_id": group_plan.source_ids[
-                    int(group_plan.source_rows[target_position])
-                ],
-                "path": group["path"],
-                "assignment_mode": group_plan.assignment_mode,
+                "source_id": group.source_ids[int(group.source_rows[position])],
+                "path": manifest["groups"][group.group]["path"],
+                "assignment_mode": group.assignment_mode,
             }
-            for target_position, target in enumerate(
-                group_plan.requirement.targets
-            )
-        )
-
+            if target_kind == "network":
+                assignment["network_target_name"] = target.network_target_name or ""
+            else:
+                assignment["agent_name"] = target.agent_name
+                if target_kind == "device":
+                    assignment["device_name"] = target.device_name
+                    assignment["device_type"] = group.group
+            assignments.append(assignment)
     return assignments
 
 

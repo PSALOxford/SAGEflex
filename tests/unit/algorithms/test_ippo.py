@@ -1,4 +1,4 @@
-from sageflex.algorithms.tools.distributions import sample_gaussian
+from sageflex.algorithm_tools.distributions import sample_gaussian
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,16 +21,16 @@ from sageflex.algorithms.ippo import (
 )
 from sageflex.algorithms.api import build_environment_metadata
 from sageflex.algorithms.mappo import MAPPO
-from sageflex.algorithms.tools.rollout import (
+from sageflex.algorithm_tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
     stack_agent_observations,
 )
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs import HEMS, build_environment
-from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.data.assignments import build_profile_requirements
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
-from sageflex.algorithms.tools.execution_groups import ExecutionGroup
+from sageflex.agents.batching import ExecutionGroup
 
 
 def _agent_configs():
@@ -173,9 +173,7 @@ class _EarlyStopEnv:
 class _ScalarPolicy:
     def apply(self, params, observations):
         del params
-        action_means = jnp.zeros(
-            observations.shape[:-1] + (1,), dtype=jnp.float32
-        )
+        action_means = jnp.zeros(observations.shape[:-1] + (1,), dtype=jnp.float32)
         values = observations[..., 0]
         log_stds = jnp.zeros((1,), dtype=jnp.float32)
         return action_means, values, log_stds
@@ -331,9 +329,7 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
         jnp.where(invalid, trajectory.log_prob["group_0"], 0.0),
         jnp.zeros_like(trajectory.log_prob["group_0"]),
     )
-    advantages, targets = trainer._compute_advantages(
-        trajectory, final_values
-    )
+    advantages, targets = trainer._compute_advantages(trajectory, final_values)
     assert bool(jnp.all(jnp.isfinite(advantages["group_0"])))
     assert bool(jnp.all(jnp.isfinite(targets["group_0"])))
     np.testing.assert_array_equal(
@@ -562,9 +558,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
 ):
     full_home = _agent_configs()[0]
     battery_devices = [
-        dict(device)
-        for device in full_home["devices"]
-        if device["type"] != "heat_pump"
+        dict(device) for device in full_home["devices"] if device["type"] != "heat_pump"
     ]
     agent_configs = [
         {
@@ -611,17 +605,6 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
     try:
         provider.set_split("train")
         env = build_environment(config, data_split="train", episode_provider=provider)
-        with pytest.raises(ValueError, match="spans incompatible agents"):
-            IPPOLearner(
-                replace(
-                    config,
-                    agent_parameter_groups={
-                        "battery_0": "invalid_shared_group",
-                        "hybrid_0": "invalid_shared_group",
-                    },
-                ),
-                env,
-            )
         learner = IPPOLearner(config, env)
         assert tuple(
             (group.observation_dim, group.action_dim)
@@ -678,15 +661,21 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
 
 @pytest.mark.parametrize("definition", (IPPO, MAPPO), ids=("ippo", "mappo"))
 def test_ppo_inference_preserves_unsquashed_mean_commands(
-    definition, verified_profile_data: Path,
+    definition,
+    verified_profile_data: Path,
 ) -> None:
     """Evaluation must not change commands seen by action-dependent hooks."""
     provider = _provider(verified_profile_data)
     config = definition.config_class(
-        algorithm=definition, environment=HEMS, action_type="continuous",
-        agent_configs=_agent_configs(), num_parallel_envs=1,
-        steps_per_environment_per_update=2, training_updates=1,
-        ppo_epochs=1, profile_assignments=_profile_data(verified_profile_data),
+        algorithm=definition,
+        environment=HEMS,
+        action_type="continuous",
+        agent_configs=_agent_configs(),
+        num_parallel_envs=1,
+        steps_per_environment_per_update=2,
+        training_updates=1,
+        ppo_epochs=1,
+        profile_assignments=_profile_data(verified_profile_data),
     )
     try:
         env = build_environment(config, data_split="train", episode_provider=provider)
@@ -697,24 +686,34 @@ def test_ppo_inference_preserves_unsquashed_mean_commands(
         for group_parameters in parameters.values():
             actor = group_parameters["params"]
             actor["Dense_2"]["kernel"] = jnp.zeros_like(actor["Dense_2"]["kernel"])
-            actor["Dense_2"]["bias"] = jnp.broadcast_to(means, actor["Dense_2"]["bias"].shape)
+            actor["Dense_2"]["bias"] = jnp.broadcast_to(
+                means, actor["Dense_2"]["bias"].shape
+            )
             actor["log_std"] = jnp.full_like(actor["log_std"], -15.0)
         state = state.replace(params=parameters)
         episode_step = jax.tree.map(
-            lambda leaf: leaf[0], slice_episode_step(next(iter(provider)), 0),
+            lambda leaf: leaf[0],
+            slice_episode_step(next(iter(provider)), 0),
         )
         _, time_step = env.reset(jax.random.key(6), episode_step)
         metadata = build_environment_metadata(env)
         policy = learner.build_policy(state)
-        restored = definition.load_policy(learner.export_policy(state, metadata), metadata)
+        restored = definition.load_policy(
+            learner.export_policy(state, metadata), metadata
+        )
         for controller in (policy, restored):
             actions, _, diagnostics = jax.jit(
-                lambda step: controller.act((), step, jax.random.key(7), deterministic=True)
+                lambda step: controller.act(
+                    (), step, jax.random.key(7), deterministic=True
+                )
             )(time_step)
             np.testing.assert_array_equal(actions["home_0"], means)
             assert np.all(np.isfinite(diagnostics.agent_diagnostics))
         stochastic_actions, _, _ = policy.act(
-            (), time_step, jax.random.key(8), deterministic=False,
+            (),
+            time_step,
+            jax.random.key(8),
+            deterministic=False,
         )
         np.testing.assert_allclose(stochastic_actions["home_0"], means, atol=2e-6)
     finally:
@@ -859,7 +858,9 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
     invalid_config = replace(config, **{field: value})
     try:
         with pytest.raises((TypeError, ValueError), match=expected_error):
-            env = build_environment(config, data_split="test", episode_provider=provider)
+            env = build_environment(
+                config, data_split="test", episode_provider=provider
+            )
             IPPOLearner(invalid_config, env)
     finally:
         provider.close()
@@ -951,7 +952,7 @@ def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
                 trainer.agent_constraint_count :
             ]
         ),
-            np.array([5.5], dtype=np.float32),
+        np.array([5.5], dtype=np.float32),
     )
     state = trainer.initialize(jax.random.PRNGKey(config.seed))
     iterator = iter(provider)
@@ -996,9 +997,7 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls(
     state = trainer.initialize(jax.random.PRNGKey(config.seed))
     batch_a = next(iter(provider))
     batch_b = jax.tree.map(lambda values: values, batch_a)
-    batch_b["demand"]["demand"] = (
-        batch_b["demand"]["demand"] + jnp.float32(2.0)
-    )
+    batch_b["demand"]["demand"] = batch_b["demand"]["demand"] + jnp.float32(2.0)
 
     rollout_key = jax.random.PRNGKey(123)
     state_a = jax.jit(trainer._initialize_rollout_state)(rollout_key, batch_a)

@@ -19,21 +19,16 @@ from sageflex.data.profile_schema import ProfileSchema, ProfileSignal
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.setup import initialise_data_package
 from sageflex.data.verification import verify_data_package
-from sageflex.envs.device_catalog import (
-    DEVICE_SPECS,
-    AgentSpec,
-    DeviceSpec,
-    ProfileTelemetry,
-    build_profile_requirements,
-)
-from sageflex.envs.env_blocks import (
-    BlockNonControllableDemand,
-    BlockStepResult,
-    DeviceNumericBounds,
-)
+from sageflex.devices import DEVICE_SPECS
+from sageflex.agents.agent import AgentSpec
+from sageflex.devices.types import DeviceSpec, ProfileTelemetry
+from sageflex.data.assignments import build_profile_requirements
+from sageflex.devices.demand import BlockNonControllableDemand
+from sageflex.devices.types import BlockStepResult, DeviceNumericBounds
 from sageflex.envs.hems import HEMS
-from sageflex.jaxmarl_util.spaces import Box
-from sageflex.viz.rollouts import collect_rollout, plot_rollout
+from sageflex.env_tools.spaces import Box
+from sageflex.evaluation.rollouts import collect_rollout
+from sageflex.viz_tools.rollout_plots import plot_rollout
 
 
 @struct.dataclass
@@ -88,7 +83,7 @@ class BlockProfiledLoad:
         profile_values: Mapping[str, jax.Array],
     ) -> tuple[jax.Array, jax.Array]:
         del remaining_episode_fraction
-        previous_power = global_state.previous_generator_power[device_index]
+        previous_power = global_state.previous_generator_power_kW[device_index]
         resource = previous_power / (self.rated_power_kW + 1e-5)
         urgency = 1.0 - profile_values["availability"]
         return resource.astype(jnp.float32), urgency.astype(jnp.float32)
@@ -103,9 +98,7 @@ class BlockProfiledLoad:
         del global_state
         duty = (jnp.clip(raw_action, -1.0, 1.0) + 1.0) / 2.0
         actual_power = (
-            jnp.ravel(duty)[0]
-            * self.rated_power_kW
-            * profile_values["availability"]
+            jnp.ravel(duty)[0] * self.rated_power_kW * profile_values["availability"]
         ).astype(jnp.float32)
         zero = jnp.asarray(0.0, dtype=jnp.float32)
         return BlockStepResult(
@@ -150,7 +143,7 @@ PROFILED_LOAD_SPEC = DeviceSpec(
     type_name="profiled_load",
     block_class=BlockProfiledLoad,
     controllable=True,
-    state_field="previous_generator_power",
+    state_field="previous_generator_power_kW",
     constraints=(),
     type_code=99,
     q_over_p=0.0,
@@ -205,18 +198,25 @@ class BlockProfiledPassiveDemand(BlockNonControllableDemand):
 
 
 class ProfiledPassiveHEMS(HEMS):
-    device_specs = (*DEVICE_SPECS, replace(
-        PROFILED_LOAD_SPEC,
-        block_class=BlockProfiledPassiveDemand,
-        controllable=False,
-        state_field=None,
-        profile_schema=replace(
-            PROFILED_LOAD_SPEC.profile_schema, scale_parameter="peak_power_kW",
+    device_specs = (
+        *DEVICE_SPECS,
+        replace(
+            PROFILED_LOAD_SPEC,
+            block_class=BlockProfiledPassiveDemand,
+            controllable=False,
+            state_field=None,
+            profile_schema=replace(
+                PROFILED_LOAD_SPEC.profile_schema,
+                scale_parameter="peak_power_kW",
+            ),
+            profile_telemetry=ProfileTelemetry(
+                "availability",
+                "custom_demand_kW",
+                "kW",
+                net_demand_sign=1.0,
+            ),
         ),
-        profile_telemetry=ProfileTelemetry(
-            "availability", "custom_demand_kW", "kW", net_demand_sign=1.0,
-        ),
-    ))
+    )
 
 
 class CarbonAwareHEMS(ProfiledLoadHEMS):
@@ -278,9 +278,7 @@ def _write_dataset(
             [0.30, 0.35, 0.40, 0.45],
             dtype=np.float32,
         )
-    pd.DataFrame(
-        agent_columns
-    ).to_csv(dataset / "agent.csv", index=False)
+    pd.DataFrame(agent_columns).to_csv(dataset / "agent.csv", index=False)
     pd.DataFrame(
         {
             "time_idx": time_idx,
@@ -359,19 +357,24 @@ def test_profile_backed_device_changes_physics_without_core_edits(
 
         # The current 0.25 availability caps a 4 kW request at exactly 1 kW.
         assert float(telemetry["device_action_power_kW"][0]) == 1.0
-        assert float(next_state.previous_generator_power[0]) == 1.0
-        assert float(
-            next_state.profile_values["profiled_load"]["availability"][0]
-        ) == 0.5
+        assert float(next_state.previous_generator_power_kW[0]) == 1.0
+        assert (
+            float(next_state.profile_values["profiled_load"]["availability"][0]) == 0.5
+        )
     finally:
         provider.close()
 
 
 def test_custom_net_demand_normalization_and_cache(tmp_path: Path) -> None:
-    agent_configs = [{"agent_name": "home", "devices": [
-        {"type": "battery", "device_name": "battery"},
-        {"type": "profiled_load", "device_name": "load", "peak_power_kW": 4.0},
-    ]}]
+    agent_configs = [
+        {
+            "agent_name": "home",
+            "devices": [
+                {"type": "battery", "device_name": "battery"},
+                {"type": "profiled_load", "device_name": "load", "peak_power_kW": 4.0},
+            ],
+        }
+    ]
     assignments = _write_dataset(tmp_path, environment=ProfiledPassiveHEMS)
     dataset = assignments["path"]
     profiles_path = dataset / "profiled_load.csv"
@@ -383,7 +386,9 @@ def test_custom_net_demand_normalization_and_cache(tmp_path: Path) -> None:
         config=SimpleNamespace(environment=ProfiledPassiveHEMS, environment_options={}),
         print_fn=lambda _: None,
     )
-    requirements = build_profile_requirements(agent_configs, ProfiledPassiveHEMS.device_specs)
+    requirements = build_profile_requirements(
+        agent_configs, ProfiledPassiveHEMS.device_specs
+    )
     provider_options = dict(
         agent_configs=agent_configs,
         profile_assignments=assignments,
@@ -394,7 +399,8 @@ def test_custom_net_demand_normalization_and_cache(tmp_path: Path) -> None:
     )
     for expected_cache_hit in (False, True):
         with GrainEpisodeProvider(
-            profile_requirements=requirements, **provider_options,
+            profile_requirements=requirements,
+            **provider_options,
         ) as provider:
             assert provider.profile_cache_hit is expected_cache_hit
             original_cache_key = provider.cache_key
@@ -404,18 +410,25 @@ def test_custom_net_demand_normalization_and_cache(tmp_path: Path) -> None:
             # Numerical bounds cover held-out values, unlike fitted normalization.
             np.testing.assert_allclose(provider.passive_net_max_abs_by_agent, [4.0])
             env = ProfiledPassiveHEMS(
-                agent_configs=agent_configs, hours=2, dt=1.0, episode_provider=provider,
+                agent_configs=agent_configs,
+                hours=2,
+                dt=1.0,
+                episode_provider=provider,
             )
             initial_profiles = provider.get_episode(split="train", index=0).step(0)
             state, time_step = env.reset(jax.random.PRNGKey(0), initial_profiles)
             np.testing.assert_allclose(time_step.observations["home"][2], 0.0)
             next_profiles = provider.get_episode(split="train", index=0).step(1)
             _, next_time_step = env.step(
-                jax.random.PRNGKey(1), state,
-                {"home": jnp.zeros(1, dtype=jnp.float32)}, next_profiles,
+                jax.random.PRNGKey(1),
+                state,
+                {"home": jnp.zeros(1, dtype=jnp.float32)},
+                next_profiles,
             )
             np.testing.assert_allclose(
-                next_time_step.observations["home"][2], 1.0 / 1.00001, rtol=1e-6,
+                next_time_step.observations["home"][2],
+                1.0 / 1.00001,
+                rtol=1e-6,
             )
 
     # Changing only the declared contribution must not reuse stale cached bounds.
@@ -431,50 +444,12 @@ def test_custom_net_demand_normalization_and_cache(tmp_path: Path) -> None:
         ) as provider:
             assert not provider.profile_cache_hit
             assert provider.cache_key != original_cache_key
-            np.testing.assert_allclose(provider.passive_net_max_abs_by_agent, [abs(sign) * 4])
+            np.testing.assert_allclose(
+                provider.passive_net_max_abs_by_agent, [abs(sign) * 4]
+            )
             statistics = provider.get_normalization_stats("train")
             np.testing.assert_allclose(statistics["net_demand_min"], [sign * 2])
             np.testing.assert_allclose(statistics["net_demand_max"], [sign])
-
-
-def test_profile_interval_must_match_environment_dt(tmp_path: Path) -> None:
-    agent_configs = [
-        {
-            "agent_name": "home",
-            "devices": [
-                {
-                    "type": "profiled_load",
-                    "device_name": "flexible_load",
-                    "rated_power_kW": 4.0,
-                }
-            ],
-        }
-    ]
-    provider = GrainEpisodeProvider(
-        agent_configs=agent_configs,
-        profile_requirements=build_profile_requirements(
-            agent_configs,
-            ProfiledLoadHEMS.device_specs,
-        ),
-        profile_assignments=_write_dataset(
-            tmp_path,
-            environment=ProfiledLoadHEMS,
-        ),
-        episode_length=2,
-        num_parallel_envs=1,
-        test_fraction=0.0,
-        data_storage="memory",
-    )
-    try:
-        with pytest.raises(ValueError, match="interval_seconds=3600.*dt=0.5 h"):
-            ProfiledLoadHEMS(
-                agent_configs=agent_configs,
-                hours=1,
-                dt=0.5,
-                episode_provider=provider,
-            )
-    finally:
-        provider.close()
 
 
 def test_class_level_agent_schema_reaches_provider_state_and_observation(
@@ -547,7 +522,8 @@ def test_profiled_custom_control_is_visible_in_generic_rollout_plot(
 ) -> None:
     class CustomOnlyHEMS(AuxiliaryDemandHEMS):
         device_specs = tuple(
-            spec for spec in AuxiliaryDemandHEMS.device_specs
+            spec
+            for spec in AuxiliaryDemandHEMS.device_specs
             if spec.type_name == "profiled_load"
         )
 

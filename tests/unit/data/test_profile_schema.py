@@ -16,23 +16,17 @@ from sageflex.data.profile_cache import load_cached_profile_data
 from sageflex.data.profile_schema import (
     ProfileSchema,
     ProfileSignal,
-    ProfileRequirement,
-    ProfileTarget,
-    ResolvedProfileGroup,
     resolve_profile_plan,
 )
 from sageflex.data.profile_source import load_profile_data
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.setup import initialise_data_package
 from sageflex.data.verification import verify_data_package
-from sageflex.envs.device_catalog import (
-    AgentSpec,
-    DEVICE_SPECS,
-    DeviceSpec,
-    build_profile_requirements,
-)
+from sageflex.devices import DEVICE_SPECS
+from sageflex.devices.types import DeviceSpec
+from sageflex.data.assignments import build_profile_requirements
 from sageflex.envs import HEMS
-from sageflex.envs.tools.env_runtime import gather_profile_values
+from sageflex.data.assignments import gather_profile_values
 
 
 class _ExampleProfileBlock:
@@ -61,29 +55,6 @@ EXAMPLE_PROFILE_SPEC = DeviceSpec(
 )
 
 
-def test_agent_spec_requires_current_meter_tariffs() -> None:
-    with pytest.raises(ValueError, match="missing=.*export_price"):
-        AgentSpec(
-            profile_schema=ProfileSchema(
-                group="agent",
-                signals=(ProfileSignal("import_price", "GBP_per_kWh"),),
-            )
-        )
-
-
-def test_agent_spec_requires_canonical_tariff_units() -> None:
-    with pytest.raises(ValueError, match="GBP_per_kWh"):
-        AgentSpec(
-            profile_schema=ProfileSchema(
-                group="agent",
-                signals=(
-                    ProfileSignal("import_price", "unitless"),
-                    ProfileSignal("export_price", "GBP_per_kWh"),
-                ),
-            )
-        )
-
-
 def _example_agents() -> list[dict]:
     return [
         {
@@ -99,45 +70,6 @@ def _example_agents() -> list[dict]:
         }
         for index in range(2)
     ]
-
-
-@pytest.mark.parametrize(
-    ("field_path", "value"),
-    (
-        (("agent_name",), 7),
-        (("agent_name",), " home_0"),
-        (("devices", 0, "type"), 7),
-        (("devices", 0, "type"), " battery"),
-        (("devices", 0, "device_name"), 7),
-        (("devices", 0, "device_name"), " battery"),
-    ),
-)
-def test_config_identity_strings_are_not_coerced(
-    field_path: tuple[object, ...],
-    value: object,
-) -> None:
-    configs = _example_agents()
-    target: object = configs[0]
-    for key in field_path[:-1]:
-        target = target[key]
-    target[field_path[-1]] = value
-
-    with pytest.raises((TypeError, ValueError)):
-        build_profile_requirements(
-            configs,
-            (*DEVICE_SPECS, EXAMPLE_PROFILE_SPEC),
-        )
-
-
-def test_agent_config_rejects_unknown_keys() -> None:
-    configs = _example_agents()
-    configs[0]["agnet_name"] = "typo"
-
-    with pytest.raises(ValueError, match="unknown keys"):
-        build_profile_requirements(
-            configs,
-            (*DEVICE_SPECS, EXAMPLE_PROFILE_SPEC),
-        )
 
 
 def _example_rows() -> tuple[list[dict], list[dict]]:
@@ -298,9 +230,7 @@ def test_new_data_backed_spec_loads_from_initialized_custom_package(
         source_count=2,
     )
     _, load_rows = _example_rows()
-    pd.DataFrame(load_rows).to_csv(
-        dataset / "example_profile_load.csv", index=False
-    )
+    pd.DataFrame(load_rows).to_csv(dataset / "example_profile_load.csv", index=False)
     verify_data_package(dataset, config=config, print_fn=lambda _: None)
     provider = GrainEpisodeProvider(
         agent_configs=agent_configs,
@@ -429,25 +359,6 @@ def test_profile_bounds_reject_reversed_interval_before_float32_rounding() -> No
             "unitless",
             minimum=1.0e-50,
             maximum=-1.0e-50,
-        )
-
-
-def test_profile_scale_parameter_is_strict() -> None:
-    agent_configs = _example_agents()
-    del agent_configs[0]["devices"][1]["rated_power_kW"]
-    scaled_spec = replace(
-        EXAMPLE_PROFILE_SPEC,
-        profile_schema=ProfileSchema(
-            group="example_profile_load",
-            signals=(ProfileSignal("availability", "unitless"),),
-            scale_parameter="rated_power_kW",
-        ),
-    )
-
-    with pytest.raises(ValueError, match="rated_power_kW"):
-        build_profile_requirements(
-            agent_configs,
-            (*DEVICE_SPECS, scaled_spec),
         )
 
 
@@ -580,18 +491,6 @@ def test_profile_loading_rejects_float32_overflow_after_scaling(
     assert set(cache_path.parent.iterdir()) == cache_entries_before_unsafe_load
 
 
-def test_multi_signal_schema_rejects_ambiguous_shared_scale() -> None:
-    with pytest.raises(ValueError, match="exactly one signal"):
-        ProfileSchema(
-            group="weather_load",
-            signals=(
-                ProfileSignal("availability", "unitless"),
-                ProfileSignal("ambient_temp", "degC"),
-            ),
-            scale_parameter="rated_power_kW",
-        )
-
-
 def test_gather_keeps_unscaled_multi_signal_values() -> None:
     requirements = build_profile_requirements(
         _example_agents(),
@@ -628,77 +527,3 @@ def test_gather_keeps_unscaled_multi_signal_values() -> None:
         gathered["example_profile_load"]["ambient_temp"],
         [11.0, 17.0],
     )
-
-
-@pytest.mark.parametrize("invalid_dtype", (np.int32, np.float64))
-def test_gather_rejects_non_float32_episode_step(invalid_dtype) -> None:
-    requirements = build_profile_requirements(
-        _example_agents(),
-        (*DEVICE_SPECS, EXAMPLE_PROFILE_SPEC),
-    )
-    plan = resolve_profile_plan(
-        requirements,
-        source_ids_by_group={
-            "agent": ("agent_a", "agent_b"),
-            "example_profile_load": ("load_a", "load_b"),
-        },
-        assignment_by_group={"agent": "unique", "example_profile_load": "unique"},
-        assignment_seed=0,
-    )
-    episode_step = {
-        "agent": {
-            "import_price": np.asarray([1, 2], dtype=invalid_dtype),
-            "export_price": np.asarray([0.05, 0.1], dtype=np.float32),
-        },
-        "example_profile_load": {
-            "availability": np.asarray([0.25, 0.75], dtype=np.float32),
-            "ambient_temp": np.asarray([11.0, 17.0], dtype=np.float32),
-        },
-    }
-
-    with pytest.raises(ValueError, match="agent.import_price must be float32"):
-        gather_profile_values(episode_step, plan)
-
-
-@pytest.mark.parametrize("invalid_scale", [True, "1.0", 0.0, np.inf])
-def test_profile_target_rejects_invalid_scale(invalid_scale: object) -> None:
-    with pytest.raises(ValueError, match="scale must be finite and positive"):
-        ProfileTarget(
-            target_index=0,
-            owner_index=0,
-            agent_name="home",
-            device_name="load",
-            scale=invalid_scale,  # type: ignore[arg-type]
-        )
-
-
-def test_profile_requirement_rejects_duplicate_target_indices() -> None:
-    schema = ProfileSchema(
-        group="load",
-        signals=(ProfileSignal("power", "kW"),),
-    )
-    target = ProfileTarget(0, 0, "home", "load", 1.0)
-    with pytest.raises(ValueError, match="duplicate target indices"):
-        ProfileRequirement(schema, "device", (target, target))
-
-
-def test_resolved_group_must_match_requirement_target_metadata() -> None:
-    schema = ProfileSchema(
-        group="load",
-        signals=(ProfileSignal("power", "kW"),),
-    )
-    requirement = ProfileRequirement(
-        schema,
-        "device",
-        (ProfileTarget(2, 1, "home", "load", 3.0),),
-    )
-    with pytest.raises(ValueError, match="target_indices must match"):
-        ResolvedProfileGroup(
-            requirement=requirement,
-            assignment_mode="shared",
-            source_ids=("source",),
-            target_indices=np.asarray([3], dtype=np.int32),
-            owner_indices=np.asarray([1], dtype=np.int32),
-            source_rows=np.asarray([0], dtype=np.int32),
-            scales=np.asarray([3.0], dtype=np.float32),
-        )

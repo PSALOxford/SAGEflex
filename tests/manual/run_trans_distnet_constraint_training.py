@@ -25,7 +25,8 @@ from sageflex.algorithms.mappo import (
     PrimalDualTrainingConfig as TrainingConfig,
 )
 from sageflex.data.providers import BaseEpisodeProvider, GrainEpisodeProvider
-from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
+from sageflex.devices import DEVICE_SPECS
+from sageflex.data.assignments import build_profile_requirements
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

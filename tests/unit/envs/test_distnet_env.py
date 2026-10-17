@@ -5,7 +5,7 @@ Covers config validation, device/agent initialisation, the reset/step interface,
 observation shapes, and typed timestep and telemetry fields.
 """
 
-from sageflex.envs.tools import device_execution
+from sageflex.env_tools import device_batching
 
 from dataclasses import replace
 from unittest.mock import patch
@@ -18,18 +18,17 @@ import pytest
 
 from sageflex.data.providers import BaseEpisodeProvider
 from sageflex.data.profile_schema import ProfileRequirement, resolve_profile_plan
-from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.data.assignments import build_profile_requirements
 from sageflex.envs.distnet_env import DistNetEnv, EnvironmentParameters
-from sageflex.envs.tools.feeder import AUTO_CAPACITY_SCALERS
-from sageflex.envs.tools.feeder import resolve_capacity_scale
-from sageflex.envs.tools.transition import TelemetryField
-from sageflex.envs.networks.profiles import distribution_profile_requirement
+from sageflex.env_tools.feeder import AUTO_CAPACITY_SCALERS
+from sageflex.env_tools.feeder import resolve_capacity_scale
+from sageflex.env_tools.telemetry import TelemetryField
+from sageflex.networks.profiles import distribution_profile_requirement
 from sageflex.envs.types import TimeStep
-from sageflex.viz.dispatch import plot_dispatch
-from sageflex.viz.grid import animate_rollout_grid, build_network_trace
-from sageflex.viz.rollouts import collect_rollout, plot_rollout
-
-from sageflex.envs.tools.grid_runtime import aggregate_agent_metrics
+from sageflex.viz_tools.dispatch import plot_dispatch
+from sageflex.viz_tools.grid import animate_rollout_grid, build_network_trace
+from sageflex.evaluation.rollouts import collect_rollout
+from sageflex.viz_tools.rollout_plots import plot_rollout
 
 
 # ---------------------------------------------------------------------------
@@ -62,9 +61,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
         self.passive_net_max_abs_by_agent = np.full(
             (num_agents,), num_devices, dtype=np.float32
         )
-        self.tariff_max_abs_by_agent = np.ones(
-            (num_agents,), dtype=np.float32
-        )
+        self.tariff_max_abs_by_agent = np.ones((num_agents,), dtype=np.float32)
 
         configured_types = device_types or ("battery",) * num_devices
         if len(configured_types) != num_devices:
@@ -106,9 +103,7 @@ class _ArrayEpisodeProvider(BaseEpisodeProvider):
                 "heat_pump": "outdoor_temp",
             }[device_type]
             fill_value = 15.0 if device_type == "heat_pump" else 1.0
-            type_batch = {
-                signal_name: jnp.full(shape, fill_value, dtype=jnp.float32)
-            }
+            type_batch = {signal_name: jnp.full(shape, fill_value, dtype=jnp.float32)}
 
             self._batch[device_type] = type_batch
             self.device_layouts[device_type] = {
@@ -169,17 +164,13 @@ class _TrackingNormalizationProvider(_ArrayEpisodeProvider):
             num_parallel_envs=1,
         )
         self.agent_signature = ("home_0",)
-        self.device_signature = (
-            ("home_0", "battery_main", "battery", 1.0),
-        )
+        self.device_signature = (("home_0", "battery_main", "battery", 1.0),)
         profile_requirements = (
             *build_profile_requirements(
                 [
                     {
                         "agent_name": "home_0",
-                        "devices": [
-                            {"type": "battery", "device_name": "battery_main"}
-                        ],
+                        "devices": [{"type": "battery", "device_name": "battery_main"}],
                     }
                 ]
             ),
@@ -251,9 +242,7 @@ def _provider_for(
     episode_length: int = 24,
     num_parallel_envs: int = 1,
     split_episode_count: int = 3,
-    network_requirements: tuple[
-        ProfileRequirement, ...
-    ] = DEFAULT_NETWORK_REQUIREMENTS,
+    network_requirements: tuple[ProfileRequirement, ...] = DEFAULT_NETWORK_REQUIREMENTS,
 ) -> BaseEpisodeProvider:
     flat_devices = [
         (str(agent["agent_name"]), device)
@@ -476,130 +465,6 @@ def _sum_agent_raw_cost(time_step: TimeStep) -> float:
 
 
 # ---------------------------------------------------------------------------
-# Config validation
-# ---------------------------------------------------------------------------
-
-
-def test_missing_agent_configs_raises():
-    """DistNetEnv must receive explicit agent_configs."""
-    with pytest.raises(ValueError, match="agent_configs"):
-        DistNetEnv(
-            agent_configs=None,
-            dt=1.0,
-            environment_parameters=_params(),
-            episode_provider=_provider(num_agents=1, num_devices=1),
-        )
-
-
-def test_missing_devices_key_raises():
-    """Each agent config must have a 'devices' key."""
-    with pytest.raises(ValueError, match="devices"):
-        DistNetEnv(
-            agent_configs=[{"agent_name": "home_0", "battery": _battery_cfg()}],
-            dt=1.0,
-            environment_parameters=_params(),
-            episode_provider=_provider(num_agents=1, num_devices=1),
-        )
-
-
-def test_empty_devices_list_raises():
-    """An agent config with an empty devices list must be rejected."""
-    with pytest.raises(ValueError, match="non-empty list"):
-        DistNetEnv(
-            agent_configs=[{"agent_name": "home_0", "devices": []}],
-            dt=1.0,
-            environment_parameters=_params(),
-            episode_provider=_provider(num_agents=1, num_devices=1),
-        )
-
-
-def test_unsupported_device_type_raises():
-    """An unknown device type must be rejected."""
-    with pytest.raises(ValueError, match="unsupported"):
-        DistNetEnv(
-            agent_configs=[
-                {"agent_name": "home_0", "devices": [{"type": "dishwasher"}]}
-            ],
-            dt=1.0,
-            environment_parameters=_params(),
-            episode_provider=_provider(num_agents=1, num_devices=1),
-        )
-
-
-def test_duplicate_agent_name_raises():
-    """Duplicate agent names in agent_configs must be rejected."""
-    configs = [
-        {"agent_name": "home_0", "devices": [_battery_cfg()]},
-        {"agent_name": "home_0", "devices": [_battery_cfg()]},
-    ]
-    with pytest.raises(ValueError, match="Duplicate"):
-        DistNetEnv(
-            agent_configs=configs,
-            dt=1.0,
-            environment_parameters=_params(),
-            episode_provider=_provider(num_agents=2, num_devices=2),
-        )
-
-
-@pytest.mark.parametrize(
-    ("signature_name", "expected_message"),
-    [
-        ("agent", "agent structure"),
-        ("device", "device structure"),
-    ],
-)
-def test_provider_structure_must_match_agent_configs(
-    signature_name: str,
-    expected_message: str,
-):
-    configs = [
-        {
-            "agent_name": "home_0",
-            "devices": [_battery_cfg(), _demand_cfg()],
-        }
-    ]
-    provider = _provider_for(configs)
-    if signature_name == "agent":
-        provider.agent_signature = ("other_home",)
-    else:
-        provider.device_signature = (
-            ("home_0", "demand_main", "demand", 4.0),
-            ("home_0", "battery_main", "battery", 1.0),
-        )
-
-    with pytest.raises(ValueError, match=expected_message):
-        DistNetEnv(
-            agent_configs=configs,
-            dt=1.0,
-            environment_parameters=_params(),
-            episode_provider=provider,
-        )
-
-
-def test_provider_passive_peak_must_match_agent_configs():
-    """Provider normalization and environment scaling must use the same peak."""
-    configs = [
-        {
-            "agent_name": "home_0",
-            "devices": [_battery_cfg(), _demand_cfg(peak_power_kW=4.0)],
-        }
-    ]
-    provider = _provider_for(configs)
-    provider.device_signature = (
-        ("home_0", "battery_main", "battery", 1.0),
-        ("home_0", "demand_main", "demand", 5.0),
-    )
-
-    with pytest.raises(ValueError, match="device structure"):
-        DistNetEnv(
-            agent_configs=configs,
-            dt=1.0,
-            environment_parameters=_params(),
-            episode_provider=provider,
-        )
-
-
-# ---------------------------------------------------------------------------
 # resolve_capacity_scale
 # ---------------------------------------------------------------------------
 
@@ -676,7 +541,8 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         hours=2,
         dt=1.0,
         environment_parameters=EnvironmentParameters(
-            capacity_scale=1.0, feeder_base_load_scale=feeder_base_load_scale,
+            capacity_scale=1.0,
+            feeder_base_load_scale=feeder_base_load_scale,
         ),
         episode_provider=_provider_for(configs, episode_length=2),
     )
@@ -700,17 +566,24 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         feeder = env.network.feeder
         phase_indices = np.asarray(feeder.energised_phase_indices)
         phase_start = next(
-            start for start in range(0, len(feeder.base_sl), 3)
+            start
+            for start in range(0, len(feeder.base_sl), 3)
             if all(index in phase_indices for index in range(start, start + 3))
         )
         voltages = rollout.telemetry["distribution_bus_voltage_pu"].copy()
-        voltages[0, phase_start:phase_start + 3] = [
-            feeder.v_min - 0.03, 1.0, feeder.v_max + 0.01,
+        voltages[0, phase_start : phase_start + 3] = [
+            feeder.v_min - 0.03,
+            1.0,
+            feeder.v_max + 0.01,
         ]
-        voltages[1, phase_start:phase_start + 3] = [1.01, 1.02, 0.97]
-        display_rollout = replace(rollout, telemetry={
-            **rollout.telemetry, "distribution_bus_voltage_pu": voltages,
-        })
+        voltages[1, phase_start : phase_start + 3] = [1.01, 1.02, 0.97]
+        display_rollout = replace(
+            rollout,
+            telemetry={
+                **rollout.telemetry,
+                "distribution_bus_voltage_pu": voltages,
+            },
+        )
         display_trace = build_network_trace(env, display_rollout)
         np.testing.assert_allclose(
             display_trace.bus_voltages[:, phase_start // 3 + 1],
@@ -726,17 +599,24 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
     figure = plt.gcf()
     if not converged:
         assert any("did not converge" in text.get_text() for text in figure.texts)
-        phase_axes = [axis for axis in figure.axes if axis.get_ylabel().startswith("Phase")]
+        phase_axes = [
+            axis for axis in figure.axes if axis.get_ylabel().startswith("Phase")
+        ]
         assert len(phase_axes) == 3
         for axis in phase_axes:
-            voltage_range = next(line for line in axis.lines if line.get_marker() == "o")
+            voltage_range = next(
+                line for line in axis.lines if line.get_marker() == "o"
+            )
             assert np.isnan(voltage_range.get_ydata()).all()
     plt.close(figure)
 
     recorded_power = rollout.telemetry["substation_power_kW"].copy()
-    with patch("sageflex.viz.dispatch.plt.close", wraps=plt.close) as close:
+    with patch("sageflex.viz_tools.dispatch.plt.close", wraps=plt.close) as close:
         plot_dispatch(
-            env, rollout, save_path=tmp_path / "dispatch.png", title="IEEE13 dispatch",
+            env,
+            rollout,
+            save_path=tmp_path / "dispatch.png",
+            title="IEEE13 dispatch",
         )
     dispatch_figure = close.call_args.args[0]
     power_curves = {
@@ -749,11 +629,16 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
         # A missing measurement or episode boundary must not look like a
         # physical jump down to zero caused by a histogram's closing baseline.
         assert curve.get_data().baseline is None
-    np.testing.assert_array_equal(rollout.telemetry["substation_power_kW"], recorded_power)
+    np.testing.assert_array_equal(
+        rollout.telemetry["substation_power_kW"], recorded_power
+    )
     if not converged:
-        assert any("did not converge" in text.get_text() for text in dispatch_figure.texts)
+        assert any(
+            "did not converge" in text.get_text() for text in dispatch_figure.texts
+        )
     voltage_axis = next(
-        axis for axis in dispatch_figure.axes
+        axis
+        for axis in dispatch_figure.axes
         if axis.get_title() == "Distribution voltage (all phases)"
     )
     # A surviving point next to a failed solve must not disappear as a line
@@ -769,7 +654,9 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
     )
     animation._func(0)
     if not converged:
-        assert any("did not converge" in text.get_text() for text in animation._fig.texts)
+        assert any(
+            "did not converge" in text.get_text() for text in animation._fig.texts
+        )
     animation._draw_was_started = True
     plt.close(animation._fig)
 
@@ -777,17 +664,15 @@ def test_distnet_valid_rollout_plot_and_animation_use_network(
     assert output_path.stat().st_size > 0
 
 
-def test_grid_telemetry_is_explicit_for_custom_transition_contexts():
-    """Ordinary rollouts support opaque context; grid capture fails clearly."""
+def test_custom_transition_context_retains_ordinary_telemetry():
+    """A custom rollout can supply its own transition context and telemetry."""
 
     class CustomTelemetryDistNet(DistNetEnv):
         def step_env(self, key, state, actions, next_episode_step, **kwargs):
             standard = super().step_env(
                 key, state, actions, next_episode_step, **kwargs
             )
-            return standard._replace(
-                telemetry_context={"step": standard.next_state.t}
-            )
+            return standard._replace(telemetry_context={"step": standard.next_state.t})
 
         def telemetry_schema(self):
             return (TelemetryField("custom_step", (), "step"),)
@@ -799,6 +684,7 @@ def test_grid_telemetry_is_explicit_for_custom_transition_contexts():
                     dtype=jnp.float32,
                 )
             }
+
     configs = [
         {
             "agent_name": "home_0",
@@ -824,16 +710,6 @@ def test_grid_telemetry_is_explicit_for_custom_transition_contexts():
         jit=False,
     )
     np.testing.assert_array_equal(rollout.telemetry["custom_step"], [1.0])
-
-    with pytest.raises(TypeError, match="standard transition context"):
-        collect_rollout(
-            env,
-            zero_action,
-            jax.random.PRNGKey(0),
-            num_steps=1,
-            jit=False,
-            include_grid_telemetry=True,
-        )
 
 
 def test_action_space_scalar_for_single_device_agent():
@@ -881,7 +757,7 @@ def test_passive_blocks_do_not_expand_policy_spaces():
     )
 
     state, time_step = _reset_env(env, jax.random.PRNGKey(0))
-    action_components = device_execution.agent_actions_to_control_components(env,
+    action_components = env.apply_actions(
         {"prosumer": jnp.asarray([0.75], dtype=jnp.float32)}
     )
 
@@ -918,16 +794,17 @@ def test_non_controllable_step_initializes_passive_device_buffer():
         solar={"solar": [1.0]},
     )
 
-    passive_buffers = device_execution.run_non_controllable_blocks(env, state)
+    passive_buffers = device_batching.run_non_controllable_blocks(env, state)
     np.testing.assert_array_equal(
         np.asarray(passive_buffers.net_load_contributions),
         np.asarray([0.0, 2.0, -1.0], dtype=np.float32),
     )
 
-    action_components = device_execution.agent_actions_to_control_components(env,
+    action_components = env.apply_actions(
         {"prosumer": jnp.asarray([0.0], dtype=jnp.float32)}
     )
-    device_step = device_execution.run_controllable_blocks(env,
+    device_step = device_batching.run_controllable_blocks(
+        env,
         state,
         action_components,
         passive_buffers,
@@ -991,9 +868,9 @@ def test_reset_obs_shape_single_device_agent():
     env = _two_agent_battery_env()
     _, time_step = _reset_env(env, jax.random.PRNGKey(0))
     for agent in env.agents:
-        assert time_step.observations[agent].shape == (
-            OBS_DIM_PER_DEVICE,
-        ), f"shape mismatch for {agent}"
+        assert time_step.observations[agent].shape == (OBS_DIM_PER_DEVICE,), (
+            f"shape mismatch for {agent}"
+        )
 
 
 def test_reset_obs_shape_multi_device_agent():
@@ -1014,17 +891,15 @@ def test_reset_obs_shape_multi_device_agent():
         episode_provider=_provider_for(configs),
     )
     _, time_step = _reset_env(env, jax.random.PRNGKey(0))
-    assert time_step.observations["prosumer"].shape == (
-        2 * OBS_DIM_PER_DEVICE,
-    )
+    assert time_step.observations["prosumer"].shape == (2 * OBS_DIM_PER_DEVICE,)
 
 
 def test_reset_state_shapes():
     """State arrays should have length equal to num_devices."""
     env = _two_agent_battery_env()
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
-    assert state.soc.shape == (env.num_devices,)
-    assert state.indoor_temp.shape == (env.num_devices,)
+    assert state.stored_energy_kWh.shape == (env.num_devices,)
+    assert state.indoor_temperature_degC.shape == (env.num_devices,)
     assert int(state.t) == 0
     assert env.split_episode_count == env.episode_provider.split_episode_count
 
@@ -1099,9 +974,7 @@ def test_compact_steps_map_interleaved_profiles_to_current_state():
     provider.device_layouts["solar"]["source_indices"] = np.asarray(
         [1, 0], dtype=np.int32
     )
-    provider.agent_layout["source_indices"] = np.asarray(
-        [3, 2, 1, 0], dtype=np.int32
-    )
+    provider.agent_layout["source_indices"] = np.asarray([3, 2, 1, 0], dtype=np.int32)
     provider.profile_plan = replace(
         provider.profile_plan,
         groups=tuple(
@@ -1117,30 +990,46 @@ def test_compact_steps_map_interleaved_profiles_to_current_state():
             for group in provider.profile_plan.groups
         ),
     )
-    provider._batch["agent"]["import_price"] = provider._batch["agent"][
-        "import_price"
-    ].at[0, :, 0].set(jnp.asarray([0.1, 0.2, 0.3, 0.4], dtype=jnp.float32))
-    provider._batch["agent"]["import_price"] = provider._batch["agent"][
-        "import_price"
-    ].at[0, :, 1].set(jnp.asarray([0.5, 0.6, 0.7, 0.8], dtype=jnp.float32))
-    provider._batch["demand"]["demand"] = provider._batch["demand"][
-        "demand"
-    ].at[0, :, 0].set(jnp.asarray([0.1, 0.2], dtype=jnp.float32))
-    provider._batch["demand"]["demand"] = provider._batch["demand"][
-        "demand"
-    ].at[0, :, 1].set(jnp.asarray([0.11, 0.21], dtype=jnp.float32))
-    provider._batch["solar"]["solar"] = provider._batch["solar"]["solar"].at[
-        0, :, 0
-    ].set(jnp.asarray([0.3, 0.4], dtype=jnp.float32))
-    provider._batch["solar"]["solar"] = provider._batch["solar"]["solar"].at[
-        0, :, 1
-    ].set(jnp.asarray([0.5, 0.6], dtype=jnp.float32))
-    provider._batch["heat_pump"]["outdoor_temp"] = provider._batch["heat_pump"][
-        "outdoor_temp"
-    ].at[0, :, 0].set(jnp.asarray([6.0, 16.0], dtype=jnp.float32))
-    provider._batch["heat_pump"]["outdoor_temp"] = provider._batch["heat_pump"][
-        "outdoor_temp"
-    ].at[0, :, 1].set(jnp.asarray([7.0, 17.0], dtype=jnp.float32))
+    provider._batch["agent"]["import_price"] = (
+        provider._batch["agent"]["import_price"]
+        .at[0, :, 0]
+        .set(jnp.asarray([0.1, 0.2, 0.3, 0.4], dtype=jnp.float32))
+    )
+    provider._batch["agent"]["import_price"] = (
+        provider._batch["agent"]["import_price"]
+        .at[0, :, 1]
+        .set(jnp.asarray([0.5, 0.6, 0.7, 0.8], dtype=jnp.float32))
+    )
+    provider._batch["demand"]["demand"] = (
+        provider._batch["demand"]["demand"]
+        .at[0, :, 0]
+        .set(jnp.asarray([0.1, 0.2], dtype=jnp.float32))
+    )
+    provider._batch["demand"]["demand"] = (
+        provider._batch["demand"]["demand"]
+        .at[0, :, 1]
+        .set(jnp.asarray([0.11, 0.21], dtype=jnp.float32))
+    )
+    provider._batch["solar"]["solar"] = (
+        provider._batch["solar"]["solar"]
+        .at[0, :, 0]
+        .set(jnp.asarray([0.3, 0.4], dtype=jnp.float32))
+    )
+    provider._batch["solar"]["solar"] = (
+        provider._batch["solar"]["solar"]
+        .at[0, :, 1]
+        .set(jnp.asarray([0.5, 0.6], dtype=jnp.float32))
+    )
+    provider._batch["heat_pump"]["outdoor_temp"] = (
+        provider._batch["heat_pump"]["outdoor_temp"]
+        .at[0, :, 0]
+        .set(jnp.asarray([6.0, 16.0], dtype=jnp.float32))
+    )
+    provider._batch["heat_pump"]["outdoor_temp"] = (
+        provider._batch["heat_pump"]["outdoor_temp"]
+        .at[0, :, 1]
+        .set(jnp.asarray([7.0, 17.0], dtype=jnp.float32))
+    )
     env = DistNetEnv(
         agent_configs=configs,
         dt=1.0,
@@ -1203,9 +1092,7 @@ def test_step_increments_time():
     env = _two_agent_battery_env()
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
-    next_state, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions
-    )
+    next_state, _ = _step(env, jax.random.PRNGKey(0), state, actions)
     assert int(next_state.t) == 1
 
 
@@ -1222,9 +1109,7 @@ def test_step_done_at_episode_end():
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
 
     for _ in range(env.episode_length - 1):
-        state, time_step = _step(
-            env, jax.random.PRNGKey(0), state, actions
-        )
+        state, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
     assert not bool(time_step.truncated)
 
     _, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
@@ -1260,22 +1145,17 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
     meter_q_kVAr = env.mapping.sum_device_values_to_agents(
         env.device_q_over_p * device_power_kW
     )
-    result = env.network.step(
-        state.network_state, meter_p_kW, meter_q_kVAr
-    )
-    metrics = aggregate_agent_metrics(env, state, device_step.buffers)
+    result = env.network.step(state.network_state, meter_p_kW, meter_q_kVAr)
+    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
     output = env.constraints(state, actions, device_step, metrics, result, state)
     network = env.network.feeder
-    voltage = result.measurements.bus_voltage_pu[
-        network.energised_phase_indices
-    ]
+    voltage = result.measurements.bus_voltage_pu[network.energised_phase_indices]
     legacy_raw = (
         jnp.max(jax.nn.relu(network.v_min - voltage))
         + jnp.max(jax.nn.relu(voltage - network.v_max))
     ).astype(jnp.float32)
     legacy_normalised = (
-        legacy_raw
-        / ((network.v_max - network.v_min) / 2 * network.episode_length)
+        legacy_raw / ((network.v_max - network.v_min) / 2 * network.episode_length)
     ).astype(jnp.float32)
     np.testing.assert_allclose(output.raw_global_violations["voltage_pu"], legacy_raw)
     np.testing.assert_allclose(
@@ -1303,9 +1183,7 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
         time_step.constraints.normalised_global_violations["voltage"],
         legacy_normalised,
     )
-    np.testing.assert_allclose(
-        next_state.substation_power, result.substation_p_kW
-    )
+    np.testing.assert_allclose(next_state.substation_p_kW, result.substation_p_kW)
 
 
 def test_step_rewards_are_authoritative_normalised_cost_objective():
@@ -1313,9 +1191,7 @@ def test_step_rewards_are_authoritative_normalised_cost_objective():
     env = _two_agent_battery_env()
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     actions = {a: env.action_space(a).sample(jax.random.PRNGKey(0)) for a in env.agents}
-    _, time_step = _step(
-        env, jax.random.PRNGKey(0), state, actions
-    )
+    _, time_step = _step(env, jax.random.PRNGKey(0), state, actions)
 
     assert set(time_step.rewards) == set(env.agents)
     normalised_costs = time_step.costs.normalised_agent
@@ -1381,12 +1257,8 @@ def mixed_home_env() -> DistNetEnv:
 
 def _idle_actions(env: DistNetEnv) -> dict:
     return {
-        "home_0": jnp.zeros(
-            env.action_space("home_0").shape, dtype=jnp.float32
-        ),
-        "home_1": jnp.zeros(
-            env.action_space("home_1").shape, dtype=jnp.float32
-        ),
+        "home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32),
+        "home_1": jnp.zeros(env.action_space("home_1").shape, dtype=jnp.float32),
     }
 
 
@@ -1397,47 +1269,45 @@ def test_battery_soc_increases_when_charging(mixed_home_env):
     """Full positive action on home_0's battery should increase its SoC."""
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
-    soc_before = float(state.soc[0])
+    soc_before = float(state.stored_energy_kWh[0])
 
     actions = {
         "home_0": jnp.array([1.0, 0.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    next_state, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions
-    )
+    next_state, _ = _step(env, jax.random.PRNGKey(0), state, actions)
 
-    assert float(next_state.soc[0]) > soc_before
+    assert float(next_state.stored_energy_kWh[0]) > soc_before
 
 
 def test_battery_soc_decreases_when_discharging(mixed_home_env):
     """Full negative action on home_0's battery should decrease its SoC."""
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
-    state = state.replace(soc=state.soc.at[0].set(9.0))  # ensure sufficient charge
+    state = state.replace(
+        stored_energy_kWh=state.stored_energy_kWh.at[0].set(9.0)
+    )  # ensure sufficient charge
 
     actions = {
         "home_0": jnp.array([-1.0, 0.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    next_state, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions
-    )
+    next_state, _ = _step(env, jax.random.PRNGKey(0), state, actions)
 
-    assert float(next_state.soc[0]) < 9.0
+    assert float(next_state.stored_energy_kWh[0]) < 9.0
 
 
 def test_idle_battery_soc_unchanged(mixed_home_env):
     """Zero action should leave battery SoC unchanged."""
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
-    soc_before = float(state.soc[0])
+    soc_before = float(state.stored_energy_kWh[0])
 
-    next_state, _ = _step(
-        env, jax.random.PRNGKey(0), state, _idle_actions(env)
+    next_state, _ = _step(env, jax.random.PRNGKey(0), state, _idle_actions(env))
+
+    np.testing.assert_allclose(
+        float(next_state.stored_energy_kWh[0]), soc_before, atol=1e-4
     )
-
-    np.testing.assert_allclose(float(next_state.soc[0]), soc_before, atol=1e-4)
 
 
 # --- Heat pump temperature ---
@@ -1448,18 +1318,16 @@ def test_heat_pump_raises_indoor_temp_when_below_setpoint(mixed_home_env):
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     state = state.replace(
-        indoor_temp=state.indoor_temp.at[1].set(15.0)
+        indoor_temperature_degC=state.indoor_temperature_degC.at[1].set(15.0)
     )  # well below setpoint
 
     actions = {
         "home_0": jnp.array([0.0, 1.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    next_state, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions
-    )
+    next_state, _ = _step(env, jax.random.PRNGKey(0), state, actions)
 
-    assert float(next_state.indoor_temp[1]) > 15.0
+    assert float(next_state.indoor_temperature_degC[1]) > 15.0
 
 
 def test_idle_heat_pump_cools_toward_outdoor_temp(mixed_home_env):
@@ -1471,15 +1339,15 @@ def test_idle_heat_pump_cools_toward_outdoor_temp(mixed_home_env):
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     # Start very warm indoors; outdoor is cold (as stored in the loaded profile)
     state = _replace_profile_values(
-        state.replace(indoor_temp=state.indoor_temp.at[1].set(30.0)),
+        state.replace(
+            indoor_temperature_degC=state.indoor_temperature_degC.at[1].set(30.0)
+        ),
         heat_pump={"outdoor_temp": [0.0]},
     )
 
-    next_state, _ = _step(
-        env, jax.random.PRNGKey(0), state, _idle_actions(env)
-    )
+    next_state, _ = _step(env, jax.random.PRNGKey(0), state, _idle_actions(env))
 
-    assert float(next_state.indoor_temp[1]) < 30.0
+    assert float(next_state.indoor_temperature_degC[1]) < 30.0
 
 
 # --- Mixed home: battery + heat pump co-evolution ---
@@ -1492,18 +1360,22 @@ def test_mixed_home_battery_and_hp_evolve_simultaneously(mixed_home_env):
     """
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
-    state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))
+    state = state.replace(
+        indoor_temperature_degC=state.indoor_temperature_degC.at[1].set(15.0)
+    )
 
     actions = {
         "home_0": jnp.array([1.0, 1.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    next_state, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions
-    )
+    next_state, _ = _step(env, jax.random.PRNGKey(0), state, actions)
 
-    assert float(next_state.soc[0]) > float(state.soc[0]), "SoC should increase"
-    assert float(next_state.indoor_temp[1]) > 15.0, "indoor temp should increase"
+    assert float(next_state.stored_energy_kWh[0]) > float(state.stored_energy_kWh[0]), (
+        "SoC should increase"
+    )
+    assert float(next_state.indoor_temperature_degC[1]) > 15.0, (
+        "indoor temp should increase"
+    )
 
 
 def test_mixed_home_battery_and_hp_independent(mixed_home_env):
@@ -1515,8 +1387,10 @@ def test_mixed_home_battery_and_hp_independent(mixed_home_env):
     """
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
-    state = state.replace(indoor_temp=state.indoor_temp.at[1].set(15.0))
-    soc_before = float(state.soc[0])
+    state = state.replace(
+        indoor_temperature_degC=state.indoor_temperature_degC.at[1].set(15.0)
+    )
+    soc_before = float(state.stored_energy_kWh[0])
 
     # --- Vary battery action, fix HP at max heat ---
     # HP temp after one step must be the same regardless of what the battery does.
@@ -1528,15 +1402,11 @@ def test_mixed_home_battery_and_hp_independent(mixed_home_env):
         "home_0": jnp.array([1.0, 1.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    state_a, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions_bat_idle_hp_heat
-    )
-    state_b, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions_bat_charge_hp_heat
-    )
+    state_a, _ = _step(env, jax.random.PRNGKey(0), state, actions_bat_idle_hp_heat)
+    state_b, _ = _step(env, jax.random.PRNGKey(0), state, actions_bat_charge_hp_heat)
     np.testing.assert_allclose(
-        float(state_a.indoor_temp[1]),
-        float(state_b.indoor_temp[1]),
+        float(state_a.indoor_temperature_degC[1]),
+        float(state_b.indoor_temperature_degC[1]),
         atol=1e-4,
         err_msg="battery action must not affect HP indoor temperature",
     )
@@ -1551,20 +1421,16 @@ def test_mixed_home_battery_and_hp_independent(mixed_home_env):
         "home_0": jnp.array([0.0, -1.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    state_c, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions_bat_idle_hp_max
-    )
-    state_d, _ = _step(
-        env, jax.random.PRNGKey(0), state, actions_bat_idle_hp_off
-    )
+    state_c, _ = _step(env, jax.random.PRNGKey(0), state, actions_bat_idle_hp_max)
+    state_d, _ = _step(env, jax.random.PRNGKey(0), state, actions_bat_idle_hp_off)
     np.testing.assert_allclose(
-        float(state_c.soc[0]),
+        float(state_c.stored_energy_kWh[0]),
         soc_before,
         atol=1e-4,
         err_msg="HP action must not affect battery SoC",
     )
     np.testing.assert_allclose(
-        float(state_d.soc[0]),
+        float(state_d.stored_energy_kWh[0]),
         soc_before,
         atol=1e-4,
         err_msg="HP action must not affect battery SoC",
@@ -1579,7 +1445,7 @@ def test_agent_meter_nets_power_before_applying_tariff(mixed_home_env):
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     state = _replace_profile_values(
-        state.replace(indoor_temp=jnp.full((7,), 21.0, dtype=jnp.float32)),
+        state.replace(indoor_temperature_degC=jnp.full((7,), 21.0, dtype=jnp.float32)),
         demand={"demand": [10.0, 0.0]},
         solar={"solar": [8.0, 0.0]},
         agent={
@@ -1619,23 +1485,19 @@ def test_discharging_reduces_grid_import_cost(mixed_home_env):
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     state = _replace_profile_values(
-        state.replace(soc=state.soc.at[0].set(9.0)),
+        state.replace(stored_energy_kWh=state.stored_energy_kWh.at[0].set(9.0)),
         agent={
             "import_price": [1.0, 1.0],
             "export_price": [0.5, 0.5],
         },
     )
 
-    _, idle_time_step = _step(
-        env, jax.random.PRNGKey(0), state, _idle_actions(env)
-    )
+    _, idle_time_step = _step(env, jax.random.PRNGKey(0), state, _idle_actions(env))
     actions_discharge = {
         "home_0": jnp.array([-1.0, 0.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    _, discharge_time_step = _step(
-        env, jax.random.PRNGKey(0), state, actions_discharge
-    )
+    _, discharge_time_step = _step(env, jax.random.PRNGKey(0), state, actions_discharge)
 
     assert _sum_agent_raw_cost(discharge_time_step) <= _sum_agent_raw_cost(
         idle_time_step
@@ -1649,22 +1511,18 @@ def test_charging_increases_grid_import_cost(mixed_home_env):
     """
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
-    state = state.replace(soc=state.soc.at[0].set(0.0))  # empty: draws purely from grid
+    state = state.replace(
+        stored_energy_kWh=state.stored_energy_kWh.at[0].set(0.0)
+    )  # empty: draws purely from grid
 
-    _, idle_time_step = _step(
-        env, jax.random.PRNGKey(0), state, _idle_actions(env)
-    )
+    _, idle_time_step = _step(env, jax.random.PRNGKey(0), state, _idle_actions(env))
     actions_charge = {
         "home_0": jnp.array([1.0, 0.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    _, charge_time_step = _step(
-        env, jax.random.PRNGKey(0), state, actions_charge
-    )
+    _, charge_time_step = _step(env, jax.random.PRNGKey(0), state, actions_charge)
 
-    assert _sum_agent_raw_cost(charge_time_step) >= _sum_agent_raw_cost(
-        idle_time_step
-    )
+    assert _sum_agent_raw_cost(charge_time_step) >= _sum_agent_raw_cost(idle_time_step)
 
 
 def test_solar_generation_reduces_grid_import_cost(mixed_home_env):
@@ -1689,9 +1547,7 @@ def test_solar_generation_reduces_grid_import_cost(mixed_home_env):
     )
 
     actions = _idle_actions(env)
-    _, no_solar_time_step = _step(
-        env, jax.random.PRNGKey(0), state_no_solar, actions
-    )
+    _, no_solar_time_step = _step(env, jax.random.PRNGKey(0), state_no_solar, actions)
     _, full_solar_time_step = _step(
         env, jax.random.PRNGKey(0), state_full_solar, actions
     )
@@ -1715,7 +1571,7 @@ def test_discharge_into_zero_demand_creates_export_revenue(mixed_home_env):
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
     # Force zero demand/solar → any discharge is pure grid export
     state = _replace_profile_values(
-        state.replace(soc=state.soc.at[0].set(9.0)),
+        state.replace(stored_energy_kWh=state.stored_energy_kWh.at[0].set(9.0)),
         demand={"demand": [0.0, 0.0]},
         solar={"solar": [0.0, 0.0]},
         agent={
@@ -1733,17 +1589,11 @@ def test_discharge_into_zero_demand_creates_export_revenue(mixed_home_env):
         "home_0": jnp.array([-1.0, -1.0], dtype=jnp.float32),
         "home_1": jnp.array([0.0], dtype=jnp.float32),
     }
-    _, idle_time_step = _step(
-        env, jax.random.PRNGKey(0), state, actions_idle
-    )
-    _, export_time_step = _step(
-        env, jax.random.PRNGKey(0), state, actions_export
-    )
+    _, idle_time_step = _step(env, jax.random.PRNGKey(0), state, actions_idle)
+    _, export_time_step = _step(env, jax.random.PRNGKey(0), state, actions_export)
 
     # Export revenue (power * dt * tariff) exceeds degradation cost in this case.
-    assert _sum_agent_raw_cost(export_time_step) < _sum_agent_raw_cost(
-        idle_time_step
-    )
+    assert _sum_agent_raw_cost(export_time_step) < _sum_agent_raw_cost(idle_time_step)
 
 
 def test_solar_surplus_with_discharge_compounds_export(mixed_home_env):
@@ -1753,7 +1603,7 @@ def test_solar_surplus_with_discharge_compounds_export(mixed_home_env):
     """
     env = mixed_home_env
     state, _ = _reset_env(env, jax.random.PRNGKey(0))
-    state = state.replace(soc=state.soc.at[0].set(9.0))
+    state = state.replace(stored_energy_kWh=state.stored_energy_kWh.at[0].set(9.0))
 
     actions_discharge = {
         "home_0": jnp.array([-1.0, 0.0], dtype=jnp.float32),

@@ -7,7 +7,7 @@ This is a soft-penalty experiment, not a guarantee of constraint satisfaction.
 from sageflex.algorithms.gradmap import GRADMAP
 from sageflex.envs import TransDistNetEnv
 from sageflex.envs.trans_distnet_env import EnvironmentParameters
-from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
+from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 
 
 config = dict(

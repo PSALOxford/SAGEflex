@@ -2,7 +2,7 @@
 
 from sageflex.algorithms.gradmap import GRADMAP
 from sageflex.envs import HEMS
-from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
+from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 
 config = dict(
     data_path="policy_gallery",

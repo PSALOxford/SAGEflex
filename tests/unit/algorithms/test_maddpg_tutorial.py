@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from sageflex.envs import HEMS
-from sageflex.utils.config_loader import load_config
+from sageflex.algorithm_tools.configuration import load_config
 from envs.test_distnet_env import _provider_for
 
 

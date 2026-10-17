@@ -16,7 +16,6 @@ OPLEM offers two options for network modelling.
 
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
 from scipy.linalg import block_diag
 import os#, sys, time
 import copy
@@ -1122,7 +1121,7 @@ class Network_3ph:
                 A_i = np.eye(3)
             Y_AA = np.matmul(np.matmul(A_i,Y_AA),A_i.T)
             Y_AB = np.matmul(A_i,Y_AB)
-            Y_BB = Y_BB
+
             Y_BA = np.matmul(Y_BA,A_i.T)
 
             #Diagonal elements
@@ -2030,6 +2029,8 @@ class Network_3ph:
 
     def dssTestPlot(self,RES=None,pltShow=True,resMask=None,
                     dssMask=None,types=None,YNodeV=None):
+        import matplotlib.pyplot as plt
+
         if types is None:
             types=['V','S']
 
@@ -2166,6 +2167,8 @@ class Network_3ph:
 
 
 if __name__ == "__main__":
+    import matplotlib.pyplot as plt
+
     network = Network_3ph()
     network.setup_network_ieee13()
     network.zbus_pf()

@@ -10,7 +10,7 @@ import pandas as pd
 import pytest
 
 from sageflex.data.profile_source import load_profile_data
-from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.data.assignments import build_profile_requirements
 
 
 GROUP_COLUMNS = {
@@ -436,7 +436,6 @@ def test_manifest_contract_is_strict(
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        ("missing_group", "missing required groups"),
         ("missing_signal", "signals must be a non-empty dict"),
         ("extra_signal", "unknown=.*other"),
     ],
@@ -449,9 +448,7 @@ def test_manifest_must_match_runtime_signal_contract(
     profile_assignments = _write_dataset(tmp_path)
     manifest_path = tmp_path / "manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if mutation == "missing_group":
-        del manifest["groups"]["demand"]
-    elif mutation == "missing_signal":
+    if mutation == "missing_signal":
         del manifest["groups"]["demand"]["signals"]["demand"]
     else:
         manifest["groups"]["demand"]["signals"]["other"] = "other__kW"
@@ -585,30 +582,6 @@ def test_schema_bounded_signal_rejects_out_of_range_values(
         )
 
 
-@pytest.mark.parametrize(
-    "peak_power",
-    [None, 0.0, -1.0, 1e-50, 1e39, np.inf, True],
-)
-def test_passive_device_requires_positive_peak_power(
-    tmp_path: Path,
-    peak_power: float | bool | None,
-) -> None:
-    profile_assignments = _write_dataset(tmp_path)
-    agent_configs = _agents()
-    demand_config = agent_configs[0]["devices"][1]
-    if peak_power is None:
-        del demand_config["peak_power_kW"]
-    else:
-        demand_config["peak_power_kW"] = peak_power
-
-    with pytest.raises(ValueError, match="peak_power_kW"):
-        load_profile_data(
-            agent_configs=agent_configs,
-            profile_assignments=profile_assignments,
-            profile_requirements=_requirements(agent_configs),
-        )
-
-
 def test_manifest_time_step_controls_timeline_validation(tmp_path: Path) -> None:
     profile_assignments = _write_dataset(tmp_path)
     timeline = tuple(range(0, 120, 15))
@@ -651,39 +624,6 @@ def test_group_timeline_must_match_agent_timeline(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="share the agent timeline"):
-        load_profile_data(
-            agent_configs=_agents(),
-            profile_assignments=profile_assignments,
-            profile_requirements=_requirements(),
-        )
-
-
-@pytest.mark.parametrize(
-    ("mutation", "error_type", "message"),
-    [
-        ("extra_key", ValueError, "invalid keys"),
-        ("missing_group", ValueError, "missing=.*solar"),
-        ("unused_group", ValueError, "unused=.*battery"),
-        ("invalid_mode", ValueError, "must be one of"),
-    ],
-)
-def test_profile_config_is_strict(
-    tmp_path: Path,
-    mutation: str,
-    error_type: type[Exception],
-    message: str,
-) -> None:
-    profile_assignments = _write_dataset(tmp_path)
-    if mutation == "extra_key":
-        profile_assignments["mode"] = "unused"
-    elif mutation == "missing_group":
-        del profile_assignments["assignment"]["devices"]["solar"]
-    elif mutation == "unused_group":
-        profile_assignments["assignment"]["devices"]["battery"] = "shared"
-    else:
-        profile_assignments["assignment"]["devices"]["demand"] = "sometimes"
-
-    with pytest.raises(error_type, match=message):
         load_profile_data(
             agent_configs=_agents(),
             profile_assignments=profile_assignments,

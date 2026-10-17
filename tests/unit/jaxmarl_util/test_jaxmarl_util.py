@@ -1,6 +1,5 @@
 """Tests for the small space definitions retained from JaxMARL."""
 
-import importlib
 import math
 
 import jax
@@ -8,30 +7,13 @@ import jax.numpy as jnp
 import numpy as np
 import pytest
 
-import sageflex.jaxmarl_util as jaxmarl_util
-
-from sageflex.jaxmarl_util.spaces import (
+from sageflex.env_tools.spaces import (
     Box,
     Dict as DictSpace,
     Discrete,
     MultiDiscrete,
     Tuple as TupleSpace,
 )
-
-
-def test_package_exports_spaces_without_an_environment_contract():
-    assert jaxmarl_util.__all__ == [
-        "Box",
-        "Dict",
-        "Discrete",
-        "MultiDiscrete",
-        "Space",
-        "Tuple",
-    ]
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("sageflex.jaxmarl_util.multi_agent_env")
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("sageflex.jaxmarl_util.wrappers")
 
 
 # ---------------------------------------------------------------------------

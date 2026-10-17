@@ -9,9 +9,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 
-from sageflex.experiments.artifacts import MetricRecord, append_metric, fingerprint_json
-from sageflex.viz import plot_run_costs, plot_training_curves
-from sageflex.viz.training import _evaluation_cost_series
+from sageflex.algorithm_tools.artifacts import MetricRecord, append_metric, fingerprint_json
+from sageflex.viz_tools import plot_run_costs, plot_training_curves
+from sageflex.viz_tools.training import _evaluation_cost_series
 
 
 @pytest.mark.parametrize("update_steps", (None, (0, 50, 125)))
@@ -24,7 +24,7 @@ def test_training_curves_preserve_update_coordinates(tmp_path, update_steps, pri
     if primal_dual:
         history["lam_soc_end"] = np.asarray([0.0, 1.0, 2.0], dtype=np.float32)
     output_path = tmp_path / "training.png"
-    with patch("sageflex.viz.training.plt.close", wraps=plt.close) as close_figure:
+    with patch("sageflex.viz_tools.training.plt.close", wraps=plt.close) as close_figure:
         plot_training_curves(history, output_path, update_steps=update_steps)
     figure = close_figure.call_args.args[0]
     expected_steps = np.arange(3) if update_steps is None else update_steps
@@ -206,7 +206,7 @@ def test_plot_run_costs_reads_validation_selected_run(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    with patch("sageflex.viz.training.plt.close", wraps=plt.close) as close_figure:
+    with patch("sageflex.viz_tools.training.plt.close", wraps=plt.close) as close_figure:
         output_path = plot_run_costs(tmp_path)
     figure = close_figure.call_args.args[0]
     test_cost_points = figure.axes[2].collections[-1].get_offsets()

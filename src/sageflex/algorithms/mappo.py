@@ -12,6 +12,16 @@ import optax
 from flax import serialization, struct
 from flax.linen.initializers import constant, orthogonal
 
+from collections.abc import Sequence
+from contextlib import ExitStack
+from functools import partial
+import time
+from typing import TYPE_CHECKING, cast
+from sageflex.algorithms.api import TrainingResult
+
+if TYPE_CHECKING:
+    from sageflex.algorithm_tools.training import TrainingRun
+
 from sageflex.algorithms.api import (
     AlgorithmDefinition,
     PolicyEpisodeContext,
@@ -31,8 +41,11 @@ from sageflex.algorithms.primal_dual import (
     update_multipliers,
 )
 
-from .tools.checkpoints import restore_learner_state, serialize_learner_state
-from .tools.execution_groups import (
+from sageflex.algorithm_tools.checkpoints import (
+    restore_learner_state,
+    serialize_learner_state,
+)
+from sageflex.agents.batching import (
     ExecutionGroup,
     build_execution_groups,
     group_rngs,
@@ -41,10 +54,14 @@ from .tools.execution_groups import (
     stack_execution_groups,
     stack_group_scalars_in_agent_order,
 )
-from .tools.networks import get_activation
-from .tools.distributions import gaussian_entropy, gaussian_log_prob, sample_gaussian
-from .tools.advantages import gae
-from .tools.rollout import (
+from sageflex.agents.networks import get_activation
+from sageflex.algorithm_tools.distributions import (
+    gaussian_entropy,
+    gaussian_log_prob,
+    sample_gaussian,
+)
+from sageflex.algorithm_tools.advantages import gae
+from sageflex.algorithm_tools.rollout import (
     PPO_DIAGNOSTIC_METRICS,
     episode_next_time_indices,
     masked_mean,
@@ -454,12 +471,8 @@ def _initial_parameters(
     key: jax.Array,
 ) -> Any:
     """Initialise one parameter set per resolved ownership group."""
-    dummy_observation = jnp.zeros(
-        (group.observation_dim,), dtype=jnp.float32
-    )
-    dummy_critic_observation = jnp.zeros(
-        (critic_input_dim,), dtype=jnp.float32
-    )
+    dummy_observation = jnp.zeros((group.observation_dim,), dtype=jnp.float32)
+    dummy_critic_observation = jnp.zeros((critic_input_dim,), dtype=jnp.float32)
     parameter_keys = jax.random.split(key, group.num_parameter_sets)
     return jax.vmap(network.init, in_axes=(0, None, None))(
         parameter_keys,
@@ -518,16 +531,11 @@ class MAPPOLearner:
                 "config.action_type must match the built environment: "
                 f"{config.action_type!r} != {self.metadata.action_type!r}."
             )
-        if (
-            type(config.num_parallel_envs) is not int
-            or config.num_parallel_envs <= 0
-        ):
+        if type(config.num_parallel_envs) is not int or config.num_parallel_envs <= 0:
             raise ValueError("num_parallel_envs must be a positive integer.")
         if (
             type(config.steps_per_environment_per_update) is not int
-            or not 0
-            < config.steps_per_environment_per_update
-            <= env.episode_length
+            or not 0 < config.steps_per_environment_per_update <= env.episode_length
         ):
             raise ValueError(
                 "steps_per_environment_per_update must be a positive integer "
@@ -558,9 +566,7 @@ class MAPPOLearner:
             self.metadata,
             self.parameter_group_labels,
         )
-        self.critic_input_mode = _validate_critic_input_mode(
-            config.critic_input_mode
-        )
+        self.critic_input_mode = _validate_critic_input_mode(config.critic_input_mode)
         self.critic_input_dims = tuple(
             _critic_input_dim(self.metadata, group, self.critic_input_mode)
             for group in self.execution_groups
@@ -679,9 +685,7 @@ class MAPPOLearner:
             selected_log_probabilities = flat_log_probabilities[
                 jnp.arange(num_action_components), flat_actions
             ]
-            actions = flat_actions.reshape(
-                num_agents, num_environments, action_dim
-            )
+            actions = flat_actions.reshape(num_agents, num_environments, action_dim)
             log_probabilities = selected_log_probabilities.reshape(
                 num_agents, num_environments, action_dim
             ).sum(axis=-1)
@@ -748,9 +752,7 @@ class MAPPOLearner:
                             dtype=jnp.bool_,
                         ),
                         jnp.asarray(
-                            time_step.constraints.normalised_agent_violations[
-                                name
-                            ],
+                            time_step.constraints.normalised_agent_violations[name],
                             dtype=jnp.float32,
                         ),
                         jnp.float32(0.0),
@@ -774,9 +776,7 @@ class MAPPOLearner:
                             dtype=jnp.bool_,
                         ),
                         jnp.asarray(
-                            time_step.constraints.normalised_global_violations[
-                                name
-                            ],
+                            time_step.constraints.normalised_global_violations[name],
                             dtype=jnp.float32,
                         ),
                         jnp.float32(0.0),
@@ -811,16 +811,16 @@ class MAPPOLearner:
         constraint_penalties: jax.Array,
     ):
 
-        agent_constraint_penalties = constraint_penalties[
-            : self.agent_constraint_count
-        ]
+        agent_constraint_penalties = constraint_penalties[: self.agent_constraint_count]
         global_constraint_penalties = constraint_penalties[
             self.agent_constraint_count :
         ]
 
         def step_function(carry, next_time_index):
             current_rollout_state = carry
-            next_rng, sample_rng, step_rng = jax.random.split(current_rollout_state.rng, 3)
+            next_rng, sample_rng, step_rng = jax.random.split(
+                current_rollout_state.rng, 3
+            )
             active = current_rollout_state.active  # bool (B,)
             policy_obs = {
                 group.key: zero_inactive_rows(
@@ -961,9 +961,7 @@ class MAPPOLearner:
             step_cost = jnp.sum(
                 jnp.asarray(time_step.costs.raw_agent, dtype=jnp.float32),
                 axis=-1,
-            ) + jnp.asarray(
-                time_step.costs.raw_global_extra, dtype=jnp.float32
-            )
+            ) + jnp.asarray(time_step.costs.raw_global_extra, dtype=jnp.float32)
             step_cost = jnp.where(active, step_cost, 0.0)
             all_vio = jnp.where(active[:, None], all_vio, 0.0)
 
@@ -1101,19 +1099,25 @@ class MAPPOLearner:
                 log_action_probabilities, action_indices[..., None], axis=-1
             ).squeeze(-1)
             log_probabilities = log_probability_per_dimension.sum(axis=-1)
-            entropy_per_sample = -(
-                jax.nn.softmax(logits, axis=-1) * log_action_probabilities
-            ).sum(axis=-1).sum(axis=-1)
+            entropy_per_sample = (
+                -(jax.nn.softmax(logits, axis=-1) * log_action_probabilities)
+                .sum(axis=-1)
+                .sum(axis=-1)
+            )
         else:
             action_means, _, log_stds = policy_output
-            log_probabilities = gaussian_log_prob(trajectory_batch.action, action_means, log_stds)
+            log_probabilities = gaussian_log_prob(
+                trajectory_batch.action, action_means, log_stds
+            )
             entropy_per_sample = jnp.broadcast_to(
                 gaussian_entropy(log_stds), valid.shape
             )
 
         entropy = masked_mean(entropy_per_sample, valid)
 
-        clipped_value_prediction = trajectory_batch.value + (values - trajectory_batch.value).clip(
+        clipped_value_prediction = trajectory_batch.value + (
+            values - trajectory_batch.value
+        ).clip(
             -self.config.clip_epsilon,
             self.config.clip_epsilon,
         )
@@ -1126,9 +1130,7 @@ class MAPPOLearner:
         )
 
         advantage_mean = masked_mean(advantages, valid)
-        advantage_variance = masked_mean(
-            jnp.square(advantages - advantage_mean), valid
-        )
+        advantage_variance = masked_mean(jnp.square(advantages - advantage_mean), valid)
         advantages = jnp.where(
             valid,
             (advantages - advantage_mean) / jnp.sqrt(advantage_variance + 1e-8),
@@ -1149,11 +1151,14 @@ class MAPPOLearner:
             else jnp.asarray(0.0, dtype=jnp.float32)
         )
         loss_actor_1 = ratio * advantages
-        loss_actor_2 = jnp.clip(
-            ratio,
-            1.0 - self.config.clip_epsilon,
-            1.0 + self.config.clip_epsilon,
-        ) * advantages
+        loss_actor_2 = (
+            jnp.clip(
+                ratio,
+                1.0 - self.config.clip_epsilon,
+                1.0 + self.config.clip_epsilon,
+            )
+            * advantages
+        )
         actor_loss = -masked_mean(jnp.minimum(loss_actor_1, loss_actor_2), valid)
 
         total_loss = (
@@ -1186,13 +1191,17 @@ class MAPPOLearner:
                 valid=_flatten_time_and_environment_axes(trajectory_batch.valid[key]),
                 action=_flatten_time_and_environment_axes(trajectory_batch.action[key]),
                 value=_flatten_time_and_environment_axes(trajectory_batch.value[key]),
-                log_prob=_flatten_time_and_environment_axes(trajectory_batch.log_prob[key]),
+                log_prob=_flatten_time_and_environment_axes(
+                    trajectory_batch.log_prob[key]
+                ),
                 obs=_flatten_time_and_environment_axes(trajectory_batch.obs[key]),
                 critic_obs=_flatten_time_and_environment_axes(
                     trajectory_batch.critic_obs[key]
                 ),
             )
-            prepared_advantages[key] = _flatten_time_and_environment_axes(advantages[key])
+            prepared_advantages[key] = _flatten_time_and_environment_axes(
+                advantages[key]
+            )
             prepared_targets[key] = _flatten_time_and_environment_axes(targets[key])
         return prepared, prepared_advantages, prepared_targets
 
@@ -1245,10 +1254,7 @@ class MAPPOLearner:
             )
             group_metrics = {
                 "total_loss": jnp.mean(agent_losses),
-                **{
-                    name: jnp.mean(values)
-                    for name, values in agent_metrics.items()
-                },
+                **{name: jnp.mean(values) for name, values in agent_metrics.items()},
             }
             weighted_metrics = jax.tree.map(
                 lambda value: group_weight * value,
@@ -1354,7 +1360,9 @@ class MAPPOLearner:
                 + x.shape[2:]
             )
 
-        minibatch_trajectories = jax.tree.map(_reshape_minibatches, shuffled_trajectories)
+        minibatch_trajectories = jax.tree.map(
+            _reshape_minibatches, shuffled_trajectories
+        )
         minibatch_advantages = jax.tree.map(
             _reshape_minibatches,
             shuffled_advantages,
@@ -1364,9 +1372,15 @@ class MAPPOLearner:
             shuffled_targets,
         )
 
-        minibatch_trajectories = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), minibatch_trajectories)
-        minibatch_advantages = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), minibatch_advantages)
-        minibatch_targets = jax.tree.map(lambda x: jnp.swapaxes(x, 0, 1), minibatch_targets)
+        minibatch_trajectories = jax.tree.map(
+            lambda x: jnp.swapaxes(x, 0, 1), minibatch_trajectories
+        )
+        minibatch_advantages = jax.tree.map(
+            lambda x: jnp.swapaxes(x, 0, 1), minibatch_advantages
+        )
+        minibatch_targets = jax.tree.map(
+            lambda x: jnp.swapaxes(x, 0, 1), minibatch_targets
+        )
 
         def scan_minibatch(carry, minibatch_data):
             current_parameters, current_optimizer_state = carry
@@ -1392,7 +1406,15 @@ class MAPPOLearner:
         }
         return updated_parameters, updated_optimizer_state, metrics
 
-    def _update_epochs(self, params, opt_state, rng: jax.Array, agent_batch, agent_advantages, agent_targets):
+    def _update_epochs(
+        self,
+        params,
+        opt_state,
+        rng: jax.Array,
+        agent_batch,
+        agent_advantages,
+        agent_targets,
+    ):
         epoch_rngs = jax.random.split(rng, self.config.ppo_epochs)
 
         def _scan_epoch(carry, epoch_rng):
@@ -1412,7 +1434,11 @@ class MAPPOLearner:
             (params, opt_state),
             epoch_rngs,
         )
-        return updated_parameters, updated_optimizer_state, jax.tree.map(jnp.mean, epoch_metrics)
+        return (
+            updated_parameters,
+            updated_optimizer_state,
+            jax.tree.map(jnp.mean, epoch_metrics),
+        )
 
     def update(
         self,
@@ -1445,10 +1471,7 @@ class MAPPOLearner:
 
         mean_cost = jnp.mean(jnp.sum(trajectory.info["cost"], axis=0))
         reward_stack = jnp.concatenate(
-            tuple(
-                trajectory.reward[group.key]
-                for group in self.execution_groups
-            ),
+            tuple(trajectory.reward[group.key] for group in self.execution_groups),
             axis=1,
         )
         mean_episode_return = jnp.mean(jnp.sum(reward_stack, axis=0))
@@ -1461,8 +1484,8 @@ class MAPPOLearner:
             trajectory,
             final_values,
         )
-        agent_batch, agent_advantages, agent_targets = (
-            self._prepare_agent_batches(trajectory, advantages, targets)
+        agent_batch, agent_advantages, agent_targets = self._prepare_agent_batches(
+            trajectory, advantages, targets
         )
         params, opt_state, update_metrics = self._update_epochs(
             learner_state.params,
@@ -1506,9 +1529,7 @@ class MAPPOLearner:
         metric_parts = [base_metrics, mean_violations]
         if self.constraint_schedule.mode == "hard":
             metric_parts.append(learner_state.constraint_multipliers)
-        return next_state, TrainingMetrics(
-            metric_values=jnp.concatenate(metric_parts)
-        )
+        return next_state, TrainingMetrics(metric_values=jnp.concatenate(metric_parts))
 
     def build_policy(
         self,
@@ -1528,7 +1549,9 @@ class MAPPOLearner:
         metadata: EnvironmentMetadata,
     ) -> PolicyArtifact:
         if metadata != self.metadata:
-            raise ValueError("Policy export metadata must match the learner environment.")
+            raise ValueError(
+                "Policy export metadata must match the learner environment."
+            )
         return PolicyArtifact(
             algorithm=self.algorithm_name,
             parameter_bytes=serialization.to_bytes(learner_state.params),
@@ -1547,9 +1570,7 @@ class MAPPOInferencePolicy:
     networks: tuple[MAPPOPolicy | MAPPODiscretePolicy, ...] = struct.field(
         pytree_node=False
     )
-    execution_groups: tuple[ExecutionGroup, ...] = struct.field(
-        pytree_node=False
-    )
+    execution_groups: tuple[ExecutionGroup, ...] = struct.field(pytree_node=False)
     metadata: EnvironmentMetadata = struct.field(pytree_node=False)
     critic_input_mode: str = struct.field(pytree_node=False)
     diagnostic_names: ClassVar[tuple[str, ...]] = ("value", "log_prob")
@@ -1674,9 +1695,7 @@ class MAPPOInferencePolicy:
             len(self.metadata.agent_names),
         )
         diagnostics = PolicyDiagnostics(
-            agent_diagnostics=jnp.stack(
-                (value_stack, log_prob_stack), axis=-1
-            ).astype(
+            agent_diagnostics=jnp.stack((value_stack, log_prob_stack), axis=-1).astype(
                 jnp.float32
             )
         )
@@ -1729,8 +1748,7 @@ def _decode_policy_config(
     for label in config.parameter_group_labels:
         if label is not None and (not isinstance(label, str) or not label):
             raise ValueError(
-                "MAPPO policy parameter-group labels must be non-empty strings "
-                "or null."
+                "MAPPO policy parameter-group labels must be non-empty strings or null."
             )
     return MAPPOPolicyConfig(
         hidden_dim,
@@ -1739,7 +1757,6 @@ def _decode_policy_config(
         config.parameter_group_labels,
         _validate_critic_input_mode(config.critic_input_mode),
     )
-
 
 
 def _load_policy_for_algorithm(
@@ -1814,9 +1831,139 @@ def _load_primal_dual_policy(
     )
 
 
+def _update_chunk(
+    runs: Sequence["TrainingRun"],
+    update_count: int,
+    compiled_updates: dict[tuple[int, bool], Any],
+) -> tuple[tuple[list[jax.Array], tuple[int, ...]], ...]:
+    """Read one batch per update and advance independent learner states."""
+    from sageflex.algorithm_tools.training import print_metrics, update_seeds
+
+    single_seed = len(runs) == 1
+    snapshots = tuple(run.iterator.snapshot() for run in runs)
+    shared_profiles = all(
+        run.runtime.episode_provider is runs[0].runtime.episode_provider
+        and snapshot == snapshots[0]
+        for run, snapshot in zip(runs[1:], snapshots[1:], strict=True)
+    )
+    state = (
+        runs[0].learner_state
+        if single_seed
+        else tuple(run.learner_state for run in runs)
+    )
+    metric_rows: list[list[jax.Array]] = [[] for _ in runs]
+    episode_ids: list[list[int]] = [[] for _ in runs]
+    signature = (len(runs), shared_profiles)
+    update = runs[0].learner.update
+    if not single_seed:
+        update = compiled_updates.get(signature)
+    for offset in range(update_count):
+        if shared_profiles:
+            batch = next(runs[0].iterator)
+            profiles = batch.profiles
+            batches = (batch,) * len(runs)
+        else:
+            batches = tuple(next(run.iterator) for run in runs)
+            profiles = jax.tree.map(
+                lambda *arrays: jnp.stack(arrays),
+                *(batch.profiles for batch in batches),
+            )
+        if update is None:
+            compile_start = time.perf_counter()
+            batched_update = jax.jit(
+                partial(
+                    update_seeds,
+                    runs[0].learner.update,
+                    shared_profiles=shared_profiles,
+                )
+            )
+            update = batched_update.lower(state, profiles).compile()
+            compiled_updates[signature] = update
+            seconds_per_seed = (time.perf_counter() - compile_start) / len(runs)
+            for run in runs:
+                run.compile_seconds += seconds_per_seed
+        state, metrics = update(state, profiles)
+        metric_values = cast(jax.Array, metrics.metric_values)
+        rows = (metric_values,) if single_seed else metric_values
+        for index, (run, batch, row) in enumerate(
+            zip(runs, batches, rows, strict=True)
+        ):
+            metric_rows[index].append(row)
+            episode_ids[index].extend(
+                episode.source_block_id for episode in batch.metadata
+            )
+            if run.runtime.config.log_each_update:
+                print_metrics(
+                    f"Debug seed={run.runtime.config.seed} update",
+                    run.completed_updates + offset + 1,
+                    run.learner.metric_names,
+                    jax.device_get(row),
+                )
+    jax.block_until_ready((state, metric_rows))
+    if shared_profiles:
+        next_snapshot = runs[0].iterator.snapshot()
+        for run in runs[1:]:
+            run.iterator.close()
+            run.iterator = run.runtime.episode_provider.restore_batches(next_snapshot)
+
+    states = (state,) if single_seed else state
+    for run, next_state in zip(runs, states, strict=True):
+        run.learner_state = next_state
+    return tuple(
+        (rows, tuple(ids)) for rows, ids in zip(metric_rows, episode_ids, strict=True)
+    )
+
+
+def learn(
+    runs: Sequence["TrainingRun"],
+    *,
+    sweep_id: str | None = None,
+) -> tuple[TrainingResult, ...]:
+    """Train this algorithm with one profile batch per learner update."""
+    from sageflex.algorithm_tools.training import (
+        finish_training_runs,
+        record_training_chunk,
+        start_training_run,
+    )
+
+    compiled_updates: dict[tuple[int, bool], Any] = {}
+    with ExitStack() as trackers:
+        with ExitStack() as iterators:
+            for run in runs:
+                # Shared-profile batches can replace a seed iterator.
+                iterators.callback(lambda run=run: run.iterator.close())
+            for run in runs:
+                run.execution_seed_count = len(runs)
+                start_training_run(run, sweep_id, trackers, multiple_runs=len(runs) > 1)
+            while True:
+                groups: dict[int, list[TrainingRun]] = {}
+                for run in runs:
+                    if run.completed_updates == run.learner.total_updates:
+                        continue
+                    requested = min(
+                        run.runtime.config.updates_per_chunk,
+                        run.learner.total_updates - run.completed_updates,
+                    )
+                    groups.setdefault(requested, []).append(run)
+                if not groups:
+                    break
+                for requested, group in groups.items():
+                    for run in group:
+                        if len(group) not in run.seed_batch_sizes:
+                            run.seed_batch_sizes += (len(group),)
+                    previous_compile_seconds = sum(run.compile_seconds for run in group)
+                    started = time.perf_counter()
+                    chunks = _update_chunk(group, requested, compiled_updates)
+                    record_training_chunk(
+                        group, chunks, started, previous_compile_seconds
+                    )
+        return finish_training_runs(runs)
+
+
 MAPPO = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
+    learn=learn,
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
@@ -1827,6 +1974,7 @@ MAPPO = AlgorithmDefinition(
 PRDL_MAPPO = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
+    learn=learn,
     build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,

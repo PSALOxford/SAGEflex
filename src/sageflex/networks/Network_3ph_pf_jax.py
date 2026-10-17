@@ -1,5 +1,4 @@
 import numpy as np
-import matplotlib.pyplot as plt
 import os
 from functools import partial
 
@@ -9,8 +8,8 @@ import jax.numpy as jnp
 from jax.scipy.sparse.linalg import bicgstab, gmres
 import scipy.sparse as scipy_sparse
 
-from sageflex.numerics.implicit import attach_implicit_vjp
-from sageflex.numerics.linear_solvers import load_spineax_cudss
+from sageflex.networks.implicit import attach_implicit_vjp
+from sageflex.networks.linear_solvers import load_spineax_cudss
 from .Network_3ph_pf import Network_3ph
 from .precision import (
     POWER_FLOW_COMPLEX_DTYPE,
@@ -38,7 +37,6 @@ def _safe_div(num, den):
     div_result = num / safe_den
     # Return zero with zero gradient where the denominator is too small.
     return jnp.where(mask, div_result, jax.lax.stop_gradient(jnp.zeros_like(div_result)))
-
 
 
 def _calc_current_injections(v_curr, S_PQ_wye, S_PQ_del):
@@ -195,31 +193,31 @@ def _solve_transpose_gmres(
 # ==============================================================================
 def _zbus_pf_core(
     # Static Data (Baked in via partial)
-    Z, Yns, Ysn, Yss, 
-    vs_pattern, 
-    line_idx_from, line_idx_to, 
+    Z, Yns, Ysn, Yss,
+    vs_pattern,
+    line_idx_from, line_idx_to,
     line_Yseries, line_Yshunt,
     N_iter,
     tol_v,
     tol_i,
     # Dynamic Inputs (Arguments at runtime)
-    S_PQ_wye, 
+    S_PQ_wye,
     S_PQ_del,
 ):
     """
     Core Z-Bus Power Flow calculation.
     """
     n_phases_total = Z.shape[0]
-    n_buses_ns = n_phases_total // 3 
-    
+    n_buses_ns = n_phases_total // 3
+
     # 1. Initialization
     # Replicate slack voltage pattern for all PQ buses for flat start
     vs_initial = jnp.tile(vs_pattern, n_buses_ns)
-    
+
     # Calculate no-load voltage (constant vector)
     # v0 = -Z * Yns * Vs_slack
     v0 = jnp.matmul(-Z, jnp.matmul(Yns, vs_pattern))
-    
+
     # Initial Step
     i_pq_init = _calc_current_injections(vs_initial, S_PQ_wye, S_PQ_del)
     dv_init = jnp.sum(jnp.abs(vs_initial))
@@ -306,13 +304,13 @@ def _anderson_pf_core(
 
 
 def _zbus_pf_core_scan(
-    Z, Yns, Ysn, Yss, 
-    vs_pattern, 
-    line_idx_from, line_idx_to, 
+    Z, Yns, Ysn, Yss,
+    vs_pattern,
+    line_idx_from, line_idx_to,
     line_Yseries, line_Yshunt,
     N_iter,
     # Dynamic Inputs
-    S_PQ_wye, 
+    S_PQ_wye,
     S_PQ_del,
 ):
     """
@@ -320,28 +318,28 @@ def _zbus_pf_core_scan(
     Unlike _zbus_pf_core (while_loop), this is differentiable via unrolling.
     """
     n_phases_total = Z.shape[0]
-    n_buses_ns = n_phases_total // 3 
-    
+    n_buses_ns = n_phases_total // 3
+
     # 1. Initialization
     vs_initial = jnp.tile(vs_pattern, n_buses_ns)
     v0 = jnp.matmul(-Z, jnp.matmul(Yns, vs_pattern))
-    
+
     i_pq_init = _calc_current_injections(vs_initial, S_PQ_wye, S_PQ_del)
 
     # 2. Key difference: scan loop
     def step_function(carry, _):
         v_prev, i_pq_prev, _, _ = carry
-        
+
         # v[k] = Z * I[k-1] + v0
         v_new = jnp.matmul(Z, i_pq_prev) + v0
-        
+
         # I[k] = f(v[k])
         i_pq_new = _calc_current_injections(v_new, S_PQ_wye, S_PQ_del)
-        
+
         # Convergence metrics (computed but not used for stopping)
         dv_step = jnp.sum(jnp.abs(v_new - v_prev))
         di_step = jnp.sum(jnp.abs(i_pq_new - i_pq_prev))
-        
+
         return (v_new, i_pq_new, dv_step, di_step), None
 
     init_carry = (
@@ -350,7 +348,7 @@ def _zbus_pf_core_scan(
         jnp.asarray(jnp.inf, dtype=vs_initial.real.dtype),
         jnp.asarray(jnp.inf, dtype=vs_initial.real.dtype),
     )
-    
+
     # Run loop
     iteration_budget = min(N_iter, 20)
     (v_final, _, dv_final, di_final), _ = jax.lax.scan(
@@ -363,7 +361,7 @@ def _zbus_pf_core_scan(
     v_total_flat, i_slack, S_slack, i_lines_res, S_lines_res = _finalize_pf_outputs(
         v_final, Ysn, Yss, vs_pattern, line_idx_from, line_idx_to, line_Yseries
     )
-    
+
     return (
         v_total_flat,
         dv_final,
@@ -377,15 +375,15 @@ def _zbus_pf_core_scan(
 
 def _zbus_pf_imp_core_dscan(
     # Static Data (Baked in via partial)
-    Z, Yns, Ysn, Yss, 
-    vs_pattern, 
-    line_idx_from, line_idx_to, 
+    Z, Yns, Ysn, Yss,
+    vs_pattern,
+    line_idx_from, line_idx_to,
     line_Yseries, line_Yshunt,
     N_iter,
     tol_v,
     tol_i,
     # Dynamic Inputs (Arguments at runtime)
-    S_PQ_wye, 
+    S_PQ_wye,
     S_PQ_del,
 ):
     """
@@ -398,21 +396,18 @@ def _zbus_pf_imp_core_dscan(
     )
 
 
-
-
-
 def _zbus_pf_imp_core(
     # Static Data (Baked in via partial)
-    Z, Yns, Ysn, Yss, 
-    vs_pattern, 
-    line_idx_from, line_idx_to, 
+    Z, Yns, Ysn, Yss,
+    vs_pattern,
+    line_idx_from, line_idx_to,
     line_Yseries, line_Yshunt,
     N_iter,
     tol_v,
     tol_i,
     linear_solver,
     # Dynamic Inputs (Arguments at runtime)
-    S_PQ_wye, 
+    S_PQ_wye,
     S_PQ_del,
 ):
     """
@@ -426,7 +421,7 @@ def _zbus_pf_imp_core(
     # Detach its inputs; the implicit VJP below supplies the derivative.
     S_w_detached = jax.lax.stop_gradient(S_PQ_wye)
     S_d_detached = jax.lax.stop_gradient(S_PQ_del)
-    
+
     # Use standard core function (with while_loop)
     (
         v_total_flat_original,
@@ -443,7 +438,7 @@ def _zbus_pf_imp_core(
     )
 
     # jax.debug.print("PF convergence: dv={}, di={}", dv_final, di_final)
-    
+
     # 2. Prepare Constants for Jacobian
     v0 = jnp.matmul(-Z, jnp.matmul(Yns, vs_pattern))
     is_forward_converged = (
@@ -452,7 +447,7 @@ def _zbus_pf_imp_core(
         & (dv_final <= tol_v)
         & (di_final <= tol_i)
     )
-    
+
     # 3. Attach the implicit VJP to the solved non-slack voltage.
     solved_voltage = v_total_flat_original[3:]
     # Attach the implicit gradient through an explicitly real identity. The
@@ -467,11 +462,11 @@ def _zbus_pf_imp_core(
         linear_solver,
     )
     v_ns_imp = _real_to_complex_primal(v_ns_imp_real)
-    
+
     # 4. Reconstruct Outputs (Differentiable Post-Processing)
-    # We must recalculate line currents/powers using 'v_ns_imp' 
+    # We must recalculate line currents/powers using 'v_ns_imp'
     # so they inherit the efficient implicit gradient.
-    
+
     v_total_flat, i_slack, S_slack, i_lines_res, S_lines_res = _finalize_pf_outputs(
         v_ns_imp,
         Ysn,
@@ -481,7 +476,7 @@ def _zbus_pf_imp_core(
         line_idx_to,
         line_Yseries
     )
-    
+
     return (
         v_total_flat,
         dv_final,
@@ -763,7 +758,6 @@ def _implicit_y_kcl_residual(voltage_real, powers, model_context):
     )
 
 
-
 # ==============================================================================
 # 2. CLASS WRAPPER: Manages State and Compiles the Function
 # ==============================================================================
@@ -785,7 +779,7 @@ class Network_3ph_jax(Network_3ph):
         self.diff_method = "implicit"
         self.power_flow = power_flow
         self.linear_solver = linear_solver
-        
+
         # The legacy file loaders reuse these empty table schemas.
         self.setup_network_ieee13()
         if network_name == 'eulv_reduced':
@@ -796,12 +790,12 @@ class Network_3ph_jax(Network_3ph):
             self.setup_network_ieee123(updateYZ=False)
         elif network_name != 'ieee13':
             raise ValueError(f"Unknown network name: {network_name}")
-        
+
         self.update_YandZ()
         self.set_pf_limits(0.95*self.Vslack_ph,
                            1.05*self.Vslack_ph,
                            1000e3/self.Vslack_ph)
-        
+
         # Transfer fixed matrices to the selected JAX device once.
         # The solver loop then reuses these arrays.
         self.Z_jax = (
@@ -869,7 +863,7 @@ class Network_3ph_jax(Network_3ph):
                 ),
                 yh_values,
             )
-        
+
         aaa = np.exp(1j*np.pi*2/3)
         self.vs_pattern_jax = jax.device_put(
             jnp.array(
@@ -879,7 +873,7 @@ class Network_3ph_jax(Network_3ph):
         self.vs = np.array(
             [1, aaa**2, aaa], dtype=POWER_FLOW_COMPLEX_NUMPY_DTYPE
         ) * self.Vslack_ph
-        
+
         # Placeholder for the compiled function
         self.fast_pf = None
         self.fast_pf_imp = None
@@ -895,20 +889,20 @@ class Network_3ph_jax(Network_3ph):
         """
         # 1. Create Mapping: Bus Name -> Integer Index
         bus_map = dict(zip(self.bus_df['name'], self.bus_df['number']))
-        
+
         from_buses = []
         to_buses = []
-        
+
         for i in range(len(self.line_df)):
             busA = self.line_df.iloc[i]['busA']
             busB = self.line_df.iloc[i]['busB']
             from_buses.append(bus_map[busA])
             to_buses.append(bus_map[busB])
-            
+
         # 2. Store as JAX Arrays (Constants)
         self.line_idx_from = jax.device_put(jnp.array(from_buses, dtype=jnp.int32))
         self.line_idx_to = jax.device_put(jnp.array(to_buses, dtype=jnp.int32))
-        
+
         self.line_Yseries = jax.device_put(jnp.array(self.list_Yseries))
         self.line_Yshunt = jax.device_put(jnp.array(self.list_Yshunt))
 
@@ -920,7 +914,7 @@ class Network_3ph_jax(Network_3ph):
         Bind fixed network arrays to the core and create the JIT function.
         """
         print("Compiling JAX Power Flow...")
-        
+
         # Bind topology and impedance arrays before JAX traces the solver.
         if self.power_flow == "implicit_zbus":
             if self.linear_solver == "spineax_cudss":
@@ -987,14 +981,14 @@ class Network_3ph_jax(Network_3ph):
 
         pf_with_constants = partial(
             _zbus_pf_core,
-            self.Z_jax, 
-            self.Yns_jax, 
-            self.Ysn_jax, 
-            self.Yss_jax, 
+            self.Z_jax,
+            self.Yns_jax,
+            self.Ysn_jax,
+            self.Yss_jax,
             self.vs_pattern_jax,
-            self.line_idx_from, 
-            self.line_idx_to, 
-            self.line_Yseries, 
+            self.line_idx_from,
+            self.line_idx_to,
+            self.line_Yseries,
             self.line_Yshunt,
             self.N_iter,
             self.tol_v,
@@ -1005,14 +999,14 @@ class Network_3ph_jax(Network_3ph):
         # Compile Implicit Version as well
         pf_imp_with_constants = partial(
             _zbus_pf_imp_core,
-            self.Z_jax, 
-            self.Yns_jax, 
-            self.Ysn_jax, 
-            self.Yss_jax, 
+            self.Z_jax,
+            self.Yns_jax,
+            self.Ysn_jax,
+            self.Yss_jax,
             self.vs_pattern_jax,
-            self.line_idx_from, 
-            self.line_idx_to, 
-            self.line_Yseries, 
+            self.line_idx_from,
+            self.line_idx_to,
+            self.line_Yseries,
             self.line_Yshunt,
             self.N_iter,
             self.tol_v,
@@ -1024,14 +1018,14 @@ class Network_3ph_jax(Network_3ph):
         # Compile Direct Unfold Version
         pf_dscan_with_constants = partial(
             _zbus_pf_imp_core_dscan,
-            self.Z_jax, 
-            self.Yns_jax, 
-            self.Ysn_jax, 
-            self.Yss_jax, 
+            self.Z_jax,
+            self.Yns_jax,
+            self.Ysn_jax,
+            self.Yss_jax,
             self.vs_pattern_jax,
-            self.line_idx_from, 
-            self.line_idx_to, 
-            self.line_Yseries, 
+            self.line_idx_from,
+            self.line_idx_to,
+            self.line_Yseries,
             self.line_Yshunt,
             self.N_iter,
             self.tol_v,
@@ -1093,7 +1087,7 @@ class Network_3ph_jax(Network_3ph):
     def zbus_pf_jax_imp(self, S_loads=None, S_PQ_wye=None, S_PQ_del=None, method=None):
         """
         Runs differentiable power flow.
-        
+
         Args:
             method: ``"implicit"`` or ``"unrolled"``.
                     If None, uses self.diff_method.
@@ -1104,7 +1098,7 @@ class Network_3ph_jax(Network_3ph):
 
         if method is None:
             method = self.diff_method
-            
+
         if method == "implicit":
             # Call the compiled implicitly differentiated function
             return self.fast_pf_imp(S_PQ_wye, S_PQ_del)
@@ -1134,7 +1128,7 @@ class Network_3ph_jax(Network_3ph):
         qa = self.bus_df['Qa'].iloc[1:].values.astype(float) * 1e3
         qb = self.bus_df['Qb'].iloc[1:].values.astype(float) * 1e3
         qc = self.bus_df['Qc'].iloc[1:].values.astype(float) * 1e3
-        
+
         S_loads = np.zeros(
             len(pa) * 3, dtype=POWER_FLOW_COMPLEX_NUMPY_DTYPE
         )
@@ -1142,25 +1136,27 @@ class Network_3ph_jax(Network_3ph):
         S_loads[1::3] = pb + 1j * qb
         S_loads[2::3] = pc + 1j * qc
         S_loads = np.nan_to_num(S_loads)
-        
+
         S_PQ_wye = np.zeros_like(S_loads)
         S_PQ_del = np.zeros_like(S_loads)
-        
+
         connect = self.bus_df['connect'].iloc[1:].values
         is_wye = (connect == 'Y')
         is_delta = (connect == 'D')
-        
+
         is_wye_flat = np.repeat(is_wye, 3)
         is_delta_flat = np.repeat(is_delta, 3)
-        
+
         np.putmask(S_PQ_wye, is_wye_flat, S_loads)
         np.putmask(S_PQ_del, is_delta_flat, S_loads)
-        
+
         # Convert to JAX arrays (Input for the JIT function)
         return jnp.array(S_loads), jnp.array(S_PQ_wye), jnp.array(S_PQ_del)
 # ==============================================================================
 
 if __name__ == "__main__":
+    import matplotlib.pyplot as plt
+
     '''
     The following content is for 1) init env, 2) send action to env, and 3) update env, which are core to a RL task.
     '''

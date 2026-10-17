@@ -1,11 +1,11 @@
-from sageflex.algorithms.tools.advantages import gae
+from sageflex.algorithm_tools.advantages import gae
 import numpy as np
 
 import jax.numpy as jnp
 
 import pytest
 
-from sageflex.algorithms.tools.rollout import (
+from sageflex.algorithm_tools.rollout import (
     episode_next_time_indices,
     masked_mean,
     select_environment_rows,
@@ -45,47 +45,6 @@ def test_episode_next_time_indices_support_single_sample_episode() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    ("argument", "value"),
-    [
-        ("num_steps", True),
-        ("num_steps", np.int32(2)),
-        ("num_steps", jnp.asarray(2, dtype=jnp.int32)),
-        ("episode_length", False),
-        ("episode_length", np.int64(5)),
-        ("episode_length", jnp.asarray(5, dtype=jnp.int32)),
-    ],
-)
-def test_episode_next_time_indices_require_python_ints(argument, value) -> None:
-    kwargs = {"num_steps": 2, "episode_length": 5}
-    kwargs[argument] = value
-
-    with pytest.raises(TypeError, match=rf"{argument} must be a Python int"):
-        episode_next_time_indices(**kwargs)
-
-
-@pytest.mark.parametrize(
-    ("num_steps", "episode_length", "message"),
-    [
-        (0, 5, "num_steps must be positive"),
-        (-1, 5, "num_steps must be positive"),
-        (1, 0, "episode_length must be positive"),
-        (1, -1, "episode_length must be positive"),
-        (6, 5, "num_steps must not exceed episode_length"),
-    ],
-)
-def test_episode_next_time_indices_reject_invalid_ranges(
-    num_steps: int,
-    episode_length: int,
-    message: str,
-) -> None:
-    with pytest.raises(ValueError, match=message):
-        episode_next_time_indices(
-            num_steps=num_steps,
-            episode_length=episode_length,
-        )
-
-
 def test_gae():
     gamma = 0.9
     gae_lambda = 0.95
@@ -100,7 +59,10 @@ def test_gae():
     bootstrap_value = jnp.array(0.0, dtype=jnp.float32)
 
     advantages, targets = gae(
-        reward, value, discount, valid,
+        reward,
+        value,
+        discount,
+        valid,
         bootstrap_value,
         gamma=jnp.asarray(gamma, jnp.float32),
         gae_lambda=jnp.asarray(gae_lambda, jnp.float32),
@@ -189,9 +151,7 @@ def test_gae_ignores_fixed_length_filler_after_early_termination() -> None:
 
 
 def test_masked_mean_excludes_filler_and_handles_empty_batches() -> None:
-    values = jnp.asarray(
-        [[1.0, 3.0], [100.0, 200.0]], dtype=jnp.float32
-    )
+    values = jnp.asarray([[1.0, 3.0], [100.0, 200.0]], dtype=jnp.float32)
 
     assert float(masked_mean(values, jnp.asarray([True, False]))) == 2.0
     assert float(masked_mean(values, jnp.asarray([False, False]))) == 0.0

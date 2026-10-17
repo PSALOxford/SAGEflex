@@ -1,0 +1,132 @@
+"""Exact-size policy batches and explicit parameter-sharing groups."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+
+from sageflex.algorithms.api import EnvironmentMetadata
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionGroup:
+    """One exact observation/action signature compiled as a neural batch."""
+
+    key: str
+    agent_names: tuple[str, ...]
+    agent_indices: tuple[int, ...]
+    parameter_set_indices: tuple[int, ...]
+    num_parameter_sets: int
+    observation_dim: int
+    action_dim: int
+    action_cardinalities: tuple[int, ...]
+
+
+def parameter_group_labels(
+    agent_names: tuple[str, ...],
+    configured_groups: Mapping[str, str],
+) -> tuple[str | None, ...]:
+    """Read sharing labels in agent order; omitted agents keep separate parameters."""
+    return tuple(configured_groups.get(name) for name in agent_names)
+
+
+def build_execution_groups(
+    metadata: EnvironmentMetadata,
+    labels: tuple[str | None, ...],
+) -> tuple[ExecutionGroup, ...]:
+    """Group exact tensor programs without consulting physical device types."""
+    grouped_indices: dict[tuple[Any, ...], list[int]] = {}
+    for agent_index in range(len(metadata.agent_names)):
+        observation_spec = metadata.observation_specs[agent_index]
+        action_spec = metadata.action_specs[agent_index]
+        signature = (
+            observation_spec.shape,
+            np.dtype(observation_spec.dtype).name,
+            action_spec.shape,
+            np.dtype(action_spec.dtype).name,
+            metadata.action_cardinalities[agent_index],
+        )
+        grouped_indices.setdefault(signature, []).append(agent_index)
+
+    groups: list[ExecutionGroup] = []
+    for group_number, indices in enumerate(grouped_indices.values()):
+        parameter_keys: list[tuple[str, str]] = []
+        parameter_set_indices: list[int] = []
+        for agent_index in indices:
+            agent_name = metadata.agent_names[agent_index]
+            label = labels[agent_index]
+            parameter_key = (
+                ("agent", agent_name) if label is None else ("shared", label)
+            )
+            if parameter_key not in parameter_keys:
+                parameter_keys.append(parameter_key)
+            parameter_set_indices.append(parameter_keys.index(parameter_key))
+
+        first_index = indices[0]
+        cardinalities = metadata.action_cardinalities[first_index]
+        groups.append(
+            ExecutionGroup(
+                key=f"group_{group_number}",
+                agent_names=tuple(metadata.agent_names[index] for index in indices),
+                agent_indices=tuple(indices),
+                parameter_set_indices=tuple(parameter_set_indices),
+                num_parameter_sets=len(parameter_keys),
+                observation_dim=metadata.observation_specs[first_index].shape[0],
+                action_dim=metadata.action_specs[first_index].shape[0],
+                action_cardinalities=cardinalities,
+            )
+        )
+    return tuple(groups)
+
+
+def stack_execution_groups(
+    values_by_agent: Mapping[str, jax.Array],
+    groups: tuple[ExecutionGroup, ...],
+) -> dict[str, jax.Array]:
+    return {
+        group.key: jnp.stack(
+            tuple(values_by_agent[name] for name in group.agent_names),
+            axis=0,
+        )
+        for group in groups
+    }
+
+
+def unstack_group_values_by_agent(
+    values_by_group: Mapping[str, jax.Array],
+    groups: tuple[ExecutionGroup, ...],
+) -> dict[str, jax.Array]:
+    ordered: list[tuple[str, jax.Array] | None] = [None] * sum(
+        len(group.agent_names) for group in groups
+    )
+    for group in groups:
+        for local_index, (agent_index, agent_name) in enumerate(
+            zip(group.agent_indices, group.agent_names, strict=True)
+        ):
+            ordered[agent_index] = (
+                agent_name,
+                values_by_group[group.key][local_index],
+            )
+    return {name: value for name, value in ordered}
+
+
+def group_rngs(key: jax.Array, num_groups: int) -> tuple[jax.Array, ...]:
+    """Preserve the established one-group random stream."""
+    if num_groups == 1:
+        return (key,)
+    return tuple(jax.random.split(key, num_groups))
+
+
+def stack_group_scalars_in_agent_order(
+    values_by_group: Mapping[str, jax.Array],
+    groups: tuple[ExecutionGroup, ...],
+    num_agents: int,
+) -> jax.Array:
+    ordered: list[jax.Array | None] = [None] * num_agents
+    for group in groups:
+        for local_index, agent_index in enumerate(group.agent_indices):
+            ordered[agent_index] = values_by_group[group.key][local_index]
+    return jnp.stack(tuple(ordered), axis=0)

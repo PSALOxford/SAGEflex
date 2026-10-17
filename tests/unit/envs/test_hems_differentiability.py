@@ -9,8 +9,6 @@ from sageflex.envs import HEMS
 from .test_device_batch_plans import _battery, _hems, _reset
 from .test_env_base import _episode_step, _params, _provider_for
 
-from sageflex.envs.tools.grid_runtime import aggregate_agent_metrics
-
 
 HEMS_NUMERICAL_INITIAL_STATE = (
     (0.0, 0.0, 5.0, 0.0, 0.0),
@@ -20,24 +18,44 @@ HEMS_NUMERICAL_INITIAL_STATE = (
 
 
 class ActionEffortHEMS(HEMS):
-    def rewards(self, previous_state, actions, device_step, agent_metrics,
-                network_step, next_state, costs, constraints):
+    def rewards(
+        self,
+        previous_state,
+        actions,
+        device_step,
+        agent_metrics,
+        network_step,
+        next_state,
+        costs,
+        constraints,
+    ):
         rewards = super().rewards(
-            previous_state, actions, device_step, agent_metrics,
-            network_step, next_state, costs, constraints,
+            previous_state,
+            actions,
+            device_step,
+            agent_metrics,
+            network_step,
+            next_state,
+            costs,
+            constraints,
         )
-        return {agent: reward - 0.03 * jnp.sum(actions[agent] ** 2)
-                for agent, reward in rewards.items()}
+        return {
+            agent: reward - 0.03 * jnp.sum(actions[agent] ** 2)
+            for agent, reward in rewards.items()
+        }
 
 
 def test_gradient_steps_preserve_policy_action_rewards_and_derivatives():
     agents = [{"agent_name": "home", "devices": [_battery("battery")]}]
     env = ActionEffortHEMS(
-        agent_configs=agents, hours=4, dt=1.0, action_type="continuous",
+        agent_configs=agents,
+        hours=4,
+        dt=1.0,
+        action_type="continuous",
         environment_parameters=_params(),
         episode_provider=_provider_for(agents, episode_length=4),
     )
-    state = _reset(env, soc=5.0)
+    state = _reset(env, stored_energy_kWh=5.0)
     key = jax.random.PRNGKey(1)
     next_profiles = _episode_step(env.episode_provider, 1)
 
@@ -45,15 +63,25 @@ def test_gradient_steps_preserve_policy_action_rewards_and_derivatives():
         commands = {"home": jnp.asarray([action])}
         _, ordinary = env.step(key, state, commands, next_profiles)
         _, gradient_step, converged = env.step_with_solver_status(
-            key, state, commands, next_profiles,
+            key,
+            state,
+            commands,
+            next_profiles,
         )
         _, physical_step = env.step_from_requested_power(
-            key, state, env.decode_actions_to_requested_power(commands),
-            next_profiles, policy_actions=commands,
+            key,
+            state,
+            env.decode_actions_to_requested_power(commands),
+            next_profiles,
+            policy_actions=commands,
         )
-        return jnp.stack((ordinary.rewards["home"],
-                          gradient_step.rewards["home"],
-                          physical_step.rewards["home"])), converged
+        return jnp.stack(
+            (
+                ordinary.rewards["home"],
+                gradient_step.rewards["home"],
+                physical_step.rewards["home"],
+            )
+        ), converged
 
     # The second command clips physically, but its policy-effort penalty does
     # not: the original command cannot be reconstructed from clipped kW.
@@ -65,9 +93,9 @@ def test_gradient_steps_preserve_policy_action_rewards_and_derivatives():
     assert bool(jnp.all(converged))
     np.testing.assert_allclose(compiled, eager, atol=1e-6)
     np.testing.assert_allclose(eager, jnp.repeat(eager[:, :1], 3, axis=1))
-    jacobian = jax.jit(jax.vmap(jax.jacrev(
-        lambda action: rewards_for_each_entry(action)[0]
-    )))(commands)
+    jacobian = jax.jit(
+        jax.vmap(jax.jacrev(lambda action: rewards_for_each_entry(action)[0]))
+    )(commands)
     np.testing.assert_allclose(jacobian, jnp.repeat(jacobian[:, :1], 3, axis=1))
     np.testing.assert_allclose(jacobian[1], -0.06 * commands[1], atol=1e-6)
 
@@ -100,23 +128,23 @@ def _full_fleet_configs():
         {
             "agent_name": "home",
             "devices": [
-                    {
-                        "type": "demand",
-                        "device_name": "demand",
-                        "peak_power_kW": 3.0,
-                    },
-                    {
-                        "type": "solar",
-                        "device_name": "solar",
-                        "peak_power_kW": 1.0,
-                    },
-                    _battery("battery", capacity=20.0),
-                    {
-                        "type": "heat_pump",
-                        "device_name": "heat_pump",
-                        "theta_r": 20.0,
-                        "p_rated": 4.0,
-                    },
+                {
+                    "type": "demand",
+                    "device_name": "demand",
+                    "peak_power_kW": 3.0,
+                },
+                {
+                    "type": "solar",
+                    "device_name": "solar",
+                    "peak_power_kW": 1.0,
+                },
+                _battery("battery", capacity=20.0),
+                {
+                    "type": "heat_pump",
+                    "device_name": "heat_pump",
+                    "theta_r": 20.0,
+                    "p_rated": 4.0,
+                },
                 generator,
             ],
         }
@@ -135,12 +163,12 @@ def _full_fleet_env(action_type: str = "continuous"):
 def test_agent_margin_is_worst_case_without_changing_violation_sum():
     env = _two_battery_env()
     state = _reset(env).replace(
-        soc=jnp.asarray([9.5, 5.0], dtype=jnp.float32)
+        stored_energy_kWh=jnp.asarray([9.5, 5.0], dtype=jnp.float32)
     )
     actions = {"home": jnp.asarray([1.0, 0.0], dtype=jnp.float32)}
 
     device_step = env.device_step(state, actions)
-    metrics = aggregate_agent_metrics(env, state, device_step.buffers)
+    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
     constraint_index = env.constraint_index["soc_step"]
     # Device tensors are float32 (D, K); owner tensors are float32 (A, K).
     device_margins = device_step.buffers.raw_constraint_margins[:, constraint_index]
@@ -178,9 +206,12 @@ def test_agent_margin_is_worst_case_without_changing_violation_sum():
 def test_substation_margin_active_inactive_and_boundary():
     env = _two_battery_env()
     state = _reset(env)
-    actions = {agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32) for agent in env.agents}
+    actions = {
+        agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
+        for agent in env.agents
+    }
     device_step = env.device_step(state, actions)
-    metrics = aggregate_agent_metrics(env, state, device_step.buffers)
+    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
 
     def capacity_values(load):
         network_step = env.network.step(
@@ -188,7 +219,9 @@ def test_substation_margin_active_inactive_and_boundary():
             jnp.asarray([load], dtype=jnp.float32),  # float32 (A,)
             jnp.zeros((1,), dtype=jnp.float32),
         )
-        output = env.constraints(state, actions, device_step, metrics, network_step, state)
+        output = env.constraints(
+            state, actions, device_step, metrics, network_step, state
+        )
         return (
             output.raw_global_margins["substation_kW"],
             output.raw_global_violations["substation_kW"],
@@ -222,7 +255,7 @@ def test_substation_margin_active_inactive_and_boundary():
 def test_unclipped_margin_keeps_gradient_when_physical_state_is_clipped():
     env = _two_battery_env()
     state = _reset(env).replace(
-        soc=jnp.asarray([9.5, 5.0], dtype=jnp.float32)
+        stored_energy_kWh=jnp.asarray([9.5, 5.0], dtype=jnp.float32)
     )
     constraint_index = env.constraint_index["soc_step"]
 
@@ -232,7 +265,7 @@ def test_unclipped_margin_keeps_gradient_when_physical_state_is_clipped():
             {"home": jnp.asarray([action, 0.0], dtype=jnp.float32)},
         )
         return (
-            device_step.state_updates["soc"][0],
+            device_step.state_updates["stored_energy_kWh"][0],
             device_step.buffers.raw_constraint_margins[0, constraint_index],
         )
 
@@ -304,9 +337,7 @@ def test_action_jacobian_matches_jit_and_finite_difference():
 
     eager_outputs = rollout(requested_power_kW)
     compiled_outputs = jax.jit(rollout)(requested_power_kW)
-    eager_jacobian = jax.jacrev(rollout)(
-        requested_power_kW
-    )  # float32 (T, 13, T, K)
+    eager_jacobian = jax.jacrev(rollout)(requested_power_kW)  # float32 (T, 13, T, K)
     compiled_jacobian = jax.jit(jax.jacrev(rollout))(requested_power_kW)
     assert eager_outputs.shape == (4, 13)
     assert eager_outputs.dtype == jnp.float32
@@ -326,12 +357,8 @@ def test_action_jacobian_matches_jit_and_finite_difference():
     basis = jnp.eye(flat_power.size, dtype=jnp.float32) * epsilon
 
     def central_difference(direction):
-        positive = rollout(
-            (flat_power + direction).reshape(requested_power_kW.shape)
-        )
-        negative = rollout(
-            (flat_power - direction).reshape(requested_power_kW.shape)
-        )
+        positive = rollout((flat_power + direction).reshape(requested_power_kW.shape))
+        negative = rollout((flat_power - direction).reshape(requested_power_kW.shape))
         return (positive - negative) / (2.0 * epsilon)
 
     finite_difference = jax.vmap(central_difference)(basis)
@@ -367,18 +394,22 @@ def test_action_jacobian_matches_jit_and_finite_difference():
 def test_nonfinite_network_inputs_do_not_produce_plausible_finite_outputs():
     env = _full_fleet_env()
     state = _reset(env)
-    actions = {agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32) for agent in env.agents}
+    actions = {
+        agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
+        for agent in env.agents
+    }
     device_step = env.device_step(state, actions)
-    metrics = aggregate_agent_metrics(env, state, device_step.buffers)
+    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
+
     def margin(load):
         network_step = env.network.step(
             env.network.initial_state(),
             jnp.asarray([load], dtype=jnp.float32),
             jnp.zeros((1,), dtype=jnp.float32),
         )
-        return env.constraints(state, actions, device_step, metrics, network_step, state).raw_global_margins[
-            "substation_kW"
-        ]
+        return env.constraints(
+            state, actions, device_step, metrics, network_step, state
+        ).raw_global_margins["substation_kW"]
 
     for invalid_value in (jnp.nan, jnp.inf):
         assert not bool(jnp.isfinite(margin(invalid_value)))
@@ -390,16 +421,14 @@ def test_policy_parameter_gradient_is_a_separate_integration_check():
         hours=4,
     )
     initial_state = _reset(env).replace(
-        soc=jnp.asarray([5.0], dtype=jnp.float32)
+        stored_energy_kWh=jnp.asarray([5.0], dtype=jnp.float32)
     )
 
     def policy_objective(parameters):
         # This policy composition is outside the environment certificate itself.
         actions = jnp.tanh(parameters)[:, None]  # float32 (T, C)
         requested_power_kW = jax.vmap(
-            lambda action: env.decode_actions_to_requested_power(
-                {"home": action}
-            )
+            lambda action: env.decode_actions_to_requested_power({"home": action})
         )(actions)
         return _rollout_outputs(
             env,

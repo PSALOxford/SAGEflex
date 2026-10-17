@@ -4,7 +4,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.numerics.implicit import attach_implicit_vjp
+from sageflex.networks.implicit import attach_implicit_vjp
 
 
 def test_implicit_vjp_matches_scalar_root_derivative_and_rejects_failure():

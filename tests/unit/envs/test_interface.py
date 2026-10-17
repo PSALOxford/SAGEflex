@@ -6,7 +6,7 @@ from flax.core import freeze
 import numpy as np
 import pytest
 
-from sageflex.envs.tools.interface import (
+from sageflex.env_tools.interface import (
     EnvInterfaceError,
     SAGEflexEnv,
     validate_env,
@@ -29,9 +29,9 @@ def _state_spec():
     agent = _spec((1,))
     return EnvState(
         t=_spec((), np.int32),
-        soc=device,
-        indoor_temp=device,
-        previous_generator_power=device,
+        stored_energy_kWh=device,
+        indoor_temperature_degC=device,
+        previous_generator_power_kW=device,
         profile_values=freeze(
             {
                 "agent": {
@@ -45,7 +45,7 @@ def _state_spec():
 
 
 def _time_step_spec():
-    agent_float = {"soc": _spec((1,))}
+    agent_float = {"stored_energy_kWh": _spec((1,))}
     raw_agent_float = {"soc_kWh": _spec((1,))}
     return TimeStep(
         observations={"agent_0": _spec((2,))},
@@ -70,7 +70,7 @@ def _time_step_spec():
             raw_agent_margins=raw_agent_float,
             normalised_global_margins={},
             raw_global_margins={},
-            agent_applicability={"soc": _spec((1,), np.bool_)},
+            agent_applicability={"stored_energy_kWh": _spec((1,), np.bool_)},
             global_applicability={},
         ),
     )
@@ -79,12 +79,10 @@ def _time_step_spec():
 class _Env:
     agents = ["agent_0"]
     num_agents = 1
-    action_spaces = {
-        "agent_0": SimpleNamespace(shape=(1,), dtype=np.float32)
-    }
-    agent_constraint_names = ["soc"]
+    action_spaces = {"agent_0": SimpleNamespace(shape=(1,), dtype=np.float32)}
+    agent_constraint_names = ["stored_energy_kWh"]
     global_constraint_names = []
-    agent_constraint_denoms = {"soc": 1.0}
+    agent_constraint_denoms = {"stored_energy_kWh": 1.0}
     action_type = "continuous"
     network_name = "test"
 
@@ -143,7 +141,7 @@ def test_runtime_protocol_rejects_missing_step_method():
         ("agents", ["agent_0", "agent_0"], "agents"),
         ("num_agents", 2, "num_agents"),
         ("action_spaces", {}, "action_spaces"),
-        ("agent_constraint_names", "soc", "agent_constraint_names"),
+        ("agent_constraint_names", "stored_energy_kWh", "agent_constraint_names"),
         ("global_constraint_names", "voltage", "global_constraint_names"),
         ("agent_constraint_denoms", {}, "agent_constraint_denoms"),
     ],

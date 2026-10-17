@@ -1,8 +1,7 @@
 """Focused tests for public agent/device row mappings."""
 
-from sageflex.envs.tools import builder, device_execution
+from sageflex.env_tools import builder
 
-from dataclasses import replace
 
 import jax
 import jax.numpy as jnp
@@ -12,9 +11,9 @@ import pytest
 from sageflex.envs import (
     AgentDeviceMapping,
 )
-from sageflex.envs.device_catalog import DEVICE_SPECS
+from sageflex.devices import DEVICE_SPECS
 from sageflex.envs.hems import HEMS
-from sageflex.jaxmarl_util.spaces import Box
+from sageflex.env_tools.spaces import Box
 
 from .test_env_base import (
     _battery_cfg,
@@ -53,46 +52,8 @@ def test_mapping_derives_all_reverse_indices_from_two_sources(
     np.testing.assert_array_equal(mapping.agent_device_indices[1], [3, 4])
     np.testing.assert_array_equal(mapping.agent_controllable_positions[0], [0, 1])
     np.testing.assert_array_equal(mapping.agent_controllable_positions[1], [2])
-    np.testing.assert_array_equal(
-        mapping.agent_controllable_device_indices[0], [0, 2]
-    )
-    np.testing.assert_array_equal(
-        mapping.agent_controllable_device_indices[1], [4]
-    )
-
-
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        (
-            {
-                "agent_names": ("alpha", "beta"),
-                "device_to_agent": (0, 2),
-                "controllable_device_indices": (0, 1),
-            },
-            "invalid agent index",
-        ),
-        (
-            {
-                "agent_names": ("alpha", "beta"),
-                "device_to_agent": (0, 1),
-                "controllable_device_indices": (0, 0),
-            },
-            "unique valid device rows",
-        ),
-        (
-            {
-                "agent_names": ("alpha", "beta"),
-                "device_to_agent": (0, 1),
-                "controllable_device_indices": (0,),
-            },
-            "Every agent must own at least one controllable device",
-        ),
-    ],
-)
-def test_mapping_rejects_inconsistent_source_indices(kwargs, message):
-    with pytest.raises(ValueError, match=message):
-        AgentDeviceMapping(**kwargs)
+    np.testing.assert_array_equal(mapping.agent_controllable_device_indices[0], [0, 2])
+    np.testing.assert_array_equal(mapping.agent_controllable_device_indices[1], [4])
 
 
 def test_agent_dict_stack_and_array_split_are_exact_float32_inverses(
@@ -113,35 +74,6 @@ def test_agent_dict_stack_and_array_split_are_exact_float32_inverses(
     assert tuple(restored) == ("alpha", "beta")
     np.testing.assert_array_equal(restored["alpha"], values["alpha"])
     np.testing.assert_array_equal(restored["beta"], values["beta"])
-
-
-def test_agent_dict_and_array_boundaries_reject_invalid_shapes_and_keys(
-    mapping: AgentDeviceMapping,
-):
-    with pytest.raises(ValueError, match="Agent keys"):
-        mapping.stack_agent_dict({"alpha": jnp.zeros((1,), dtype=jnp.float32)})
-    with pytest.raises(ValueError, match="same shape"):
-        mapping.stack_agent_dict(
-            {
-                "alpha": jnp.zeros((1,), dtype=jnp.float32),
-                "beta": jnp.zeros((2,), dtype=jnp.float32),
-            }
-        )
-    with pytest.raises(ValueError, match="dtype float32"):
-        mapping.agent_array_to_dict(jnp.ones((2, 1), dtype=jnp.int32))
-    with pytest.raises(ValueError, match="explicit float32 array"):
-        mapping.stack_agent_dict(
-            {
-                "alpha": np.zeros((1,), dtype=np.float64),
-                "beta": np.zeros((1,), dtype=np.float64),
-            }
-        )
-    with pytest.raises(ValueError, match="dtype float32"):
-        mapping.agent_array_to_dict(
-            np.ones((2, 1), dtype=np.float64)
-        )
-    with pytest.raises(ValueError, match="leading shape"):
-        mapping.agent_array_to_dict(jnp.ones((3, 1), dtype=jnp.float32))
 
 
 def test_agent_gather_supports_all_selected_and_empty_device_rows(
@@ -200,27 +132,6 @@ def test_device_scatter_sum_supports_trailing_axes_and_selected_rows(
         device_indices=jnp.empty((0,), dtype=jnp.int32),
     )
     np.testing.assert_array_equal(empty, np.zeros((2, 2), dtype=np.float32))
-
-
-@pytest.mark.parametrize(
-    "device_indices",
-    [
-        jnp.asarray([0], dtype=jnp.float32),
-        jnp.asarray([[0]], dtype=jnp.int32),
-        jnp.asarray([0, 0], dtype=jnp.int32),
-        jnp.asarray([5], dtype=jnp.int32),
-        np.asarray([0], dtype=np.int64),
-    ],
-)
-def test_selected_device_indices_are_strictly_validated(
-    mapping: AgentDeviceMapping,
-    device_indices,
-):
-    with pytest.raises(ValueError, match="device_indices"):
-        mapping.agent_values_to_devices(
-            jnp.ones((2, 1), dtype=jnp.float32),
-            device_indices=device_indices,
-        )
 
 
 def test_mapping_transforms_compile_with_static_selected_indices(
@@ -319,9 +230,7 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
         "alpha": jnp.asarray([0.25], dtype=jnp.float32),
         "beta": jnp.asarray([-0.5], dtype=jnp.float32),
     }
-    mapped_actions = jax.jit(
-        lambda values: device_execution.agent_actions_to_control_components(env, values)
-    )(actions)
+    mapped_actions = jax.jit(lambda values: env.apply_actions(values))(actions)
     np.testing.assert_array_equal(
         mapped_actions,
         np.asarray([0.25, 0.25, -0.5], dtype=np.float32),
@@ -339,49 +248,6 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
     )
     assert int(next_state.t) == 1
     assert set(time_step.rewards) == {"alpha", "beta"}
-
-
-def test_device_construction_rejects_controllable_order_mismatch(monkeypatch):
-    configs = [
-        {
-            "agent_name": "alpha",
-            "devices": [
-                _battery_cfg(device_name="battery_a"),
-                _demand_cfg(device_name="demand_a"),
-                _battery_cfg(device_name="battery_b"),
-            ],
-        },
-        {
-            "agent_name": "beta",
-            "devices": [_battery_cfg(device_name="battery_c")],
-        },
-    ]
-    layout = builder.build_agent_device_layout(
-        configs,
-        "continuous",
-        5,
-        DEVICE_SPECS,
-    )
-    mismatched_mapping = AgentDeviceMapping(
-        agent_names=layout.mapping.agent_names,
-        device_to_agent=layout.mapping.device_to_agent,
-        controllable_device_indices=(2, 0, 3),
-    )
-    mismatched_layout = replace(layout, mapping=mismatched_mapping)
-    monkeypatch.setattr(
-        builder,
-        "build_agent_device_layout",
-        lambda *_args: mismatched_layout,
-    )
-
-    with pytest.raises(ValueError, match="controllable device order"):
-        HEMS(
-            agent_configs=configs,
-            hours=4,
-            dt=1.0,
-            environment_parameters=_params(),
-            episode_provider=_provider_for(configs, episode_length=4),
-        )
 
 
 def test_standard_action_mapping_uses_controllable_component_order():

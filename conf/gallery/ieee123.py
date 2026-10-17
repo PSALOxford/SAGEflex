@@ -4,7 +4,7 @@ from copy import deepcopy
 
 from ieee13 import config as ieee13_config
 from sageflex.envs.distnet_env import EnvironmentParameters
-from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
+from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 
 agents = []
 for group in range(20):

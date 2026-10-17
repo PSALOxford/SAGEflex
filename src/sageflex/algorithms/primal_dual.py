@@ -35,7 +35,6 @@ def resolve_constraint_schedule(
         fixed = align_constraint_weights(
             config.constraint_penalties,
             constraint_names,
-            field_name="constraint_penalties",
         )
         return ConstraintSchedule(
             mode="soft",
@@ -46,20 +45,18 @@ def resolve_constraint_schedule(
         )
 
     if config.constraint_mode == "hard":
-        if (
-            type(config.dual_updates) is not int
-            or config.dual_updates <= 0
-        ):
+        if type(config.dual_updates) is not int or config.dual_updates <= 0:
             raise ValueError("dual_updates must be a positive integer.")
         if (
             type(config.policy_updates_per_dual_update) is not int
             or config.policy_updates_per_dual_update <= 0
         ):
-            raise ValueError("policy_updates_per_dual_update must be a positive integer.")
+            raise ValueError(
+                "policy_updates_per_dual_update must be a positive integer."
+            )
         learning_rates = align_constraint_weights(
             config.dual_learning_rates,
             constraint_names,
-            field_name="dual_learning_rates",
         )
         return ConstraintSchedule(
             mode="hard",

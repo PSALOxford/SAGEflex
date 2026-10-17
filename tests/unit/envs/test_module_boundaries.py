@@ -3,16 +3,38 @@
 import ast
 from graphlib import TopologicalSorter
 from pathlib import Path
+from importlib.util import resolve_name
 
 from sageflex.envs import GridEnv as PublicGridEnv
-from sageflex.envs.tools.builder import (
+from sageflex.env_tools.builder import (
     STANDARD_PHYSICAL_STATE_FIELDS,
 )
 from sageflex.envs.distnet_env import DistNetEnv
 from sageflex.envs.grid_env import GridEnv
-from sageflex.envs.tools.env_runtime import gather_profile_values
+from sageflex.data.assignments import gather_profile_values
 from sageflex.envs.hems import HEMS
 from sageflex.envs.trans_distnet_env import TransDistNetEnv
+
+
+def test_production_modules_and_imports_have_at_most_three_levels() -> None:
+    """Keep implementation paths shallow, not just their public re-exports."""
+    source = Path(__file__).parents[3] / "src"
+    for path in (source / "sageflex").rglob("*.py"):
+        parts = path.relative_to(source).with_suffix("").parts
+        module = ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
+        assert len(module.split(".")) <= 3, module
+        package = module if path.name == "__init__.py" else module.rsplit(".", 1)[0]
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                targets = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                target = "." * node.level + (node.module or "")
+                targets = [resolve_name(target, package) if node.level else target]
+            else:
+                continue
+            for target in targets:
+                if target.startswith("sageflex."):
+                    assert len(target.split(".")) <= 3, (path, target)
 
 
 def test_env_base_is_the_public_implementation() -> None:
@@ -20,9 +42,9 @@ def test_env_base_is_the_public_implementation() -> None:
     assert PublicGridEnv is GridEnv
     assert callable(gather_profile_values)
     assert STANDARD_PHYSICAL_STATE_FIELDS == (
-        "soc",
-        "indoor_temp",
-        "previous_generator_power",
+        "stored_energy_kWh",
+        "indoor_temperature_degC",
+        "previous_generator_power_kW",
     )
 
 

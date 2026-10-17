@@ -9,7 +9,7 @@ from sageflex.algorithms.primal_dual import (
     resolve_constraint_schedule,
     update_multipliers,
 )
-from sageflex.algorithms.tools.execution_groups import ExecutionGroup
+from sageflex.agents.batching import ExecutionGroup
 
 
 def _group(
@@ -80,12 +80,8 @@ def test_primal_dual_projection_runs_only_at_its_cadence() -> None:
     multipliers = jnp.asarray([1.0], dtype=jnp.float32)
     violations = jnp.asarray([0.25], dtype=jnp.float32)
 
-    unchanged = update_multipliers(
-        schedule, multipliers, violations, jnp.asarray(2)
-    )
-    updated = update_multipliers(
-        schedule, multipliers, violations, jnp.asarray(3)
-    )
+    unchanged = update_multipliers(schedule, multipliers, violations, jnp.asarray(2))
+    updated = update_multipliers(schedule, multipliers, violations, jnp.asarray(3))
 
     np.testing.assert_array_equal(unchanged, [1.0])
     np.testing.assert_array_equal(updated, [1.5])

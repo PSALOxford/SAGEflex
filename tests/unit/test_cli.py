@@ -8,7 +8,6 @@ import tomllib
 from pathlib import Path
 from types import ModuleType
 
-import pytest
 
 import sageflex
 from sageflex import cli
@@ -46,7 +45,7 @@ assert not loaded, loaded
     assert result.returncode == 0, result.stderr
     assert "sageflex train" not in result.stderr
     assert (
-        "{init-data,verify-data,train,evaluate,plot-dispatch,sweep,sync}"
+        "{init-data,verify-data,train,evaluate,plot-dispatch,sweep}"
         in result.stdout
     )
 
@@ -58,26 +57,19 @@ def test_project_installs_the_sageflex_command():
     assert project["scripts"] == {"sageflex": "sageflex.cli:main"}
 
 
-def test_init_data_rejects_removed_output_flag():
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main(["init-data", "--output", "unused"])
-
-    assert exc_info.value.code == 2
-
-
 def test_train_command_loads_config_and_calls_shared_runner(monkeypatch):
     config = object()
     calls = []
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.utils.config_loader",
-        _module("sageflex.utils.config_loader", load_config=lambda path: config),
+        "sageflex.algorithm_tools.configuration",
+        _module("sageflex.algorithm_tools.configuration", load_config=lambda path: config),
     )
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.experiments.training",
+        "sageflex.algorithm_tools.training",
         _module(
-            "sageflex.experiments.training",
+            "sageflex.algorithm_tools.training",
             run_training=lambda value, **kwargs: calls.append((value, kwargs)),
         ),
     )
@@ -109,9 +101,9 @@ def test_evaluate_command_forwards_public_options(monkeypatch):
     calls = []
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.experiments.evaluation",
+        "sageflex.evaluation.runs",
         _module(
-            "sageflex.experiments.evaluation",
+            "sageflex.evaluation.runs",
             run_evaluation=lambda value, **kwargs: calls.append((value, kwargs)),
         ),
     )
@@ -149,9 +141,9 @@ def test_plot_dispatch_command_forwards_public_options(monkeypatch):
     calls = []
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.experiments.dispatch",
+        "sageflex.evaluation.runs",
         _module(
-            "sageflex.experiments.dispatch",
+            "sageflex.evaluation.runs",
             plot_dispatch=lambda value, **kwargs: calls.append((value, kwargs)),
         ),
     )
@@ -189,9 +181,9 @@ def test_sweep_command_calls_the_standard_experiment_adapter(monkeypatch):
     calls = []
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.experiments.sweep_runner",
+        "sageflex.algorithm_tools.sweeps",
         _module(
-            "sageflex.experiments.sweep_runner",
+            "sageflex.algorithm_tools.sweeps",
             run_sweep_file=lambda value, **kwargs: calls.append((value, kwargs)),
         ),
     )
@@ -222,9 +214,9 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
     calls = []
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.experiments.training",
+        "sageflex.algorithm_tools.training",
         _module(
-            "sageflex.experiments.training",
+            "sageflex.algorithm_tools.training",
             run_training=lambda value, **kwargs: calls.append(
                 ("train", value, kwargs)
             ),
@@ -232,9 +224,9 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.experiments.sweep_runner",
+        "sageflex.algorithm_tools.sweeps",
         _module(
-            "sageflex.experiments.sweep_runner",
+            "sageflex.algorithm_tools.sweeps",
             run_sweep_file=lambda value, **kwargs: calls.append(
                 ("sweep", value, kwargs)
             ),
@@ -242,19 +234,12 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
     )
     monkeypatch.setitem(
         sys.modules,
-        "sageflex.experiments.evaluation",
+        "sageflex.evaluation.runs",
         _module(
-            "sageflex.experiments.evaluation",
+            "sageflex.evaluation.runs",
             run_evaluation=lambda value, **kwargs: calls.append(
                 ("evaluate", value, kwargs)
             ),
-        ),
-    )
-    monkeypatch.setitem(
-        sys.modules,
-        "sageflex.experiments.dispatch",
-        _module(
-            "sageflex.experiments.dispatch",
             plot_dispatch=lambda value, **kwargs: calls.append(
                 ("plot_dispatch", value, kwargs)
             ),
@@ -306,20 +291,3 @@ def test_public_python_entrypoints_are_lazy(monkeypatch):
             },
         ),
     ]
-
-
-@pytest.mark.parametrize(
-    ("command", "obsolete_flag"),
-    [
-        ("train", "--data-path"),
-        ("train", "--validation"),
-        ("train", "--episode-provider"),
-        ("evaluate", "--validation"),
-        ("evaluate", "--episode-provider"),
-    ],
-)
-def test_public_commands_reject_obsolete_flags(command: str, obsolete_flag: str):
-    with pytest.raises(SystemExit) as exc_info:
-        cli.main([command, "conf/example.py", obsolete_flag, "unused"])
-
-    assert exc_info.value.code == 2

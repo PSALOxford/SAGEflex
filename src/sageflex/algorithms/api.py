@@ -4,16 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from numbers import Real
 from pathlib import Path
-import re
 from typing import Any, Literal, Protocol, TypeAlias, cast
 
 import chex
 from flax import struct
 import numpy as np
 
-from ..envs.tools.interface import SAGEflexEnv, validate_env
+from sageflex.env_tools.interface import SAGEflexEnv
 from ..envs.types import ArraySpec, TimeStep
 
 
@@ -108,21 +106,13 @@ class PolicyArtifact:
     parameter_bytes: bytes
     policy_config: Any
 
-    def __post_init__(self) -> None:
-        if not self.algorithm:
-            raise ValueError("PolicyArtifact.algorithm must be non-empty.")
-        if not isinstance(self.parameter_bytes, bytes) or not self.parameter_bytes:
-            raise ValueError(
-                "PolicyArtifact.parameter_bytes must contain parameter bytes."
-            )
-
 
 @dataclass(frozen=True, slots=True)
 class Learner:
     """Algorithm-local functions called at explicit experiment boundaries.
 
     ``initialize(key)`` and ``update(state, profiles)`` are pure JAX functions.
-    The runner calls updates from Python and uses ``vmap`` for parallel seeds.
+    The algorithm learning loop calls updates and may vmap independent seeds.
     State structure, shapes and dtypes stay fixed across updates. Store RNG keys,
     optimizer state and any replay buffer in the state, not in mutable Python
     attributes. Initialization
@@ -146,22 +136,6 @@ class Learner:
     export_policy: Callable[[LearnerState, EnvironmentMetadata], PolicyArtifact]
     serialize_state: Callable[[LearnerState], bytes]
     restore_state: Callable[[LearnerState, bytes], LearnerState]
-
-    def __post_init__(self) -> None:
-        if type(self.total_updates) is not int or self.total_updates <= 0:
-            raise ValueError("Learner.total_updates must be a positive integer.")
-        if (
-            type(self.steps_per_environment_per_update) is not int
-            or self.steps_per_environment_per_update <= 0
-        ):
-            raise ValueError(
-                "Learner.steps_per_environment_per_update must be a positive "
-                "integer."
-            )
-        if not self.metric_names or len(set(self.metric_names)) != len(
-            self.metric_names
-        ):
-            raise ValueError("Learner.metric_names must be non-empty and unique.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,11 +163,6 @@ class MetricsToTrack:
         """Return the declared subset, or every metric when nothing is declared."""
         if not self.required and not self.optional:
             return {name: float(value) for name, value in metrics.items()}
-        missing = tuple(name for name in self.required if name not in metrics)
-        if missing:
-            raise ValueError(
-                f"Training metrics are missing tracked fields: {missing}."
-            )
         names = (
             *self.required,
             *(name for name in self.optional if name in metrics),
@@ -203,10 +172,11 @@ class MetricsToTrack:
 
 @dataclass(frozen=True, slots=True)
 class AlgorithmDefinition:
-    """One explicit learner construction and policy-loading boundary."""
+    """Algorithm-owned learning, learner construction and policy loading."""
 
     name: str
     config_class: type[Any]
+    learn: Callable[..., tuple[TrainingResult, ...]]
     build_learner: Callable[[Any, SAGEflexEnv], Learner]
     load_policy: Callable[[PolicyArtifact, EnvironmentMetadata], Policy]
     decode_policy_config: Callable[[str, Mapping[str, Any]], Any]
@@ -214,116 +184,41 @@ class AlgorithmDefinition:
     requires_complete_episodes: bool = True
     metrics_to_track: MetricsToTrack = MetricsToTrack()
 
-    def __post_init__(self) -> None:
-        if (
-            not isinstance(self.name, str)
-            or re.fullmatch(r"[a-z][a-z0-9_-]*", self.name) is None
-        ):
-            raise ValueError(
-                "AlgorithmDefinition.name must match '[a-z][a-z0-9_-]*'."
-            )
-        if not isinstance(self.config_class, type):
-            raise TypeError("AlgorithmDefinition.config_class must be a class.")
-        if self.constraint_mode not in ("soft", "hard"):
-            raise ValueError(
-                "AlgorithmDefinition.constraint_mode must be 'soft' or 'hard'."
-            )
-        if type(self.requires_complete_episodes) is not bool:
-            raise TypeError(
-                "AlgorithmDefinition.requires_complete_episodes must be bool."
-            )
-        for field_name in (
-            "build_learner",
-            "load_policy",
-            "decode_policy_config",
-        ):
-            if not callable(getattr(self, field_name)):
-                raise TypeError(f"AlgorithmDefinition.{field_name} must be callable.")
-        if not isinstance(self.metrics_to_track, MetricsToTrack):
-            raise TypeError(
-                "AlgorithmDefinition.metrics_to_track must be MetricsToTrack."
-            )
-
-
-def require_algorithm_definition(value: Any) -> AlgorithmDefinition:
-    """Validate one directly referenced, reproducible algorithm definition."""
-    if not isinstance(value, AlgorithmDefinition):
-        raise TypeError("config.algorithm must be an AlgorithmDefinition.")
-    for field_name in (
-        "config_class",
-        "build_learner",
-        "load_policy",
-        "decode_policy_config",
-    ):
-        callable_value = getattr(value, field_name)
-        module = getattr(callable_value, "__module__", "")
-        qualified_name = getattr(callable_value, "__qualname__", "")
-        if not module or not qualified_name or "<locals>" in qualified_name:
-            raise TypeError(
-                f"config.algorithm.{field_name} must be defined at module "
-                "level so its source can be reproduced."
-            )
-    return value
-
 
 def align_constraint_weights(
     weights: Mapping[str, Any],
     constraint_names: tuple[str, ...],
-    *,
-    field_name: str,
 ) -> tuple[float, ...]:
-    """Validate named non-negative weights and align missing entries to zero."""
-    if not isinstance(weights, Mapping):
-        raise TypeError(f"{field_name} must be a mapping.")
-    unknown = sorted(set(weights) - set(constraint_names))
-    if unknown:
-        raise ValueError(f"Unknown {field_name} constraint names: {unknown}.")
-    aligned: list[float] = []
-    for name in constraint_names:
-        value = weights.get(name, 0.0)
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, Real)
-            or not np.isfinite(float(value))
-            or float(value) < 0.0
-        ):
-            raise ValueError(
-                f"{field_name}[{name!r}] must be finite and non-negative."
-            )
-        aligned.append(float(value))
-    return tuple(aligned)
+    """Align configured weights to constraint order; missing entries are zero."""
+    return tuple(float(weights.get(name, 0.0)) for name in constraint_names)
 
 
 def build_environment_metadata(env: SAGEflexEnv) -> EnvironmentMetadata:
-    """Freeze ordered public specs without resetting or sampling the env."""
-    validate_env(env)
+    """Freeze ordered specs from a built environment without resetting it.
+
+    Read specs in agent order and record categorical action sizes.
+    """
     agent_names = tuple(env.agents)
     observation_by_name = env.observation_spec()
     action_by_name = env.action_spec()
-    if tuple(observation_by_name) != agent_names:
-        raise ValueError("observation_spec keys must match configured agent order.")
-    if tuple(action_by_name) != agent_names:
-        raise ValueError("action_spec keys must match configured agent order.")
-
     if env.action_type == "continuous":
         action_cardinalities = tuple(() for _ in agent_names)
     elif env.action_type == "discrete":
         action_cardinalities = tuple(
-            _discrete_cardinalities(env, name, action_by_name[name])
+            tuple(
+                int(value)
+                for value in np.atleast_1d(env.action_spaces[name].num_categories)
+            )
             for name in agent_names
         )
     else:
-        raise ValueError(
-            f"Unsupported environment action_type={env.action_type!r}."
-        )
+        raise ValueError(f"Unsupported environment action_type={env.action_type!r}.")
 
     return EnvironmentMetadata(
         environment_name=type(env).__name__,
         network_name=env.network_name,
         agent_names=agent_names,
-        observation_specs=tuple(
-            observation_by_name[name] for name in agent_names
-        ),
+        observation_specs=tuple(observation_by_name[name] for name in agent_names),
         action_specs=tuple(action_by_name[name] for name in agent_names),
         global_observation_spec=cast(
             ArraySpec,
@@ -334,28 +229,3 @@ def build_environment_metadata(env: SAGEflexEnv) -> EnvironmentMetadata:
         agent_constraint_names=tuple(env.agent_constraint_names),
         global_constraint_names=tuple(env.global_constraint_names),
     )
-
-
-def _discrete_cardinalities(
-    env: SAGEflexEnv,
-    agent_name: str,
-    action_spec: ArraySpec,
-) -> tuple[int, ...]:
-    values = np.asarray(env.action_spaces[agent_name].num_categories)
-    if values.shape != action_spec.shape or not np.issubdtype(
-        values.dtype,
-        np.integer,
-    ):
-        raise ValueError(
-            f"Discrete action space for {agent_name!r} must expose integer "
-            f"num_categories with shape {action_spec.shape}."
-        )
-    if values.ndim == 0:
-        cardinalities = (int(values.item()),)
-    else:
-        cardinalities = tuple(int(value) for value in values.tolist())
-    if any(value < 2 for value in cardinalities):
-        raise ValueError(
-            f"Discrete action categories for {agent_name!r} must be >= 2."
-        )
-    return cardinalities

@@ -4,7 +4,6 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from sageflex.algorithms.api import AlgorithmDefinition
-from sageflex.utils.time import resolve_regular_horizon
 
 
 @dataclass(frozen=True)
@@ -94,7 +93,7 @@ class BaseTrainingConfig:
     selection_strategy: str = "final"
     """Explicit policy-selection strategy: ``"validation"`` or ``"final"``.
 
-    Python config files must declare this field. ``"validation"`` evaluates
+    ``"validation"`` evaluates
     update zero and later validation boundaries, while ``"final"`` deliberately
     publishes the last training policy without reserving validation data.
     """
@@ -123,8 +122,8 @@ class BaseTrainingConfig:
     Built-in and project-local experiments both provide one
     :class:`~sageflex.envs.GridEnv` subclass directly. The artifact layer
     records its module-qualified identity and source provenance. The ``None``
-    dataclass default supports inherited config schemas only; ``load_config``
-    rejects it for every executable experiment.
+    dataclass default supports inherited config schemas only. Supply a class
+    before building an experiment.
     """
 
     environment_options: dict = field(default_factory=dict)
@@ -192,7 +191,8 @@ class BaseTrainingConfig:
     """
 
     def __post_init__(self) -> None:
-        hours, dt, episode_length = resolve_regular_horizon(self.hours, self.dt)
+        hours, dt = float(self.hours), float(self.dt)
+        episode_length = round(hours / dt)
         object.__setattr__(self, "hours", hours)
         object.__setattr__(self, "dt", dt)
         object.__setattr__(self, "episode_length", episode_length)

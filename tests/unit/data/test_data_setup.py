@@ -18,7 +18,7 @@ from sageflex.data.verification import (
     verify_data_package,
 )
 from sageflex.data.providers import GrainEpisodeProvider
-from sageflex.envs.device_catalog import build_profile_requirements
+from sageflex.data.assignments import build_profile_requirements
 from sageflex.envs import HEMS
 
 

@@ -7,7 +7,7 @@ import pytest
 
 from sageflex.algorithms import gradma, gradmap, ippo, mappo, qmix
 from sageflex.algorithms.api import build_environment_metadata
-from sageflex.algorithms.tools.rollout import slice_episode_step
+from sageflex.algorithm_tools.rollout import slice_episode_step
 from sageflex.envs import HEMS
 from envs.test_distnet_env import _provider_for
 
@@ -25,7 +25,9 @@ from envs.test_distnet_env import _provider_for
     ids=("ippo", "mappo", "qmix", "gradma", "gradmap", "gradmap-rbg"),
 )
 def test_learner_preserves_typed_keys_and_legacy_checkpoints(
-    module, definition, implementation,
+    module,
+    definition,
+    implementation,
 ) -> None:
     """Cover each distinct rollout and a non-default four-word PRNG implementation."""
     agents = [
@@ -39,10 +41,16 @@ def test_learner_preserves_typed_keys_and_legacy_checkpoints(
     ]
     action_type = "discrete" if module in (ippo, mappo, qmix) else "continuous"
     provider = _provider_for(
-        agents, episode_length=2, num_parallel_envs=2, network_requirements=(),
+        agents,
+        episode_length=2,
+        num_parallel_envs=2,
+        network_requirements=(),
     )
     env = HEMS(
-        agent_configs=agents, hours=2, dt=1, action_type=action_type,
+        agent_configs=agents,
+        hours=2,
+        dt=1,
+        action_type=action_type,
         episode_provider=provider,
     )
     options = {}
@@ -50,17 +58,27 @@ def test_learner_preserves_typed_keys_and_legacy_checkpoints(
         options = {"ppo_epochs": 1}
     elif module is qmix:
         options = {
-            "replay_capacity": 8, "replay_batch_size": 4,
-            "learning_starts": 4, "gradient_steps_per_update": 1,
-            "mixer_embedding_dim": 4, "mixer_hypernet_hidden_dim": 4,
+            "replay_capacity": 8,
+            "replay_batch_size": 4,
+            "learning_starts": 4,
+            "gradient_steps_per_update": 1,
+            "mixer_embedding_dim": 4,
+            "mixer_hypernet_hidden_dim": 4,
         }
     elif module is gradmap:
         options = {"proximal_updates": 2}
     config = module.TrainingConfig(
-        algorithm=definition, environment=HEMS, action_type=action_type,
-        agent_configs=agents, num_parallel_envs=2, hours=2, dt=1,
-        steps_per_environment_per_update=2, training_updates=2,
-        hidden_dim=4, **options,
+        algorithm=definition,
+        environment=HEMS,
+        action_type=action_type,
+        agent_configs=agents,
+        num_parallel_envs=2,
+        hours=2,
+        dt=1,
+        steps_per_environment_per_update=2,
+        training_updates=2,
+        hidden_dim=4,
+        **options,
     )
     learner = definition.build_learner(config, env)
     batch = next(provider)
@@ -75,17 +93,25 @@ def test_learner_preserves_typed_keys_and_legacy_checkpoints(
     assert restored.rng.dtype == updated.rng.dtype
     assert jax.random.key_impl(restored.rng) == implementation
     np.testing.assert_array_equal(
-        jax.random.key_data(restored.rng), jax.random.key_data(updated.rng),
+        jax.random.key_data(restored.rng),
+        jax.random.key_data(updated.rng),
     )
     continued, continued_metrics = learner.update(updated, batch)
     resumed, resumed_metrics = learner.update(restored, batch)
     for expected, actual in zip(
-        jax.tree.leaves(continued), jax.tree.leaves(resumed), strict=True,
+        jax.tree.leaves(continued),
+        jax.tree.leaves(resumed),
+        strict=True,
     ):
         if jax.dtypes.issubdtype(expected.dtype, jax.dtypes.prng_key):
-            expected, actual = jax.random.key_data(expected), jax.random.key_data(actual)
+            expected, actual = (
+                jax.random.key_data(expected),
+                jax.random.key_data(actual),
+            )
         np.testing.assert_array_equal(actual, expected)
-    np.testing.assert_array_equal(resumed_metrics.metric_values, continued_metrics.metric_values)
+    np.testing.assert_array_equal(
+        resumed_metrics.metric_values, continued_metrics.metric_values
+    )
 
     # Existing uint32-key snapshots remain byte-compatible. Updating typed and
     # legacy threefry keys must also draw exactly the same rollout random stream.
@@ -102,20 +128,31 @@ def test_learner_preserves_typed_keys_and_legacy_checkpoints(
     )
     original = learner.build_policy(legacy_template)
     expected_actions, _, _ = original.act(
-        (), time_step, jax.random.key(12), deterministic=True,
+        (),
+        time_step,
+        jax.random.key(12),
+        deterministic=True,
     )
-    loaded = definition.load_policy(learner.export_policy(legacy_template, metadata), metadata)
+    loaded = definition.load_policy(
+        learner.export_policy(legacy_template, metadata), metadata
+    )
     for policy in (loaded, learner.build_policy(legacy_restored)):
         actual_actions, _, _ = jax.jit(
             lambda step: policy.act((), step, jax.random.key(12), deterministic=True)
         )(time_step)
         for agent in env.agents:
-            np.testing.assert_allclose(actual_actions[agent], expected_actions[agent], atol=1e-6)
+            np.testing.assert_allclose(
+                actual_actions[agent], expected_actions[agent], atol=1e-6
+            )
 
     legacy_updated, legacy_metrics = learner.update(legacy_restored, batch)
     if implementation == "threefry2x32":
         for expected, actual in zip(
-            jax.tree.leaves(updated.params), jax.tree.leaves(legacy_updated.params), strict=True,
+            jax.tree.leaves(updated.params),
+            jax.tree.leaves(legacy_updated.params),
+            strict=True,
         ):
             np.testing.assert_array_equal(actual, expected)
-        np.testing.assert_array_equal(legacy_metrics.metric_values, metrics.metric_values)
+        np.testing.assert_array_equal(
+            legacy_metrics.metric_values, metrics.metric_values
+        )

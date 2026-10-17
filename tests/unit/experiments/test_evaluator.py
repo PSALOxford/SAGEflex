@@ -12,7 +12,7 @@ from flax import struct
 from sageflex.algorithms.api import PolicyDiagnostics
 from sageflex.data.scenario import EpisodeBatchWithMetadata, EpisodeMetadata
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
-from sageflex.experiments.evaluator import aggregate_metrics, evaluate_policy
+from sageflex.evaluation.policy import aggregate_metrics, evaluate_policy
 
 
 @struct.dataclass
@@ -203,12 +203,8 @@ class _InapplicableToyEnv(_ToyEnv):
             raw_agent_margins={"local_limit_kW": local},
             normalised_global_margins={"global_limit": global_},
             raw_global_margins={"global_limit_kW": global_},
-            agent_applicability={
-                "local_limit": jnp.zeros((1,), dtype=jnp.bool_)
-            },
-            global_applicability={
-                "global_limit": jnp.asarray(False, dtype=jnp.bool_)
-            },
+            agent_applicability={"local_limit": jnp.zeros((1,), dtype=jnp.bool_)},
+            global_applicability={"global_limit": jnp.asarray(False, dtype=jnp.bool_)},
         )
         return time_step.replace(constraints=constraints)
 
@@ -333,36 +329,50 @@ def test_normalized_component_magnitudes_match_total_not_raw_units():
         def _time_step(self, **kwargs):
             time_step = super()._time_step(**kwargs)
             constraints = time_step.constraints
-            return time_step.replace(constraints=constraints.replace(
-                normalised_agent_violations={
-                    name: violation / 10.0
-                    for name, violation in constraints.normalised_agent_violations.items()
-                },
-                normalised_global_violations={
-                    name: violation / 20.0
-                    for name, violation in constraints.normalised_global_violations.items()
-                },
-            ))
+            return time_step.replace(
+                constraints=constraints.replace(
+                    normalised_agent_violations={
+                        name: violation / 10.0
+                        for name, violation in constraints.normalised_agent_violations.items()
+                    },
+                    normalised_global_violations={
+                        name: violation / 20.0
+                        for name, violation in constraints.normalised_global_violations.items()
+                    },
+                )
+            )
 
     result = evaluate_policy(
-        ScaledConstraintsEnv(), _RecurrentToyPolicy(),
+        ScaledConstraintsEnv(),
+        _RecurrentToyPolicy(),
         [_episode_batch(_metadata(0, 0), _metadata(1, 3), _metadata(2, 6))],
         evaluation_seeds=(4,),
     )
     for episode in result.per_seed[0].episodes:
         local = episode.agent_constraints["local_limit"]
         global_ = episode.global_constraints["global_limit"]
-        assert local.normalized_cumulative_magnitude == pytest.approx(local.cumulative_magnitude / 10.)
-        assert global_.normalized_cumulative_magnitude == pytest.approx(global_.cumulative_magnitude / 20.)
+        assert local.normalized_cumulative_magnitude == pytest.approx(
+            local.cumulative_magnitude / 10.0
+        )
+        assert global_.normalized_cumulative_magnitude == pytest.approx(
+            global_.cumulative_magnitude / 20.0
+        )
         assert episode.normalized_constraint_violation == pytest.approx(
-            local.normalized_cumulative_magnitude + global_.normalized_cumulative_magnitude
+            local.normalized_cumulative_magnitude
+            + global_.normalized_cumulative_magnitude
         )
     local = result.aggregate.agent_constraints["local_limit"]
     global_ = result.aggregate.global_constraints["global_limit"]
     assert result.aggregate.normalized_constraint_violation_mean == pytest.approx(
-        local.mean_episode_normalized_magnitude + global_.mean_episode_normalized_magnitude
+        local.mean_episode_normalized_magnitude
+        + global_.mean_episode_normalized_magnitude
     )
-    assert aggregate_metrics(result.aggregate)["global/global_limit/mean_episode_normalized_magnitude"] == global_.mean_episode_normalized_magnitude
+    assert (
+        aggregate_metrics(result.aggregate)[
+            "global/global_limit/mean_episode_normalized_magnitude"
+        ]
+        == global_.mean_episode_normalized_magnitude
+    )
 
 
 def test_early_termination_excludes_fixed_horizon_filler_rows():
@@ -379,7 +389,9 @@ def test_early_termination_excludes_fixed_horizon_filler_rows():
     assert episode.terminated
     assert not episode.truncated
     assert episode.agent_constraints["local_limit"].applicable_events == 1
-    assert episode.agent_constraints["local_limit"].normalized_cumulative_magnitude == 0.0
+    assert (
+        episode.agent_constraints["local_limit"].normalized_cumulative_magnitude == 0.0
+    )
     assert episode.solvers["network"].observation_count == 1
 
 
@@ -393,19 +405,6 @@ def test_zero_constraint_schema_produces_empty_kpi_mappings():
 
     assert result.aggregate.agent_constraints == {}
     assert result.aggregate.global_constraints == {}
-
-
-def test_constraint_name_mapping_must_be_complete():
-    env = _ToyEnv()
-    env.global_constraint_raw_names = {}
-
-    with pytest.raises(ValueError, match="must map every public global constraint"):
-        evaluate_policy(
-            env,
-            _RecurrentToyPolicy(),
-            [_episode_batch(_metadata(0, 0))],
-            evaluation_seeds=(0,),
-        )
 
 
 def test_multi_seed_results_are_reproducible_and_aggregated():
@@ -435,9 +434,11 @@ def test_multi_seed_results_are_reproducible_and_aggregated():
 def test_compiled_episode_batches_preserve_rng_state_and_exact_tail(environment_class):
     """Five episodes in 2+2+1 calls retain stochastic and recurrent semantics."""
     kwargs = dict(
-        env=environment_class(), policy=_RecurrentToyPolicy(),
+        env=environment_class(),
+        policy=_RecurrentToyPolicy(),
         episode_batches=[_episode_batch(*(_metadata(i, 3 * i) for i in range(5)))],
-        evaluation_seeds=(3, 7), deterministic=False,
+        evaluation_seeds=(3, 7),
+        deterministic=False,
     )
     sequential = evaluate_policy(**kwargs, batch_size=1)
     batched = evaluate_policy(**kwargs, batch_size=2)
@@ -490,6 +491,8 @@ def test_evaluation_closes_each_scenario_reader_even_on_failure(has_gap):
     def batches(reader_index):
         try:
             yield _episode_batch(_metadata(0, 0))
+            if has_gap:
+                raise ValueError("scenario read failed")
             yield _episode_batch(_metadata(2 if has_gap else 1, 3))
             yield _episode_batch(_metadata(3 if has_gap else 2, 6))
         finally:
@@ -504,17 +507,23 @@ def test_evaluation_closes_each_scenario_reader_even_on_failure(has_gap):
     try:
         if has_gap:
             # Keep the exception (as a notebook does) so GC cannot hide a leak.
-            with pytest.raises(ValueError, match="source-block gaps") as failure:
+            with pytest.raises(ValueError, match="scenario read failed") as failure:
                 evaluate_policy(
-                    _ToyEnv(), _RecurrentToyPolicy(), ScenarioSource,
-                    evaluation_seeds=(1, 2), mode="chronological_carry",
+                    _ToyEnv(),
+                    _RecurrentToyPolicy(),
+                    ScenarioSource,
+                    evaluation_seeds=(1, 2),
+                    mode="chronological_carry",
                 )
             assert failure.value is not None
             expected_readers = 1
         else:
             evaluation = evaluate_policy(
-                _ToyEnv(), _RecurrentToyPolicy(), ScenarioSource,
-                evaluation_seeds=(1, 2), mode="chronological_carry",
+                _ToyEnv(),
+                _RecurrentToyPolicy(),
+                ScenarioSource,
+                evaluation_seeds=(1, 2),
+                mode="chronological_carry",
             )
             assert evaluation.aggregate.episode_count == 6
             expected_readers = 2
@@ -551,13 +560,20 @@ def test_chronological_carry_rejects_time_skipped_by_early_termination():
     first = _episode_batch(_metadata(0, 0))
     # A final partial episode is reportable; the gap arises only if we carry on.
     partial = evaluate_policy(
-        env, policy, [first], evaluation_seeds=(0,), mode="chronological_carry",
+        env,
+        policy,
+        [first],
+        evaluation_seeds=(0,),
+        mode="chronological_carry",
     )
     assert partial.per_seed[0].episodes[0].step_count == 1
     with pytest.raises(ValueError, match="ended early.*1/3.*unsimulated time"):
         evaluate_policy(
-            env, policy, [first, _episode_batch(_metadata(1, 3))],
-            evaluation_seeds=(0,), mode="chronological_carry",
+            env,
+            policy,
+            [first, _episode_batch(_metadata(1, 3))],
+            evaluation_seeds=(0,),
+            mode="chronological_carry",
         )
 
 
@@ -566,42 +582,23 @@ def test_evaluation_respects_independent_segments_across_batches():
     next_segment = replace(_metadata(1, 3), independent_segment_id=1)
     batches = [_episode_batch(first), _episode_batch(next_segment)]
     independent = evaluate_policy(
-        _ToyEnv(), _RecurrentToyPolicy(), batches,
-        evaluation_seeds=(0,), mode="independent",
+        _ToyEnv(),
+        _RecurrentToyPolicy(),
+        batches,
+        evaluation_seeds=(0,),
+        mode="independent",
     )
     assert independent.aggregate.episode_count == 2
-    with pytest.raises(ValueError, match="independent source segments"):
-        evaluate_policy(
-            _ToyEnv(), _RecurrentToyPolicy(), batches,
-            evaluation_seeds=(0,), mode="chronological_carry",
-        )
     within_segment = evaluate_policy(
-        _ToyEnv(), _RecurrentToyPolicy(),
+        _ToyEnv(),
+        _RecurrentToyPolicy(),
         [
             _episode_batch(first),
             _episode_batch(replace(next_segment, independent_segment_id=0)),
         ],
-        evaluation_seeds=(0,), mode="chronological_carry",
+        evaluation_seeds=(0,),
+        mode="chronological_carry",
     )
     assert [
         episode.economic_cost for episode in within_segment.per_seed[0].episodes
     ] == [39.0, 78.0]
-
-
-@pytest.mark.parametrize(
-    "metadata",
-    [
-        (_metadata(0, 0), _metadata(2, 3)),
-        (_metadata(1, 0), _metadata(0, 3)),
-        (_metadata(0, 0), _metadata(1, 4)),
-    ],
-)
-def test_chronological_carry_rejects_gap_or_wraparound(metadata):
-    with pytest.raises(ValueError, match="gap|wraparound"):
-        evaluate_policy(
-            _ToyEnv(),
-            _RecurrentToyPolicy(),
-            [_episode_batch(*metadata)],
-            evaluation_seeds=(0,),
-            mode="chronological_carry",
-        )

@@ -1,6 +1,6 @@
 """Three-seed, single-candidate coupled-network practical-pilot sweep."""
 
-from sageflex.experiments.sweeps import Grid, SweepSpec
+from sageflex.algorithm_tools.sweeps import Grid, SweepSpec
 
 
 sweep = SweepSpec(
@@ -8,7 +8,6 @@ sweep = SweepSpec(
     parameters={"algorithm.learning_rate": Grid((1e-3,))},
     train_seeds=(3, 7, 11),
     seed_aggregation="mean",
-    min_successful_seeds=3,
     candidate_count=1,
     sampler_seed=20260801,
     execution="sequential",

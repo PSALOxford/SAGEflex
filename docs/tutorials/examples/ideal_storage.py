@@ -6,8 +6,8 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.envs import DeviceNumericBounds, DeviceSpec, HEMS, StateTelemetry
-from sageflex.envs.device_catalog import DEVICE_SPECS
-from sageflex.jaxmarl_util.spaces import Box
+from sageflex.devices import DEVICE_SPECS
+from sageflex.env_tools.spaces import Box
 
 
 @struct.dataclass
@@ -55,10 +55,10 @@ class IdealStorage:
 
     def observe(self, state, device_index, remaining_episode_fraction, profile_values):
         # Resource fraction and urgency; this example has no terminal target.
-        return state.soc[device_index] / self.capacity, jnp.float32(0)
+        return state.stored_energy_kWh[device_index] / self.capacity, jnp.float32(0)
 
     def step(self, state, raw_action, device_index, profile_values):
-        stored_energy = state.soc[device_index]
+        stored_energy = state.stored_energy_kWh[device_index]
         requested_power = self.max_power * jnp.clip(raw_action[0], -1.0, 1.0)
         actual_power = jnp.clip(
             requested_power, -stored_energy / self.dt,
@@ -75,7 +75,7 @@ class IdealStorage:
 
 IDEAL_STORAGE_SPEC = DeviceSpec(
     type_name="ideal_storage", block_class=IdealStorage,
-    controllable=True, state_field="soc", constraints=(), type_code=7, q_over_p=0.0,
+    controllable=True, state_field="stored_energy_kWh", constraints=(), type_code=7, q_over_p=0.0,
     state_telemetry=StateTelemetry("stored_energy", "kWh"),
 )
 
@@ -92,7 +92,7 @@ if __name__ == "__main__":
         capacity_scale=1.0, default_action_type="continuous",
     )
     # Isolate the physical equation; a real environment supplies its EnvState.
-    state = SimpleNamespace(soc=jnp.asarray([5.0], dtype=jnp.float32))
+    state = SimpleNamespace(stored_energy_kWh=jnp.asarray([5.0], dtype=jnp.float32))
     transition = lambda action: block.step(state, action, 0, {})
     action = jnp.asarray([1.0], dtype=jnp.float32)
     eager, compiled = transition(action), jax.jit(transition)(action)

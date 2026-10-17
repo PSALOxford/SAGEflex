@@ -90,13 +90,13 @@ def test_public_environment_imports_do_not_load_power_flow_or_enable_x64():
             NetworkNumericBounds,
             TransDistNetEnv,
         )
-        from sageflex.envs.env_blocks import BlockBattery
+        from sageflex.devices.battery import BlockBattery
 
         solver_prefixes = (
             "sageflex.networks.Network_3ph_pf_jax",
             "sageflex.networks.transmission_nr_sparse",
-            "sageflex.envs.networks.distribution_core",
-            "sageflex.envs.networks.transmission_core",
+            "sageflex.networks.distribution_core",
+            "sageflex.networks.transmission",
         )
         print(json.dumps({
             "before": before,
@@ -120,8 +120,52 @@ def test_public_environment_imports_do_not_load_power_flow_or_enable_x64():
     assert json.loads(result.stdout) == {
         "before": False,
         "after": False,
-        "bounds_module": "sageflex.envs.env_blocks",
-        "constraint_bounds_module": "sageflex.envs.env_blocks",
-        "network_bounds_module": "sageflex.envs.networks.api",
+        "bounds_module": "sageflex.devices.types",
+        "constraint_bounds_module": "sageflex.devices.types",
+        "network_bounds_module": "sageflex.networks.api",
         "solver_modules": [],
+    }
+
+
+def test_explicit_environment_class_is_constructed():
+
+    from types import SimpleNamespace
+    from sageflex import build_environment
+
+    class _ProjectEnvironment:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+    PROVIDER = object()
+
+    def _config(**overrides):
+        fields = dict(
+            environment=_ProjectEnvironment,
+            environment_options={},
+            hours=1.0,
+            dt=0.25,
+            network_name="hems",
+            action_type="continuous",
+            discrete_action_bins=5,
+            agent_configs=[],
+        )
+        fields.update(overrides)
+        return SimpleNamespace(**fields)
+
+    env = build_environment(
+        _config(agent_configs=[{"agent_name": "home_0"}]),
+        data_split="test",
+        episode_provider=PROVIDER,
+    )
+
+    assert type(env) is _ProjectEnvironment
+    assert env.kwargs == {
+        "discrete_action_bins": 5,
+        "action_type": "continuous",
+        "agent_configs": [{"agent_name": "home_0"}],
+        "dt": 0.25,
+        "episode_provider": PROVIDER,
+        "hours": 1,
+        "data_split": "test",
+        "network_name": "hems",
     }

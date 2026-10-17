@@ -5,9 +5,9 @@ from pathlib import Path
 
 import pytest
 
-from sageflex.experiments.sweep_runner import load_sweep_spec
-from sageflex.experiments.sweeps import Grid
-from sageflex.utils.config_loader import load_config
+from sageflex.algorithm_tools.sweeps import load_sweep_spec
+from sageflex.algorithm_tools.sweeps import Grid
+from sageflex.algorithm_tools.configuration import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -88,7 +88,6 @@ def test_tutorial_sweep_changes_only_learning_rate(monkeypatch):
     assert spec.constraint_mode == "soft"
     assert spec.candidate_count == 3
     assert spec.train_seeds == (3, 7, 11)
-    assert spec.min_successful_seeds == 3
     assert spec.final_fit_data == "train_only"
     assert spec.execution == "sequential"
 

@@ -7,7 +7,7 @@ import pytest
 
 from sageflex.envs import DistNetEnv
 from sageflex.envs.distnet_env import EnvironmentParameters
-from sageflex.envs.networks.distribution import DistributionNetwork
+from sageflex.networks.distribution import DistributionNetwork
 from envs.test_distnet_env import _episode_step, _provider_for
 
 
@@ -52,9 +52,7 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
             network,
             active_power_kW,
         )
-        objective_value = slack_power_kW + jnp.float32(100.0) * jnp.mean(
-            bus_voltage_pu
-        )
+        objective_value = slack_power_kW + jnp.float32(100.0) * jnp.mean(bus_voltage_pu)
         return objective_value, converged
 
     operating_point = jnp.float32(25.0)
@@ -78,13 +76,11 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
         operating_point,
     )
     implicit_gradient = jax.jit(
-        jax.vmap(
-            jax.grad(lambda power: objective(implicit_network, power)[0])
-        )
+        jax.vmap(jax.grad(lambda power: objective(implicit_network, power)[0]))
     )(operating_point[None])[0]
-    unrolled_gradient = jax.grad(
-        lambda power: objective(unrolled_network, power)[0]
-    )(operating_point)
+    unrolled_gradient = jax.grad(lambda power: objective(unrolled_network, power)[0])(
+        operating_point
+    )
     upper_value, _ = objective(
         implicit_network,
         operating_point + difference_step,
@@ -168,9 +164,9 @@ def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
         implicit_y_network,
         operating_point,
     )
-    explicit_gradient = jax.grad(
-        lambda power: objective(explicit_network, power)[0]
-    )(operating_point)
+    explicit_gradient = jax.grad(lambda power: objective(explicit_network, power)[0])(
+        operating_point
+    )
     implicit_y_gradient = jax.grad(
         lambda power: objective(implicit_y_network, power)[0]
     )(operating_point)
@@ -337,25 +333,26 @@ def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:
             )
             agent_violations = jnp.asarray(
                 [
-                    jnp.sum(
-                        time_step.constraints.normalised_agent_violations[name]
-                    )
+                    jnp.sum(time_step.constraints.normalised_agent_violations[name])
                     for name in constraint_names
                 ],
                 dtype=jnp.float32,
             )
-            voltage_violation = (
-                time_step.constraints.normalised_global_violations["voltage"]
-            )
+            voltage_violation = time_step.constraints.normalised_global_violations[
+                "voltage"
+            ]
             step_violations = jnp.concatenate(
                 (agent_violations, voltage_violation[None])
             )
-            objective = objective - jnp.float32(1000.0) * sum(
-                time_step.rewards.values()
-            ) + jnp.sum(step_violations)
+            objective = (
+                objective
+                - jnp.float32(1000.0) * sum(time_step.rewards.values())
+                + jnp.sum(step_violations)
+            )
             violation_totals = violation_totals + step_violations
-            all_network_steps_converged = all_network_steps_converged & (
-                time_step.constraints.global_applicability["voltage"]
+            all_network_steps_converged = (
+                all_network_steps_converged
+                & (time_step.constraints.global_applicability["voltage"])
             )
         return objective, all_network_steps_converged, violation_totals
 

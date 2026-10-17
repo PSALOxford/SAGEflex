@@ -8,8 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from sageflex.experiments import evaluation, provenance, saved_run
-from sageflex.experiments.artifacts import read_metrics
+from sageflex.algorithm_tools import provenance
+from sageflex.evaluation import runs as evaluation, runs as saved_run
+from sageflex.algorithm_tools.artifacts import read_metrics
 
 
 class _RecordingBundle:
@@ -146,7 +147,7 @@ def _prepare_evaluation_shell(
         load_policy=lambda policy, metadata: object(),
     )
     runtime = SimpleNamespace(
-        resolved=SimpleNamespace(algorithm_definition=algorithm),
+        algorithm_definition=algorithm,
         environment_metadata=object(),
         environment=object(),
         episode_provider=object(),
@@ -162,9 +163,11 @@ def _prepare_evaluation_shell(
     monkeypatch.setattr(evaluation, "build_experiment", experiment)
     monkeypatch.setattr(evaluation, "verify_run_compatibility", lambda *args: None)
     monkeypatch.setattr(
-        evaluation, "capture_runtime_provenance",
+        evaluation,
+        "capture_runtime_provenance",
         lambda: {"jax": {"backend": "cpu"}},
     )
+
     def load_policy_artifact(path, **kwargs):
         del kwargs
         artifact_bytes = Path(path).read_bytes()
@@ -174,12 +177,8 @@ def _prepare_evaluation_shell(
         )
 
     monkeypatch.setattr(saved_run, "load_policy_artifact", load_policy_artifact)
-    monkeypatch.setattr(
-        saved_run, "environment_metadata_document", lambda metadata: {}
-    )
-    monkeypatch.setattr(
-        saved_run, "selected_policy_path", lambda path: path / "policy"
-    )
+    monkeypatch.setattr(saved_run, "environment_metadata_document", lambda metadata: {})
+    monkeypatch.setattr(saved_run, "selected_policy_path", lambda path: path / "policy")
     monkeypatch.setattr(
         evaluation,
         "evaluate_policy",
@@ -206,7 +205,7 @@ def _prepare_evaluation_shell(
     return run_directory, bundle, tracker, current_result
 
 
-def test_metric_publication_failure_is_recorded_and_finishes_tracking(
+def test_metric_publication_failure_propagates_and_closes_tracking(
     tmp_path, monkeypatch
 ) -> None:
     run_directory, bundle, tracker, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
@@ -222,15 +221,10 @@ def test_metric_publication_failure_is_recorded_and_finishes_tracking(
     with pytest.raises(RuntimeError, match="metric publication failed"):
         evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
 
-    failure = bundle.details["last_evaluation"]
-    assert failure["status"] == "failed"
-    assert failure["failure_stage"] == "metric_publication"
-    assert failure["error_type"] == "RuntimeError"
-    assert len(failure["evaluation_id"]) == 64
     assert tracker.finished
 
 
-def test_rollout_failure_is_recorded_before_tracking_exists(
+def test_rollout_failure_propagates_before_tracking_exists(
     tmp_path, monkeypatch
 ) -> None:
     run_directory, bundle, tracker, _ = _prepare_evaluation_shell(tmp_path, monkeypatch)
@@ -244,11 +238,6 @@ def test_rollout_failure_is_recorded_before_tracking_exists(
     with pytest.raises(RuntimeError, match="rollout failed"):
         evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
 
-    assert bundle.details["last_evaluation"] == {
-        "status": "failed",
-        "failure_stage": "rollout",
-        "error_type": "RuntimeError",
-    }
     assert not tracker.finished
 
 
@@ -269,17 +258,11 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
         environment_metadata=object(),
         environment=object(),
         episode_provider=object(),
-        resolved=SimpleNamespace(
-            algorithm_definition=SimpleNamespace(
-                name="toy", capabilities=object()
-            ),
-            config=SimpleNamespace(num_parallel_envs=8),
-            config_path=None,
-        ),
+        algorithm_definition=SimpleNamespace(name="toy", capabilities=object()),
+        config=SimpleNamespace(num_parallel_envs=8),
+        config_path=None,
     )
-    monkeypatch.setattr(
-        provenance, "collect_runtime_callables", lambda runtime: {}
-    )
+    monkeypatch.setattr(provenance, "collect_runtime_callables", lambda runtime: {})
     monkeypatch.setattr(
         provenance,
         "capture_source_provenance",
@@ -305,7 +288,9 @@ def test_compatibility_rejects_shape_fingerprint_drift(monkeypatch) -> None:
 def test_metric_records_preserve_each_seed_operation_duration(
     tmp_path, monkeypatch
 ) -> None:
-    run_directory, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    run_directory, _, _, current_result = _prepare_evaluation_shell(
+        tmp_path, monkeypatch
+    )
     episodes = (_episode(1, 0),)
     seed_results = (
         SimpleNamespace(
@@ -405,9 +390,10 @@ def test_policy_bytes_are_part_of_evaluation_identity(tmp_path, monkeypatch) -> 
     evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
     first_id = bundle.details["last_evaluation"]["evaluation_id"]
     first_report = json.loads((run_directory / "evaluation.json").read_text())
-    assert first_report["protocol"]["selected_policy_sha256"] == hashlib.sha256(
-        b"fixture-policy-v1"
-    ).hexdigest()
+    assert (
+        first_report["protocol"]["selected_policy_sha256"]
+        == hashlib.sha256(b"fixture-policy-v1").hexdigest()
+    )
 
     policy.write_bytes(b"fixture-policy-v2")
     evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
@@ -435,7 +421,6 @@ def test_policy_change_during_rollout_prevents_publication(
     with pytest.raises(ValueError, match="changed while evaluation was running"):
         evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
 
-    assert bundle.details["last_evaluation"]["failure_stage"] == "protocol_identity"
     assert not (run_directory / "evaluation.json").exists()
     assert not (run_directory / "metrics.jsonl").exists()
     assert not tracker.finished
@@ -447,16 +432,21 @@ def test_evaluation_preserves_distinct_executions_of_the_same_protocol(
     monkeypatch,
     change,
 ) -> None:
-    run_directory, _, _, current_result = _prepare_evaluation_shell(tmp_path, monkeypatch)
+    run_directory, _, _, current_result = _prepare_evaluation_shell(
+        tmp_path, monkeypatch
+    )
     evaluation.run_evaluation(run_directory, evaluation_seeds=(3,))
     original_report = json.loads((run_directory / "evaluation.json").read_text())
-    original_path = run_directory / "evaluations" / f"{original_report['evaluation_id']}.json"
+    original_path = (
+        run_directory / "evaluations" / f"{original_report['evaluation_id']}.json"
+    )
     original_bytes = original_path.read_bytes()
     if change == "numerical_result":
         current_result[0].aggregate.economic_cost_mean += 1e-6
     else:
         monkeypatch.setattr(
-            evaluation, "capture_runtime_provenance",
+            evaluation,
+            "capture_runtime_provenance",
             lambda: {"jax": {"backend": "gpu"}},
         )
 

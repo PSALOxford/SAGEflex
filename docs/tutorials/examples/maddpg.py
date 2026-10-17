@@ -10,12 +10,21 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
+from collections.abc import Sequence
+from contextlib import ExitStack
+from functools import partial
+import time
+from typing import TYPE_CHECKING, cast
+from sageflex.algorithms.api import TrainingResult
+
+if TYPE_CHECKING:
+    from sageflex.algorithm_tools.training import TrainingRun
+
 from sageflex.algorithms import (
     AlgorithmDefinition,
     BaseTrainingConfig,
     PolicyEpisodeContext,
     EnvironmentMetadata,
-    EpisodeBatch,
     Learner,
     PolicyArtifact,
     PolicyDiagnostics,
@@ -24,13 +33,8 @@ from sageflex.algorithms import (
     align_constraint_weights,
     build_environment_metadata,
 )
-from sageflex.algorithms.tools import (
-    episode_next_time_indices,
-    restore_learner_state,
-    select_environment_rows,
-    serialize_learner_state,
-    slice_episode_step,
-)
+from sageflex.algorithm_tools.rollout import episode_next_time_indices, select_environment_rows, slice_episode_step
+from sageflex.algorithm_tools.checkpoints import restore_learner_state, serialize_learner_state
 
 
 ALGORITHM_NAME = "tutorial_maddpg"
@@ -89,9 +93,7 @@ def _validate_environment(metadata: EnvironmentMetadata) -> None:
             "tutorial_maddpg requires equal observation shapes across agents."
         )
     if len(set(action_shapes)) != 1:
-        raise ValueError(
-            "tutorial_maddpg requires equal action shapes across agents."
-        )
+        raise ValueError("tutorial_maddpg requires equal action shapes across agents.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,9 +200,7 @@ class MADDPGPolicy:
         del context
         return policy_state
 
-    def reset(
-        self, policy_state: tuple[()], episode_start: jax.Array
-    ) -> tuple[()]:
+    def reset(self, policy_state: tuple[()], episode_start: jax.Array) -> tuple[()]:
         del episode_start
         return policy_state
 
@@ -234,9 +234,7 @@ class MADDPGPolicy:
             for index, name in enumerate(self.metadata.agent_names)
         }
         mean_abs = jnp.mean(jnp.abs(actions), axis=-1, keepdims=True)
-        diagnostics = PolicyDiagnostics(
-            agent_diagnostics=jnp.moveaxis(mean_abs, -2, 0)
-        )
+        diagnostics = PolicyDiagnostics(agent_diagnostics=jnp.moveaxis(mean_abs, -2, 0))
         return action_dict, policy_state, diagnostics
 
 
@@ -263,7 +261,6 @@ class MADDPGLearner:
             align_constraint_weights(
                 config.constraint_penalties,
                 self.all_constraint_names,
-                field_name="constraint_penalties",
             ),
             dtype=jnp.float32,
         )
@@ -314,24 +311,17 @@ class MADDPGLearner:
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer.")
         transitions_per_rollout = (
-            self.config.steps_per_environment_per_update
-            * self.config.num_parallel_envs
+            self.config.steps_per_environment_per_update * self.config.num_parallel_envs
         )
         if self.config.replay_capacity < transitions_per_rollout:
-            raise ValueError(
-                "replay_capacity must hold at least one complete rollout."
-            )
+            raise ValueError("replay_capacity must hold at least one complete rollout.")
         if self.config.n_step > self.config.steps_per_environment_per_update:
-            raise ValueError(
-                "n_step cannot exceed steps_per_environment_per_update."
-            )
+            raise ValueError("n_step cannot exceed steps_per_environment_per_update.")
         if (
             type(self.config.uniform_warmup_updates) is not int
             or self.config.uniform_warmup_updates < 0
         ):
-            raise ValueError(
-                "uniform_warmup_updates must be a non-negative integer."
-            )
+            raise ValueError("uniform_warmup_updates must be a non-negative integer.")
         for name in (
             "actor_learning_rate",
             "critic_learning_rate",
@@ -347,10 +337,7 @@ class MADDPGLearner:
             value = float(getattr(self.config, name))
             if not np.isfinite(value) or value < 0.0:
                 raise ValueError(f"{name} must be finite and non-negative.")
-        if (
-            self.config.exploration_initial_std
-            < self.config.exploration_final_std
-        ):
+        if self.config.exploration_initial_std < self.config.exploration_final_std:
             raise ValueError(
                 "exploration_initial_std must be at least exploration_final_std."
             )
@@ -365,13 +352,9 @@ class MADDPGLearner:
             / jnp.float32(self.config.exploration_decay_updates),
             jnp.float32(1.0),
         )
-        return (
-            jnp.float32(self.config.exploration_initial_std)
-            + decay_fraction
-            * (
-                jnp.float32(self.config.exploration_final_std)
-                - jnp.float32(self.config.exploration_initial_std)
-            )
+        return jnp.float32(self.config.exploration_initial_std) + decay_fraction * (
+            jnp.float32(self.config.exploration_final_std)
+            - jnp.float32(self.config.exploration_initial_std)
         )
 
     def _actor_actions(self, params, observations):
@@ -407,9 +390,7 @@ class MADDPGLearner:
                 for index in range(self.num_agents)
             )
         )
-        critic_input_dim = self.num_agents * (
-            self.observation_dim + self.action_dim
-        )
+        critic_input_dim = self.num_agents * (self.observation_dim + self.action_dim)
         critic_params = _stack_parameters(
             tuple(
                 self.critic.init(
@@ -452,13 +433,9 @@ class MADDPGLearner:
 
     def _initial_rollout(self, key, episode_batch):
         next_key, reset_key = jax.random.split(key)
-        reset_keys = jax.random.split(
-            reset_key, self.config.num_parallel_envs
-        )
+        reset_keys = jax.random.split(reset_key, self.config.num_parallel_envs)
         initial_profiles = slice_episode_step(episode_batch, 0)
-        env_state, time_step = jax.vmap(self.env.reset)(
-            reset_keys, initial_profiles
-        )
+        env_state, time_step = jax.vmap(self.env.reset)(reset_keys, initial_profiles)
         observations = jnp.stack(
             tuple(time_step.observations[name] for name in self.agent_names),
             axis=1,
@@ -466,9 +443,7 @@ class MADDPGLearner:
         return RolloutState(
             env_state=env_state,
             observations=observations,
-            active=jnp.ones(
-                (self.config.num_parallel_envs,), dtype=jnp.bool_
-            ),
+            active=jnp.ones((self.config.num_parallel_envs,), dtype=jnp.bool_),
             rng=next_key,
         )
 
@@ -477,16 +452,16 @@ class MADDPGLearner:
         is_uniform_warmup = update_count < self.config.uniform_warmup_updates
 
         def step(carry, next_time_index):
-            next_key, exploration_key, env_key = jax.random.split(
-                carry.rng, 3
-            )
+            next_key, exploration_key, env_key = jax.random.split(carry.rng, 3)
             action_shape = (
                 self.config.num_parallel_envs,
                 self.num_agents,
                 self.action_dim,
             )
             policy_observations = jnp.where(
-                carry.active[:, None, None], carry.observations, 0.0,
+                carry.active[:, None, None],
+                carry.observations,
+                0.0,
             )
 
             def uniform_actions(_):
@@ -499,9 +474,7 @@ class MADDPGLearner:
                 )
 
             def noisy_policy_actions(_):
-                policy_actions = self._actor_actions(
-                    actor_params, policy_observations
-                )
+                policy_actions = self._actor_actions(actor_params, policy_observations)
                 noise = jax.random.normal(
                     exploration_key, action_shape, dtype=jnp.float32
                 )
@@ -522,9 +495,7 @@ class MADDPGLearner:
                 name: actions[:, index, :]
                 for index, name in enumerate(self.agent_names)
             }
-            step_keys = jax.random.split(
-                env_key, self.config.num_parallel_envs
-            )
+            step_keys = jax.random.split(env_key, self.config.num_parallel_envs)
             next_profiles = slice_episode_step(episode_batch, next_time_index)
             candidate_state, time_step = jax.vmap(self.env.step)(
                 step_keys,
@@ -533,9 +504,7 @@ class MADDPGLearner:
                 next_profiles,
             )
             candidate_observations = jnp.stack(
-                tuple(
-                    time_step.observations[name] for name in self.agent_names
-                ),
+                tuple(time_step.observations[name] for name in self.agent_names),
                 axis=1,
             )
             ended = time_step.terminated | time_step.truncated
@@ -556,12 +525,8 @@ class MADDPGLearner:
                 tuple(time_step.rewards[name] for name in self.agent_names),
                 axis=1,
             )
-            agent_penalties = self.constraint_penalties[
-                : self.agent_constraint_count
-            ]
-            global_penalties = self.constraint_penalties[
-                self.agent_constraint_count :
-            ]
+            agent_penalties = self.constraint_penalties[: self.agent_constraint_count]
+            global_penalties = self.constraint_penalties[self.agent_constraint_count :]
             constraint_penalty = jnp.zeros_like(
                 time_step.costs.normalised_agent, dtype=jnp.float32
             )
@@ -594,9 +559,9 @@ class MADDPGLearner:
                     ),
                     axis=-1,
                 ).astype(jnp.float32)
-                constraint_penalty = constraint_penalty + (
-                    global_violations @ global_penalties
-                )[:, None]
+                constraint_penalty = (
+                    constraint_penalty + (global_violations @ global_penalties)[:, None]
+                )
                 violation_parts.append(global_violations)
             rewards = jax.lax.stop_gradient(
                 base_rewards - constraint_penalty / jnp.float32(1000.0)
@@ -611,9 +576,7 @@ class MADDPGLearner:
             discounts = jnp.where(carry.active, time_step.discount, 0.0)
             cost = jnp.sum(
                 time_step.costs.raw_agent, axis=-1, dtype=jnp.float32
-            ) + jnp.asarray(
-                time_step.costs.raw_global_extra, dtype=jnp.float32
-            )
+            ) + jnp.asarray(time_step.costs.raw_global_extra, dtype=jnp.float32)
             cost = jnp.where(carry.active, cost, 0.0)
             transition = Transition(
                 observations=policy_observations,
@@ -644,9 +607,7 @@ class MADDPGLearner:
     def _n_step_targets(self, trajectory):
         num_steps = self.config.steps_per_environment_per_update
         rewards = jnp.zeros_like(trajectory.rewards)
-        bootstrap_discounts = jnp.ones_like(
-            trajectory.discounts, dtype=jnp.float32
-        )
+        bootstrap_discounts = jnp.ones_like(trajectory.discounts, dtype=jnp.float32)
         next_observations = trajectory.next_observations
 
         for offset in range(self.config.n_step):
@@ -694,8 +655,7 @@ class MADDPGLearner:
 
     def _replay_add(self, replay, trajectory):
         count = (
-            self.config.steps_per_environment_per_update
-            * self.config.num_parallel_envs
+            self.config.steps_per_environment_per_update * self.config.num_parallel_envs
         )
         indices = (
             replay.position + jnp.arange(count, dtype=jnp.int32)
@@ -722,9 +682,9 @@ class MADDPGLearner:
             ),
             valid=replay.valid.at[indices].set(flatten(trajectory.valid)),
             position=(replay.position + count) % self.config.replay_capacity,
-            size=jnp.minimum(
-                self.config.replay_capacity, replay.size + count
-            ).astype(jnp.int32),
+            size=jnp.minimum(self.config.replay_capacity, replay.size + count).astype(
+                jnp.int32
+            ),
         )
 
     def _replay_sample(self, replay, key):
@@ -748,9 +708,7 @@ class MADDPGLearner:
     @staticmethod
     def _masked_mean(values, valid):
         mask = jnp.broadcast_to(valid[:, None], values.shape)
-        return jnp.sum(jnp.where(mask, values, 0.0)) / jnp.maximum(
-            jnp.sum(mask), 1
-        )
+        return jnp.sum(jnp.where(mask, values, 0.0)) / jnp.maximum(jnp.sum(mask), 1)
 
     def _critic_loss(
         self,
@@ -759,19 +717,14 @@ class MADDPGLearner:
         target_critic_params,
         batch,
     ):
-        next_actions = self._actor_actions(
-            target_actor_params, batch.next_observations
-        )
+        next_actions = self._actor_actions(target_actor_params, batch.next_observations)
         next_q = self._critic_values(
             target_critic_params, batch.next_observations, next_actions
         )
         targets = jax.lax.stop_gradient(
-            batch.rewards
-            + batch.bootstrap_discounts[:, None] * next_q
+            batch.rewards + batch.bootstrap_discounts[:, None] * next_q
         )
-        q_values = self._critic_values(
-            critic_params, batch.observations, batch.actions
-        )
+        q_values = self._critic_values(critic_params, batch.observations, batch.actions)
         return self._masked_mean(jnp.square(q_values - targets), batch.valid)
 
     def _actor_loss(self, actor_params, critic_params, batch):
@@ -810,9 +763,7 @@ class MADDPGLearner:
             critic_updates, critic_opt_state = self.critic_optimizer.update(
                 critic_grads, critic_opt_state, critic_params
             )
-            critic_params = optax.apply_updates(
-                critic_params, critic_updates
-            )
+            critic_params = optax.apply_updates(critic_params, critic_updates)
 
             actor_loss, actor_grads = jax.value_and_grad(self._actor_loss)(
                 actor_params, critic_params, batch
@@ -880,9 +831,7 @@ class MADDPGLearner:
             state.update_count,
         )
         replay = self._replay_add(state.replay, trajectory)
-        optimised, losses = self._optimise_replay(
-            state, replay, optimisation_key
-        )
+        optimised, losses = self._optimise_replay(state, replay, optimisation_key)
         (
             actor_params,
             critic_params,
@@ -898,12 +847,14 @@ class MADDPGLearner:
         episode_return = jnp.sum(
             trajectory.rewards * valid[..., None], dtype=jnp.float32
         ) / (self.config.num_parallel_envs * self.num_agents)
-        cost = jnp.sum(
-            trajectory.cost * valid, dtype=jnp.float32
-        ) / self.config.num_parallel_envs
-        mean_violations = jnp.mean(
-            jnp.sum(trajectory.violations, axis=0), axis=0
-        ) / self.constraint_denoms
+        cost = (
+            jnp.sum(trajectory.cost * valid, dtype=jnp.float32)
+            / self.config.num_parallel_envs
+        )
+        mean_violations = (
+            jnp.mean(jnp.sum(trajectory.violations, axis=0), axis=0)
+            / self.constraint_denoms
+        )
         metrics = jnp.stack(
             (
                 episode_return,
@@ -984,7 +935,9 @@ def _actor_template(metadata: EnvironmentMetadata, policy_config: PolicyConfig):
     )
 
 
-def load_policy(artifact: PolicyArtifact, metadata: EnvironmentMetadata) -> MADDPGPolicy:
+def load_policy(
+    artifact: PolicyArtifact, metadata: EnvironmentMetadata
+) -> MADDPGPolicy:
     _validate_environment(metadata)
     if artifact.algorithm != ALGORITHM_NAME:
         raise ValueError(f"Expected algorithm={ALGORITHM_NAME!r}.")
@@ -1008,9 +961,139 @@ def decode_policy_config(type_name: str, fields: dict[str, Any]) -> PolicyConfig
     return PolicyConfig(**fields)
 
 
+def _update_chunk(
+    runs: Sequence["TrainingRun"],
+    update_count: int,
+    compiled_updates: dict[tuple[int, bool], Any],
+) -> tuple[tuple[list[jax.Array], tuple[int, ...]], ...]:
+    """Read one batch per update and advance independent learner states."""
+    from sageflex.algorithm_tools.training import print_metrics, update_seeds
+
+    single_seed = len(runs) == 1
+    snapshots = tuple(run.iterator.snapshot() for run in runs)
+    shared_profiles = all(
+        run.runtime.episode_provider is runs[0].runtime.episode_provider
+        and snapshot == snapshots[0]
+        for run, snapshot in zip(runs[1:], snapshots[1:], strict=True)
+    )
+    state = (
+        runs[0].learner_state
+        if single_seed
+        else tuple(run.learner_state for run in runs)
+    )
+    metric_rows: list[list[jax.Array]] = [[] for _ in runs]
+    episode_ids: list[list[int]] = [[] for _ in runs]
+    signature = (len(runs), shared_profiles)
+    update = runs[0].learner.update
+    if not single_seed:
+        update = compiled_updates.get(signature)
+    for offset in range(update_count):
+        if shared_profiles:
+            batch = next(runs[0].iterator)
+            profiles = batch.profiles
+            batches = (batch,) * len(runs)
+        else:
+            batches = tuple(next(run.iterator) for run in runs)
+            profiles = jax.tree.map(
+                lambda *arrays: jnp.stack(arrays),
+                *(batch.profiles for batch in batches),
+            )
+        if update is None:
+            compile_start = time.perf_counter()
+            batched_update = jax.jit(
+                partial(
+                    update_seeds,
+                    runs[0].learner.update,
+                    shared_profiles=shared_profiles,
+                )
+            )
+            update = batched_update.lower(state, profiles).compile()
+            compiled_updates[signature] = update
+            seconds_per_seed = (time.perf_counter() - compile_start) / len(runs)
+            for run in runs:
+                run.compile_seconds += seconds_per_seed
+        state, metrics = update(state, profiles)
+        metric_values = cast(jax.Array, metrics.metric_values)
+        rows = (metric_values,) if single_seed else metric_values
+        for index, (run, batch, row) in enumerate(
+            zip(runs, batches, rows, strict=True)
+        ):
+            metric_rows[index].append(row)
+            episode_ids[index].extend(
+                episode.source_block_id for episode in batch.metadata
+            )
+            if run.runtime.config.log_each_update:
+                print_metrics(
+                    f"Debug seed={run.runtime.config.seed} update",
+                    run.completed_updates + offset + 1,
+                    run.learner.metric_names,
+                    jax.device_get(row),
+                )
+    jax.block_until_ready((state, metric_rows))
+    if shared_profiles:
+        next_snapshot = runs[0].iterator.snapshot()
+        for run in runs[1:]:
+            run.iterator.close()
+            run.iterator = run.runtime.episode_provider.restore_batches(next_snapshot)
+
+    states = (state,) if single_seed else state
+    for run, next_state in zip(runs, states, strict=True):
+        run.learner_state = next_state
+    return tuple(
+        (rows, tuple(ids)) for rows, ids in zip(metric_rows, episode_ids, strict=True)
+    )
+
+
+def learn(
+    runs: Sequence["TrainingRun"],
+    *,
+    sweep_id: str | None = None,
+) -> tuple[TrainingResult, ...]:
+    """Train this algorithm with one profile batch per learner update."""
+    from sageflex.algorithm_tools.training import (
+        finish_training_runs,
+        record_training_chunk,
+        start_training_run,
+    )
+
+    compiled_updates: dict[tuple[int, bool], Any] = {}
+    with ExitStack() as trackers:
+        with ExitStack() as iterators:
+            for run in runs:
+                # Shared-profile batches can replace a seed iterator.
+                iterators.callback(lambda run=run: run.iterator.close())
+            for run in runs:
+                run.execution_seed_count = len(runs)
+                start_training_run(run, sweep_id, trackers, multiple_runs=len(runs) > 1)
+            while True:
+                groups: dict[int, list[TrainingRun]] = {}
+                for run in runs:
+                    if run.completed_updates == run.learner.total_updates:
+                        continue
+                    requested = min(
+                        run.runtime.config.updates_per_chunk,
+                        run.learner.total_updates - run.completed_updates,
+                    )
+                    groups.setdefault(requested, []).append(run)
+                if not groups:
+                    break
+                for requested, group in groups.items():
+                    for run in group:
+                        if len(group) not in run.seed_batch_sizes:
+                            run.seed_batch_sizes += (len(group),)
+                    previous_compile_seconds = sum(run.compile_seconds for run in group)
+                    started = time.perf_counter()
+                    chunks = _update_chunk(group, requested, compiled_updates)
+                    record_training_chunk(
+                        group, chunks, started, previous_compile_seconds
+                    )
+        return finish_training_runs(runs)
+
+
 MADDPG = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
+    learn=learn,
     build_learner=build_learner,
     load_policy=load_policy,
     decode_policy_config=decode_policy_config,

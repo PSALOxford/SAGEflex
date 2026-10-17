@@ -5,7 +5,7 @@ from copy import deepcopy
 from hems import config as hems_config
 from sageflex.envs import TransDistNetEnv
 from sageflex.envs.trans_distnet_env import DistributionFeeder, EnvironmentParameters
-from sageflex.experiments.example_fleets import heterogeneous_grid_agent_configs
+from sageflex.agents.example_fleets import heterogeneous_grid_agent_configs
 
 agents = []
 feeders = []

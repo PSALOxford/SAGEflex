@@ -12,9 +12,9 @@ import numpy as np
 
 from sageflex.algorithms.api import AgentActions, PolicyDiagnostics
 from sageflex.envs import HEMS
-from sageflex.experiments.runtime import build_experiment
-from sageflex.utils.config_loader import load_config
-from sageflex.viz.rollouts import collect_policy_rollout, iter_policy_rollouts
+from sageflex.api import build_experiment
+from sageflex.algorithm_tools.configuration import load_config
+from sageflex.evaluation.rollouts import collect_policy_rollout, iter_policy_rollouts
 
 
 class EarlyEndHEMS(HEMS):

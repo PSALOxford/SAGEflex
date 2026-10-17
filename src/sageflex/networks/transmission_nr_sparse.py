@@ -13,8 +13,8 @@ import scipy.sparse as sp
 from jax.custom_batching import custom_vmap
 from jax.experimental import sparse as jsparse
 
-from sageflex.numerics.implicit import attach_implicit_vjp
-from sageflex.numerics.linear_solvers import load_spineax_cudss
+from sageflex.networks.implicit import attach_implicit_vjp
+from sageflex.networks.linear_solvers import load_spineax_cudss
 from .precision import POWER_FLOW_REAL_DTYPE, require_power_flow_x64
 
 _SPARSE_DOT_DIMS = (((1,), (0,)), ((), ()))

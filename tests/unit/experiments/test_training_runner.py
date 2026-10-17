@@ -13,24 +13,23 @@ import numpy as np
 import pytest
 
 from sageflex.algorithms.api import Learner, MetricsToTrack, TrainingMetrics
-from sageflex.algorithms.ippo import IPPO
+from sageflex.algorithms import ippo
+from sageflex.algorithms.ippo import IPPO, _update_chunk
 from sageflex.algorithms.mappo import PRDL_MAPPO
 from sageflex.data.scenario import (
     EpisodeMetadata,
     EpisodeBatchWithMetadata,
     EpisodeScheduleSnapshot,
 )
-from sageflex.experiments import tracking as tracking_module
-from sageflex.experiments import training, validation
-from sageflex.experiments.artifacts import MetricRecord, read_metrics
-from sageflex.experiments.training import (
-    _create_bundle,
-    _compute_training_group,
+from sageflex.algorithm_tools import training
+from sageflex.evaluation import validation
+from sageflex.algorithm_tools.artifacts import MetricRecord, read_metrics
+from sageflex.algorithm_tools.training import (
     _verified_config_path,
     _compile_first_update,
     run_training,
 )
-from sageflex.utils.config_loader import load_config
+from sageflex.algorithm_tools.configuration import load_config
 
 
 @struct.dataclass
@@ -98,9 +97,7 @@ class _ToyScenarios:
         del kwargs
         return _ToyIterator()
 
-    def restore_batches(
-        self, snapshot: EpisodeScheduleSnapshot
-    ) -> _ToyIterator:
+    def restore_batches(self, snapshot: EpisodeScheduleSnapshot) -> _ToyIterator:
         return _ToyIterator(snapshot.cursor)
 
 
@@ -225,11 +222,10 @@ def _run_with_recording_shell(
         episode_provider=_ToyScenarios(),
         environment=SimpleNamespace(network=SimpleNamespace()),
         environment_metadata=object(),
-        resolved=SimpleNamespace(
-            config=config,
-            algorithm_definition=SimpleNamespace(
-                metrics_to_track=MetricsToTrack()
-            ),
+        config=config,
+        algorithm_definition=SimpleNamespace(
+            learn=IPPO.learn,
+            metrics_to_track=MetricsToTrack(),
         ),
     )
     documents = SimpleNamespace(config={}, normalization=object())
@@ -241,28 +237,30 @@ def _run_with_recording_shell(
         yield runtime
 
     monkeypatch.setattr(
-        "sageflex.experiments.training._verified_config_path",
+        "sageflex.algorithm_tools.training._verified_config_path",
         lambda config, config_path: Path("config.py"),
     )
-    monkeypatch.setattr("sageflex.experiments.training.build_experiment", experiment)
     monkeypatch.setattr(
-        "sageflex.experiments.training._build_run_documents",
+        "sageflex.algorithm_tools.training.build_experiment", experiment
+    )
+    monkeypatch.setattr(
+        "sageflex.algorithm_tools.training._build_run_documents",
         lambda runtime: documents,
     )
     monkeypatch.setattr(
-        "sageflex.experiments.training._create_bundle",
+        "sageflex.algorithm_tools.training._create_bundle",
         lambda *args, **kwargs: bundle,
     )
     monkeypatch.setattr(
-        "sageflex.experiments.training._save_resume_checkpoint",
+        "sageflex.algorithm_tools.training._save_resume_checkpoint",
         lambda *args, **kwargs: None,
     )
     monkeypatch.setattr(
-        "sageflex.experiments.training.create_experiment_tracker",
+        "sageflex.algorithm_tools.training.create_experiment_tracker",
         lambda *args, **kwargs: tracker,
     )
     monkeypatch.setattr(
-        "sageflex.experiments.training.environment_metadata_document",
+        "sageflex.algorithm_tools.training.environment_metadata_document",
         lambda metadata: {},
     )
     if final_policy_error:
@@ -272,12 +270,12 @@ def _run_with_recording_shell(
             raise RuntimeError("policy publication failed")
 
         monkeypatch.setattr(
-            "sageflex.experiments.training.save_policy_artifact",
+            "sageflex.algorithm_tools.training.save_policy_artifact",
             fail_policy_publication,
         )
     else:
         monkeypatch.setattr(
-            "sageflex.experiments.training.save_policy_artifact",
+            "sageflex.algorithm_tools.training.save_policy_artifact",
             lambda *args, **kwargs: None,
         )
 
@@ -303,12 +301,15 @@ def test_warmup_compiles_without_consuming_a_scenario() -> None:
 
 def _toy_training_run(learner, state, iterator):
     return SimpleNamespace(
-        learner=learner, learner_state=state, iterator=iterator,
+        learner=learner,
+        learner_state=state,
+        iterator=iterator,
         runtime=SimpleNamespace(
             episode_provider=_ToyScenarios(),
-            resolved=SimpleNamespace(config=SimpleNamespace(log_each_update=False, seed=0)),
+            config=SimpleNamespace(log_each_update=False, seed=0),
         ),
-        completed_updates=0, interrupted=False,
+        completed_updates=0,
+        interrupted=False,
     )
 
 
@@ -327,9 +328,11 @@ def test_common_chunk_dispatch_retains_only_metric_vectors() -> None:
         return learner.update(state, profiles)
 
     run = _toy_training_run(
-        replace(learner, update=update), state, RecordingIterator(),
+        replace(learner, update=update),
+        state,
+        RecordingIterator(),
     )
-    ((rows, episode_ids),) = _compute_training_group((run,), 3, {})
+    ((rows, episode_ids),) = _update_chunk((run,), 3, {})
 
     assert not run.interrupted
     assert calls == ["read", "update"] * 3
@@ -341,18 +344,12 @@ def test_common_chunk_dispatch_retains_only_metric_vectors() -> None:
     assert run.iterator.snapshot().cursor == 0
 
 
-def test_interrupted_chunk_rolls_back_state_and_scenario_schedule() -> None:
+def test_training_interruption_propagates() -> None:
     learner = _learner()
     initial_state = learner.initialize(jax.random.PRNGKey(0))
     run = _toy_training_run(learner, initial_state, _InterruptingIterator())
-    ((rows, episode_ids),) = _compute_training_group((run,), 3, {})
-
-    assert run.interrupted
-    assert rows == []
-    assert episode_ids == ()
-    assert float(run.learner_state.value) == float(initial_state.value) == 0.0
-    assert int(run.learner_state.update_count) == 0
-    assert run.iterator.snapshot().cursor == 0
+    with pytest.raises(KeyboardInterrupt):
+        _update_chunk((run,), 3, {})
 
 
 def test_training_rejects_a_config_source_with_different_resolved_values() -> None:
@@ -436,6 +433,8 @@ def test_training_tracking_keeps_headlines_and_ppo_diagnostics() -> None:
         "clip_fraction": 0.15,
         "policy_std_mean": 0.8,
     }
+
+
 def test_hard_validation_selection_is_feasibility_first() -> None:
     records = tuple(
         MetricRecord(
@@ -476,7 +475,7 @@ def test_publish_validation_records_each_seed_and_reports_selection(
     )
     runtime = SimpleNamespace(
         environment_metadata=object(),
-        resolved=SimpleNamespace(config=config),
+        config=config,
     )
     learner = SimpleNamespace(export_policy=lambda state, metadata: object())
     episodes = (SimpleNamespace(source_block_id=5),)
@@ -548,108 +547,26 @@ def test_publish_validation_records_each_seed_and_reports_selection(
     assert selected.step == 0
     records = read_metrics(bundle.path / "metrics.jsonl")
     assert [
-        (record.seed, record.metrics["economic_cost_mean"])
-        for record in records
+        (record.seed, record.metrics["economic_cost_mean"]) for record in records
     ] == [(3, 4.0), (7, 2.0)]
-    selection = json.loads(
-        (bundle.path / "selection.json").read_text(encoding="utf-8")
-    )
+    selection = json.loads((bundle.path / "selection.json").read_text(encoding="utf-8"))
     assert selection["validation_seeds"] == [3, 7]
     assert selection["seed_aggregation"] == "mean"
     aggregate_event = next(
         event for event in tracker.evaluations if event["scope"] == "aggregate"
     )
     assert tracker.evaluations == [aggregate_event]
-    assert aggregate_event["scalars"] == pytest.approx({
-        "episode_return_mean": 7.0,
-        "economic_cost_mean": 3.0,
-        "normalized_constraint_violation_mean": 0.3,
-    })
+    assert aggregate_event["scalars"] == pytest.approx(
+        {
+            "episode_return_mean": 7.0,
+            "economic_cost_mean": 3.0,
+            "normalized_constraint_violation_mean": 0.3,
+        }
+    )
     assert "Validation | step=0 | seeds=2" in capsys.readouterr().out
 
 
-def test_validation_tracking_recovers_only_missing_persisted_events(tmp_path):
-    run_directory = tmp_path / "run"
-    run_directory.mkdir()
-    records = tuple(
-        MetricRecord(
-            kind="evaluation",
-            split="validation",
-            step=4,
-            sample_count=1,
-            seed=seed,
-            episode_ids=(5,),
-            metrics={
-                "episode_return_mean": value,
-                "economic_cost_mean": value,
-                "normalized_constraint_violation_mean": 0.0,
-            },
-            wall_time_seconds=0.1,
-        )
-        for seed, value in ((3, 4.0), (7, 2.0))
-    )
-
-    class PersistingSink:
-        def __init__(self, fail_on_call=None):
-            self.fail_on_call = fail_on_call
-            self.calls = []
-
-        def log_evaluation(
-            self,
-            step,
-            split,
-            scalars,
-            *,
-            seed,
-            evaluation_id=None,
-            scope="seed",
-        ):
-            self.calls.append((scope, seed))
-            if len(self.calls) == self.fail_on_call:
-                raise RuntimeError("tracking interrupted")
-            tracking_module._append_local_event(
-                run_directory,
-                {
-                    "schema_version": tracking_module.TRACKING_VERSION,
-                    "kind": "evaluation",
-                    "step": step,
-                    "split": split,
-                    "seed": seed,
-                    "evaluation_id": evaluation_id,
-                    "scope": scope,
-                    "scalars": dict(scalars),
-                },
-            )
-
-    interrupted = PersistingSink(fail_on_call=1)
-    with pytest.raises(RuntimeError, match="tracking interrupted"):
-        validation.log_validation_tracking(
-            interrupted,
-            run_directory,
-            records,
-            validation.selection_from_records(records, "soft", None),
-        )
-
-    resumed = PersistingSink()
-    validation.log_validation_tracking(
-        resumed,
-        run_directory,
-        records,
-        validation.selection_from_records(records, "soft", None),
-    )
-    assert resumed.calls == [("aggregate", None)]
-
-    already_complete = PersistingSink()
-    validation.log_validation_tracking(
-        already_complete,
-        run_directory,
-        records,
-        validation.selection_from_records(records, "soft", None),
-    )
-    assert already_complete.calls == []
-
-
-def test_finalization_failure_marks_run_and_finishes_sink(
+def test_finalization_failure_propagates_and_closes_tracking(
     tmp_path, monkeypatch
 ) -> None:
     tracker = _RecordingTracker()
@@ -663,11 +580,6 @@ def test_finalization_failure_marks_run_and_finishes_sink(
     with pytest.raises(RuntimeError, match="policy publication failed"):
         run_training(config)
 
-    assert bundle.details["status"] == "failed"
-    assert bundle.details["last_failure"] == {
-        "stage": "final_policy_publication",
-        "error_type": "RuntimeError",
-    }
     assert tracker.finished
 
 
@@ -682,9 +594,9 @@ def test_training_metric_records_one_chunk_operation_duration(
         final_policy_error=False,
     )
     clock = iter((10.0, 12.0, 20.0, 30.0, 33.0, 40.0))
-    monkeypatch.setattr(
-        training, "time", SimpleNamespace(perf_counter=lambda: next(clock))
-    )
+    timer = SimpleNamespace(perf_counter=lambda: next(clock))
+    monkeypatch.setattr(training, "time", timer)
+    monkeypatch.setattr(ippo, "time", timer)
 
     run_training(config)
 
@@ -694,10 +606,15 @@ def test_training_metric_records_one_chunk_operation_duration(
 
 
 def test_training_output_supports_redirected_windows_console(
-    tmp_path, monkeypatch, capsys,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ) -> None:
     _, config = _run_with_recording_shell(
-        tmp_path, monkeypatch, _RecordingTracker(), final_policy_error=False,
+        tmp_path,
+        monkeypatch,
+        _RecordingTracker(),
+        final_policy_error=False,
     )
 
     run_training(config)
@@ -709,7 +626,9 @@ def test_training_output_supports_redirected_windows_console(
 
 
 def test_invalid_gradient_warning_is_once_and_keeps_all_metrics(
-    tmp_path, monkeypatch, capsys,
+    tmp_path,
+    monkeypatch,
+    capsys,
 ) -> None:
     learner = _learner(total_updates=3)
 
@@ -723,8 +642,11 @@ def test_invalid_gradient_warning_is_once_and_keeps_all_metrics(
         update=update,
     )
     bundle, config = _run_with_recording_shell(
-        tmp_path, monkeypatch, _RecordingTracker(),
-        final_policy_error=False, learner=warning_learner,
+        tmp_path,
+        monkeypatch,
+        _RecordingTracker(),
+        final_policy_error=False,
+        learner=warning_learner,
     )
 
     run_training(config)
@@ -742,7 +664,10 @@ def test_invalid_gradient_warning_is_once_and_keeps_all_metrics(
 
 @pytest.mark.parametrize("starts_with_partial", [False, True])
 def test_all_rejected_gradients_escalate_without_stopping_training(
-    tmp_path, monkeypatch, capsys, starts_with_partial,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    starts_with_partial,
 ) -> None:
     learner = _learner(total_updates=3)
 
@@ -750,16 +675,23 @@ def test_all_rejected_gradients_escalate_without_stopping_training(
         next_state, _ = learner.update(state, profiles)
         all_rejected_fraction = jnp.mean(jnp.ones((41,), dtype=jnp.bool_))
         fraction = jnp.where(
-            starts_with_partial & (state.update_count == 0), 0.1, all_rejected_fraction,
+            starts_with_partial & (state.update_count == 0),
+            0.1,
+            all_rejected_fraction,
         )
         return next_state, TrainingMetrics(metric_values=jnp.asarray([fraction]))
 
     warning_learner = replace(
-        learner, metric_names=("invalid_environment_gradient_fraction",), update=update,
+        learner,
+        metric_names=("invalid_environment_gradient_fraction",),
+        update=update,
     )
     bundle, config = _run_with_recording_shell(
-        tmp_path, monkeypatch, _RecordingTracker(),
-        final_policy_error=False, learner=warning_learner,
+        tmp_path,
+        monkeypatch,
+        _RecordingTracker(),
+        final_policy_error=False,
+        learner=warning_learner,
     )
     run_training(config)
 
@@ -769,89 +701,16 @@ def test_all_rejected_gradients_escalate_without_stopping_training(
     assert f"Updates {first_rejected_update}-{first_rejected_update}" in output.err
     assert "Do not interpret run completion as successful training" in output.err
     assert "No solver is switched automatically" in output.err
-    assert "This run segment includes updates with no usable environment gradients" in output.err
-    assert output.out.count("WARNING: Skipped environment-gradient rollout rows") == int(
-        starts_with_partial
+    assert (
+        "This run segment includes updates with no usable environment gradients"
+        in output.err
     )
+    assert output.out.count(
+        "WARNING: Skipped environment-gradient rollout rows"
+    ) == int(starts_with_partial)
     assert "Training completed: 3/3 updates" in output.out
     records = read_metrics(bundle.path / "metrics.jsonl")
     assert [record.step for record in records] == [1, 2, 3]
-    assert [record.metrics["invalid_environment_gradient_fraction"] for record in records] == pytest.approx(
-        [0.1 if starts_with_partial else 1.0, 1.0, 1.0]
-    )
-
-
-def _initial_bundle_shell(
-    tmp_path: Path,
-) -> tuple[Path, SimpleNamespace, SimpleNamespace, SimpleNamespace]:
-    output_path = tmp_path / "run"
-    config = SimpleNamespace(
-        run_name="atomic",
-        algorithm="toy",
-        runs_directory=tmp_path,
-        seed=0,
-        training_episode_order_seed=1,
-        evaluation_seed=2,
-        validation_seeds=(),
-        learning_rate=1e-3,
-        updates_per_chunk=1,
-        checkpoint_interval_chunks=1,
-    )
-    runtime = SimpleNamespace(
-        resolved=SimpleNamespace(
-            config=config,
-            algorithm_definition=SimpleNamespace(name="toy"),
-            config_path=None,
-        ),
-        episode_provider=_ToyScenarios(),
-    )
-    documents = SimpleNamespace(
-        environment={},
-        shapes={},
-        config={},
-        dataset=object(),
-        normalization=object(),
-        source=object(),
-        source_patch=None,
-        local_sources={},
-        runtime={},
-    )
-    return output_path, config, runtime, documents
-
-
-def test_bundle_is_not_published_without_update_zero_checkpoint(
-    tmp_path, monkeypatch
-) -> None:
-    output_path, config, runtime, documents = _initial_bundle_shell(tmp_path)
-
-    def create_staged_bundle(path, **kwargs):
-        del kwargs
-        staged_path = Path(path)
-        staged_path.mkdir(parents=True)
-        return SimpleNamespace(path=staged_path, identity=object())
-
-    def fail_checkpoint(*args, **kwargs):
-        del args, kwargs
-        raise RuntimeError("checkpoint failed")
-
-    monkeypatch.setattr(
-        training.RunBundle, "create", staticmethod(create_staged_bundle)
-    )
-    monkeypatch.setattr(training, "append_metric", lambda *args, **kwargs: None)
-    monkeypatch.setattr(training, "_save_resume_checkpoint", fail_checkpoint)
-
-    with pytest.raises(RuntimeError, match="checkpoint failed"):
-        _create_bundle(
-            runtime,
-            documents,
-            compile_seconds=1.0,
-            output_directory=output_path,
-            learner=_learner(total_updates=1),
-            initial_learner_state=object(),
-            iterator=_ToyIterator(),
-            initial_metrics=np.asarray([1.0], dtype=np.float32),
-            initial_episode_ids=(0,),
-        )
-
-    assert not output_path.exists()
-    assert not tuple(tmp_path.glob(".*.initializing"))
+    assert [
+        record.metrics["invalid_environment_gradient_fraction"] for record in records
+    ] == pytest.approx([0.1 if starts_with_partial else 1.0, 1.0, 1.0])

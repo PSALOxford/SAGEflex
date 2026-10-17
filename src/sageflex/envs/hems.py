@@ -11,14 +11,14 @@ from typing import Any
 
 import jax
 import jax.numpy as jnp
+import numpy as np
 from flax import struct
 
 from ..data.providers import BaseEpisodeProvider
 from ..data.profile_schema import ProfileRequirement
-from .tools.hems import copper_plate_constraint_scale, resolve_hems_parameters
-from .tools import env_validation
+from sageflex.networks.api import validate_network_power
 from .grid_env import GridEnv, State
-from .networks.api import NetworkBlock
+from sageflex.networks.api import NetworkBlock
 
 
 __all__ = ("HEMS", "EnvironmentParameters", "State")
@@ -64,7 +64,28 @@ class HEMS(GridEnv):
     ) -> EnvironmentParameters:
         """Resolve device scaling before the typed device batches are built."""
         del network_name
-        return resolve_hems_parameters(environment_parameters)
+        capacity_scale = (
+            1.0
+            if environment_parameters.capacity_scale is None
+            else float(np.float32(float(environment_parameters.capacity_scale)))
+        )
+        return environment_parameters.replace(
+            solver_failure_penalty=float(
+                np.float32(float(environment_parameters.solver_failure_penalty))
+            ),
+            v_min=float(np.float32(float(environment_parameters.v_min))),
+            v_max=float(np.float32(float(environment_parameters.v_max))),
+            line_amp_limit=float(
+                np.float32(float(environment_parameters.line_amp_limit))
+            ),
+            capacity_scale=capacity_scale,
+            substation_import_limit=float(
+                np.float32(float(environment_parameters.substation_import_limit))
+            ),
+            substation_export_limit=float(
+                np.float32(float(environment_parameters.substation_export_limit))
+            ),
+        )
 
     def __init__(
         self,
@@ -106,7 +127,7 @@ class HEMS(GridEnv):
         network: NetworkBlock | None,
     ) -> None:
         """Build the copper plate and its substation constraint."""
-        from .networks.copper_plate import CopperPlateNetwork
+        from sageflex.networks.copper_plate import CopperPlateNetwork
 
         del network_name, network_seed, hours, dt
         self.global_constraint_names = ["substation"]
@@ -126,8 +147,14 @@ class HEMS(GridEnv):
                 ),
             )
         self.set_network(network)
-        self.substation_constraint_normalisation = copper_plate_constraint_scale(
-            self, network
+        constraint_scale = max(
+            network.substation_import_limit_kW,
+            network.substation_export_limit_kW,
+            1.0e-6,
+        )
+        self.substation_constraint_normalisation = jnp.asarray(
+            np.float32(float(constraint_scale * self.episode_length)),
+            dtype=jnp.float32,
         )
 
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
@@ -142,28 +169,21 @@ class HEMS(GridEnv):
             meter_q_kVAr,
             state.profile_values,
         )
-        network_step = env_validation.validate_network_result(
-            self,
-            state.network_state,
-            network_step,
-        )
-        from .networks.copper_plate import CopperPlateMeasurements
+        network_step = validate_network_power(network_step, self.network_numeric_bounds)
 
-        if not isinstance(network_step.measurements, CopperPlateMeasurements):
-            raise TypeError("HEMS default logic requires CopperPlateMeasurements.")
-        substation_power = network_step.substation_p_kW
+        substation_p_kW = network_step.substation_p_kW
         dtype = jnp.float32
         v_const = jnp.asarray(1.0, dtype=dtype)
         next_state = state.replace(
             network_state=network_step.state,
-            substation_power=jnp.asarray(substation_power, dtype=dtype),
+            substation_p_kW=jnp.asarray(substation_p_kW, dtype=dtype),
             v_min_A=v_const,
             v_max_A=v_const,
             v_min_B=v_const,
             v_max_B=v_const,
             v_min_C=v_const,
             v_max_C=v_const,
-            max_line_loading=jnp.asarray(jnp.abs(substation_power), dtype=dtype),
+            max_line_loading=jnp.asarray(jnp.abs(substation_p_kW), dtype=dtype),
         )
         voltage_observation = jnp.ones((self.num_devices,), dtype=dtype)
         return next_state, network_step, voltage_observation
@@ -187,9 +207,9 @@ class HEMS(GridEnv):
             next_state,
         )
         network = self.network
-        substation_power = network_step.substation_p_kW
-        import_margin = substation_power - network.substation_import_limit_kW
-        export_margin = -substation_power - network.substation_export_limit_kW
+        substation_p_kW = network_step.substation_p_kW
+        import_margin = substation_p_kW - network.substation_import_limit_kW
+        export_margin = -substation_p_kW - network.substation_export_limit_kW
         raw_violation = jax.nn.relu(import_margin) + jax.nn.relu(export_margin)
         raw_margin = jnp.where(
             raw_violation > 0.0,

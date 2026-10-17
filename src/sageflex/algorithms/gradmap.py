@@ -16,6 +16,16 @@ import jax.numpy as jnp
 import numpy as np
 import optax
 
+from collections.abc import Sequence
+from contextlib import ExitStack
+from functools import partial
+import time
+from typing import TYPE_CHECKING, cast
+from sageflex.algorithms.api import TrainingResult
+
+if TYPE_CHECKING:
+    from sageflex.algorithm_tools.training import TrainingRun
+
 from sageflex.algorithms.api import (
     AlgorithmDefinition,
     EnvironmentMetadata,
@@ -34,11 +44,11 @@ from sageflex.algorithms.primal_dual import (
     resolve_constraint_schedule,
     update_multipliers,
 )
-from sageflex.algorithms.tools.checkpoints import (
+from sageflex.algorithm_tools.checkpoints import (
     restore_learner_state,
     serialize_learner_state,
 )
-from sageflex.algorithms.tools.execution_groups import (
+from sageflex.agents.batching import (
     ExecutionGroup,
     build_execution_groups,
     group_rngs,
@@ -46,9 +56,9 @@ from sageflex.algorithms.tools.execution_groups import (
     stack_group_scalars_in_agent_order,
     unstack_group_values_by_agent,
 )
-from .tools.networks import IndependentGaussianPolicy, get_activation
-from .tools.distributions import gaussian_entropy
-from sageflex.algorithms.tools.rollout import (
+from sageflex.agents.networks import IndependentGaussianPolicy, get_activation
+from sageflex.algorithm_tools.distributions import gaussian_entropy
+from sageflex.algorithm_tools.rollout import (
     episode_next_time_indices,
     select_environment_rows,
     slice_episode_step,
@@ -302,8 +312,7 @@ class GradMAPLearner:
             tuple(None for _ in self.agent_names),
         )
         self.networks = tuple(
-            _build_policy_network(config, group)
-            for group in self.execution_groups
+            _build_policy_network(config, group) for group in self.execution_groups
         )
         self.agent_constraint_names = self.metadata.agent_constraint_names
         self.global_constraint_names = self.metadata.global_constraint_names
@@ -313,10 +322,7 @@ class GradMAPLearner:
         )
         self.agent_constraint_count = len(self.agent_constraint_names)
         self.constraint_denominators = jnp.asarray(
-            [
-                env.agent_constraint_denoms[name]
-                for name in self.agent_constraint_names
-            ]
+            [env.agent_constraint_denoms[name] for name in self.agent_constraint_names]
             + [1.0] * len(self.global_constraint_names),
             dtype=jnp.float32,
         )
@@ -629,9 +635,7 @@ class GradMAPLearner:
     ) -> tuple[jax.Array, EnvironmentRolloutMetrics]:
         """Replay fixed actions and return the constrained environment loss."""
         initial_episode_steps = slice_episode_step(episode_batch, 0)
-        env_state, _ = jax.vmap(self.env.reset)(
-            reset_keys, initial_episode_steps
-        )
+        env_state, _ = jax.vmap(self.env.reset)(reset_keys, initial_episode_steps)
         active = jnp.ones((self.config.num_parallel_envs,), dtype=jnp.bool_)
         all_network_steps_converged = jnp.ones_like(active)
 
@@ -672,24 +676,19 @@ class GradMAPLearner:
                 time_step.costs.raw_global_extra
             )
             constraint_totals = self._constraint_totals(time_step)
-            normalised_violations = (
-                constraint_totals / self.constraint_denominators
-            )
-            step_objective = (
-                -jnp.float32(1000.0) * jnp.sum(rewards, axis=-1)
-                + self._constraint_penalty(
-                    constraint_totals,
-                    constraint_weights,
-                )
+            normalised_violations = constraint_totals / self.constraint_denominators
+            step_objective = -jnp.float32(1000.0) * jnp.sum(
+                rewards, axis=-1
+            ) + self._constraint_penalty(
+                constraint_totals,
+                constraint_weights,
             )
             valid_float = current_active.astype(jnp.float32)
             step_objective = step_objective * valid_float
             rewards = rewards * valid_float[:, None]
             raw_cost = raw_cost * valid_float
             normalised_violations = normalised_violations * valid_float[:, None]
-            continuing = current_active & ~(
-                time_step.terminated | time_step.truncated
-            )
+            continuing = current_active & ~(time_step.terminated | time_step.truncated)
             all_steps_converged = previous_steps_converged & (
                 ~current_active | network_step_converged
             )
@@ -787,32 +786,21 @@ class GradMAPLearner:
                 axis=-1,
             )
             trust = jnp.sum(
-                jnp.float32(0.5)
-                * (jnp.square(mean_delta) + jnp.square(std_delta)),
+                jnp.float32(0.5) * (jnp.square(mean_delta) + jnp.square(std_delta)),
                 axis=-1,
             )
             entropy = gaussian_entropy(new_log_stds)
             group_valid = valid[:, None, :]
-            physics_sum = physics_sum + jnp.sum(
-                jnp.where(group_valid, physics, 0.0)
-            )
-            trust_sum = trust_sum + jnp.sum(
-                jnp.where(group_valid, trust, 0.0)
-            )
-            entropy_sum = entropy_sum + jnp.sum(
-                jnp.where(group_valid, entropy, 0.0)
-            )
+            physics_sum = physics_sum + jnp.sum(jnp.where(group_valid, physics, 0.0))
+            trust_sum = trust_sum + jnp.sum(jnp.where(group_valid, trust, 0.0))
+            entropy_sum = entropy_sum + jnp.sum(jnp.where(group_valid, entropy, 0.0))
             # Diagnostics describe the policy on active observations, even when
             # a failed environment gradient excludes the row from learning.
             observed = trajectory.valid[:, None, :]
             policy_entropy_sum += jnp.sum(jnp.where(observed, entropy, 0.0))
-            std_sum = std_sum + jnp.sum(
-                jnp.where(observed[..., None], new_stds, 0.0)
-            )
+            std_sum = std_sum + jnp.sum(jnp.where(observed[..., None], new_stds, 0.0))
             std_count = std_count + (
-                jnp.sum(observed)
-                * len(group.agent_names)
-                * group.action_dim
+                jnp.sum(observed) * len(group.agent_names) * group.action_dim
             )
 
         mean_physics = physics_sum / valid_agent_steps
@@ -1039,7 +1027,9 @@ class GradMAPLearner:
         metadata: EnvironmentMetadata,
     ) -> PolicyArtifact:
         if metadata != self.metadata:
-            raise ValueError("Policy export metadata must match the learner environment.")
+            raise ValueError(
+                "Policy export metadata must match the learner environment."
+            )
         return PolicyArtifact(
             algorithm=self.algorithm_name,
             parameter_bytes=serialization.to_bytes(learner_state.params),
@@ -1129,8 +1119,9 @@ class GradMAPInferencePolicy:
             unstack_group_values_by_agent(actions, self.execution_groups),
             policy_state,
             PolicyDiagnostics(
-                agent_diagnostics=jnp.stack((mean_stack, std_stack), axis=-1)
-                .astype(jnp.float32)
+                agent_diagnostics=jnp.stack((mean_stack, std_stack), axis=-1).astype(
+                    jnp.float32
+                )
             ),
         )
 
@@ -1168,8 +1159,7 @@ def _load_policy_for_algorithm(
         tuple(None for _ in metadata.agent_names),
     )
     networks = tuple(
-        _build_policy_network(artifact.policy_config, group)
-        for group in groups
+        _build_policy_network(artifact.policy_config, group) for group in groups
     )
     parameter_keys = jax.random.split(jax.random.PRNGKey(0), len(groups))
     template = {
@@ -1213,24 +1203,150 @@ def _decode_policy_config(
     fields: dict[str, Any],
 ) -> GradMAPInferenceConfig:
     expected = (
-        f"{GradMAPInferenceConfig.__module__}:"
-        f"{GradMAPInferenceConfig.__qualname__}"
+        f"{GradMAPInferenceConfig.__module__}:{GradMAPInferenceConfig.__qualname__}"
     )
     if type_name != expected:
         raise ValueError(
-            f"GradMAP policy config type must be {expected!r}, "
-            f"found {type_name!r}."
+            f"GradMAP policy config type must be {expected!r}, found {type_name!r}."
         )
     inference_config = GradMAPInferenceConfig(**fields)
-    hidden_dim, activation, initial_log_std = _policy_hyperparameters(
-        inference_config
-    )
+    hidden_dim, activation, initial_log_std = _policy_hyperparameters(inference_config)
     return GradMAPInferenceConfig(hidden_dim, activation, initial_log_std)
+
+
+def _update_chunk(
+    runs: Sequence["TrainingRun"],
+    update_count: int,
+    compiled_updates: dict[tuple[int, bool], Any],
+) -> tuple[tuple[list[jax.Array], tuple[int, ...]], ...]:
+    """Read one batch per update and advance independent learner states."""
+    from sageflex.algorithm_tools.training import print_metrics, update_seeds
+
+    single_seed = len(runs) == 1
+    snapshots = tuple(run.iterator.snapshot() for run in runs)
+    shared_profiles = all(
+        run.runtime.episode_provider is runs[0].runtime.episode_provider
+        and snapshot == snapshots[0]
+        for run, snapshot in zip(runs[1:], snapshots[1:], strict=True)
+    )
+    state = (
+        runs[0].learner_state
+        if single_seed
+        else tuple(run.learner_state for run in runs)
+    )
+    metric_rows: list[list[jax.Array]] = [[] for _ in runs]
+    episode_ids: list[list[int]] = [[] for _ in runs]
+    signature = (len(runs), shared_profiles)
+    update = runs[0].learner.update
+    if not single_seed:
+        update = compiled_updates.get(signature)
+    for offset in range(update_count):
+        if shared_profiles:
+            batch = next(runs[0].iterator)
+            profiles = batch.profiles
+            batches = (batch,) * len(runs)
+        else:
+            batches = tuple(next(run.iterator) for run in runs)
+            profiles = jax.tree.map(
+                lambda *arrays: jnp.stack(arrays),
+                *(batch.profiles for batch in batches),
+            )
+        if update is None:
+            compile_start = time.perf_counter()
+            batched_update = jax.jit(
+                partial(
+                    update_seeds,
+                    runs[0].learner.update,
+                    shared_profiles=shared_profiles,
+                )
+            )
+            update = batched_update.lower(state, profiles).compile()
+            compiled_updates[signature] = update
+            seconds_per_seed = (time.perf_counter() - compile_start) / len(runs)
+            for run in runs:
+                run.compile_seconds += seconds_per_seed
+        state, metrics = update(state, profiles)
+        metric_values = cast(jax.Array, metrics.metric_values)
+        rows = (metric_values,) if single_seed else metric_values
+        for index, (run, batch, row) in enumerate(
+            zip(runs, batches, rows, strict=True)
+        ):
+            metric_rows[index].append(row)
+            episode_ids[index].extend(
+                episode.source_block_id for episode in batch.metadata
+            )
+            if run.runtime.config.log_each_update:
+                print_metrics(
+                    f"Debug seed={run.runtime.config.seed} update",
+                    run.completed_updates + offset + 1,
+                    run.learner.metric_names,
+                    jax.device_get(row),
+                )
+    jax.block_until_ready((state, metric_rows))
+    if shared_profiles:
+        next_snapshot = runs[0].iterator.snapshot()
+        for run in runs[1:]:
+            run.iterator.close()
+            run.iterator = run.runtime.episode_provider.restore_batches(next_snapshot)
+
+    states = (state,) if single_seed else state
+    for run, next_state in zip(runs, states, strict=True):
+        run.learner_state = next_state
+    return tuple(
+        (rows, tuple(ids)) for rows, ids in zip(metric_rows, episode_ids, strict=True)
+    )
+
+
+def learn(
+    runs: Sequence["TrainingRun"],
+    *,
+    sweep_id: str | None = None,
+) -> tuple[TrainingResult, ...]:
+    """Train this algorithm with one profile batch per learner update."""
+    from sageflex.algorithm_tools.training import (
+        finish_training_runs,
+        record_training_chunk,
+        start_training_run,
+    )
+
+    compiled_updates: dict[tuple[int, bool], Any] = {}
+    with ExitStack() as trackers:
+        with ExitStack() as iterators:
+            for run in runs:
+                # Shared-profile batches can replace a seed iterator.
+                iterators.callback(lambda run=run: run.iterator.close())
+            for run in runs:
+                run.execution_seed_count = len(runs)
+                start_training_run(run, sweep_id, trackers, multiple_runs=len(runs) > 1)
+            while True:
+                groups: dict[int, list[TrainingRun]] = {}
+                for run in runs:
+                    if run.completed_updates == run.learner.total_updates:
+                        continue
+                    requested = min(
+                        run.runtime.config.updates_per_chunk,
+                        run.learner.total_updates - run.completed_updates,
+                    )
+                    groups.setdefault(requested, []).append(run)
+                if not groups:
+                    break
+                for requested, group in groups.items():
+                    for run in group:
+                        if len(group) not in run.seed_batch_sizes:
+                            run.seed_batch_sizes += (len(group),)
+                    previous_compile_seconds = sum(run.compile_seconds for run in group)
+                    started = time.perf_counter()
+                    chunks = _update_chunk(group, requested, compiled_updates)
+                    record_training_chunk(
+                        group, chunks, started, previous_compile_seconds
+                    )
+        return finish_training_runs(runs)
 
 
 GRADMAP = AlgorithmDefinition(
     name=ALGORITHM_NAME,
     config_class=TrainingConfig,
+    learn=learn,
     build_learner=_build_learner,
     load_policy=_load_policy,
     decode_policy_config=_decode_policy_config,
@@ -1241,6 +1357,7 @@ GRADMAP = AlgorithmDefinition(
 PRDL_GRADMAP = AlgorithmDefinition(
     name=PRIMAL_DUAL_ALGORITHM_NAME,
     config_class=PrimalDualTrainingConfig,
+    learn=learn,
     build_learner=_build_learner,
     load_policy=_load_primal_dual_policy,
     decode_policy_config=_decode_policy_config,
