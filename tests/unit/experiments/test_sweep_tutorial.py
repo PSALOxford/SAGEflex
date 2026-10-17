@@ -113,7 +113,8 @@ def test_sweep_notebook_exercises_selection_final_fit_and_local_tracking():
     )
 
     compile(code, str(NOTEBOOK), "exec")
-    assert "'sageflex.cli'" in code and "'sweep'" in code
+    assert "sageflex.sweep(" in code
+    assert "subprocess" not in code
     assert "candidates.jsonl" in code
     assert "selection.json" in code
     assert "final_evaluations.json" in code
