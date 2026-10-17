@@ -26,7 +26,7 @@ CURATED_OUTPUT_CELLS = {
     "07_differentiable_hems.ipynb": (3, 5, 6, 8, 9),
     "08_validation_sweep.ipynb": (3, 7, 8, 10, 12),
     "09_custom_network_block.ipynb": (5, 7, 8, 10),
-    "11_hedge_profile_generation.ipynb": (3, 4, 6, 8, 10, 12),
+    "11_hedge_profile_generation.ipynb": (3, 4, 6, 8, 10, 12, 14, 16, 18),
 }
 
 FIGURE_NOTEBOOKS = {
@@ -50,6 +50,13 @@ _DISCARDED_LINE_PREFIXES = (
 )
 
 _CELL_LINE_PREFIXES = {
+    ("11_hedge_profile_generation.ipynb", 14): (
+        "JIT compilation and warm-up:",
+        "Validation |",
+        "Training completed:",
+        "Run directory:",
+        "Completed updates:",
+    ),
     ("04_training_tutorial_1.ipynb", 5): (
         "JIT compilation:",
         "Validation |",
