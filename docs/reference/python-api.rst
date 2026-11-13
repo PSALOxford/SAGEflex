@@ -64,3 +64,21 @@ types.
 .. autoclass:: sageflex.data.scenario.SAGEflexError
 
 .. autoclass:: sageflex.data.scenario.DatasetSplitAccessError
+
+Standalone power flow
+---------------------
+
+These provisional models do not require an RL environment or dataset. See
+:doc:`../how-to/solve-power-flow` for an executable example and
+:doc:`networks` for units, load signs, array order, and solver-state semantics.
+
+.. autoclass:: sageflex.networks.DistributionNetwork
+   :members: available_networks, create, solve_pf
+
+.. autoclass:: sageflex.networks.TransmissionNetwork
+   :members: create, from_pandapower, from_ppc, specified_power, solve_pf
+
+.. autoclass:: sageflex.networks.TransmissionDistributionNetwork
+   :members: create, solve_pf
+
+.. autoclass:: sageflex.networks.PowerFlowResult

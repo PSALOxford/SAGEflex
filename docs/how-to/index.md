@@ -9,6 +9,7 @@ Choose a task below. For field definitions, use {doc}`../reference/index`.
 | Change a maintained config without changing code | {doc}`configure-experiment` |
 | Initialise, verify, and reuse profile data | {doc}`manage-data` |
 | Train, resume, evaluate, and compare saved runs | {doc}`lifecycle` |
+| Solve power flow without an RL environment | {doc}`solve-power-flow` |
 
 ## Extend SAGEflex
 
@@ -28,6 +29,7 @@ Choose a task below. For field definitions, use {doc}`../reference/index`.
 configure-experiment
 manage-data
 lifecycle
+solve-power-flow
 add-device
 add-environment
 add-network

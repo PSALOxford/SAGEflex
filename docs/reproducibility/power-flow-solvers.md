@@ -1,9 +1,22 @@
 # Power-flow solver performance
 
 SAGEflex keeps portable JAX-native solvers as the defaults and offers
-SpineAX/cuDSS as an explicit CUDA 13 alternative. Solver choice is part of the
+SpineAX/cuDSS as an explicit CUDA 13 alternative and sparsax KLU as an included
+CPU sparse-direct backend (`sparsax_klu` setting).
+Use {doc}`../how-to/solve-power-flow` for the executable CPU workflow and
+{doc}`network-coverage` for current CPU measurements. Solver choice is part of the
 experiment configuration and run provenance; SAGEflex never switches methods
 automatically.
+
+For the current standalone comparisons with OpenDSS and pandapower, see
+{doc}`network-coverage`. The historical native-versus-cuDSS measurements below
+have a different boundary and are not replacements for those comparisons.
+
+The all-options matrix there also tests `native_bicgstab`. It can be faster
+than cuDSS for forward-only transmission solves on the smaller measured
+cases, although cuDSS was faster for valid derivatives and passed the
+case300 derivative check. The recommendation is not a claim that cuDSS wins
+every forward-only comparison.
 
 ```{tip}
 **Recommended for transmission Newton--Raphson on compatible NVIDIA GPUs.**

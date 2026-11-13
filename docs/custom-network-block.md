@@ -7,12 +7,13 @@ orphan: true
 A network block receives the total active and reactive power at each agent's
 meter. It does not inspect agent/device-owned profiles, policies, or learner
 state. A network may separately declare and use its
-own fixed-demand profiles. This keeps a custom electrical model independent of
+own fixed-demand schemas. The environment maps profile values to physical
+solver arguments in `network_step`. This keeps a custom electrical model independent of
 the MARL algorithm.
 
 ## The numerical boundary
 
-For `A` agents, `step` receives two exact arrays:
+For `A` meters, `solve_pf` receives two exact arrays:
 
 - `p_kW`: float32 `(A,)`, positive for import and negative for export;
 - `q_kVAr`: float32 `(A,)`, positive for reactive import and negative for
@@ -21,7 +22,7 @@ For `A` agents, `step` receives two exact arrays:
 `meter_to_bus` is int32 `(A,)`. It maps each row to a location understood by
 the network. The environment builds the device-to-agent and reverse mappings
 once, then sums device contributions before calling the network. Do not add a
-device axis, zero padding, unit inference, or topology lookup inside `step`.
+device axis, zero padding, unit inference, or topology lookup inside `solve_pf`.
 
 A custom block may expose static `numeric_precision` metadata using
 `NetworkNumericPrecision`. This is not required for execution, but it lets the
@@ -93,9 +94,8 @@ from sageflex.envs import HEMS
 from sageflex.networks import (
     CopperPlateMeasurements,
     NetworkNumericBounds,
-    NetworkStep,
+    PowerFlowResult,
     SolverStatus,
-    StatelessNetworkState,
 )
 from sageflex.networks.api import validate_meter_injections
 
@@ -126,8 +126,8 @@ class LossyCopperNetwork:
         return np.nextafter(limit, np.float32(0.0), dtype=np.float32)
 
     @staticmethod
-    def initial_state() -> StatelessNetworkState:
-        return StatelessNetworkState()
+    def initial_solver_state() -> tuple:
+        return ()
 
     def numeric_bounds(
         self,
@@ -152,8 +152,7 @@ class LossyCopperNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(self, state, p_kW, q_kVAr, profile_values) -> NetworkStep:
-        del profile_values  # this network has no network-owned time series
+    def solve_pf(self, p_kW, q_kVAr, *, solver_state=None) -> PowerFlowResult:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, self.meter_to_bus.shape[0]
         )
@@ -171,8 +170,8 @@ class LossyCopperNetwork:
                 )
             )
         )
-        return NetworkStep(
-            state=state,
+        return PowerFlowResult(
+            solver_state=(),
             substation_p_kW=substation_p_kW,
             substation_q_kVAr=substation_q_kVAr,
             status=SolverStatus(
@@ -300,7 +299,7 @@ terminates the task, and marks affected physical constraints inapplicable.
 Never replace a failed voltage, flow, or loss with a nominal value.
 
 For a multi-solver network, keep typed sub-statuses in the measurement tree.
-Use the overall logical conjunction for `NetworkStep.status`; use each
+Use the overall logical conjunction for `PowerFlowResult.status`; use each
 sub-status only for the KPIs produced by that solver.
 
 ## What to test

@@ -1,34 +1,133 @@
 # Network model contracts
 
-`NetworkBlock` is the stable boundary between meter physics and an electrical
-network. Concrete numerical models and their measurement pytrees are
-provisional.
+Use {doc}`../how-to/solve-power-flow` for an executable standalone example.
+The same physical models and `solve_pf` methods run inside environments.
+Concrete network models are provisional; the small `NetworkBlock` contract
+is the environment extension boundary.
 
-## Required boundary
+## Solver inputs
 
-A network provides:
+| Model | Call | Input meaning |
+| --- | --- | --- |
+| Copper plate | `solve_pf(p_kW, q_kVAr)` | float32 (A,) meter consumption, kW/kVAr |
+| Distribution | `solve_pf(p_kW=None, q_kVAr=None, *, fixed_demand_scale=None, wye_load_kVA=None, delta_load_kVA=None, solver_state=None)` | optional float32 (A,) meter consumption; optional physical case load arrays |
+| Transmission | `solve_pf(p_inj_pu=None, q_inj_pu=None, *, solver_state=None, max_iterations=100, convergence_tolerance=1e-5)` | float64 (N_bus,) net generation minus consumption, pu on `base_mva` |
+| Transmission-distribution | `solve_pf(p_kW=None, q_kVAr=None, *, solver_state=None, fixed_demand_scale=None, transmission_demand_scale=None)` | float32 (A,) feeder meter consumption and dimensionless fixed-load scales |
 
-- `profile_requirements`: immutable network-owned time-series schemas;
-- `initial_state()`: one fixed-structure JAX PyTree;
-- `step(state, p_kW, q_kVAr, profile_values) -> NetworkStep`;
-- `injection_component_abs_limit`: finite per-meter input domain;
-- `numeric_bounds(...)`: successful-output bounds used before tracing.
+`A` counts physical meter ports, not devices. Standalone distribution models
+default to zero meters and the full case loads
+(`feeder_base_load_scale=1.0`). Built-in environments still pass their
+configured meter count and base-load scale explicitly. There is no episode
+length or profile dictionary in the numerical interface.
 
-Inputs are exact finite `float32 (A,)` arrays. Active power is import-positive;
-reactive power is positive demand. `NetworkStep` reports next network state,
-substation P in kW, substation Q in kVAr, typed measurements, and a
-`SolverStatus` with convergence, residual, and iteration count. Failure is
-never replaced by stale successful physics.
+Distribution load replacement arrays are complex (N_phase,) kVA. They exclude
+the slack bus and follow case bus row order: A/B/C for wye and AB/BC/CA for
+delta. Each replacement overrides that connection's scaled case loads;
+meter loads are added afterwards. Omitted meter components are zero.
+`fixed_demand_scale` defaults to ones and follows
+`feeder.fixed_demand_indices`; coupled models concatenate those rows in feeder
+order. `transmission_demand_scale` follows
+`transmission.fixed_demand_indices`. These arrays need no dataset provider.
 
-## Built-in blocks
+`TransmissionNetwork.create(case_name="case14")` keeps the original slack,
+PV, and PQ types. `specified_power(fixed_demand_scale=None)` returns the case
+P/Q vectors for editing. `bus_ids` holds external bus IDs; all solve vectors
+use row indices. Only non-slack P and PQ Q are specified; slack P/Q and PV Q
+are solved quantities. The stopping tolerance is the maximum pu mismatch.
+An explicit `connection_bus` enables the existing PV feeder embedding.
 
-| Block | State | Profiles | Outputs | Important approximation |
-| --- | --- | --- | --- | --- |
-| Copper plate | stateless | none | summed P/Q, unit voltage | no topology or losses |
-| Distribution | stateless public wrapper | fixed distribution demand | phase/bus voltage pu, line current A, meter voltage pu | named distribution, Z-bus power flow, and derivative mode |
-| Transmission-distribution | distribution + transmission state | distribution demand; transmission demand only for unreplaced loads | distribution measurements plus transmission voltage, angle rad, line flow MVA | one-way active-P coupling |
+`DistributionNetwork.available_networks()` discovers the complete bundled
+CSV feeder exports, plus the maintained IEEE13/IEEE123/reduced-EULV models.
+It excludes auxiliary tables and repeated raw DSS variants. Voltage pu uses
+the nominal base at each bus, not a single feeder-wide base.
 
-The public P/Q and measurement boundary is float32 for all three blocks.
+`TransmissionNetwork.from_ppc(case_dictionary, **solver_options)` accepts
+MATPOWER/PYPOWER arrays. `from_pandapower(network, **solver_options)` converts
+a balanced AC network on the host using the optional `power-flow` extra.
+Named `create(case_name=...)` calls accept pandapower network factories in
+addition to the four original case sources. No pandapower call occurs inside
+`solve_pf`, `jit`, or `vmap`.
+
+The import retains fixed PQ/PV/slack equations, line charging and conductance,
+asymmetric branch impedance, taps, phase shifts and shunts. Active ZIP, FACTS
+and AC/DC elements are outside this model and raise `NotImplementedError`.
+Controller execution, Q-limit switching, OPF, and topology derivatives are
+not part of this interface. Conversion preserves the physical equations;
+it does not guarantee convergence from a flat start within the iteration budget.
+
+For pandapower inputs, `source_bus_ids` contains original bus indices and
+`source_bus_rows` maps them to solve-vector rows (`-1` for inactive buses;
+duplicate rows for fused buses). Converted `bus_ids` need not equal source
+bus indices. All topology and conversion choices are build-time values.
+
+`TransmissionDistributionNetwork.create(distributions=(...), transmission=...)`
+composes existing physical models. Its optional `meter_indices` gathers each
+feeder's ports from the global P/Q vectors; the default is consecutive ports.
+Feeders with the same static solver object and exact leaf layout run in
+batches. Reuse a base distribution model and replace its numeric leaves when
+sharing geometry. Independently constructed solvers remain separate groups;
+composition never substitutes another model based on a case-name match.
+The solve then sends scaled active feeder imports into the transmission NR
+solve. It remains one-way coupling, not a two-way T&D iteration.
+
+## Results and numerical state
+
+Built-in `solve_pf` methods use JAX's native JIT decorator. Ordinary calls
+compile automatically, while the network's numerical arrays remain PyTree
+leaves for batching and differentiation. Transmission `max_iterations` and
+`convergence_tolerance` are static arguments; changing them can recompile.
+Use `with jax.disable_jit():` for eager debugging. An outer training JIT,
+`vmap`, and reverse-mode gradients still compose with the same equations.
+
+Every model returns `PowerFlowResult`:
+
+| Field | Meaning |
+| --- | --- |
+| `solver_state` | Persistent numerical PyTree, not RL state; stateless models return `()` |
+| `substation_p_kW` | float32 scalar active import; transmission reports solved slack generation, coupled models sum feeder imports before coupling scales |
+| `substation_q_kVAr` | float32 scalar reactive import in the same boundary convention |
+| `status` | `SolverStatus`: bool convergence, float32 residual, int32 iteration count |
+| `measurements` | Fixed-shape model-specific PyTree below |
+
+`initial_solver_state()` supplies persistent factor state. All `solve_pf`
+calls accept `solver_state`; Z-bus and copper plate do not use it. Native NR
+and CPU KLU also return `()`. KLU reuses an internal content-keyed numeric
+cache; no issued factor token enters the numerical state. The cuDSS path
+returns reusable numerical factors, not
+previous voltage guesses. Every voltage solve starts from its case settings.
+The network object is never mutated. Failure remains visible and
+never substitutes stale successful physics.
+
+For cuDSS transmission, ordinary forward calls prepare only the factors used
+by Newton iterations. Reverse-mode differentiation also prepares the final
+Jacobian and its transpose for the implicit gradient. This happens
+automatically; it needs no configuration change. Returned numerical state is
+reusable across forward and gradient calls of the same batch layout.
+
+| Measurements | Fields |
+| --- | --- |
+| Copper plate | Empty PyTree: no bus or line state |
+| Distribution | `bus_voltage_pu` (N_phase,), excluding slack; `line_current_A` (N_line,3); `meter_voltage_pu` (A,) |
+| Transmission | `bus_voltage_pu` (N_bus,), `bus_angle_rad` (N_bus,), `line_flow_MVA` (N_line,), optional `line_current_A` (N_line,2) |
+| Coupled | Distribution/transmission measurements, separate status for each layer and feeder, `feeder_p_kW` (F,) before transmission scaling |
+
+All listed measurements are float32 magnitudes except angles (rad).
+Transmission line flow is the larger apparent power at the two branch ends.
+Two-ended currents are reported only if every branch-end base kV is available.
+Distribution absent phases remain in case array order; use
+`feeder.energised_phase_indices` when reducing voltages.
+Coupled residual is the maximum layer residual, not a single physical unit:
+Z-bus reports its voltage/current iteration residual; NR reports pu mismatch.
+
+## Environment extension boundary
+
+An injected `NetworkBlock` supplies `solve_pf`, `initial_solver_state`,
+`meter_to_bus`, `profile_requirements`, `injection_component_abs_limit`,
+and construction-only `numeric_bounds`. An environment maps current profile
+leaves to physical solver arguments in its own `network_step`, then builds
+state, observations, constraints, and rewards. Network-owned schemas remain
+available to `init-data`; no profile lookup occurs in `solve_pf`.
+
 Distribution meter placement uses the case's actual phase connections: a wye
 slot needs its single phase, while a delta slot needs both phases of AB, BC or
 CA. Explicit `net_index` values and random placement use the same valid slots.
@@ -56,6 +155,18 @@ factor memory at the intended parallel batch size. See
 protocol.
 ```
 
+The current all-options matrix in
+{doc}`../reproducibility/network-coverage` includes native BiCGSTAB, CPU checks,
+unrolled derivatives and failure records. BiCGSTAB can be faster than cuDSS
+for forward-only transmission solves on some cases. Native sparse-Y and
+case300 adjoints also have recorded failures; choose the solver for the
+intended case, batch and derivative objective.
+
+For batched CPU studies, consider the included `sparsax_klu` backend.
+It supports the same checked first-order reverse derivative, without Python
+host callbacks. Small single-point solves can favor other implementations;
+see the CPU comparison in {doc}`../reproducibility/network-coverage`.
+
 The copper plate's capacity constraint belongs to `HEMS`, not to the block.
 Likewise, voltage and line-flow limits are interpreted by the environment. A
 network reports physics and status; the research task decides which outputs
@@ -70,8 +181,22 @@ Distribution experiments use one Z-bus equation with two representations:
 `explicit_zbus` stores the dense inverse, while `implicit_zbus` retains sparse
 Y and performs a linear solve at each fixed-point step. The latter does not
 retain dense Z after construction. `distribution_linear_solver` selects
-`native_gmres`, `native_bicgstab`, or optional `spineax_cudss`; the cuDSS
-choice requires `implicit_zbus`. Sparse-Y convergence additionally checks the
+`native_gmres`, `native_bicgstab`, optional `spineax_cudss` (NVIDIA CUDA 13),
+or `sparsax_klu` (CPU, installed with SAGEflex). Both direct choices require `implicit_zbus`.
+`sparsax_klu` is also available for transmission NR through
+`transmission_linear_solver`; explicitly select `JAX_PLATFORMS=cpu`.
+No device selection or solver fallback is automatic.
+See {doc}`../how-to/solve-power-flow` for an executable CPU example.
+
+Both Z-bus representations use the existing fixed `Y + 1e-20 I` matrix.
+In sparse Y this keeps absent-phase coordinates, which would otherwise give
+empty rows. The earlier sparse-Y path used unregularized Y. The active
+coefficients are unchanged in float64 for the tested missing-phase models;
+this is not an adaptive regularization or support for arbitrary islands.
+KLU solves complex Y through its equivalent sparse real block matrix and
+uses the corresponding `Y.H` system for the real-coordinate implicit adjoint.
+
+Sparse-Y convergence additionally checks the
 final KCL current residual, so a finite but inaccurate inner solve cannot be
 accepted merely because two fixed-point iterates stopped changing.
 
@@ -110,7 +235,7 @@ directly on the fixed Ybus-derived sparse pattern rather than through a dense
 per-environment matrix. It is available only through the optional CUDA 13
 installation. Every solver follows the same residual-controlled
 `jax.lax.while_loop`, stopping at convergence or
-`transmission_max_iterations`, and exposes only the checked converged-root
+`transmission_max_iterations` (default 100), and exposes only the checked converged-root
 implicit derivative. Solver status reports the actual Newton-update count.
 The measured recommendation and its memory trade-off are documented in the
 {doc}`../reproducibility/power-flow-solvers`.
@@ -144,8 +269,11 @@ operational planning or prove agreement for arbitrary injections.
 Focused executable checks cover eager/JIT consistency, solver status and
 failure propagation, typed measurements, bounds, coupled-environment
 semantics, and implicit/unrolled/finite-difference gradients on the maintained
-feeders. This is representative numerical evidence, not validation against an
-external production power-flow package or a proof of global convergence.
+feeders. Separate standalone benchmarks compare fixed-PQ equations with an
+admittance-equivalent OpenDSS circuit and pandapower's Numba NR solver.
+They are not validation of every original equipment/controller model or a
+proof of global convergence. See
+{doc}`../reproducibility/network-coverage` for scope and raw records.
 Report the named case, derivative mode, tolerances, source commit, and
 residuals with any result.
 

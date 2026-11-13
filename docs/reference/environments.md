@@ -180,9 +180,9 @@ The constructor also accepts static network-build arguments through
 
 | Field | Default | Meaning |
 | --- | ---: | --- |
-| `transmission_case` | `"case14"` | `case14` is bundled; `case30`, `case118`, `case300` use optional PYPOWER (`benchmarks` extra). |
+| `transmission_case` | `"case14"` | `case14` is bundled; `case30`, `case118`, `case300` retain PYPOWER data. Other names use zero-argument pandapower factories (`power-flow` extra). |
 | `transmission_connection_bus` | `10` | Bus where feeder active power is embedded. |
-| `transmission_max_iterations` | `20` | Maximum Newton updates. The residual-controlled loop stops earlier when `transmission_tolerance` is met, and solver telemetry reports the actual count. |
+| `transmission_max_iterations` | `100` | Maximum Newton updates. The residual-controlled loop stops earlier when `transmission_tolerance` is met, and solver telemetry reports the actual count. |
 | `transmission_power_scale` | `None` | `None` derives a compatible scale from the coupled setup; otherwise an explicit positive multiplier. |
 | `transmission_tolerance` | `1e-5` | Convergence tolerance for the transmission solve. |
 | `distribution_feeders` | `None` | Static tuple of `DistributionFeeder` definitions. `None` retains the single-feeder arguments above; explicit definitions replace their connection/scale settings. |

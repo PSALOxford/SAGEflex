@@ -115,9 +115,9 @@ must match the complete declared names, scalar shapes, dtypes, and masks.
 An action-budget constraint does not need a placeholder network measurement.
 
 `step_env` calls `device_step` and `network_step` in sequence. The latter returns
-the state with network fields updated, the physical `NetworkStep`, and device
+the state with network fields updated, the physical `PowerFlowResult`, and device
 voltages for `get_obs`. It does not call a separate interpretation hook.
-Scientific signal methods receive that physical `NetworkStep` directly.
+Scientific signal methods receive that physical `PowerFlowResult` directly.
 
 ## Actions
 

@@ -113,7 +113,7 @@ The following are the supported entry points in the current source tree:
   `sageflex.envs`;
   `ProfileSchema`, `ProfileSignal`, `ProfileRequirement`, and
   `ResolvedProfilePlan` from `sageflex.data`; and `NetworkBlock`,
-  `NetworkNumericBounds`, `NetworkStep`, and `SolverStatus` from
+  `NetworkNumericBounds`, `PowerFlowResult`, and `SolverStatus` from
   `sageflex.envs`, plus `validate_meter_injections` from
   `sageflex.networks.api`. Models use exact shapes. Call
   `validate_meter_injections` explicitly when developing a custom network;
@@ -193,7 +193,7 @@ an environment-only test needs explicit lifecycle control.
 - Direct environment-only lifecycle management around `build_environment`.
 - Telemetry dictionaries, evaluation helpers, and visualization payloads.
 - Concrete network implementations, network measurement pytrees, and solver
-  diagnostics. The small `NetworkBlock`/`NetworkStep` boundary itself is
+  diagnostics. The small `NetworkBlock`/`PowerFlowResult` boundary itself is
   stable.
 
 These surfaces are intended for research extension, but their exact signatures

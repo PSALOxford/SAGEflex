@@ -9,6 +9,7 @@ machine-readable evidence are explicit.
 | Question | Page |
 | --- | --- |
 | Which power-flow solver should I use on an NVIDIA GPU? | {doc}`power-flow-solvers` |
+| Which networks were compared with OpenDSS and pandapower? | {doc}`network-coverage` |
 | Can material initial overload and SOC shortfall both decrease? | {doc}`joint-constraints` |
 | How do dual rates affect coupled GradMAP constraints? | {doc}`coupled-gradmap` |
 | Can several feeders influence transmission congestion? | {doc}`multiple-feeders` |
@@ -23,15 +24,15 @@ The checked-in science records are historical protocol calibrations, not
 claims that one algorithm has converged, dominates another, or guarantees
 constraint satisfaction. Read each record's notice before reusing a number.
 
-The domain-package refactor did not change benchmark scripts or rerun timing
-campaigns. Some frozen scripts still import old internal paths. Use the source
-version recorded by each measurement for exact replay; those scripts need a
-separate import migration before they can run against the current package.
+Historical measurements remain bound to their recorded source and protocol.
+The standalone power-flow comparison has a separate current campaign; do not
+combine its numbers with older algorithm or environment-throughput records.
 
 ```{toctree}
 :maxdepth: 1
 
 power-flow-solvers
+network-coverage
 policy-gallery
 joint-constraints
 coupled-gradmap

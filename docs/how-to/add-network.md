@@ -10,19 +10,22 @@ The block declares static `meter_to_bus`, an
 pure methods:
 
 ```text
-initial_state() -> fixed-shape PyTree
+initial_solver_state() -> fixed-shape numerical PyTree
 numeric_bounds(aggregate_p_abs_kW, aggregate_q_abs_kVAr)
-step(state, p_kW, q_kVAr, profile_values=None) -> NetworkStep
+solve_pf(p_kW, q_kVAr, *, solver_state=None) -> PowerFlowResult
 ```
 
-`p_kW` and `q_kVAr` are exact float32 meter vectors `(A,)`. `NetworkStep`
-contains next network state, scalar substation P/Q, `SolverStatus`, and a typed
+`p_kW` and `q_kVAr` are exact float32 meter vectors `(A,)`. `PowerFlowResult`
+contains a numerical `solver_state`, scalar substation P/Q, `SolverStatus`, and a typed
 fixed-shape measurement PyTree. Failure must be explicit; do not return stale
 measurements as if a solve succeeded.
 
 If the network owns fixed demand, declare its `ProfileRequirement` beside the
 block. `init-data --config` then generates the corresponding CSV/schema
-instructions.
+instructions. The environment
+passes current profile arrays through explicit physical keyword arguments in
+its `network_step`; `solve_pf` does not read a profile dictionary.
+See {doc}`solve-power-flow` for standalone calls.
 
 Inject the instance through `environment_options["network"]` or construct it in a
 project-local environment's `build_network`. Validate meter injections with

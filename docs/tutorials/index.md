@@ -20,6 +20,7 @@ and example files.
 | 10 | Download and run a project-local MADDPG algorithm | Tutorial 4 |
 | 11 | Convert HEDGE profiles, train, and inspect held-out dispatch | Tutorial 5 |
 | 12 | Batch heterogeneous agents and configure partial parameter sharing | Tutorial 4 |
+| 13 | Solve standalone power flows and compare CPU/GPU timings | none |
 
 New readers should follow 1–3 in order, then choose the row matching their
 research task. The tutorial track assumes a Linux CUDA GPU is available;
@@ -44,4 +45,5 @@ execution and proves only that a code path runs—not that a policy converged.
 10_custom_algorithm
 11_hedge_profile_generation
 12_heterogeneous_agents
+13_standalone_power_flow
 ```
