@@ -88,6 +88,7 @@ NUMERICAL_RUNTIME_ENV_VARS = (
     "PF_NR_GMRES_RESTART",
     "PF_NR_GMRES_TOL",
     "PYTHONPATH",
+    "SPARSAX_NUM_THREADS",
     "SPINEAX_FACTOR_CACHE",
     "TF_GPU_ALLOCATOR",
     "TF_NUM_INTEROP_THREADS",
@@ -140,6 +141,7 @@ REFERENCE_RUNTIME_ENV_PREFIXES = (
     "PJRT_",
     "PF_",
     "ROCM_",
+    "SPARSAX_",
     "SPINEAX_",
     "TF_",
     "VECLIB_",
@@ -155,6 +157,7 @@ CORE_NUMERICAL_PACKAGES = (
     "sageflex",
 )
 ACCELERATOR_PACKAGES = {
+    "cpu": ("sparsax",),
     "gpu": (
         "jax-cuda12-pjrt",
         "jax-cuda12-plugin",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from functools import partial
+
 import chex
 from flax import struct
 import jax
@@ -9,33 +11,39 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.networks.linear_solvers import require_sparse_linear_solver
+from sageflex.networks.api import NetworkNumericPrecision, PowerFlowResult, SolverStatus
 from sageflex.networks.transmission_nr_sparse import (
     TransmissionNRSparse,
+    TransmissionCase,
     _resolve_case_bus_index,
     make_pv_connection_case,
+    load_transmission_case,
+    transmission_case_from_ppc,
+    transmission_case_from_pandapower,
 )
 
 
 @struct.dataclass
-class TransmissionSolve:
-    """Raw solver outputs consumed by the coupled network."""
+class TransmissionMeasurements:
+    """Balanced AC measurements in case bus and branch row order."""
 
     bus_voltage_pu: chex.Array  # float32 (N_bus,)
     bus_angle_rad: chex.Array  # float32 (N_bus,)
     line_flow_MVA: chex.Array  # float32 (N_line,)
-    residual: chex.Array  # float32 scalar
-    iterations: chex.Array  # int32 scalar
-    solver_state: object
     line_current_A: chex.Array | None = None  # float32 (N_line, 2), from/to
 
 
 @struct.dataclass
 class TransmissionNetwork:
-    """Sparse AC solve with one separately controlled P injection per feeder."""
+    """Sparse balanced AC Newton solve, with optional PV feeder connections."""
 
     case_name: str = struct.field(pytree_node=False, default="case14")
-    connection_bus: int | tuple[int, ...] = struct.field(pytree_node=False, default=10)
-    connection_bus_index: int | tuple[int, ...] = struct.field(pytree_node=False, default=9)
+    connection_bus: int | tuple[int, ...] | None = struct.field(
+        pytree_node=False, default=None
+    )
+    connection_bus_index: int | tuple[int, ...] = struct.field(
+        pytree_node=False, default=()
+    )
     base_mva: float = struct.field(pytree_node=False, default=100.0)
     fixed_load_mw: float | tuple[float, ...] = struct.field(pytree_node=False, default=0.0)
     distribution_power_scale: float | tuple[float, ...] = struct.field(pytree_node=False, default=1.0)
@@ -61,17 +69,32 @@ class TransmissionNetwork:
     q_inj_base: chex.Array | None = None
     pv_idx: chex.Array | None = None
     pq_idx: chex.Array | None = None
+    bus_ids: chex.Array | None = None  # int32 (N_bus,), original MATPOWER IDs
+    slack_idx: chex.Array | None = None
+    source_bus_ids: chex.Array | None = None  # original pandapower bus indices
+    source_bus_rows: chex.Array | None = None  # solver row per source bus; -1 if inactive
     voltage_constraint_indices: chex.Array | None = None
     fixed_demand_indices: chex.Array | None = None  # int32 (N_fixed,)
     fixed_p_load_pu: chex.Array | None = None  # float64 (N_fixed,)
     fixed_q_load_pu: chex.Array | None = None  # float64 (N_fixed,)
+
+    @property
+    def numeric_precision(self) -> NetworkNumericPrecision:
+        return NetworkNumericPrecision(
+            boundary_input_dtype="float64",
+            solver_real_dtype="float64",
+            solver_complex_dtype="complex128",
+            boundary_output_dtype="float32",
+            requires_jax_x64=True,
+        )
 
     @classmethod
     def create(
         cls,
         *,
         case_name: str = "case14",
-        connection_bus: int | tuple[int, ...] = 10,
+        case: TransmissionCase | None = None,
+        connection_bus: int | tuple[int, ...] | None = None,
         distribution_base_p_mw: float | tuple[float, ...] = 1.0,
         distribution_power_scale: float | tuple[float | None, ...] | None = None,
         v_min: float = 0.94,
@@ -85,9 +108,16 @@ class TransmissionNetwork:
             transmission_linear_solver,
             "transmission_linear_solver",
         )
-        case = make_pv_connection_case(case_name, connection_bus)
+        if case is None:
+            case = load_transmission_case(case_name)
+        if connection_bus is not None:
+            case = make_pv_connection_case(case_name, connection_bus, case=case)
         single_feeder = isinstance(connection_bus, int)
-        connection_buses = (connection_bus,) if single_feeder else connection_bus
+        connection_buses = (
+            ()
+            if connection_bus is None
+            else (connection_bus,) if single_feeder else connection_bus
+        )
         connection_indices = np.asarray(
             [_resolve_case_bus_index(case, bus, case_name) for bus in connection_buses],
             dtype=np.int32,
@@ -191,36 +221,38 @@ class TransmissionNetwork:
             case_name=case_name,
             connection_bus=connection_bus,
             connection_bus_index=(
-                int(connection_indices[0]) if single_feeder
+                int(connection_indices[0])
+                if single_feeder
                 else tuple(map(int, connection_indices))
             ),
             base_mva=float(case.base_mva),
             fixed_load_mw=(
-                float(connection_loads_mw[0]) if single_feeder
+                float(connection_loads_mw[0])
+                if single_feeder
                 else tuple(map(float, connection_loads_mw))
             ),
-            distribution_power_scale=(power_scales[0] if single_feeder else tuple(power_scales)),
+            distribution_power_scale=(
+                power_scales[0] if single_feeder else tuple(power_scales)
+            ),
             v_min=v_min,
             v_max=v_max,
-            line_mva_limit=(
-                0.0 if line_mva_limit is None else line_mva_limit
-            ),
+            line_mva_limit=(0.0 if line_mva_limit is None else line_mva_limit),
             transmission_linear_solver=transmission_linear_solver,
             line_constraint=line_constraint,
             current_limit_source=current_limit_source,
             branch_current_base_A=(
-                None if current_base is None else jnp.asarray(current_base, dtype=jnp.float64)
+                None
+                if current_base is None
+                else jnp.asarray(current_base, dtype=jnp.float64)
             ),
             line_current_limits_A=(
-                None if current_limits is None else jnp.asarray(current_limits, dtype=jnp.float32)
+                None
+                if current_limits is None
+                else jnp.asarray(current_limits, dtype=jnp.float32)
             ),
             solver=solver,
-            branch_from=jax.device_put(
-                jnp.asarray(case.branch_from, dtype=jnp.int32)
-            ),
-            branch_to=jax.device_put(
-                jnp.asarray(case.branch_to, dtype=jnp.int32)
-            ),
+            branch_from=jax.device_put(jnp.asarray(case.branch_from, dtype=jnp.int32)),
+            branch_to=jax.device_put(jnp.asarray(case.branch_to, dtype=jnp.int32)),
             branch_yff=jax.device_put(
                 jnp.asarray(case.branch_yff, dtype=jnp.complex128)
             ),
@@ -233,14 +265,20 @@ class TransmissionNetwork:
             branch_ytt=jax.device_put(
                 jnp.asarray(case.branch_ytt, dtype=jnp.complex128)
             ),
-            p_inj_base=jax.device_put(
-                jnp.asarray(p_inj_generation, dtype=jnp.float64)
-            ),
-            q_inj_base=jax.device_put(
-                jnp.asarray(q_inj_generation, dtype=jnp.float64)
-            ),
+            p_inj_base=jax.device_put(jnp.asarray(p_inj_generation, dtype=jnp.float64)),
+            q_inj_base=jax.device_put(jnp.asarray(q_inj_generation, dtype=jnp.float64)),
             pv_idx=jax.device_put(jnp.asarray(case.pv_idx, dtype=jnp.int32)),
             pq_idx=jax.device_put(jnp.asarray(case.pq_idx, dtype=jnp.int32)),
+            bus_ids=jnp.asarray(case.bus[:, 0], dtype=jnp.int32),
+            slack_idx=jnp.asarray(case.slack_idx, dtype=jnp.int32),
+            source_bus_ids=(
+                None if case.source_bus_ids is None
+                else jnp.asarray(case.source_bus_ids, dtype=jnp.int32)
+            ),
+            source_bus_rows=(
+                None if case.source_bus_rows is None
+                else jnp.asarray(case.source_bus_rows, dtype=jnp.int32)
+            ),
             voltage_constraint_indices=jax.device_put(
                 jnp.asarray(case.pq_idx, dtype=jnp.int32)
             ),
@@ -255,7 +293,28 @@ class TransmissionNetwork:
             ),
         )
 
-    def initial_state(self):
+    @classmethod
+    def from_ppc(cls, case_document, *, case_name="ppc", **solver_options):
+        """Construct from MATPOWER/PYPOWER arrays on the host."""
+        return cls.create(
+            case=transmission_case_from_ppc(case_document),
+            case_name=case_name, **solver_options,
+        )
+
+    @classmethod
+    def from_pandapower(cls, network, *, case_name="pandapower", **solver_options):
+        """Convert fixed balanced AC physics once, without solving in pandapower.
+
+        Source bus IDs/rows retain fused and inactive-bus mapping. Topology,
+        taps and bus types are fixed during JAX execution. Runtime P/Q arrays
+        use the converted solver rows and remain differentiable.
+        """
+        return cls.create(
+            case=transmission_case_from_pandapower(network),
+            case_name=case_name, **solver_options,
+        )
+
+    def initial_solver_state(self):
         """Return the transmission solver's persistent numerical state."""
         return self.solver.initial_state()
 
@@ -286,20 +345,16 @@ class TransmissionNetwork:
             ).astype(jnp.float32)
         return apparent_power, current
 
-    def step(
+    def specified_power(
         self,
-        distribution_slack_p_kW: chex.Array,
         fixed_demand_scale: chex.Array | None = None,
-        solver_state: object | None = None,
-        *,
-        max_iterations: int = 20,
-        convergence_tolerance: float = 1.0e-5,
-    ) -> TransmissionSolve:
-        """Apply feeder import and solve NR until convergence or its limit."""
-        feeder_p_mw = (
-            jnp.asarray(distribution_slack_p_kW, dtype=jnp.float64) / 1000.0
-        )
-        feeder_p_mw *= jnp.asarray(self.distribution_power_scale)
+    ) -> tuple[chex.Array, chex.Array]:
+        """Return specified net P/Q in pu: generation minus scaled fixed loads.
+
+        Both arrays are float64 (N_bus,) in ``bus_ids`` order. The optional
+        dimensionless scale has shape (N_fixed,), in fixed_demand_indices order.
+        PV reactive power and slack P/Q are solved quantities, not setpoints.
+        """
         if fixed_demand_scale is None:
             fixed_demand_scale = jnp.ones(
                 (int(self.fixed_demand_indices.shape[0]),),
@@ -311,26 +366,80 @@ class TransmissionNetwork:
         q_inj = self.q_inj_base.at[self.fixed_demand_indices].add(
             -self.fixed_q_load_pu * fixed_demand_scale
         )
-        connection_indices = jnp.atleast_1d(jnp.asarray(self.connection_bus_index))
-        p_inj = p_inj.at[connection_indices].add(
-            (jnp.asarray(self.fixed_load_mw) - feeder_p_mw) / self.base_mva
-        )
+        return p_inj, q_inj
+
+    @partial(
+        jax.jit,
+        static_argnames=("max_iterations", "convergence_tolerance"),
+    )
+    def solve_pf(
+        self,
+        p_inj_pu: chex.Array | None = None,
+        q_inj_pu: chex.Array | None = None,
+        *,
+        solver_state: object | None = None,
+        max_iterations: int = 100,
+        convergence_tolerance: float = 1.0e-5,
+    ) -> PowerFlowResult:
+        """Solve generation-positive P/Q arrays with automatic JIT compilation.
+
+        Inputs are float64 (N_bus,) in ``bus_ids`` order. Omitted arrays use
+        the case setpoints from ``specified_power()``. Only non-slack P and
+        PQ-bus Q enter the mismatch; slack voltage/angle and PV magnitudes
+        remain the case setpoints. Tolerance is the maximum pu mismatch.
+
+        Pass returned ``solver_state`` back to reuse cuDSS factor storage;
+        native solvers use (). Voltage initialization always uses the case,
+        not the previous solution. The call supports jit/vmap and implicit gradients.
+        Numerical state uses float64; public measurements use float32.
+        """
+        if p_inj_pu is None or q_inj_pu is None:
+            case_p, case_q = self.specified_power()
+            if p_inj_pu is None:
+                p_inj_pu = case_p
+            if q_inj_pu is None:
+                q_inj_pu = case_q
         voltage, angle, residual, iterations, solver_state = (
             self.solver.solve_with_state(
-                p_inj,
-                q_inj,
+                p_inj_pu,
+                q_inj_pu,
                 solver_state,
                 max_iterations=max_iterations,
                 convergence_tolerance=convergence_tolerance,
             )
         )
         line_flow_mva, line_current = self._branch_flows(voltage, angle)
-        return TransmissionSolve(
+        residual = jnp.asarray(residual, dtype=jnp.float32)
+        measurements = TransmissionMeasurements(
             bus_voltage_pu=voltage.astype(jnp.float32),
             bus_angle_rad=angle.astype(jnp.float32),
             line_flow_MVA=line_flow_mva,
             line_current_A=line_current,
-            residual=jnp.asarray(residual, dtype=jnp.float32),
-            iterations=jnp.asarray(iterations, dtype=jnp.int32),
+        )
+        finite = jnp.all(jnp.isfinite(voltage)) & jnp.all(jnp.isfinite(angle))
+        finite &= jnp.all(jnp.isfinite(line_flow_mva)) & jnp.isfinite(residual)
+        if line_current is not None:
+            finite &= jnp.all(jnp.isfinite(line_current))
+        # Compute slack injection from the solved voltages, not specified P/Q.
+        complex_voltage = voltage * jnp.exp(1j * angle)
+        bus_current = self.solver.Ybus_real_sparse @ complex_voltage + 1j * (
+            self.solver.Ybus_imag_sparse @ complex_voltage
+        )
+        slack_power = (
+            self.base_mva
+            * complex_voltage[self.slack_idx]
+            * jnp.conj(bus_current[self.slack_idx])
+        )
+        return PowerFlowResult(
             solver_state=solver_state,
+            substation_p_kW=(jnp.real(slack_power).sum() * 1000.0).astype(jnp.float32),
+            substation_q_kVAr=(jnp.imag(slack_power).sum() * 1000.0).astype(
+                jnp.float32
+            ),
+            status=SolverStatus(
+                converged=finite & (residual <= convergence_tolerance),
+                residual=residual,
+                iterations=jnp.asarray(iterations, dtype=jnp.int32),
+            ),
+            measurements=measurements,
         )

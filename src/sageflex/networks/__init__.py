@@ -15,9 +15,8 @@ _EXPORT_MODULES = {
     "NetworkBlock": ".api",
     "NetworkNumericBounds": ".api",
     "NetworkNumericPrecision": ".api",
-    "NetworkStep": ".api",
+    "PowerFlowResult": ".api",
     "SolverStatus": ".api",
-    "StatelessNetworkState": ".api",
     "CopperPlateNetwork": ".copper_plate",
     "CopperPlateMeasurements": ".copper_plate",
     "DistributionNetwork": ".distribution",
@@ -25,7 +24,8 @@ _EXPORT_MODULES = {
     "TransmissionDistributionNetwork": ".transmission_distribution",
     "TransmissionDistributionMeasurements": ".transmission_distribution",
     "TransmissionDistributionState": ".transmission_distribution",
-    "TransmissionMeasurements": ".transmission_distribution",
+    "TransmissionMeasurements": ".transmission",
+    "TransmissionNetwork": ".transmission",
 }
 
 __all__ = tuple(_EXPORT_MODULES)

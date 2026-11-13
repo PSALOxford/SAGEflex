@@ -160,14 +160,13 @@ class HEMS(GridEnv):
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
         """Solve the network and update its state fields; do not advance time.
 
-        Return the updated environment state, physical NetworkStep, and float32
+        Return the updated environment state, physical PowerFlowResult, and float32
         device voltages of shape (num_devices,) used by get_obs.
         """
-        network_step = self.network.step(
-            state.network_state,
+        network_step = self.network.solve_pf(
             meter_p_kW,
             meter_q_kVAr,
-            state.profile_values,
+            solver_state=state.network_state,
         )
         network_step = validate_network_power(network_step, self.network_numeric_bounds)
 
@@ -175,7 +174,7 @@ class HEMS(GridEnv):
         dtype = jnp.float32
         v_const = jnp.asarray(1.0, dtype=dtype)
         next_state = state.replace(
-            network_state=network_step.state,
+            network_state=network_step.solver_state,
             substation_p_kW=jnp.asarray(substation_p_kW, dtype=dtype),
             v_min_A=v_const,
             v_max_A=v_const,

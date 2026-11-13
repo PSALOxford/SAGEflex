@@ -12,7 +12,7 @@ from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.data.assignments import build_profile_requirements
 from sageflex.networks.feeder_config import DistributionFeeder
 from sageflex.networks.transmission import TransmissionNetwork
-from sageflex.networks.transmission_distribution import TransmissionDistributionNetwork
+from sageflex.env_tools.feeder import build_coupled_network
 from sageflex.envs.trans_distnet_env import EnvironmentParameters, TransDistNetEnv
 from sageflex.networks.transmission_nr_sparse import (
     load_transmission_case,
@@ -110,7 +110,7 @@ def test_exact_feeder_batches_preserve_independent_physics_and_meter_order(
         DistributionFeeder("east", ("c",), 10, power_scale=3.0),
         DistributionFeeder("south", ("b", "d"), 14, power_scale=4.0),
     )
-    network = TransmissionDistributionNetwork.create(
+    network = build_coupled_network(
         distribution_kwargs=dict(
             network_name="ieee13",
             num_meters=5,
@@ -118,7 +118,6 @@ def test_exact_feeder_batches_preserve_independent_physics_and_meter_order(
             v_min=0.95,
             v_max=1.05,
             i_limit=300.0,
-            episode_length=24,
             feeder_base_load_scale=0.2,
             meter_to_bus=[None] * 5,
             distribution_derivative="implicit",
@@ -150,23 +149,24 @@ def test_exact_feeder_batches_preserve_independent_physics_and_meter_order(
             )
         },
     }
-    state = network.initial_state()
-    solved = jax.jit(network.step)(state, p, q, profile)
+    state = network.initial_solver_state()
+    solved = jax.jit(network.solve_pf)(
+        p,
+        q,
+        solver_state=state,
+        fixed_demand_scale=profile["distribution_demand"]["demand"],
+        transmission_demand_scale=profile["transmission_demand"]["demand"],
+    )
     assert bool(solved.status.converged)
     assert network.transmission.connection_bus == (9, 10, 14)
     for index, distribution in enumerate(network.distributions):
-        agents = network.agent_indices[index]
-        independent = jax.jit(distribution.step)(
-            state.distribution[index],
+        agents = network.meter_indices[index]
+        independent = jax.jit(distribution.solve_pf)(
             p[agents],
             q[agents],
-            {
-                "distribution_demand": {
-                    "demand": profile["distribution_demand"]["demand"][
-                        network.demand_indices[index]
-                    ]
-                }
-            },
+            fixed_demand_scale=profile["distribution_demand"]["demand"][
+                network.demand_indices[index]
+            ],
         )
         np.testing.assert_allclose(
             solved.measurements.feeder_p_kW[index],
@@ -195,8 +195,6 @@ def test_branch_end_currents_match_independent_newton_solution_and_rating_units(
         line_constraint="current",
     )
     imports = jnp.asarray([500.0, 800.0, 600.0], dtype=jnp.float32)
-    solved = jax.jit(core.step)(imports)
-    assert float(solved.residual) < 1e-5
     case = make_pv_connection_case("case30", (7, 21, 30))
     specified_p = case.p_inj.copy()
     indices = np.asarray(core.connection_bus_index)
@@ -204,6 +202,9 @@ def test_branch_end_currents_match_independent_newton_solution_and_rating_units(
         case.bus[indices, 2]
         - np.asarray(imports) * np.asarray(core.distribution_power_scale) / 1000.0
     ) / case.base_mva
+    pf = jax.jit(core.solve_pf)(jnp.asarray(specified_p), jnp.asarray(case.q_inj))
+    assert float(pf.status.residual) < 1e-5
+    solved = pf.measurements
     voltage, converged, _ = newtonpf(
         case.ybus,
         specified_p + 1j * case.q_inj,

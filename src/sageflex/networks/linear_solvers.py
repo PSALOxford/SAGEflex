@@ -3,16 +3,56 @@
 from __future__ import annotations
 
 import importlib
+from collections.abc import Callable
 from types import ModuleType
 
 import jax
+import jax.numpy as jnp
+import scipy.sparse as sp
 
 
 SPARSE_LINEAR_SOLVERS = (
     "native_gmres",
     "native_bicgstab",
     "spineax_cudss",
+    "sparsax_klu",
 )
+
+
+def load_sparsax() -> ModuleType:
+    """Load the CPU KLU backend without changing the JAX device."""
+    if jax.default_backend() != "cpu":
+        raise RuntimeError(
+            "sparsax_klu is CPU-only. Select JAX_PLATFORMS=cpu; "
+            "use spineax_cudss for NVIDIA GPUs."
+        )
+    return importlib.import_module("sparsax")
+
+
+def make_sparsax_solve(matrix: sp.csr_matrix | sp.csc_matrix) -> Callable:
+    """Bind a fixed sparse complex matrix to a CPU real-block KLU solve.
+
+    The equivalent system is [[Re A, -Im A], [Im A, Re A]]. sparsax caches
+    the symbolic analysis and numeric factors by matrix contents. No factor
+    token escapes this function or enters an environment's physical state.
+    """
+    sparsax = load_sparsax()
+    real_block = sp.coo_matrix(
+        sp.bmat([[matrix.real, -matrix.imag], [matrix.imag, matrix.real]])
+    )
+    real_block.sum_duplicates()
+    real_block.eliminate_zeros()
+    rows = jnp.asarray(real_block.row, dtype=jnp.int32)
+    columns = jnp.asarray(real_block.col, dtype=jnp.int32)
+    coefficients = jnp.asarray(real_block.data, dtype=jnp.float64)
+    dimension = matrix.shape[0]
+
+    def solve(right_hand_side):
+        real_rhs = jnp.concatenate([right_hand_side.real, right_hand_side.imag])
+        solution = sparsax.lu_solve(rows, columns, coefficients, real_rhs)
+        return solution[:dimension] + 1j * solution[dimension:]
+
+    return solve
 
 
 def require_sparse_linear_solver(value: object, field_name: str) -> str:

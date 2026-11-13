@@ -24,6 +24,7 @@ dependencies = [
     "platformdirs>=4.3",
     "rich>=14.0",
     "scipy>=1.16.2",
+    "sparsax==0.12.0",
     "grain>=0.2.16",
 ]
 
@@ -38,9 +39,13 @@ cuda13-spineax = [
 ]
 tpu = ["jax[tpu]==0.11.*"]
 tracking = ["wandb>=0.22.1"]
+power-flow = ["pandapower>=3.5.6,<4", "pypower>=5.1.19,<6"]
 benchmarks = [
     "gymnasium>=1.2.1",
     "pypower>=5.1.19,<6",
+    "pandapower>=3.5.6,<4",
+    "OpenDSSDirect.py>=0.9,<0.10",
+    "numba>=0.63,<1",
 ]
 
 [build-system]
@@ -68,6 +73,9 @@ docs = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
+
+[tool.uv]
+conflicts = [[{ extra = "cuda12" }, { extra = "cuda13-spineax" }]]
 
 [tool.coverage.run]
 branch = true

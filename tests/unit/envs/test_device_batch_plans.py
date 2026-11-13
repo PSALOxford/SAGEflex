@@ -19,9 +19,8 @@ from sageflex.envs.hems import HEMS
 from sageflex.networks import (
     CopperPlateMeasurements,
     NetworkNumericBounds,
-    NetworkStep,
+    PowerFlowResult,
     SolverStatus,
-    StatelessNetworkState,
 )
 from sageflex.networks.api import validate_meter_injections
 from sageflex.env_tools.spaces import Box, MultiDiscrete
@@ -758,7 +757,6 @@ class BlockVectorControl:
         device_index: int,
         profile_values: Mapping[str, jax.Array],
     ) -> BlockStepResult:
-        del profile_values
         power = jnp.sum(raw_action, dtype=jnp.float32) * jnp.sum(
             self.coefficients, dtype=jnp.float32
         )
@@ -907,8 +905,8 @@ class ReactiveProbeNetwork:
         return np.float32(np.finfo(np.float32).max)
 
     @staticmethod
-    def initial_state() -> StatelessNetworkState:
-        return StatelessNetworkState()
+    def initial_solver_state() -> tuple:
+        return ()
 
     @staticmethod
     def numeric_bounds(
@@ -924,20 +922,19 @@ class ReactiveProbeNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(
+    def solve_pf(
         self,
-        state: StatelessNetworkState,
         p_kW: jax.Array,
         q_kVAr: jax.Array,
-        profile_values=None,
-    ) -> NetworkStep:
-        del profile_values
+        *,
+        solver_state=None,
+    ) -> PowerFlowResult:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
         reactive_power_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
-        return NetworkStep(
-            state=state,
+        return PowerFlowResult(
+            solver_state=(),
             # The probe deliberately routes Q into this visible scalar so the
             # full environment step proves which typed vector reached it.
             substation_p_kW=reactive_power_kVAr,

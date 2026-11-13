@@ -154,6 +154,80 @@ def test_spineax_mixed_iteration_batch_reuses_factor_state():
     assert rebuilds_after_reuse == rebuilds_before_reuse
 
 
+def test_spineax_nested_batches_reuse_state_across_forward_and_gradient_calls():
+    """Keep factors usable across lazy preparation and both grad/vmap orders."""
+    if jax.default_backend() != "gpu":
+        pytest.skip("Requires a CUDA 13 GPU and the cuda13-spineax extra.")
+    pytest.importorskip("spineax")
+    from sageflex.networks import TransmissionNetwork
+
+    network = TransmissionNetwork.create(
+        case_name="case14", transmission_linear_solver="spineax_cudss"
+    )
+    scales = jnp.asarray([[0.8, 0.9], [1.0, 1.1]], dtype=jnp.float64)
+    state = jax.tree.map(
+        lambda leaf: jnp.broadcast_to(leaf, scales.shape + leaf.shape),
+        network.initial_solver_state(),
+    )
+
+    def evaluate_one(scale, row_state):
+        p_inj, q_inj = network.specified_power(
+            jnp.full(network.fixed_demand_indices.shape, scale)
+        )
+        power_flow = network.solve_pf(p_inj, q_inj, solver_state=row_state)
+        objective = (
+            power_flow.substation_p_kW / 100_000.0
+            + 0.1 * jnp.mean(power_flow.measurements.bus_voltage_pu)
+        )
+        return objective, power_flow
+
+    evaluate_batch = jax.vmap(jax.vmap(evaluate_one))
+    forward = jax.jit(evaluate_batch)
+    differentiate = jax.jit(
+        jax.vmap(jax.vmap(jax.value_and_grad(evaluate_one, has_aux=True)))
+    )
+
+    def batch_objective(load_scales, batch_state):
+        objectives, power_flow = evaluate_batch(load_scales, batch_state)
+        return jnp.sum(objectives), power_flow
+
+    differentiate_sum = jax.jit(jax.value_and_grad(batch_objective, has_aux=True))
+
+    values, first = jax.block_until_ready(forward(scales, state))
+    ((gradient_values, differentiated), gradients) = jax.block_until_ready(
+        differentiate(scales, first.solver_state)
+    )
+    rebuilds = network.solver.cudss.rebuild_count()
+    ((_, repeated), repeated_gradients) = jax.block_until_ready(
+        differentiate(scales, differentiated.solver_state)
+    )
+    assert network.solver.cudss.rebuild_count() == rebuilds
+    ((_, summed), summed_gradients) = jax.block_until_ready(
+        differentiate_sum(scales, repeated.solver_state)
+    )
+    final_values, final = jax.block_until_ready(forward(scales, summed.solver_state))
+
+    for solved in (first, differentiated, repeated, summed, final):
+        assert bool(jnp.all(solved.status.converged))
+        np.testing.assert_allclose(
+            solved.measurements.bus_voltage_pu,
+            first.measurements.bus_voltage_pu,
+            rtol=1e-7,
+        )
+        np.testing.assert_array_equal(solved.status.iterations, first.status.iterations)
+    np.testing.assert_allclose(gradient_values, values, rtol=1e-7)
+    np.testing.assert_allclose(final_values, values, rtol=1e-7)
+    assert bool(jnp.all(jnp.isfinite(gradients)))
+    np.testing.assert_allclose(repeated_gradients, gradients, rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(summed_gradients, gradients, rtol=1e-10, atol=1e-12)
+
+    step = jnp.float64(1e-3)
+    plus, plus_flow = jax.block_until_ready(forward(scales + step, final.solver_state))
+    minus, minus_flow = jax.block_until_ready(forward(scales - step, plus_flow.solver_state))
+    assert bool(jnp.all(plus_flow.status.converged & minus_flow.status.converged))
+    np.testing.assert_allclose(gradients, (plus - minus) / (2 * step), rtol=5e-3)
+
+
 def test_trans_distnet_gradient_composes_both_network_levels():
     """Protect reward and continuous constraints through the coupled step."""
     environment = _env(

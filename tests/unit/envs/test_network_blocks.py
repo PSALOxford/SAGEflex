@@ -18,13 +18,14 @@ from sageflex.networks import (
     DistributionNetwork,
     DistributionMeasurements,
     NetworkNumericBounds,
-    NetworkStep,
+    PowerFlowResult,
     SolverStatus,
-    StatelessNetworkState,
     TransmissionDistributionNetwork,
 )
 from sageflex.networks.api import validate_meter_injections
-from sageflex.networks.transmission import TransmissionSolve
+from sageflex.networks.transmission import TransmissionMeasurements
+from sageflex.networks import TransmissionNetwork
+from sageflex.networks.transmission_nr_sparse import load_transmission_case
 from sageflex.envs.distnet_env import (
     DistNetEnv,
     EnvironmentParameters as DistNetParameters,
@@ -66,6 +67,132 @@ assert warnings.filters == before_filters
     subprocess.run([sys.executable, "-c", script], check=True)
 
 
+def test_standalone_distribution_loads_support_jit_vmap_and_grad():
+    network = DistributionNetwork.create(distribution_linear_solver="native_gmres")
+    assert network.meter_to_bus.shape == (0,)
+    nominal = jax.jit(network.solve_pf)()
+    wye_kVA = network.feeder.base_sw / 1000.0
+    delta_kVA = network.feeder.base_sd / 1000.0
+
+    def solve(scale):
+        return network.solve_pf(
+            wye_load_kVA=wye_kVA * scale,
+            delta_load_kVA=delta_kVA * scale,
+        )
+
+    explicit = solve(jnp.float64(1.0))
+    assert bool(nominal.status.converged)
+    assert bool(explicit.status.converged)
+    np.testing.assert_allclose(
+        explicit.measurements.bus_voltage_pu,
+        nominal.measurements.bus_voltage_pu,
+        atol=2e-7,
+    )
+    scales = jnp.asarray([0.8, 1.0], dtype=jnp.float64)
+    batched = jax.jit(jax.vmap(solve))(scales)
+    assert np.all(batched.status.converged)
+    np.testing.assert_allclose(batched.substation_p_kW[1], nominal.substation_p_kW)
+    gradient = jax.jit(jax.grad(lambda scale: solve(scale).substation_p_kW))(scales[0])
+    difference = jnp.float64(0.001)
+    finite_difference = (
+        solve(scales[0] + difference).substation_p_kW
+        - solve(scales[0] - difference).substation_p_kW
+    ) / (2 * difference)
+    np.testing.assert_allclose(gradient, finite_difference, rtol=2e-3)
+
+
+def test_standalone_transmission_preserves_case_bus_types_and_warm_start():
+    case = load_transmission_case("case14")
+    network = TransmissionNetwork.create()
+    np.testing.assert_array_equal(network.bus_ids, case.bus[:, 0])
+    np.testing.assert_array_equal(network.slack_idx, case.slack_idx)
+    np.testing.assert_array_equal(network.pv_idx, case.pv_idx)
+    np.testing.assert_array_equal(network.pq_idx, case.pq_idx)
+    p, q = network.specified_power()
+    np.testing.assert_allclose(p, case.p_inj, atol=1e-15)
+    np.testing.assert_allclose(q, case.q_inj, atol=1e-15)
+    cold = jax.jit(network.solve_pf)()
+    warm = jax.jit(network.solve_pf)(p, q, solver_state=cold.solver_state)
+    assert bool(cold.status.converged) and bool(warm.status.converged)
+    assert warm.solver_state == ()  # Native NR does not retain voltage guesses.
+    np.testing.assert_array_equal(
+        warm.measurements.bus_voltage_pu, cold.measurements.bus_voltage_pu
+    )
+    voltage = np.asarray(cold.measurements.bus_voltage_pu) * np.exp(
+        1j * np.asarray(cold.measurements.bus_angle_rad)
+    )
+    power = voltage * np.conj(case.ybus @ voltage)
+    np.testing.assert_allclose(
+        power.real[np.r_[case.pv_idx, case.pq_idx]],
+        case.p_inj[np.r_[case.pv_idx, case.pq_idx]],
+        atol=2e-5,
+    )
+    np.testing.assert_allclose(
+        power.imag[case.pq_idx], case.q_inj[case.pq_idx], atol=2e-5
+    )
+    np.testing.assert_allclose(
+        cold.substation_p_kW,
+        power.real[case.slack_idx].sum() * case.base_mva * 1000,
+        rtol=1e-6,
+    )
+
+
+def test_transmission_default_budget_allows_slow_convergence(monkeypatch):
+    """Allow more than 20 updates while preserving an explicit smaller cap."""
+    monkeypatch.setenv("PF_NR_DAMPING", "0.2")
+    network = TransmissionNetwork.create()
+    default_solve = jax.jit(network.solve_pf)()
+    limited_solve = jax.jit(lambda: network.solve_pf(max_iterations=20))()
+    assert bool(default_solve.status.converged)
+    assert 20 < int(default_solve.status.iterations) < 100
+    assert not bool(limited_solve.status.converged)
+    assert int(limited_solve.status.iterations) == 20
+
+
+def test_standalone_coupled_network_needs_no_agent_or_episode_configuration():
+    distribution = DistributionNetwork.create(feeder_base_load_scale=0.2)
+    transmission = TransmissionNetwork.create(
+        connection_bus=(9, 10),
+        distribution_power_scale=(2.0, 3.0),
+    )
+    network = TransmissionDistributionNetwork.create(
+        distributions=(distribution, distribution),
+        transmission=transmission,
+    )
+    solved = jax.jit(network.solve_pf)()
+    assert bool(solved.status.converged)
+    assert network.feeder_groups == ((0, 1),)
+    np.testing.assert_array_equal(network.meter_to_bus, np.empty((0,), dtype=np.int32))
+    independent = distribution.solve_pf()
+    np.testing.assert_allclose(
+        solved.measurements.feeder_p_kW,
+        np.repeat(independent.substation_p_kW, 2),
+        rtol=1e-6,
+    )
+
+    # A different static load scale is a valid physical model, not a stack error.
+    lighter = distribution.replace(
+        feeder=distribution.feeder.replace(
+            feeder_base_load_scale=0.1,
+            base_sl=distribution.feeder.base_sl * 0.5,
+            base_sw=distribution.feeder.base_sw * 0.5,
+            base_sd=distribution.feeder.base_sd * 0.5,
+        )
+    )
+    mixed = TransmissionDistributionNetwork.create(
+        distributions=(distribution, lighter),
+        transmission=transmission,
+    )
+    assert mixed.feeder_groups == ((0,), (1,))
+    mixed_pf = jax.jit(mixed.solve_pf)()
+    assert bool(mixed_pf.status.converged)
+    np.testing.assert_allclose(
+        mixed_pf.measurements.feeder_p_kW[1],
+        lighter.solve_pf().substation_p_kW,
+        rtol=1e-6,
+    )
+
+
 @struct.dataclass
 class LossyCopperMeasurements(CopperPlateMeasurements):
     """One network-specific scalar; no fake voltage or line arrays."""
@@ -89,8 +216,8 @@ class LossyCopperNetwork:
         return np.nextafter(safe, np.float32(0.0), dtype=np.float32)
 
     @staticmethod
-    def initial_state() -> StatelessNetworkState:
-        return StatelessNetworkState()
+    def initial_solver_state() -> tuple:
+        return ()
 
     def numeric_bounds(
         self,
@@ -113,8 +240,9 @@ class LossyCopperNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
-        del profile_values
+    def solve_pf(
+        self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
+    ) -> PowerFlowResult:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
@@ -132,8 +260,8 @@ class LossyCopperNetwork:
                 )
             )
         )
-        return NetworkStep(
-            state=state,
+        return PowerFlowResult(
+            solver_state=(),
             substation_p_kW=substation_p_kW,
             substation_q_kVAr=substation_q_kVAr,
             status=SolverStatus(
@@ -190,8 +318,15 @@ class PythonOutputBoundCopperNetwork(LossyCopperNetwork):
 class FailedCopperNetwork(LossyCopperNetwork):
     """Finite failed solve used to verify the declared failure policy."""
 
-    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
-        step = super().step(state, p_kW, q_kVAr, profile_values)
+    def solve_pf(
+        self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
+    ) -> PowerFlowResult:
+        step = super().solve_pf(
+            p_kW,
+            q_kVAr,
+            solver_state=solver_state,
+            fixed_demand_scale=fixed_demand_scale,
+        )
         return step.replace(
             status=SolverStatus(
                 converged=jnp.asarray(False, dtype=jnp.bool_),
@@ -203,18 +338,23 @@ class FailedCopperNetwork(LossyCopperNetwork):
 
 @struct.dataclass
 class MalformedCopperNetwork(LossyCopperNetwork):
-    """Network block variants used to lock the common NetworkStep boundary."""
+    """Network block variants used to lock the common PowerFlowResult boundary."""
 
     fault: str = struct.field(pytree_node=False, default="return_type")
 
-    def step(self, state, p_kW, q_kVAr, profile_values=None):
-        result = super().step(state, p_kW, q_kVAr, profile_values)
+    def solve_pf(self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None):
+        result = super().solve_pf(
+            p_kW,
+            q_kVAr,
+            solver_state=solver_state,
+            fixed_demand_scale=fixed_demand_scale,
+        )
         if self.fault == "return_type":
             return (result,)
         if self.fault == "status_type":
             return result.replace(status=())
         if self.fault == "state_signature":
-            return result.replace(state=jnp.asarray(0.0, dtype=jnp.float32))
+            return result.replace(solver_state=jnp.asarray(0.0, dtype=jnp.float32))
         if self.fault == "substation_p":
             return result.replace(substation_p_kW=jnp.asarray(0, dtype=jnp.int32))
         if self.fault == "substation_q":
@@ -240,8 +380,15 @@ class MalformedCopperNetwork(LossyCopperNetwork):
 class FixedMeasurementDistributionNetwork(DistributionNetwork):
     """Distribution subclass proving visualisation reuses the selected network."""
 
-    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
-        step = super().step(state, p_kW, q_kVAr, profile_values)
+    def solve_pf(
+        self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
+    ) -> PowerFlowResult:
+        step = super().solve_pf(
+            p_kW,
+            q_kVAr,
+            solver_state=solver_state,
+            fixed_demand_scale=fixed_demand_scale,
+        )
         measurements = step.measurements
         return step.replace(
             measurements=DistributionMeasurements(
@@ -256,8 +403,15 @@ class FixedMeasurementDistributionNetwork(DistributionNetwork):
 class OutOfDomainDistributionNetwork(DistributionNetwork):
     """Network block that lies about an out-of-domain measurement being successful."""
 
-    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
-        step = super().step(state, p_kW, q_kVAr, profile_values)
+    def solve_pf(
+        self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
+    ) -> PowerFlowResult:
+        step = super().solve_pf(
+            p_kW,
+            q_kVAr,
+            solver_state=solver_state,
+            fixed_demand_scale=fixed_demand_scale,
+        )
         maximum = jnp.asarray(np.finfo(np.float32).max, dtype=jnp.float32)
         measurements = step.measurements
         return step.replace(
@@ -294,7 +448,7 @@ class CounterDistributionNetwork:
         return np.float32(np.finfo(np.float32).max)
 
     @staticmethod
-    def initial_state() -> CounterNetworkState:
+    def initial_solver_state() -> CounterNetworkState:
         return CounterNetworkState(jnp.asarray(0, dtype=jnp.int32))
 
     @staticmethod
@@ -310,15 +464,16 @@ class CounterDistributionNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(self, state, p_kW, q_kVAr, profile_values=None) -> NetworkStep:
-        del profile_values
+    def solve_pf(
+        self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
+    ) -> PowerFlowResult:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
-        next_state = state.replace(count=state.count + 1)
+        next_state = solver_state.replace(count=solver_state.count + 1)
         zero = jnp.asarray(0.0, dtype=jnp.float32)
-        return NetworkStep(
-            state=next_state,
+        return PowerFlowResult(
+            solver_state=next_state,
             substation_p_kW=jnp.sum(p_kW, dtype=jnp.float32),
             substation_q_kVAr=jnp.sum(q_kVAr, dtype=jnp.float32),
             status=SolverStatus(
@@ -338,34 +493,49 @@ class CounterDistributionNetwork:
 class FixedTransmissionCore:
     """Finite stateless transmission result for coupled state tests."""
 
-    p_inj_base: chex.Array  # float32 (N_bus,)
+    p_inj_base: chex.Array  # float64 (N_bus,)
     branch_from: chex.Array  # int32 (N_line,)
+    is_converged: bool = struct.field(pytree_node=False, default=True)
 
     fixed_demand_indices: chex.Array = struct.field(
         default_factory=lambda: jnp.zeros((0,), dtype=jnp.int32)
     )
 
     @staticmethod
-    def initial_state():
-        return StatelessNetworkState()
+    def initial_solver_state():
+        return ()
 
-    def step(
+    connection_bus_index: tuple = struct.field(pytree_node=False, default=(0,))
+    distribution_power_scale: float = struct.field(pytree_node=False, default=1.0)
+    fixed_load_mw: tuple = struct.field(pytree_node=False, default=(0.0,))
+    base_mva: float = struct.field(pytree_node=False, default=100.0)
+
+    def specified_power(self, fixed_demand_scale=None):
+        return self.p_inj_base, jnp.zeros_like(self.p_inj_base)
+
+    def solve_pf(
         self,
-        distribution_slack_p_kW,
-        fixed_demand_scale=None,
-        solver_state=None,
+        p_inj_pu,
+        q_inj_pu,
         *,
+        solver_state=None,
         max_iterations,
         convergence_tolerance,
     ):
-        del distribution_slack_p_kW, fixed_demand_scale, convergence_tolerance
-        return TransmissionSolve(
-            bus_voltage_pu=jnp.ones_like(self.p_inj_base),
-            bus_angle_rad=jnp.zeros_like(self.p_inj_base),
-            line_flow_MVA=jnp.zeros(self.branch_from.shape, dtype=jnp.float32),
-            residual=jnp.asarray(0.0, dtype=jnp.float32),
-            iterations=jnp.asarray(max_iterations, dtype=jnp.int32),
+        return PowerFlowResult(
             solver_state=solver_state,
+            substation_p_kW=jnp.float32(0),
+            substation_q_kVAr=jnp.float32(0),
+            status=SolverStatus(
+                converged=jnp.asarray(self.is_converged),
+                residual=jnp.float32(0),
+                iterations=jnp.asarray(max_iterations, dtype=jnp.int32),
+            ),
+            measurements=TransmissionMeasurements(
+                bus_voltage_pu=jnp.ones(self.p_inj_base.shape, dtype=jnp.float32),
+                bus_angle_rad=jnp.zeros(self.p_inj_base.shape, dtype=jnp.float32),
+                line_flow_MVA=jnp.zeros(self.branch_from.shape, dtype=jnp.float32),
+            ),
         )
 
 
@@ -399,7 +569,6 @@ def test_distribution_meter_placement_requires_both_delta_phases() -> None:
         v_min=0.95,
         v_max=1.05,
         i_limit=300.0,
-        episode_length=4,
         feeder_base_load_scale=0.15,
         distribution_derivative="implicit",
     )
@@ -411,8 +580,7 @@ def test_distribution_meter_placement_requires_both_delta_phases() -> None:
     # This seed previously selected [10, 8] and failed even at 1 kW.
     assert 8 not in np.asarray(sampled.meter_to_bus)
     for network in (explicit, sampled):
-        solved = jax.jit(network.step)(
-            network.initial_state(),
+        solved = jax.jit(network.solve_pf)(
             jnp.asarray([1.0, -1.0], dtype=jnp.float32),
             jnp.asarray([0.1, -0.1], dtype=jnp.float32),
         )
@@ -428,7 +596,6 @@ def test_feeder_base_load_scale_changes_only_base_injections() -> None:
         "v_min": 0.95,
         "v_max": 1.05,
         "i_limit": 300.0,
-        "episode_length": 4,
         "meter_to_bus": [0],
         "distribution_derivative": "implicit",
     }
@@ -472,7 +639,6 @@ def _one_step_distribution_env(
         v_min=v_min,
         v_max=v_max,
         i_limit=300.0,
-        episode_length=1,
         feeder_base_load_scale=0.2,
         meter_to_bus=[0],
         distribution_derivative="implicit",
@@ -560,8 +726,7 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
         substation_export_limit_kW=8.0,
     )
     env = _single_agent_env(network=network)
-    network_step = network.step(
-        network.initial_state(),
+    network_step = network.solve_pf(
         jnp.asarray([p_kW], dtype=jnp.float32),  # float32 (A,)
         jnp.zeros((1,), dtype=jnp.float32),  # float32 (A,)
     )
@@ -594,8 +759,7 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
 
 def test_network_block_boundary_locks_import_positive_float32_meter_arrays():
     network = LossyCopperNetwork(meter_to_bus=jnp.asarray([2, 4], dtype=jnp.int32))
-    result = jax.jit(network.step)(
-        network.initial_state(),
+    result = jax.jit(network.solve_pf)(
         jnp.asarray([2.0, -1.0], dtype=jnp.float32),  # float32 (A,)
         jnp.asarray([0.4, -0.1], dtype=jnp.float32),  # float32 (A,)
     )
@@ -612,8 +776,7 @@ def test_copper_plate_marks_finite_input_sum_overflow_as_failed() -> None:
         substation_export_limit_kW=8.0,
     )
     maximum = jnp.finfo(jnp.float32).max
-    result = network.step(
-        network.initial_state(),
+    result = network.solve_pf(
         jnp.asarray([maximum, maximum], dtype=jnp.float32),
         jnp.zeros((2,), dtype=jnp.float32),
     )
@@ -637,7 +800,6 @@ def test_sparse_y_build_preserves_sensitivity_without_retaining_impedance(networ
         v_min=0.95,
         v_max=1.05,
         i_limit=300.0,
-        episode_length=4,
         feeder_base_load_scale=0.2,
         distribution_derivative="implicit",
     )
@@ -667,7 +829,6 @@ def test_sparse_y_rejects_unrolled_distribution_derivative() -> None:
             v_min=0.95,
             v_max=1.05,
             i_limit=300.0,
-            episode_length=4,
             feeder_base_load_scale=0.2,
             meter_to_bus=[0],
             distribution_derivative="unrolled",
@@ -696,13 +857,11 @@ def test_unrolled_derivative_reports_fixed_step_failure_status() -> None:
         v_min=0.95,
         v_max=1.05,
         i_limit=300.0,
-        episode_length=4,
         feeder_base_load_scale=0.2,
         meter_to_bus=[0],
         distribution_derivative="unrolled",
     )
-    result = network.step(
-        network.initial_state(),
+    result = network.solve_pf(
         jnp.asarray([1.0e5], dtype=jnp.float32),
         jnp.zeros((1,), dtype=jnp.float32),
     )
@@ -721,8 +880,7 @@ def test_unrolled_derivative_reports_fixed_step_failure_status() -> None:
     implicit_network = network.replace(distribution_derivative="implicit")
 
     def failed_slack_power(active_power_kW):
-        failed_step = implicit_network.step(
-            implicit_network.initial_state(),
+        failed_step = implicit_network.solve_pf(
             jnp.reshape(active_power_kW, (1,)).astype(jnp.float32),
             jnp.zeros((1,), dtype=jnp.float32),
         )
@@ -755,12 +913,12 @@ def test_coupled_network_block_retains_stateful_distribution_state_under_scan():
         distributions=(
             CounterDistributionNetwork(meter_to_bus=jnp.asarray([0], dtype=jnp.int32)),
         ),
-        agent_indices=(jnp.asarray([0], dtype=jnp.int32),),
+        meter_indices=(jnp.asarray([0], dtype=jnp.int32),),
         demand_indices=(jnp.zeros((0,), dtype=jnp.int32),),
         feeder_groups=((0,),),
         feeder_names=("counter",),
         transmission=FixedTransmissionCore(
-            p_inj_base=jnp.ones((2,), dtype=jnp.float32),
+            p_inj_base=jnp.ones((2,), dtype=jnp.float64),
             branch_from=jnp.asarray([0], dtype=jnp.int32),
         ),
         transmission_max_iterations=2,
@@ -769,24 +927,31 @@ def test_coupled_network_block_retains_stateful_distribution_state_under_scan():
     meter_p = jnp.asarray([1.0], dtype=jnp.float32)
     meter_q = jnp.asarray([0.0], dtype=jnp.float32)
 
-    eager = network.step(network.initial_state(), meter_p, meter_q)
-    compiled = jax.jit(network.step)(eager.state, meter_p, meter_q)
+    eager = network.solve_pf(meter_p, meter_q)
+    compiled = jax.jit(network.solve_pf)(
+        meter_p, meter_q, solver_state=eager.solver_state
+    )
 
     def scan_step(state, _):
-        result = network.step(state, meter_p, meter_q)
-        return result.state, result.state.distribution[0].count
+        result = network.solve_pf(meter_p, meter_q, solver_state=state)
+        return result.solver_state, result.solver_state.distribution[0].count
 
     final_state, counts = jax.lax.scan(
         scan_step,
-        network.initial_state(),
+        network.initial_solver_state(),
         xs=None,
         length=4,
     )
 
-    assert int(eager.state.distribution[0].count) == 1
-    assert int(compiled.state.distribution[0].count) == 2
+    assert int(eager.solver_state.distribution[0].count) == 1
+    assert int(compiled.solver_state.distribution[0].count) == 2
     np.testing.assert_array_equal(counts, np.asarray([1, 2, 3, 4]))
     assert int(final_state.distribution[0].count) == 4
+
+    failed = network.replace(
+        transmission=network.transmission.replace(is_converged=False)
+    )
+    assert not bool(failed.solve_pf(meter_p, meter_q).status.converged)
 
 
 def test_custom_copper_network_block_uses_task_defined_substation_plot(
@@ -825,7 +990,6 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
         v_min=0.95,
         v_max=1.05,
         i_limit=300.0,
-        episode_length=24,
         feeder_base_load_scale=0.2,
         meter_to_bus=[0],
         distribution_derivative="implicit",
@@ -864,7 +1028,7 @@ def test_grid_trace_uses_original_measurements_without_another_solve(
     def forbidden_step(*_args, **_kwargs):
         raise AssertionError("grid consumer re-ran the network block")
 
-    monkeypatch.setattr(FixedMeasurementDistributionNetwork, "step", forbidden_step)
+    monkeypatch.setattr(FixedMeasurementDistributionNetwork, "solve_pf", forbidden_step)
 
     trace = build_network_trace(env, rollout)
 
@@ -916,8 +1080,7 @@ def test_failed_solver_reports_failure_and_applies_only_explicit_penalty():
 
 def test_nonfinite_copper_input_is_reported_without_coercion():
     network = LossyCopperNetwork(meter_to_bus=jnp.asarray([0], dtype=jnp.int32))
-    result = network.step(
-        network.initial_state(),
+    result = network.solve_pf(
         jnp.asarray([jnp.nan], dtype=jnp.float32),
         jnp.zeros((1,), dtype=jnp.float32),
     )

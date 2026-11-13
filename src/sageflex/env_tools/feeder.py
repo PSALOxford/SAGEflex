@@ -9,13 +9,17 @@ import chex
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.networks.api import NetworkStep
+from sageflex.networks.api import PowerFlowResult
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from sageflex.envs.grid_env import GridEnv
     from sageflex.networks.distribution import (
         DistributionNetwork,
+    )
+    from sageflex.networks.feeder_config import DistributionFeeder
+    from sageflex.networks.transmission_distribution import (
+        TransmissionDistributionNetwork,
     )
 
 
@@ -134,8 +138,8 @@ def phase_voltage_ranges(bus_voltage_pu, energised_phase_indices):
 
 def validate_feeder_measurements(
     env: GridEnv,
-    network_step: NetworkStep,
-) -> NetworkStep:
+    network_step: PowerFlowResult,
+) -> PowerFlowResult:
     """Check one feeder or the exact concatenation of several feeders."""
     measurements = network_step.measurements
 
@@ -166,3 +170,135 @@ def validate_feeder_measurements(
         )
     )
     return network_step
+
+
+def build_coupled_network(
+    *,
+    distribution_kwargs: dict,
+    transmission_case: str,
+    transmission_connection_bus: int,
+    transmission_max_iterations: int,
+    transmission_power_scale: float | None,
+    transmission_v_min: float,
+    transmission_v_max: float,
+    transmission_line_mva_limit: float | None,
+    transmission_tolerance: float,
+    transmission_linear_solver: str = "native_gmres",
+    distribution_feeders: tuple[DistributionFeeder, ...] | None = None,
+    agent_names: tuple[str, ...] = (),
+    transmission_line_constraint: str = "mva",
+    transmission_line_current_limits_A: tuple | None = None,
+) -> "TransmissionDistributionNetwork":
+    """Resolve environment agent names to physical feeder ports on the host."""
+    from sageflex.networks.distribution import DistributionNetwork
+    from sageflex.networks.feeder_config import DistributionFeeder
+    from sageflex.networks.transmission import TransmissionNetwork
+    from sageflex.networks.transmission_distribution import (
+        TransmissionDistributionNetwork,
+    )
+
+    transmission_connection_bus = int(transmission_connection_bus)
+    transmission_max_iterations = int(transmission_max_iterations)
+    transmission_tolerance = float(np.float32(float(transmission_tolerance)))
+    if transmission_power_scale is not None:
+        transmission_power_scale = float(np.float32(float(transmission_power_scale)))
+    transmission_v_min, transmission_v_max = (
+        float(np.float32(float(transmission_v_min))),
+        float(np.float32(float(transmission_v_max))),
+    )
+    if transmission_line_mva_limit is not None:
+        transmission_line_mva_limit = float(
+            np.float32(float(transmission_line_mva_limit))
+        )
+    legacy_single = distribution_feeders is None
+    if legacy_single:
+        distribution_feeders = (
+            DistributionFeeder(
+                name="distribution",
+                agents=agent_names,
+                transmission_bus=transmission_connection_bus,
+                network_name=distribution_kwargs["network_name"],
+                power_scale=transmission_power_scale,
+            ),
+        )
+    else:
+        names = [feeder.name for feeder in distribution_feeders]
+        assigned = [agent for feeder in distribution_feeders for agent in feeder.agents]
+        if (
+            not names
+            or any(not name.strip() for name in names)
+            or len(set(names)) != len(names)
+        ):
+            raise ValueError(
+                "distribution_feeders must have non-empty, distinct names."
+            )
+        if sorted(assigned) != sorted(agent_names) or any(
+            not feeder.agents for feeder in distribution_feeders
+        ):
+            raise ValueError(
+                "distribution_feeders must assign each configured agent exactly once."
+            )
+    distributions, meter_indices, baselines = [], [], []
+    solver_models = {}
+    feeder_seed = distribution_kwargs["seed"]
+    for definition in distribution_feeders:
+        indices = (
+            tuple(range(distribution_kwargs["num_meters"]))
+            if legacy_single
+            else tuple(agent_names.index(name) for name in definition.agents)
+        )
+        kwargs = {
+            **distribution_kwargs,
+            "network_name": definition.network_name,
+            "num_meters": len(indices),
+            "seed": feeder_seed,
+            "meter_to_bus": [distribution_kwargs["meter_to_bus"][i] for i in indices],
+        }
+        distribution = DistributionNetwork.create(**kwargs)
+        # Validate the original seed unchanged; wrap only derived seeds
+        # so a valid uint32 seed also works with multiple feeders.
+        feeder_seed = (int(feeder_seed) + 1) % (2**32)
+        # These feeders were built with the same numerical configuration.
+        model = solver_models.setdefault(
+            definition.network_name, distribution.feeder.pf_model
+        )
+        distribution = distribution.replace(
+            feeder=distribution.feeder.replace(pf_model=model)
+        )
+        distributions.append(distribution)
+        meter_indices.append(jnp.asarray(indices, dtype=jnp.int32))
+        zero_power = jnp.zeros((len(indices),), dtype=jnp.float32)
+        baseline = distribution.solve_pf(zero_power, zero_power)
+        baselines.append(float(baseline.substation_p_kW) / 1000.0)
+    # With no explicit transmission scale, this scaled feeder baseline
+    # calibrates the coupling gain used by the transmission core.
+    transmission = TransmissionNetwork.create(
+        case_name=transmission_case,
+        connection_bus=(
+            transmission_connection_bus
+            if legacy_single
+            else tuple(feeder.transmission_bus for feeder in distribution_feeders)
+        ),
+        distribution_base_p_mw=tuple(baselines),
+        distribution_power_scale=tuple(
+            feeder.power_scale for feeder in distribution_feeders
+        ),
+        v_min=transmission_v_min,
+        v_max=transmission_v_max,
+        line_mva_limit=transmission_line_mva_limit,
+        transmission_linear_solver=transmission_linear_solver,
+        line_constraint=transmission_line_constraint,
+        line_current_limits_A=transmission_line_current_limits_A,
+    )
+    return TransmissionDistributionNetwork.create(
+        distributions=tuple(distributions),
+        transmission=transmission,
+        meter_indices=tuple(meter_indices),
+        feeder_names=(
+            None
+            if legacy_single
+            else tuple(feeder.name for feeder in distribution_feeders)
+        ),
+        transmission_max_iterations=transmission_max_iterations,
+        transmission_tolerance=transmission_tolerance,
+    )

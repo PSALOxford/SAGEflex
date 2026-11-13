@@ -24,7 +24,7 @@ _EXPORT_MODULES = {
     "HEMS": ".hems",
     "NetworkBlock": "..networks",
     "NetworkNumericBounds": "..networks",
-    "NetworkStep": "..networks",
+    "PowerFlowResult": "..networks",
     "ProfileTelemetry": "..devices.types",
     "ProfileValues": ".types",
     "SAGEflexEnv": "..env_tools.interface",

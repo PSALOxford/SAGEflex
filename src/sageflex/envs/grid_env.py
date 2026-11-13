@@ -30,7 +30,7 @@ from sageflex.env_tools.telemetry import (
 )
 from sageflex.networks.api import (
     NetworkBlock,
-    NetworkStep,
+    PowerFlowResult,
 )
 from .types import (
     array_spec,
@@ -262,7 +262,7 @@ class GridEnv:
             v_max_C=1.0,
             max_line_loading=0.0,
             user_state=(),
-            network_state=self.network.initial_state(),
+            network_state=self.network.initial_solver_state(),
         )
         user_state = self.initial_user_state(user_state_key, state)
         state = state.replace(user_state=user_state)
@@ -767,7 +767,7 @@ class GridEnv:
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkStep,
+        network_step: PowerFlowResult,
         next_state: EnvState,
     ) -> StepCosts:
         """Return normalized and physical operating costs for this step.
@@ -801,7 +801,7 @@ class GridEnv:
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkStep,
+        network_step: PowerFlowResult,
         next_state: EnvState,
     ) -> ConstraintValues:
         """Return named device and network violations, margins, and masks."""
@@ -849,7 +849,7 @@ class GridEnv:
         actions: dict[str, chex.Array],
         device_step: DeviceStep,
         agent_metrics: AgentStepMetrics,
-        network_step: NetworkStep,
+        network_step: PowerFlowResult,
         next_state: EnvState,
         costs: StepCosts,
         constraints: ConstraintValues,
@@ -882,7 +882,7 @@ class GridEnv:
         rewards: dict[str, chex.Array],
         costs: StepCosts,
         constraints: ConstraintValues,
-        network_step: NetworkStep,
+        network_step: PowerFlowResult,
     ) -> chex.Array:
         """Default grid episodes stop after a failed network solve."""
         del previous_state, next_state, rewards, costs, constraints
@@ -939,7 +939,7 @@ class GridEnv:
             v_max_C=state_after_network.v_max_C,
             max_line_loading=state_after_network.max_line_loading,
             user_state=state.user_state,
-            network_state=network_step.state,
+            network_state=network_step.solver_state,
         )
         user_state = self.update_user_state(
             key,
@@ -1145,7 +1145,7 @@ class GridEnv:
         """Return network-specific diagnostics beyond the shared grid state."""
         return ()
 
-    def network_telemetry(self, network_step: NetworkStep) -> dict[str, chex.Array]:
+    def network_telemetry(self, network_step: PowerFlowResult) -> dict[str, chex.Array]:
         """Return measurements specific to this network without a new solve."""
         return {}
 

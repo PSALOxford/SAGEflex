@@ -214,8 +214,7 @@ def test_substation_margin_active_inactive_and_boundary():
     metrics = env.aggregate_agent_metrics(state, device_step.buffers)
 
     def capacity_values(load):
-        network_step = env.network.step(
-            env.network.initial_state(),
+        network_step = env.network.solve_pf(
             jnp.asarray([load], dtype=jnp.float32),  # float32 (A,)
             jnp.zeros((1,), dtype=jnp.float32),
         )
@@ -402,8 +401,7 @@ def test_nonfinite_network_inputs_do_not_produce_plausible_finite_outputs():
     metrics = env.aggregate_agent_metrics(state, device_step.buffers)
 
     def margin(load):
-        network_step = env.network.step(
-            env.network.initial_state(),
+        network_step = env.network.solve_pf(
             jnp.asarray([load], dtype=jnp.float32),
             jnp.zeros((1,), dtype=jnp.float32),
         )

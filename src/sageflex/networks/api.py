@@ -11,12 +11,6 @@ from flax import struct
 import numpy as np
 
 from sageflex.data.profile_schema import ProfileRequirement
-from sageflex.envs.types import ProfileValues
-
-
-@struct.dataclass
-class StatelessNetworkState:
-    """Empty PyTree used by networks without inter-step dynamic state."""
 
 
 @struct.dataclass
@@ -29,10 +23,14 @@ class SolverStatus:
 
 
 @struct.dataclass
-class NetworkStep:
-    """Common network result with network-specific typed measurements."""
+class PowerFlowResult:
+    """Physical outputs of one solve, with explicit persistent numerical state.
 
-    state: Any  # fixed-structure network state PyTree
+    All fields are JAX PyTrees. A stateless solver returns ``()`` as
+    ``solver_state``. No environment, episode, or file I/O is involved.
+    """
+
+    solver_state: Any  # fixed-structure numerical state, not RL state
     substation_p_kW: chex.Array  # float32 scalar, positive means import
     substation_q_kVAr: chex.Array  # float32 scalar, positive means import
     status: SolverStatus
@@ -69,8 +67,8 @@ class NetworkBlock(Protocol):
     injection_component_abs_limit: np.float32
     profile_requirements: tuple[ProfileRequirement, ...]
 
-    def initial_state(self) -> Any:
-        """Return the network's fixed-shape initial dynamic state."""
+    def initial_solver_state(self) -> Any:
+        """Return persistent factor state; stateless solvers return ()."""
 
     def numeric_bounds(
         self,
@@ -79,19 +77,23 @@ class NetworkBlock(Protocol):
     ) -> NetworkNumericBounds:
         """Bound successful aggregate and measurement outputs."""
 
-    def step(
+    def solve_pf(
         self,
-        state: Any,
         p_kW: chex.Array,
         q_kVAr: chex.Array,
-        profile_values: ProfileValues | None = None,
-    ) -> NetworkStep:
-        """Solve meter injections and exact-size network-owned profiles."""
+        *,
+        solver_state: Any = None,
+    ) -> PowerFlowResult:
+        """Solve import-positive meter powers with shape (num_meters,).
+
+        Models may expose extra keyword arguments for physical loads and
+        numerical state. Environments select those arguments explicitly.
+        """
 
 
 def validate_network_power(
-    network_step: NetworkStep, bounds: NetworkNumericBounds
-) -> NetworkStep:
+    network_step: PowerFlowResult, bounds: NetworkNumericBounds
+) -> PowerFlowResult:
     """Mark out-of-domain substation power as a failed network solve."""
     output_domain_valid = jnp.logical_and(
         jnp.abs(network_step.substation_p_kW) <= bounds.substation_p_abs_kW,

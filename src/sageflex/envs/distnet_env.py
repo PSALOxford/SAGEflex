@@ -129,7 +129,6 @@ class DistNetEnv(GridEnv):
                 v_min=environment_parameters.v_min,
                 v_max=environment_parameters.v_max,
                 i_limit=environment_parameters.line_amp_limit,
-                episode_length=int(round(hours / dt)),
                 feeder_base_load_scale=environment_parameters.feeder_base_load_scale,
                 meter_to_bus=self.meter_bus_indices,
                 distribution_derivative=(
@@ -150,14 +149,14 @@ class DistNetEnv(GridEnv):
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
         """Solve the network and update its state fields; do not advance time.
 
-        Return the updated environment state, physical NetworkStep, and float32
+        Return the updated environment state, physical PowerFlowResult, and float32
         device voltages of shape (num_devices,) used by get_obs.
         """
-        network_step = self.network.step(
-            state.network_state,
+        network_step = self.network.solve_pf(
             meter_p_kW,
             meter_q_kVAr,
-            state.profile_values,
+            solver_state=state.network_state,
+            fixed_demand_scale=state.profile_values["distribution_demand"]["demand"],
         )
         network_step = validate_network_power(network_step, self.network_numeric_bounds)
         network = self.network.feeder
@@ -171,7 +170,7 @@ class DistNetEnv(GridEnv):
         )
         dtype = jnp.float32
         next_state = state.replace(
-            network_state=network_step.state,
+            network_state=network_step.solver_state,
             substation_p_kW=network_step.substation_p_kW,
             v_min_A=phase_a[0],
             v_max_A=phase_a[1],

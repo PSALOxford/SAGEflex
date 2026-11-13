@@ -34,7 +34,7 @@ from sageflex.env_tools.telemetry import (
 )
 from sageflex.networks.api import (
     NetworkBlock,
-    NetworkStep,
+    PowerFlowResult,
 )
 from sageflex.networks.feeder_config import DistributionFeeder
 
@@ -140,7 +140,7 @@ class TransDistNetEnv(GridEnv):
         episode_provider: BaseEpisodeProvider | None = None,
         transmission_case: str = "case14",
         transmission_connection_bus: int = 10,
-        transmission_max_iterations: int = 20,
+        transmission_max_iterations: int = 100,
         transmission_power_scale: float | None = None,
         transmission_tolerance: float = 1e-5,
         distribution_feeders: tuple[DistributionFeeder, ...] | None = None,
@@ -200,7 +200,7 @@ class TransDistNetEnv(GridEnv):
         # feeder-local so the resolved agent configs can build the same grid.
         for distribution, agent_indices in zip(
             network.distributions,
-            network.agent_indices,
+            network.meter_indices,
             strict=True,
         ):
             for agent_index, local_bus in zip(
@@ -255,7 +255,9 @@ class TransDistNetEnv(GridEnv):
             self.transmission_line_constraint_name: self.transmission_line_raw_name,
         }
         if network is None:
-            network = TransmissionDistributionNetwork.create(
+            from sageflex.env_tools.feeder import build_coupled_network
+
+            network = build_coupled_network(
                 distribution_kwargs={
                     "network_name": network_name,
                     "num_meters": self.num_agents,
@@ -263,7 +265,6 @@ class TransDistNetEnv(GridEnv):
                     "v_min": environment_parameters.v_min,
                     "v_max": environment_parameters.v_max,
                     "i_limit": environment_parameters.line_amp_limit,
-                    "episode_length": int(round(hours / dt)),
                     "feeder_base_load_scale": (
                         environment_parameters.feeder_base_load_scale
                     ),
@@ -330,14 +331,19 @@ class TransDistNetEnv(GridEnv):
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
         """Solve the network and update its state fields; do not advance time.
 
-        Return the updated environment state, physical NetworkStep, and float32
+        Return the updated environment state, physical PowerFlowResult, and float32
         device voltages of shape (num_devices,) used by get_obs.
         """
-        network_step = self.network.step(
-            state.network_state,
+        network_step = self.network.solve_pf(
             meter_p_kW,
             meter_q_kVAr,
-            state.profile_values,
+            solver_state=state.network_state,
+            fixed_demand_scale=state.profile_values["distribution_demand"]["demand"],
+            transmission_demand_scale=(
+                state.profile_values["transmission_demand"]["demand"]
+                if self.network.transmission.fixed_demand_indices.shape[0]
+                else None
+            ),
         )
         network_step = validate_network_power(network_step, self.network_numeric_bounds)
         measurements = network_step.measurements
@@ -405,7 +411,7 @@ class TransDistNetEnv(GridEnv):
         )
 
         next_state = state.replace(
-            network_state=network_step.state,
+            network_state=network_step.solver_state,
             substation_p_kW=network_step.substation_p_kW,
             v_min_A=phase_a[0],
             v_max_A=phase_a[1],
@@ -570,7 +576,7 @@ class TransDistNetEnv(GridEnv):
             },
         )
 
-    def network_telemetry(self, network_step: NetworkStep):
+    def network_telemetry(self, network_step: PowerFlowResult):
         """Report the completed physical solve without recomputing constraints."""
         measurements = network_step.measurements
         feeder_min, feeder_max = [], []

@@ -7,7 +7,7 @@ from typing import Any, NamedTuple
 
 import chex
 
-from sageflex.networks.api import NetworkStep
+from sageflex.networks.api import PowerFlowResult
 from sageflex.envs.types import ConstraintValues, EnvState, StepCosts
 import jax.numpy as jnp
 
@@ -20,7 +20,7 @@ class TransitionContext(NamedTuple):
     actions: dict[str, chex.Array]
     device_step: Any
     agent_metrics: Any
-    network_step: NetworkStep
+    network_step: PowerFlowResult
     next_profile_values: Any
 
 

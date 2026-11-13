@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from importlib.resources import files
 import chex
 import jax
 from flax import struct
@@ -12,17 +13,14 @@ from sageflex.networks.linear_solvers import require_sparse_linear_solver
 from sageflex.networks.api import (
     NetworkNumericBounds,
     NetworkNumericPrecision,
-    NetworkStep,
+    PowerFlowResult,
     SolverStatus,
-    StatelessNetworkState,
 )
 
 from sageflex.networks.Network_3ph_pf_jax import Network_3ph_jax
 from sageflex.networks.profiles import (
-    DISTRIBUTION_DEMAND_GROUP,
     distribution_profile_requirement_from_indices,
 )
-from sageflex.envs.types import ProfileValues
 from sageflex.networks.precision import require_power_flow_x64
 
 
@@ -86,9 +84,9 @@ def require_distribution_solver_configuration(
         "distribution_linear_solver",
     )
     derivative = require_distribution_derivative(derivative)
-    if power_flow == "explicit_zbus" and linear_solver == "spineax_cudss":
+    if power_flow == "explicit_zbus" and linear_solver in ("spineax_cudss", "sparsax_klu"):
         raise ValueError(
-            "distribution_linear_solver='spineax_cudss' requires "
+            f"distribution_linear_solver={linear_solver!r} requires "
             "distribution_power_flow='implicit_zbus'; explicit_zbus already "
             "stores and applies the dense inverse directly."
         )
@@ -115,13 +113,13 @@ class FeederModel:
     v_min: float = 0.95
     v_max: float = 1.05
     line_amp_limit: float = 300.0
-    episode_length: int = struct.field(pytree_node=False, default=48)
     pf_model: object = struct.field(pytree_node=False, default=None)
 
     base_sl: chex.Array | None = None
     base_sw: chex.Array | None = None
     base_sd: chex.Array | None = None
     v_slack: float = 1.0
+    bus_voltage_base_V: chex.Array | None = None  # float64 (N_phase,), nominal LN base
     agent_net_indices: chex.Array | None = None  # int32 (A,)
     agent_is_wye: chex.Array | None = None  # float32 (A,)
     agent_is_del: chex.Array | None = None  # float32 (A,)
@@ -159,6 +157,17 @@ class DistributionNetwork:
     )
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
+    @staticmethod
+    def available_networks() -> tuple[str, ...]:
+        """List complete bundled feeders, not auxiliary tables or DSS variants."""
+        root = files("sageflex.data").joinpath("networks")
+        csv_networks = (
+            folder.name.removesuffix("_dss")
+            for folder in root.iterdir()
+            if folder.name.endswith("_dss")
+        )
+        return tuple(sorted({"ieee13", "ieee123", "eulv_reduced", *csv_networks}))
+
     @property
     def numeric_precision(self) -> NetworkNumericPrecision:
         """Declare x64 solver internals and the float32 public boundary."""
@@ -168,16 +177,15 @@ class DistributionNetwork:
     def create(
         cls,
         *,
-        network_name: str,
-        num_meters: int,
-        seed: int,
-        v_min: float,
-        v_max: float,
-        i_limit: float,
-        episode_length: int,
-        feeder_base_load_scale: float,
-        meter_to_bus: list[int | None],
-        distribution_derivative: str,
+        network_name: str = "ieee13",
+        num_meters: int = 0,
+        seed: int = 0,
+        v_min: float = 0.95,
+        v_max: float = 1.05,
+        i_limit: float = 300.0,
+        feeder_base_load_scale: float = 1.0,
+        meter_to_bus: list[int | None] | None = None,
+        distribution_derivative: str = "implicit",
         distribution_power_flow: str = "explicit_zbus",
         distribution_linear_solver: str = "native_bicgstab",
     ) -> "DistributionNetwork":
@@ -198,9 +206,10 @@ class DistributionNetwork:
             float(np.float32(float(v_max))),
         )
         i_limit = float(np.float32(float(i_limit)))
-        episode_length = int(episode_length)
         feeder_base_load_scale = float(np.float32(float(feeder_base_load_scale)))
-        requested_indices = meter_to_bus
+        requested_indices = (
+            [None] * num_meters if meter_to_bus is None else meter_to_bus
+        )
         pf_model = Network_3ph_jax(
             network_name=network_name,
             power_flow=distribution_power_flow,
@@ -261,21 +270,24 @@ class DistributionNetwork:
             jnp.asarray(connection_type / 6.0, dtype=jnp.float32)
         )
 
-        # The legacy linear model is set up once to expose voltage
-        # sensitivity metadata; runtime solves use the nonlinear model below.
-        flat_voltage = jnp.tile(pf_model.vs_pattern_jax, len(pf_model.bus_df))
-        flat_power = jnp.zeros(
-            (len(pf_model.bus_df) - 1) * 3,
-            dtype=jnp.complex128,
-        )
-        pf_model.linear_model_setup(
-            np.asarray(flat_voltage),
-            np.asarray(flat_power),
-            np.asarray(flat_power),
-        )
-        k_wye = np.diag(pf_model.K_wye[:, : pf_model.K_wye.shape[0]])
-        k_del = np.diag(pf_model.K_del[:, : pf_model.K_del.shape[0]])
-        sensitivity = np.where(is_wye_np, k_wye[chosen], k_del[chosen])
+        # Environment observations use diagonal voltage sensitivities.
+        # A standalone case without meter ports does not need this setup.
+        if num_meters:
+            flat_voltage = jnp.tile(pf_model.vs_pattern_jax, len(pf_model.bus_df))
+            flat_power = jnp.zeros(
+                (len(pf_model.bus_df) - 1) * 3,
+                dtype=jnp.complex128,
+            )
+            pf_model.linear_model_setup(
+                np.asarray(flat_voltage),
+                np.asarray(flat_power),
+                np.asarray(flat_power),
+            )
+            k_wye = np.diag(pf_model.K_wye[:, : pf_model.K_wye.shape[0]])
+            k_del = np.diag(pf_model.K_del[:, : pf_model.K_del.shape[0]])
+            sensitivity = np.where(is_wye_np, k_wye[chosen], k_del[chosen])
+        else:
+            sensitivity = np.empty((0,), dtype=np.float32)
         pf_model.release_dense_impedance()
 
         energised_phase_indices = jnp.flatnonzero(
@@ -295,12 +307,15 @@ class DistributionNetwork:
             v_min=v_min,
             v_max=v_max,
             line_amp_limit=i_limit,
-            episode_length=episode_length,
             pf_model=pf_model,
             base_sl=base_sl,
             base_sw=base_sw,
             base_sd=base_sd,
             v_slack=pf_model.Vslack_ph,
+            bus_voltage_base_V=jnp.asarray(
+                np.repeat(pf_model.bus_df["v_base"].to_numpy(dtype=float)[1:], 3),
+                dtype=jnp.float64,
+            ),
             agent_net_indices=meter_to_bus,
             agent_is_wye=is_wye,
             agent_is_del=is_del,
@@ -326,8 +341,9 @@ class DistributionNetwork:
         )
 
     @staticmethod
-    def initial_state() -> StatelessNetworkState:
-        return StatelessNetworkState()
+    def initial_solver_state() -> tuple:
+        """Z-bus starts from its case voltage on every solve."""
+        return ()
 
     @property
     def meter_to_bus(self) -> chex.Array:
@@ -359,36 +375,54 @@ class DistributionNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(
+    @jax.jit
+    def solve_pf(
         self,
-        state: StatelessNetworkState,
-        p_kW: chex.Array,
-        q_kVAr: chex.Array,
-        profile_values: ProfileValues | None = None,
-    ) -> NetworkStep:
-        """Solve import-positive float32 meter injections with shape ``(A,)``."""
+        p_kW: chex.Array | None = None,
+        q_kVAr: chex.Array | None = None,
+        *,
+        solver_state: tuple | None = None,
+        fixed_demand_scale: chex.Array | None = None,
+        wye_load_kVA: chex.Array | None = None,
+        delta_load_kVA: chex.Array | None = None,
+    ) -> PowerFlowResult:
+        """Solve three-phase loads with automatic JIT compilation.
 
+        Meter P/Q are float32 (num_meters,), in kW/kVAr, consumption positive.
+        Omitted meter powers are zero. ``fixed_demand_scale`` is dimensionless
+        (N_fixed,) in ``feeder.fixed_demand_indices`` order; its default is one.
+        Optional complex (N_phase,) wye/delta loads replace the corresponding
+        scaled case loads in kVA, in non-slack bus A/B/C or AB/BC/CA order.
+        Meter loads are added afterwards. No profiles or episodes are needed.
+
+        The solver uses float64/complex128; measurements remain float32.
+        Failure is reported in ``status`` without replacing the solved arrays.
+        """
+
+        if p_kW is None:
+            p_kW = jnp.zeros(self.meter_to_bus.shape, dtype=jnp.float32)
+        if q_kVAr is None:
+            q_kVAr = jnp.zeros(self.meter_to_bus.shape, dtype=jnp.float32)
         loads_va = (p_kW + 1j * q_kVAr).astype(jnp.complex64) * 1000.0
         expected_shape = (int(self.feeder.fixed_demand_indices.shape[0]),)
-        fixed_demand_scale = (
-            jnp.ones(expected_shape, dtype=jnp.float32)
-            if profile_values is None
-            else profile_values[DISTRIBUTION_DEMAND_GROUP]["demand"]
-        )
+        if fixed_demand_scale is None:
+            fixed_demand_scale = jnp.ones(expected_shape, dtype=jnp.float32)
         base_multiplier = (
             jnp.ones(self.feeder.base_sl.shape, dtype=jnp.float32)
             .at[self.feeder.fixed_demand_indices]
             .set(fixed_demand_scale)
         )
-        wye_load = (
-            (self.feeder.base_sw * base_multiplier)
-            .at[self.feeder.agent_net_indices]
-            .add(loads_va * self.feeder.agent_is_wye)
+        wye_load = self.feeder.base_sw * base_multiplier
+        delta_load = self.feeder.base_sd * base_multiplier
+        if wye_load_kVA is not None:
+            wye_load = wye_load_kVA * 1000.0
+        if delta_load_kVA is not None:
+            delta_load = delta_load_kVA * 1000.0
+        wye_load = wye_load.at[self.feeder.agent_net_indices].add(
+            loads_va * self.feeder.agent_is_wye
         )
-        delta_load = (
-            (self.feeder.base_sd * base_multiplier)
-            .at[self.feeder.agent_net_indices]
-            .add(loads_va * self.feeder.agent_is_del)
+        delta_load = delta_load.at[self.feeder.agent_net_indices].add(
+            loads_va * self.feeder.agent_is_del
         )
         outputs = self.feeder.pf_model.zbus_pf_jax_imp(
             S_PQ_wye=wye_load,
@@ -405,7 +439,7 @@ class DistributionNetwork:
             _,
             iterations,
         ) = outputs
-        bus_voltage = (jnp.abs(flat_voltage[3:]) / self.feeder.v_slack).astype(
+        bus_voltage = (jnp.abs(flat_voltage[3:]) / self.feeder.bus_voltage_base_V).astype(
             jnp.float32
         )
         line_current = jnp.abs(line_current).astype(jnp.float32)
@@ -448,8 +482,8 @@ class DistributionNetwork:
             max(self.feeder.pf_model.tol_v, self.feeder.pf_model.tol_i),
             dtype=jnp.float32,
         )
-        return NetworkStep(
-            state=state,
+        return PowerFlowResult(
+            solver_state=(),
             substation_p_kW=slack_p_kW,
             substation_q_kVAr=slack_q_kVAr,
             status=SolverStatus(

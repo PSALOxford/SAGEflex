@@ -382,7 +382,7 @@ def _build_coupled_layout(env) -> GridLayout:
     connections = np.atleast_1d(transmission.connection_bus_index)
     feeder_columns = np.argsort(np.argsort(positions[connections, 0]))
     for index, (distribution, agent_indices) in enumerate(
-        zip(network.distributions, network.agent_indices, strict=True)
+        zip(network.distributions, network.meter_indices, strict=True)
     ):
         agent_indices = np.asarray(agent_indices)
         device_indices = np.flatnonzero(np.isin(device_to_agent, agent_indices))
@@ -617,7 +617,7 @@ def _build_coupled_trace(env, rollout) -> RolloutNetworkTrace:
     ].T.copy()
     phase_offset = line_offset = 0
     for index, (distribution, agents) in enumerate(
-        zip(network.distributions, network.agent_indices, strict=True)
+        zip(network.distributions, network.meter_indices, strict=True)
     ):
         feeder = distribution.feeder
         phase_count = int(feeder.base_sl.shape[0])

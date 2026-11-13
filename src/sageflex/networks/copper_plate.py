@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import chex
 from flax import struct
+import jax
 import jax.numpy as jnp
 import numpy as np
 
 from sageflex.networks.api import (
     NetworkNumericBounds,
     NetworkNumericPrecision,
-    NetworkStep,
+    PowerFlowResult,
     SolverStatus,
-    StatelessNetworkState,
 )
-from sageflex.envs.types import ProfileValues
 
 
 _COPPER_PLATE_NUMERIC_PRECISION = NetworkNumericPrecision(
@@ -75,8 +74,8 @@ class CopperPlateNetwork:
         return np.float32(np.finfo(np.float32).max)
 
     @staticmethod
-    def initial_state() -> StatelessNetworkState:
-        return StatelessNetworkState()
+    def initial_solver_state() -> tuple:
+        return ()
 
     def numeric_bounds(
         self,
@@ -92,15 +91,15 @@ class CopperPlateNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def step(
+    @jax.jit
+    def solve_pf(
         self,
-        state: StatelessNetworkState,
         p_kW: chex.Array,
         q_kVAr: chex.Array,
-        profile_values: ProfileValues | None = None,
-    ) -> NetworkStep:
+        *,
+        solver_state: tuple | None = None,
+    ) -> PowerFlowResult:
         """Aggregate float32 ``(A,)`` meter injections without padding."""
-        del profile_values
 
         substation_p_kW = jnp.sum(p_kW, dtype=jnp.float32)
         substation_q_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
@@ -115,8 +114,8 @@ class CopperPlateNetwork:
             )
         )
         residual = jnp.where(finite, 0.0, jnp.inf).astype(jnp.float32)
-        return NetworkStep(
-            state=state,
+        return PowerFlowResult(
+            solver_state=(),
             substation_p_kW=substation_p_kW,
             substation_q_kVAr=substation_q_kVAr,
             status=SolverStatus(

@@ -9,7 +9,7 @@ from jax.scipy.sparse.linalg import bicgstab, gmres
 import scipy.sparse as scipy_sparse
 
 from sageflex.networks.implicit import attach_implicit_vjp
-from sageflex.networks.linear_solvers import load_spineax_cudss
+from sageflex.networks.linear_solvers import load_spineax_cudss, make_sparsax_solve
 from .Network_3ph_pf import Network_3ph
 from .precision import (
     POWER_FLOW_COMPLEX_DTYPE,
@@ -598,7 +598,8 @@ def _implicit_y_fixed_point_core(
     )
 
 
-def _solve_ybus_transpose_cudss(
+def _solve_ybus_transpose_direct(
+    solve_yh,
     apply_transpose_jacobian,
     output_cotangent,
     root,
@@ -608,7 +609,6 @@ def _solve_ybus_transpose_cudss(
 ):
     """Solve the KCL adjoint by repeated direct ``Y.H`` solves."""
     wye_power, delta_power = parameters
-    cudss = load_spineax_cudss()
 
     def current_from_voltage(voltage_real):
         return _complex_primal_to_real(
@@ -634,7 +634,7 @@ def _solve_ybus_transpose_cudss(
             previous_adjoint
         )[0]
         adjoint = _complex_primal_to_real(
-            cudss.solve(
+            solve_yh(
                 solver_context,
                 _real_to_complex_primal(right_hand_side),
             )
@@ -789,7 +789,7 @@ class Network_3ph_jax(Network_3ph):
         elif network_name == 'ieee123':
             self.setup_network_ieee123(updateYZ=False)
         elif network_name != 'ieee13':
-            raise ValueError(f"Unknown network name: {network_name}")
+            self.loadDssNetwork(network_name.removesuffix('_dss'), updateYZ=False)
 
         self.update_YandZ()
         self.set_pf_limits(0.95*self.Vslack_ph,
@@ -810,7 +810,9 @@ class Network_3ph_jax(Network_3ph):
         self.y_factor = None
         self.yh_factor = None
         if power_flow == "implicit_zbus":
-            y_csr = scipy_sparse.csr_matrix(np.asarray(self.Y))
+            # Match the matrix used by the explicit-Z representation. The
+            # fixed diagonal also retains coordinates for absent phases.
+            y_csr = scipy_sparse.csr_matrix(np.asarray(self.Y_non_singular))
             y_csr.eliminate_zeros()
             y_csr.sort_indices()
             self.Y_sparse_jax = jsparse.BCSR(
@@ -840,7 +842,7 @@ class Network_3ph_jax(Network_3ph):
                 self.Y_sparse_jax.data,
             )
             y_hermitian_csr = scipy_sparse.csr_matrix(
-                np.asarray(self.Y).conj().T
+                np.asarray(self.Y_non_singular).conj().T
             )
             y_hermitian_csr.eliminate_zeros()
             y_hermitian_csr.sort_indices()
@@ -863,6 +865,9 @@ class Network_3ph_jax(Network_3ph):
                 ),
                 yh_values,
             )
+        if power_flow == "implicit_zbus" and linear_solver == "sparsax_klu":
+            self.solve_y_cpu = make_sparsax_solve(y_csr)
+            self.solve_yh_cpu = make_sparsax_solve(y_csr.conj().T)
 
         aaa = np.exp(1j*np.pi*2/3)
         self.vs_pattern_jax = jax.device_put(
@@ -923,8 +928,15 @@ class Network_3ph_jax(Network_3ph):
                     self.y_factor,
                     right_hand_side,
                 )
-                transpose_solve = _solve_ybus_transpose_cudss
+                transpose_solve = partial(_solve_ybus_transpose_direct, cudss.solve)
                 solver_context = self.yh_factor
+            elif self.linear_solver == "sparsax_klu":
+                solve_y = self.solve_y_cpu
+                transpose_solve = partial(
+                    _solve_ybus_transpose_direct,
+                    lambda context, rhs: self.solve_yh_cpu(rhs),
+                )
+                solver_context = ()
             else:
                 solve_y = lambda right_hand_side: _solve_sparse_y_native(
                     self.Y_sparse_jax,

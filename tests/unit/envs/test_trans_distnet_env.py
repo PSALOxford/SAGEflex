@@ -218,8 +218,22 @@ class _ForcedStatusTransDistNetwork(TransmissionDistributionNetwork):
     transmission_converged: bool = struct.field(pytree_node=False, default=True)
     nonfinite_transmission: bool = struct.field(pytree_node=False, default=False)
 
-    def step(self, state, p_kW, q_kVAr, profile_values=None):
-        result = super().step(state, p_kW, q_kVAr, profile_values)
+    def solve_pf(
+        self,
+        p_kW,
+        q_kVAr,
+        *,
+        solver_state=None,
+        fixed_demand_scale=None,
+        transmission_demand_scale=None,
+    ):
+        result = super().solve_pf(
+            p_kW,
+            q_kVAr,
+            solver_state=solver_state,
+            fixed_demand_scale=fixed_demand_scale,
+            transmission_demand_scale=transmission_demand_scale,
+        )
         distribution_status = SolverStatus(
             converged=jnp.asarray(self.distribution_converged, dtype=jnp.bool_),
             residual=jnp.asarray(
@@ -280,7 +294,7 @@ def _force_solver_status(
     assert isinstance(network, TransmissionDistributionNetwork)
     env.network = _ForcedStatusTransDistNetwork(
         distributions=network.distributions,
-        agent_indices=network.agent_indices,
+        meter_indices=network.meter_indices,
         demand_indices=network.demand_indices,
         feeder_names=network.feeder_names,
         feeder_groups=network.feeder_groups,
@@ -297,10 +311,23 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     env = _env()
     network = env.network
     assert isinstance(network, TransmissionDistributionNetwork)
-    assert network.distribution.feeder.episode_length == env.episode_length == 1
+    assert env.episode_length == 1
     episode_step = env.episode_provider.episode_step()
+    episode_step["transmission_demand"]["demand"] = jnp.full(
+        network.transmission.fixed_demand_indices.shape,
+        0.4,
+        dtype=jnp.float32,
+    )
     state, reset_time_step = env.reset(jax.random.PRNGKey(0), episode_step)
     actions = {"home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32)}
+    devices = env.device_step(state, actions)
+    device_p = devices.buffers.net_load_contributions
+    expected_pf = network.solve_pf(
+        env.mapping.sum_device_values_to_agents(device_p),
+        env.mapping.sum_device_values_to_agents(env.device_q_over_p * device_p),
+        fixed_demand_scale=state.profile_values["distribution_demand"]["demand"],
+        transmission_demand_scale=state.profile_values["transmission_demand"]["demand"],
+    )
     state, time_step, telemetry = env.step_with_telemetry(
         jax.random.PRNGKey(1),
         state,
@@ -341,6 +368,11 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     assert float(original_global["transmission_lineflow_mva"]) == pytest.approx(0.0)
     assert set(original_global) == set(env.global_constraint_raw_names.values())
     assert float(telemetry["transmission_lineflow_actual_MVA"]) > 0.0
+    np.testing.assert_allclose(
+        telemetry["transmission_lineflow_actual_MVA"],
+        jnp.max(expected_pf.measurements.transmission.line_flow_MVA),
+        rtol=1e-6,
+    )
     assert telemetry["distribution_slack_p_kW"].shape == ()
     assert telemetry["transmission_constraint_voltage_min_pu"].shape == ()
     assert telemetry["transmission_constraint_voltage_max_pu"].shape == ()
@@ -719,7 +751,8 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     assert block.fixed_load_mw == pytest.approx(9.0)
     assert block.distribution_power_scale == pytest.approx(9.0 / distribution_base_p_mw)
 
-    result = block.step(distribution_base_p_mw * 1000.0)
+    solved = block.solve_pf()
+    result = solved.measurements
 
     assert result.bus_voltage_pu.dtype == jnp.float32
     assert result.bus_voltage_pu.shape == block.p_inj_base.shape
@@ -727,9 +760,9 @@ def test_transmission_connection_bus_id_is_converted_from_pq_to_pv():
     assert result.bus_angle_rad.shape == block.p_inj_base.shape
     assert result.line_flow_MVA.dtype == jnp.float32
     assert result.line_flow_MVA.shape == block.branch_from.shape
-    assert result.residual.dtype == jnp.float32
-    assert result.iterations.dtype == jnp.int32
-    assert int(result.iterations) == 3
+    assert solved.status.residual.dtype == jnp.float32
+    assert solved.status.iterations.dtype == jnp.int32
+    assert int(solved.status.iterations) == 3
     assert bool(jnp.all(jnp.isfinite(result.bus_voltage_pu)))
 
 

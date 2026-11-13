@@ -1212,7 +1212,7 @@ class Network_3ph:
         self.N_lines = 11
         self.N_phases = 3
         #Create buses dataframe
-        bus_columns = ['name','number','load_type','connect',\
+        bus_columns = ['name','number','v_base','load_type','connect',\
                        'Pa','Pb','Pc','Qa','Qb','Qc']
         bus_index = range(self.N_buses)
         self.bus_df = pd.DataFrame(index = bus_index,columns = bus_columns)
@@ -1480,7 +1480,6 @@ class Network_3ph:
 
     def setup_network_eulv(self, updateYZ: bool = True):
         self.loadDssNetwork('eulv', updateYZ=updateYZ)
-        self.Vslack_ph = self.Vbase
 
     def setup_network_eulv_reduced(self, updateYZ=True):
         #path = os.path.dirname(os.path.abspath(__file__))
@@ -1496,7 +1495,7 @@ class Network_3ph:
         ##Create buses dataframe
         self.Vslack_ph = 240
         self.Vslack = self.Vslack_ph*np.sqrt(3)
-        bus_columns = ['name', 'number', 'load_type', 'connect', 'Pa', 'Pb', 'Pc', 'Qa', 'Qb', 'Qc']
+        bus_columns = ['name', 'number', 'v_base', 'load_type', 'connect', 'Pa', 'Pb', 'Pc', 'Qa', 'Qb', 'Qc']
         bus_index = range(self.N_buses)
         self.bus_df = pd.DataFrame(index=bus_index, columns=bus_columns)
         for i in range(self.N_buses):
@@ -1884,14 +1883,14 @@ class Network_3ph:
         #path = os.path.dirname(os.path.abspath(__file__))
         #path = os.path.dirname(os.path.dirname(__file__))
         path = Path(files('sageflex.data'))  # pyright: ignore[reportArgumentType]
-        self.feederLoc = os.path.join(path,'Data','networks',
+        self.feederLoc = os.path.join(path,'networks',
                                       ntwkName+'_dss',ntwkName)
 
         # LOAD dataframes and correct formatting V V V V
         src_df = pd.read_csv(self.feederLoc+"_src_df.csv",index_col=0)
-        self.Vbase = 1e3*src_df.loc[:,'kvBaseLL'][0]/np.sqrt(3)
+        self.Vbase = 1e3*src_df['kvBaseLL'].iloc[0]/np.sqrt(3)
 
-        VsrcLN = self.Vbase*src_df.loc[:,'pu'][0]
+        VsrcLN = self.Vbase*src_df['pu'].iloc[0]
 
         bus_df = pd.read_csv(self.feederLoc+"_bus_df.csv",index_col=0)
         bus_df.index=np.arange(len(bus_df))
@@ -1901,32 +1900,25 @@ class Network_3ph:
 
         line_df = pd.read_csv(self.feederLoc+"_line_df.csv",index_col=0)
         line_df.index=np.arange(len(line_df))
-        line_df.loc[:,'busA'] = list(map(str,line_df.loc[:,'busA']))
+        line_df['busA'] = line_df['busA'].astype(str)
             # cannot save numbers as 'str' type when saving as csv
-        line_df.loc[:,'busB'] = list(map(str,line_df.loc[:,'busB']))
+        line_df['busB'] = line_df['busB'].astype(str)
 
         # fix up all of the complex numbers to be complex:
-        for i in range(2,line_df.shape[1]):
-            for j in range(line_df.shape[0]):
-                line_df.iloc[j,i] = np.complex128(complex(line_df.iloc[j,i]))
-                # convert to (exactly) same format
+        for column in line_df.columns[2:]:
+            line_df[column] = line_df[column].map(complex)
 
         # add the transformers (if there are any)
         if os.path.exists(self.feederLoc+"_trn_df.csv"):
             trn_df = pd.read_csv(self.feederLoc+"_trn_df.csv",index_col=0)
             trn_df.index=np.arange(len(trn_df))
-            trn_df.loc[:,'busA'] = list(map(str,trn_df.loc[:,'busA']))
+            trn_df['busA'] = trn_df['busA'].astype(str)
             # cannot save numbers as 'str' type when saving as csv
-            trn_df.loc[:,'busB'] = list(map(str,trn_df.loc[:,'busB']))
+            trn_df['busB'] = trn_df['busB'].astype(str)
             # cannot save numbers as 'str' type when saving as csv
 
-            for i in [4,5]: # convert to (exactly) same format
-                for j in range(trn_df.shape[0]):
-                    trnNo = np.complex128(complex(trn_df.iloc[j,i]))
-                    if i==5 and trnNo==0:
-                        trn_df.iloc[j,i] = int(trnNo.real)
-                    else:
-                        trn_df.iloc[j,i] = complex(trnNo)
+            for column in ("Zseries", "Zshunt"):
+                trn_df[column] = trn_df[column].map(complex)
         else:
             trn_df = pd.DataFrame(columns=self.transformer_df.columns)
             # empty but with correct column names
@@ -1934,7 +1926,7 @@ class Network_3ph:
         # add the capacitors (if there are any)
         if os.path.exists(self.feederLoc+"_cap_df.csv"):
             cap_df = pd.read_csv(self.feederLoc+"_cap_df.csv",index_col=0)
-            cap_df.loc[:,'bus'] = list(map(str,cap_df.loc[:,'bus']))
+            cap_df['bus'] = cap_df['bus'].astype(str)
             # cannot save numbers as 'str' type when saving as csv
         else:
             cap_df = pd.DataFrame(columns=self.capacitor_df.columns)

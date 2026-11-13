@@ -154,7 +154,7 @@ def build_animation_topology(env: Any) -> AnimationTopology:
         if coupled:
             edges.append((int(connections[feeder_index]), offset))
         global_agents = (
-            np.asarray(network.agent_indices[feeder_index])
+            np.asarray(network.meter_indices[feeder_index])
             if coupled
             else np.arange(len(env.agents))
         )

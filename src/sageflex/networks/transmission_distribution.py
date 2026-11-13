@@ -13,7 +13,7 @@ import numpy as np
 from sageflex.networks.api import (
     NetworkNumericBounds,
     NetworkNumericPrecision,
-    NetworkStep,
+    PowerFlowResult,
     SolverStatus,
 )
 
@@ -22,15 +22,11 @@ from sageflex.networks.distribution import (
     DistributionMeasurements,
     _SUCCESSFUL_COMPONENT_ABS_LIMIT,
 )
-from sageflex.networks.transmission import TransmissionNetwork
-from sageflex.networks.feeder_config import DistributionFeeder
+from sageflex.networks.transmission import TransmissionNetwork, TransmissionMeasurements
 from sageflex.networks.profiles import (
-    DISTRIBUTION_DEMAND_GROUP,
-    TRANSMISSION_DEMAND_GROUP,
     combine_distribution_requirements,
     transmission_profile_requirement_from_indices,
 )
-from sageflex.envs.types import ProfileValues
 
 
 _COUPLED_NUMERIC_PRECISION = NetworkNumericPrecision(
@@ -40,16 +36,6 @@ _COUPLED_NUMERIC_PRECISION = NetworkNumericPrecision(
     boundary_output_dtype="float32",
     requires_jax_x64=True,
 )
-
-
-@struct.dataclass
-class TransmissionMeasurements:
-    """Physical transmission outputs from the adaptive NR solve."""
-
-    bus_voltage_pu: chex.Array  # float32 (N_bus,)
-    bus_angle_rad: chex.Array  # float32 (N_bus,)
-    line_flow_MVA: chex.Array  # float32 (N_line,)
-    line_current_A: chex.Array | None = None  # float32 (N_line, 2); requires base kV
 
 
 @struct.dataclass
@@ -85,7 +71,7 @@ class TransmissionDistributionNetwork:
     feeder_groups: tuple[tuple[int, ...], ...] = struct.field(
         pytree_node=False, default=()
     )
-    agent_indices: tuple = ()  # exact local-to-global meter indices per feeder
+    meter_indices: tuple = ()  # exact local-to-global meter indices per feeder
     demand_indices: tuple = ()  # slices of the shared distribution profile group
 
     @property
@@ -106,153 +92,71 @@ class TransmissionDistributionNetwork:
     def create(
         cls,
         *,
-        distribution_kwargs: dict,
-        transmission_case: str,
-        transmission_connection_bus: int,
-        transmission_max_iterations: int,
-        transmission_power_scale: float | None,
-        transmission_v_min: float,
-        transmission_v_max: float,
-        transmission_line_mva_limit: float | None,
-        transmission_tolerance: float,
-        transmission_linear_solver: str = "native_gmres",
-        distribution_feeders: tuple[DistributionFeeder, ...] | None = None,
-        agent_names: tuple[str, ...] = (),
-        transmission_line_constraint: str = "mva",
-        transmission_line_current_limits_A: tuple | None = None,
+        distributions: tuple[DistributionNetwork, ...],
+        transmission: TransmissionNetwork,
+        meter_indices: tuple | None = None,
+        feeder_names: tuple[str, ...] | None = None,
+        transmission_max_iterations: int = 100,
+        transmission_tolerance: float = 1.0e-5,
     ) -> "TransmissionDistributionNetwork":
-        transmission_connection_bus = int(transmission_connection_bus)
-        transmission_max_iterations = int(transmission_max_iterations)
-        transmission_tolerance = float(np.float32(float(transmission_tolerance)))
-        if transmission_power_scale is not None:
-            transmission_power_scale = float(
-                np.float32(float(transmission_power_scale))
+        """Compose physical networks without agents, episodes, or datasets.
+
+        Transmission connections must be configured as PV feeder ports.
+        Meter indices gather each feeder's ports from the global P/Q vectors.
+        The default assigns consecutive ports in feeder order.
+        """
+        named_feeders = feeder_names is not None
+        if feeder_names is None:
+            feeder_names = (
+                ("distribution",)
+                if len(distributions) == 1
+                else tuple(f"feeder_{i}" for i in range(len(distributions)))
             )
-        transmission_v_min, transmission_v_max = (
-            float(np.float32(float(transmission_v_min))),
-            float(np.float32(float(transmission_v_max))),
-        )
-        if transmission_line_mva_limit is not None:
-            transmission_line_mva_limit = float(
-                np.float32(float(transmission_line_mva_limit))
-            )
-        legacy_single = distribution_feeders is None
-        if legacy_single:
-            distribution_feeders = (
-                DistributionFeeder(
-                    name="distribution",
-                    agents=agent_names,
-                    transmission_bus=transmission_connection_bus,
-                    network_name=distribution_kwargs["network_name"],
-                    power_scale=transmission_power_scale,
-                ),
-            )
-        else:
-            names = [feeder.name for feeder in distribution_feeders]
-            assigned = [
-                agent for feeder in distribution_feeders for agent in feeder.agents
-            ]
-            if (
-                not names
-                or any(not name.strip() for name in names)
-                or len(set(names)) != len(names)
-            ):
-                raise ValueError(
-                    "distribution_feeders must have non-empty, distinct names."
+        if meter_indices is None:
+            meter_indices = []
+            meter_offset = 0
+            for distribution in distributions:
+                count = len(distribution.meter_to_bus)
+                meter_indices.append(
+                    jnp.arange(meter_offset, meter_offset + count, dtype=jnp.int32)
                 )
-            if sorted(assigned) != sorted(agent_names) or any(
-                not feeder.agents for feeder in distribution_feeders
-            ):
-                raise ValueError(
-                    "distribution_feeders must assign each configured agent exactly once."
-                )
-        distributions, agent_indices, demand_indices, baselines = [], [], [], []
-        group_members, solver_models = {}, {}
+                meter_offset += count
+            meter_indices = tuple(meter_indices)
+        group_members = {}
+        demand_indices = []
         demand_offset = 0
-        feeder_seed = distribution_kwargs["seed"]
-        for index, definition in enumerate(distribution_feeders):
-            indices = (
-                tuple(range(distribution_kwargs["num_meters"]))
-                if legacy_single
-                else tuple(agent_names.index(name) for name in definition.agents)
+        for index, distribution in enumerate(distributions):
+            # Only stack identical static metadata and exact leaf layouts.
+            # Supplied solver objects are never replaced by a case-name match.
+            layout = tuple(
+                (np.shape(leaf), jnp.result_type(leaf))
+                for leaf in jax.tree.leaves(distribution)
             )
-            kwargs = {
-                **distribution_kwargs,
-                "network_name": definition.network_name,
-                "num_meters": len(indices),
-                "seed": feeder_seed,
-                "meter_to_bus": [
-                    distribution_kwargs["meter_to_bus"][i] for i in indices
-                ],
-            }
-            distribution = DistributionNetwork.create(**kwargs)
-            # Validate the original seed unchanged; wrap only derived seeds
-            # so a valid uint32 seed also works with multiple feeders.
-            feeder_seed = (int(feeder_seed) + 1) % (2**32)
-            # Equal topologies share static solver geometry, never agent state.
-            # This makes their pytrees compatible with an exact-size vmap.
-            model = solver_models.setdefault(
-                definition.network_name, distribution.feeder.pf_model
-            )
-            distribution = distribution.replace(
-                feeder=distribution.feeder.replace(pf_model=model)
-            )
-            distributions.append(distribution)
-            agent_indices.append(jnp.asarray(indices, dtype=jnp.int32))
-            fixed_count = int(distribution.feeder.fixed_demand_indices.shape[0])
+            key = (jax.tree.structure(distribution), layout)
+            group_members.setdefault(key, []).append(index)
+            count = len(distribution.feeder.fixed_demand_indices)
             demand_indices.append(
-                jnp.arange(demand_offset, demand_offset + fixed_count, dtype=jnp.int32)
+                jnp.arange(demand_offset, demand_offset + count, dtype=jnp.int32)
             )
-            demand_offset += fixed_count
-            group_members.setdefault(
-                (definition.network_name, len(indices)), []
-            ).append(index)
-            zero_power = jnp.zeros((len(indices),), dtype=jnp.float32)
-            baseline = distribution.step(
-                distribution.initial_state(), zero_power, zero_power
-            )
-            baselines.append(float(baseline.substation_p_kW) / 1000.0)
-        # With no explicit transmission scale, this scaled feeder baseline
-        # calibrates the coupling gain used by the transmission core.
-        transmission = TransmissionNetwork.create(
-            case_name=transmission_case,
-            connection_bus=(
-                transmission_connection_bus
-                if legacy_single
-                else tuple(feeder.transmission_bus for feeder in distribution_feeders)
-            ),
-            distribution_base_p_mw=tuple(baselines),
-            distribution_power_scale=tuple(
-                feeder.power_scale for feeder in distribution_feeders
-            ),
-            v_min=transmission_v_min,
-            v_max=transmission_v_max,
-            line_mva_limit=transmission_line_mva_limit,
-            transmission_linear_solver=transmission_linear_solver,
-            line_constraint=transmission_line_constraint,
-            line_current_limits_A=transmission_line_current_limits_A,
-        )
+            demand_offset += count
         distribution_requirement = distributions[0].profile_requirements[0]
-        if not legacy_single:
+        if named_feeders or len(distributions) > 1:
             distribution_requirement = combine_distribution_requirements(
-                tuple(
-                    distribution.profile_requirements[0]
-                    for distribution in distributions
-                ),
-                tuple(feeder.name for feeder in distribution_feeders),
+                tuple(network.profile_requirements[0] for network in distributions),
+                feeder_names,
             )
         transmission_requirement = transmission_profile_requirement_from_indices(
             tuple(int(index) for index in np.asarray(transmission.fixed_demand_indices))
         )
         return cls(
-            distributions=tuple(distributions),
-            agent_indices=tuple(agent_indices),
-            demand_indices=tuple(demand_indices),
-            feeder_names=tuple(feeder.name for feeder in distribution_feeders),
-            feeder_groups=tuple(tuple(indices) for indices in group_members.values()),
+            distributions=distributions,
             transmission=transmission,
-            transmission_max_iterations=transmission_max_iterations,
-            transmission_tolerance=transmission_tolerance,
+            meter_indices=meter_indices,
+            demand_indices=tuple(demand_indices),
+            feeder_names=feeder_names,
+            feeder_groups=tuple(tuple(indices) for indices in group_members.values()),
+            transmission_max_iterations=int(transmission_max_iterations),
+            transmission_tolerance=float(np.float32(transmission_tolerance)),
             profile_requirements=tuple(
                 requirement
                 for requirement in (distribution_requirement, transmission_requirement)
@@ -260,21 +164,22 @@ class TransmissionDistributionNetwork:
             ),
         )
 
-    def initial_state(self) -> TransmissionDistributionState:
+    def initial_solver_state(self) -> TransmissionDistributionState:
         return TransmissionDistributionState(
             distribution=tuple(
-                distribution.initial_state() for distribution in self.distributions
+                distribution.initial_solver_state()
+                for distribution in self.distributions
             ),
-            transmission=self.transmission.initial_state(),
+            transmission=self.transmission.initial_solver_state(),
         )
 
     @property
     def meter_to_bus(self) -> chex.Array:
-        num_agents = sum(len(indices) for indices in self.agent_indices)
+        num_agents = sum(len(indices) for indices in self.meter_indices)
         mapping = jnp.zeros((num_agents,), dtype=jnp.int32)
         phase_offset = 0
         for distribution, indices in zip(
-            self.distributions, self.agent_indices, strict=True
+            self.distributions, self.meter_indices, strict=True
         ):
             mapping = mapping.at[indices].set(distribution.meter_to_bus + phase_offset)
             phase_offset += distribution.feeder.base_sl.shape[0]
@@ -306,40 +211,46 @@ class TransmissionDistributionNetwork:
             line_flow_abs_MVA=_SUCCESSFUL_COMPONENT_ABS_LIMIT,
         )
 
-    def step(
+    @jax.jit
+    def solve_pf(
         self,
-        state: TransmissionDistributionState,
-        p_kW: chex.Array,
-        q_kVAr: chex.Array,
-        profile_values: ProfileValues | None = None,
-    ) -> NetworkStep:
+        p_kW: chex.Array | None = None,
+        q_kVAr: chex.Array | None = None,
+        *,
+        solver_state: TransmissionDistributionState | None = None,
+        fixed_demand_scale: chex.Array | None = None,
+        transmission_demand_scale: chex.Array | None = None,
+    ) -> PowerFlowResult:
+        """Solve feeders in exact-size batches, then their transmission network.
 
+        Meter powers are float32 (num_meters,), in kW/kVAr, import positive.
+        Defaults use zero meter powers and unit fixed-load multipliers.
+        Distribution multipliers concatenate feeder fixed-demand rows;
+        transmission multipliers follow transmission.fixed_demand_indices.
+        Reuse solver_state to retain transmission cuDSS factors, not voltages.
+        Coupling is active-P-only at fixed-voltage PV buses, without feedback.
+        """
+        if solver_state is None:
+            solver_state = self.initial_solver_state()
+        if p_kW is None:
+            p_kW = jnp.zeros(self.meter_to_bus.shape, dtype=jnp.float32)
+        if q_kVAr is None:
+            q_kVAr = jnp.zeros(self.meter_to_bus.shape, dtype=jnp.float32)
         demand_count = sum(len(indices) for indices in self.demand_indices)
         distribution_demand = (
             jnp.ones((demand_count,), dtype=jnp.float32)
-            if profile_values is None
-            else profile_values[DISTRIBUTION_DEMAND_GROUP]["demand"]
+            if fixed_demand_scale is None
+            else fixed_demand_scale
         )
-        if (
-            distribution_demand.shape != (demand_count,)
-            or distribution_demand.dtype != jnp.float32
-        ):
-            raise ValueError(
-                f"distribution_demand.demand must be float32 with shape {(demand_count,)}."
-            )
         feeder_steps = [None] * len(self.distributions)
         for group in self.feeder_groups:
             if len(group) == 1:
                 index = group[0]
-                feeder_steps[index] = self.distributions[index].step(
-                    state.distribution[index],
-                    p_kW[self.agent_indices[index]],
-                    q_kVAr[self.agent_indices[index]],
-                    {
-                        DISTRIBUTION_DEMAND_GROUP: {
-                            "demand": distribution_demand[self.demand_indices[index]]
-                        }
-                    },
+                feeder_steps[index] = self.distributions[index].solve_pf(
+                    p_kW[self.meter_indices[index]],
+                    q_kVAr[self.meter_indices[index]],
+                    solver_state=solver_state.distribution[index],
+                    fixed_demand_scale=distribution_demand[self.demand_indices[index]],
                 )
                 continue
             stacked_networks = jax.tree.map(
@@ -348,19 +259,19 @@ class TransmissionDistributionNetwork:
             )
             stacked_states = jax.tree.map(
                 lambda *arrays: jnp.stack(arrays),
-                *(state.distribution[i] for i in group),
+                *(solver_state.distribution[i] for i in group),
             )
 
-            def solve_feeder(network, inner_state, p, q, demand):
-                return network.step(
-                    inner_state, p, q, {DISTRIBUTION_DEMAND_GROUP: {"demand": demand}}
+            def solve_feeder(network, inner_guess, p, q, demand):
+                return network.solve_pf(
+                    p, q, solver_state=inner_guess, fixed_demand_scale=demand
                 )
 
             batched_steps = jax.vmap(solve_feeder)(
                 stacked_networks,
                 stacked_states,
-                jnp.stack([p_kW[self.agent_indices[i]] for i in group]),
-                jnp.stack([q_kVAr[self.agent_indices[i]] for i in group]),
+                jnp.stack([p_kW[self.meter_indices[i]] for i in group]),
+                jnp.stack([q_kVAr[self.meter_indices[i]] for i in group]),
                 jnp.stack([distribution_demand[self.demand_indices[i]] for i in group]),
             )
             for position, index in enumerate(group):
@@ -378,7 +289,7 @@ class TransmissionDistributionNetwork:
             iterations=jnp.max(feeder_status.iterations),
         )
         meter_voltage = jnp.zeros_like(p_kW)
-        for indices, step in zip(self.agent_indices, feeder_steps, strict=True):
+        for indices, step in zip(self.meter_indices, feeder_steps, strict=True):
             meter_voltage = meter_voltage.at[indices].set(
                 step.measurements.meter_voltage_pu
             )
@@ -391,41 +302,29 @@ class TransmissionDistributionNetwork:
             ),
             meter_voltage_pu=meter_voltage,
         )
-        expected_shape = (int(self.transmission.fixed_demand_indices.shape[0]),)
-        transmission_demand = (
-            jnp.ones(expected_shape, dtype=jnp.float32)
-            # No transmission profile group exists when every load is replaced.
-            if profile_values is None or expected_shape[0] == 0
-            else profile_values[TRANSMISSION_DEMAND_GROUP]["demand"]
+        transmission = self.transmission
+        p_inj, q_inj = transmission.specified_power(transmission_demand_scale)
+        feeder_p_mw = jnp.asarray(feeder_p, dtype=jnp.float64) / 1000.0
+        feeder_p_mw *= jnp.asarray(transmission.distribution_power_scale)
+        connection_indices = jnp.atleast_1d(
+            jnp.asarray(transmission.connection_bus_index)
         )
-        if (
-            getattr(transmission_demand, "dtype", None) != jnp.float32
-            or getattr(transmission_demand, "shape", None) != expected_shape
-        ):
-            raise ValueError(
-                f"{TRANSMISSION_DEMAND_GROUP}.demand must be float32 with "
-                f"shape {expected_shape}."
-            )
-        transmission_result = self.transmission.step(
-            distribution_slack_p_kW=feeder_p,
-            fixed_demand_scale=transmission_demand,
-            solver_state=state.transmission,
+        p_inj = p_inj.at[connection_indices].add(
+            (jnp.asarray(transmission.fixed_load_mw) - feeder_p_mw)
+            / transmission.base_mva
+        )
+        transmission_result = transmission.solve_pf(
+            p_inj,
+            q_inj,
+            solver_state=solver_state.transmission,
             max_iterations=self.transmission_max_iterations,
             convergence_tolerance=self.transmission_tolerance,
         )
-        transmission = TransmissionMeasurements(
-            bus_voltage_pu=transmission_result.bus_voltage_pu,
-            bus_angle_rad=transmission_result.bus_angle_rad,
-            line_flow_MVA=transmission_result.line_flow_MVA,
-            line_current_A=transmission_result.line_current_A,
-        )
-        transmission_residual = transmission_result.residual
-        transmission_finite = jnp.all(
+        transmission = transmission_result.measurements
+        transmission_residual = transmission_result.status.residual
+        transmission_domain_valid = jnp.all(
             jnp.stack(
                 (
-                    jnp.all(jnp.isfinite(transmission.bus_voltage_pu)),
-                    jnp.all(jnp.isfinite(transmission.bus_angle_rad)),
-                    jnp.all(jnp.isfinite(transmission.line_flow_MVA)),
                     jnp.all(
                         jnp.abs(transmission.bus_voltage_pu)
                         <= _SUCCESSFUL_COMPONENT_ABS_LIMIT
@@ -438,37 +337,28 @@ class TransmissionDistributionNetwork:
                         jnp.abs(transmission.line_flow_MVA)
                         <= _SUCCESSFUL_COMPONENT_ABS_LIMIT
                     ),
-                    jnp.isfinite(transmission_residual),
                 )
             )
         )
-        transmission_converged = jnp.logical_and(
-            transmission_finite,
-            transmission_residual <= self.transmission_tolerance,
-        )
-        if transmission.line_current_A is not None:
-            transmission_converged &= jnp.all(jnp.isfinite(transmission.line_current_A))
-        transmission_status = SolverStatus(
-            converged=transmission_converged,
-            residual=transmission_residual,
-            iterations=transmission_result.iterations,
+        transmission_status = transmission_result.status.replace(
+            converged=transmission_result.status.converged & transmission_domain_valid,
         )
         status = SolverStatus(
             converged=jnp.logical_and(
                 distribution_status.converged,
-                transmission_converged,
+                transmission_status.converged,
             ),
             residual=jnp.maximum(
                 distribution_status.residual,
                 transmission_residual,
             ).astype(jnp.float32),
             iterations=(
-                distribution_status.iterations + transmission_result.iterations
+                distribution_status.iterations + transmission_result.status.iterations
             ),
         )
-        return NetworkStep(
-            state=state.replace(
-                distribution=tuple(step.state for step in feeder_steps),
+        return PowerFlowResult(
+            solver_state=solver_state.replace(
+                distribution=tuple(step.solver_state for step in feeder_steps),
                 transmission=transmission_result.solver_state,
             ),
             substation_p_kW=jnp.sum(feeder_p),

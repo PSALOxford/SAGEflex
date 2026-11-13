@@ -23,12 +23,10 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
         v_min=0.90,
         v_max=1.10,
         i_limit=300.0,
-        episode_length=1,
         feeder_base_load_scale=0.2,
         meter_to_bus=[None],
         distribution_derivative="implicit",
     )
-    network_state = network.initial_state()
 
     def network_outputs(
         network: DistributionNetwork,
@@ -36,8 +34,7 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
     ):
         active_power = jnp.reshape(active_power_kW, (1,)).astype(jnp.float32)
         reactive_power = jnp.float32(0.2) * active_power
-        network_step = network.step(
-            network_state,
+        network_step = network.solve_pf(
             active_power,
             reactive_power,
         )
@@ -130,7 +127,6 @@ def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
         "v_min": 0.90,
         "v_max": 1.10,
         "i_limit": 300.0,
-        "episode_length": 1,
         "feeder_base_load_scale": 0.2,
         "meter_to_bus": [None],
         "distribution_derivative": "implicit",
@@ -141,12 +137,10 @@ def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
         distribution_power_flow="implicit_zbus",
         distribution_linear_solver="native_gmres",
     )
-    state = explicit_network.initial_state()
 
     def objective(network, active_power_kW):
         active_power = jnp.reshape(active_power_kW, (1,)).astype(jnp.float32)
-        network_step = network.step(
-            state,
+        network_step = network.solve_pf(
             active_power,
             jnp.float32(0.2) * active_power,
         )

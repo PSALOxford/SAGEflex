@@ -1145,7 +1145,7 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
     meter_q_kVAr = env.mapping.sum_device_values_to_agents(
         env.device_q_over_p * device_power_kW
     )
-    result = env.network.step(state.network_state, meter_p_kW, meter_q_kVAr)
+    result = env.network.solve_pf(meter_p_kW, meter_q_kVAr)
     metrics = env.aggregate_agent_metrics(state, device_step.buffers)
     output = env.constraints(state, actions, device_step, metrics, result, state)
     network = env.network.feeder
@@ -1155,7 +1155,7 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
         + jnp.max(jax.nn.relu(voltage - network.v_max))
     ).astype(jnp.float32)
     legacy_normalised = (
-        legacy_raw / ((network.v_max - network.v_min) / 2 * network.episode_length)
+        legacy_raw / ((network.v_max - network.v_min) / 2 * env.episode_length)
     ).astype(jnp.float32)
     np.testing.assert_allclose(output.raw_global_violations["voltage_pu"], legacy_raw)
     np.testing.assert_allclose(
