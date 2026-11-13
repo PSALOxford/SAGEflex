@@ -27,6 +27,8 @@ from an untrusted issue, run directory, archive, or repository.
 4. Define agents and their ordered devices in `agent_configs`.
 5. Map agent-, device-, and network-owned profiles in `profile_assignments`.
 6. Set `num_parallel_envs`, rollout/update budget, and selection protocol.
+7. Set `hidden_dims`, for example `(128, 64, 32)`. Use `actor_hidden_dims` and
+   `critic_hidden_dims` for separate actor/critic structures when present.
 
 `constraint_mode` is derived from the algorithm and must not be chosen in a
 normal config.

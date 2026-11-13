@@ -21,6 +21,7 @@ dual_learning_rates = {
 }
 
 config = dict(
+    hidden_dims=(16, 16),
     data_path="trans_distnet",
     algorithm=PRDL_MAPPO,
     critic_input_mode="global_state_plus_local",

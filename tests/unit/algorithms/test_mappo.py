@@ -58,7 +58,7 @@ def test_mappo_builds_the_two_documented_critic_inputs() -> None:
 
 
 def test_mappo_actor_uses_only_local_observation() -> None:
-    network = MAPPOPolicy(action_dim=1, hidden_dim=4)
+    network = MAPPOPolicy(action_dim=1, hidden_dims=(4, 4))
     actor_obs = jnp.asarray([1.0, 2.0], dtype=jnp.float32)
     critic_obs = jnp.arange(5, dtype=jnp.float32)
     params = network.init(jax.random.PRNGKey(0), actor_obs, critic_obs)

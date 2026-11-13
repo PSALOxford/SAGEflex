@@ -16,7 +16,7 @@ def get_activation(name: str):
 
 
 class IndependentGaussianPolicy(nn.Module):
-    """One-hidden-layer diagonal-Gaussian policy used by GradMA and GradMAP.
+    """Diagonal-Gaussian policy used by GradMA and GradMAP.
 
     Observations have shape ``(..., observation_dim)``. Returns action means
     ``(..., action_dim)`` and state-independent log standard deviations
@@ -24,18 +24,20 @@ class IndependentGaussianPolicy(nn.Module):
     """
 
     action_dim: int
-    hidden_dim: int = 16
+    hidden_dims: tuple[int, ...]
     activation: str = "tanh"
     initial_log_std: float = -2.0
 
     @nn.compact
     def __call__(self, observation: jax.Array) -> tuple[jax.Array, jax.Array]:
-        hidden = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(observation)
-        hidden = get_activation(self.activation)(hidden)
+        hidden = observation
+        for width in self.hidden_dims:
+            hidden = nn.Dense(
+                width,
+                kernel_init=orthogonal(jnp.sqrt(2.0)),
+                bias_init=constant(0.0),
+            )(hidden)
+            hidden = get_activation(self.activation)(hidden)
         action_mean = nn.Dense(
             self.action_dim,
             kernel_init=orthogonal(0.01),

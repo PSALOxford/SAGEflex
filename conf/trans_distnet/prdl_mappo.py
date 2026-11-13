@@ -21,6 +21,7 @@ dual_learning_rates = {
 }
 
 config = dict(
+    hidden_dims=(16, 16),
     # Required subpath below repository data/. One verified package may be
     # reused by compatible transmission-distribution experiments.
     data_path="trans_distnet",

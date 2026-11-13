@@ -46,6 +46,56 @@ No algorithm is a formal safety mechanism. A learned multiplier or a low
 sample violation rate is empirical evidence under the recorded test protocol,
 not a hard guarantee.
 
+## Neural-network layers
+
+Every built-in algorithm requires `hidden_dims`, a tuple of hidden-layer widths:
+
+```python
+hidden_dims=(128, 64, 32),  # three hidden layers, in input-to-output order
+```
+
+IPPO, MAPPO, and the downloadable MADDPG example accept separate overrides:
+
+```python
+hidden_dims=(128, 64, 32),
+actor_hidden_dims=(64, 32),
+critic_hidden_dims=(256, 128, 64),
+```
+
+An override set to `None` uses `hidden_dims`. An empty tuple `()` omits hidden
+layers. Output dimensions still come from the action space or value function;
+do not include the output layer in these tuples.
+
+GradMA and GradMAP have only an actor: `hidden_dims` sets its layers, with an
+optional `actor_hidden_dims` override. QMIX uses `hidden_dims` for each agent's
+Q-network; its mixer dimensions remain separate. Primal-dual variants use the
+same architecture settings as their fixed-penalty counterparts.
+
+These are build-time choices shared across execution groups, not per-agent
+architectures or parameter-sharing labels. Saved policies record the widths
+needed for inference; resume reconstructs the learner from its saved config.
+The old scalar `hidden_dim` option is removed, with no compatibility fallback.
+
+## Heterogeneous agents and parameter sharing
+
+IPPO, MAPPO, and QMIX accept `agent_parameter_groups: dict[str, str]`, default
+`{}`. Omitted agents retain independent parameters. Agents with the same
+explicit label share a parameter set within a compatible execution group.
+This field is static and belongs in the Python experiment config.
+
+Execution groups retain exact observation/action shapes, dtypes, and action
+cardinalities. They do not depend on device type and do not pad all agents to
+one size. Each learner uses its configured actor/critic or Q-network
+architecture across groups; this is not arbitrary per-agent architecture
+selection. Compatible execution does not imply scientifically appropriate
+parameter sharing: feature positions and action meanings also matter.
+
+In IPPO, a label shares the full actor–critic parameter set. GradMA and GradMAP
+currently use independent parameters only. Profile assignment such as
+`profile_assignments` with `shared` data is separate from neural parameter
+sharing. See {doc}`../tutorials/12_heterogeneous_agents` for a complete example
+with actual shapes, stored parameters, training, and evaluation.
+
 ## MAPPO critic inputs
 
 `critic_input_mode="joint_obs_plus_local"` uses

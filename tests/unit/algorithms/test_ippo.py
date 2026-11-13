@@ -470,7 +470,7 @@ def test_empty_minibatch_preserves_adam_momentum_and_parameters() -> None:
 
 def test_ippo_continuous_policy_and_sampling_stay_float32_with_x64_enabled() -> None:
     with jax.enable_x64(True):
-        policy = IPPOPolicy(action_dim=2, hidden_dim=4)
+        policy = IPPOPolicy(action_dim=2, hidden_dims=(4, 4))
         variables = policy.init(
             jax.random.PRNGKey(10),
             jnp.ones((3,), dtype=jnp.float32),
@@ -510,7 +510,7 @@ def test_ippo_discrete_sampling_stays_int32_with_x64_enabled() -> None:
 
 def test_ippo_policy_builds_for_grouped_hems_env(verified_profile_data: Path):
     provider = _provider(verified_profile_data)
-    config = TrainingConfig(
+    config = TrainingConfig(hidden_dims=(16, 16),
         algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
@@ -586,7 +586,7 @@ def test_ippo_exact_shape_groups_support_explicit_parameter_sharing(
         episode_length=96,
         num_parallel_envs=1,
     )
-    config = TrainingConfig(
+    config = TrainingConfig(hidden_dims=(16, 16),
         algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
@@ -667,6 +667,7 @@ def test_ppo_inference_preserves_unsquashed_mean_commands(
     """Evaluation must not change commands seen by action-dependent hooks."""
     provider = _provider(verified_profile_data)
     config = definition.config_class(
+        hidden_dims=(16, 16),
         algorithm=definition,
         environment=HEMS,
         action_type="continuous",
@@ -743,7 +744,7 @@ def test_ippo_inference_policy_accepts_batched_time_steps(
         episode_length=96,
         num_parallel_envs=1,
     )
-    config = TrainingConfig(
+    config = TrainingConfig(hidden_dims=(16, 16),
         algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
@@ -794,7 +795,7 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact(
     verified_profile_data: Path,
 ) -> None:
     provider = _provider(verified_profile_data)
-    config = TrainingConfig(
+    config = TrainingConfig(hidden_dims=(16, 16),
         algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
@@ -830,8 +831,6 @@ def test_ippo_rejects_unknown_activation_in_config_and_artifact(
 @pytest.mark.parametrize(
     "field, value, expected_error",
     (
-        ("hidden_dim", True, "hidden_dim"),
-        ("hidden_dim", 0, "hidden_dim"),
         ("initial_log_std", np.nan, "initial_log_std"),
         ("initial_log_std", 1.0 + 2.0j, "initial_log_std"),
     ),
@@ -843,7 +842,7 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
     verified_profile_data: Path,
 ) -> None:
     provider = _provider(verified_profile_data)
-    config = TrainingConfig(
+    config = TrainingConfig(hidden_dims=(16, 16),
         algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
@@ -869,8 +868,6 @@ def test_ippo_rejects_invalid_policy_hyperparameters(
 @pytest.mark.parametrize(
     "field, value",
     (
-        ("hidden_dim", True),
-        ("hidden_dim", 0),
         ("initial_log_std", np.nan),
         ("initial_log_std", 1.0 + 2.0j),
     ),
@@ -881,7 +878,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
     verified_profile_data: Path,
 ) -> None:
     provider = _provider(verified_profile_data)
-    config = TrainingConfig(
+    config = TrainingConfig(hidden_dims=(16, 16),
         algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
@@ -914,7 +911,7 @@ def test_ippo_artifact_rejects_invalid_policy_hyperparameters(
 
 def test_ippo_learner_runs_multiple_updates(verified_profile_data: Path):
     provider = _provider(verified_profile_data)
-    config = TrainingConfig(
+    config = TrainingConfig(hidden_dims=(16, 16),
         algorithm=IPPO,
         environment=HEMS,
         network_name="hems",
@@ -978,7 +975,7 @@ def test_ippo_compact_batch_is_dynamic_across_jit_calls(
     verified_profile_data: Path,
 ):
     provider = _provider(verified_profile_data)
-    config = TrainingConfig(
+    config = TrainingConfig(hidden_dims=(16, 16),
         algorithm=IPPO,
         environment=HEMS,
         network_name="hems",

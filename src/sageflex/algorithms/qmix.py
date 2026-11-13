@@ -95,7 +95,8 @@ class _QMixConfig(BaseTrainingConfig):
     steps_per_environment_per_update: int = 96
     gamma: float = 0.9999
     """Bellman-target discount factor."""
-    hidden_dim: int = 64
+    hidden_dims: tuple[int, ...] = field(kw_only=True)
+    """Ordered agent Q-network hidden widths; does not change the mixer."""
     mixer_embedding_dim: int = 32
     mixer_hypernet_hidden_dim: int = 64
     agent_parameter_groups: dict[str, str] = field(default_factory=dict)
@@ -138,7 +139,7 @@ class PrimalDualTrainingConfig(_QMixConfig):
 class QMixPolicyConfig:
     """Architecture and explicit sharing needed for inference."""
 
-    hidden_dim: int
+    hidden_dims: tuple[int, ...]
     evaluation_epsilon: float
     parameter_group_labels: tuple[str | None, ...]
 
@@ -155,23 +156,19 @@ class AgentQNetwork(nn.Module):
     """One decentralized local action-value network."""
 
     num_joint_actions: int
-    hidden_dim: int
+    hidden_dims: tuple[int, ...]
 
     @nn.compact
     def __call__(self, observation: jax.Array) -> jax.Array:
         features = _bounded_features(observation)
-        hidden = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(features)
-        hidden = nn.relu(hidden)
-        hidden = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(hidden)
-        hidden = nn.relu(hidden)
+        hidden = features
+        for width in self.hidden_dims:
+            hidden = nn.Dense(
+                width,
+                kernel_init=orthogonal(jnp.sqrt(2.0)),
+                bias_init=constant(0.0),
+            )(hidden)
+            hidden = nn.relu(hidden)
         return nn.Dense(
             self.num_joint_actions,
             kernel_init=orthogonal(0.01),
@@ -182,13 +179,13 @@ class AgentQNetwork(nn.Module):
 class HyperNetwork(nn.Module):
     """Generate one state-conditioned mixer weight tensor."""
 
-    hidden_dim: int
+    hidden_width: int
     output_dim: int
 
     @nn.compact
     def __call__(self, global_observation: jax.Array) -> jax.Array:
         hidden = nn.Dense(
-            self.hidden_dim,
+            self.hidden_width,
             kernel_init=orthogonal(1.0),
             bias_init=constant(0.0),
         )(global_observation)
@@ -277,12 +274,12 @@ def _decode_joint_action(
 
 
 def _build_agent_network(
-    hidden_dim: int,
+    hidden_dims: tuple[int, ...],
     group: ExecutionGroup,
 ) -> AgentQNetwork:
     return AgentQNetwork(
         num_joint_actions=_joint_action_count(group.action_cardinalities),
-        hidden_dim=hidden_dim,
+        hidden_dims=hidden_dims,
     )
 
 
@@ -589,7 +586,7 @@ class QMixLearner:
                 )
 
         self.agent_networks = tuple(
-            _build_agent_network(config.hidden_dim, group)
+            _build_agent_network(config.hidden_dims, group)
             for group in self.execution_groups
         )
         self.mixer = QMixer(
@@ -641,7 +638,6 @@ class QMixLearner:
     def _validate_config(self) -> None:
         config = self.config
         for name in (
-            "hidden_dim",
             "mixer_embedding_dim",
             "mixer_hypernet_hidden_dim",
             "max_joint_actions",
@@ -1244,7 +1240,7 @@ class QMixLearner:
             algorithm=self.algorithm_name,
             parameter_bytes=serialization.to_bytes(learner_state.params["agents"]),
             policy_config=QMixPolicyConfig(
-                hidden_dim=self.config.hidden_dim,
+                hidden_dims=self.config.hidden_dims,
                 evaluation_epsilon=float(self.config.evaluation_epsilon),
                 parameter_group_labels=self.parameter_group_labels,
             ),
@@ -1381,8 +1377,9 @@ def _decode_policy_config(
     if not isinstance(labels, (list, tuple)):
         raise TypeError("QMIX policy config parameter_group_labels must be a sequence.")
     decoded["parameter_group_labels"] = tuple(labels)
+    if decoded.get("hidden_dims") is not None:
+        decoded["hidden_dims"] = tuple(decoded["hidden_dims"])
     config = QMixPolicyConfig(**decoded)
-    _validate_positive_int(config.hidden_dim, "hidden_dim")
     _validate_probability(config.evaluation_epsilon, "evaluation_epsilon")
     for label in config.parameter_group_labels:
         if label is not None and (not isinstance(label, str) or not label):
@@ -1410,7 +1407,9 @@ def _load_policy_for_algorithm(
         artifact.policy_config.parameter_group_labels,
     )
     networks = tuple(
-        _build_agent_network(artifact.policy_config.hidden_dim, group)
+        _build_agent_network(
+            artifact.policy_config.hidden_dims, group,
+        )
         for group in groups
     )
     keys = jax.random.split(jax.random.PRNGKey(0), len(groups))

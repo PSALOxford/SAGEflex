@@ -26,7 +26,7 @@ config = {
     "entropy_coefficient": 0.005,
     "value_loss_coefficient": 0.25,
     "initial_log_std": 0.0,
-    "hidden_dim": 16,
+    "hidden_dims": (16, 16),
     "activation": "tanh",
     "anneal_learning_rate": False,
     "agent_parameter_groups": {},

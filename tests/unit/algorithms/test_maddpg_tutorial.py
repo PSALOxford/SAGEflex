@@ -1,6 +1,7 @@
 """The downloadable learner must compose with the public environment contract."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
+import json
 from pathlib import Path
 
 import jax
@@ -39,7 +40,8 @@ def tutorial_learner(request):
         hours=4, dt=1, steps_per_environment_per_update=4, total_updates=2,
         gradient_steps_per_update=1, replay_capacity=16,
         replay_batch_size=getattr(request, "param", 8),
-        hidden_dim=4, n_step=1,
+        hidden_dims=(8, 6, 4), actor_hidden_dims=(7, 5),
+        critic_hidden_dims=(9,), n_step=1,
     )
     provider = _provider_for(
         agents, episode_length=4, num_parallel_envs=2, network_requirements=(),
@@ -49,16 +51,31 @@ def tutorial_learner(request):
     )
     try:
         learner = config.algorithm.build_learner(config, env)
-        yield learner, next(provider), config.replay_batch_size
+        yield learner, next(provider), config
     finally:
         provider.close()
 
 
 def test_maddpg_snapshot_preserves_typed_rng(tutorial_learner):
-    learner, _, _ = tutorial_learner
+    learner, _, config = tutorial_learner
     initial = learner.initialize(jax.random.key(7, impl="rbg"))
     template = learner.initialize(jax.random.PRNGKey(0))
     restored = learner.restore_state(template, learner.serialize_state(initial))
+    policy = learner.build_policy(initial)
+    artifact = learner.export_policy(initial, policy.metadata)
+    policy_type = type(artifact.policy_config)
+    decoded = config.algorithm.decode_policy_config(
+        f"{policy_type.__module__}:{policy_type.__qualname__}",
+        json.loads(json.dumps(asdict(artifact.policy_config))),
+    )
+    loaded = config.algorithm.load_policy(
+        replace(artifact, policy_config=decoded), policy.metadata,
+    )
+    for expected, actual in zip(
+        jax.tree.leaves(initial.actor_params), jax.tree.leaves(loaded.actor_params),
+    ):
+        np.testing.assert_array_equal(actual, expected)
+    assert loaded.hidden_dims == (7, 5)
     assert jax.random.key_impl(restored.rng) == "rbg"
     np.testing.assert_array_equal(
         jax.random.key_data(restored.rng), jax.random.key_data(initial.rng),
@@ -67,7 +84,8 @@ def test_maddpg_snapshot_preserves_typed_rng(tutorial_learner):
 
 @pytest.mark.parametrize("tutorial_learner", [1, 8], indirect=True)
 def test_maddpg_terminal_observation_cannot_poison_replay_learning(tutorial_learner):
-    learner, batch, replay_batch_size = tutorial_learner
+    learner, batch, config = tutorial_learner
+    replay_batch_size = config.replay_batch_size
     state = learner.initialize(jax.random.PRNGKey(7))
     learned_before_empty_batch = False
     saw_learning = False

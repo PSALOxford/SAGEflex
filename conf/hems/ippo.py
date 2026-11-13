@@ -57,7 +57,10 @@ config = dict(
     max_gradient_norm=0.5,
     initial_log_std=0.0,
     activation="tanh",
-    hidden_dim=16,
+    hidden_dims=(16, 16),
+    # Optional actor/critic overrides; None uses hidden_dims.
+    actor_hidden_dims=None,  # e.g. (128, 64, 32)
+    critic_hidden_dims=None,  # e.g. (256, 128)
     anneal_learning_rate=False,
     agent_configs=[
         dict(

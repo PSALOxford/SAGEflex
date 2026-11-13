@@ -20,7 +20,7 @@ config = {
         "gen_ramp": 150.0,
         "voltage": 150.0,
     },
-    "hidden_dim": 16,
+    "hidden_dims": (16,),
     "activation": "tanh",
     "run_name": "prdl_gradma_ieee13_10_agents",
 }

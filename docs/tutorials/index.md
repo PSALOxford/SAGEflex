@@ -18,11 +18,12 @@ and example files.
 | 8 | Compare candidates without test leakage | Tutorial 4 |
 | 9 | Replace the electrical network block | Tutorial 3 |
 | 10 | Download and run a project-local MADDPG algorithm | Tutorial 4 |
-| 11 | Generate, convert, inspect, and verify HEDGE profiles | Tutorial 5 |
+| 11 | Convert HEDGE profiles, train, and inspect held-out dispatch | Tutorial 5 |
+| 12 | Batch heterogeneous agents and configure partial parameter sharing | Tutorial 4 |
 
 New readers should follow 1–3 in order, then choose the row matching their
 research task. The tutorial track assumes a Linux CUDA GPU is available;
-Tutorial 4's retained output uses its full 300-update GPU configuration. The
+Tutorial 4's retained output uses its full 1000-update GPU configuration. The
 separate {doc}`../quickstart` is the cross-platform CPU installation check.
 `SAGEFLEX_TUTORIAL_MODE=ci` shortens expensive examples for automated CPU
 execution and proves only that a code path runs—not that a policy converged.
@@ -42,4 +43,5 @@ execution and proves only that a code path runs—not that a policy converged.
 09_custom_network_block
 10_custom_algorithm
 11_hedge_profile_generation
+12_heterogeneous_agents
 ```

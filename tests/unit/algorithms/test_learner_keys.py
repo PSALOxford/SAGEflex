@@ -1,5 +1,8 @@
 """Public learner updates and snapshots preserve JAX PRNG key semantics."""
 
+from dataclasses import asdict, replace
+import json
+
 from flax import serialization
 import jax
 import numpy as np
@@ -55,7 +58,11 @@ def test_learner_preserves_typed_keys_and_legacy_checkpoints(
     )
     options = {}
     if module in (ippo, mappo):
-        options = {"ppo_epochs": 1}
+        options = {
+            "ppo_epochs": 1,
+            "actor_hidden_dims": (7, 5),
+            "critic_hidden_dims": (9,),
+        }
     elif module is qmix:
         options = {
             "replay_capacity": 8,
@@ -66,7 +73,9 @@ def test_learner_preserves_typed_keys_and_legacy_checkpoints(
             "mixer_hypernet_hidden_dim": 4,
         }
     elif module is gradmap:
-        options = {"proximal_updates": 2}
+        options = {"proximal_updates": 2, "actor_hidden_dims": (7, 5)}
+    if module is gradma:
+        options["actor_hidden_dims"] = (7, 5)
     config = module.TrainingConfig(
         algorithm=definition,
         environment=HEMS,
@@ -77,7 +86,7 @@ def test_learner_preserves_typed_keys_and_legacy_checkpoints(
         dt=1,
         steps_per_environment_per_update=2,
         training_updates=2,
-        hidden_dim=4,
+        hidden_dims=(8, 6, 4),
         **options,
     )
     learner = definition.build_learner(config, env)
@@ -133,9 +142,13 @@ def test_learner_preserves_typed_keys_and_legacy_checkpoints(
         jax.random.key(12),
         deterministic=True,
     )
-    loaded = definition.load_policy(
-        learner.export_policy(legacy_template, metadata), metadata
+    artifact = learner.export_policy(legacy_template, metadata)
+    config_type = type(artifact.policy_config)
+    decoded = definition.decode_policy_config(
+        f"{config_type.__module__}:{config_type.__qualname__}",
+        json.loads(json.dumps(asdict(artifact.policy_config))),
     )
+    loaded = definition.load_policy(replace(artifact, policy_config=decoded), metadata)
     for policy in (loaded, learner.build_policy(legacy_restored)):
         actual_actions, _, _ = jax.jit(
             lambda step: policy.act((), step, jax.random.key(12), deterministic=True)

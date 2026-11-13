@@ -20,7 +20,7 @@ config = {
         "gen_ramp": 150.0,
         "voltage": 150.0,
     },
-    "hidden_dim": 16,
+    "hidden_dims": (16,),
     "activation": "tanh",
     "checkpoint_interval_chunks": 120,
     "validation_interval_chunks": 120,

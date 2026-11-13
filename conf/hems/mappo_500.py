@@ -22,7 +22,7 @@ config = {
         "assignment_seed": 42,
     },
     "critic_input_mode": "joint_obs_plus_local",
-    "hidden_dim": 16,
+    "hidden_dims": (16, 16),
     "agent_parameter_groups": {
         "home_0": "shared_home_policy",
         "home_1": "shared_home_policy",

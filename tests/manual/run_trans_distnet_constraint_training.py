@@ -126,7 +126,7 @@ def parse_args():
 
 
 def training_config_from_dict(raw_config: dict) -> TrainingConfig:
-    config = TrainingConfig()
+    config = TrainingConfig(hidden_dims=(16, 16), )
     field_names = {field.name for field in fields(TrainingConfig)}
     for key, value in raw_config.items():
         if key in field_names:

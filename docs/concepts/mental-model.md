@@ -111,6 +111,12 @@ together when their observation signature, action signature, and selected
 network architecture are compatible. Parameter sharing is a separate choice.
 Agents in the same execution group do not necessarily share parameters.
 
+The built-in IPPO learner uses its configured actor and critic architectures
+across execution groups. Input/output widths follow each group's specs;
+it does not select a separate architecture for each agent.
+{doc}`../tutorials/12_heterogeneous_agents` shows the actual shapes, parameter
+ownership, and training workflow.
+
 ## Static and dynamic values
 
 Static values include device layout, action dimensions, model architecture,

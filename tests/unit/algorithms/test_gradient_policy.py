@@ -106,6 +106,7 @@ def test_gradient_policy_updates_and_reloads_on_distnet(
         }
     )
     config = config_factory(
+        hidden_dims=(16,),
         algorithm=algorithm_definition,
         environment=DistNetEnv,
         network_name="ieee13",
@@ -197,6 +198,7 @@ def test_gradient_policy_excludes_forward_power_flow_failures(
         ),
     )
     config = config_factory(
+        hidden_dims=(16,),
         algorithm=algorithm_definition,
         environment=DistNetEnv,
         network_name="ieee13",
@@ -249,7 +251,7 @@ def test_gradma_reads_solver_status_without_a_named_voltage_constraint() -> None
         dt=1.0,
         episode_provider=provider,
     )
-    config = GradMAConfig(
+    config = GradMAConfig(hidden_dims=(16,),
         algorithm=GRADMA,
         environment=HEMS,
         network_name="hems",
@@ -340,7 +342,7 @@ def test_gradient_policy_masks_completed_episodes(
         num_parallel_envs=2,
         steps_per_environment_per_update=4,
         training_updates=1,
-        hidden_dim=4,
+        hidden_dims=(4,),
         **options,
     )
     learner = algorithm_definition.build_learner(config, environment)

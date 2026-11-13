@@ -58,7 +58,7 @@ def test_qmix_replay_respects_the_last_available_transition(rollout_steps) -> No
         algorithm=QMIX, environment=HEMS, action_type="discrete",
         agent_configs=agents, num_parallel_envs=2, hours=2, dt=0.5,
         steps_per_environment_per_update=rollout_steps, training_updates=1,
-        hidden_dim=4, mixer_embedding_dim=4, mixer_hypernet_hidden_dim=4,
+        hidden_dims=(4, 4), mixer_embedding_dim=4, mixer_hypernet_hidden_dim=4,
         replay_capacity=128, replay_batch_size=4, learning_starts=100,
         gradient_steps_per_update=1, gamma=0.9,
     )

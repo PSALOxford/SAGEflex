@@ -47,7 +47,7 @@ config = dict(
     checkpoint_interval_chunks=2,
 
     # Decentralized local Q networks and centralized mixer -----------------
-    hidden_dim=64,
+    hidden_dims=(64, 64),
     mixer_embedding_dim=32,
     mixer_hypernet_hidden_dim=64,
     agent_parameter_groups={

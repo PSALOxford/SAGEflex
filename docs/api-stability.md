@@ -183,6 +183,10 @@ an environment-only test needs explicit lifecycle control.
   dataclasses, direct `config["algorithm"]` references, and the documented
   exact-shape/rollout/distribution helpers under `sageflex.algorithm_tools`.
 - The return values of top-level `sageflex.train` and `sageflex.evaluate`.
+- `ExecutionGroup` and the read-only grouping/stacking tools in
+  `sageflex.agents.batching`, demonstrated in Tutorial 12. Concrete IPPO policy
+  parameter-array layouts inspected there remain implementation details, not
+  an algorithm-extension contract.
 - `SweepSpec`, its distribution classes, parent sweep record details, and W&B
   tracker implementations. The CLI semantics and local-authority rule
   are public; low-level orchestration callbacks are provisional.

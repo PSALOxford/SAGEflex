@@ -33,6 +33,7 @@ def _write_config(tmp_path: Path, body: str) -> Path:
 def _valid_raw_config(algorithm=IPPO) -> dict:
     config = {
         "data_path": "test",
+        "hidden_dims": (16, 16),
         "algorithm": algorithm,
         "environment": HEMS,
         "selection_strategy": "final",
@@ -167,25 +168,25 @@ def test_load_config_source_returns_config_dict(tmp_path):
 
 def test_load_config_can_import_a_sibling_named_cfg(tmp_path, monkeypatch):
     config_source = _write_config_dict(tmp_path, _valid_raw_config()).read_text()
-    (tmp_path / "cfg.py").write_text("HIDDEN_DIM = 8\n")
+    (tmp_path / "cfg.py").write_text("HIDDEN_DIMS = (8, 8)\n")
     experiment = tmp_path / "experiment.py"
     experiment.write_text(
-        config_source + "\nfrom cfg import HIDDEN_DIM\n"
+        config_source + "\nfrom cfg import HIDDEN_DIMS\n"
         "class ResearchHEMS(HEMS):\n"
         "    @staticmethod\n"
-        "    def hidden_dim():\n"
-        "        from cfg import HIDDEN_DIM\n"
-        "        return HIDDEN_DIM\n"
-        "config['hidden_dim'] = HIDDEN_DIM\n"
+        "    def hidden_dims():\n"
+        "        from cfg import HIDDEN_DIMS\n"
+        "        return HIDDEN_DIMS\n"
+        "config['hidden_dims'] = HIDDEN_DIMS\n"
         "config['environment'] = ResearchHEMS\n"
     )
     foreign = ModuleType("cfg")
-    foreign.HIDDEN_DIM = 100
+    foreign.HIDDEN_DIMS = 100
     monkeypatch.setitem(sys.modules, "cfg", foreign)
 
     config = load_config(experiment)
 
-    assert config.hidden_dim == config.environment.hidden_dim() == 8
+    assert config.hidden_dims == config.environment.hidden_dims() == (8, 8)
     assert sys.modules["cfg"] is foreign
 
 
@@ -194,11 +195,11 @@ def test_load_config_ignores_stale_bytecode_for_config_and_sibling(tmp_path):
     raw["learning_rate"] = 0.001
     config_path = _write_config_dict(tmp_path, raw)
     config_path.write_text(
-        config_path.read_text() + "\nfrom hyperparameters import HIDDEN_DIM\n"
-        "config['hidden_dim'] = HIDDEN_DIM\n",
+        config_path.read_text() + "\nfrom hyperparameters import HIDDEN_DIMS\n"
+        "config['hidden_dims'] = HIDDEN_DIMS\n",
     )
     parameters_path = tmp_path / "hyperparameters.py"
-    parameters_path.write_text("HIDDEN_DIM = 8\n")
+    parameters_path.write_text("HIDDEN_DIMS = (8, 8)\n")
     for path, old, new in (
         (config_path, "0.001", "0.002"),
         (parameters_path, "8", "9"),
@@ -216,7 +217,7 @@ def test_load_config_ignores_stale_bytecode_for_config_and_sibling(tmp_path):
 
     config = load_config(config_path)
     assert config.learning_rate == 0.002
-    assert config.hidden_dim == 9
+    assert config.hidden_dims == (9, 9)
 
 
 def test_load_config_selects_one_config_local_environment_file(tmp_path, monkeypatch):
@@ -501,7 +502,7 @@ def test_load_config_selects_one_project_local_algorithm_entry(
     raw = _valid_raw_config()
     raw.pop("algorithm")
     raw.pop("environment")
-    raw["hidden_dim"] = 4
+    raw["hidden_dims"] = (4, 4)
     config_path = _write_config(
         tmp_path,
         "from project_algorithm import DEFINITION\n"

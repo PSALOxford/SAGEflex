@@ -34,8 +34,11 @@ config = dict(
     # Replay optimisation budget after each new collection. This is deliberately
     # separate from the number of newly collected environment transitions.
     gradient_steps_per_update=80,
-    # Width of every hidden layer in each actor and centralized critic MLP.
-    hidden_dim=64,
+    # Ordered hidden-layer widths; output layers follow the action/value size.
+    hidden_dims=(64, 64),
+    # Optional separate structures; None uses hidden_dims.
+    actor_hidden_dims=None,  # e.g. (128, 64, 32)
+    critic_hidden_dims=None,  # e.g. (256, 128)
     # Separate Adam step sizes for deterministic actors and critics.
     actor_learning_rate=3e-4,
     critic_learning_rate=1e-3,

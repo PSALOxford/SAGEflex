@@ -26,6 +26,12 @@ independently.
 Algorithm fields
 ----------------
 
+``hidden_dims`` is required for built-in algorithms. For example,
+``hidden_dims=(128, 64, 32)`` defines three hidden layers. Actor--critic algorithms
+also accept ``actor_hidden_dims`` and ``critic_hidden_dims``; each overrides the
+common tuple when not ``None``. GradMA/GradMAP have no critic. See
+:doc:`algorithms` for the architecture contract.
+
 The following dataclasses are **provisional research interfaces**. Their
 docstrings and signatures are generated from the implementation so defaults
 remain tied to source.
@@ -58,8 +64,8 @@ QMIX accepts discrete actions only. Its replay, target-network, epsilon, and
 multi-step-return fields belong to the algorithm rather than the common runner.
 Their meanings are:
 
-``hidden_dim``
-   Width of each local action-value network.
+``hidden_dims``
+   Ordered hidden-layer widths of each local action-value network.
 ``mixer_embedding_dim`` / ``mixer_hypernet_hidden_dim``
    Widths of the monotonic mixer and its state-conditioned hypernetwork.
 ``max_joint_actions``

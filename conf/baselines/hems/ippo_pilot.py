@@ -68,7 +68,7 @@ config = dict(
     max_gradient_norm=0.5,
     initial_log_std=0.0,
     activation="tanh",
-    hidden_dim=64,
+    hidden_dims=(64, 64),
     anneal_learning_rate=True,
     agent_configs=[
         dict(

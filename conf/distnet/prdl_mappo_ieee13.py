@@ -8,6 +8,7 @@ from sageflex.envs.distnet_env import EnvironmentParameters
 enable_voltage_penalty = False
 
 config = dict(
+    hidden_dims=(16, 16),
     data_path="distnet",
     algorithm=PRDL_MAPPO,
     critic_input_mode="global_state_plus_local",

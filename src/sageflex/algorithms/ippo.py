@@ -85,10 +85,8 @@ IPPO_METRICS_TO_TRACK = MetricsToTrack(
 )
 
 
-def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
+def _policy_hyperparameters(config: Any) -> tuple[str, float]:
     """Validate values required to rebuild an IPPO inference network."""
-    if type(config.hidden_dim) is not int or config.hidden_dim <= 0:
-        raise ValueError("hidden_dim must be a positive Python int.")
     if not isinstance(config.activation, str):
         raise TypeError("activation must be a string.")
     get_activation(config.activation)
@@ -104,7 +102,7 @@ def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
         runtime_log_std = np.float32(log_std)
     if not np.isfinite(runtime_log_std):
         raise ValueError("initial_log_std must remain finite in float32.")
-    return config.hidden_dim, config.activation, float(runtime_log_std)
+    return config.activation, float(runtime_log_std)
 
 
 @struct.dataclass
@@ -168,8 +166,14 @@ class _IPPOConfig(BaseTrainingConfig):
     activation: str = "tanh"
     """Activation function for hidden layers — ``"tanh"`` or ``"relu"``."""
 
-    hidden_dim: int = 16
-    """Width of each hidden layer in the actor-critic network."""
+    hidden_dims: tuple[int, ...] = field(kw_only=True)
+    """Required ordered hidden-layer widths, for example (128, 64, 32)."""
+
+    actor_hidden_dims: tuple[int, ...] | None = None
+    """Actor hidden widths; overrides hidden_dims when specified."""
+
+    critic_hidden_dims: tuple[int, ...] | None = None
+    """Critic hidden widths; overrides hidden_dims when specified."""
 
     anneal_learning_rate: bool = False
     """Whether to linearly anneal the learning rate to zero over training."""
@@ -209,22 +213,26 @@ class PrimalDualTrainingConfig(_IPPOConfig):
 class IPPOPolicyConfig:
     """Minimal architecture needed to decode an inference artifact."""
 
-    hidden_dim: int
+    hidden_dims: tuple[int, ...]
     activation: str
     initial_log_std: float
     parameter_group_labels: tuple[str | None, ...]
+    actor_hidden_dims: tuple[int, ...] | None = None
+    critic_hidden_dims: tuple[int, ...] | None = None
 
 
 def _policy_config(
     config: _IPPOConfig,
     parameter_group_labels: tuple[str | None, ...],
 ) -> IPPOPolicyConfig:
-    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
+    activation, initial_log_std = _policy_hyperparameters(config)
     return IPPOPolicyConfig(
-        hidden_dim=hidden_dim,
         activation=activation,
         initial_log_std=initial_log_std,
         parameter_group_labels=parameter_group_labels,
+        hidden_dims=config.hidden_dims,
+        actor_hidden_dims=config.actor_hidden_dims,
+        critic_hidden_dims=config.critic_hidden_dims,
     )
 
 
@@ -257,26 +265,26 @@ class IPPOPolicy(nn.Module):
     """Continuous actor-critic network for one execution signature."""
 
     action_dim: int
-    hidden_dim: int = 16
+    hidden_dims: tuple[int, ...]
     activation: str = "tanh"
     initial_log_std: float = 0.0
+
+    actor_hidden_dims: tuple[int, ...] | None = None
+    critic_hidden_dims: tuple[int, ...] | None = None
 
     @nn.compact
     def __call__(self, x):
         activation_function = get_activation(self.activation)
 
-        actor = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(x)
-        actor = activation_function(actor)
-        actor = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(actor)
-        actor = activation_function(actor)
+        actor = x
+        actor_dims = self.hidden_dims if self.actor_hidden_dims is None else self.actor_hidden_dims
+        for width in actor_dims:
+            actor = nn.Dense(
+                width,
+                kernel_init=orthogonal(jnp.sqrt(2.0)),
+                bias_init=constant(0.0),
+            )(actor)
+            actor = activation_function(actor)
         action_mean = nn.Dense(
             self.action_dim,
             kernel_init=orthogonal(0.01),
@@ -288,18 +296,15 @@ class IPPOPolicy(nn.Module):
             (self.action_dim,),
         )
 
-        critic = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(x)
-        critic = activation_function(critic)
-        critic = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(critic)
-        critic = activation_function(critic)
+        critic = x
+        critic_dims = self.hidden_dims if self.critic_hidden_dims is None else self.critic_hidden_dims
+        for width in critic_dims:
+            critic = nn.Dense(
+                width,
+                kernel_init=orthogonal(jnp.sqrt(2.0)),
+                bias_init=constant(0.0),
+            )(critic)
+            critic = activation_function(critic)
         value = nn.Dense(
             1,
             kernel_init=orthogonal(1.0),
@@ -313,25 +318,25 @@ class IPPODiscretePolicy(nn.Module):
 
     action_dim: int
     discrete_action_bins: int
-    hidden_dim: int = 16
+    hidden_dims: tuple[int, ...]
     activation: str = "tanh"
+
+    actor_hidden_dims: tuple[int, ...] | None = None
+    critic_hidden_dims: tuple[int, ...] | None = None
 
     @nn.compact
     def __call__(self, x):
         activation_function = get_activation(self.activation)
 
-        actor = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(x)
-        actor = activation_function(actor)
-        actor = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(actor)
-        actor = activation_function(actor)
+        actor = x
+        actor_dims = self.hidden_dims if self.actor_hidden_dims is None else self.actor_hidden_dims
+        for width in actor_dims:
+            actor = nn.Dense(
+                width,
+                kernel_init=orthogonal(jnp.sqrt(2.0)),
+                bias_init=constant(0.0),
+            )(actor)
+            actor = activation_function(actor)
         logits_flat = nn.Dense(
             self.action_dim * self.discrete_action_bins,
             kernel_init=orthogonal(0.01),
@@ -342,18 +347,15 @@ class IPPODiscretePolicy(nn.Module):
             logits_flat.shape[:-1] + (self.action_dim, self.discrete_action_bins)
         )
 
-        critic = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(x)
-        critic = activation_function(critic)
-        critic = nn.Dense(
-            self.hidden_dim,
-            kernel_init=orthogonal(jnp.sqrt(2.0)),
-            bias_init=constant(0.0),
-        )(critic)
-        critic = activation_function(critic)
+        critic = x
+        critic_dims = self.hidden_dims if self.critic_hidden_dims is None else self.critic_hidden_dims
+        for width in critic_dims:
+            critic = nn.Dense(
+                width,
+                kernel_init=orthogonal(jnp.sqrt(2.0)),
+                bias_init=constant(0.0),
+            )(critic)
+            critic = activation_function(critic)
         value = nn.Dense(
             1,
             kernel_init=orthogonal(1.0),
@@ -373,7 +375,7 @@ def _build_network(
     action_type: str,
 ) -> IPPOPolicy | IPPODiscretePolicy:
     """Build one network for an exact execution signature."""
-    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
+    activation, initial_log_std = _policy_hyperparameters(config)
     if action_type == "discrete":
         if len(set(group.action_cardinalities)) != 1:
             raise ValueError(
@@ -383,12 +385,16 @@ def _build_network(
         return IPPODiscretePolicy(
             action_dim=group.action_dim,
             discrete_action_bins=group.action_cardinalities[0],
-            hidden_dim=hidden_dim,
+            hidden_dims=config.hidden_dims,
+            actor_hidden_dims=config.actor_hidden_dims,
+            critic_hidden_dims=config.critic_hidden_dims,
             activation=activation,
         )
     return IPPOPolicy(
         action_dim=group.action_dim,
-        hidden_dim=hidden_dim,
+        hidden_dims=config.hidden_dims,
+        actor_hidden_dims=config.actor_hidden_dims,
+        critic_hidden_dims=config.critic_hidden_dims,
         activation=activation,
         initial_log_std=initial_log_std,
     )
@@ -1588,18 +1594,23 @@ def _decode_policy_config(
     if not isinstance(labels, (list, tuple)):
         raise TypeError("IPPO policy config parameter_group_labels must be a sequence.")
     decoded_fields["parameter_group_labels"] = tuple(labels)
+    for name in ("hidden_dims", "actor_hidden_dims", "critic_hidden_dims"):
+        if decoded_fields.get(name) is not None:
+            decoded_fields[name] = tuple(decoded_fields[name])
     config = IPPOPolicyConfig(**decoded_fields)
-    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
+    activation, initial_log_std = _policy_hyperparameters(config)
     for label in config.parameter_group_labels:
         if label is not None and (not isinstance(label, str) or not label):
             raise ValueError(
                 "IPPO policy parameter-group labels must be non-empty strings or null."
             )
     return IPPOPolicyConfig(
-        hidden_dim,
+        config.hidden_dims,
         activation,
         initial_log_std,
         config.parameter_group_labels,
+        config.actor_hidden_dims,
+        config.critic_hidden_dims,
     )
 
 

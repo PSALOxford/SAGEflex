@@ -75,7 +75,7 @@ def test_repeated_candidates_do_not_duplicate_run_timings(
         base_config.read_text(encoding="utf-8")
         + "\nconfig.update(hours=1, num_parallel_envs=2, "
         "steps_per_environment_per_update=4, training_updates=2, "
-        "updates_per_chunk=1, hidden_dim=4, ppo_epochs=1, "
+        "updates_per_chunk=1, hidden_dims=(4, 4), ppo_epochs=1, "
         "validation_seeds=(11,), tracking_mode='disabled')\n",
         encoding="utf-8",
     )
@@ -339,7 +339,7 @@ def _write_compilation_fixture(
         json.dumps(
             {
                 "config": {
-                    "hidden_dim": 16,
+                    "hidden_dims": (16, 16),
                     "seed": 3,
                     "tracking_mode": "disabled",
                 }
@@ -489,7 +489,7 @@ def _write_preflight_config(
         lines.extend(
             (
                 f"from {helper_module} import HIDDEN_DIM",
-                "config['hidden_dim'] = HIDDEN_DIM",
+                "config['hidden_dims'] = (HIDDEN_DIM, HIDDEN_DIM)",
             )
         )
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -195,7 +195,7 @@ config = {
     "maximum_proximal_coefficient": 1e4,
     "proximal_adjustment_factor": 1.1,
     "trust_region_radius": 0.03,
-    "hidden_dim": 16,
+    "hidden_dims": (16,),
     "activation": "tanh",
     "run_name": "prdl_gradmap_ieee123_1000_agents",
 }

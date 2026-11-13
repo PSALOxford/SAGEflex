@@ -5,6 +5,7 @@ from sageflex.envs import HEMS
 
 
 config = dict(
+    hidden_dims=(16, 16),
     data_path="hems",
     algorithm=PRDL_IPPO,
     feasibility_tolerance=1e-3,

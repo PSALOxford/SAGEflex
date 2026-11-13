@@ -83,9 +83,7 @@ GRADMA_METRICS_TO_TRACK = MetricsToTrack(
 )
 
 
-def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
-    if type(config.hidden_dim) is not int or config.hidden_dim <= 0:
-        raise ValueError("hidden_dim must be a positive Python int.")
+def _policy_hyperparameters(config: Any) -> tuple[str, float]:
     if not isinstance(config.activation, str):
         raise TypeError("activation must be a string.")
     get_activation(config.activation)
@@ -99,7 +97,7 @@ def _policy_hyperparameters(config: Any) -> tuple[int, str, float]:
     runtime_log_std = np.float32(log_std)
     if not np.isfinite(runtime_log_std):
         raise ValueError("initial_log_std must remain finite in float32.")
-    return config.hidden_dim, config.activation, float(runtime_log_std)
+    return config.activation, float(runtime_log_std)
 
 
 @dataclass(frozen=True)
@@ -119,8 +117,11 @@ class _GradMAConfig(BaseTrainingConfig):
     steps_per_environment_per_update: int = 96
     """Complete episode length differentiated in every learner update."""
 
-    hidden_dim: int = 16
-    """Width of the policy's single hidden layer."""
+    hidden_dims: tuple[int, ...] = field(kw_only=True)
+    """Required ordered hidden-layer widths, for example (128, 64, 32)."""
+
+    actor_hidden_dims: tuple[int, ...] | None = None
+    """Policy hidden widths; overrides hidden_dims when specified."""
 
     activation: str = "tanh"
     """Hidden activation, exactly ``"tanh"`` or ``"relu"``."""
@@ -152,9 +153,10 @@ class PrimalDualTrainingConfig(_GradMAConfig):
 class GradMAInferenceConfig:
     """Architecture required to reconstruct an independent GradMA policy."""
 
-    hidden_dim: int
+    hidden_dims: tuple[int, ...]
     activation: str
     initial_log_std: float
+    actor_hidden_dims: tuple[int, ...] | None = None
 
 
 @struct.dataclass
@@ -198,10 +200,13 @@ def _build_policy_network(
     config: Any,
     group: ExecutionGroup,
 ) -> IndependentGaussianPolicy:
-    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
+    activation, initial_log_std = _policy_hyperparameters(config)
     return IndependentGaussianPolicy(
         action_dim=group.action_dim,
-        hidden_dim=hidden_dim,
+        hidden_dims=(
+            config.hidden_dims if config.actor_hidden_dims is None
+            else config.actor_hidden_dims
+        ),
         activation=activation,
         initial_log_std=initial_log_std,
     )
@@ -239,8 +244,10 @@ def _apply_independent_policy(
 
 
 def _policy_config(config: _GradMAConfig) -> GradMAInferenceConfig:
-    hidden_dim, activation, initial_log_std = _policy_hyperparameters(config)
-    return GradMAInferenceConfig(hidden_dim, activation, initial_log_std)
+    activation, initial_log_std = _policy_hyperparameters(config)
+    return GradMAInferenceConfig(
+        config.hidden_dims, activation, initial_log_std, config.actor_hidden_dims,
+    )
 
 
 class GradMALearner:
@@ -1034,9 +1041,15 @@ def _decode_policy_config(
         raise ValueError(
             f"GradMA policy config type must be {expected!r}, found {type_name!r}."
         )
-    policy_config = GradMAInferenceConfig(**fields)
-    hidden_dim, activation, initial_log_std = _policy_hyperparameters(policy_config)
-    return GradMAInferenceConfig(hidden_dim, activation, initial_log_std)
+    decoded = dict(fields)
+    for name in ("hidden_dims", "actor_hidden_dims"):
+        if decoded.get(name) is not None:
+            decoded[name] = tuple(decoded[name])
+    policy_config = GradMAInferenceConfig(**decoded)
+    activation, initial_log_std = _policy_hyperparameters(policy_config)
+    return GradMAInferenceConfig(
+        policy_config.hidden_dims, activation, initial_log_std, policy_config.actor_hidden_dims,
+    )
 
 
 def _update_chunk(

@@ -1,6 +1,6 @@
 """Self-contained MADDPG used by the SAGEflex custom-algorithm tutorial."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from flax import linen as nn
@@ -60,7 +60,9 @@ class TrainingConfig(BaseTrainingConfig):
     steps_per_environment_per_update: int = 96
     num_parallel_envs: int = 64
     gradient_steps_per_update: int = 80
-    hidden_dim: int = 64
+    hidden_dims: tuple[int, ...] = field(kw_only=True)
+    actor_hidden_dims: tuple[int, ...] | None = None
+    critic_hidden_dims: tuple[int, ...] | None = None
     actor_learning_rate: float = 3e-4
     critic_learning_rate: float = 1e-3
     replay_capacity: int = 262_144
@@ -98,28 +100,30 @@ def _validate_environment(metadata: EnvironmentMetadata) -> None:
 
 @dataclass(frozen=True, slots=True)
 class PolicyConfig:
-    hidden_dim: int
+    hidden_dims: tuple[int, ...]
     exploration_std: float
 
 
 class Actor(nn.Module):
     action_dim: int
-    hidden_dim: int
+    hidden_dims: tuple[int, ...]
 
     @nn.compact
     def __call__(self, observation):
-        x = nn.tanh(nn.Dense(self.hidden_dim)(observation))
-        x = nn.tanh(nn.Dense(self.hidden_dim)(x))
+        x = observation
+        for width in self.hidden_dims:
+            x = nn.tanh(nn.Dense(width)(x))
         return nn.tanh(nn.Dense(self.action_dim)(x)).astype(jnp.float32)
 
 
 class CentralCritic(nn.Module):
-    hidden_dim: int
+    hidden_dims: tuple[int, ...]
 
     @nn.compact
     def __call__(self, joint_observation_action):
-        x = nn.relu(nn.Dense(self.hidden_dim)(joint_observation_action))
-        x = nn.relu(nn.Dense(self.hidden_dim)(x))
+        x = joint_observation_action
+        for width in self.hidden_dims:
+            x = nn.relu(nn.Dense(width)(x))
         return nn.Dense(1)(x)[..., 0].astype(jnp.float32)
 
 
@@ -186,7 +190,7 @@ def _soft_update(target, online, tau):
 class MADDPGPolicy:
     actor_params: Any
     metadata: EnvironmentMetadata = struct.field(pytree_node=False)
-    hidden_dim: int = struct.field(pytree_node=False)
+    hidden_dims: tuple[int, ...] = struct.field(pytree_node=False)
     exploration_std: float = struct.field(pytree_node=False)
     diagnostic_names: ClassVar[tuple[str, ...]] = ("mean_abs_action",)
 
@@ -216,7 +220,9 @@ class MADDPGPolicy:
             tuple(time_step.observations[name] for name in self.metadata.agent_names),
             axis=-2,
         )
-        actor = Actor(self.metadata.action_specs[0].shape[0], self.hidden_dim)
+        actor = Actor(
+            self.metadata.action_specs[0].shape[0], self.hidden_dims,
+        )
         agent_major_observations = jnp.moveaxis(observations, -2, 0)
         agent_major_actions = jax.vmap(actor.apply)(
             self.actor_params, agent_major_observations
@@ -280,8 +286,13 @@ class MADDPGLearner:
             "uniform_warmup",
             *(f"vio_{name}" for name in self.all_constraint_names),
         )
-        self.actor = Actor(self.action_dim, config.hidden_dim)
-        self.critic = CentralCritic(config.hidden_dim)
+        self.actor = Actor(
+            self.action_dim,
+            config.hidden_dims if config.actor_hidden_dims is None else config.actor_hidden_dims,
+        )
+        self.critic = CentralCritic(
+            config.hidden_dims if config.critic_hidden_dims is None else config.critic_hidden_dims,
+        )
         self.actor_optimizer = optax.chain(
             optax.clip_by_global_norm(config.max_gradient_norm),
             optax.adam(config.actor_learning_rate),
@@ -300,7 +311,6 @@ class MADDPGLearner:
             "total_updates",
             "steps_per_environment_per_update",
             "gradient_steps_per_update",
-            "hidden_dim",
             "replay_capacity",
             "replay_batch_size",
             "n_step",
@@ -889,7 +899,7 @@ class MADDPGLearner:
         return MADDPGPolicy(
             state.actor_params,
             self.metadata,
-            self.config.hidden_dim,
+            self.actor.hidden_dims,
             self.config.exploration_final_std,
         )
 
@@ -900,8 +910,8 @@ class MADDPGLearner:
             algorithm=ALGORITHM_NAME,
             parameter_bytes=serialization.to_bytes(state.actor_params),
             policy_config=PolicyConfig(
-                hidden_dim=self.config.hidden_dim,
                 exploration_std=self.config.exploration_final_std,
+                hidden_dims=self.actor.hidden_dims,
             ),
         )
 
@@ -922,7 +932,9 @@ def build_learner(config: TrainingConfig, env: Any) -> Learner:
 
 
 def _actor_template(metadata: EnvironmentMetadata, policy_config: PolicyConfig):
-    actor = Actor(metadata.action_specs[0].shape[0], policy_config.hidden_dim)
+    actor = Actor(
+        metadata.action_specs[0].shape[0], policy_config.hidden_dims,
+    )
     keys = jax.random.split(jax.random.PRNGKey(0), len(metadata.agent_names))
     return _stack_parameters(
         tuple(
@@ -949,7 +961,7 @@ def load_policy(
     return MADDPGPolicy(
         actor_params,
         metadata,
-        artifact.policy_config.hidden_dim,
+        artifact.policy_config.hidden_dims,
         artifact.policy_config.exploration_std,
     )
 
@@ -958,7 +970,10 @@ def decode_policy_config(type_name: str, fields: dict[str, Any]) -> PolicyConfig
     expected = f"{PolicyConfig.__module__}:{PolicyConfig.__qualname__}"
     if type_name != expected:
         raise ValueError(f"Expected policy config type {expected!r}.")
-    return PolicyConfig(**fields)
+    decoded = dict(fields)
+    if decoded.get("hidden_dims") is not None:
+        decoded["hidden_dims"] = tuple(decoded["hidden_dims"])
+    return PolicyConfig(**decoded)
 
 
 def _update_chunk(
