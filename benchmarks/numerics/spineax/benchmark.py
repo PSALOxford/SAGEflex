@@ -24,9 +24,9 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.envs.networks.distribution import DistributionNetwork
-from sageflex.experiments.artifacts import capture_numerical_environment
-from sageflex.numerics.linear_solvers import load_spineax_cudss
+from sageflex.networks.distribution import DistributionNetwork
+from sageflex.algorithm_tools.artifacts import capture_numerical_environment
+from sageflex.networks.linear_solvers import load_spineax_cudss
 from sageflex.networks.transmission_nr_sparse import (
     TransmissionCase,
     TransmissionNRSparse,
@@ -37,12 +37,12 @@ from sageflex.networks.transmission_nr_sparse import (
 
 SOURCE_PATHS = (
     "benchmarks/numerics/spineax/benchmark.py",
-    "src/sageflex/envs/networks/distribution.py",
-    "src/sageflex/envs/networks/distribution_core.py",
-    "src/sageflex/experiments/artifacts.py",
+    "src/sageflex/networks/distribution.py",
+    "src/sageflex/env_tools/feeder.py",
+    "src/sageflex/algorithm_tools/artifacts.py",
     "src/sageflex/networks/Network_3ph_pf.py",
-    "src/sageflex/numerics/implicit.py",
-    "src/sageflex/numerics/linear_solvers.py",
+    "src/sageflex/networks/implicit.py",
+    "src/sageflex/networks/linear_solvers.py",
     "src/sageflex/networks/Network_3ph_pf_jax.py",
     "src/sageflex/networks/precision.py",
     "src/sageflex/networks/transmission_nr_sparse.py",

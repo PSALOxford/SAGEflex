@@ -1,0 +1,24 @@
+diff --git a/src/envs/gymma.py b/src/envs/gymma.py
+index aeba61f..b1342d6 100644
+--- a/src/envs/gymma.py
++++ b/src/envs/gymma.py
+@@ -54,0 +55,3 @@ class GymmaWrapper(MultiAgentEnv):
++        self._avail_actions = [
++            self.get_avail_agent_actions(agent_id) for agent_id in range(self.n_agents)
++        ]
+@@ -123,5 +126 @@ class GymmaWrapper(MultiAgentEnv):
+-        avail_actions = []
+-        for agent_id in range(self.n_agents):
+-            avail_agent = self.get_avail_agent_actions(agent_id)
+-            avail_actions.append(avail_agent)
+-        return avail_actions
++        return self._avail_actions
+diff --git a/src/envs/smaclite_wrapper.py b/src/envs/smaclite_wrapper.py
+index 7eb4be0..c2bd56f 100644
+--- a/src/envs/smaclite_wrapper.py
++++ b/src/envs/smaclite_wrapper.py
+@@ -4 +3,0 @@ from gymnasium.wrappers import TimeLimit
+-import smaclite  # noqa
+@@ -10,0 +10,2 @@ class SMACliteWrapper(MultiAgentEnv):
++        import smaclite  # noqa: F401
++

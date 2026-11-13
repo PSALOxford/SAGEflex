@@ -26,14 +26,14 @@ directory and check out the pinned revision used for this benchmark:
 EPYMARL_COMMIT=cbc38c09588064eab978501d0f12c2cf58fa7fc2
 git clone https://github.com/uoe-agents/epymarl.git benchmarks/epymarl/epymarl
 git -C benchmarks/epymarl/epymarl checkout "$EPYMARL_COMMIT"
+git -C benchmarks/epymarl/epymarl apply --unidiff-zero ../wrappers.patch
 ```
 
-[optional] If your checkout has `.gitmodules` metadata for that path, the equivalent
-submodule command is:
-
-```bash
-git submodule update --init benchmarks/epymarl/epymarl
-```
+The external checkout is ignored, not a submodule. The tracked patch caches
+Gymma's static action-availability masks, imports SMACLite only when that
+environment is constructed. SAGEflex ignores the checkout and its raw training
+results. Clone the public
+revision and apply the patch once; no private EPyMARL commit is required.
 
 Create an isolated Python 3.10 environment for the pinned EPyMARL benchmark:
 

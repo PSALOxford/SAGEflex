@@ -533,7 +533,7 @@ def _sageflex_config(
         steps_per_environment_per_update=n_steps,
         ppo_epochs=PPO_EPOCHS,
         seed=SEED,
-        hidden_dim=HIDDEN_DIM,
+        hidden_dims=(HIDDEN_DIM, HIDDEN_DIM),
         constraint_penalties=build_benchmark_constraint_penalties(
             base_config.constraint_penalties,
             "distnet",

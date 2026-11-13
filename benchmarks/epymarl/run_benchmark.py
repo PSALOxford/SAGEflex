@@ -435,7 +435,7 @@ def _sageflex_config(
         steps_per_environment_per_update=N_STEPS,
         ppo_epochs=PPO_EPOCHS,
         seed=SEED,
-        hidden_dim=HIDDEN_DIM,
+        hidden_dims=(HIDDEN_DIM, HIDDEN_DIM),
     )
 
 

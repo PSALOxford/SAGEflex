@@ -753,7 +753,7 @@ def test_benchmark_constraint_coefficients_have_one_source_of_truth() -> None:
         assert hems_discrete_ep._CC[name] == BENCHMARK_CONSTRAINT_PENALTY
     for config in (distnet_config, scale_config):
         assert config.seed == run_benchmark.SEED
-        assert config.hidden_dim == run_benchmark.HIDDEN_DIM
+        assert config.hidden_dims == (run_benchmark.HIDDEN_DIM, run_benchmark.HIDDEN_DIM)
         for name in ("soc_step", "soc_end", "voltage"):
             assert config.constraint_penalties[name] == BENCHMARK_CONSTRAINT_PENALTY
             assert distnet_discrete_ep._CC[name] == BENCHMARK_CONSTRAINT_PENALTY
@@ -778,7 +778,7 @@ def test_sageflex_hems_network_limits_match_scaled_epymarl(
     )
     assert config.environment_options["environment_parameters"] == environment_parameters
     assert config.seed == run_benchmark.SEED
-    assert config.hidden_dim == run_benchmark.HIDDEN_DIM
+    assert config.hidden_dims == (run_benchmark.HIDDEN_DIM, run_benchmark.HIDDEN_DIM)
 
 
 @pytest.mark.parametrize("module", (compare, scale_distnet))

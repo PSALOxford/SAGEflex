@@ -16,7 +16,7 @@ from typing import Any
 
 import jsonschema
 
-from sageflex.experiments.artifacts import (
+from sageflex.algorithm_tools.artifacts import (
     CORE_NUMERICAL_PACKAGES,
     REFERENCE_REPLAY_CLEAR_ENV_VARS,
     RunBundle,
@@ -262,8 +262,8 @@ def _validate_sweep_intent(
     definition: BaselineDefinition,
     sweep: dict[str, Any],
 ) -> tuple[str, dict[str, Any], dict[str, Any]]:
-    from sageflex.experiments.provenance import resolved_config_document
-    from sageflex.utils.config_loader import load_config
+    from sageflex.algorithm_tools.provenance import resolved_config_document
+    from sageflex.algorithm_tools.configuration import load_config
 
     config_path = REPOSITORY_ROOT / definition.config_path
     loaded_config = load_config(str(config_path))
@@ -286,14 +286,15 @@ def _validate_sweep_intent(
     base_parts = Path(str(spec.get("base_config_path"))).parts
     expected_parts = Path(definition.config_path).parts
     if base_parts[-len(expected_parts) :] != expected_parts:
-        raise ValueError("Sweep base config path does not match the baseline definition.")
+        raise ValueError(
+            "Sweep base config path does not match the baseline definition."
+        )
     expected_spec = {
         "train_seeds": list(EXPECTED_TRAIN_SEEDS),
         "constraint_mode": constraint_mode,
         "feasibility_tolerance": loaded_config.feasibility_tolerance,
         "validation_objective": validation_objective,
         "seed_aggregation": "mean",
-        "min_successful_seeds": 3,
         "direction": direction,
         "candidate_count": 1,
         "sampler_seed": 20260801,
@@ -301,8 +302,6 @@ def _validate_sweep_intent(
         "gpu_devices": [],
         "compilation_signature": None,
         "final_fit_data": "train_only",
-        "failed_seed_treatment": "exclude",
-        "pruned_seed_treatment": "exclude",
         "tie_break": "candidate_id",
         "parameters": {
             "algorithm.learning_rate": {
@@ -372,7 +371,11 @@ def _validate_selection(
     constraint_mode: str,
     feasibility_tolerance: float | None,
 ) -> tuple[str, dict[str, Any], list[dict[str, Any]]]:
-    from sageflex.experiments.sweep_runner import SweepRunValidator
+    from sageflex.algorithm_tools.artifacts import read_metrics
+    from sageflex.evaluation.validation import (
+        selection_from_records,
+        validation_records_for_step,
+    )
 
     selection = _read_object(bundle / "selection.json")
     _require_equal(selection.get("sweep_id"), sweep_id, "selection sweep ID")
@@ -427,8 +430,6 @@ def _validate_selection(
         "status": "eligible",
         "selected": True,
         "successful_seeds": list(EXPECTED_TRAIN_SEEDS),
-        "failed_seeds": [],
-        "pruned_seeds": [],
         "overrides": overrides,
         "validation_objective": validation_objective,
     }.items():
@@ -442,11 +443,6 @@ def _validate_selection(
         list(EXPECTED_TRAIN_SEEDS),
         "child training seeds",
     )
-    child_validator = SweepRunValidator(
-        sweep_directory=str(bundle),
-        constraint_mode=constraint_mode,
-        feasibility_tolerance=feasibility_tolerance,
-    )
     child_runtimes: list[dict[str, Any]] = []
     for record in children:
         for name, expected in {
@@ -454,8 +450,6 @@ def _validate_selection(
             "candidate_id": candidate_id,
             "status": "completed",
             "dataset_fingerprint": dataset_fingerprint,
-            "error": None,
-            "pruning_reason": None,
             "validation_objective": validation_objective,
             "constraint_mode": constraint_mode,
             "feasibility_tolerance": feasibility_tolerance,
@@ -468,7 +462,32 @@ def _validate_selection(
             raise ValueError(
                 "Child run resolves outside the sweep runs directory."
             ) from error
-        child_validator(record)
+        child_selection = _read_object(run_directory / "selection.json")
+        metric_records = validation_records_for_step(
+            read_metrics(run_directory / "metrics.jsonl"),
+            child_selection["step"],
+            constraint_mode,
+            tuple(child_selection["validation_seeds"]),
+        )
+        selected = selection_from_records(
+            metric_records,
+            constraint_mode,
+            feasibility_tolerance,
+        )
+        score = (
+            selected.episode_return_mean
+            if constraint_mode == "soft"
+            else selected.economic_cost_mean
+        )
+        _require_equal(
+            child_selection["score"], score, "validation metric record score"
+        )
+        _require_equal(record["validation_value"], score, "child validation score")
+        _require_equal(
+            record["normalized_constraint_violation"],
+            selected.normalized_constraint_violation,
+            "child violation",
+        )
         resolved = _read_object(run_directory / "resolved_config.json").get("config")
         if not isinstance(resolved, dict):
             raise ValueError("Selection child has no resolved config object.")
@@ -481,9 +500,7 @@ def _validate_selection(
     compilation_signatures = sorted(
         {record["compilation_signature"] for record in children}
     )
-    config_fingerprints = sorted(
-        {record["config_fingerprint"] for record in children}
-    )
+    config_fingerprints = sorted({record["config_fingerprint"] for record in children})
     candidate_config_fingerprints = {
         record["candidate_config_fingerprint"] for record in children
     }
@@ -666,13 +683,13 @@ def _episode_aggregate(episodes: list[dict[str, Any]]) -> dict[str, Any]:
     ):
         raise ValueError("Evaluation episode return availability changed.")
     normalized_violations = [
-        float(episode["normalized_constraint_violation"])
-        for episode in episodes
+        float(episode["normalized_constraint_violation"]) for episode in episodes
     ]
     for index, episode in enumerate(episodes):
-        if type(episode.get("terminated")) is not bool or type(
-            episode.get("truncated")
-        ) is not bool:
+        if (
+            type(episode.get("terminated")) is not bool
+            or type(episode.get("truncated")) is not bool
+        ):
             raise ValueError(f"Evaluation episode {index} has invalid end flags.")
         if not episode["terminated"] and not episode["truncated"]:
             raise ValueError(f"Evaluation episode {index} has no terminal event.")
@@ -776,9 +793,7 @@ def _validate_evaluation(
         f"{label} exact test episode IDs",
     )
     for index, episode in enumerate(episodes):
-        _require_equal(
-            episode.get("evaluation_seed"), 314159, f"{label} episode seed"
-        )
+        _require_equal(episode.get("evaluation_seed"), 314159, f"{label} episode seed")
         _require_equal(episode.get("episode_index"), index, f"{label} episode index")
     protocol_seeds = protocol.get("episodes_by_seed")
     if not isinstance(protocol_seeds, list) or len(protocol_seeds) != 1:
@@ -900,9 +915,11 @@ def _runtime_identity(metadata: dict[str, Any]) -> dict[str, Any]:
     driver = identity["accelerator_driver"]
     driver_version = driver.get("version")
     if driver_version is None:
-        if driver.get("source") is not None or not isinstance(
-            driver.get("reason"), str
-        ) or not driver["reason"]:
+        if (
+            driver.get("source") is not None
+            or not isinstance(driver.get("reason"), str)
+            or not driver["reason"]
+        ):
             raise ValueError("Invalid unavailable GPU driver provenance.")
     elif (
         not isinstance(driver_version, str)
@@ -917,10 +934,7 @@ def _runtime_identity(metadata: dict[str, Any]) -> dict[str, Any]:
         {"CUDA_VISIBLE_DEVICES"},
         "science compile-environment fields",
     )
-    if (
-        not isinstance(visible_devices, str)
-        or not visible_devices.isdecimal()
-    ):
+    if not isinstance(visible_devices, str) or not visible_devices.isdecimal():
         raise ValueError(
             "Science runs require one explicit CUDA_VISIBLE_DEVICES index."
         )
@@ -952,7 +966,9 @@ def _validate_run(
     try:
         run_directory.relative_to((bundle / "final_runs").resolve())
     except ValueError as error:
-        raise ValueError("Final run resolves outside the sweep final_runs directory.") from error
+        raise ValueError(
+            "Final run resolves outside the sweep final_runs directory."
+        ) from error
     if not run_directory.is_dir():
         raise FileNotFoundError(f"Final run directory is missing: {run_directory}")
     opened_bundle = RunBundle.open(run_directory)
@@ -976,9 +992,7 @@ def _validate_run(
 
     _require_equal(metadata.get("schema_version"), "1.0.0", "metadata schema")
     _require_equal(metadata.get("algorithm"), definition.algorithm, "run algorithm")
-    _require_equal(
-        metadata.get("details", {}).get("status"), "completed", "run status"
-    )
+    _require_equal(metadata.get("details", {}).get("status"), "completed", "run status")
     _require_equal(
         metadata.get("seeds", {}).get("training"), seed, "metadata training seed"
     )
@@ -1139,7 +1153,9 @@ def export_baseline(
         definition = BASELINES[baseline_id]
     except KeyError as error:
         available = ", ".join(sorted(BASELINES))
-        raise ValueError(f"Unknown baseline {baseline_id!r}; choose {available}.") from error
+        raise ValueError(
+            f"Unknown baseline {baseline_id!r}; choose {available}."
+        ) from error
     bundle = Path(sweep_bundle).resolve()
     if not bundle.is_dir():
         raise FileNotFoundError(f"Sweep bundle does not exist: {bundle}")
@@ -1165,7 +1181,9 @@ def export_baseline(
     )
     splits = dataset.get("split_episode_ids")
     if not isinstance(splits, dict) or set(splits) != {"train", "validation", "test"}:
-        raise ValueError("Parent dataset must define exact train/validation/test splits.")
+        raise ValueError(
+            "Parent dataset must define exact train/validation/test splits."
+        )
     if any(not isinstance(ids, list) or not ids for ids in splits.values()):
         raise ValueError("Every science split must contain at least one episode ID.")
     if any(
@@ -1182,8 +1200,7 @@ def export_baseline(
     ):
         raise ValueError("Science split episode IDs must be unique.")
     if any(
-        split_sets[left] & split_sets[right]
-        for left, right in ((0, 1), (0, 2), (1, 2))
+        split_sets[left] & split_sets[right] for left, right in ((0, 1), (0, 2), (1, 2))
     ):
         raise ValueError("Train, validation, and test episode IDs must be disjoint.")
 
@@ -1221,8 +1238,13 @@ def export_baseline(
         list(EXPECTED_TRAIN_SEEDS),
         "final-run training seeds",
     )
-    final_paths = {str(Path(record["run_directory"]).resolve()) for record in run_records}
-    if str(Path(str(selection.get("final_run_directory"))).resolve()) not in final_paths:
+    final_paths = {
+        str(Path(record["run_directory"]).resolve()) for record in run_records
+    }
+    if (
+        str(Path(str(selection.get("final_run_directory"))).resolve())
+        not in final_paths
+    ):
         raise ValueError("selection.json does not point to one declared final run.")
 
     rows: list[dict[str, Any]] = []
@@ -1265,13 +1287,18 @@ def export_baseline(
         raise ValueError("Final report has no aggregate object.")
     _require_equal(aggregate.get("run_count"), 3, "final aggregate run count")
     if not math.isclose(
-        float(aggregate.get("economic_cost_mean")), cost_mean, rel_tol=0.0, abs_tol=1e-12
+        float(aggregate.get("economic_cost_mean")),
+        cost_mean,
+        rel_tol=0.0,
+        abs_tol=1e-12,
     ):
         raise ValueError("Final aggregate economic-cost mean is inconsistent.")
     if not math.isclose(
         float(aggregate.get("economic_cost_std")), cost_std, rel_tol=0.0, abs_tol=1e-12
     ):
-        raise ValueError("Final aggregate population standard deviation is inconsistent.")
+        raise ValueError(
+            "Final aggregate population standard deviation is inconsistent."
+        )
 
     compile_environment = runtimes[0]["compile_environment"]
     command = ["env"]

@@ -264,3 +264,6 @@ updates.md
 .codex
 
 chat_files_tmp/
+
+# External EPyMARL checkout; pinned upstream plus wrappers.patch are documented.
+/benchmarks/epymarl/epymarl/

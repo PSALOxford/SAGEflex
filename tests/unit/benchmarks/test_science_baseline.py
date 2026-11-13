@@ -13,7 +13,7 @@ from typing import Any, Callable
 import jsonschema
 import pytest
 
-from sageflex.experiments.artifacts import (
+from sageflex.algorithm_tools.artifacts import (
     DatasetProvenance,
     NormalizationProvenance,
     REFERENCE_REPLAY_CLEAR_ENV_VARS,
@@ -23,15 +23,15 @@ from sageflex.experiments.artifacts import (
     _identity_config_document,
     fingerprint_json,
 )
-from sageflex.experiments.provenance import resolved_config_document
-from sageflex.experiments.sweep_runner import (
+from sageflex.algorithm_tools.provenance import resolved_config_document
+from sageflex.algorithm_tools.sweeps import (
     _compilation_signature,
     _sweep_config_fingerprints,
     load_sweep_spec,
 )
-from sageflex.experiments.sweeps import Grid
+from sageflex.algorithm_tools.sweeps import Grid
 from sageflex.envs import DistNetEnv, HEMS, TransDistNetEnv
-from sageflex.utils.config_loader import load_config
+from sageflex.algorithm_tools.configuration import load_config
 
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -348,7 +348,6 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
         "feasibility_tolerance": None,
         "validation_objective": "validation/episode_return_mean",
         "seed_aggregation": "mean",
-        "min_successful_seeds": 3,
         "direction": "maximize",
         "candidate_count": 1,
         "sampler_seed": 20260801,
@@ -356,8 +355,6 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
         "gpu_devices": [],
         "compilation_signature": None,
         "final_fit_data": "train_only",
-        "failed_seed_treatment": "exclude",
-        "pruned_seed_treatment": "exclude",
         "tie_break": "candidate_id",
     }
     parent_lock = {
@@ -481,7 +478,6 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
                 "candidate_config_fingerprint": candidate_fingerprint,
                 "base_config_fingerprint": base_fingerprint,
                 "error": None,
-                "pruning_reason": None,
             }
         )
     _write_jsonl(bundle / "child_runs.jsonl", child_records)
@@ -535,8 +531,6 @@ def _make_sweep_bundle(tmp_path: Path) -> Path:
                 "status": "eligible",
                 "selected": True,
                 "successful_seeds": [3, 7, 11],
-                "failed_seeds": [],
-                "pruned_seeds": [],
                 "overrides": {"algorithm.learning_rate": definition.learning_rate},
                 "validation_objective": "validation/episode_return_mean",
                 "seed_aggregation": "mean",
@@ -733,7 +727,6 @@ def test_science_sweeps_use_three_fresh_final_fits(
     assert spec.train_seeds == (3, 7, 11)
     assert spec.parameters == {"algorithm.learning_rate": Grid((learning_rate,))}
     assert spec.candidate_count == 1
-    assert spec.min_successful_seeds == 3
     expected_objective = (
         "validation/episode_return_mean"
         if _algorithm == "ippo"
@@ -1116,7 +1109,7 @@ def test_exporter_rejects_online_base_tracking(tmp_path, monkeypatch):
         return replace(config, tracking_mode="online", tracking_entity="fixture")
 
     monkeypatch.setattr(
-        "sageflex.utils.config_loader.load_config",
+        "sageflex.algorithm_tools.configuration.load_config",
         load_online_config,
     )
 
