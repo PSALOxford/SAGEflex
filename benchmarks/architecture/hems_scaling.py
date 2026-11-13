@@ -213,7 +213,6 @@ def _scan_function(
         substation_cap_kW=float(case.num_devices),
         substation_reverse_cap_kW=float(case.num_devices),
     )
-    network_state = network.initial_state()
     demand_group = plan.group("demand")
     # Static owner rows are int32 (D,); one row exists per demand device.
     owner_rows = jnp.asarray(demand_group.owner_indices, dtype=jnp.int32)
@@ -237,7 +236,7 @@ def _scan_function(
                     (case.num_agents,), dtype=jnp.float32
                 ).at[owner_rows].add(demand)  # float32 (A,)
                 meter_q = meter_p * q_over_p  # float32 (A,)
-                network_step = network.step(network_state, meter_p, meter_q)
+                network_step = network.solve_pf(meter_p, meter_q)
                 import_price = values["agent"]["import_price"]  # float32 (A,)
                 export_price = values["agent"]["export_price"]  # float32 (A,)
                 cost = jnp.sum(

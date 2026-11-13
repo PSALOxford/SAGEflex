@@ -467,13 +467,13 @@ def measure_network(sizes: dict[str, Any], iterations: int) -> dict[str, Any]:
         substation_import_limit_kW=15.0,
         substation_export_limit_kW=15.0,
     )
-    state = network.initial_state()
+    state = network.initial_solver_state()
     p = np.linspace(-1.0, 2.0, A, dtype=np.float32)
     q = np.linspace(-0.2, 0.4, A, dtype=np.float32)
     (device_state, device_p, device_q), step_transfer = put((state, p, q))
 
     def step(network_state: Any, p_kW: Any, q_kVAr: Any) -> Any:
-        return network.step(network_state, p_kW, q_kVAr)
+        return network.solve_pf(p_kW, q_kVAr, solver_state=network_state)
 
     step_output, step_timing = compile_and_time(
         step,
@@ -495,7 +495,7 @@ def measure_network(sizes: dict[str, Any], iterations: int) -> dict[str, Any]:
             p_t, q_t = injections  # each float32 (B, A)
 
             def solve(p_row: Any, q_row: Any) -> tuple[Any, ...]:
-                result = network.step(state, p_row, q_row)
+                result = network.solve_pf(p_row, q_row, solver_state=state)
                 return (
                     result.substation_p_kW,
                     result.substation_q_kVAr,

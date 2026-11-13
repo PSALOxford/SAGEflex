@@ -231,21 +231,18 @@ def _distribution_functions(
         v_min=0.90,
         v_max=1.10,
         i_limit=300.0,
-        episode_length=1,
         feeder_base_load_scale=0.2,
         meter_to_bus=[None] * 10,
         distribution_derivative="implicit",
         distribution_power_flow=power_flow,
         distribution_linear_solver=solver,
     )
-    network_state = network.initial_state()
     offsets = jnp.linspace(-2.0, 2.0, batch_size, dtype=jnp.float32)
     active_power = jnp.full((batch_size, 10), 25.0, dtype=jnp.float32)
     active_power = active_power + offsets[:, None]
 
     def one_forward(meter_active_power):
-        network_step = network.step(
-            network_state,
+        network_step = network.solve_pf(
             meter_active_power,
             jnp.float32(0.2) * meter_active_power,
         )

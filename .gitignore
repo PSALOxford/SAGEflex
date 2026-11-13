@@ -220,6 +220,15 @@ outputs/
 !benchmarks/numerics/spineax/results/**/
 !benchmarks/numerics/spineax/results/**/*.json
 
+# Published power-flow tables need their raw records and measured source.
+!benchmarks/numerics/power_flow/results/
+benchmarks/numerics/power_flow/results/**
+!benchmarks/numerics/power_flow/results/**/
+!benchmarks/numerics/power_flow/results/**/*.json
+!benchmarks/numerics/power_flow/results/**/*.zip
+!benchmarks/numerics/power_flow/results/**/README.md
+!benchmarks/numerics/power_flow/results/**/reproduce.sh
+
 # User profile-data packages created by sageflex init-data.
 /data/
 
