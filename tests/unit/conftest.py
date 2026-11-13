@@ -2,11 +2,19 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
+import jax
 import pytest
 
 import sageflex.data.profile_cache as profile_cache_module
 from sageflex.data.setup import initialise_data_package
 from sageflex.data.verification import verify_data_package
+
+
+@pytest.fixture(scope="module", autouse=True)
+def release_jax_compilation_caches() -> Iterator[None]:
+    """Release unrelated compiled test configurations between modules."""
+    yield
+    jax.clear_caches()
 
 
 def _create_verified_data_package(
