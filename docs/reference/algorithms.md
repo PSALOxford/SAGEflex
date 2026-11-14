@@ -1,9 +1,9 @@
-# Algorithm contracts
+# Algorithms
 
 Each imported algorithm definition selects its own learning loop, learner and
-artifact decoder. Algorithms share
-chronological profile splits, environment interface, policy
-artifact, evaluator, and dispatch path. The implementations and configuration
+artifact decoder. Algorithms share the chronological profile splits,
+environment interface, policy artifact, evaluator, and dispatch path.
+The implementations and configuration
 dataclasses remain **provisional research interfaces** before SAGEflex 1.0.
 
 ## Select an algorithm
@@ -90,13 +90,46 @@ architecture across groups; this is not arbitrary per-agent architecture
 selection. Compatible execution does not imply scientifically appropriate
 parameter sharing: feature positions and action meanings also matter.
 
-In IPPO, a label shares the full actor–critic parameter set. GradMA and GradMAP
+In IPPO, a label shares the full actor-critic parameter set. GradMA and GradMAP
 currently use independent parameters only. Profile assignment such as
 `profile_assignments` with `shared` data is separate from neural parameter
 sharing. See {doc}`../tutorials/12_heterogeneous_agents` for a complete example
 with actual shapes, stored parameters, training, and evaluation.
 
-## MAPPO critic inputs
+## IPPO and MAPPO
+
+Both methods collect a fresh rollout and optimize the PPO clipped objective.
+For agent $i$, let $\rho_{i,t}$ be the new-to-rollout action probability ratio
+and $\widehat A_{i,t}$ the standardized advantage. The actor loss is
+
+$$
+L_i^{actor}=-\mathbb E_t\left[
+\min\left(\rho_{i,t}\widehat A_{i,t},
+\operatorname{clip}(\rho_{i,t},1-\epsilon,1+\epsilon)\widehat A_{i,t}\right)
+\right].
+$$
+
+Each update adds the clipped squared value loss weighted by
+`value_loss_coefficient` and subtracts policy entropy weighted by
+`entropy_coefficient`. `clip_epsilon` controls both probability-ratio and
+value-prediction clipping. Invalid post-termination rollout rows do not
+contribute to losses or advantage standardization.
+
+GAE uses the environment discount $d_t$:
+
+$$
+\delta_t=r_t+\gamma d_t V_{t+1}-V_t,\qquad
+A_t=\delta_t+\gamma\lambda_{GAE}d_t A_{t+1}.
+$$
+
+Here $r_t$ includes the algorithm's constraint penalties, `gamma` is $\gamma$,
+and `gae_lambda` is $\lambda_{GAE}$. Before computing the actor loss, PPO
+standardizes $A_t$ over valid samples in each agent's minibatch to obtain
+$\widehat A_t$. Termination and fixed-horizon truncation both set $d_t=0$.
+IPPO's critic reads local observations. MAPPO uses the
+centralized input below; both actors remain decentralized.
+
+### MAPPO critic inputs
 
 `critic_input_mode="joint_obs_plus_local"` uses
 `concat(o_1, ..., o_A, o_i)`; `"global_state_plus_local"` uses
@@ -109,6 +142,21 @@ Its fixed float32 vector width is independent of the sum of local widths;
 MAPPO uses that declared width when building the centralized critic.
 
 ## QMIX replay targets
+
+Each agent learns a local discrete action-value function. A state-conditioned
+mixer combines chosen local values with non-negative weights:
+
+$$
+Q_{tot}=w_2(s)^\top\operatorname{ELU}
+\left(W_1(s)^\top\mathbf Q+b_1(s)\right)+b_2(s),
+\qquad W_1(s),w_2(s)\ge0.
+$$
+
+The implementation takes absolute values of hypernetwork outputs to construct
+these weights and applies `tanh` to global-observation features. Monotonicity
+allows decentralized greedy action selection. Training samples replay and
+updates the target networks according to `target_update_interval` and
+`target_tau`.
 
 `n_step` is the maximum number of transitions in a Bellman target. When calling
 the learner directly with a short rollout, its tail uses the remaining
@@ -175,20 +223,28 @@ stays within its configured bounds. The cached derivative is an explicit
 approximation; a new environment gradient is computed on the next learner
 update.
 
-The two files are standalone algorithm implementations: `gradmap.py` does not
-inherit from or import `gradma.py`. Their common equations are repeated so a
-researcher can read either file from policy network through update without
-jumping across an algorithm hierarchy. Their identical Gaussian network is a
-small shared component in `agents/networks.py`. Network dimensions,
-optimizer settings, environment objectives and update rules remain explicit
-in each algorithm file.
-
 The primal-dual variants follow the equations and defaults in [GradMAP: Improving
 the Scalability of Gradient-Based Multi-Agent Reinforcement Learning for
 Large-Scale Grid-Edge Control](https://arxiv.org/abs/2604.24549). The maintained
 IEEE-13 configs adapt that experimental structure to the current SAGEflex data,
 artifact, and evaluation contracts. They do not by themselves reproduce the
 paper's dataset or published numbers.
+
+## Primal-dual variants
+
+The `prdl-*` algorithms replace fixed constraint-penalty coefficients with
+non-negative multipliers. At each configured dual boundary,
+
+$$
+\lambda_k\leftarrow\max(0,\lambda_k+\eta_k\overline c_k).
+$$
+
+`dual_learning_rates` sets $\eta_k$ for each named constraint.
+`policy_updates_per_dual_update` sets the number of learner updates between
+dual updates; `dual_updates` sets the number of dual cycles. Here
+$\overline c_k$ is the normalized episode violation, not a signed margin.
+The projection keeps multipliers non-negative; it does not project actions
+or guarantee feasible dispatch.
 
 ## Differentiability boundary
 
@@ -232,3 +288,20 @@ primal-dual identities used by the reference implementation:
 - `conf/distnet/prdl_gradmap_ieee13.py`;
 - `conf/distnet/prdl_gradma_ieee13.py`;
 - `conf/distnet/prdl_ippo_ieee13.py`.
+
+## Run and extend
+
+Use {doc}`configuration` for source-derived fields and defaults,
+{doc}`../training` for update budgets and checkpoint selection, and
+{doc}`../tutorials/10_custom_algorithm` to implement a project-local learner.
+Numerical and policy results retain their full protocol in
+{doc}`../reproducibility/index`.
+
+```{toctree}
+:maxdepth: 1
+:hidden:
+
+../training
+../custom-algorithm
+../reproducibility/index
+```

@@ -66,8 +66,8 @@ short:
 - **Provisional** interfaces may change as experiments expose better designs.
 - **Internal** names, including private JAX buffers and cache layout, have no
   compatibility promise.
-- **Planned** functionality appears only in {doc}`../architecture-roadmap`, not
-  in tutorials or this reference.
+- **Planned** functionality is not documented as available in tutorials or
+  reference pages.
 
 Scientific correctness fixes may change numerical results even on a public
 surface. Such changes must explain the affected semantics and evidence. No

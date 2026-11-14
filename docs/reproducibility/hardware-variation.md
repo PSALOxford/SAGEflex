@@ -46,5 +46,5 @@ while `metadata.json` also records the effective process-level JAX x64 state.
 First compare `source.json`, `resolved_config.json`, `dataset.json`, and the
 runtime section of `metadata.json`. Then compare multi-seed held-out metrics.
 If identities match and the difference remains within the experiment's
-reported seed/hardware variation, it is statistical evidence to report—not a
-reason to claim bitwise reproducibility.
+reported seed/hardware variation, report that statistical variation.
+Matching identities does not establish bitwise reproducibility.

@@ -81,9 +81,9 @@ constraint without changing the network equations.
 
 ## Minimal lossy copper example
 
-This example adds a fixed fractional active-power loss while reusing the HEMS
-copper-plate task interpretation. The extra typed measurement remains
-available to custom logic without inventing voltage or line arrays.
+This example adds a fixed fractional active-power loss to the HEMS copper
+plate. It returns the loss as a typed measurement for custom logic, without
+adding voltage or line arrays.
 
 ```python
 from flax import struct
@@ -247,11 +247,12 @@ profile_requirements = (
 )
 ```
 
-Inside `step`, read
-`profile_values["campus_network_demand"]["demand"]`. Its shape is exactly the
-number of declared fixed-load targets. File I/O and source-ID assignment happen
-before tracing; the network receives only fixed-shape JAX arrays. Do not model
-these loads as fake agents or add their data columns to the CLI.
+In the environment's `network_step`, read
+`state.profile_values["campus_network_demand"]["demand"]` and pass the array to
+`solve_pf` through a physical keyword argument. Its shape is exactly the number
+of declared fixed-load targets. File I/O and source-ID assignment happen before
+tracing; the network receives only fixed-shape JAX arrays. Do not model these
+loads as fake agents or add their data columns to the CLI.
 
 A network with genuinely different measurements or constraints needs a sibling
 environment class that inherits `GridEnv` (imported from `sageflex.envs`) and
@@ -266,8 +267,8 @@ reference, but inherit directly from `GridEnv` rather than another concrete
 environment. Keep parameter validation, constraint names, network construction,
 finite normalisation checks, and measurement interpretation together in that
 module.
-The methods are direct pre-1.0 research interfaces; they deliberately do not
-form a registry, task object, or additional runtime dispatch layer.
+These pre-1.0 research interfaces do not use a registry, task object, or
+additional runtime dispatch layer.
 
 `injection_component_abs_limit` is a finite positive `np.float32` construction
 limit. It is compared component-wise with P in kW and Q in kVAr; it is a numeric

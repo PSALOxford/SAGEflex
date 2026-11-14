@@ -599,12 +599,44 @@ def animate_run(
     show: bool = False,
     show_device_history: bool = False,
 ) -> FuncAnimation:
-    """Replay the selected policy on one test episode and animate its trace.
+    """Replay a saved policy deterministically and export one dispatch animation.
 
-    This is a deterministic independent-episode replay, not a full evaluation.
-    The saved source, dataset and policy identities are checked before replay.
-    Use ``sageflex evaluate`` for aggregate held-out performance. The return
-    value is a Matplotlib animation; retain it for notebook display.
+    Parameters
+    ----------
+    run_directory : str or pathlib.Path
+        Complete run with a selected inference policy and compatible source/data.
+    save_path : str or pathlib.Path
+        Output GIF or MP4 path. GIF uses Pillow; MP4 requires FFmpeg.
+    evaluation_seed : int, default 1001
+        Seed for an independent physical reset. Inference is deterministic.
+    episode_index : int, default 0
+        Zero-based index within the held-out test split.
+    topology : AnimationTopology, optional
+        Explicit drawing layout. ``None`` uses built-in electrical topology
+        where available, otherwise agent/device ownership.
+    fps : int, default 8
+        Animation frames per second, not the physical simulation timestep.
+    frame_stride : int, default 1
+        Display every nth frame. Recorded data and histories are not discarded.
+    dpi : int, default 110
+        Export resolution in dots per inch.
+    show : bool, default False
+        Display the Matplotlib figure interactively.
+    show_device_history : bool, default False
+        Add capacity-weighted battery SOC (%), mean indoor temperature (deg C)
+        and total generator power (kW). Missing types leave blank panels.
+
+    Returns
+    -------
+    animation : matplotlib.animation.FuncAnimation
+        Animation object; retain it for notebook display.
+
+    Notes
+    -----
+    Reads the run/data, checks saved identities, replays physics and writes
+    the animation on the host. No prior evaluation report is required. This
+    single episode is not an aggregate evaluation or a policy-selection step.
+    Use ``sageflex.evaluate`` for test metrics across episodes and seeds.
     """
     import json
 

@@ -1,4 +1,4 @@
-# Benchmark Compare Guide
+# EPyMARL comparison
 
 This guide shows how to generate the two IEEE13 benchmark figures:
 
@@ -11,7 +11,7 @@ The first figure checks whether the SAGEflex implementation matches the
 EPyMARL benchmark training curve. The second figure checks how SAGEflex scales
 as the number of agents grows.
 
-## Setup / How To Run
+## Setup
 
 Run all commands from the repo root:
 
@@ -30,7 +30,7 @@ git -C benchmarks/epymarl/epymarl apply --unidiff-zero ../wrappers.patch
 ```
 
 The external checkout is ignored, not a submodule. The tracked patch caches
-Gymma's static action-availability masks, imports SMACLite only when that
+Gymma's static action-availability masks and imports SMACLite only when that
 environment is constructed. SAGEflex ignores the checkout and its raw training
 results. Clone the public
 revision and apply the patch once; no private EPyMARL commit is required.
@@ -61,7 +61,7 @@ Both frameworks use the canonical `example_device_data` contract: shared
 this pipeline identity, so files from the previous repeated-profile path are
 rebuilt instead of reused.
 
-## Figure 1: Training-Curve Comparison
+## Figure 1: Training-curve comparison
 
 Run:
 
@@ -77,7 +77,7 @@ benchmarks/epymarl/results/jax_ippo_ieee13_n5_u100.npz
 benchmarks/epymarl/results/ieee13_n5_u100_comparison.png
 ```
 
-What this figure means:
+Interpret the panels as follows:
 
 - It compares 5 battery agents on the IEEE13 DistNet environment.
 - It compares learning behavior under matched settings. Similar final returns
@@ -105,7 +105,7 @@ the plot. To rerun both frameworks:
 python benchmarks/epymarl/compare.py --network ieee13 --n-agents 5 --n-updates 100 --force
 ```
 
-## Figure 2: Agent Scaling
+## Figure 2: Agent scaling
 
 Run:
 
@@ -128,7 +128,7 @@ benchmarks/epymarl/results/distnet_scaling_ieee13.json
 benchmarks/epymarl/results/distnet_scaling_ieee13.png
 ```
 
-What this figure means:
+Interpret the panels as follows:
 
 - The top row shows SAGEflex speedup over EPyMARL using parent-measured process
   throughput for both frameworks. Setup and SAGEflex compilation/JIT are

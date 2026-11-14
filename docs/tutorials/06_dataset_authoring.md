@@ -1,13 +1,9 @@
 # Dataset authoring guide
 
-SAGEflex separates two questions:
-
-1. **What data exists?** A reusable directory of time-series profiles.
-2. **Who uses each profile?** An experiment config that maps profile IDs to
-   agents, devices, and network loads.
-
-This separation means that one verified dataset can be reused with different
-agent counts, device layouts, distribution feeders, and transmission cases.
+A dataset directory stores reusable time-series profiles. The experiment
+config maps profile IDs to agents, devices, and network loads. The same
+verified dataset can support different agent counts, device layouts,
+distribution feeders, and transmission cases.
 
 ## Start with the guided command
 
@@ -130,7 +126,7 @@ you replace with your processed data.
 - each configured network `ProfileSchema` from the same profile requirement
   definition installed on the network block.
 
-Therefore, a new time-series-backed device must define its schema next to the
+A new time-series-backed device must define its schema next to the
 device definition. The schema states the group name, signal names, units,
 numeric bounds, and optional static scale parameter.
 
@@ -178,8 +174,6 @@ data template and cannot receive profile values at runtime. See {doc}`../custom-
 the complete custom-device boundary.
 
 ## Agent, device, and network data are different owners
-
-The three owners remain visible:
 
 ```text
 agent
@@ -250,8 +244,7 @@ scale also requires its static scale in the experiment config; choosing a
 different `peak_power_kW` defines a different scenario. Any runtime
 normalization or learned preprocessing still fits training membership only.
 
-Bundled data is convenient for learning the software, but it still has finite
-diversity. `init-data` measures the files instead of assuming a fixed number:
+Bundled data has finite diversity. `init-data` measures its capacity from the files:
 
 - unique-ID capacity comes from the IDs actually present;
 - unique episode count is

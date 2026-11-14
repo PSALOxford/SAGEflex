@@ -140,7 +140,20 @@ class Learner:
 
 @dataclass(frozen=True, slots=True)
 class TrainingResult:
-    """Small host result pointing to the authoritative local run bundle."""
+    """Host-side summary returned by ``sageflex.train``.
+
+    Attributes
+    ----------
+    run_directory : pathlib.Path
+        Saved config, checkpoints, selected policy, metrics and provenance.
+    completed_updates : int
+        Number of completed learner updates, not optimizer steps or episodes.
+    metric_summary : mapping of str to float
+        Final recorded training metrics in the algorithm's declared names.
+    interrupted : bool
+        Whether the learning loop marked the run as interrupted. This field
+        does not promise recovery from arbitrary process interruption.
+    """
 
     run_directory: Path
     completed_updates: int

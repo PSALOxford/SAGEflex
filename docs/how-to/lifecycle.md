@@ -70,4 +70,5 @@ Compare `resolved_config.json`, `dataset.json`, `source.json`, `selection.json`,
 and the evaluation reports before comparing scalar metrics. Two curves from
 different data or source identities are not controlled replications.
 
-See {doc}`../reference/run-artifacts` and {doc}`../concepts/model-selection`.
+See {doc}`../reference/run-artifacts` and
+[training and model selection](../training.md#select-a-policy-without-test-leakage).

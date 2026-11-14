@@ -90,7 +90,47 @@ class GridEnv:
         episode_provider: BaseEpisodeProvider | None = None,
         network: NetworkBlock | None = None,
     ):
-        """Resolve configuration once before reset or JAX tracing."""
+        """Construct a fixed-layout grid environment on the Python host.
+
+        Parameters
+        ----------
+        agent_configs : list of dict, optional
+            Ordered agents and their devices. Controls meter ownership,
+            device parameters and per-agent observation/action widths.
+        hours : int, default 24
+            Physical duration of one episode in hours.
+        dt : float, default 0.25
+            Duration of one transition in hours. ``hours / dt`` is the fixed
+            episode length and must match the verified profile resolution.
+        data_split : str, default 'train'
+            Provider split used by the environment, normally train or test.
+        network_seed : int, default 42
+            Build-time seed for unspecified meter placement, not reset or
+            policy-sampling randomness.
+        network_name : str, default 'ieee13'
+            Case chosen by the concrete environment; HEMS uses ``'hems'``.
+        environment_parameters : object, optional
+            Concrete environment's ``EnvironmentParameters`` with capacities,
+            constraint references and solver choices.
+        action_type : {'continuous', 'discrete'}, default 'continuous'
+            Policy-facing action representation.
+        discrete_action_bins : int, default 5
+            Categories per built-in controllable-device component in discrete
+            mode. Ignored for continuous actions.
+        episode_provider : BaseEpisodeProvider
+            Required prepared profile provider. Direct construction does not
+            create data or own the provider's lifetime.
+        network : NetworkBlock, optional
+            Injected physical model. ``None`` builds the concrete environment's
+            configured network.
+
+        Notes
+        -----
+        Instantiate a concrete subclass: HEMS, DistNetEnv or TransDistNetEnv.
+        Use ``sageflex.build_experiment`` to manage a provider. Construction
+        resolves arrays, shapes, scaling and network files outside ``jit``;
+        the resulting ``reset`` and ``step`` operations are compiled.
+        """
         builder.initialize_environment(
             self,
             agent_configs=agent_configs,
@@ -325,7 +365,35 @@ class GridEnv:
         key: chex.PRNGKey,
         episode_step: EpisodeStep,
     ) -> tuple[EnvState, TimeStep]:
-        """Build a JIT-compatible sampled ``x_0`` and zero-valued first step."""
+        """Sample physical initial state and return the episode's first timestep.
+
+        Parameters
+        ----------
+        key : JAX PRNG key
+            Explicit key for physical reset randomness. Split a new key for
+            each independent reset.
+        episode_step : mapping of str to mapping of str to array
+            First profile row of the episode. Each float32 leaf has shape
+            ``(P_group,)`` in the provider's source-profile order. The
+            environment gathers those values for its assigned targets.
+
+        Returns
+        -------
+        state : EnvState
+            Fixed-shape physical PyTree at time index zero. Built-in physical
+            arrays use float32; the clock uses int32.
+        time_step : TimeStep
+            Per-agent observations with shape ``(O_agent,)`` and float32 dtype.
+            Rewards, costs and violations are zero; ``first=True``, both ending
+            flags are false, and ``discount=1``.
+
+        Notes
+        -----
+        Automatically JIT-compiled with the environment static. Supports
+        ``vmap`` over keys and matching profile rows. Reads no files and does
+        not mutate the environment or provider. See Tutorial 2 for a complete
+        reset/step example.
+        """
         return self.reset_env(key, episode_step)
 
     def reset_from_state(
@@ -380,7 +448,15 @@ class GridEnv:
         return self.action_spaces[agent]
 
     def action_spec(self) -> dict[str, ArraySpec]:
-        """Describe each public action array in configured agent order."""
+        """Describe the action vector expected for each configured agent.
+
+        Returns
+        -------
+        specs : dict of str to ArraySpec
+            Keys follow agent order. Each spec has shape ``(U_agent,)`` and
+            dtype float32 for continuous commands or int32 for discrete ones.
+            Call on the host before constructing a batched policy.
+        """
         specs: dict[str, ArraySpec] = {}
         for agent in self.agents:
             space = self.action_spaces[agent]
@@ -528,12 +604,30 @@ class GridEnv:
         state: EnvState,
         voltage_observation: chex.Array,
     ) -> dict[str, chex.Array]:
-        """Return one flat float32 observation vector per agent.
+        """Construct each agent's local observation from the completed state.
 
-        Each controllable device contributes eight columns in the stack below.
-        Device rows follow controllable-device order; agent-owned devices are
-        flattened together at the end. Demand, tariff and weather scales use
-        training profiles; time, resource and voltage scales use model limits.
+        Parameters
+        ----------
+        state : EnvState
+            Current physical state and gathered profile values.
+        voltage_observation : float32 array, shape (num_devices,)
+            Device-location voltage magnitudes in pu, in physical device order.
+            HEMS supplies unit voltage.
+
+        Returns
+        -------
+        observations : dict of str to float32 array
+            One flat ``(8 * N_controllable_owned,)`` vector per agent. Each
+            device contributes elapsed episode fraction, resource level,
+            passive meter demand, import price, export price, outdoor
+            temperature, urgency and voltage, in that order.
+
+        Notes
+        -----
+        Demand, tariff and weather scales use training profiles; time, resource
+        and voltage scales use model limits. Devices are concatenated in the
+        configured controllable-device order. Values are normalized, not raw
+        physical units. Pure array operations compose with JAX transforms.
         """
         observation_time = jnp.minimum(state.t, self.episode_length - 1)
         remaining_episode_fraction = (
@@ -636,11 +730,26 @@ class GridEnv:
         state: EnvState,
         observations: dict[str, chex.Array],
     ) -> chex.Array:
-        """Return the global observation as a float32 array of shape ``(S,)``.
+        """Construct the centralized critic's input without changing actor inputs.
 
-        The default concatenates local observations in agent order. Override
-        this method to expose critic-only state without changing actor inputs.
-        ``S`` must remain fixed across reset and every transition.
+        Parameters
+        ----------
+        state : EnvState
+            Current state; unused by the default concatenation.
+        observations : dict of str to float32 array
+            Local ``(O_agent,)`` observations in the configured feature order.
+
+        Returns
+        -------
+        global_observation : float32 array, shape (S,)
+            Local observations concatenated in ``self.agents`` order, where
+            ``S`` is their total width. An override may expose critic-only
+            state, but its width and dtype must remain fixed.
+
+        Notes
+        -----
+        Called at reset and after each transition. Uses pure JAX operations;
+        does not mutate state or make future profile values available.
         """
         del state
         return jnp.concatenate(tuple(observations[agent] for agent in self.agents))
@@ -678,15 +787,40 @@ class GridEnv:
         return self._protocol_specs
 
     def observation_spec(self) -> dict[str, ArraySpec]:
-        """Return reset-derived local observation specs in agent order."""
+        """Describe each agent's local observation vector.
+
+        Returns
+        -------
+        specs : dict of str to ArraySpec
+            Reset-derived ``(O_agent,)`` float32 specs in agent order. Widths
+            may differ between agents. Host inspection caches the specs;
+            call before tracing a learner.
+        """
         return dict(self._specs()[0])
 
     def state_spec(self) -> Any:
-        """Return the reset-derived state PyTree with ``ArraySpec`` leaves."""
+        """Describe the environment state without sampling a real episode.
+
+        Returns
+        -------
+        specs : PyTree of ArraySpec
+            Reset-derived state structure. Each leaf records shape and dtype,
+            not a numerical value. Derived and custom state fields are included.
+            Host inspection caches the specs; call before tracing a learner.
+        """
         return self._specs()[1]
 
     def time_step_spec(self) -> TimeStep:
-        """Return the reset-derived ``TimeStep`` tree with ``ArraySpec`` leaves."""
+        """Describe observations, rewards, costs, constraints and episode flags.
+
+        Returns
+        -------
+        specs : TimeStep
+            Reset-derived structure with ``ArraySpec`` leaves. Local
+            observations use ``(O_agent,)``; rewards and flags are scalars;
+            agent constraint arrays use ``(num_agents,)``. Host inspection
+            caches this structure; call before tracing a learner.
+        """
         return self._specs()[2]
 
     @staticmethod
@@ -1038,7 +1172,42 @@ class GridEnv:
         actions: dict[str, chex.Array],
         next_episode_step: EpisodeStep,
     ) -> tuple[EnvState, TimeStep]:
-        """Execute one transition without automatic reset or telemetry."""
+        """Advance device and network physics by one configured timestep.
+
+        Parameters
+        ----------
+        key : JAX PRNG key
+            Explicit transition key for stochastic environment equations.
+        state : EnvState
+            State returned by reset or the previous step, with unchanged
+            PyTree structure, shapes and dtypes.
+        actions : dict of str to array
+            Per-agent ``(U_agent,)`` vectors in controllable-device order.
+            Continuous commands are float32 with nominal range ``[-1, 1]``;
+            discrete commands are int32 categorical indices. Built-in devices
+            clip/decode execution commands; custom hooks see the original actions.
+        next_episode_step : mapping of str to mapping of str to array
+            Profile row for the next observation, with the same structure as
+            reset's ``episode_step``. Physics uses the current state's row.
+
+        Returns
+        -------
+        next_state : EnvState
+            Updated physical/network state at the next interval boundary.
+        time_step : TimeStep
+            Float32 local observations/rewards, typed costs and constraints,
+            global observation, and scalar boundary flags. ``terminated`` is
+            task-defined (normally solver failure); ``truncated`` marks the
+            fixed horizon. Either sets ``discount=0``. ``first`` is false.
+
+        Notes
+        -----
+        Automatically JIT-compiled. Devices step first, then the network;
+        state, costs, constraints, rewards and observations follow. Physical
+        units are defined in the environment/device reference. Does not read
+        files, mutate inputs, emit telemetry or auto-reset. The caller stops
+        at an episode boundary. Batch independent states with ``vmap``.
+        """
         transition = self.step_env(key, state, actions, next_episode_step)
         transition, time_step = self._complete_transition(state, transition)
         return transition.next_state, time_step
@@ -1051,7 +1220,29 @@ class GridEnv:
         actions: dict[str, chex.Array],
         next_episode_step: EpisodeStep,
     ) -> tuple[EnvState, TimeStep, dict[str, chex.Array]]:
-        """Execute one transition and create its declared telemetry once."""
+        """Advance one step and also return physical diagnostic arrays.
+
+        Parameters
+        ----------
+        key, state, actions, next_episode_step
+            Same inputs, units and profile alignment as :meth:`step`.
+
+        Returns
+        -------
+        next_state : EnvState
+            Same physical transition as ``step``.
+        time_step : TimeStep
+            Same learning signals and episode flags as ``step``.
+        telemetry : dict of str to array
+            Named physical measurements. ``telemetry_schema()`` declares each
+            leaf's shape, dtype and unit. Constructed from this transition;
+            no second device step or power-flow solve is performed.
+
+        Notes
+        -----
+        JIT-compiled and compatible with batched replay. Use ``step`` when
+        these extra diagnostics are not needed.
+        """
         transition = self.step_env(key, state, actions, next_episode_step)
         transition, time_step = self._complete_transition(state, transition)
         telemetry = self.telemetry(transition)

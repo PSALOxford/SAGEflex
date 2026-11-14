@@ -1,7 +1,7 @@
 # Benchmark methodology
 
-A single unqualified “steps per second” number is not a SAGEflex benchmark.
-Report the scientific workload and the measured boundary together.
+Report the scientific workload and the measured boundary with any throughput
+number, including steps per second.
 
 ## Separate benchmark classes
 
@@ -56,7 +56,7 @@ optimization work is included; otherwise the number cannot be compared.
 
 The architecture benchmark recorder validates its JSON schema, clean source,
 lockfile, numerical environment, runtime identity, hashes, and canonical
-command. The science exporter additionally binds sweep selection, per-seed run
+command. The science exporter also binds sweep selection, per-seed run
 bundles, held-out reports, policy hashes, and constraint coverage. The rendered
 tables are generated views; JSON is the source of truth.
 

@@ -13,7 +13,11 @@ extensions = [
     "sphinx.ext.viewcode",
 ]
 
-exclude_patterns = ["_build", "**.ipynb_checkpoints", "_static/**/*.md"]
+exclude_patterns = [
+    "_build", "**.ipynb_checkpoints", "_static/**/*.md",
+    # Keep maintenance history in Git, outside the public documentation site.
+    "architecture-roadmap.md", "architecture/adr/**",
+]
 
 html_theme = "pydata_sphinx_theme"
 html_static_path = ["_static"]
@@ -37,6 +41,10 @@ nb_execution_mode = "off"
 myst_enable_extensions = ["colon_fence", "dollarmath", "amsmath"]
 myst_heading_anchors = 3
 autodoc_typehints = "description"
+napoleon_numpy_docstring = True
+napoleon_use_param = True
+napoleon_use_rtype = True
+viewcode_follow_imported_members = False
 autosummary_generate = False
 
 # Keep mathematical documentation reproducible and available offline.  The SVG

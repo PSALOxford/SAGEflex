@@ -2,7 +2,7 @@
 
 Four GradMAP experiments use the same animation tool. The network experiments
 select sparse-Y Z-bus with cuDSS and implicit gradients. The coupled experiment
-also selects cuDSS for transmission Newton–Raphson. HEMS has no power-flow solve.
+also selects cuDSS for transmission Newton-Raphson. HEMS has no power-flow solve.
 
 These are single-seed demonstrations, not algorithm comparisons or safety
 claims. Each animation shows the first held-out day, not a day selected for its
@@ -71,8 +71,8 @@ as an algorithm benchmark.
 | IEEE123 | 96.58 → 2.29 | 1.00664 → 0.17018 |
 | Case30 + 3 IEEE13 | 15.57 → 1.32 | 1.02979 → 0.16923 |
 
-The three-day test preview and individual constraint metrics are in each JSON
-below. The first test day produces the animation. This short preview is not a
+Each JSON includes the three-day test preview and individual constraint
+metrics. The animation uses the first test day. This short preview is not a
 full-season performance estimate.
 All four runs selected update 500 using validation episode return, not cost alone.
 
@@ -89,8 +89,8 @@ are outside this timer. Timings are not repeated measurements.
 
 ## HEMS
 
-The gallery was restyled from captured, verified policy actions. Every action
-was unchanged; replayed `TimeStep` leaves matched within `rtol=atol=2e-5`.
+The animations use captured, verified policy actions without modifying them.
+Replayed `TimeStep` leaves matched within `rtol=atol=2e-5`.
 Each JSON keeps the original training identity and records the rendering source
 hashes separately. Replaying an old policy still requires its compatible source;
 the renderer does not bypass this check.
@@ -126,7 +126,7 @@ size; device types retain distinct markers.
 
 Case30 and three IEEE13 feeders, with three heterogeneous agents per feeder.
 The connections represent the configured one-way active-power coupling;
-they do not imply a jointly solved transmission–distribution AC system.
+they do not imply a jointly solved transmission-distribution AC system.
 Each feeder's exchange has a factor of 15 when passed to transmission. This
 represents aggregated copies, not 15 times as many independently trained agents.
 The dispatch panels show the actual feeder devices, before that transmission

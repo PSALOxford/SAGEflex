@@ -29,7 +29,32 @@ RuntimePurpose = Literal["training", "evaluation"]
 
 @dataclass(slots=True)
 class ExperimentRuntime:
-    """One config, provider, environment and optional learner on the host."""
+    """Built experiment resources owned by one host-side context.
+
+    Attributes
+    ----------
+    config : object
+        Loaded, algorithm-specific experiment configuration.
+    config_path : pathlib.Path or None
+        Source file used to resolve project-local paths and imports.
+    purpose : {'training', 'evaluation'}
+        Selects permitted data splits and whether to construct a learner.
+    algorithm_definition : AlgorithmDefinition
+        Algorithm selected by the configuration.
+    episode_provider : GrainEpisodeProvider
+        Profile reader with chronological split membership.
+    environment : SAGEflexEnv
+        Built environment. Its reset/step operations accept JAX arrays.
+    environment_metadata : EnvironmentMetadata
+        Ordered agent names, observation/action specs and constraint names.
+    learner : Learner or None
+        Learner for training; ``None`` for evaluation.
+
+    Notes
+    -----
+    Use this object in a ``with`` block. Leaving the block closes the episode
+    provider. The runtime itself is a Python resource, not a JAX PyTree.
+    """
 
     config: Any
     config_path: Path | None
@@ -57,7 +82,35 @@ class ExperimentRuntime:
 
 
 def load_config(config_path: str | PathLike[str]) -> Any:
-    """Load and validate one Python experiment configuration."""
+    """Load an experiment from an executable Python configuration file.
+
+    Parameters
+    ----------
+    config_path : str or os.PathLike
+        Path to a Python file defining a dictionary named ``config``.
+        Relative paths are resolved from the working directory.
+
+    Returns
+    -------
+    config : dataclass
+        Frozen configuration of the selected algorithm. It includes the
+        resolved episode length and the configuration's source path.
+
+    Notes
+    -----
+    Executes the file and its imports on the host. Load only trusted Python
+    files. This call does not prepare data or start training and cannot run
+    inside ``jax.jit``.
+
+    Examples
+    --------
+    Run from the repository root:
+
+    >>> import sageflex
+    >>> config = sageflex.load_config('conf/hems/ippo_smoke_2node.py')
+    >>> config.episode_length
+    4
+    """
     from sageflex.algorithm_tools.configuration import load_config as _load_config
 
     return _load_config(config_path)
@@ -69,7 +122,43 @@ def build_environment(
     data_split: str,
     episode_provider: BaseEpisodeProvider,
 ) -> SAGEflexEnv:
-    """Build one configured environment for training or evaluation."""
+    """Construct an environment using an existing episode provider.
+
+    Parameters
+    ----------
+    config : dataclass
+        Loaded configuration containing the environment class, device layout,
+        physical timestep and network options.
+    data_split : str
+        Split permitted by the supplied provider, normally ``'train'`` or
+        ``'test'``. This call does not select or create profile files.
+    episode_provider : BaseEpisodeProvider
+        Existing provider for the configured agents and horizon. The caller
+        owns its lifetime; this function does not close it.
+
+    Returns
+    -------
+    environment : SAGEflexEnv
+        Constructed environment with fixed observation/action specs. No reset
+        or transition has run.
+
+    Notes
+    -----
+    Host-only construction may read network files and allocate solver arrays.
+    Prefer :func:`sageflex.build_experiment` when a provider is not already
+    available. Call ``reset`` and ``step`` on the returned environment to run
+    the JAX numerical operations.
+
+    Examples
+    --------
+    Reuse the provider owned by an experiment context:
+
+    >>> with sageflex.build_experiment(config, purpose='training') as runtime:
+    ...     environment = sageflex.build_environment(
+    ...         config, data_split='train',
+    ...         episode_provider=runtime.episode_provider,
+    ...     )
+    """
     return config.environment(
         agent_configs=config.agent_configs,
         hours=config.hours,
@@ -91,7 +180,46 @@ def build_experiment(
     data_path: str | PathLike[str] | None = None,
     saved_split_episode_ids: Mapping[str, Sequence[int]] | None = None,
 ) -> ExperimentRuntime:
-    """Resolve data, environment, and algorithm once on the Python host."""
+    """Build the data reader, environment and optional learner for a config.
+
+    Parameters
+    ----------
+    config : dataclass
+        Configuration returned by :func:`sageflex.load_config`. Its data
+        package must already have passed ``verify-data``.
+    purpose : {'training', 'evaluation'}
+        Training permits train/validation data and builds a learner with
+        ``config.num_parallel_envs``. Evaluation permits train/test data,
+        builds a one-environment provider and leaves ``learner=None``.
+    config_path : str or pathlib.Path, optional
+        Source file for project-relative data paths. Defaults to the source
+        path recorded by ``load_config``.
+    data_path : str or os.PathLike, optional
+        Direct path to a verified package. Overrides the config's data path;
+        relative override paths resolve from the working directory.
+    saved_split_episode_ids : mapping of str to sequence of int, optional
+        Explicit chronological episode IDs for each split. Saved-run loading
+        uses these IDs to retain the original split membership.
+
+    Returns
+    -------
+    runtime : ExperimentRuntime
+        Context manager holding the config, provider, environment, metadata
+        and optional learner. Use ``with`` or call ``runtime.close()``.
+
+    Notes
+    -----
+    Reads verified profiles, constructs their cache when needed, and allocates
+    JAX/device arrays. It does not train or write a run directory. This is a
+    host operation, not a function to wrap in ``jit`` or ``vmap``.
+
+    Examples
+    --------
+    After initializing and verifying the config's data package:
+
+    >>> with sageflex.build_experiment(config, purpose='training') as runtime:
+    ...     action_specs = runtime.environment.action_spec()
+    """
     from sageflex.algorithms.api import build_environment_metadata
     from sageflex.data.providers import GrainEpisodeProvider
     from sageflex.data.profile_manifest import resolve_config_data_path
@@ -176,9 +304,45 @@ def train(
     resume_from: str | None = None,
     resume_options: Mapping[str, Any] | None = None,
 ) -> TrainingResult:
-    """Train one loaded configuration.
+    """Train a policy and save its configuration, checkpoints and metrics.
 
-    ``resume_options`` overrides run operations only.
+    Parameters
+    ----------
+    config : dataclass
+        Loaded algorithm configuration. Controls the environment, data,
+        training seed, parallel environments and update budget.
+    config_path : str, optional
+        Config source path. Defaults to the path retained by ``load_config``.
+    resume_from : str, optional
+        Existing run directory with a resumable checkpoint. A policy file is
+        insufficient. Source, data and scientific configuration must match.
+    resume_options : mapping of str to object, optional
+        Operational overrides when resuming, such as logging and tracking.
+        Cannot change the algorithm, physical problem or training budget.
+        See the checkpoint reference for the allowed fields.
+
+    Returns
+    -------
+    training : TrainingResult
+        ``run_directory`` locates the saved experiment; ``completed_updates``
+        counts learner updates; ``metric_summary`` contains recorded metrics.
+
+    Notes
+    -----
+    Runs the host training loop, calls compiled learner updates, prints
+    progress, and writes below the configured runs directory. Remote tracking
+    is optional. The config's data must already be initialized and verified.
+    This function itself is not JIT-compatible.
+
+    Examples
+    --------
+    After data setup, run the one-update CPU smoke configuration:
+
+    >>> import sageflex
+    >>> config = sageflex.load_config('conf/hems/ippo_smoke_2node.py')
+    >>> training = sageflex.train(config)
+    >>> training.completed_updates
+    1
     """
     from sageflex.algorithm_tools.training import run_training
 
@@ -199,7 +363,51 @@ def evaluate(
     max_episodes: int | None = None,
     data_path: str | PathLike[str] | None = None,
 ) -> EvaluationResult:
-    """Evaluate the selected policy in one run directory."""
+    """Evaluate a saved run's selected policy on its held-out test episodes.
+
+    Parameters
+    ----------
+    run_directory : str or os.PathLike
+        Complete run directory returned by ``train``, not a checkpoint file.
+    evaluation_seeds : tuple of int, optional
+        Reset/policy-sampling seeds. Defaults to the saved config's evaluation
+        seed. Seeds do not change test-split membership.
+    mode : {'independent', 'chronological_carry'}, default 'independent'
+        Reset physical state for each episode, or carry it between adjacent
+        test episodes within each seed. Carry mode requires contiguous data.
+    deterministic : bool, default True
+        Use deterministic action selection. ``False`` samples the saved
+        policy using each evaluation seed.
+    max_episodes : int, optional
+        Positive limit on chronological test episodes per seed. ``None``
+        traverses the complete test split.
+    data_path : str or os.PathLike, optional
+        Location of the same verified dataset after relocation. Its recorded
+        identity must still match; the default uses the saved location.
+
+    Returns
+    -------
+    evaluation : EvaluationResult
+        Per-seed episodes and aggregate KPIs. ``aggregate.economic_cost_mean``
+        is mean physical cost per episode in GBP for the built-in grids.
+        ``aggregate.normalized_constraint_violation_mean`` is mean episode
+        violation magnitude, not the frequency of violating transitions.
+
+    Notes
+    -----
+    Reads the run and data, reconstructs the environment, and writes an
+    immutable report under ``evaluations/`` plus the latest ``evaluation.json``
+    and test metrics. Saved source, dataset and policy identities are checked.
+    The host workflow is not JIT-compatible; its numerical rollout is compiled.
+
+    Examples
+    --------
+    Evaluate the run returned by :func:`sageflex.train`:
+
+    >>> evaluation = sageflex.evaluate(
+    ...     training.run_directory, evaluation_seeds=(1001,), max_episodes=1,
+    ... )
+    """
     from sageflex.evaluation.runs import run_evaluation
 
     return run_evaluation(
@@ -220,7 +428,43 @@ def plot_dispatch(
     output_path: str | PathLike[str] | None = None,
     data_path: str | PathLike[str] | None = None,
 ) -> Path:
-    """Plot one selected-policy episode from the latest test evaluation."""
+    """Replay an evaluated test episode and save a dispatch figure.
+
+    Parameters
+    ----------
+    run_directory : str or os.PathLike
+        Run with a completed independent evaluation of its selected policy.
+    evaluation_seed : int, optional
+        Seed in that evaluation. Defaults to its first recorded seed.
+    episode_index : int, default 0
+        Zero-based index within the test split, not a source trajectory ID.
+    output_path : str or os.PathLike, optional
+        PNG destination. Defaults to
+        ``dispatch_test_seed<seed>_episode<index>.png`` in the run directory.
+    data_path : str or os.PathLike, optional
+        Relocated copy of the same verified dataset; defaults to its saved path.
+
+    Returns
+    -------
+    figure_path : pathlib.Path
+        Absolute path to the saved figure.
+
+    Notes
+    -----
+    Replays the selected policy with the latest evaluation's deterministic
+    setting. Power is interval-aligned in kW; physical state includes interval
+    boundaries. Reads saved files and writes a figure on the host. It does not
+    retrain or change policy selection. Carry-mode reports cannot be plotted
+    by this function.
+
+    Examples
+    --------
+    After :func:`sageflex.evaluate`:
+
+    >>> figure_path = sageflex.plot_dispatch(
+    ...     training.run_directory, evaluation_seed=1001, episode_index=0,
+    ... )
+    """
     from sageflex.evaluation.runs import plot_dispatch as _plot_dispatch
 
     return _plot_dispatch(
@@ -241,7 +485,45 @@ def plot_dispatches(
     data_path: str | PathLike[str] | None = None,
     agents: list[str] | None = None,
 ) -> tuple[Path, ...]:
-    """Plot multiple evaluated episodes, constructing the experiment only once."""
+    """Save several test dispatch figures with one experiment construction.
+
+    Parameters
+    ----------
+    run_directory : str or os.PathLike
+        Run with a completed independent evaluation.
+    episode_indices : sequence of int
+        Zero-based test-split indices to replay. Returned paths follow this
+        order; numerical replay traverses episodes chronologically.
+    evaluation_seed : int, optional
+        Seed in the latest evaluation, defaulting to its first seed.
+    output_paths : sequence of str or os.PathLike, optional
+        One distinct destination per requested index. ``None`` uses the
+        standard per-episode filenames in the run directory.
+    data_path : str or os.PathLike, optional
+        Relocated copy of the same verified dataset.
+    agents : list of str, optional
+        Agent names to show. ``None`` plots all agents; selection affects the
+        figure only, not the physical replay.
+
+    Returns
+    -------
+    figure_paths : tuple of pathlib.Path
+        Absolute paths, one per requested episode in the supplied order.
+
+    Notes
+    -----
+    Uses the same replay protocol and units as :func:`sageflex.plot_dispatch`.
+    Builds the environment and policy once, then writes one figure per index.
+    This host operation is not JIT-compatible.
+
+    Examples
+    --------
+    Plot the first evaluated episode, selecting one agent:
+
+    >>> figures = sageflex.plot_dispatches(
+    ...     training.run_directory, episode_indices=(0,), agents=['home_0'],
+    ... )
+    """
     from sageflex.evaluation.runs import plot_dispatches as _plot_dispatches
 
     return _plot_dispatches(
@@ -260,7 +542,44 @@ def sweep(
     output_directory: str | PathLike[str] | None = None,
     final_evaluation: bool = True,
 ) -> SweepSelection:
-    """Run a new local validation-selected sweep."""
+    """Compare hyperparameter candidates using validation-selected runs.
+
+    Parameters
+    ----------
+    spec_path : str or os.PathLike
+        Python file defining one ``SweepSpec`` named ``sweep``. Its base config
+        path is relative to the spec file.
+    output_directory : str or os.PathLike, optional
+        New output directory. ``None`` creates a timestamped directory under
+        ``sweeps/``. Existing sweep output is not resumed or overwritten.
+    final_evaluation : bool, default True
+        After validation selects a candidate, train fresh final fits and
+        evaluate them on test data. ``False`` stops after validation selection
+        without opening the test split.
+
+    Returns
+    -------
+    selection : SweepSelection
+        Sweep/candidate IDs, applied overrides, aggregate validation value and
+        violation, feasibility, and the optional final-fit run directory.
+
+    Notes
+    -----
+    Executes Python config files, runs training/evaluation, and writes child
+    run directories and selection records. Local scheduling can use one
+    process per GPU as declared in the spec. Seed batching is configured
+    separately with ``num_parallel_seeds``. This host workflow is not a JAX
+    function. Test performance never changes the validation-selected candidate.
+
+    Examples
+    --------
+    The maintained tutorial spec requires its verified HEMS data package:
+
+    >>> selection = sageflex.sweep(
+    ...     'conf/sweeps/hems/ippo_validation_tutorial.py',
+    ...     final_evaluation=False,
+    ... )
+    """
     from sageflex.algorithm_tools.sweeps import run_sweep_file
 
     return run_sweep_file(

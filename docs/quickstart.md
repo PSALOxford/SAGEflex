@@ -9,13 +9,12 @@ installation, not policy quality.
 Choosing `no` when `init-data` asks about custom data creates a reusable package
 from 20 CLNR residential-demand traces, Oxford solar and temperature series
 from Renewables.ninja, and Octopus Agile price records. These sources come from
-different calendar periods, so the library is a documented non-contemporaneous
-composite, not a synchronized measurement campaign. See {doc}`reference/data`
+different calendar periods. They were not measured together. See {doc}`reference/data`
 for the exact dates, transformations, checksums, capacity limits, and
 source-specific terms.
 ```
 
-```{admonition} Want to see a trained policy?
+```{admonition} Full GPU training example
 :class: tip
 Use {doc}`tutorials/04_training_tutorial_1` for three-home CUDA training and
 saved results, or download {download}`quickstart.py`.
@@ -136,7 +135,7 @@ substation power, and end-of-interval physical state.
 | `metrics.jsonl` | train, validation, and test metric records |
 | `evaluations/`, `evaluation.json` | immutable protocol report and latest-report convenience copy |
 
-The complete schema and interruption semantics are in
+For the schema and interruption behavior, see
 {doc}`reference/run-artifacts`.
 
 ## Measured example
@@ -151,7 +150,7 @@ Runtime depends on core count, cache state, filesystem, and JAX version.
 ## Python workflow
 
 After the same data package has been initialised and verified, the public
-Python API runs the same implementation. This exact example is also available
+Python API runs the same implementation. The example is also available
 as {download}`quickstart_api.py` and is executed in CI:
 
 ```python
@@ -171,8 +170,8 @@ figure_path = sageflex.plot_dispatch(
 )
 ```
 
-The Python calls have the same filesystem side effects as the CLI. Their rich
-return dataclasses are provisional; the run bundle is authoritative.
+The Python calls write the same files as the CLI. Their returned dataclasses
+are provisional; the run bundle is the experiment record.
 
 ## Make one controlled change
 
@@ -194,9 +193,10 @@ The physical layout and profile requirements are unchanged, so the verified
 `data/hems` package remains reusable. Train the copied config and compare the
 two `resolved_config.json` and `metrics.jsonl` files.
 
-For the three-home, 300-update GPU path, continue with
-{doc}`tutorials/04_training_tutorial_1` or run `uv run --locked --no-dev python
-docs/quickstart.py`. That larger example is not part of the CPU smoke acceptance
+For GPU battery-arbitrage training and saved results, continue with
+{doc}`tutorials/04_training_tutorial_1`. The separate command
+`uv run --locked --no-dev python docs/quickstart.py` runs the smaller
+`conf/hems/ippo_quickstart.py` configuration. Neither is part of the CPU smoke
 check.
 
 ## Next step

@@ -207,7 +207,27 @@ class ChildRunResult:
 
 @dataclass(frozen=True, slots=True)
 class SweepSelection:
-    """Locked validation-based candidate choice."""
+    """Validation-selected candidate returned by ``sageflex.sweep``.
+
+    Attributes
+    ----------
+    sweep_id, candidate_id : str
+        Recorded sweep and selected candidate identifiers.
+    overrides : mapping of str to JSON scalar
+        Hyperparameters applied to the base configuration.
+    constraint_mode : {'soft', 'hard'}
+        Selection convention derived from the base algorithm.
+    aggregate_validation_value : float
+        Across-training-seed validation return for soft mode or cost for hard
+        mode, using the sweep's mean/median rule.
+    aggregate_normalized_constraint_violation : float
+        Candidate's recorded normalized violation used in selection.
+    feasible : bool or None
+        Hard-mode feasibility under the declared tolerance; ``None`` in soft mode.
+    final_run_directory : str or None
+        First completed final-fit run directory when final fitting was requested.
+        Full per-seed results remain in the sweep files.
+    """
 
     sweep_id: str
     candidate_id: str

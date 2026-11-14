@@ -407,3 +407,17 @@ exact training, split, and default evaluation seeds separately.
 
 The Python equivalent is
 `sageflex.evaluate("runs/<run>", data_path="/datasets/my_profiles")`.
+
+## Plotting function reference
+
+```{eval-rst}
+.. autofunction:: sageflex.viz_tools.plot_training_curves
+
+.. autofunction:: sageflex.viz_tools.plot_run_costs
+
+.. autofunction:: sageflex.evaluation.runs.animate_run
+
+.. autofunction:: sageflex.viz_tools.animate_rollout
+
+.. autoclass:: sageflex.viz_tools.AnimationTopology
+```

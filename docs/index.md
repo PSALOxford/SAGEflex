@@ -15,9 +15,9 @@ html_theme.sidebar_secondary.remove: true
     <a class="sf-maturity" href="api-stability.html">Pre-1.0 · research software</a>
     <h1 id="sf-hero-title"><span>Control and coordination of</span><br><em>grid-edge flexibility</em></h1>
     <p class="sf-hero-lead">
-      <strong>SAGEflex</strong> — Scaling-up Agents-based Grid-Edge
-      Flexibility — is a JAX-native research platform for studying how
-      multi-agent learning coordinates grid-edge flexibility.
+      <strong>SAGEflex</strong> (Scaling-up Agents-based Grid-Edge
+      Flexibility) is a JAX-native research platform for multi-agent control
+      and coordination of grid-edge flexibility.
     </p>
     <div class="sf-actions">
       <a class="sf-button sf-button-primary" href="quickstart.html">Run the CPU quickstart <span>→</span></a>
@@ -25,9 +25,10 @@ html_theme.sidebar_secondary.remove: true
     </div>
     <nav class="sf-hero-links" aria-label="Research documentation">
       <a href="installation.html">Installation</a>
-      <a href="concepts/index.html">Concepts</a>
-      <a href="reference/index.html">Reference</a>
-      <a href="reproducibility/index.html">Benchmarks</a>
+      <a href="tutorials/index.html">Tutorials</a>
+      <a href="reference/index.html">Functions</a>
+      <a href="reference/algorithms.html">Algorithms</a>
+      <a href="reference/environments.html">Environments</a>
     </nav>
   </div>
 
@@ -45,7 +46,7 @@ html_theme.sidebar_secondary.remove: true
 <section class="sf-section sf-quickstart" aria-labelledby="sf-quickstart-title">
   <div class="sf-section-copy">
     <div class="sf-kicker">Verified real-world data</div>
-    <h2 id="sf-quickstart-title">Run the complete workflow on traceable real-world profiles.</h2>
+    <h2 id="sf-quickstart-title">Train and evaluate with real-world profiles.</h2>
     <p>
       Use the <a href="reference/data.html">default dataset with documented sources</a>:
       20 CLNR residential-demand traces, Oxford solar and temperature series
@@ -54,7 +55,7 @@ html_theme.sidebar_secondary.remove: true
       The sources cover different years. The smoke run checks these operations,
       not policy convergence.
     </p>
-    <a class="sf-text-link" href="quickstart.html">Follow the measured quickstart <span>→</span></a>
+    <a class="sf-text-link" href="quickstart.html">Run the CPU quickstart <span>→</span></a>
     <a class="sf-text-link" href="tutorials/04_training_tutorial_1.html">Inspect the full GPU training run <span>→</span></a>
   </div>
   <div class="sf-terminal" role="region" aria-label="Quickstart commands">
@@ -71,7 +72,7 @@ html_theme.sidebar_secondary.remove: true
 <section class="sf-section sf-rollout" aria-labelledby="sf-rollout-title">
   <div class="sf-section-copy">
     <div class="sf-kicker">Trained policy dispatch</div>
-    <h2 id="sf-rollout-title">From local devices to coupled grids.</h2>
+    <h2 id="sf-rollout-title">Policy dispatch across four environments.</h2>
     <p>
       GradMAP policies on held-out profiles, rendered with one reusable tool.
       The network experiments use cuDSS; HEMS has no power-flow solver.
@@ -118,27 +119,27 @@ html_theme.sidebar_secondary.remove: true
 ```{raw} html
 <section class="sf-section sf-surface" aria-labelledby="sf-surface-title">
   <div class="sf-section-heading">
-    <div class="sf-kicker">Experiment structure</div>
-    <h2 id="sf-surface-title">Three parts you configure explicitly.</h2>
+    <div class="sf-kicker">Key features</div>
+    <h2 id="sf-surface-title">Try the features in a notebook.</h2>
   </div>
   <div class="sf-surface-grid">
     <article>
       <span class="sf-number">01</span>
-      <h3>Environment</h3>
-      <p><code>hems</code> · <code>distnet</code> · <code>trans_distnet</code></p>
-      <a href="how-to/add-environment.html">Customize observations and rewards →</a>
+      <h3>Heterogeneous agents</h3>
+      <p>Batch agents with different observation/action sizes. Choose independent or shared parameters.</p>
+      <a href="tutorials/12_heterogeneous_agents.html">Inspect execution groups →</a>
     </article>
     <article>
       <span class="sf-number">02</span>
-      <h3>Algorithm</h3>
-      <p><code>ippo</code> · <code>mappo</code> · <code>qmix</code> · <code>prdl-*</code></p>
-      <a href="how-to/add-algorithm.html">Add a project-local algorithm →</a>
+      <h3>Differentiable power flow</h3>
+      <p>Solve three-phase distribution and balanced transmission models on CPU or GPU.</p>
+      <a href="tutorials/13_standalone_power_flow.html">Solve and differentiate a case →</a>
     </article>
     <article>
       <span class="sf-number">03</span>
-      <h3>Data</h3>
-      <p>Traceable real-world defaults · verified CSV · shared, sampled, or unique assignment</p>
-      <a href="how-to/manage-data.html">Prepare a reusable dataset →</a>
+      <h3>Reusable profile data</h3>
+      <p>Use the real-world defaults or import your own profiles, then reuse them across experiment sizes.</p>
+      <a href="tutorials/05_training_tutorial_2.html">Prepare a dataset →</a>
     </article>
   </div>
 </section>
@@ -165,7 +166,7 @@ html_theme.sidebar_secondary.remove: true
     </a>
     <a class="sf-path-card" href="tutorials/10_custom_algorithm.html">
       <span>Building new methods</span>
-      <h3>Map your own algorithm directly to its equations</h3>
+      <h3>Add a custom algorithm</h3>
       <p>Use the complete MADDPG example to add an algorithm in your project directory.</p>
       <strong>Begin Tutorial 10 →</strong>
     </a>
@@ -175,10 +176,10 @@ html_theme.sidebar_secondary.remove: true
 
 ```{toctree}
 :maxdepth: 2
-:caption: Start Here
+:caption: Installation
 :hidden:
 
-start-here/index
+installation
 ```
 
 ```{toctree}
@@ -191,23 +192,7 @@ tutorials/index
 
 ```{toctree}
 :maxdepth: 2
-:caption: How-to Guides
-:hidden:
-
-how-to/index
-```
-
-```{toctree}
-:maxdepth: 2
-:caption: Concepts
-:hidden:
-
-concepts/index
-```
-
-```{toctree}
-:maxdepth: 2
-:caption: Reference
+:caption: Functions
 :hidden:
 
 reference/index
@@ -215,24 +200,16 @@ reference/index
 
 ```{toctree}
 :maxdepth: 2
-:caption: Benchmarks and Reproducibility
+:caption: Algorithms
 :hidden:
 
-reproducibility/index
+reference/algorithms
 ```
 
 ```{toctree}
 :maxdepth: 2
-:caption: Contributing
+:caption: Environments
 :hidden:
 
-contributing
-```
-
-```{toctree}
-:maxdepth: 2
-:caption: About
-:hidden:
-
-about/index
+reference/environments
 ```

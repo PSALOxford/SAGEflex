@@ -1,4 +1,4 @@
-# Network model contracts
+# Networks and power-flow functions
 
 Use {doc}`../how-to/solve-power-flow` for an executable standalone example.
 The same physical models and `solve_pf` methods run inside environments.
@@ -280,3 +280,22 @@ residuals with any result.
 Follow {doc}`../how-to/add-network` for a minimal implementation. Network-owned
 profiles are distinct from agent/device profiles and must be declared by the
 block or environment build contract.
+
+## Callable reference
+
+Construction runs on the host. `solve_pf` compiles automatically and accepts
+numerical arrays without an RL environment or dataset. Tutorial 13 provides
+executed distribution and transmission examples, gradients and timing records.
+
+```{eval-rst}
+.. autoclass:: sageflex.networks.DistributionNetwork
+   :members: available_networks, create, solve_pf, initial_solver_state
+
+.. autoclass:: sageflex.networks.TransmissionNetwork
+   :members: create, from_ppc, from_pandapower, specified_power, solve_pf, initial_solver_state
+
+.. autoclass:: sageflex.networks.TransmissionDistributionNetwork
+   :members: create, solve_pf, initial_solver_state
+
+.. autoclass:: sageflex.networks.PowerFlowOutput
+```

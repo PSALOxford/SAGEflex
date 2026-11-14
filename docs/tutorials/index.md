@@ -27,7 +27,23 @@ research task. The tutorial track assumes a Linux CUDA GPU is available;
 Tutorial 4's retained output uses its full 1000-update GPU configuration. The
 separate {doc}`../quickstart` is the cross-platform CPU installation check.
 `SAGEFLEX_TUTORIAL_MODE=ci` shortens expensive examples for automated CPU
-execution and proves only that a code path runs—not that a policy converged.
+execution. It checks that the code runs; it does not establish policy convergence.
+
+## Key features
+
+| Feature | Run this example |
+| --- | --- |
+| JAX-native environment stepping and rollout | Tutorials 2 and 3 |
+| Different observation/action dimensions, no universal padding | Tutorial 12 |
+| Independent and partially shared policy parameters | Tutorial 12 |
+| Gradients through device physics and power flow | Tutorials 7 and 13 |
+| Validation-based hyperparameter selection | Tutorial 8 |
+| Own profiles or HEDGE-generated profiles | Tutorials 5 and 11 |
+| Project-local environment, network or algorithm | Tutorials 6, 9 and 10 |
+
+For callable signatures, use {doc}`../reference/index`. For the supported
+learning methods and physical models, use {doc}`../reference/algorithms` and
+{doc}`../reference/environments`.
 
 ```{toctree}
 :maxdepth: 1
@@ -46,4 +62,21 @@ execution and proves only that a code path runs—not that a policy converged.
 11_hedge_profile_generation
 12_heterogeneous_agents
 13_standalone_power_flow
+```
+
+## Short recipes
+
+```{toctree}
+:maxdepth: 1
+
+../how-to/configure-experiment
+../how-to/manage-data
+../how-to/lifecycle
+../how-to/solve-power-flow
+../how-to/add-device
+../how-to/add-environment
+../how-to/add-network
+../how-to/add-algorithm
+../how-to/validate-extension
+../how-to/add-benchmark
 ```

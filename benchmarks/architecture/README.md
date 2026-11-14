@@ -1,8 +1,7 @@
 # Architecture baselines
 
-These measurements guard architectural work against hidden import, compilation,
-throughput, or memory regressions. They are reproducibility records, not a
-hardware leaderboard.
+These records measure import time, compilation, throughput, and memory use
+across architecture changes. They are not a hardware leaderboard.
 
 Each JSON bundle conforms to `baseline.schema.json`. Historical v0.1 records
 remain valid under their frozen contract. New v0.2 runtime records additionally
@@ -71,7 +70,7 @@ Peak RSS uses the POSIX `resource` API and is normalized to KiB on Linux and
 macOS. GPU memory comes from the sole visible JAX device's `memory_stats()`
 after the training run. If the backend does not expose `peak_bytes_in_use`,
 `peak_bytes_reserved`, and `bytes_limit`, the JSON marks the metric
-`unavailable` with a reason instead of inventing a value.
+`unavailable` with a reason.
 
 For a CPU smoke run, set `JAX_PLATFORMS=cpu` and use the one-update smoke config:
 

@@ -104,6 +104,56 @@ class TransmissionNetwork:
         line_constraint: str = "mva",
         line_current_limits_A: tuple | None = None,
     ) -> "TransmissionNetwork":
+        """Build a balanced AC transmission model with fixed PQ/PV/slack buses.
+
+        Parameters
+        ----------
+        case_name : str, default 'case14'
+            Case name. Other pandapower network factories require the optional
+            ``power-flow`` extra; see the network reference.
+        case : TransmissionCase, optional
+            Already converted case, used instead of loading ``case_name``.
+        connection_bus : int or tuple of int, optional
+            External case bus IDs converted to PV feeder ports. ``None`` keeps
+            the original bus types for standalone power flow.
+        distribution_base_p_mw : float or tuple of float, default 1.0
+            Baseline feeder imports in MW, in connection order, used only to
+            derive automatic coupling gains.
+        distribution_power_scale : float or tuple of float or None, optional
+            Positive coupling gains. Each ``None`` derives gain from the
+            connection's original active load divided by its feeder baseline.
+        v_min, v_max : float, defaults 0.94, 1.06
+            Voltage reference band in pu. Does not constrain Newton iterates.
+        line_mva_limit : float, optional
+            Uniform apparent-power reference in MVA for environment constraints.
+            ``None`` leaves this constraint disabled.
+        transmission_linear_solver : str, default 'native_gmres'
+            ``native_gmres``, ``native_bicgstab``, CPU ``sparsax_klu``, or
+            optional CUDA 13 ``spineax_cudss``. Used by Newton and its adjoint.
+        line_constraint : {'mva', 'current'}, default 'mva'
+            Environment constraint mode; does not enforce limits in the solve.
+        line_current_limits_A : tuple, optional
+            Current-mode limits, shape ``(N_line,)`` or ``(N_line, 2)`` for
+            from/to ends. ``None`` derives limits from case ratings and base kV.
+
+        Returns
+        -------
+        network : TransmissionNetwork
+            Fixed topology and bus-type model with float64 numerical arrays.
+            ``bus_ids`` gives external IDs in solve-vector row order.
+
+        Notes
+        -----
+        Host-only construction enables JAX x64. It does not run Newton or
+        enforce generator reactive limits. Use ``solve_pf`` for the numerical
+        solve and inspect its returned convergence status.
+
+        Examples
+        --------
+        >>> from sageflex.networks import TransmissionNetwork
+        >>> network = TransmissionNetwork.create(case_name='case14')
+        >>> power_flow = network.solve_pf()
+        """
         transmission_linear_solver = require_sparse_linear_solver(
             transmission_linear_solver,
             "transmission_linear_solver",
@@ -295,7 +345,23 @@ class TransmissionNetwork:
 
     @classmethod
     def from_ppc(cls, case_document, *, case_name="ppc", **solver_options):
-        """Construct from MATPOWER/PYPOWER arrays on the host."""
+        """Construct a transmission model from MATPOWER/PYPOWER case arrays.
+
+        Parameters
+        ----------
+        case_document : dict
+            Case containing ``baseMVA``, ``bus``, ``gen`` and ``branch`` arrays.
+        case_name : str, default 'ppc'
+            Descriptive name stored with the converted model.
+        **solver_options
+            Keyword options forwarded to :meth:`create`.
+
+        Returns
+        -------
+        network : TransmissionNetwork
+            Converted model, ready for ``solve_pf``. Conversion runs on the
+            host once; input arrays are not read during a compiled solve.
+        """
         return cls.create(
             case=transmission_case_from_ppc(case_document),
             case_name=case_name, **solver_options,
@@ -303,11 +369,37 @@ class TransmissionNetwork:
 
     @classmethod
     def from_pandapower(cls, network, *, case_name="pandapower", **solver_options):
-        """Convert fixed balanced AC physics once, without solving in pandapower.
+        """Convert a balanced pandapower network without running its power flow.
 
-        Source bus IDs/rows retain fused and inactive-bus mapping. Topology,
-        taps and bus types are fixed during JAX execution. Runtime P/Q arrays
-        use the converted solver rows and remain differentiable.
+        Parameters
+        ----------
+        network : pandapowerNet
+            Balanced AC network supported by the converter. Requires the
+            optional ``power-flow`` extra.
+        case_name : str, default 'pandapower'
+            Descriptive name for the converted model.
+        **solver_options
+            Keyword options forwarded to :meth:`create`.
+
+        Returns
+        -------
+        converted : TransmissionNetwork
+            JAX model. ``source_bus_ids`` holds source indices and
+            ``source_bus_rows`` maps them to solve rows: ``-1`` for inactive
+            buses and repeated rows for fused buses.
+
+        Notes
+        -----
+        Runs conversion on the host. Topology, taps and bus types remain fixed
+        during JAX execution; gradients apply to numerical injections, not
+        topology. ZIP, FACTS and AC/DC elements are unsupported. Conversion
+        does not establish convergence from a flat start.
+
+        Examples
+        --------
+        >>> import pandapower.networks as cases
+        >>> network = TransmissionNetwork.from_pandapower(cases.case14())
+        >>> power_flow = network.solve_pf()
         """
         return cls.create(
             case=transmission_case_from_pandapower(network),
@@ -349,11 +441,25 @@ class TransmissionNetwork:
         self,
         fixed_demand_scale: chex.Array | None = None,
     ) -> tuple[chex.Array, chex.Array]:
-        """Return specified net P/Q in pu: generation minus scaled fixed loads.
+        """Return net specified injections: generation minus fixed consumption.
 
-        Both arrays are float64 (N_bus,) in ``bus_ids`` order. The optional
-        dimensionless scale has shape (N_fixed,), in fixed_demand_indices order.
-        PV reactive power and slack P/Q are solved quantities, not setpoints.
+        Parameters
+        ----------
+        fixed_demand_scale : array, shape (N_fixed,), optional
+            Dimensionless load multipliers in ``fixed_demand_indices`` order.
+            Defaults to ones.
+
+        Returns
+        -------
+        p_inj_pu, q_inj_pu : float64 array, shape (N_bus,)
+            Active/reactive injections in pu on ``base_mva``, in ``bus_ids``
+            row order. Slack P/Q and PV Q are placeholders, not specified
+            equations. ``solve_pf`` determines those quantities.
+
+        Examples
+        --------
+        >>> p, q = network.specified_power()
+        >>> power_flow = network.solve_pf(p * 0.99, q)
         """
         if fixed_demand_scale is None:
             fixed_demand_scale = jnp.ones(
@@ -381,17 +487,49 @@ class TransmissionNetwork:
         max_iterations: int = 100,
         convergence_tolerance: float = 1.0e-5,
     ) -> PowerFlowOutput:
-        """Solve generation-positive P/Q arrays with automatic JIT compilation.
+        """Solve balanced AC power flow with residual-controlled Newton iterations.
 
-        Inputs are float64 (N_bus,) in ``bus_ids`` order. Omitted arrays use
-        the case setpoints from ``specified_power()``. Only non-slack P and
-        PQ-bus Q enter the mismatch; slack voltage/angle and PV magnitudes
-        remain the case setpoints. Tolerance is the maximum pu mismatch.
+        Parameters
+        ----------
+        p_inj_pu, q_inj_pu : float64 array, shape (N_bus,), optional
+            Generation-positive injections in pu on ``base_mva``. Row order
+            follows ``bus_ids``. Each omitted array uses ``specified_power()``.
+            Only non-slack P and PQ-bus Q enter the mismatch; PV magnitudes
+            and slack voltage/angle retain their case setpoints.
+        solver_state : PyTree, optional
+            Returned numerical factors from an earlier call at the same batch
+            layout. ``None`` initializes factors. Native and CPU KLU paths
+            use ``()``. Reuse cuDSS state to avoid rebuilding factor storage.
+        max_iterations : int, default 100
+            Static maximum Newton updates, not a fixed work count. Changing
+            this value can recompile the function.
+        convergence_tolerance : float, default 1e-5
+            Static maximum absolute P/Q mismatch in pu. The loop stops when
+            the mismatch meets this tolerance or reaches the iteration cap.
 
-        Pass returned ``solver_state`` back to reuse cuDSS factor storage;
-        native solvers use (). Voltage initialization always uses the case,
-        not the previous solution. The call supports jit/vmap and implicit gradients.
-        Numerical state uses float64; public measurements use float32.
+        Returns
+        -------
+        power_flow : PowerFlowOutput
+            Float32 solved slack generation in kW/kVAr; convergence, pu residual
+            and actual Newton count; float32 ``bus_voltage_pu`` and
+            ``bus_angle_rad`` of shape ``(N_bus,)``, and ``line_flow_MVA`` of
+            shape ``(N_line,)``. Two-ended ``line_current_A`` has shape
+            ``(N_line, 2)`` when case base voltages are available, else ``None``.
+            Pass the returned ``solver_state`` to the next call.
+
+        Notes
+        -----
+        Automatically JIT-compiled, with float64/complex128 solver arithmetic.
+        Supports ``vmap`` and implicit reverse-mode gradients through the
+        converged equations. Forward and adjoint convergence are separate;
+        inspect status and gradient finiteness. No Q-limit switching or OPF
+        occurs. Voltage initialization always uses case settings, not previous
+        voltages. Does not read files or mutate the model.
+
+        Examples
+        --------
+        >>> power_flow = network.solve_pf()
+        >>> next_flow = network.solve_pf(solver_state=power_flow.solver_state)
         """
         if p_inj_pu is None or q_inj_pu is None:
             case_p, case_q = self.specified_power()

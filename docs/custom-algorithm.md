@@ -32,8 +32,8 @@ losses → update → learn → definition.
 
 ## Numerical update
 
-`initialize(key)` returns a learner state. Use that key rather than a seed
-captured when building the learner. `update(state, episode_batch)` returns
+`initialize(key)` returns a learner state. Use the supplied key; do not
+capture a seed when building the learner. `update(state, episode_batch)` returns
 the next state and `TrainingMetrics`.
 
 Each profile leaf in `EpisodeBatch` is a float32 array with shape
@@ -98,7 +98,7 @@ saved-run evaluation calls `load_policy`.
 Keep project files outside the installed package, for example in the ignored
 `projects/maddpg/` directory used by the tutorial. Runs capture imported local
 source under `local_source/`. Use ordinary static imports for portable
-artifacts. See {doc}`architecture/adr/019-project-local-import-lifetime`.
+artifacts.
 
 ## Small shared components
 

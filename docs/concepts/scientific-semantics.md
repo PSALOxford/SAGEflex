@@ -1,7 +1,7 @@
 # Scientific semantics
 
-This page defines the shared physical and learning conventions used by the
-maintained grid environments. Environment-specific differences are listed in
+The maintained grid environments share these physical and learning conventions.
+For environment-specific differences, see
 {doc}`../reference/environments`.
 
 ## Power, energy, and signs

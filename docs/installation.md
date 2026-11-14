@@ -82,6 +82,13 @@ uv sync --dev --extra tracking
 
 ## Next steps
 
-Follow the {doc}`quickstart` for the measured CPU
-data→train→evaluate→plot workflow. Contributors should use
+Follow the {doc}`quickstart` to prepare data, train, evaluate, and plot on CPU.
+Contributors should use
 {doc}`contributing` for targeted tests and documentation builds.
+
+```{toctree}
+:maxdepth: 1
+:hidden:
+
+quickstart
+```

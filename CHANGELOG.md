@@ -1,7 +1,6 @@
 # Changelog
 
-All notable changes to SAGEflex will be documented here. Entries remain under
-`Unreleased` until a maintainer cuts a versioned release.
+Changes remain under `Unreleased` until a maintainer creates a versioned release.
 
 ## Unreleased
 

@@ -1,3 +1,7 @@
+---
+orphan: true
+---
+
 # Developer guide
 
 ## Project structure
@@ -87,8 +91,9 @@ interruptions. New artifact fields need a schema/version decision.
 
 Let Python and JAX report invalid inputs. Do not duplicate shape, type, unit,
 or time-boundary checks throughout execution. Document the requirements instead.
-Keep physical equations, solver status, and explicit diagnostic tools. See
-[ADR 021](architecture/adr/021-direct-research-execution.md).
+Keep physical equations, solver status, and explicit diagnostic tools. Accepted
+design records remain in the repository's `docs/architecture/adr/` directory;
+they are not part of the public website.
 
 Use `updates_per_chunk` for normal reporting. Do not add per-environment-step or
 per-update `device_get` calls to the production path; per-update synchronization
@@ -96,8 +101,8 @@ belongs only behind `log_each_update=True`.
 
 ## Where each extension belongs
 
-The table is a change-scope contract: a normal extension should touch the
-listed files and focused tests, not unrelated runner or environment layers.
+Keep extensions within the listed files and focused tests. Avoid changes to
+unrelated runner or environment layers.
 
 | Change | Expected implementation files | Evidence and documentation |
 | --- | --- | --- |
@@ -110,7 +115,7 @@ listed files and focused tests, not unrelated runner or environment layers.
 | Public artifact field | `algorithm_tools/artifacts.py`, its format version, and the producing/reading boundary | round-trip, tamper, migration decision, and artifact docs |
 
 Start with {doc}`custom-environment` or {doc}`custom-algorithm`; both show the
-exact contract before framework-level changes are needed.
+required interfaces.
 
 ## Documentation and comments
 
@@ -158,7 +163,7 @@ Install the package with all development dependencies:
 uv sync --group dev --group docs --group typing
 ```
 
-Install the pre-commit hooks (runs automatically on every `git commit`):
+Install the pre-commit hooks to run checks on every `git commit`:
 
 ```shell
 uvx pre-commit install
@@ -202,7 +207,7 @@ bash ci/check_pr_build.sh
 
 This prepares verified data, runs the portability-sensitive tests listed in
 `ci/check_platform.sh`, then executes installed IPPO and primal-dual IPPO CPU
-smoke training. It is **not** the full numerical suite. Broad scientific,
+smoke training. It does not run the full numerical suite. Broad scientific,
 architecture, and dependency changes require:
 
 ```shell
@@ -253,16 +258,14 @@ uv run --no-sync basedpyright
 ```
 
 The checked files are listed under `[tool.basedpyright]` in `pyproject.toml`.
-The checked boundary covers the currently clean host-side contracts and
-runtime-support modules listed in that configuration. It grows by adding a
-module only when that module passes the configured basic-mode policy without a
-generated baseline or source-code ignores. JAX-, Flax-, Pandas-, and
-Matplotlib-heavy modules remain an explicit typing migration rather than being
-listed as checked. Static analysis complements runtime validation: it does not
-replace checks on user configuration, serialized data, researcher-authored
-components, array shapes and dtypes, or numerical domains. In particular, an
-``isinstance`` that looks redundant from an annotation may still protect a
-public Python constructor from callers that do not run a type checker.
+The checked modules cover host-side interfaces and runtime support. Add a
+module only when it passes basic-mode checks without a generated baseline or
+source-code ignores. JAX-, Flax-, Pandas-, and Matplotlib-heavy modules still
+need typing work and are not listed as checked. Static analysis does not
+validate user configurations, serialized data, researcher-authored components,
+array shapes and dtypes, or numerical domains. An ``isinstance`` check may
+still protect a public Python constructor when its caller does not run a
+type checker.
 
 ### Notebook tests
 
@@ -313,7 +316,7 @@ uv sync --group docs
 
 Serves the built docs locally at <http://localhost:8080>. If no build exists
 yet, `build_docs.sh` is run first. To rebuild while the server is running,
-open a second terminal and run `./ci/build_docs.sh` — the server picks up the
+open a second terminal and run `./ci/build_docs.sh`. The server picks up the
 new output on the next browser refresh.
 
 The port can be overridden with the `PORT` environment variable:
@@ -341,9 +344,7 @@ candidate. Creating a tag, release, or package upload is a separate explicit
 maintainer action, so running verification cannot publish by accident.
 The complete candidate and publication checklist is in {doc}`releasing`.
 
-`CITATION.cff`, `CHANGELOG.md`, contribution templates, and
-{doc}`newcomer-issue-drafts` provide the source material for a release and its
-follow-up contributor work.
+Use `CITATION.cff` for citation metadata and `CHANGELOG.md` for release changes.
 
 ## Updating dependencies
 
@@ -387,9 +388,3 @@ When moving to a new minor version:
    ```shell
    bash ci/check_pr_build.sh --full
    ```
-
-```{toctree}
-:hidden:
-
-newcomer-issue-drafts
-```

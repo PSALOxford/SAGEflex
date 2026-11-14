@@ -99,11 +99,38 @@ class TransmissionDistributionNetwork:
         transmission_max_iterations: int = 100,
         transmission_tolerance: float = 1.0e-5,
     ) -> "TransmissionDistributionNetwork":
-        """Compose physical networks without agents, episodes, or datasets.
+        """Compose distribution feeders with a one-way transmission connection.
 
-        Transmission connections must be configured as PV feeder ports.
-        Meter indices gather each feeder's ports from the global P/Q vectors.
-        The default assigns consecutive ports in feeder order.
+        Parameters
+        ----------
+        distributions : tuple of DistributionNetwork
+            Feeders in transmission-connection order. Matching static topology
+            and array layouts can run in exact-size batches without padding.
+        transmission : TransmissionNetwork
+            Model constructed with one PV connection per feeder. Feeder active
+            imports replace demand at those buses using its coupling gains.
+        meter_indices : tuple of int32 arrays, optional
+            Local-to-global meter-row indices for each feeder. ``None`` assigns
+            consecutive ports in feeder order.
+        feeder_names : tuple of str, optional
+            Names for network-owned profile targets. Defaults to
+            ``('distribution',)`` for one feeder or ``feeder_0``, etc.
+        transmission_max_iterations : int, default 100
+            Maximum Newton updates per transmission solve.
+        transmission_tolerance : float, default 1e-5
+            Maximum transmission mismatch in pu.
+
+        Returns
+        -------
+        network : TransmissionDistributionNetwork
+            Coupled JAX PyTree. Construction does not run a power flow or
+            require agents, episodes or a profile dataset.
+
+        Notes
+        -----
+        Construct on the host. Feeders retain their supplied solver objects;
+        equal case names alone do not merge them into one execution group.
+        Coupling transmits active power only, without voltage/reactive feedback.
         """
         named_feeders = feeder_names is not None
         if feeder_names is None:
@@ -221,14 +248,40 @@ class TransmissionDistributionNetwork:
         fixed_demand_scale: chex.Array | None = None,
         transmission_demand_scale: chex.Array | None = None,
     ) -> PowerFlowOutput:
-        """Solve feeders in exact-size batches, then their transmission network.
+        """Solve all feeders, then propagate their active imports to transmission.
 
-        Meter powers are float32 (num_meters,), in kW/kVAr, import positive.
-        Defaults use zero meter powers and unit fixed-load multipliers.
-        Distribution multipliers concatenate feeder fixed-demand rows;
-        transmission multipliers follow transmission.fixed_demand_indices.
-        Reuse solver_state to retain transmission cuDSS factors, not voltages.
-        Coupling is active-P-only at fixed-voltage PV buses, without feedback.
+        Parameters
+        ----------
+        p_kW, q_kVAr : float32 array, shape (num_meters,), optional
+            Global meter active/reactive consumption in kW/kVAr. Negative
+            means export. Omitted components are zero.
+        solver_state : TransmissionDistributionState, optional
+            Numerical state from the previous call with the same layout.
+            ``None`` initializes it. Reuses cuDSS factors, not voltage guesses.
+        fixed_demand_scale : float32 array, shape (N_distribution_fixed,), optional
+            Dimensionless feeder load multipliers, concatenating each feeder's
+            ``fixed_demand_indices`` in feeder order. Defaults to ones.
+        transmission_demand_scale : float32 array, shape (N_transmission_fixed,), optional
+            Dimensionless multipliers for remaining transmission loads, in
+            ``transmission.fixed_demand_indices`` order. Defaults to ones.
+
+        Returns
+        -------
+        power_flow : PowerFlowOutput
+            Float32 scalar substation P/Q is the sum of unscaled feeder slack
+            imports in kW/kVAr, not transmission slack generation. Measurements
+            contain both layers and ``feeder_p_kW`` of shape ``(N_feeders,)``.
+            Overall status requires every feeder and transmission to converge.
+            Residual is the maximum layer residual, with no single physical
+            unit. ``solver_state`` retains each layer's numerical state.
+
+        Notes
+        -----
+        Compiles automatically and composes with ``vmap`` and reverse-mode
+        gradients through each selected solver. Feeders solve concurrently
+        within compatible groups, followed by one transmission solve. Coupling
+        is active-power-only at fixed-voltage PV buses with no return feedback.
+        Does not read files or mutate network objects.
         """
         if solver_state is None:
             solver_state = self.initial_solver_state()

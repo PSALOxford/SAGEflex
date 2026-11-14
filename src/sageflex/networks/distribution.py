@@ -159,7 +159,14 @@ class DistributionNetwork:
 
     @staticmethod
     def available_networks() -> tuple[str, ...]:
-        """List complete bundled feeders, not auxiliary tables or DSS variants."""
+        """List the bundled distribution cases available to ``create``.
+
+        Returns
+        -------
+        network_names : tuple of str
+            Sorted case names. Auxiliary tables and repeated raw DSS variants
+            are excluded. Discovery reads package resources on the host.
+        """
         root = files("sageflex.data").joinpath("networks")
         csv_networks = (
             folder.name.removesuffix("_dss")
@@ -386,17 +393,47 @@ class DistributionNetwork:
         wye_load_kVA: chex.Array | None = None,
         delta_load_kVA: chex.Array | None = None,
     ) -> PowerFlowOutput:
-        """Solve three-phase loads with automatic JIT compilation.
+        """Solve feeder voltages and currents for consumption-positive loads.
 
-        Meter P/Q are float32 (num_meters,), in kW/kVAr, consumption positive.
-        Omitted meter powers are zero. ``fixed_demand_scale`` is dimensionless
-        (N_fixed,) in ``feeder.fixed_demand_indices`` order; its default is one.
-        Optional complex (N_phase,) wye/delta loads replace the corresponding
-        scaled case loads in kVA, in non-slack bus A/B/C or AB/BC/CA order.
-        Meter loads are added afterwards. No profiles or episodes are needed.
+        Parameters
+        ----------
+        p_kW, q_kVAr : float32 array, shape (num_meters,), optional
+            Additional meter active/reactive consumption in kW/kVAr. Negative
+            means generation/export. Each omitted component is zero.
+        solver_state : tuple, optional
+            Accepted for the common network interface; unused by Z-bus.
+        fixed_demand_scale : float32 array, shape (N_fixed,), optional
+            Dimensionless multipliers in ``feeder.fixed_demand_indices`` order.
+            Defaults to ones and multiplies the already scaled case loads.
+        wye_load_kVA, delta_load_kVA : complex array, shape (N_phase,), optional
+            Physical load replacements in kVA, excluding slack. Wye uses A/B/C
+            and delta AB/BC/CA slots in case bus-row order. Each supplied array
+            replaces that connection's scaled fixed loads; meter loads are
+            added afterwards. Absent-phase slots remain in the array layout.
 
-        The solver uses float64/complex128; measurements remain float32.
-        Failure is reported in ``status`` without replacing the solved arrays.
+        Returns
+        -------
+        power_flow : PowerFlowOutput
+            Scalar substation active/reactive imports in kW/kVAr; convergence,
+            residual and iteration count; float32 measurements
+            ``bus_voltage_pu`` of shape ``(N_phase,)``, ``line_current_A`` of
+            shape ``(N_line, 3)``, and ``meter_voltage_pu`` of shape
+            ``(num_meters,)``. ``solver_state`` is ``()``.
+
+        Notes
+        -----
+        Compiles automatically with JAX. Uses float64/complex128 internally,
+        does no file I/O, and does not mutate the network. Add independent
+        operating points with ``vmap``. ``jax.grad`` uses the configured
+        derivative; implicit gradients require a converged root and a valid
+        adjoint. Forward status alone does not certify the gradient; check its
+        finiteness. Failed solves remain visible in ``status`` and returned arrays.
+
+        Examples
+        --------
+        >>> power_flow = network.solve_pf()  # original case, no meter ports
+        >>> power_flow.measurements.line_current_A.shape[1]
+        3
         """
 
         if p_kW is None:

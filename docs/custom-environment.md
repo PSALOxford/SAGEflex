@@ -4,8 +4,7 @@ orphan: true
 
 # Custom environments
 
-This guide describes the research-facing contract for custom SAGEflex
-environments. `GridEnv` is the single base and shows the shared RL formulation
+`GridEnv` is the single environment base and contains the shared RL formulation
 in one file. Subclass it or an existing concrete environment. Do not reimplement
 public `reset` and `step` unless the runtime protocol itself is the research
 subject.
@@ -20,7 +19,7 @@ for a short example using direct class methods.
 
 ## Read and modify the grid RL formulation
 
-`GridEnv` exposes the problem in the order a researcher reads it:
+`GridEnv` defines these parts of the control problem:
 
 | RL concept | Class definition |
 | --- | --- |
@@ -34,7 +33,7 @@ for a short example using direct class methods.
 | transition | `step_env` |
 
 `GridEnv` also owns reset, step, horizon handling and `TimeStep` construction.
-It calls plain construction, batching and validation functions under `tools/`.
+It calls plain construction, batching and validation functions under `env_tools/`.
 Those functions are not another parent class or a second scientific interface.
 
 The built-in hierarchy is:
@@ -52,11 +51,11 @@ and updates network state fields. `constraints` contains the network constraint
 equations. `network_telemetry` reports additional measurements when requested.
 Reward shaping stays local and does not require a task object.
 
-Researcher-facing formulations and physical blocks stay directly under
-`sageflex/envs/`. Host-side construction, batching, validation, and telemetry
-assembly live under
+Researcher-facing formulations live under `sageflex/envs/`. Device and network
+physics live under `sageflex/devices/` and `sageflex/networks/`. Host-side
+construction, batching, validation, and telemetry assembly live under
 `sageflex/env_tools/`. Put a new equation in the environment or block that
-owns its scientific meaning; put repeated execution machinery in `tools/`.
+owns its scientific meaning; put repeated execution machinery in `env_tools/`.
 
 ```python
 from sageflex.envs.hems import HEMS
@@ -178,8 +177,7 @@ sharing their module objects. Packages and relative imports work too. These
 static dependencies are captured with the run even when imported only later.
 
 For portable runs, use ordinary `import` statements rather than dynamically
-constructing module names for `importlib.import_module`. See
-{doc}`architecture/adr/019-project-local-import-lifetime` for the import boundary.
+constructing module names for `importlib.import_module`.
 
 ```python
 # conf/myenv/env.py
@@ -309,8 +307,8 @@ class MyEnv(GridEnv):
 
 Do not construct a second provider inside the environment.
 
-`build_environment` is deliberately strict: it does not create, select, or close a
-provider. Direct environment-only use calls
+`build_environment` does not create, select, or close a provider. Direct
+environment-only use calls
 `sageflex.build_environment(config, data_split=..., episode_provider=provider)` and owns that
 provider's lifecycle. Prefer the context-managed builder unless a focused
 environment test needs direct control.
@@ -512,8 +510,8 @@ the opaque `telemetry_context`. The base still owns time
 progression, horizon truncation, discount, and construction of the public
 `TimeStep`; a custom method cannot bypass that boundary.
 
-There is intentionally no plugin registry, behavior DSL, optional callback, or
-runtime fallback in this path.
+The transition does not use a plugin registry, behavior DSL, optional callback,
+or runtime fallback.
 
 The run bundle records the environment class, device catalogue, and network
 source. Module-level definitions alongside the experiment config may remain in
@@ -524,8 +522,7 @@ other callables without reconstructable source are not supported.
 
 ## Learner and telemetry boundary
 
-The bundled IPPO and primal-dual learners deliberately expose a narrower
-compiled-policy boundary than the environment authoring surface:
+The bundled IPPO and primal-dual learners use this compiled-policy contract:
 
 - every agent observation is a rank-one `float32` vector;
 - every agent action is a flat vector; dimensions may differ between agents;
@@ -1029,4 +1026,4 @@ uv run pytest tests/unit/envs -q
 sageflex train conf/myenv/ippo.py
 ```
 
-See the strict [Dataset Authoring Guide](tutorials/06_dataset_authoring.md).
+See the [Dataset Authoring Guide](tutorials/06_dataset_authoring.md).

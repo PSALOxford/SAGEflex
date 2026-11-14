@@ -15,8 +15,6 @@ Keep both files in your project; no package-source edit is needed.
 
 ## 1. Choose where to make the change
 
-Before writing code, decide what kind of change you are making:
-
 | You want to change… | Put the change in… |
 | --- | --- |
 | battery size, power rating, timestep, or an existing limit | `experiment.py` |
@@ -65,7 +63,7 @@ not create a new battery class just to change its capacity.
 
 ## 3. Add a device
 
-We next add an always-on 0.5 kW load. Its physical equation is simply
+Add an always-on 0.5 kW load:
 
 $$
 P_{\mathrm{fixed}}(t)=0.5\ \mathrm{kW}.
@@ -96,12 +94,12 @@ device section of {doc}`../custom-environment` shows the schema boundary.
 
 `ResearchHEMS` changes five pieces of the standard HEMS formulation:
 
-1. **State:** `cumulative_command` remembers the sum of earlier commands.
-2. **Action:** each home sends one scalar, broadcast to both batteries.
-3. **Observation:** each agent sees standard HEMS features, 5 kW substation
+1. `cumulative_command` remembers the sum of earlier commands.
+2. Each home sends one scalar action, broadcast to both batteries.
+3. Each agent observes standard HEMS features, 5 kW substation
    headroom, and its command memory.
-4. **Constraint:** the substation margin uses one explicit 5 kW threshold.
-5. **Reward:** large commands receive a small quadratic penalty.
+4. The substation constraint uses one explicit 5 kW threshold.
+5. The reward penalizes large commands with a small quadratic term.
 
 The state update is ordinary JAX code:
 
@@ -124,8 +122,8 @@ m_{\mathrm{sub}}=|P_{\mathrm{sub}}|-5\ \mathrm{kW}, \qquad
 v_{\mathrm{sub}}=\max(m_{\mathrm{sub}},0).
 $$
 
-Both the physical and normalized values use the same 5 kW threshold. This is
-important: changing the raw constraint while keeping an unrelated
+Both the physical and normalized values use the same 5 kW threshold.
+Changing the raw constraint while keeping an unrelated
 normalization scale would silently change the learning problem.
 
 ## 5. Change the first transition

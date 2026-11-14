@@ -180,7 +180,28 @@ def plot_run_costs(
     run_directory: str | Path,
     save_path: str | Path | None = None,
 ) -> Path:
-    """Plot validation selection and the latest test evaluation of a run."""
+    """Save training cost, validation selection and latest test performance.
+
+    Parameters
+    ----------
+    run_directory : str or pathlib.Path
+        Validation-selected run with training metrics, the recorded selected
+        cost, and a completed test evaluation. Final-selection smoke runs are
+        not supported; use ``plot_training_curves`` for those.
+    save_path : str or pathlib.Path, optional
+        Destination image. Defaults to ``learning.png`` in the run directory.
+
+    Returns
+    -------
+    figure_path : pathlib.Path
+        Path to the saved figure.
+
+    Notes
+    -----
+    Reads existing metrics and selection/evaluation records; does not retrain
+    or replay physics. Costs use GBP for built-in environments. Constraint
+    bars show event frequencies. This is host-side Matplotlib code, not JAX.
+    """
     run_path = Path(run_directory)
     output_path = run_path / "learning.png" if save_path is None else Path(save_path)
     records = read_metrics(run_path / "metrics.jsonl")
@@ -468,11 +489,31 @@ def plot_training_curves(
     *,
     update_steps: Sequence[int] | np.ndarray | None = None,
 ) -> None:
-    """Save cost, constraint, dual, and PPO metric histories.
+    """Save a three-panel figure from recorded PPO metric arrays.
 
-    ``update_steps`` contains one completed-update count per history row, e.g.
-    the ``step`` field of each training record in ``metrics.jsonl``. Without
-    these counts, the x-axis shows metric record indices, not training updates.
+    Parameters
+    ----------
+    history : dict of str to array, shape (N_records,)
+        Required keys are ``cost``, ``actor_loss``, ``critic_loss`` and
+        ``entropy``. Optional ``vio_*``, ``lam_*`` and ``ratio`` keys add
+        violation, multiplier and policy-ratio traces. Values retain their
+        recorded scales; no physical-unit conversion is applied.
+    save_path : str or pathlib.Path
+        Image destination. Missing parent directories are created.
+    update_steps : sequence of int, optional
+        One completed-update count per record, normally its ``metrics.jsonl``
+        step. Without this array the x-axis uses record indices, not learner
+        update counts.
+
+    Returns
+    -------
+    None
+        Writes the figure and closes its Matplotlib object.
+
+    Notes
+    -----
+    Runs on the host. Does not modify the supplied metric arrays or require a
+    saved evaluation. See the evaluation guide for loading metric histories.
     """
     output_path = Path(save_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)

@@ -24,10 +24,27 @@ class SolverStatus:
 
 @struct.dataclass
 class PowerFlowOutput:
-    """Physical outputs of one solve, with explicit persistent numerical state.
+    """Power-flow measurements and numerical state returned by a network.
 
-    All fields are JAX PyTrees. A stateless solver returns ``()`` as
-    ``solver_state``. No environment, episode, or file I/O is involved.
+    Attributes
+    ----------
+    solver_state : PyTree
+        Numerical factor state for the next solve; stateless models use ``()``.
+        This is not environment state or a previous voltage solution.
+    substation_p_kW, substation_q_kVAr : float32 array, scalar
+        Active/reactive import in kW/kVAr. Standalone transmission reports
+        solved slack generation; coupled models sum unscaled feeder imports.
+    status : SolverStatus
+        Scalar convergence flag, residual and iteration count. Residual units
+        depend on the selected physical solver.
+    measurements : PyTree
+        Model-specific fixed-shape voltage, current and branch-flow arrays.
+        Refer to the model's ``solve_pf`` return documentation for shapes.
+
+    Notes
+    -----
+    Immutable Flax PyTree compatible with JAX transforms. Failed solves retain
+    their current arrays and status; they do not reuse stale successful physics.
     """
 
     solver_state: Any  # fixed-structure numerical state, not RL state

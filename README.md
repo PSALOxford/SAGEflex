@@ -15,8 +15,8 @@
   <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-blue" alt="Windows, macOS, and Linux">
 </p>
 
-SAGEflex combines flexible devices, electricity networks, verified time-series
-data, and multi-agent learning in one experiment. Its built-in environments
+SAGEflex uses JAX for multi-agent control of flexible devices connected to
+electricity networks, with verified time-series data. Its built-in environments
 support home energy management, distribution networks, and coupled
 transmission-distribution studies.
 
@@ -66,7 +66,7 @@ cd SAGEflex
 uv sync --dev
 ```
 
-**GPU — CUDA 12 (Linux only):**
+**GPU with CUDA 12 (Linux only):**
 
 ```bash
 uv sync --dev --extra cuda12
@@ -129,10 +129,11 @@ inference-only policies, metrics, and figures.
 ## Train an interpretable policy on GPU
 
 The [GPU training tutorial](docs/tutorials/04_training_tutorial_1.ipynb)
-contains retained output from a real three-home, 300-update run: learning and
+contains retained output from three-home battery-arbitrage training: learning and
 validation selection, untouched test evaluation, and physical battery
-dispatch. After installing the CUDA 12 extra and preparing the same `data/hems`
-package, run its compact [Python implementation](docs/quickstart.py):
+dispatch. For a separate, smaller configuration, use the
+[Python quickstart](docs/quickstart.py). It selects `conf/hems/ippo_quickstart.py`,
+not the tutorial's arbitrage config. Both reuse the verified `data/hems` package:
 
 ```bash
 uv sync --dev --extra cuda12
@@ -152,18 +153,15 @@ This maintained example is a tutorial, not a benchmark or safety guarantee.
 Soft constraint penalties influence learning, but they do not enforce hard
 feasibility.
 
-## What an experiment specifies
+## Documentation
 
-| Part | Explicit choice | Start here |
+| Topic | Use it to | Documentation |
 | --- | --- | --- |
-| Environment | Agents, devices, network, episode duration, timestep | [Mental model](docs/concepts/mental-model.md) |
-| Data | Package path and shared, sampled, or unique profile assignment | [Data reference](docs/reference/data.md) |
-| Algorithm | Learner, model sizes, parameter sharing, and update budget | [Configuration reference](docs/reference/configuration.rst) |
-| Evaluation | Held-out seeds, episodes, metrics, and dispatch view | [Run lifecycle](docs/how-to/lifecycle.md) |
-
-`GridEnv` keeps researcher-authored state, observation, cost, constraint,
-reward, and transition equations readable. Device batching, validation, and
-JAX execution tools are separate from those equations.
+| Tutorials | Run training, heterogeneity, gradients and extension examples | [Tutorials and key features](docs/tutorials/index.md) |
+| Functions | Look up parameters, shapes, units and return values | [Function reference](docs/reference/index.md) |
+| Algorithms | Understand objectives, updates and hyperparameters | [Algorithms](docs/reference/algorithms.md) |
+| Environments | Define agents, devices, observations and constraints | [Environments](docs/reference/environments.md) |
+| Data | Prepare and reuse profiles | [Data reference](docs/reference/data.md) |
 
 ## Built-in learners
 
@@ -180,16 +178,19 @@ uv run sageflex train conf/hems/qmix.py
 Use the corresponding `prdl_*` configs for constrained training, or
 `conf/hems/ippo_smoke_2node.py` for a one-update cross-platform smoke check.
 The [config guide](conf/README.md) lists the maintained environment and
-algorithm combinations.
+algorithm combinations. Experimental GradMA and GradMAP, with their
+`prdl-gradma` and `prdl-gradmap` variants, differentiate through environment
+physics. See the [algorithm reference](docs/reference/algorithms.md) for their
+gradient requirements.
 
-## Bring your own research idea
+## Extend an experiment
 
 - Add or change grid-control equations with the [environment tutorial](docs/tutorials/06_training_tutorial_3.md).
 - Add network physics with the [network block guide](docs/custom-network-block.md).
 - Add a project-local learner with the [custom algorithm guide](docs/custom-algorithm.md) or the [formal MADDPG tutorial](docs/tutorials/10_custom_algorithm.md).
 - Prepare reusable profiles with [Bring Your Own Data](docs/tutorials/05_training_tutorial_2.ipynb).
 
-The [tutorial map](docs/tutorials/index.md) provides a gentler path through
+The [tutorial map](docs/tutorials/index.md) introduces
 devices, networks, training, data, and research extensions. Tutorial 3 includes
 an executable [feeder rollout animation](docs/tutorials/03_distnet_tutorial.ipynb)
 showing homes coupled at different distribution buses.

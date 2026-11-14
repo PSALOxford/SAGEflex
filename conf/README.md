@@ -34,11 +34,11 @@ all use `data/hems`, so initialization and verification happen once.
 `conf/trans_distnet/prdl_mappo.py` are the commented reference configs for the
 three built-in environments. Smaller or derived configs stay concise.
 
-Names containing `smoke` are intentionally tiny integration checks. The
+Names containing `smoke` are short integration checks. The
 `*_500.py` PPO configs run 500 updates; the full `qmix.py` / `prdl_qmix.py`
-configs run 1000 updates. The old flat config paths are not aliases: use the environment
-directory explicitly so a saved command identifies both the environment and
-algorithm.
+configs run 1000 updates. Use the environment directory in config paths; old
+flat paths are not aliases. A saved command then identifies both the environment
+and algorithm.
 
 `conf/hems/ippo_hedge_smoke.py` is the executable companion to Tutorial 11.
 It expects the tutorial's verified `data/hedge-study` package and retains the

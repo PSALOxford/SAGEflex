@@ -1,15 +1,14 @@
 # Checkpoints, policies, and resume
 
-SAGEflex stores two deliberately different artifacts.
+SAGEflex stores a resume checkpoint and a separate inference policy.
 
 Resume checkpoint
-: Complete learner state: parameters, optimizer state, algorithm counters,
-  constraint multipliers where applicable, and PRNG state. It exists to
-  continue the same run.
+: Complete learner state for continuing the same run: parameters, optimizer
+  state, algorithm counters, constraint multipliers where applicable, and PRNG state.
 
 Inference policy
-: Minimal parameters and architecture metadata needed for action selection. It
-  exists for evaluation and dispatch and cannot resume optimization.
+: Parameters and architecture metadata for action selection during evaluation
+  and dispatch. It cannot resume optimization.
 
 Both use a versioned header, a content hash, and a payload encoded by the
 algorithm. Writers publish atomically so an interruption leaves either the previous

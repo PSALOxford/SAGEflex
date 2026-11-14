@@ -1,7 +1,7 @@
 # JAX execution model
 
 SAGEflex resolves Python objects once, then executes fixed-shape array programs.
-This boundary explains most compilation, performance, and tracing behaviour.
+Changes to that structure can require recompilation or cause tracing errors.
 
 ## Compilation versus execution
 
@@ -25,8 +25,8 @@ not add universal padding to make unrelated device states fit one array.
 
 ## PyTrees and static structure
 
-Think of a PyTree as a nested container: for example, a dictionary of arrays
-or a state record containing arrays. Its individual arrays are called leaves.
+A PyTree is a nested container, such as a dictionary of arrays or a state record
+containing arrays. Its individual arrays are called leaves.
 An array's dtype specifies its number format, such as `float32`.
 
 State, `TimeStep`, learner state, network state, and profile values are PyTrees.

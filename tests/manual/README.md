@@ -1,11 +1,11 @@
-# Manual Tests And Experiments
+# Manual tests and experiments
 
 These scripts are optional manual checks. They are not part of the default unit
 test suite and may require extra packages or longer runtimes.
 
 Run all commands from the repository root.
 
-## Distribution Power Flow
+## Distribution power flow
 
 Compare the JAX three-phase distribution power-flow implementation against the
 NumPy implementation under random load perturbations.
@@ -25,7 +25,7 @@ Notes:
   number of tests, and perturbation range.
 - Optional Anderson timing is included only when `jaxopt` is available.
 
-## Transmission NR Benchmark
+## Transmission NR benchmark
 
 Compare the sparse JAX Newton-Raphson AC transmission solver against
 `pandapower`.
@@ -71,7 +71,7 @@ Fields:
 - `max|dTheta|`: max voltage angle error in radians
 - `max_mismatch`: max final power mismatch in pu
 
-## TransDistNet Constraint Comparison
+## TransDistNet constraint comparison
 
 Train the hierarchical `case14 + ieee13` TransDistNet config twice to compare
 network constraints off vs on.

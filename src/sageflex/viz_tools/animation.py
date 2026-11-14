@@ -177,20 +177,47 @@ def animate_rollout(
     dpi: int = 110,
     show: bool = True,
 ) -> FuncAnimation:
-    """Animate one host-resident trace from any SAGEflex environment.
+    """Animate a recorded rollout without rerunning its policy or physics.
 
-    Standard telemetry adds agent power, device-type dispatch and voltage
-    ranges. Without it, the plot shows agent rewards and normalized constraint
-    violations. All arrays are time-major; topology and color limits stay fixed.
-    Time labels refer to the end of each transition, in hours. Skipped display
-    frames do not change the trace or plotted histories. This host-side function
-    is not JIT compatible and performs file I/O only when ``save_path`` is set.
-    GIF and MP4 exports use the same encoder as ``animate_rollout_grid``.
-    Built-in grids use the tutorial renderer and require a trace collected with
-    ``include_grid_telemetry=True``. A supplied topology uses the generic view.
-    ``show_device_history`` adds three fixed panels: capacity-weighted battery
-    SOC (%), mean indoor temperature (°C), and total generator output (kW).
-    Absent device types leave blank panels; additional types add no panels.
+    Parameters
+    ----------
+    env : SAGEflexEnv
+        Environment defining device ownership, timestep and optional grid model.
+    rollout : RolloutTrace
+        Host-resident time-major trace. Standard power telemetry enables
+        physical dispatch panels; otherwise rewards and normalized violations
+        are shown. Built-in grid rendering requires grid telemetry.
+    topology : AnimationTopology, optional
+        Explicit drawing layout. ``None`` derives built-in electrical topology
+        or agent/device ownership. A supplied topology uses the generic view.
+    title : str, default 'Policy dispatch'
+        Figure heading.
+    show_device_history : bool, default False
+        Add three fixed panels: capacity-weighted battery SOC (%), mean indoor
+        temperature (deg C), and total generator power (kW). Missing types leave
+        blank panels; additional types do not add panels.
+    save_path : str or pathlib.Path, optional
+        GIF or MP4 destination. ``None`` writes no file. MP4 requires FFmpeg.
+    fps : int, default 8
+        Display frames per second; does not change physical time.
+    frame_stride : int, default 1
+        Show every nth frame without dropping recorded history samples.
+    dpi : int, default 110
+        Export resolution in dots per inch.
+    show : bool, default True
+        Display the figure interactively.
+
+    Returns
+    -------
+    animation : matplotlib.animation.FuncAnimation
+        Retain this object while displaying or exporting the animation.
+
+    Notes
+    -----
+    Host-side Matplotlib code, not JIT-compatible. Does not mutate the trace.
+    Topology and color limits remain fixed across frames. Time labels use hours
+    at the end of each transition. To collect grid measurements, request
+    ``include_grid_telemetry=True`` during rollout collection.
     """
     if topology is None and isinstance(
         getattr(env, "network", None),

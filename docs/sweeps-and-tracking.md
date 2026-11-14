@@ -142,8 +142,8 @@ A benchmark that explicitly declares
 and validation IDs into one training split, uses an empty validation split,
 records `selection_strategy="final"`, `validation_fraction=0`, and empty validation
 seeds, then refits normalization on the enlarged training set. In both modes
-the locked IDs—not a new proportional split—are
-authoritative, and the test IDs remain unchanged.
+the locked IDs define membership. No new proportional split is made, and
+the test IDs remain unchanged.
 
 All selected-seed final fits must finish before the controller opens any test
 episode. It then evaluates each final run without using test performance to
@@ -165,8 +165,6 @@ sageflex sweep conf/sweeps/hems/ippo_validation_tutorial.py \
   --no-final-evaluation
 ```
 
-This does not silently use test performance to change the selected candidate.
-
 ## Sweep artifacts
 
 One sweep directory contains:
@@ -185,9 +183,8 @@ sweeps/<sweep>/
   final_runs/                fresh final-fit ordinary run bundles
 ```
 
-Each sweep writes to a new directory. Interrupted sweeps are not repaired or
-resumed automatically. Individual training runs retain explicit checkpoint
-resume.
+Individual training runs support explicit checkpoint resume, even though the
+sweep itself cannot be resumed.
 
 Every completed child records a compilation signature derived from algorithm,
 environment, exact shapes, structural hyperparameters, backend, accelerator

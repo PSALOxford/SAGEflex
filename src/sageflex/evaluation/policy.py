@@ -94,7 +94,29 @@ class EpisodeEvaluation:
 
 @dataclass(frozen=True, slots=True)
 class AggregateEvaluation:
-    """Pooled scalar summaries for a seed or complete evaluation."""
+    """Episode and transition summaries for one seed or all evaluation seeds.
+
+    Attributes
+    ----------
+    episode_count, step_count : int
+        Completed evaluated episodes and active transitions.
+    episode_return_mean : float or None
+        Mean episode return with the evaluation's constraint objective.
+    economic_cost_total : float
+        Sum of physical costs across evaluated episodes, in GBP for built-ins.
+    economic_cost_mean, economic_cost_median, economic_cost_std : float
+        Per-episode physical cost summaries; std uses the population denominator.
+    normalized_constraint_violation_mean : float
+        Mean episode sum of normalized violation magnitudes. Not an event rate
+        or a common dimensionless physical quantity.
+    terminated_count, truncated_count : int
+        Episode counts for the corresponding boundary flags.
+    agent_constraints, global_constraints : mapping of str to AggregateConstraintKPI
+        Per-constraint event counts, frequencies, mean physical magnitude and
+        mean normalized episode magnitude.
+    solvers : mapping of str to SolverKPI
+        Failures and residual summaries per physical solver.
+    """
 
     episode_count: int
     step_count: int
@@ -123,7 +145,30 @@ class SeedEvaluation:
 
 @dataclass(frozen=True, slots=True)
 class EvaluationResult:
-    """Complete multi-seed report returned by :func:`evaluate_policy`."""
+    """Host-side report returned by ``sageflex.evaluate``.
+
+    Attributes
+    ----------
+    mode : {'independent', 'chronological_carry'}
+        Physical reset/state-carry protocol used for each evaluation seed.
+    constraint_mode : {'soft', 'hard'}
+        Fixed-penalty or primal-dual objective associated with the saved policy.
+    deterministic : bool
+        Whether policy inference used deterministic actions.
+    information_set : str
+        Recorded policy information convention.
+    kpi_denominator_policy : str
+        Recorded rule for counting applicable constraint opportunities.
+    evaluation_seeds : tuple of int
+        Seeds used for reset and policy randomness, not split membership.
+    per_seed : tuple of SeedEvaluation
+        Episode records and aggregates for each seed, in supplied seed order.
+    aggregate : AggregateEvaluation
+        Summary across all evaluated episodes and seeds.
+    wall_time_seconds : float
+        Elapsed seconds measured by the policy evaluator, not full process
+        startup, run reconstruction or report-writing time.
+    """
 
     mode: EvaluationMode
     constraint_mode: ConstraintMode

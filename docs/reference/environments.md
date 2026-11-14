@@ -1,8 +1,9 @@
-# Environment scientific contracts
+# Environments
 
-All built-ins share {doc}`environment-contract` and the sign, unit, and
-constraint semantics in {doc}`../concepts/scientific-semantics`. The table
-below records only the scientific differences.
+Each agent controls devices behind a meter. A transition advances device
+physics, sums meter powers, solves the network, then constructs the next state
+and learning signals. Choose the network scale below; reset/step share one
+interface.
 
 | Environment | System boundary | Network order | Global constraints |
 | --- | --- | --- | --- |
@@ -244,13 +245,12 @@ Dispatch telemetry includes `feeder_p_kW`, `feeder_voltage_min_pu`,
 `feeder_voltage_max_pu`, `feeder_converged`, each `(F,)` per step; in current
 mode, `transmission_line_current_A` and `transmission_line_loading` are
 `(N_line, 2)` float32. `plot-dispatch` shows feeder imports/voltage ranges and
-the worst two-ended current loading. The topology GIF currently supports only
-a single feeder and rejects multi-feeder grids explicitly.
+the worst two-ended current loading. The topology animation renders the
+transmission mesh and all configured distribution feeders.
 
 Use {doc}`../reproducibility/joint-constraints` for the current five-feeder
 validation example, or the smaller {download}`three-feeder configuration <../../conf/trans_distnet/prdl_gradmap_three_feeders.py>`
-with {doc}`../reproducibility/multiple-feeders`. See ADR {doc}`../architecture/adr/018-multiple-distribution-feeders`
-for the state-layout compatibility boundary. This model still has no
+with {doc}`../reproducibility/multiple-feeders`. This model still has no
 transmission-to-feeder voltage feedback, generator reactive limits, dedicated
 shield, or formal feasibility guarantee.
 
@@ -262,3 +262,30 @@ the distribution and transmission solvers use declared float64/complex128
 internals. GPU reductions and compiler choices can produce statistically
 meaningful run-to-run variation; see {doc}`../reproducibility/hardware-variation`.
 The optional cuDSS path requires CUDA 13 and does not fall back when unavailable.
+
+## Constructors and shared methods
+
+```{eval-rst}
+.. autoclass:: sageflex.envs.HEMS
+
+.. autoclass:: sageflex.envs.DistNetEnv
+
+.. autoclass:: sageflex.envs.TransDistNetEnv
+```
+
+The shared constructor parameters and callable methods are in
+{doc}`environment-contract`. For physics and numerical units, use
+{doc}`devices`, {doc}`networks` and {doc}`../concepts/scientific-semantics`.
+
+```{toctree}
+:maxdepth: 1
+:hidden:
+
+environment-contract
+devices
+networks
+../concepts/scientific-semantics
+../concepts/mental-model
+../custom-environment
+../custom-network-block
+```

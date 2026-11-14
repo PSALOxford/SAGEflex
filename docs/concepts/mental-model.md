@@ -14,10 +14,9 @@ flowchart LR
     L --> A[Run bundle:<br/>identity, metrics, policies,<br/>checkpoints, reports]
 ```
 
-The diagram shows the tasks of each component. SAGEflex reads the configuration
-and files during construction on the CPU. A compiled step receives arrays and
-fixed static structure. It does not read files, search registries, or discover
-objects.
+SAGEflex reads the configuration and files during construction on the CPU.
+A compiled step receives arrays and fixed static structure. It does not read
+files, search registries, or discover objects.
 
 ## Experiment vocabulary
 

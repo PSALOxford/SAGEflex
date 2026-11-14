@@ -4,7 +4,7 @@ orphan: true
 
 # Training and model selection
 
-This page explains the training lifecycle. For a first run, use
+For a first run, use
 {doc}`quickstart`; for exact fields, use {doc}`reference/configuration`.
 
 ## Start one run
@@ -77,8 +77,6 @@ inference parameters only.
 
 ## Select a policy without test leakage
 
-Every config states one strategy.
-
 `selection_strategy="validation"`
 : Requires a positive validation fraction and non-empty validation seeds.
   Update zero and configured later boundaries are evaluated on the same
@@ -89,11 +87,10 @@ Every config states one strategy.
 `selection_strategy="final"`
 : Requires no validation split or validation seeds and intentionally publishes
   the final update. Use it for smoke checks or a final fit whose protocol was
-  selected elsewhere—not as a silent fallback.
+  selected elsewhere. It is never a fallback for failed validation selection.
 
 Test data remains inaccessible to training and model selection. Evaluation
-opens it only after `selection.json` names the policy. See
-{doc}`concepts/model-selection` for the scientific protocol.
+opens it only after `selection.json` names the policy.
 
 ## Resume the same run
 

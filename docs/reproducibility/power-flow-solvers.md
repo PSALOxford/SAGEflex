@@ -1,8 +1,8 @@
 # Power-flow solver performance
 
-SAGEflex keeps portable JAX-native solvers as the defaults and offers
-SpineAX/cuDSS as an explicit CUDA 13 alternative and sparsax KLU as an included
-CPU sparse-direct backend (`sparsax_klu` setting).
+SAGEflex defaults to portable JAX-native solvers. SpineAX/cuDSS is an optional
+CUDA 13 alternative; sparsax KLU is an included CPU sparse-direct backend
+(`sparsax_klu` setting).
 Use {doc}`../how-to/solve-power-flow` for the executable CPU workflow and
 {doc}`network-coverage` for current CPU measurements. Solver choice is part of the
 experiment configuration and run provenance; SAGEflex never switches methods
@@ -105,8 +105,7 @@ unchanged; its old `retains_dense_z` flag did not inspect host Znet.
 
 ## Retained measurements
 
-The tables below are included from the benchmark record next to the raw JSON,
-so the documentation and repository evidence have one maintained source.
+The tables use the benchmark record beside the raw JSON as their source.
 
 ```{include} ../../benchmarks/numerics/spineax/README.md
 :start-after: "## Distribution Z-bus, 300 parallel solves"

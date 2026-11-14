@@ -1,9 +1,8 @@
 # Science baseline protocol
 
-These definitions are **practical pilots** for the complete scientific
-workflow. They do not claim convergence. Canonical exported records live in
-`results/`, and `render_baseline_docs.py` produces the reader-facing table from
-those validated JSON files.
+These pilot experiments exercise the complete scientific workflow without
+claiming convergence. Exported records live in `results/`.
+`render_baseline_docs.py` produces the table from those validated JSON files.
 
 Each sweep fixes one candidate, trains seeds `3`, `7`, and `11`, selects
 policies with validation cost, creates fresh final fits, and only then opens

@@ -191,7 +191,7 @@ Q_{\phi_i}(\mathbf{o}_t,\widetilde{\mathbf{a}}_{i,t})
 \frac{1}{A}\sum_i\mathcal{L}_{\mu_i}.
 ```
 
-This detail matters. Using replay actions for the other agents would define a
+Using replay actions for the other agents would define a
 different surrogate; allowing gradients through every actor would mix
 ownership between objectives. The implementation constructs every current
 action, stops all of them, then replaces only agent {math}`i`'s slice with its
@@ -305,9 +305,9 @@ MADDPG = AlgorithmDefinition(
 )
 ```
 
-This is not decorator registration. The experiment config imports this exact
-object and assigns it directly to `config["algorithm"]`. Built-in and
-project-local algorithms use the same path; there is no catalogue.
+The experiment config imports this object and assigns it directly to
+`config["algorithm"]`. Built-in and project-local algorithms use the same
+path, without decorator registration or a catalogue.
 
 The module's `learn` function owns its host-side training loop. `_update_chunk`
 reads one profile batch per numerical update, with optional seed batching.

@@ -6,7 +6,7 @@ For the current environment interface, see
 [environment contract](reference/environment-contract.md).
 
 **Status:** repository architecture implementation and verification complete;
-the first versioned release is a normal pending maintainer launch
+the first versioned release awaits maintainer launch
 **Last reviewed:** 2026-08-20
 **Target:** a research-first JAX platform for multi-agent grid-flexibility experiments
 
@@ -15,10 +15,9 @@ the first versioned release is a normal pending maintainer launch
 SAGEflex should provide a small public interface and readable JAX equations.
 Researchers must be able to modify those equations without changing the runner.
 
-The current typed-device execution model, exact-size JAX batches, compact
-profile data, and direct environment classes are the right foundations. The
-next architecture phase should protect those strengths while making the system
-easy to enter, extend, benchmark, and reproduce.
+The next architecture phase should retain typed-device execution, exact-size
+JAX batches, compact profile data, and direct environment classes. It should
+make experiments easier to enter, extend, benchmark, and reproduce.
 
 This roadmap is a historical design record, not the current API reference.
 Dated completion paragraphs describe the source that produced their measurements.
@@ -38,8 +37,8 @@ The central architecture decision is to separate three layers:
 3. **Experiment shell:** one runner owns training, evaluation, logging,
    checkpoints, metadata, and command-line behavior.
 
-This gives researchers a simple public workflow without hiding the numerical
-or learning code behind deep abstraction layers.
+Researchers should be able to follow the public workflow and read the numerical
+and learning equations directly.
 
 ```{mermaid}
 flowchart LR
@@ -67,9 +66,8 @@ flowchart LR
     R --> O[Versioned local run bundle]
 ```
 
-The execution order is intentionally asymmetric: configuration, discovery,
-and validation happen once on the host; repeated simulation and learning stay
-inside fixed JAX programs.
+Configuration, discovery, and validation happen once on the host. Repeated
+simulation and learning stay inside fixed JAX programs.
 
 ### Priority map
 
@@ -80,7 +78,7 @@ inside fixed JAX programs.
 | Then | certify differentiable HEMS learning; unify learner/policy/runner/artifacts; add reproducible sweeps | this supports both conventional RL and gradient-through-environment research without splitting the platform |
 | Last | delete legacy systems, split large modules, polish benchmarks/tutorials | structural cleanup is safer after executable contracts exist |
 
-The architecture should meet these criteria:
+Acceptance criteria:
 
 - a new user reaches a meaningful result quickly;
 - a researcher can find and modify the relevant equations;
@@ -118,8 +116,7 @@ permanent compatibility layers.
 
 ## What should be preserved
 
-The following design choices are architectural requirements, not temporary
-implementation details.
+The following design choices are architectural requirements.
 
 ### Exact-size heterogeneous execution
 
@@ -142,8 +139,7 @@ termination, user state, transition logic, and evaluation telemetry. These
 functions are selected before tracing and become ordinary operations in the
 compiled program.
 
-This is the right type of extensibility for JAX: customization occurs at build
-time, while the runtime structure remains static.
+Customization occurs at build time; the runtime structure remains static.
 
 ### Explicit passive and controllable physics
 
@@ -165,8 +161,8 @@ profiles for that group. Sharing one profile does not expand it across all
 devices. Grain is a host-side iterator, and the persistent NPY cache avoids
 re-parsing large CSV files on later runs.
 
-The absence of schema guessing, default substitution, and runtime unit
-conversion is a strength for research reproducibility.
+The data path does not guess schemas, substitute defaults, or convert units
+at runtime.
 
 ### Existing verification culture
 
@@ -178,7 +174,7 @@ performance regression tests rather than replacing it.
 ## Baseline architectural debt (recorded before Phase 0)
 
 This section preserves the evidence that motivated the roadmap. Phase status
-and acceptance evidence later in this document are the current source of truth;
+and acceptance evidence later in this document record the roadmap's outcomes;
 some baseline problems below have already been resolved. The items are concrete
 boundary problems, not general complaints about code style.
 
@@ -361,9 +357,6 @@ architecture.
 | [SustainGym](https://github.com/chrisyeh96/sustaingym) | Use familiar external APIs and make physical constraints and distribution shift part of the benchmark definition. | Combining unrelated sustainability domains in SAGEflex merely to increase scope. |
 | [MAPDN](https://github.com/Future-Power-Networks/MAPDN) | Treat active voltage control as a reproducible MARL benchmark with network-aware rewards and observations. | Bundling one environment tightly with one family of training implementations. |
 
-The combined lesson is consistent: successful research software makes its
-scientific seams obvious. It does not make every internal function generic.
-
 ## Architecture principles
 
 ### Stable interfaces, editable equations
@@ -414,11 +407,10 @@ The following are architecture invariants:
 
 ### Reproducibility is a first-class output
 
-A run should produce a self-describing directory, not an isolated parameter
-file. “Self-describing” means it identifies the exact source checkout/package
-and dataset needed to rerun; it does not pretend that arbitrary Python logic is
-portable without its source. Dataset identity, callable provenance, and
-environment shape identity are as important as model parameters.
+A run directory should identify the exact source checkout/package and dataset
+needed to rerun it. Arbitrary Python logic still requires its source. The
+directory must record dataset identity, callable provenance, and environment
+shape identity alongside model parameters.
 
 ### Optimize the contributor's change surface
 
@@ -445,7 +437,7 @@ small research utilities, not a general workflow engine.
 
 ### Python
 
-The top-level package should expose a deliberately small surface:
+The top-level package should expose a small interface:
 
 ```python
 import sageflex
@@ -455,7 +447,7 @@ training_result = sageflex.train(config)
 evaluation_report = sageflex.evaluate(training_result.run_directory)
 ```
 
-Environment-only research should remain equally direct:
+Environment-only research should use the same components:
 
 ```python
 import jax
@@ -1381,8 +1373,8 @@ reason or a boundary fix.
 
 ## Proposed package shape
 
-The following tree communicates ownership. It is a destination, not a request
-for a single directory-moving pull request.
+The proposed package tree assigns ownership. Implement it through separate
+changes, not one directory-moving pull request.
 
 ```text
 src/sageflex/
@@ -1947,9 +1939,6 @@ be deliberately small:
 11. **Split the largest mixed-responsibility modules.** Structure changes last,
     once boundaries are executable and tested.
 
-This ordering avoids a cosmetic directory redesign before the contracts are
-known.
-
 ## Required tests and benchmarks
 
 ### Contract tests
@@ -2093,5 +2082,4 @@ following are true:
     steady-state throughput, and
     memory scaling are measured continuously.
 
-These criteria support measured performance, local changes to research equations,
-and reproducible experiments. Each claim still requires the corresponding checks.
+Verify each criterion with its corresponding checks.

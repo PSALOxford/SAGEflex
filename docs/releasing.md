@@ -1,8 +1,11 @@
+---
+orphan: true
+---
+
 # Release checklist
 
-Release verification and release publication are deliberately separate. The
-manual `Release checks` workflow builds and installs a candidate, but it has no
-credentials or step that can create a tag, hosted release, or package upload.
+The manual `Release checks` workflow builds and installs a candidate. It has
+no credentials or step that can create a tag, hosted release, or package upload.
 
 ## Prepare one version
 
@@ -26,8 +29,8 @@ uv build
 ```
 
 Manually dispatch the `tests` workflow on the same candidate branch for the full
-Linux, macOS, and Windows suite. Ordinary PRs run full numerical coverage only
-on Linux; their macOS/Windows checks are deliberately smaller. The separate
+Linux, macOS, and Windows suite. Ordinary PRs run Linux portability checks,
+typing, and two installed training smokes. The separate
 manual `Release checks` workflow verifies Linux packaging, not the full matrix.
 
 Install the built wheel into a fresh environment and run `sageflex --help` plus

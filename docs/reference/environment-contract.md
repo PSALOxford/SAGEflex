@@ -1,4 +1,4 @@
-# Environment protocol
+# Environment methods
 
 The reset/step protocol is **public**. Concrete state fields and telemetry
 dictionaries are **provisional**.
@@ -35,6 +35,37 @@ The transition order is:
 8. observe the completed next state;
 9. advance the core clock and construct one `TimeStep` with horizon truncation
    and discount in the outer environment step.
+
+## Minimal reset and step
+
+After preparing `data/hems` as in the CPU quickstart, run from the repository
+root. The provider access here is a provisional research interface; the
+environment reset/step signatures are public.
+
+```python
+import jax
+import jax.numpy as jnp
+import sageflex
+
+config = sageflex.load_config("conf/hems/ippo_smoke_2node.py")
+with sageflex.build_experiment(config, purpose="training") as runtime:
+    env = runtime.environment
+    profiles = runtime.episode_provider.get_episode_profiles(0, split="train")
+    first_row = jax.tree.map(lambda series: jnp.asarray(series[:, 0]), profiles)
+    next_row = jax.tree.map(lambda series: jnp.asarray(series[:, 1]), profiles)
+    reset_key, step_key = jax.random.split(jax.random.key(0))
+    state, first = env.reset(reset_key, first_row)
+    actions = {
+        agent: jnp.zeros(spec.shape, dtype=spec.dtype)
+        for agent, spec in env.action_spec().items()
+    }
+    next_state, time_step = env.step(step_key, state, actions, next_row)
+    print({agent: obs.shape for agent, obs in time_step.observations.items()})
+```
+
+This performs one physical transition, not a learning update. Physics uses
+the first profile row; the returned observation uses the next row. Stop at
+either ending flag rather than continuing into another episode automatically.
 
 ## State
 
@@ -138,19 +169,9 @@ actions.
 `env.action_space(agent).contains(action)` checks **nominal space membership**,
 not physical feasibility or device clipping. It returns a scalar JAX boolean
 and supports `jit`; use `vmap` to check a batch of actions independently.
-Shapes must match exactly. Discrete members must have an integer dtype;
-Box members must have a real numeric dtype and lie within the inclusive bounds.
-`Box.dtype` must be floating-point; use `Discrete` or `MultiDiscrete` for
-integer categories. Category counts must be positive integers. `Discrete`
-also requires every category to fit its output dtype; both categorical
-constructors limit counts to the int32 exclusive-bound range. These sampling
-checks run at construction, not inside compiled environment steps.
-`Box.sample()` requires finite scalar bounds with `low <= high`: there is no
-uniform distribution on an unbounded interval. Infinite bounds are still
-supported by `Box.contains()`; sampling them raises an error before execution.
-Boolean dtypes are not numeric members. The retained
-Dict/Tuple utility spaces check exact keys/length and corresponding members
-recursively, including nested and empty collections.
+Use `Box` for continuous commands and `Discrete`/`MultiDiscrete` for integer
+categories. Space sampling requires finite bounds; membership alone does not
+establish that a physical action is feasible.
 
 `env.step()` accepts those policy-facing actions. Direct physical-coordinate
 experiments can use this explicit boundary:
@@ -207,3 +228,30 @@ zero. The device resource and urgency terms are:
 Here $r=\max(1,L-t_s)/L$ is the remaining-horizon fraction and $\delta$ is
 the heat-pump comfort deadband. Observations returned by `step` use the
 completed next state and the network voltage observation from that transition.
+
+## Callable reference
+
+These descriptions come from the methods used by the built-in environments.
+Tutorials 2 and 3 contain complete reset/step loops.
+
+```{eval-rst}
+.. automethod:: sageflex.envs.GridEnv.__init__
+
+.. automethod:: sageflex.envs.GridEnv.reset
+
+.. automethod:: sageflex.envs.GridEnv.step
+
+.. automethod:: sageflex.envs.GridEnv.step_with_telemetry
+
+.. automethod:: sageflex.envs.GridEnv.get_obs
+
+.. automethod:: sageflex.envs.GridEnv.get_global_state
+
+.. automethod:: sageflex.envs.GridEnv.action_spec
+
+.. automethod:: sageflex.envs.GridEnv.observation_spec
+
+.. automethod:: sageflex.envs.GridEnv.state_spec
+
+.. automethod:: sageflex.envs.GridEnv.time_step_spec
+```
