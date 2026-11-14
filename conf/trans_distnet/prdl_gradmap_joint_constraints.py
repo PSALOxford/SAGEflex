@@ -34,6 +34,8 @@ config = dict(
     # 256 parallel full days per fresh gradient, 500 fresh gradients in total.
     num_parallel_envs=256,
     steps_per_environment_per_update=96,
+    # True recomputes physical-step intermediates to reduce gradient memory.
+    checkpoint_environment_step=False,
     dual_updates=50,
     policy_updates_per_dual_update=10,
     proximal_updates=80,

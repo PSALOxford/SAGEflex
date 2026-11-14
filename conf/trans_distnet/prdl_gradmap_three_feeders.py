@@ -23,6 +23,8 @@ config = dict(
     dt=0.25,
     num_parallel_envs=500,
     steps_per_environment_per_update=96,
+    # True recomputes physical-step intermediates to reduce gradient memory.
+    checkpoint_environment_step=False,
     dual_updates=20,
     policy_updates_per_dual_update=10,
     proximal_updates=80,

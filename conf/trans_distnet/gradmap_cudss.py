@@ -24,6 +24,8 @@ config = dict(
     # 500 parallel rollouts, each contributing a complete 96-step day/update.
     num_parallel_envs=500,
     steps_per_environment_per_update=96,
+    # True recomputes physical-step intermediates to reduce gradient memory.
+    checkpoint_environment_step=False,
     training_updates=200,
     hidden_dims=(16,),
     activation="tanh",

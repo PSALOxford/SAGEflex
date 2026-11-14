@@ -238,6 +238,19 @@ experimental structure to the current SAGEflex data, artifact, and evaluation
 contracts. They do not by themselves reproduce the paper's dataset or
 published numbers.
 
+### Optional gradient checkpointing
+
+GradMA and GradMAP accept `checkpoint_environment_step=False`, also in their
+primal-dual variants. Set it to `True` to recompute physical-step intermediates
+during reverse mode instead of retaining them for the full episode. This can
+reduce gradient memory at the cost of extra work, including power-flow solves.
+It does not change the objective, random keys, or parameter-sharing rules.
+
+The policy rollout and action-gradient caches remain allocated. GradMAP still
+reuses one action gradient for its `proximal_updates`; it does not replay physics
+for each proximal update. Measure both memory and time on your workload before
+enabling this option. It is unrelated to checkpoints saved to disk.
+
 ## Primal-dual variants
 
 The `prdl-*` algorithms replace fixed constraint-penalty coefficients with

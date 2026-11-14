@@ -186,6 +186,8 @@ config = {
         "voltage": 150.0,
     },
     "proximal_updates": 80,
+    # True trades extra physical replay work for lower gradient memory.
+    "checkpoint_environment_step": False,
     "initial_proximal_coefficient": 50.0,
     "minimum_proximal_coefficient": 50.0,
     "maximum_proximal_coefficient": 1e4,

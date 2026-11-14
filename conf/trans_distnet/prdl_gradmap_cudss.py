@@ -24,6 +24,8 @@ config = dict(
     dt=0.25,
     num_parallel_envs=500,
     steps_per_environment_per_update=96,
+    # True recomputes physical-step intermediates to reduce gradient memory.
+    checkpoint_environment_step=False,
     # 20 dual cycles x 10 fresh-gradient updates = 200 learner updates.
     # Each fresh gradient supports 80 cached-gradient proximal policy steps.
     dual_updates=20,
