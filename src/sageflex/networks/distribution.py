@@ -168,6 +168,7 @@ class DistributionNetwork:
         network_names : tuple of str
             Sorted case names. Auxiliary tables and repeated raw DSS variants
             are excluded. Discovery reads package resources on the host.
+            Parameterized ``ieee8500_multi_N`` names are not enumerated.
         """
         root = files("sageflex.data").joinpath("networks")
         csv_networks = (
@@ -203,7 +204,9 @@ class DistributionNetwork:
         Parameters
         ----------
         network_name : str, default 'ieee13'
-            Bundled case name from ``available_networks()``.
+            Bundled case name from ``available_networks()``, or
+            ``ieee8500_multi_N`` for N IEEE8500 copies sharing one HV bus
+            and a source reactor with impedance Z/N.
         num_meters : int, default 0
             Number of additional power-injection ports, not the number of
             buses or devices. Zero solves the feeder's case loads alone.
@@ -271,10 +274,11 @@ class DistributionNetwork:
         requested_indices = (
             [None] * num_meters if meter_to_bus is None else meter_to_bus
         )
-        if network_name == "ieee8500":
+        if network_name == "ieee8500" or network_name.startswith("ieee8500_multi_"):
             from sageflex.networks.ieee8500 import create_ieee8500_feeder
 
             feeder = create_ieee8500_feeder(
+                network_name=network_name,
                 num_meters=num_meters, seed=seed, v_min=v_min, v_max=v_max,
                 i_limit=i_limit, feeder_base_load_scale=feeder_base_load_scale,
                 meter_to_bus=requested_indices,
@@ -530,7 +534,7 @@ class DistributionNetwork:
         if wye_load_kVA is not None:
             wye_load = wye_load_kVA * 1000.0
         if delta_load_kVA is not None:
-            if self.feeder.network_name == "ieee8500":
+            if self.feeder.network_name == "ieee8500" or self.feeder.network_name.startswith("ieee8500_multi_"):
                 raise NotImplementedError("The compact IEEE8500 model has only wye load ports.")
             delta_load = delta_load_kVA * 1000.0
         wye_load = wye_load.at[self.feeder.agent_net_indices].add(

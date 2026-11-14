@@ -383,7 +383,7 @@ def plot_network(network: DistributionNetwork, *, meter_types=None, ax=None):
                         for label in resource_types]
     # Matplotlib fills legend columns first. Pair each phase/resource vertically.
     handles = [handle for pair in zip_longest(handles, resource_handles) for handle in pair if handle is not None]
-    ax.legend(handles=handles, loc="upper right", ncol=3, frameon=False,
+    ax.legend(handles=handles, loc="lower right", bbox_to_anchor=(1, 1.04), ncol=3, frameon=False,
               prop={"family": "serif", "size": 9})
     ax.autoscale()
     ax.set_aspect("equal")
