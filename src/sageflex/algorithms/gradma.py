@@ -124,6 +124,14 @@ class _GradMAConfig(BaseTrainingConfig):
     steps_per_environment_per_update: int = 96
     """Complete episode length differentiated in every learner update."""
 
+    checkpoint_environment_step: bool = False
+    """Recompute physical-step intermediates during reverse mode to save memory.
+
+    Disabled by default. May add power-flow solves and increase update time.
+    Does not remove the policy trajectory or action-gradient caches, and does
+    not control checkpoints saved to disk.
+    """
+
     hidden_dims: tuple[int, ...] = field(kw_only=True)
     """Required ordered hidden-layer widths, for example (128, 64, 32)."""
 
@@ -631,6 +639,9 @@ class GradMALearner:
                 raw_cost,
                 normalised_violations,
             )
+
+        if self.config.checkpoint_environment_step:
+            environment_step = jax.checkpoint(environment_step, prevent_cse=False)
 
         final_replay_state, replay = jax.lax.scan(
             environment_step,

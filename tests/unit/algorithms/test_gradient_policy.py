@@ -27,6 +27,44 @@ from sageflex.envs.distnet_env import EnvironmentParameters
 from envs.test_distnet_env import _provider_for
 
 
+@pytest.mark.parametrize(
+    ("definition", "config_class"),
+    ((GRADMA, GradMAConfig), (GRADMAP, GradMAPConfig)),
+)
+def test_environment_checkpoint_preserves_heterogeneous_learner_update(definition, config_class):
+    agents = _agent_configs()
+    agents[1]["devices"].append({
+        "type": "battery", "device_name": "second_battery",
+        "capacity": 8.0, "max_power": 3.0,
+    })
+    provider = _provider_for(agents, episode_length=4, num_parallel_envs=2)
+    env = DistNetEnv(
+        agent_configs=agents, hours=4, dt=1.0, episode_provider=provider,
+        environment_parameters=EnvironmentParameters(capacity_scale=1.0),
+    )
+    config = config_class(
+        algorithm=definition, environment=DistNetEnv, network_name="ieee13",
+        hidden_dims=(8,), hours=4, dt=1.0, num_parallel_envs=2,
+        steps_per_environment_per_update=4, training_updates=2,
+        agent_configs=agents, constraint_penalties={"voltage": 1.0},
+        **({"proximal_updates": 2} if definition is GRADMAP else {}),
+    )
+    plain = definition.build_learner(config, env)
+    checkpointed = definition.build_learner(
+        replace(config, checkpoint_environment_step=True), env,
+    )
+    initial = plain.initialize(jax.random.PRNGKey(7))
+    batch = next(iter(provider))
+    expected = plain.update(initial, batch)
+    actual = checkpointed.update(initial, batch)
+    for before, after in zip(jax.tree.leaves(expected), jax.tree.leaves(actual), strict=True):
+        np.testing.assert_allclose(after, before, rtol=2e-5, atol=2e-6)
+    metrics = dict(zip(plain.metric_names, np.asarray(actual[1].metric_values), strict=True))
+    assert metrics["environment_gradient_norm"] > 0.0
+    assert metrics["invalid_environment_gradient_fraction"] == 0.0
+    provider.close()
+
+
 def _agent_configs() -> list[dict]:
     return [
         {
