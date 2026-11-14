@@ -37,9 +37,94 @@ are solved quantities. The stopping tolerance is the maximum pu mismatch.
 An explicit `connection_bus` enables the existing PV feeder embedding.
 
 `DistributionNetwork.available_networks()` discovers the complete bundled
-CSV feeder exports, plus the maintained IEEE13/IEEE123/reduced-EULV models.
+CSV feeder exports, plus the maintained IEEE13/IEEE123/IEEE8500/reduced-EULV models.
 It excludes auxiliary tables and repeated raw DSS variants. Voltage pu uses
 the nominal base at each bus, not a single feeder-wide base.
+
+(networks-ieee8500)=
+### IEEE8500
+
+`network_name="ieee8500"` loads the GradMA model: 4,876 buses, 8,541 conductor
+nodes including the three source conductors, and 2,354 constant-PQ loads.
+Its 8,538 non-slack voltages use the original conductor order, without ABC
+padding. `feeder.phase_bus_indices` maps these rows to bus-table rows;
+`feeder.phase_ids` identifies upstream primary A/B/C as 0/1/2. Secondary
+legs retain their actual electrical identity and inherit the service
+transformer's primary phase only for phase-group reporting.
+
+The exported regulator taps and capacitors were settled at 20% native load
+and then fixed. The default standalone scale is still 1.0; select 0.2 to
+compare with the saved OpenDSS reference. Controls do not run again when
+injections change. Ten weakly induced auxiliary conductors remain in the
+solve but are excluded from nominal-voltage constraints.
+
+The 20%-load point passed CPU KLU and GPU cuDSS checks. At full native load,
+the frozen-control case did not converge within 200 iterations in the CPU KLU
+check. This is a solver outcome, not proof that the operating point is
+physically infeasible. SAGEflex does not change load scale or controls to
+make the solve appear successful.
+
+The existing solver options apply. Prefer `implicit_zbus` with `sparsax_klu`
+on CPU or `spineax_cudss` on CUDA 13 to avoid storing the roughly 1.17 GB
+dense complex128 inverse. `explicit_zbus` builds that inverse on the host;
+its implicit and 20-step unrolled derivative paths remain available. This
+model starts from its no-load voltage and allows at most 200 fixed-point
+iterations, as in GradMA. Its status residual is the maximum of the pu
+voltage change and row-wise relative KCL residual, both with tolerance 1e-8.
+The checked implicit derivative uses the same fixed-point equation.
+
+Use a sparse direct solver for this case. In bounded local probes at the
+reference load, native sparse-Y BiCGSTAB did not converge and native sparse-Y
+GMRES did not finish within its wall-time budget. These outcomes are retained;
+they are not successful solves or a measured speed comparison. The dense-Z
+paths passed the checked implicit and unrolled gradient probes with both
+native adjoint choices.
+
+Meter and replacement inputs remain kW/kVAr and kVA. Only wye ports are
+available for this model; `delta_load_kVA` is not supported. Reported line
+currents include line/reactor from-end primitive-admittance currents, with
+zero entries for absent conductors. They are diagnostics, not enforced limits.
+For a `DistNetEnv`, set `capacity_scale` explicitly for the intended fleet;
+there is no automatic IEEE8500 fleet-size calibration.
+
+Plot the network without an environment or power-flow solve:
+
+```python
+from sageflex.networks import DistributionNetwork
+from sageflex.viz_tools import plot_network
+
+network = DistributionNetwork.create(
+    network_name="ieee8500", num_meters=3, seed=42,
+    feeder_base_load_scale=0.2,
+    distribution_power_flow="implicit_zbus",
+    distribution_linear_solver="sparsax_klu",  # CPU
+)
+power_flow = network.solve_pf()
+axis = plot_network(network, meter_types=["battery", "heat_pump", "gen"])
+axis.figure.savefig("ieee8500.png", dpi=220, bbox_inches="tight")
+```
+
+`plot_network` draws all feeder buses and configured meters. Colors identify
+primary phase; circles, squares and triangles identify batteries, heat pumps
+and generators. IEEE8500 uses the GradMA bus-level layout with schematic LV
+expansion. Existing rollout animations use these same case coordinates.
+Static plots and animations share bus connections and resource placement;
+the IEEE8500 resource shapes also match. Static colors identify primary phase.
+Animation colors instead show recorded voltage, current loading and net power.
+
+Run the complete example with either explicit solver choice:
+
+```shell
+JAX_PLATFORMS=cpu uv run python docs/examples/ieee8500.py --output /tmp/ieee8500.png
+CUDA_VISIBLE_DEVICES=0 uv run python docs/examples/ieee8500.py --solver spineax_cudss --output /tmp/ieee8500-gpu.png
+```
+
+The {download}`bundled model record <../../src/sageflex/data/networks/ieee8500/README.md>`
+and {download}`source checksums <../../src/sageflex/data/networks/ieee8500/metadata.json>`
+describe the import. Runtime loading does not require OpenDSS or the GradMA
+repository.
+
+### Transmission imports
 
 `TransmissionNetwork.from_ppc(case_dictionary, **solver_options)` accepts
 MATPOWER/PYPOWER arrays. `from_pandapower(network, **solver_options)` converts
@@ -188,7 +273,9 @@ or `sparsax_klu` (CPU, installed with SAGEflex). Both direct choices require `im
 No device selection or solver fallback is automatic.
 See {doc}`../how-to/solve-power-flow` for an executable CPU example.
 
-Both Z-bus representations use the existing fixed `Y + 1e-20 I` matrix.
+For ABC-slot models, both Z-bus representations use the existing fixed
+`Y + 1e-20 I` matrix. IEEE8500 retains its exported compact admittance without
+adding absent-phase slots or this diagonal regularization.
 In sparse Y this keeps absent-phase coordinates, which would otherwise give
 empty rows. The earlier sparse-Y path used unregularized Y. The active
 coefficients are unchanged in float64 for the tested missing-phase models;
@@ -228,7 +315,7 @@ The coupled case14 path has separate evidence at
 {doc}`../architecture/certifications/trans-distnet-implicit-action-v1`.
 
 Transmission Newton--Raphson uses `transmission_linear_solver` with the same
-three solver names. The default `native_gmres` is portable across JAX CPU and
+four solver names. The default `native_gmres` is portable across JAX CPU and
 accelerator backends. `spineax_cudss` uses persistent numeric factors and one
 exact block solve under an environment `vmap`; its Jacobian values are formed
 directly on the fixed Ybus-derived sparse pattern rather than through a dense
@@ -298,4 +385,6 @@ executed distribution and transmission examples, gradients and timing records.
    :members: create, solve_pf, initial_solver_state
 
 .. autoclass:: sageflex.networks.PowerFlowOutput
+
+.. autofunction:: sageflex.viz_tools.plot_network
 ```
