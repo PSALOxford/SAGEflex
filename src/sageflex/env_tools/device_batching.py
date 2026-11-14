@@ -11,7 +11,7 @@ import jax
 import jax.numpy as jnp
 
 from sageflex.devices.types import DeviceSpec
-from sageflex.envs.types import DeviceStep, EnvState, StepBuffers
+from sageflex.envs.types import DeviceOutput, EnvState, StepBuffers
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -83,7 +83,7 @@ def run_non_controllable_blocks(env, state: EnvState) -> StepBuffers:
 def constraint_rows(
     env,
     spec: DeviceSpec,
-    device_step: Any,
+    device_output: Any,
     batch_size: int,
 ) -> tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray, jnp.ndarray]:
     """Pack violations and signed margins into float32 ``(N_batch, K)``.
@@ -106,9 +106,9 @@ def constraint_rows(
             raw_margin_columns.append(missing)
             normalised_margin_columns.append(missing)
         else:
-            raw_margin = getattr(device_step, binding.raw_margin_field)
+            raw_margin = getattr(device_output, binding.raw_margin_field)
             normalised_margin = getattr(
-                device_step,
+                device_output,
                 binding.normalised_margin_field,
             )
             # Violation is defined once, before owner aggregation, so slack
@@ -135,7 +135,7 @@ def run_controllable_blocks(
     buffers: StepBuffers,
     *,
     uses_requested_power: bool = False,
-) -> DeviceStep:
+) -> DeviceOutput:
     """Run static typed batches; every block reads the same current state."""
     state_updates = {
         field: jnp.asarray(getattr(state, field), dtype=jnp.float32)
@@ -157,7 +157,7 @@ def run_controllable_blocks(
             if uses_requested_power
             else plan.spec.block_class.step
         )
-        device_batch_step = jax.vmap(
+        device_batch_output = jax.vmap(
             block_step,
             in_axes=(0, None, 0, 0, 0),
         )(
@@ -174,7 +174,7 @@ def run_controllable_blocks(
         state_updates[state_field] = (
             state_updates[state_field]
             .at[plan.device_indices]
-            .set(device_batch_step.next_phys_state)
+            .set(device_batch_output.next_phys_state)
         )
         (
             raw_rows,
@@ -184,20 +184,20 @@ def run_controllable_blocks(
         ) = constraint_rows(
             env,
             plan.spec,
-            device_batch_step,
+            device_batch_output,
             batch_size,
         )
         result_indices.append(plan.device_indices)
-        net_loads.append(device_batch_step.net_load_contrib)
-        raw_costs.append(device_batch_step.raw_cost)
-        actual_power.append(device_batch_step.actual_power)
+        net_loads.append(device_batch_output.net_load_contrib)
+        raw_costs.append(device_batch_output.raw_cost)
+        actual_power.append(device_batch_output.actual_power)
         raw_constraints.append(raw_rows)
         normalised_constraints.append(normalised_rows)
         raw_constraint_margins.append(raw_margin_rows)
         normalised_constraint_margins.append(normalised_margin_rows)
 
     indices = jnp.concatenate(result_indices)
-    return DeviceStep(
+    return DeviceOutput(
         state_updates=state_updates,
         buffers=StepBuffers(
             net_load_contributions=buffers.net_load_contributions.at[indices].set(

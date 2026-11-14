@@ -131,7 +131,7 @@ and memory boundaries are in {doc}`../reproducibility/network-coverage`.
 
 ## Inspect or reuse a solution
 
-Every solve returns `PowerFlowResult`: `status`, typed `measurements`,
+Every solve returns `PowerFlowOutput`: `status`, typed `measurements`,
 `substation_p_kW`, `substation_q_kVAr`, and `solver_state`. The solver does not
 update the network object. Pass numerical state back through `solver_state`
 to reuse cuDSS factors. Native solvers and CPU KLU return `()`; KLU manages

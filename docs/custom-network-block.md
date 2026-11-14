@@ -94,7 +94,7 @@ from sageflex.envs import HEMS
 from sageflex.networks import (
     CopperPlateMeasurements,
     NetworkNumericBounds,
-    PowerFlowResult,
+    PowerFlowOutput,
     SolverStatus,
 )
 from sageflex.networks.api import validate_meter_injections
@@ -152,7 +152,7 @@ class LossyCopperNetwork:
             line_flow_abs_MVA=np.float32(0.0),
         )
 
-    def solve_pf(self, p_kW, q_kVAr, *, solver_state=None) -> PowerFlowResult:
+    def solve_pf(self, p_kW, q_kVAr, *, solver_state=None) -> PowerFlowOutput:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, self.meter_to_bus.shape[0]
         )
@@ -170,7 +170,7 @@ class LossyCopperNetwork:
                 )
             )
         )
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=(),
             substation_p_kW=substation_p_kW,
             substation_q_kVAr=substation_q_kVAr,
@@ -257,7 +257,7 @@ A network with genuinely different measurements or constraints needs a sibling
 environment class that inherits `GridEnv` (imported from `sageflex.envs`) and
 implements `build_network`, `network_step` and `constraints`.
 `network_step(state, meter_p_kW, meter_q_kVAr)` calls the physical block and
-returns `(next_state, network_step, voltage_observation)`. It updates only the
+returns `(next_state, power_flow_output, voltage_observation)`. It updates only the
 network fields of `state`; the common `step_env` assembles device fields,
 profiles and time. `voltage_observation` is float32 `(num_devices,)` in device
 order. Put violation equations in `constraints`, not in the physical solve.
@@ -299,7 +299,7 @@ terminates the task, and marks affected physical constraints inapplicable.
 Never replace a failed voltage, flow, or loss with a nominal value.
 
 For a multi-solver network, keep typed sub-statuses in the measurement tree.
-Use the overall logical conjunction for `PowerFlowResult.status`; use each
+Use the overall logical conjunction for `PowerFlowOutput.status`; use each
 sub-status only for the KPIs produced by that solver.
 
 ## What to test

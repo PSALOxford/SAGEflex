@@ -9,7 +9,7 @@ import chex
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.networks.api import PowerFlowResult
+from sageflex.networks.api import PowerFlowOutput
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -138,10 +138,10 @@ def phase_voltage_ranges(bus_voltage_pu, energised_phase_indices):
 
 def validate_feeder_measurements(
     env: GridEnv,
-    network_step: PowerFlowResult,
-) -> PowerFlowResult:
+    power_flow_output: PowerFlowOutput,
+) -> PowerFlowOutput:
     """Check one feeder or the exact concatenation of several feeders."""
-    measurements = network_step.measurements
+    measurements = power_flow_output.measurements
 
     measurement_domain_valid = jnp.all(
         jnp.stack(
@@ -161,15 +161,15 @@ def validate_feeder_measurements(
             )
         )
     )
-    network_step = network_step.replace(
-        status=network_step.status.replace(
+    power_flow_output = power_flow_output.replace(
+        status=power_flow_output.status.replace(
             converged=jnp.logical_and(
-                network_step.status.converged,
+                power_flow_output.status.converged,
                 measurement_domain_valid,
             )
         )
     )
-    return network_step
+    return power_flow_output
 
 
 def build_coupled_network(

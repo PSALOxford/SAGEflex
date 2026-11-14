@@ -18,7 +18,7 @@ from sageflex.networks import (
     DistributionNetwork,
     DistributionMeasurements,
     NetworkNumericBounds,
-    PowerFlowResult,
+    PowerFlowOutput,
     SolverStatus,
     TransmissionDistributionNetwork,
 )
@@ -242,7 +242,7 @@ class LossyCopperNetwork:
 
     def solve_pf(
         self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
@@ -260,7 +260,7 @@ class LossyCopperNetwork:
                 )
             )
         )
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=(),
             substation_p_kW=substation_p_kW,
             substation_q_kVAr=substation_q_kVAr,
@@ -320,7 +320,7 @@ class FailedCopperNetwork(LossyCopperNetwork):
 
     def solve_pf(
         self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         step = super().solve_pf(
             p_kW,
             q_kVAr,
@@ -338,7 +338,7 @@ class FailedCopperNetwork(LossyCopperNetwork):
 
 @struct.dataclass
 class MalformedCopperNetwork(LossyCopperNetwork):
-    """Network block variants used to lock the common PowerFlowResult boundary."""
+    """Network block variants used to lock the common PowerFlowOutput boundary."""
 
     fault: str = struct.field(pytree_node=False, default="return_type")
 
@@ -382,7 +382,7 @@ class FixedMeasurementDistributionNetwork(DistributionNetwork):
 
     def solve_pf(
         self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         step = super().solve_pf(
             p_kW,
             q_kVAr,
@@ -405,7 +405,7 @@ class OutOfDomainDistributionNetwork(DistributionNetwork):
 
     def solve_pf(
         self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         step = super().solve_pf(
             p_kW,
             q_kVAr,
@@ -466,13 +466,13 @@ class CounterDistributionNetwork:
 
     def solve_pf(
         self, p_kW, q_kVAr, *, solver_state=None, fixed_demand_scale=None
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
         next_state = solver_state.replace(count=solver_state.count + 1)
         zero = jnp.asarray(0.0, dtype=jnp.float32)
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=next_state,
             substation_p_kW=jnp.sum(p_kW, dtype=jnp.float32),
             substation_q_kVAr=jnp.sum(q_kVAr, dtype=jnp.float32),
@@ -522,7 +522,7 @@ class FixedTransmissionCore:
         max_iterations,
         convergence_tolerance,
     ):
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=solver_state,
             substation_p_kW=jnp.float32(0),
             substation_q_kVAr=jnp.float32(0),
@@ -726,7 +726,7 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
         substation_export_limit_kW=8.0,
     )
     env = _single_agent_env(network=network)
-    network_step = network.solve_pf(
+    power_flow_output = network.solve_pf(
         jnp.asarray([p_kW], dtype=jnp.float32),  # float32 (A,)
         jnp.zeros((1,), dtype=jnp.float32),  # float32 (A,)
     )
@@ -735,11 +735,11 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
         agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_step = env.device_step(state, actions)
-    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
-    output = env.constraints(state, actions, device_step, metrics, network_step, state)
+    device_output = env.device_step(state, actions)
+    metrics = env.aggregate_agent_metrics(state, device_output.buffers)
+    output = env.constraints(state, actions, device_output, metrics, power_flow_output, state)
 
-    np.testing.assert_allclose(network_step.substation_p_kW, p_kW)
+    np.testing.assert_allclose(power_flow_output.substation_p_kW, p_kW)
     np.testing.assert_allclose(
         output.raw_global_violations["substation_kW"], expected_violation_kW
     )

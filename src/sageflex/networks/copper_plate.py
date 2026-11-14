@@ -11,7 +11,7 @@ import numpy as np
 from sageflex.networks.api import (
     NetworkNumericBounds,
     NetworkNumericPrecision,
-    PowerFlowResult,
+    PowerFlowOutput,
     SolverStatus,
 )
 
@@ -98,7 +98,7 @@ class CopperPlateNetwork:
         q_kVAr: chex.Array,
         *,
         solver_state: tuple | None = None,
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         """Aggregate float32 ``(A,)`` meter injections without padding."""
 
         substation_p_kW = jnp.sum(p_kW, dtype=jnp.float32)
@@ -114,7 +114,7 @@ class CopperPlateNetwork:
             )
         )
         residual = jnp.where(finite, 0.0, jnp.inf).astype(jnp.float32)
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=(),
             substation_p_kW=substation_p_kW,
             substation_q_kVAr=substation_q_kVAr,

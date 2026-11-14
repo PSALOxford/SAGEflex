@@ -15,7 +15,7 @@ _EXPORT_MODULES = {
     "NetworkBlock": ".api",
     "NetworkNumericBounds": ".api",
     "NetworkNumericPrecision": ".api",
-    "PowerFlowResult": ".api",
+    "PowerFlowOutput": ".api",
     "SolverStatus": ".api",
     "CopperPlateNetwork": ".copper_plate",
     "CopperPlateMeasurements": ".copper_plate",

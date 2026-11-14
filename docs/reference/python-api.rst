@@ -81,4 +81,4 @@ These provisional models do not require an RL environment or dataset. See
 .. autoclass:: sageflex.networks.TransmissionDistributionNetwork
    :members: create, solve_pf
 
-.. autoclass:: sageflex.networks.PowerFlowResult
+.. autoclass:: sageflex.networks.PowerFlowOutput

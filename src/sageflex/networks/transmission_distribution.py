@@ -13,7 +13,7 @@ import numpy as np
 from sageflex.networks.api import (
     NetworkNumericBounds,
     NetworkNumericPrecision,
-    PowerFlowResult,
+    PowerFlowOutput,
     SolverStatus,
 )
 
@@ -220,7 +220,7 @@ class TransmissionDistributionNetwork:
         solver_state: TransmissionDistributionState | None = None,
         fixed_demand_scale: chex.Array | None = None,
         transmission_demand_scale: chex.Array | None = None,
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         """Solve feeders in exact-size batches, then their transmission network.
 
         Meter powers are float32 (num_meters,), in kW/kVAr, import positive.
@@ -356,7 +356,7 @@ class TransmissionDistributionNetwork:
                 distribution_status.iterations + transmission_result.status.iterations
             ),
         )
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=solver_state.replace(
                 distribution=tuple(step.solver_state for step in feeder_steps),
                 transmission=transmission_result.solver_state,

@@ -13,7 +13,7 @@ from sageflex.networks.linear_solvers import require_sparse_linear_solver
 from sageflex.networks.api import (
     NetworkNumericBounds,
     NetworkNumericPrecision,
-    PowerFlowResult,
+    PowerFlowOutput,
     SolverStatus,
 )
 
@@ -385,7 +385,7 @@ class DistributionNetwork:
         fixed_demand_scale: chex.Array | None = None,
         wye_load_kVA: chex.Array | None = None,
         delta_load_kVA: chex.Array | None = None,
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         """Solve three-phase loads with automatic JIT compilation.
 
         Meter P/Q are float32 (num_meters,), in kW/kVAr, consumption positive.
@@ -482,7 +482,7 @@ class DistributionNetwork:
             max(self.feeder.pf_model.tol_v, self.feeder.pf_model.tol_i),
             dtype=jnp.float32,
         )
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=(),
             substation_p_kW=slack_p_kW,
             substation_q_kVAr=slack_q_kVAr,

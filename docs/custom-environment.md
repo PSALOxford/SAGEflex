@@ -67,9 +67,9 @@ class ReturnShapedHEMS(HEMS):
         self,
         previous_state,
         actions,
-        device_step,
+        device_output,
         agent_metrics,
-        network_step,
+        power_flow_output,
         next_state,
         costs,
         constraints,
@@ -77,9 +77,9 @@ class ReturnShapedHEMS(HEMS):
         rewards = super().rewards(
             previous_state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
             costs,
             constraints,
@@ -191,9 +191,9 @@ class MyEnvironment(HEMS):
         self,
         previous_state,
         actions,
-        device_step,
+        device_output,
         agent_metrics,
-        network_step,
+        power_flow_output,
         next_state,
         costs,
         constraints,
@@ -201,9 +201,9 @@ class MyEnvironment(HEMS):
         rewards = super().rewards(
             previous_state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
             costs,
             constraints,
@@ -437,9 +437,9 @@ class CommandBudgetHEMS(HEMS):
             **self.global_constraint_raw_names, "command_budget": "command_budget_squared",
         }
 
-    def constraints(self, previous_state, actions, device_step, agent_metrics, network_step, next_state):
+    def constraints(self, previous_state, actions, device_output, agent_metrics, power_flow_output, next_state):
         constraints = super().constraints(
-            previous_state, actions, device_step, agent_metrics, network_step, next_state,
+            previous_state, actions, device_output, agent_metrics, power_flow_output, next_state,
         )
         margin = sum(jnp.sum(command ** 2) for command in actions.values()) - 0.5
         violation = jax.nn.relu(margin)

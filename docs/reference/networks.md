@@ -79,7 +79,7 @@ leaves for batching and differentiation. Transmission `max_iterations` and
 Use `with jax.disable_jit():` for eager debugging. An outer training JIT,
 `vmap`, and reverse-mode gradients still compose with the same equations.
 
-Every model returns `PowerFlowResult`:
+Every model returns `PowerFlowOutput`:
 
 | Field | Meaning |
 | --- | --- |

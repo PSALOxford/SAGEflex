@@ -22,9 +22,9 @@ class ActionEffortHEMS(HEMS):
         self,
         previous_state,
         actions,
-        device_step,
+        device_output,
         agent_metrics,
-        network_step,
+        power_flow_output,
         next_state,
         costs,
         constraints,
@@ -32,9 +32,9 @@ class ActionEffortHEMS(HEMS):
         rewards = super().rewards(
             previous_state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
             costs,
             constraints,
@@ -167,12 +167,12 @@ def test_agent_margin_is_worst_case_without_changing_violation_sum():
     )
     actions = {"home": jnp.asarray([1.0, 0.0], dtype=jnp.float32)}
 
-    device_step = env.device_step(state, actions)
-    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
+    device_output = env.device_step(state, actions)
+    metrics = env.aggregate_agent_metrics(state, device_output.buffers)
     constraint_index = env.constraint_index["soc_step"]
     # Device tensors are float32 (D, K); owner tensors are float32 (A, K).
-    device_margins = device_step.buffers.raw_constraint_margins[:, constraint_index]
-    device_violations = device_step.buffers.raw_constraints[:, constraint_index]
+    device_margins = device_output.buffers.raw_constraint_margins[:, constraint_index]
+    device_violations = device_output.buffers.raw_constraints[:, constraint_index]
     np.testing.assert_allclose(device_violations, jax.nn.relu(device_margins))
     np.testing.assert_allclose(
         metrics.raw_constraints[0, constraint_index],
@@ -210,16 +210,16 @@ def test_substation_margin_active_inactive_and_boundary():
         agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_step = env.device_step(state, actions)
-    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
+    device_output = env.device_step(state, actions)
+    metrics = env.aggregate_agent_metrics(state, device_output.buffers)
 
     def capacity_values(load):
-        network_step = env.network.solve_pf(
+        power_flow_output = env.network.solve_pf(
             jnp.asarray([load], dtype=jnp.float32),  # float32 (A,)
             jnp.zeros((1,), dtype=jnp.float32),
         )
         output = env.constraints(
-            state, actions, device_step, metrics, network_step, state
+            state, actions, device_output, metrics, power_flow_output, state
         )
         return (
             output.raw_global_margins["substation_kW"],
@@ -259,13 +259,13 @@ def test_unclipped_margin_keeps_gradient_when_physical_state_is_clipped():
     constraint_index = env.constraint_index["soc_step"]
 
     def clipped_state_and_margin(action):
-        device_step = env.device_step(
+        device_output = env.device_step(
             state,
             {"home": jnp.asarray([action, 0.0], dtype=jnp.float32)},
         )
         return (
-            device_step.state_updates["stored_energy_kWh"][0],
-            device_step.buffers.raw_constraint_margins[0, constraint_index],
+            device_output.state_updates["stored_energy_kWh"][0],
+            device_output.buffers.raw_constraint_margins[0, constraint_index],
         )
 
     state_gradient = jax.grad(lambda x: clipped_state_and_margin(x)[0])(1.0)
@@ -397,16 +397,16 @@ def test_nonfinite_network_inputs_do_not_produce_plausible_finite_outputs():
         agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_step = env.device_step(state, actions)
-    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
+    device_output = env.device_step(state, actions)
+    metrics = env.aggregate_agent_metrics(state, device_output.buffers)
 
     def margin(load):
-        network_step = env.network.solve_pf(
+        power_flow_output = env.network.solve_pf(
             jnp.asarray([load], dtype=jnp.float32),
             jnp.zeros((1,), dtype=jnp.float32),
         )
         return env.constraints(
-            state, actions, device_step, metrics, network_step, state
+            state, actions, device_output, metrics, power_flow_output, state
         ).raw_global_margins["substation_kW"]
 
     for invalid_value in (jnp.nan, jnp.inf):

@@ -19,7 +19,7 @@ from sageflex.envs.hems import HEMS
 from sageflex.networks import (
     CopperPlateMeasurements,
     NetworkNumericBounds,
-    PowerFlowResult,
+    PowerFlowOutput,
     SolverStatus,
 )
 from sageflex.networks.api import validate_meter_injections
@@ -465,8 +465,8 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     )
     actions = {"home": jnp.asarray([1.0, 1.0, -1.0], dtype=jnp.float32)}
 
-    device_step = env.device_step(state, actions)
-    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
+    device_output = env.device_step(state, actions)
+    metrics = env.aggregate_agent_metrics(state, device_output.buffers)
     action_components = env.apply_actions(actions)
     # Reconstruct violation buffers directly from the authoritative signed
     # margins, independently of the coordinator's aggregation path.
@@ -521,15 +521,15 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     )
 
     assert env.num_agent_constraints == 5
-    assert device_step.buffers.raw_constraints.shape == (3, 5)
-    assert device_step.buffers.raw_constraints.dtype == jnp.float32
-    assert device_step.buffers.normalised_constraints.shape == (3, 5)
-    assert device_step.buffers.normalised_constraints.dtype == jnp.float32
+    assert device_output.buffers.raw_constraints.shape == (3, 5)
+    assert device_output.buffers.raw_constraints.dtype == jnp.float32
+    assert device_output.buffers.normalised_constraints.shape == (3, 5)
+    assert device_output.buffers.normalised_constraints.dtype == jnp.float32
     assert metrics.raw_constraints.shape == (1, 5)
     assert metrics.normalised_constraints.shape == (1, 5)
-    np.testing.assert_allclose(device_step.buffers.raw_constraints, legacy_raw)
+    np.testing.assert_allclose(device_output.buffers.raw_constraints, legacy_raw)
     np.testing.assert_allclose(
-        device_step.buffers.normalised_constraints,
+        device_output.buffers.normalised_constraints,
         legacy_normalised,
     )
     np.testing.assert_allclose(metrics.raw_constraints, legacy_agent_raw)
@@ -568,7 +568,7 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
             rtol=1e-6,
             atol=1e-7,
         )
-    for state_field, expected_values in device_step.state_updates.items():
+    for state_field, expected_values in device_output.state_updates.items():
         np.testing.assert_allclose(getattr(next_state, state_field), expected_values)
     expected_rewards = -metrics.raw_cost / env.mean_power_scale * 0.2
     np.testing.assert_allclose(time_step.rewards["home"], expected_rewards[0])
@@ -928,12 +928,12 @@ class ReactiveProbeNetwork:
         q_kVAr: jax.Array,
         *,
         solver_state=None,
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         p_kW, q_kVAr = validate_meter_injections(
             p_kW, q_kVAr, int(self.meter_to_bus.shape[0])
         )
         reactive_power_kVAr = jnp.sum(q_kVAr, dtype=jnp.float32)
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=(),
             # The probe deliberately routes Q into this visible scalar so the
             # full environment step proves which typed vector reached it.

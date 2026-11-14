@@ -236,7 +236,7 @@ def _scan_function(
                     (case.num_agents,), dtype=jnp.float32
                 ).at[owner_rows].add(demand)  # float32 (A,)
                 meter_q = meter_p * q_over_p  # float32 (A,)
-                network_step = network.solve_pf(meter_p, meter_q)
+                power_flow_output = network.solve_pf(meter_p, meter_q)
                 import_price = values["agent"]["import_price"]  # float32 (A,)
                 export_price = values["agent"]["export_price"]  # float32 (A,)
                 cost = jnp.sum(
@@ -246,11 +246,11 @@ def _scan_function(
                 )
                 return {
                     "cost_GBP": cost,
-                    "substation_p_kW": network_step.substation_p_kW,
-                    "substation_q_kVAr": network_step.substation_q_kVAr,
-                    "converged": network_step.status.converged,
-                    "residual": network_step.status.residual,
-                    "solver_iterations": network_step.status.iterations,
+                    "substation_p_kW": power_flow_output.substation_p_kW,
+                    "substation_q_kVAr": power_flow_output.substation_q_kVAr,
+                    "converged": power_flow_output.status.converged,
+                    "residual": power_flow_output.status.residual,
+                    "solver_iterations": power_flow_output.status.iterations,
                 }
 
             return None, jax.vmap(solve)(profile_batch)

@@ -20,7 +20,7 @@ from sageflex.evaluation.rollouts import collect_policy_rollout, iter_policy_rol
 class EarlyEndHEMS(HEMS):
     """Stop before the scan ends so filler must not consume the policy keys."""
 
-    def termination(self, previous_state, next_state, rewards, costs, constraints, network_step):
+    def termination(self, previous_state, next_state, rewards, costs, constraints, power_flow_output):
         return next_state.t >= 2
 
 

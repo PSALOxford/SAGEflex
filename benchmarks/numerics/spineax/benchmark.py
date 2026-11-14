@@ -242,14 +242,14 @@ def _distribution_functions(
     active_power = active_power + offsets[:, None]
 
     def one_forward(meter_active_power):
-        network_step = network.solve_pf(
+        power_flow_output = network.solve_pf(
             meter_active_power,
             jnp.float32(0.2) * meter_active_power,
         )
-        objective = network_step.substation_p_kW + jnp.float32(100.0) * jnp.mean(
-            network_step.measurements.bus_voltage_pu
+        objective = power_flow_output.substation_p_kW + jnp.float32(100.0) * jnp.mean(
+            power_flow_output.measurements.bus_voltage_pu
         )
-        return objective, network_step.status.residual, network_step.status.converged
+        return objective, power_flow_output.status.residual, power_flow_output.status.converged
 
     forward = jax.jit(jax.vmap(one_forward))
     gradient = jax.jit(jax.vmap(jax.grad(lambda power: one_forward(power)[0])))

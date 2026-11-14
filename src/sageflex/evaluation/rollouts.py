@@ -54,7 +54,7 @@ def _step_with_distribution_telemetry(
     transition = env.step_env(key, state, actions, next_episode_step)
     transition, time_step = env._complete_transition(state, transition)
     telemetry = env.telemetry(transition)
-    network_measurements = transition.telemetry_context.network_step.measurements
+    network_measurements = transition.telemetry_context.power_flow_output.measurements
     measurements = (
         network_measurements.distribution
         if isinstance(network_measurements, TransmissionDistributionMeasurements)

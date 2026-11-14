@@ -803,14 +803,14 @@ def test_non_controllable_step_initializes_passive_device_buffer():
     action_components = env.apply_actions(
         {"prosumer": jnp.asarray([0.0], dtype=jnp.float32)}
     )
-    device_step = device_batching.run_controllable_blocks(
+    device_output = device_batching.run_controllable_blocks(
         env,
         state,
         action_components,
         passive_buffers,
     )
     np.testing.assert_array_equal(
-        np.asarray(device_step.buffers.net_load_contributions),
+        np.asarray(device_output.buffers.net_load_contributions),
         np.asarray([0.0, 2.0, -1.0], dtype=np.float32),
     )
 
@@ -1139,15 +1139,15 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
         agent: jnp.ones(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_step = env.device_step(state, actions)
-    device_power_kW = device_step.buffers.net_load_contributions
+    device_output = env.device_step(state, actions)
+    device_power_kW = device_output.buffers.net_load_contributions
     meter_p_kW = env.mapping.sum_device_values_to_agents(device_power_kW)
     meter_q_kVAr = env.mapping.sum_device_values_to_agents(
         env.device_q_over_p * device_power_kW
     )
     result = env.network.solve_pf(meter_p_kW, meter_q_kVAr)
-    metrics = env.aggregate_agent_metrics(state, device_step.buffers)
-    output = env.constraints(state, actions, device_step, metrics, result, state)
+    metrics = env.aggregate_agent_metrics(state, device_output.buffers)
+    output = env.constraints(state, actions, device_output, metrics, result, state)
     network = env.network.feeder
     voltage = result.measurements.bus_voltage_pu[network.energised_phase_indices]
     legacy_raw = (

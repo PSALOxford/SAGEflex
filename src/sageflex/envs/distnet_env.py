@@ -149,29 +149,29 @@ class DistNetEnv(GridEnv):
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
         """Solve the network and update its state fields; do not advance time.
 
-        Return the updated environment state, physical PowerFlowResult, and float32
+        Return the updated environment state, physical PowerFlowOutput, and float32
         device voltages of shape (num_devices,) used by get_obs.
         """
-        network_step = self.network.solve_pf(
+        power_flow_output = self.network.solve_pf(
             meter_p_kW,
             meter_q_kVAr,
             solver_state=state.network_state,
             fixed_demand_scale=state.profile_values["distribution_demand"]["demand"],
         )
-        network_step = validate_network_power(network_step, self.network_numeric_bounds)
+        power_flow_output = validate_network_power(power_flow_output, self.network_numeric_bounds)
         network = self.network.feeder
-        network_step = validate_feeder_measurements(
+        power_flow_output = validate_feeder_measurements(
             self,
-            network_step,
+            power_flow_output,
         )
-        feeder_measurements = network_step.measurements
+        feeder_measurements = power_flow_output.measurements
         phase_a, phase_b, phase_c = phase_voltage_ranges(
             feeder_measurements.bus_voltage_pu, network.energised_phase_indices
         )
         dtype = jnp.float32
         next_state = state.replace(
-            network_state=network_step.solver_state,
-            substation_p_kW=network_step.substation_p_kW,
+            network_state=power_flow_output.solver_state,
+            substation_p_kW=power_flow_output.substation_p_kW,
             v_min_A=phase_a[0],
             v_max_A=phase_a[1],
             v_min_B=phase_b[0],
@@ -183,29 +183,29 @@ class DistNetEnv(GridEnv):
         voltage_observation = feeder_measurements.meter_voltage_pu[
             self.device_to_agent
         ].astype(jnp.float32)
-        return next_state, network_step, voltage_observation
+        return next_state, power_flow_output, voltage_observation
 
     def constraints(
         self,
         previous_state,
         actions,
-        device_step,
+        device_output,
         agent_metrics,
-        network_step,
+        power_flow_output,
         next_state,
     ):
         """Return device constraints and this network's physical violations."""
         device_constraints = super().constraints(
             previous_state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
         )
         network = self.network.feeder
         dtype = jnp.float32
-        valid_bus_voltage = network_step.measurements.bus_voltage_pu[
+        valid_bus_voltage = power_flow_output.measurements.bus_voltage_pu[
             network.energised_phase_indices
         ]
         lower_voltage_margin = jnp.max(network.v_min - valid_bus_voltage)
@@ -215,7 +215,7 @@ class DistNetEnv(GridEnv):
             upper_voltage_margin,
         )
 
-        converged = network_step.status.converged
+        converged = power_flow_output.status.converged
         voltage_scale = self.distribution_voltage_normalisation
 
         return device_constraints.replace(

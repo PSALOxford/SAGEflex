@@ -34,7 +34,7 @@ from sageflex.env_tools.telemetry import (
 )
 from sageflex.networks.api import (
     NetworkBlock,
-    PowerFlowResult,
+    PowerFlowOutput,
 )
 from sageflex.networks.feeder_config import DistributionFeeder
 
@@ -331,10 +331,10 @@ class TransDistNetEnv(GridEnv):
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
         """Solve the network and update its state fields; do not advance time.
 
-        Return the updated environment state, physical PowerFlowResult, and float32
+        Return the updated environment state, physical PowerFlowOutput, and float32
         device voltages of shape (num_devices,) used by get_obs.
         """
-        network_step = self.network.solve_pf(
+        power_flow_output = self.network.solve_pf(
             meter_p_kW,
             meter_q_kVAr,
             solver_state=state.network_state,
@@ -345,16 +345,16 @@ class TransDistNetEnv(GridEnv):
                 else None
             ),
         )
-        network_step = validate_network_power(network_step, self.network_numeric_bounds)
-        measurements = network_step.measurements
+        power_flow_output = validate_network_power(power_flow_output, self.network_numeric_bounds)
+        measurements = power_flow_output.measurements
 
-        distribution_step = network_step.replace(
+        distribution_power_flow_output = power_flow_output.replace(
             measurements=measurements.distribution,
             status=measurements.distribution_status,
         )
-        distribution_step = validate_feeder_measurements(
+        distribution_power_flow_output = validate_feeder_measurements(
             self,
-            distribution_step,
+            distribution_power_flow_output,
         )
 
         transmission_measurements = measurements.transmission
@@ -375,7 +375,7 @@ class TransDistNetEnv(GridEnv):
                 jnp.abs(transmission_measurements.line_current_A)
                 <= self.network_numeric_bounds.line_current_abs_A
             )
-        distribution_status = distribution_step.status
+        distribution_status = distribution_power_flow_output.status
         transmission_status = measurements.transmission_status.replace(
             converged=jnp.logical_and(
                 measurements.transmission_status.converged,
@@ -389,17 +389,17 @@ class TransDistNetEnv(GridEnv):
         overall_converged = jnp.all(
             jnp.stack(
                 (
-                    network_step.status.converged,
+                    power_flow_output.status.converged,
                     distribution_status.converged,
                     transmission_status.converged,
                 )
             )
         )
-        network_step = network_step.replace(
+        power_flow_output = power_flow_output.replace(
             measurements=measurements,
-            status=network_step.status.replace(converged=overall_converged),
+            status=power_flow_output.status.replace(converged=overall_converged),
         )
-        feeder_measurements = network_step.measurements.distribution
+        feeder_measurements = power_flow_output.measurements.distribution
         phase_offset = 0
         energised_indices = []
         for distribution in self.network.distributions:
@@ -411,8 +411,8 @@ class TransDistNetEnv(GridEnv):
         )
 
         next_state = state.replace(
-            network_state=network_step.solver_state,
-            substation_p_kW=network_step.substation_p_kW,
+            network_state=power_flow_output.solver_state,
+            substation_p_kW=power_flow_output.substation_p_kW,
             v_min_A=phase_a[0],
             v_max_A=phase_a[1],
             v_min_B=phase_b[0],
@@ -426,27 +426,27 @@ class TransDistNetEnv(GridEnv):
         voltage_observation = feeder_measurements.meter_voltage_pu[
             self.device_to_agent
         ].astype(jnp.float32)
-        return next_state, network_step, voltage_observation
+        return next_state, power_flow_output, voltage_observation
 
     def constraints(
         self,
         previous_state,
         actions,
-        device_step,
+        device_output,
         agent_metrics,
-        network_step,
+        power_flow_output,
         next_state,
     ):
         """Return device constraints and this network's physical violations."""
         device_constraints = super().constraints(
             previous_state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
         )
-        feeder_measurements = network_step.measurements.distribution
+        feeder_measurements = power_flow_output.measurements.distribution
         feeder_lower_margins, feeder_upper_margins = [], []
         phase_offset = 0
         for block in self.network.distributions:
@@ -475,7 +475,7 @@ class TransDistNetEnv(GridEnv):
         )
 
         transmission = self.network.transmission
-        transmission_measurements = network_step.measurements.transmission
+        transmission_measurements = power_flow_output.measurements.transmission
         constraint_voltage = transmission_measurements.bus_voltage_pu[
             transmission.voltage_constraint_indices
         ]
@@ -563,22 +563,22 @@ class TransDistNetEnv(GridEnv):
             },
             global_applicability={
                 "distribution_voltage": (
-                    network_step.measurements.distribution_status.converged
+                    power_flow_output.measurements.distribution_status.converged
                 ),
-                "transmission_voltage": network_step.measurements.transmission_status.converged,
+                "transmission_voltage": power_flow_output.measurements.transmission_status.converged,
                 self.transmission_line_constraint_name: jnp.asarray(
                     jnp.logical_and(
                         line_enabled,
-                        network_step.measurements.transmission_status.converged,
+                        power_flow_output.measurements.transmission_status.converged,
                     ),
                     dtype=jnp.bool_,
                 ),
             },
         )
 
-    def network_telemetry(self, network_step: PowerFlowResult):
+    def network_telemetry(self, power_flow_output: PowerFlowOutput):
         """Report the completed physical solve without recomputing constraints."""
-        measurements = network_step.measurements
+        measurements = power_flow_output.measurements
         feeder_min, feeder_max = [], []
         phase_offset = 0
         for block in self.network.distributions:
@@ -609,7 +609,7 @@ class TransDistNetEnv(GridEnv):
             "feeder_converged": measurements.feeder_status.converged,
             "feeder_voltage_min_pu": jnp.stack(feeder_min),
             "feeder_voltage_max_pu": jnp.stack(feeder_max),
-            "distribution_slack_p_kW": network_step.substation_p_kW,
+            "distribution_slack_p_kW": power_flow_output.substation_p_kW,
             "distribution_power_flow_converged": measurements.distribution_status.converged,
             "distribution_power_flow_residual": measurements.distribution_status.residual,
             "distribution_power_flow_iterations": measurements.distribution_status.iterations,

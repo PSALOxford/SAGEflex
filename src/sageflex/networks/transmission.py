@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.networks.linear_solvers import require_sparse_linear_solver
-from sageflex.networks.api import NetworkNumericPrecision, PowerFlowResult, SolverStatus
+from sageflex.networks.api import NetworkNumericPrecision, PowerFlowOutput, SolverStatus
 from sageflex.networks.transmission_nr_sparse import (
     TransmissionNRSparse,
     TransmissionCase,
@@ -380,7 +380,7 @@ class TransmissionNetwork:
         solver_state: object | None = None,
         max_iterations: int = 100,
         convergence_tolerance: float = 1.0e-5,
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         """Solve generation-positive P/Q arrays with automatic JIT compilation.
 
         Inputs are float64 (N_bus,) in ``bus_ids`` order. Omitted arrays use
@@ -430,7 +430,7 @@ class TransmissionNetwork:
             * complex_voltage[self.slack_idx]
             * jnp.conj(bus_current[self.slack_idx])
         )
-        return PowerFlowResult(
+        return PowerFlowOutput(
             solver_state=solver_state,
             substation_p_kW=(jnp.real(slack_power).sum() * 1000.0).astype(jnp.float32),
             substation_q_kVAr=(jnp.imag(slack_power).sum() * 1000.0).astype(

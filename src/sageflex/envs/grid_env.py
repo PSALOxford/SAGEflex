@@ -30,14 +30,14 @@ from sageflex.env_tools.telemetry import (
 )
 from sageflex.networks.api import (
     NetworkBlock,
-    PowerFlowResult,
+    PowerFlowOutput,
 )
 from .types import (
     array_spec,
     tree_specs,
     AgentStepMetrics,
     ConstraintValues,
-    DeviceStep,
+    DeviceOutput,
     EnvState,
     EpisodeStep,
     ProfileValues,
@@ -437,7 +437,7 @@ class GridEnv:
         self,
         state: EnvState,
         actions: dict[str, chex.Array],
-    ) -> DeviceStep:
+    ) -> DeviceOutput:
         """Execute passive then controllable batches in catalog protocol order."""
         buffers = device_batching.run_non_controllable_blocks(self, state)
         action_components = self.apply_actions(actions)
@@ -449,7 +449,7 @@ class GridEnv:
         self,
         state: EnvState,
         requested_power_kW: chex.Array,
-    ) -> DeviceStep:
+    ) -> DeviceOutput:
         """Execute device physics from decoded requested powers in kW."""
         buffers = device_batching.run_non_controllable_blocks(self, state)
 
@@ -765,9 +765,9 @@ class GridEnv:
         self,
         previous_state: EnvState,
         actions: dict[str, chex.Array],
-        device_step: DeviceStep,
+        device_output: DeviceOutput,
         agent_metrics: AgentStepMetrics,
-        network_step: PowerFlowResult,
+        power_flow_output: PowerFlowOutput,
         next_state: EnvState,
     ) -> StepCosts:
         """Return normalized and physical operating costs for this step.
@@ -776,11 +776,11 @@ class GridEnv:
         It is a fixed objective scale, not a currency conversion or a statistic
         fitted to costs. rewards() applies the separate divisor of 1000.
         """
-        del previous_state, actions, device_step, next_state
+        del previous_state, actions, device_output, next_state
         normalised_agent = (
             agent_metrics.raw_cost / self.mean_power_scale * 200
         ).astype(jnp.float32)
-        has_solver_failure = jnp.logical_not(network_step.status.converged).astype(
+        has_solver_failure = jnp.logical_not(power_flow_output.status.converged).astype(
             jnp.float32
         )
         failure_penalty = (
@@ -799,13 +799,13 @@ class GridEnv:
         self,
         previous_state: EnvState,
         actions: dict[str, chex.Array],
-        device_step: DeviceStep,
+        device_output: DeviceOutput,
         agent_metrics: AgentStepMetrics,
-        network_step: PowerFlowResult,
+        power_flow_output: PowerFlowOutput,
         next_state: EnvState,
     ) -> ConstraintValues:
         """Return named device and network violations, margins, and masks."""
-        del previous_state, actions, device_step, next_state
+        del previous_state, actions, device_output, next_state
         normalised_violations = {
             constraint.name: agent_metrics.normalised_constraints[:, constraint_index]
             for constraint_index, constraint in enumerate(self.agent_constraint_specs)
@@ -847,9 +847,9 @@ class GridEnv:
         self,
         previous_state: EnvState,
         actions: dict[str, chex.Array],
-        device_step: DeviceStep,
+        device_output: DeviceOutput,
         agent_metrics: AgentStepMetrics,
-        network_step: PowerFlowResult,
+        power_flow_output: PowerFlowOutput,
         next_state: EnvState,
         costs: StepCosts,
         constraints: ConstraintValues,
@@ -864,9 +864,9 @@ class GridEnv:
         del (
             previous_state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
             constraints,
         )
@@ -882,11 +882,11 @@ class GridEnv:
         rewards: dict[str, chex.Array],
         costs: StepCosts,
         constraints: ConstraintValues,
-        network_step: PowerFlowResult,
+        power_flow_output: PowerFlowOutput,
     ) -> chex.Array:
         """Default grid episodes stop after a failed network solve."""
         del previous_state, next_state, rewards, costs, constraints
-        return jnp.logical_not(network_step.status.converged)
+        return jnp.logical_not(power_flow_output.status.converged)
 
     # One environment step
     def step_env(
@@ -900,17 +900,17 @@ class GridEnv:
     ) -> CoreTransition:
         """Run action → devices → network → state → signals → observation."""
         if requested_power_kW is None:
-            device_step = self.device_step(state, actions)
+            device_output = self.device_step(state, actions)
         else:
-            device_step = self.device_step_from_requested_power(
+            device_output = self.device_step_from_requested_power(
                 state,
                 requested_power_kW,
             )
-        agent_metrics = self.aggregate_agent_metrics(state, device_step.buffers)
+        agent_metrics = self.aggregate_agent_metrics(state, device_output.buffers)
         meter_q_kVAr = self.mapping.sum_device_values_to_agents(
-            self.device_q_over_p * device_step.buffers.net_load_contributions
+            self.device_q_over_p * device_output.buffers.net_load_contributions
         ).astype(jnp.float32)
-        state_after_network, network_step, voltage_observation = self.network_step(
+        state_after_network, power_flow_output, voltage_observation = self.network_step(
             state,
             agent_metrics.net_load.astype(jnp.float32),
             meter_q_kVAr,
@@ -922,11 +922,11 @@ class GridEnv:
         )
         provisional_state = self.build_state(
             t=state.t + 1,
-            stored_energy_kWh=device_step.state_updates["stored_energy_kWh"],
-            indoor_temperature_degC=device_step.state_updates[
+            stored_energy_kWh=device_output.state_updates["stored_energy_kWh"],
+            indoor_temperature_degC=device_output.state_updates[
                 "indoor_temperature_degC"
             ],
-            previous_generator_power_kW=device_step.state_updates[
+            previous_generator_power_kW=device_output.state_updates[
                 "previous_generator_power_kW"
             ],
             profile_values=next_profiles,
@@ -939,7 +939,7 @@ class GridEnv:
             v_max_C=state_after_network.v_max_C,
             max_line_loading=state_after_network.max_line_loading,
             user_state=state.user_state,
-            network_state=network_step.solver_state,
+            network_state=power_flow_output.solver_state,
         )
         user_state = self.update_user_state(
             key,
@@ -952,25 +952,25 @@ class GridEnv:
         costs = self.costs(
             state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
         )
         constraints = self.constraints(
             state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
         )
         rewards = self.rewards(
             state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
             costs,
             constraints,
@@ -981,7 +981,7 @@ class GridEnv:
             rewards,
             costs,
             constraints,
-            network_step,
+            power_flow_output,
         )
         observations = self.get_obs(next_state, voltage_observation)
         return CoreTransition(
@@ -995,9 +995,9 @@ class GridEnv:
                 key=key,
                 previous_state=state,
                 actions=actions,
-                device_step=device_step,
+                device_output=device_output,
                 agent_metrics=agent_metrics,
-                network_step=network_step,
+                power_flow_output=power_flow_output,
                 next_profile_values=next_profiles,
             ),
         )
@@ -1075,7 +1075,7 @@ class GridEnv:
         return (
             transition.next_state,
             time_step,
-            transition.telemetry_context.network_step.status.converged,
+            transition.telemetry_context.power_flow_output.status.converged,
         )
 
     @partial(jax.jit, static_argnums=(0,))
@@ -1128,7 +1128,7 @@ class GridEnv:
         )
         transition, time_step = self._complete_transition(state, transition)
         network_solver_converged = (
-            transition.telemetry_context.network_step.status.converged
+            transition.telemetry_context.power_flow_output.status.converged
         )
         return (
             transition.next_state,
@@ -1145,7 +1145,7 @@ class GridEnv:
         """Return network-specific diagnostics beyond the shared grid state."""
         return ()
 
-    def network_telemetry(self, network_step: PowerFlowResult) -> dict[str, chex.Array]:
+    def network_telemetry(self, power_flow_output: PowerFlowOutput) -> dict[str, chex.Array]:
         """Return measurements specific to this network without a new solve."""
         return {}
 

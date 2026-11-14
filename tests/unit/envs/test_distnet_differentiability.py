@@ -34,14 +34,14 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
     ):
         active_power = jnp.reshape(active_power_kW, (1,)).astype(jnp.float32)
         reactive_power = jnp.float32(0.2) * active_power
-        network_step = network.solve_pf(
+        power_flow_output = network.solve_pf(
             active_power,
             reactive_power,
         )
         return (
-            network_step.substation_p_kW,
-            network_step.measurements.bus_voltage_pu,
-            network_step.status.converged,
+            power_flow_output.substation_p_kW,
+            power_flow_output.measurements.bus_voltage_pu,
+            power_flow_output.status.converged,
         )
 
     def objective(network: DistributionNetwork, active_power_kW: jax.Array):
@@ -140,14 +140,14 @@ def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
 
     def objective(network, active_power_kW):
         active_power = jnp.reshape(active_power_kW, (1,)).astype(jnp.float32)
-        network_step = network.solve_pf(
+        power_flow_output = network.solve_pf(
             active_power,
             jnp.float32(0.2) * active_power,
         )
-        value = network_step.substation_p_kW + jnp.float32(100.0) * jnp.mean(
-            network_step.measurements.bus_voltage_pu
+        value = power_flow_output.substation_p_kW + jnp.float32(100.0) * jnp.mean(
+            power_flow_output.measurements.bus_voltage_pu
         )
-        return value, network_step.status.converged
+        return value, power_flow_output.status.converged
 
     operating_point = jnp.float32(25.0)
     explicit_value, explicit_converged = objective(

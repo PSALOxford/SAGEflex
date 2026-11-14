@@ -59,7 +59,7 @@ class AgentStepMetrics(NamedTuple):
     constraint_applicability: jnp.ndarray  # bool (A, K)
 
 
-class DeviceStep(NamedTuple):
+class DeviceOutput(NamedTuple):
     """Updated physical-state arrays and per-device accounting buffers."""
 
     state_updates: dict[str, jnp.ndarray]  # each float32 (D,)

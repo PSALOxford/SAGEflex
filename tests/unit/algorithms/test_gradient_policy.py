@@ -285,9 +285,9 @@ class _EarlyTerminatingHEMS(HEMS):
         rewards,
         costs,
         constraints,
-        network_step,
+        power_flow_output,
     ):
-        del previous_state, rewards, costs, constraints, network_step
+        del previous_state, rewards, costs, constraints, power_flow_output
         stop_after = jnp.where(
             next_state.profile_values["agent"]["import_price"][0] < 0.3,
             1,

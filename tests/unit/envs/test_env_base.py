@@ -814,17 +814,17 @@ def test_public_central_state_and_task_constraint_without_network_placeholders()
             self,
             previous_state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
         ):
             constraints = super().constraints(
                 previous_state,
                 actions,
-                device_step,
+                device_output,
                 agent_metrics,
-                network_step,
+                power_flow_output,
                 next_state,
             )
             margin = sum(jnp.sum(command**2) for command in actions.values()) - 0.5

@@ -114,10 +114,12 @@ The shared GridEnv method supplies device terms. The final output
 must match the complete declared names, scalar shapes, dtypes, and masks.
 An action-budget constraint does not need a placeholder network measurement.
 
-`step_env` calls `device_step` and `network_step` in sequence. The latter returns
-the state with network fields updated, the physical `PowerFlowResult`, and device
+`step_env` calls `device_step` and `network_step` in sequence.
+`device_step` returns `DeviceOutput`: physical-state updates and device accounting.
+`network_step` returns the state with network fields updated, a
+`power_flow_output` of type `PowerFlowOutput`, and device
 voltages for `get_obs`. It does not call a separate interpretation hook.
-Scientific signal methods receive that physical `PowerFlowResult` directly.
+Scientific signal methods receive that physical `PowerFlowOutput` directly.
 
 ## Actions
 

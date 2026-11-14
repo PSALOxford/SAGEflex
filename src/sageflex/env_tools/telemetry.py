@@ -7,7 +7,7 @@ from typing import Any, NamedTuple
 
 import chex
 
-from sageflex.networks.api import PowerFlowResult
+from sageflex.networks.api import PowerFlowOutput
 from sageflex.envs.types import ConstraintValues, EnvState, StepCosts
 import jax.numpy as jnp
 
@@ -18,9 +18,9 @@ class TransitionContext(NamedTuple):
     key: chex.PRNGKey
     previous_state: Any
     actions: dict[str, chex.Array]
-    device_step: Any
+    device_output: Any
     agent_metrics: Any
-    network_step: PowerFlowResult
+    power_flow_output: PowerFlowOutput
     next_profile_values: Any
 
 
@@ -112,7 +112,7 @@ def grid_telemetry(
     context = transition.telemetry_context
 
     next_state = transition.next_state
-    buffers = context.device_step.buffers
+    buffers = context.device_output.buffers
     agent_schema = env.agent_spec.profile_schema
     telemetry = {
         "device_action_power_kW": buffers.actual_power,
@@ -145,10 +145,10 @@ def grid_telemetry(
         "reward": jnp.stack([transition.rewards[agent] for agent in env.agents]),
         "agent_cost_GBP": transition.costs.raw_agent,
         "substation_power_kW": next_state.substation_p_kW,
-        "substation_reactive_power_kVAr": (context.network_step.substation_q_kVAr),
-        "network_solver_converged": (context.network_step.status.converged),
-        "network_solver_residual": (context.network_step.status.residual),
-        "network_solver_iterations": (context.network_step.status.iterations),
+        "substation_reactive_power_kVAr": (context.power_flow_output.substation_q_kVAr),
+        "network_solver_converged": (context.power_flow_output.status.converged),
+        "network_solver_residual": (context.power_flow_output.status.residual),
+        "network_solver_iterations": (context.power_flow_output.status.iterations),
         "v_min_A_pu": next_state.v_min_A,
         "v_max_A_pu": next_state.v_max_A,
         "v_min_B_pu": next_state.v_min_B,
@@ -156,4 +156,4 @@ def grid_telemetry(
         "v_min_C_pu": next_state.v_min_C,
         "v_max_C_pu": next_state.v_max_C,
     }
-    return {**telemetry, **env.network_telemetry(context.network_step)}
+    return {**telemetry, **env.network_telemetry(context.power_flow_output)}

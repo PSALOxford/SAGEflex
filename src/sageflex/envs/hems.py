@@ -160,21 +160,21 @@ class HEMS(GridEnv):
     def network_step(self, state, meter_p_kW, meter_q_kVAr):
         """Solve the network and update its state fields; do not advance time.
 
-        Return the updated environment state, physical PowerFlowResult, and float32
+        Return the updated environment state, physical PowerFlowOutput, and float32
         device voltages of shape (num_devices,) used by get_obs.
         """
-        network_step = self.network.solve_pf(
+        power_flow_output = self.network.solve_pf(
             meter_p_kW,
             meter_q_kVAr,
             solver_state=state.network_state,
         )
-        network_step = validate_network_power(network_step, self.network_numeric_bounds)
+        power_flow_output = validate_network_power(power_flow_output, self.network_numeric_bounds)
 
-        substation_p_kW = network_step.substation_p_kW
+        substation_p_kW = power_flow_output.substation_p_kW
         dtype = jnp.float32
         v_const = jnp.asarray(1.0, dtype=dtype)
         next_state = state.replace(
-            network_state=network_step.solver_state,
+            network_state=power_flow_output.solver_state,
             substation_p_kW=jnp.asarray(substation_p_kW, dtype=dtype),
             v_min_A=v_const,
             v_max_A=v_const,
@@ -185,28 +185,28 @@ class HEMS(GridEnv):
             max_line_loading=jnp.asarray(jnp.abs(substation_p_kW), dtype=dtype),
         )
         voltage_observation = jnp.ones((self.num_devices,), dtype=dtype)
-        return next_state, network_step, voltage_observation
+        return next_state, power_flow_output, voltage_observation
 
     def constraints(
         self,
         previous_state,
         actions,
-        device_step,
+        device_output,
         agent_metrics,
-        network_step,
+        power_flow_output,
         next_state,
     ):
         """Return device constraints and this network's physical violations."""
         device_constraints = super().constraints(
             previous_state,
             actions,
-            device_step,
+            device_output,
             agent_metrics,
-            network_step,
+            power_flow_output,
             next_state,
         )
         network = self.network
-        substation_p_kW = network_step.substation_p_kW
+        substation_p_kW = power_flow_output.substation_p_kW
         import_margin = substation_p_kW - network.substation_import_limit_kW
         export_margin = -substation_p_kW - network.substation_export_limit_kW
         raw_violation = jax.nn.relu(import_margin) + jax.nn.relu(export_margin)
@@ -216,7 +216,7 @@ class HEMS(GridEnv):
             jnp.maximum(import_margin, export_margin),
         ).astype(jnp.float32)
         normalisation = self.substation_constraint_normalisation
-        converged = network_step.status.converged
+        converged = power_flow_output.status.converged
         dtype = jnp.float32
         return device_constraints.replace(
             normalised_global_violations={

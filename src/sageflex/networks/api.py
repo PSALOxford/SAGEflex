@@ -23,7 +23,7 @@ class SolverStatus:
 
 
 @struct.dataclass
-class PowerFlowResult:
+class PowerFlowOutput:
     """Physical outputs of one solve, with explicit persistent numerical state.
 
     All fields are JAX PyTrees. A stateless solver returns ``()`` as
@@ -83,7 +83,7 @@ class NetworkBlock(Protocol):
         q_kVAr: chex.Array,
         *,
         solver_state: Any = None,
-    ) -> PowerFlowResult:
+    ) -> PowerFlowOutput:
         """Solve import-positive meter powers with shape (num_meters,).
 
         Models may expose extra keyword arguments for physical loads and
@@ -92,17 +92,17 @@ class NetworkBlock(Protocol):
 
 
 def validate_network_power(
-    network_step: PowerFlowResult, bounds: NetworkNumericBounds
-) -> PowerFlowResult:
+    power_flow_output: PowerFlowOutput, bounds: NetworkNumericBounds
+) -> PowerFlowOutput:
     """Mark out-of-domain substation power as a failed network solve."""
     output_domain_valid = jnp.logical_and(
-        jnp.abs(network_step.substation_p_kW) <= bounds.substation_p_abs_kW,
-        jnp.abs(network_step.substation_q_kVAr) <= bounds.substation_q_abs_kVAr,
+        jnp.abs(power_flow_output.substation_p_kW) <= bounds.substation_p_abs_kW,
+        jnp.abs(power_flow_output.substation_q_kVAr) <= bounds.substation_q_abs_kVAr,
     )
-    return network_step.replace(
-        status=network_step.status.replace(
+    return power_flow_output.replace(
+        status=power_flow_output.status.replace(
             converged=jnp.logical_and(
-                network_step.status.converged, output_domain_valid
+                power_flow_output.status.converged, output_domain_valid
             )
         )
     )

@@ -12,10 +12,10 @@ pure methods:
 ```text
 initial_solver_state() -> fixed-shape numerical PyTree
 numeric_bounds(aggregate_p_abs_kW, aggregate_q_abs_kVAr)
-solve_pf(p_kW, q_kVAr, *, solver_state=None) -> PowerFlowResult
+solve_pf(p_kW, q_kVAr, *, solver_state=None) -> PowerFlowOutput
 ```
 
-`p_kW` and `q_kVAr` are exact float32 meter vectors `(A,)`. `PowerFlowResult`
+`p_kW` and `q_kVAr` are exact float32 meter vectors `(A,)`. `PowerFlowOutput`
 contains a numerical `solver_state`, scalar substation P/Q, `SolverStatus`, and a typed
 fixed-shape measurement PyTree. Failure must be explicit; do not return stale
 measurements as if a solve succeeded.
