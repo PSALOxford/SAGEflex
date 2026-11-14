@@ -402,12 +402,15 @@ class TransDistNetEnv(GridEnv):
         feeder_measurements = power_flow_output.measurements.distribution
         phase_offset = 0
         energised_indices = []
+        phase_ids = []
         for distribution in self.network.distributions:
             feeder = distribution.feeder
             energised_indices.append(feeder.energised_phase_indices + phase_offset)
+            phase_ids.append(feeder.phase_ids)
             phase_offset += int(feeder.base_sl.shape[0])
         phase_a, phase_b, phase_c = phase_voltage_ranges(
-            feeder_measurements.bus_voltage_pu, jnp.concatenate(energised_indices)
+            feeder_measurements.bus_voltage_pu, jnp.concatenate(energised_indices),
+            jnp.concatenate(phase_ids),
         )
 
         next_state = state.replace(

@@ -24,9 +24,15 @@ def main():
     args = parser.parse_args()
 
     cases = args.cases
+    not_assessed = {}
     if cases is None and args.kind == "distribution":
         from sageflex.networks import DistributionNetwork
-        cases = DistributionNetwork.available_networks()
+        # This driver builds an ABC-slot admittance-equivalent OpenDSS circuit.
+        # The compact original-conductor model has a separate reference check.
+        not_assessed = {"ieee8500": "Compact conductor model; use tests/unit/numerics/test_ieee8500.py for frozen-OpenDSS validation. No live OpenDSS timing in this driver."}
+        cases = tuple(name for name in DistributionNetwork.available_networks() if name not in not_assessed)
+        for name, reason in not_assessed.items():
+            print(f"Not assessed: {name}: {reason}", flush=True)
     elif cases is None:
         from pandapower.networks import power_system_test_cases
         cases = [
@@ -89,6 +95,7 @@ def main():
             "derivative": args.derivative if args.kind == "distribution" else "implicit",
             "case_wall_budget_seconds": args.timeout,
             "batch_size": args.batch_size, "requested_cases": list(cases),
+            "not_assessed": not_assessed,
             "runtime": runtime,
             "reports": reports,
         }, indent=2) + "\n")

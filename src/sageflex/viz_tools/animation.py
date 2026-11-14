@@ -158,7 +158,7 @@ def build_animation_topology(env: Any) -> AnimationTopology:
             if coupled
             else np.arange(len(env.agents))
         )
-        agent_nodes[global_agents] = offset + 1 + np.asarray(block.meter_to_bus) // 3
+        agent_nodes[global_agents] = offset + np.asarray(block.feeder.phase_bus_indices)[np.asarray(block.meter_to_bus)]
     return AnimationTopology(
         np.asarray(positions), tuple(edges), tuple(agent_nodes), tuple(labels)
     )

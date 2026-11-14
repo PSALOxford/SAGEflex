@@ -116,16 +116,17 @@ def voltage_constraint_scale(
     return jnp.asarray(normalisation, dtype=jnp.float32)
 
 
-def phase_voltage_ranges(bus_voltage_pu, energised_phase_indices):
+def phase_voltage_ranges(bus_voltage_pu, energised_phase_indices, phase_ids):
     """Return (minimum, maximum) pu voltage for phases A, B and C.
 
-    Ignore absent phases with the same NaN reductions used by the feeder model.
+    Use the feeder's explicit primary-phase labels, including compact service
+    conductors. Ignore absent phases with the same NaN reductions as before.
     """
     voltage_pu = bus_voltage_pu[energised_phase_indices]
     ranges = []
     for phase in (0, 1, 2):
         phase_voltage = jnp.where(
-            energised_phase_indices % 3 == phase, voltage_pu, jnp.nan
+            phase_ids[energised_phase_indices] == phase, voltage_pu, jnp.nan
         )
         ranges.append(
             (

@@ -29,6 +29,11 @@ TRANSMISSION_DEMAND_SCHEMA = ProfileSchema(
 
 def distribution_fixed_demand_indices(network_name: str) -> tuple[int, ...]:
     """Return feeder phase rows whose built-in base demand is non-zero."""
+    if network_name == "ieee8500":
+        from importlib.resources import files
+
+        with np.load(str(files("sageflex.data").joinpath("networks/ieee8500/network.npz"))) as archive:
+            return tuple(int(index) for index in archive["placement"])
     from sageflex.networks.Network_3ph_pf_jax import Network_3ph_jax
 
     model = Network_3ph_jax(network_name=network_name)

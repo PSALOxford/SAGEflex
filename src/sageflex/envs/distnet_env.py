@@ -166,7 +166,8 @@ class DistNetEnv(GridEnv):
         )
         feeder_measurements = power_flow_output.measurements
         phase_a, phase_b, phase_c = phase_voltage_ranges(
-            feeder_measurements.bus_voltage_pu, network.energised_phase_indices
+            feeder_measurements.bus_voltage_pu, network.energised_phase_indices,
+            network.phase_ids,
         )
         dtype = jnp.float32
         next_state = state.replace(

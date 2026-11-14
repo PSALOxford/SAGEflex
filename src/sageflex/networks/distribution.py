@@ -127,6 +127,8 @@ class FeederModel:
     agent_voltage_sensitivity: chex.Array | None = None  # float32 (A,)
     energised_phase_indices: chex.Array | None = None  # int32 (N_energised,)
     fixed_demand_indices: chex.Array | None = None  # int32 (N_fixed,)
+    phase_bus_indices: chex.Array | None = None  # int32 (N_phase,), bus table rows
+    phase_ids: chex.Array | None = None  # int32 (N_phase,), primary A/B/C = 0/1/2
 
 
 @struct.dataclass
@@ -173,7 +175,7 @@ class DistributionNetwork:
             for folder in root.iterdir()
             if folder.name.endswith("_dss")
         )
-        return tuple(sorted({"ieee13", "ieee123", "eulv_reduced", *csv_networks}))
+        return tuple(sorted({"ieee13", "ieee123", "ieee8500", "eulv_reduced", *csv_networks}))
 
     @property
     def numeric_precision(self) -> NetworkNumericPrecision:
@@ -196,6 +198,58 @@ class DistributionNetwork:
         distribution_power_flow: str = "explicit_zbus",
         distribution_linear_solver: str = "native_bicgstab",
     ) -> "DistributionNetwork":
+        """Load a three-phase feeder and choose its Z-bus solver.
+
+        Parameters
+        ----------
+        network_name : str, default 'ieee13'
+            Bundled case name from ``available_networks()``.
+        num_meters : int, default 0
+            Number of additional power-injection ports, not the number of
+            buses or devices. Zero solves the feeder's case loads alone.
+        seed : int, default 0
+            Placement seed for meters whose location is unspecified. Does not
+            randomize the case load or subsequent solves.
+        v_min, v_max : float, defaults 0.95, 1.05
+            Voltage reference band in pu, used by environments and diagnostics.
+            These values do not clip solved voltages.
+        i_limit : float, default 300.0
+            Current reference in A for diagnostics/custom constraints. Does not
+            impose a current constraint in this numerical solve.
+        feeder_base_load_scale : float, default 1.0
+            Dimensionless multiplier on the fixed case loads.
+        meter_to_bus : list of int or None, optional
+            One flattened non-slack connection index per meter. Wye slots use
+            A/B/C and delta slots AB/BC/CA in case bus-row order. ``None``
+            entries use seeded placement; omitting the list randomizes all ports.
+        distribution_derivative : {'implicit', 'unrolled'}, default 'implicit'
+            Converged-root reverse derivative, or differentiation through the
+            fixed iteration trace. ``unrolled`` requires ``explicit_zbus``.
+        distribution_power_flow : {'explicit_zbus', 'implicit_zbus'}, default 'explicit_zbus'
+            Retain dense Z or retain sparse Y and solve at each fixed-point step.
+        distribution_linear_solver : str, default 'native_bicgstab'
+            ``native_gmres`` or ``native_bicgstab`` on CPU/GPU,
+            ``sparsax_klu`` on CPU, or ``spineax_cudss`` on compatible CUDA 13
+            hardware. Direct solvers require ``implicit_zbus``. Dense-Z
+            unrolled differentiation does not use this option.
+
+        Returns
+        -------
+        network : DistributionNetwork
+            Fixed topology and numerical arrays, stored as a JAX PyTree.
+
+        Notes
+        -----
+        Reads case files, enables process-wide JAX x64, and allocates solver
+        arrays on the host's selected JAX device. Construct outside ``jit``.
+        No agent configuration, dataset or RL environment is needed.
+
+        Examples
+        --------
+        >>> from sageflex.networks import DistributionNetwork
+        >>> network = DistributionNetwork.create(network_name='ieee13')
+        >>> power_flow = network.solve_pf()
+        """
         require_power_flow_x64()
         (
             distribution_power_flow,
@@ -217,6 +271,24 @@ class DistributionNetwork:
         requested_indices = (
             [None] * num_meters if meter_to_bus is None else meter_to_bus
         )
+        if network_name == "ieee8500":
+            from sageflex.networks.ieee8500 import create_ieee8500_feeder
+
+            feeder = create_ieee8500_feeder(
+                num_meters=num_meters, seed=seed, v_min=v_min, v_max=v_max,
+                i_limit=i_limit, feeder_base_load_scale=feeder_base_load_scale,
+                meter_to_bus=requested_indices,
+                distribution_power_flow=distribution_power_flow,
+                distribution_linear_solver=distribution_linear_solver,
+            )
+            return cls(
+                feeder=feeder, distribution_derivative=distribution_derivative,
+                distribution_power_flow=distribution_power_flow,
+                distribution_linear_solver=distribution_linear_solver,
+                profile_requirements=(distribution_profile_requirement_from_indices(
+                    tuple(int(index) for index in np.asarray(feeder.fixed_demand_indices)),
+                ),),
+            )
         pf_model = Network_3ph_jax(
             network_name=network_name,
             power_flow=distribution_power_flow,
@@ -332,6 +404,8 @@ class DistributionNetwork:
             ),
             energised_phase_indices=energised_phase_indices,
             fixed_demand_indices=fixed_demand_indices,
+            phase_bus_indices=jnp.repeat(jnp.arange(1, len(pf_model.bus_df), dtype=jnp.int32), 3),
+            phase_ids=jnp.tile(jnp.arange(3, dtype=jnp.int32), len(pf_model.bus_df) - 1),
         )
         return cls(
             feeder=feeder,
@@ -410,6 +484,8 @@ class DistributionNetwork:
             and delta AB/BC/CA slots in case bus-row order. Each supplied array
             replaces that connection's scaled fixed loads; meter loads are
             added afterwards. Absent-phase slots remain in the array layout.
+            IEEE8500 instead uses its original non-slack conductor order and
+            supports only ``wye_load_kVA``; it has no padded absent phases.
 
         Returns
         -------
@@ -454,6 +530,8 @@ class DistributionNetwork:
         if wye_load_kVA is not None:
             wye_load = wye_load_kVA * 1000.0
         if delta_load_kVA is not None:
+            if self.feeder.network_name == "ieee8500":
+                raise NotImplementedError("The compact IEEE8500 model has only wye load ports.")
             delta_load = delta_load_kVA * 1000.0
         wye_load = wye_load.at[self.feeder.agent_net_indices].add(
             loads_va * self.feeder.agent_is_wye

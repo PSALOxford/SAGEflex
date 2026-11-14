@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,9 @@ from sageflex.evaluation.rollouts import RolloutTrace
 from sageflex.viz_tools.network_series import substation_power_series
 
 
+_RESOURCE_MARKERS = {"battery": "o", "heat_pump": "s", "gen": "^"}
+
+
 @dataclass(frozen=True, slots=True)
 class GridLayout:
     """Host-side topology arrays used by every animation frame.
@@ -45,6 +49,7 @@ class GridLayout:
     device_positions: np.ndarray
     slack_bus_indices: tuple[int, ...] = (0,)
     voltage_bounds: tuple[tuple[str, float, float], ...] = ()
+    has_case_coordinates: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,11 +199,12 @@ def build_grid_layout(env) -> GridLayout:
     if isinstance(env.network, TransmissionDistributionNetwork):
         return _build_coupled_layout(env)
     return _build_feeder_layout(
-        _distribution_network(env).feeder, np.asarray(env.device_net_indices)
+        _distribution_network(env).feeder, np.asarray(env.device_net_indices),
+        device_types=env.device_types_list,
     )
 
 
-def _build_feeder_layout(network, device_net_indices) -> GridLayout:
+def _build_feeder_layout(network, device_net_indices, *, device_types=None) -> GridLayout:
 
     bus_df = network.pf_model.bus_df
     line_df = network.pf_model.line_df
@@ -233,30 +239,51 @@ def _build_feeder_layout(network, device_net_indices) -> GridLayout:
             )
 
     root_name = bus_names[0]
-    bus_positions_map = _build_tree_layout(adjacency, [root_name])
-    bus_positions = np.asarray(
-        [bus_positions_map[name] for name in bus_names],
-        dtype=np.float32,
-    )
+    case_positions = getattr(network.pf_model, "bus_positions", None)
+    if case_positions is None:
+        bus_positions_map = _build_tree_layout(adjacency, [root_name])
+        bus_positions = np.asarray([bus_positions_map[name] for name in bus_names], dtype=np.float32)
+    else:
+        bus_positions = np.asarray(case_positions, dtype=np.float32)
     device_net_indices = np.asarray(device_net_indices, dtype=np.int32).reshape(-1)
-    device_bus_indices = (device_net_indices // 3) + 1
+    device_phases = np.asarray(network.phase_ids)[device_net_indices]
+    device_bus_indices = np.asarray(network.phase_bus_indices)[device_net_indices]
     device_positions = np.zeros((len(device_net_indices), 2), dtype=np.float32)
+    labels = np.full(len(device_net_indices), "meter") if device_types is None else np.asarray(device_types)
+    resource_types = [label for label in _RESOURCE_MARKERS if label in labels]
+    resource_types.extend(label for label in np.unique(labels) if label not in _RESOURCE_MARKERS)
     devices_by_bus: dict[int, list[int]] = defaultdict(list)
     for device_index, bus_index in enumerate(device_bus_indices.tolist()):
         devices_by_bus[int(bus_index)].append(device_index)
 
     for bus_index, device_indices in devices_by_bus.items():
         base_x, base_y = bus_positions[int(bus_index)]
+        if case_positions is not None:
+            direction = network.pf_model.bus_directions[bus_index]
+            # MV ports have no service-branch direction. Draw their resources
+            # along separate primary-phase rays, without moving physical buses.
+            phase_vectors = np.asarray([[-.92, -.4], [-.05, 1.], [.92, -.4]])
+            for phase in (0, 1, 2):
+                indices = [index for index in device_indices if device_phases[index] == phase]
+                ray = direction if np.any(direction) else phase_vectors[phase]
+                ray = ray / np.linalg.norm(ray)
+                perpendicular = np.array([-ray[1], ray[0]])
+                indices = np.asarray(indices, dtype=np.int32)
+                for track, label in enumerate(resource_types):
+                    selected = indices[labels[indices] == label]
+                    anchor = bus_positions[bus_index] + .002 * ray + (track - 1) * .0021 * perpendicular
+                    device_positions[selected] = anchor + .001 * (np.arange(len(selected))[:, None] + 1) * ray
+            continue
         phase_angles = np.linspace(-0.75, 0.75, len(device_indices), dtype=np.float32)
         for offset_index, device_index in enumerate(device_indices):
             angle = phase_angles[offset_index]
             radius = 0.35 + 0.08 * (offset_index % 2)
-            phase_index = int(device_net_indices[device_index] % 3)
+            phase_index = int(device_phases[device_index])
             phase_bias = (phase_index - 1) * 0.12
             device_positions[device_index, 0] = base_x + radius
             device_positions[device_index, 1] = base_y + phase_bias + angle * 0.45
 
-    if len(bus_names) > 40:
+    if len(bus_names) > 40 and case_positions is None:
         positions = _spread_network_positions(
             len(bus_names) + len(device_net_indices),
             line_bus_pairs
@@ -279,7 +306,89 @@ def _build_feeder_layout(network, device_net_indices) -> GridLayout:
         device_positions=device_positions,
         slack_bus_indices=tuple(np.flatnonzero(bus_df["load_type"].str.upper() == "S")),
         voltage_bounds=(("Distribution", network.v_min, network.v_max),),
+        has_case_coordinates=case_positions is not None,
     )
+
+
+def plot_network(network: DistributionNetwork, *, meter_types=None, ax=None):
+    """Draw a distribution feeder and its optional resource connections.
+
+    Parameters
+    ----------
+    network : DistributionNetwork
+        Built feeder. No power-flow solve, dataset, or GPU is needed.
+    meter_types : sequence of str, shape (num_meters,), optional
+        Resource labels in meter order, for example ``battery``, ``heat_pump``,
+        or ``gen``. Omitting labels draws circles for all meters. Colors show
+        upstream primary A/B/C; shapes show resource types.
+    ax : matplotlib.axes.Axes, optional
+        Drawing axes. Creates a white square figure when omitted.
+
+    Returns
+    -------
+    ax : matplotlib.axes.Axes
+        Axes containing the complete bus graph and every configured meter.
+
+    Notes
+    -----
+    Host-only plotting. IEEE8500 retains the GradMA native backbone and
+    schematic expanded LV branches. Symbol offsets are not physical distances.
+    Other bundled feeders use the existing schematic layout.
+    """
+    feeder = network.feeder
+    layout = _build_feeder_layout(
+        feeder, np.asarray(network.meter_to_bus), device_types=meter_types,
+    )
+    if ax is None:
+        _, ax = plt.subplots(figsize=(9, 9), facecolor="white")
+    ax.set_facecolor("white")
+    positions = layout.bus_positions
+    edges = np.asarray(layout.line_bus_pairs + layout.transformer_bus_pairs)
+    ax.add_collection(LineCollection(positions[edges], colors="#b3bac2", linewidths=.35, zorder=1))
+    resource_positions = layout.device_positions
+    labels = np.full(len(resource_positions), "meter") if meter_types is None else np.asarray(meter_types)
+    markers = _RESOURCE_MARKERS
+    resource_types = [label for label in markers if label in labels]
+    resource_types.extend(label for label in np.unique(labels) if label not in markers)
+    colors = ("#0084bf", "#00a82d", "#ed233b")
+    phase_ids = np.asarray(feeder.phase_ids)[np.asarray(network.meter_to_bus)]
+    connectors = []
+    for bus in np.unique(layout.device_bus_indices):
+        indices = np.flatnonzero(layout.device_bus_indices == bus)
+        if layout.has_case_coordinates:
+            for phase in np.unique(phase_ids[indices]):
+                phase_indices = indices[phase_ids[indices] == phase]
+                for label in resource_types:
+                    selected = phase_indices[labels[phase_indices] == label]
+                    if len(selected):
+                        connectors.append([positions[bus], resource_positions[selected[0]]])
+        else:
+            connectors.extend([positions[bus], resource_positions[index]] for index in indices)
+    if connectors:
+        ax.add_collection(LineCollection(connectors, colors="#c3c8ce", linewidths=.2, zorder=2))
+    for label in resource_types:
+        for phase, color in enumerate(colors):
+            selected = (labels == label) & (phase_ids == phase)
+            ax.scatter(*resource_positions[selected].T, s=.5 if len(labels) > 10000 else 8,
+                       marker=markers.get(label, "o"), color=color, linewidths=0, zorder=3)
+    ax.scatter(*positions.T, s=.5 if len(positions) > 1000 else 8, c="#78838e", linewidths=0, zorder=4)
+    for root in layout.slack_bus_indices:
+        ax.scatter(*positions[root], s=100, marker="*", facecolors="none", edgecolors="#202124", zorder=5)
+        ax.annotate("PCC", positions[root], xytext=(-4, 7), textcoords="offset points",
+                    ha="right", fontfamily="serif")
+    handles = [Line2D([], [], color=color, marker="o", ls="none", label=f"Phase {phase}")
+               for phase, color in zip("ABC", colors)]
+    resource_handles = [Line2D([], [], color="#444444", marker=markers.get(label, "o"), ls="none",
+                                label="Generator" if label == "gen" else label.replace("_", " ").capitalize())
+                        for label in resource_types]
+    # Matplotlib fills legend columns first. Pair each phase/resource vertically.
+    handles = [handle for pair in zip_longest(handles, resource_handles) for handle in pair if handle is not None]
+    ax.legend(handles=handles, loc="upper right", ncol=3, frameon=False,
+              prop={"family": "serif", "size": 9})
+    ax.autoscale()
+    ax.set_aspect("equal")
+    ax.axis("off")
+    return ax
 
 
 def _spread_network_positions(node_count, edges):
@@ -390,18 +499,24 @@ def _build_coupled_layout(env) -> GridLayout:
         device_phases = np.asarray(distribution.meter_to_bus)[
             [local_agents[int(device_to_agent[device])] for device in device_indices]
         ]
-        feeder = _build_feeder_layout(distribution.feeder, device_phases)
+        feeder = _build_feeder_layout(
+            distribution.feeder, device_phases,
+            device_types=np.asarray(env.device_types_list)[device_indices],
+        )
         # Include device connections when spacing each feeder's local cluster.
         bus_count = len(feeder.bus_names)
-        coordinates = _spread_network_positions(
-            bus_count + len(device_indices),
-            list(feeder.line_bus_pairs)
-            + list(feeder.transformer_bus_pairs)
-            + [
-                (int(bus), bus_count + device)
-                for device, bus in enumerate(feeder.device_bus_indices)
-            ],
-        )
+        if feeder.has_case_coordinates:
+            coordinates = np.vstack([feeder.bus_positions, feeder.device_positions])
+        else:
+            coordinates = _spread_network_positions(
+                bus_count + len(device_indices),
+                list(feeder.line_bus_pairs)
+                + list(feeder.transformer_bus_pairs)
+                + [
+                    (int(bus), bus_count + device)
+                    for device, bus in enumerate(feeder.device_bus_indices)
+                ],
+            )
         # Put the feeder reference bus at the top of its cluster.
         root_direction = coordinates[0] - coordinates.mean(axis=0)
         angle = np.pi / 2 - np.arctan2(root_direction[1], root_direction[0])
@@ -465,17 +580,15 @@ def _worst_bus_voltage_magnitudes(network, v_mag: np.ndarray) -> np.ndarray:
     energised_phase_indices = set(
         np.asarray(network.energised_phase_indices, dtype=np.int32).tolist()
     )
+    phases_by_bus = defaultdict(list)
+    phase_bus_indices = np.asarray(network.phase_bus_indices)
+    for index in energised_phase_indices:
+        phases_by_bus[int(phase_bus_indices[index])].append(index)
 
     for bus_index in range(1, bus_count):
-        phase_slice = slice((bus_index - 1) * 3, bus_index * 3)
-        phase_indices = range(phase_slice.start, phase_slice.stop)
-        valid_mask = np.asarray(
-            [phase_index in energised_phase_indices for phase_index in phase_indices],
-            dtype=bool,
-        )
-        phase_values = np.asarray(v_mag[phase_slice], dtype=np.float32)
-        if np.any(valid_mask):
-            phase_voltages = phase_values[valid_mask]
+        valid_indices = phases_by_bus[bus_index]
+        if valid_indices:
+            phase_voltages = np.asarray(v_mag[valid_indices], dtype=np.float32)
             violations = np.maximum(
                 np.maximum(
                     network.v_min - phase_voltages, phase_voltages - network.v_max
@@ -673,7 +786,9 @@ def _build_coupled_trace(env, rollout) -> RolloutNetworkTrace:
     )
 
 
-def _device_marker(device_type: str) -> str:
+def _device_marker(device_type: str, *, case_coordinates: bool = False) -> str:
+    if case_coordinates:
+        return _RESOURCE_MARKERS.get(device_type, "o")
     if device_type == "battery":
         return "s"
     if device_type == "heat_pump":
@@ -727,7 +842,7 @@ def _prepare_display_positions(
     # Tree layouts are often much taller than they are wide; widen them so the
     # network fills the canvas more naturally when drawn with an equal aspect.
     x_scale = min(2.6, max(1.4, 0.6 * y_span / x_span))
-    if len(layout.voltage_bounds) > 1:
+    if len(layout.voltage_bounds) > 1 or layout.has_case_coordinates:
         x_scale = 1.0  # Coupled layouts already spread feeders horizontally.
     overall_scale = 1.15
     bus_positions[:, 0] *= x_scale
@@ -1014,7 +1129,7 @@ def animate_rollout_grid(
             cmap="PiYG_r",
             norm=power_norm,
             s=130 * marker_scale,
-            marker=_device_marker(device_type),
+            marker=_device_marker(device_type, case_coordinates=layout.has_case_coordinates),
             edgecolors="#0f172a",
             linewidths=0.55 if marker_scale < 1.0 else 0.9,
             zorder=4,
@@ -1224,7 +1339,7 @@ def animate_rollout_grid(
         Line2D(
             [0],
             [0],
-            marker=_device_marker(device_type),
+            marker=_device_marker(device_type, case_coordinates=layout.has_case_coordinates),
             color="w",
             markerfacecolor="#94a3b8",
             markeredgecolor="#0f172a",
