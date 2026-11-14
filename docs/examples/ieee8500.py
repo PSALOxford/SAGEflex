@@ -14,10 +14,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--solver', default='sparsax_klu', choices=['sparsax_klu', 'spineax_cudss'])
     parser.add_argument('--meters', type=int, default=3000)
+    parser.add_argument('--network', default='ieee8500')
     parser.add_argument('--output', type=Path, default=Path('ieee8500.png'))
     arguments = parser.parse_args()
     network = DistributionNetwork.create(
-        network_name='ieee8500', num_meters=arguments.meters, seed=42,
+        network_name=arguments.network,
+        num_meters=arguments.meters, seed=42,
         feeder_base_load_scale=.2, distribution_power_flow='implicit_zbus',
         distribution_linear_solver=arguments.solver,
     )

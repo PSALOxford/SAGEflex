@@ -124,6 +124,58 @@ and {download}`source checksums <../../src/sageflex/data/networks/ieee8500/metad
 describe the import. Runtime loading does not require OpenDSS or the GradMA
 repository.
 
+### Coupled IEEE8500 copies
+
+`network_name="ieee8500_multi_3"` joins three IEEE8500 copies at the
+three-phase `HVMV_Sub_HSB` HV bus. There is one `SourceBus` slack and one
+source-to-HV series reactor. Each copy retains its own HV/MV transformer,
+regulators, capacitors, lines and loads. This is one coupled AC solve, not
+independent feeder solves followed by power summation.
+
+The positive integer suffix sets the copy count N. The common reactor always
+uses its original impedance divided by N; there is no separate count or
+impedance setting. Downstream equipment is unchanged. All copies share the
+solved HV voltage, so changing one feeder's demand affects the others.
+Controls remain frozen at the original single-feeder 20%-load setting.
+
+```python
+network = DistributionNetwork.create(
+    network_name="ieee8500_multi_3",  # three copies, source impedance Z/3
+    feeder_base_load_scale=0.2,
+    distribution_power_flow="implicit_zbus",
+    distribution_linear_solver="sparsax_klu",  # spineax_cudss on CUDA 13
+)
+power_flow = network.solve_pf()
+```
+
+There are `2 + 4874*N` buses, `6 + 8535*N` conductor nodes including slack,
+and `2354*N` fixed-load profile targets. `ieee8500_multi_1` preserves IEEE8500's
+node order and solution. For N>1, non-slack rows begin with the three common
+HV conductors, followed by each feeder's private conductors in original order.
+Copied names use `feeder_0:`, `feeder_1:`, etc. Find a meter's non-slack row
+in `network.feeder.pf_model.case["node_names"][3:]`; do not assume ABC padding.
+The static plot and rollout animation reuse the original within-feeder layout,
+tiled around one common source/HV connection.
+
+Use the same `network_name` in `DistNetEnv`, `TransDistNetEnv`, or each
+`DistributionFeeder`. Different names such as `ieee8500_multi_2` and
+`ieee8500_multi_3` can coexist in a coupled transmission model.
+Set `capacity_scale` explicitly as for single IEEE8500. Profile declarations
+and network construction use the same copied load indices.
+
+The same sparse/direct and derivative options apply. Prefer sparse Y: dense
+Z storage grows quadratically with N. Large injections may cause
+non-convergence; check `power_flow.status`.
+These settings do not guarantee feasibility or convergence.
+`available_networks()` lists bundled cases, not every integer-suffix variant.
+
+Generate a three-feeder drawing and solve on CPU or GPU:
+
+```shell
+JAX_PLATFORMS=cpu uv run python docs/examples/ieee8500.py --network ieee8500_multi_3 --output /tmp/ieee8500-multi.png
+CUDA_VISIBLE_DEVICES=0 uv run python docs/examples/ieee8500.py --network ieee8500_multi_3 --solver spineax_cudss --output /tmp/ieee8500-multi-gpu.png
+```
+
 ### Transmission imports
 
 `TransmissionNetwork.from_ppc(case_dictionary, **solver_options)` accepts
