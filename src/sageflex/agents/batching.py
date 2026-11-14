@@ -53,7 +53,7 @@ def build_execution_groups(
 
     groups: list[ExecutionGroup] = []
     for group_number, indices in enumerate(grouped_indices.values()):
-        parameter_keys: list[tuple[str, str]] = []
+        parameter_set_indices_by_key: dict[tuple[str, str], int] = {}
         parameter_set_indices: list[int] = []
         for agent_index in indices:
             agent_name = metadata.agent_names[agent_index]
@@ -61,9 +61,10 @@ def build_execution_groups(
             parameter_key = (
                 ("agent", agent_name) if label is None else ("shared", label)
             )
-            if parameter_key not in parameter_keys:
-                parameter_keys.append(parameter_key)
-            parameter_set_indices.append(parameter_keys.index(parameter_key))
+            parameter_set_index = parameter_set_indices_by_key.setdefault(
+                parameter_key, len(parameter_set_indices_by_key)
+            )
+            parameter_set_indices.append(parameter_set_index)
 
         first_index = indices[0]
         cardinalities = metadata.action_cardinalities[first_index]
@@ -73,7 +74,7 @@ def build_execution_groups(
                 agent_names=tuple(metadata.agent_names[index] for index in indices),
                 agent_indices=tuple(indices),
                 parameter_set_indices=tuple(parameter_set_indices),
-                num_parameter_sets=len(parameter_keys),
+                num_parameter_sets=len(parameter_set_indices_by_key),
                 observation_dim=metadata.observation_specs[first_index].shape[0],
                 action_dim=metadata.action_specs[first_index].shape[0],
                 action_cardinalities=cardinalities,
