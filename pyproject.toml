@@ -62,6 +62,7 @@ dev = [
 ]
 typing = [
     "basedpyright>=1.39.9,<2",
+    "scipy-stubs>=1.17.1.2",
 ]
 docs = [
     "myst-nb>=1.1",

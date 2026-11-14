@@ -3121,6 +3121,7 @@ docs = [
 ]
 typing = [
     { name = "basedpyright" },
+    { name = "scipy-stubs" },
 ]
 
 [package.metadata]
@@ -3168,7 +3169,10 @@ docs = [
     { name = "sphinx-autoapi", specifier = ">=3.0" },
     { name = "sphinxcontrib-mermaid", specifier = ">=1.0.0" },
 ]
-typing = [{ name = "basedpyright", specifier = ">=1.39.9,<2" }]
+typing = [
+    { name = "basedpyright", specifier = ">=1.39.9,<2" },
+    { name = "scipy-stubs", specifier = ">=1.17.1.2" },
+]
 
 [[package]]
 name = "scipy"
