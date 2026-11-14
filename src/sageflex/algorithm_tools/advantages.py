@@ -1,4 +1,10 @@
-"""Generalized advantage estimation with explicit boundary and validity arrays."""
+"""Generalized advantage estimation with explicit boundary and validity arrays.
+
+References
+----------
+Schulman et al. (2015), Generalized Advantage Estimation:
+https://arxiv.org/abs/1506.02438.
+"""
 
 import jax
 import jax.numpy as jnp

@@ -3,6 +3,11 @@
 The file follows the algorithm's mathematical order:
 
 ``policy networks -> rollout -> environment gradient -> surrogate -> update``.
+
+References
+----------
+Zhou, Zeng, and Morstyn (2026), GradMAP, Section III (GradMA):
+https://arxiv.org/abs/2604.24549v2.
 """
 
 from __future__ import annotations

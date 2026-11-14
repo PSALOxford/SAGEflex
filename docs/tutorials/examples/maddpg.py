@@ -1,4 +1,12 @@
-"""Self-contained MADDPG used by the SAGEflex custom-algorithm tutorial."""
+"""Self-contained MADDPG used by the SAGEflex custom-algorithm tutorial.
+
+The tutorial uses n-step targets and current joint actions in the actor loss.
+It does not implement policy ensembles.
+
+References
+----------
+Lowe et al. (2017), MADDPG: https://arxiv.org/abs/1706.02275.
+"""
 
 from dataclasses import dataclass, field
 from typing import Any, ClassVar

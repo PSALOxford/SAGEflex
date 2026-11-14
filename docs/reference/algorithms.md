@@ -98,7 +98,11 @@ with actual shapes, stored parameters, training, and evaluation.
 
 ## IPPO and MAPPO
 
-Both methods collect a fresh rollout and optimize the PPO clipped objective.
+The independent-agent formulation follows
+[Schroeder de Witt et al. (2020)](#ippo-paper);
+the centralized-critic formulation follows [Yu et al. (2022)](#mappo-paper).
+Both methods collect a fresh rollout and optimize the clipped objective from
+[Schulman et al. (2017)](#ppo-paper).
 For agent $i$, let $\rho_{i,t}$ be the new-to-rollout action probability ratio
 and $\widehat A_{i,t}$ the standardized advantage. The actor loss is
 
@@ -115,7 +119,8 @@ Each update adds the clipped squared value loss weighted by
 value-prediction clipping. Invalid post-termination rollout rows do not
 contribute to losses or advantage standardization.
 
-GAE uses the environment discount $d_t$:
+Generalized advantage estimation ([Schulman et al., 2015](#gae-paper)) uses the
+environment discount $d_t$:
 
 $$
 \delta_t=r_t+\gamma d_t V_{t+1}-V_t,\qquad
@@ -143,6 +148,8 @@ MAPPO uses that declared width when building the centralized critic.
 
 ## QMIX replay targets
 
+QMIX follows [Rashid et al. (2018)](#qmix-paper). SAGEflex uses feed-forward
+agent networks; the paper's StarCraft experiments use recurrent agent networks.
 Each agent learns a local discrete action-value function. A state-conditioned
 mixer combines chosen local values with non-negative weights:
 
@@ -173,7 +180,8 @@ updates and reports `episode_return_mean`.
 
 ## GradMA
 
-GradMA uses independent, exact-shape Gaussian policies. For agent {math}`i`,
+GradMA is described in Section III of [Zhou et al. (2026)](#gradmap-paper).
+It uses independent, exact-shape Gaussian policies. For agent {math}`i`,
 
 ```{math}
 a_i = \operatorname{clip}(\mu_i(o_i) + \sigma_i\epsilon_i, -1, 1),
@@ -202,7 +210,8 @@ one copy of each global violation.
 
 ## GradMAP
 
-GradMAP differentiates a rollout as GradMA does. It then reuses the resulting
+GradMAP is described in Section IV of [Zhou et al. (2026)](#gradmap-paper).
+It differentiates a rollout as GradMA does, then reuses the resulting
 output-space gradients for `proximal_updates` policy steps. For
 new and rollout policy outputs, its local surrogate is
 
@@ -223,12 +232,11 @@ stays within its configured bounds. The cached derivative is an explicit
 approximation; a new environment gradient is computed on the next learner
 update.
 
-The primal-dual variants follow the equations and defaults in [GradMAP: Improving
-the Scalability of Gradient-Based Multi-Agent Reinforcement Learning for
-Large-Scale Grid-Edge Control](https://arxiv.org/abs/2604.24549). The maintained
-IEEE-13 configs adapt that experimental structure to the current SAGEflex data,
-artifact, and evaluation contracts. They do not by themselves reproduce the
-paper's dataset or published numbers.
+The paper uses primal-dual learning. SAGEflex also exposes fixed-penalty
+`gradma` and `gradmap` variants. The maintained IEEE-13 configs adapt the paper's
+experimental structure to the current SAGEflex data, artifact, and evaluation
+contracts. They do not by themselves reproduce the paper's dataset or
+published numbers.
 
 ## Primal-dual variants
 
@@ -245,6 +253,10 @@ dual updates; `dual_updates` sets the number of dual cycles. Here
 $\overline c_k$ is the normalized episode violation, not a signed margin.
 The projection keeps multipliers non-negative; it does not project actions
 or guarantee feasible dispatch.
+
+The `prdl-*` names identify SAGEflex combinations of the base algorithms above
+with this multiplier update, not separate algorithms introduced by the PPO,
+IPPO, MAPPO, or QMIX papers.
 
 ## Differentiability boundary
 
@@ -296,6 +308,58 @@ Use {doc}`configuration` for source-derived fields and defaults,
 {doc}`../tutorials/10_custom_algorithm` to implement a project-local learner.
 Numerical and policy results retain their full protocol in
 {doc}`../reproducibility/index`.
+
+## References
+
+(ppo-paper)=
+### PPO
+
+Schulman, J., et al. (2017).
+[Proximal Policy Optimization Algorithms](https://arxiv.org/abs/1707.06347).
+arXiv:1707.06347.
+
+(gae-paper)=
+### GAE
+
+Schulman, J., et al. (2015).
+[High-Dimensional Continuous Control Using Generalized Advantage Estimation](https://arxiv.org/abs/1506.02438).
+arXiv:1506.02438.
+
+(ippo-paper)=
+### IPPO
+
+Schroeder de Witt, C., et al. (2020).
+[Is Independent Learning All You Need in the StarCraft Multi-Agent Challenge?](https://arxiv.org/abs/2011.09533).
+arXiv:2011.09533.
+
+(mappo-paper)=
+### MAPPO
+
+Yu, C., et al. (2022).
+[The Surprising Effectiveness of PPO in Cooperative Multi-Agent Games](https://proceedings.neurips.cc/paper_files/paper/2022/hash/9c1535a02f0ce079433344e14d910597-Abstract-Datasets_and_Benchmarks.html).
+NeurIPS 2022, Datasets and Benchmarks.
+
+(qmix-paper)=
+### QMIX
+
+Rashid, T., et al. (2018).
+[QMIX: Monotonic Value Function Factorisation for Deep Multi-Agent Reinforcement Learning](https://proceedings.mlr.press/v80/rashid18a.html).
+ICML 2018, PMLR 80, pp. 4295–4304.
+
+(maddpg-paper)=
+### MADDPG (tutorial)
+
+Lowe, R., et al. (2017).
+[Multi-Agent Actor-Critic for Mixed Cooperative-Competitive Environments](https://proceedings.neurips.cc/paper/2017/hash/68a9750337a418a86fe06c1991a1d64c-Abstract.html).
+NeurIPS 2017. The project-local implementation and its adaptations are described
+in {doc}`../tutorials/10_custom_algorithm`; MADDPG is not a built-in algorithm.
+
+(gradmap-paper)=
+### GradMA and GradMAP
+
+Zhou, Y., Zeng, H., and Morstyn, T. (2026).
+[GradMAP: Gradient-Based Multi-Agent Proximal Learning for Grid-Edge Flexibility](https://arxiv.org/abs/2604.24549v2).
+arXiv:2604.24549v2. Section III defines GradMA; Section IV defines GradMAP.
 
 ```{toctree}
 :maxdepth: 1

@@ -1,4 +1,11 @@
-"""MAPPO with exact-shape agent batching and explicit parameter sharing."""
+"""MAPPO with exact-shape agent batching and explicit parameter sharing.
+
+References
+----------
+Schulman et al. (2017), PPO: https://arxiv.org/abs/1707.06347.
+
+Yu et al. (2022), MAPPO: https://arxiv.org/abs/2103.01955.
+"""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field

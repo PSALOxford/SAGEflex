@@ -2,6 +2,13 @@
 
 Reading order: local Q networks and monotonic mixer, rollout, replay, Bellman
 loss, update, inference policy, and algorithm definitions.
+
+References
+----------
+Rashid et al. (2018), QMIX:
+https://proceedings.mlr.press/v80/rashid18a.html.
+This implementation uses feed-forward agents, not the recurrent agent networks
+used in the paper's StarCraft experiments.
 """
 
 from __future__ import annotations

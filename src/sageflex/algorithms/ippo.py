@@ -1,4 +1,11 @@
-"""IPPO with exact-shape agent batching and explicit parameter sharing."""
+"""IPPO with exact-shape agent batching and explicit parameter sharing.
+
+References
+----------
+Schulman et al. (2017), PPO: https://arxiv.org/abs/1707.06347.
+
+Schroeder de Witt et al. (2020), IPPO: https://arxiv.org/abs/2011.09533.
+"""
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field

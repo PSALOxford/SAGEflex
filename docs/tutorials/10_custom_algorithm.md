@@ -1,7 +1,11 @@
 # Tutorial 10: Define and run MADDPG
 
 Add **multi-agent deep deterministic policy gradient (MADDPG)** as a
-project-local algorithm. Download the implementation:
+project-local algorithm, based on
+{ref}`Lowe et al. (2017) <maddpg-paper>`.
+This tutorial adapts MADDPG with n-step targets and the current-joint-action
+actor objective in Section 4. It does not implement the paper's policy ensembles.
+Download the implementation:
 
 {download}`Download maddpg.py <examples/maddpg.py>`
 
