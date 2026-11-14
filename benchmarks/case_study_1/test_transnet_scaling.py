@@ -1,0 +1,117 @@
+"""Scientific task agreement and complete-episode CS1 workload accounting."""
+
+import argparse
+from pathlib import Path
+import sys
+
+import jax
+import jax.numpy as jnp
+import numpy as np
+import pytest
+
+from sageflex import build_experiment
+from sageflex.algorithm_tools.rollout import slice_episode_step
+
+
+STUDY = Path(__file__).resolve().parent
+sys.path.insert(0, str(STUDY))
+from run import experiment_jobs, summarize_record
+from prepare import prepare_inputs
+from sageflex_run import training_config
+from transnet_ep_env import TransNetBatteryEnv
+from transnet_common import load_case
+from sageflex.networks.transmission_nr_sparse import transmission_case_from_ppc
+
+
+@pytest.fixture(autouse=True)
+def isolated_profile_cache(tmp_path, monkeypatch):
+    """Keep these standalone benchmark checks outside the researcher cache."""
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+
+
+def test_full_episode_matches_independent_pandapower_task(tmp_path):
+    """Protect bus placement, clipped battery dynamics, observations and rewards."""
+    prepare_inputs(tmp_path, 4, "case14")
+    job = dict(num_agents=3, num_envs=1, updates=1, capacity_scaler=10.0,
+               transmission_case="case14", dataset_path=str(tmp_path),
+               linear_solver="native_gmres", max_iterations=100,
+               tolerance=1e-5, line_mva_limit=2500.0)
+    config = training_config(job)
+    reference = TransNetBatteryEnv(tmp_path, n_agents=3)
+    with build_experiment(config, purpose="training", data_path=tmp_path) as runtime:
+        iterator = runtime.episode_provider.batches(
+            split="train", batch_size=1, seed=42, shuffle=False, repeat=False,
+        )
+        batch = jax.tree.map(lambda leaf: leaf[0], next(iterator).profiles)
+        iterator.close()
+        env = runtime.environment
+        state, time_step = env.reset(jax.random.PRNGKey(42), slice_episode_step(batch, 0))
+        reference.reset(seed=42)
+        reference.energy = np.asarray(state.stored_energy_kWh)[env.controllable_indices].copy()
+        np.testing.assert_allclose(
+            np.stack(tuple(time_step.observations.values())), reference.observations(),
+            rtol=3e-5, atol=3e-5,
+        )
+        for step in range(96):
+            actions = ((step // 8 + np.arange(3)) % 5).astype(np.int32)
+            next_step = slice_episode_step(batch, min(step + 1, 95))
+            state, time_step = env.step(jax.random.PRNGKey(step), state,
+                                       {name: jnp.asarray([action]) for name, action in
+                                        zip(env.agents, actions, strict=True)}, next_step)
+            observations, rewards, terminal, _, _ = reference.step(actions)
+            np.testing.assert_allclose(
+                np.asarray(state.stored_energy_kWh)[env.controllable_indices],
+                reference.energy, rtol=2e-5, atol=2e-6,
+            )
+            np.testing.assert_allclose(
+                np.stack(tuple(time_step.observations.values())), observations,
+                rtol=3e-5, atol=3e-5,
+            )
+            np.testing.assert_allclose(time_step.costs.raw_agent,
+                                       reference.last_metrics["raw_cost_GBP"], rtol=2e-5, atol=2e-6)
+            np.testing.assert_allclose(state.max_line_loading,
+                                       reference.last_metrics["max_line_flow_MVA"],
+                                       rtol=2e-5, atol=2e-4)
+            constraints = time_step.constraints
+            penalty = sum(constraints.normalised_agent_violations.values())
+            penalty = penalty + sum(constraints.normalised_global_violations.values())
+            constrained_rewards = np.asarray(list(time_step.rewards.values())) - np.asarray(penalty) * 0.05
+            np.testing.assert_allclose(constrained_rewards, rewards, rtol=3e-5, atol=3e-6)
+            assert bool(time_step.truncated) == terminal == (step == 95)
+            assert not bool(time_step.terminated)
+
+
+def test_scaling_records_count_complete_work_and_timeout_prefix(tmp_path):
+    """B480 means 46,080 steps/update; timeouts never claim uncompleted work."""
+    parameters = argparse.Namespace(
+        agents=(10, 100, 300, 500, 1000), sageflex_agent_envs=10,
+        fixed_agent=1000, jax_envs=(10, 60, 120, 240, 480), skip_env_sweep=False,
+        n_updates=30, sageflex_updates=2, skip_epymarl=False, skip_sageflex=False,
+        transmission_case="GBnetwork", capacity_scaler=10.0, line_mva_limit=2500.0,
+        max_iterations=100, tolerance=1e-5, linear_solver="spineax_cudss", data_size=32,
+    )
+    jobs = experiment_jobs(parameters, tmp_path / "inputs", tmp_path)
+    assert len(jobs) == 14
+    job = next(job for job in jobs if job["framework"] == "sageflex" and job["num_envs"] == 480)
+    assert job["episode_steps"] == 96
+    assert job["transitions_per_update"] == 480 * 96
+    completed = summarize_record(job, {"completed_updates": 2, "update_seconds": [2.0, 2.0]},
+                                 10.0, 0, False)
+    assert completed["completed_transitions"] == 2 * 480 * 96
+    assert completed["steady_env_transitions_per_second"] == 480 * 96 / 2
+    timeout = summarize_record(job, {"completed_updates": 1, "update_seconds": [2.0]},
+                               600.0, -15, True)
+    assert timeout["status"] == "timeout"
+    assert timeout["completed_transitions"] == 480 * 96
+    empty_timeout = summarize_record(job, {}, 600.0, -15, True)
+    assert empty_timeout["process_env_transitions_per_second"] is None
+
+
+def test_gb_transformer_reference_preserves_common_admittance(tmp_path):
+    """Nonzero transformer magnetization must retain the exported pi equations."""
+    prepare_inputs(tmp_path, 4, "GBnetwork")
+    reference = TransNetBatteryEnv(tmp_path, n_agents=10)
+    reference.solve_power_flow(np.zeros(10, dtype=np.float32))
+    common_case = transmission_case_from_ppc(load_case(tmp_path / "case.npz"))
+    difference = reference._net._ppc["internal"]["Ybus"] - common_case.ybus
+    assert np.max(np.abs(difference.data), initial=0.0) < 1e-9

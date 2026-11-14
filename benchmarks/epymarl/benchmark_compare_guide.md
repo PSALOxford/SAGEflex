@@ -1,5 +1,29 @@
 # EPyMARL comparison
 
+## CS1 transmission scaling
+
+The GBnetwork transmission comparison is restored under the current complete
+96-step episode protocol. Its original shell entry now calls
+`benchmarks/case_study_1/run.py`; `benchmarks/case_study_1/plot.ipynb` reads the
+saved records without rerunning training. See
+[the CS1 protocol](../case_study_1/README.md) for setup, timing boundaries, and
+the differences from the historical short-rollout benchmark.
+
+```bash
+CUDA_VISIBLE_DEVICES=1 bash benchmarks/epymarl/run_transnet_scaling.sh \
+  --agents 10,100,300,500,1000 \
+  --n-updates 30 --sageflex-updates 2 \
+  --epymarl-timeout-sec 300 --sageflex-timeout-sec 600 \
+  --fixed-agent 1000 --jax-envs 10,60,120,240,480 --data-size 32
+```
+
+This command runs both population and parallel-environment scaling. Every
+environment contributes96steps per update; batch size no longer shortens the
+rollout to maintain960transitions. The GBnetwork task uses discrete IPPO and
+is separate from CS1's continuous-action four-JIT-boundary study.
+
+## Existing IEEE13 comparison
+
 This guide shows how to generate the two IEEE13 benchmark figures:
 
 ```text
