@@ -758,7 +758,7 @@ def test_passive_blocks_do_not_expand_policy_spaces():
 
     state, time_step = _reset_env(env, jax.random.PRNGKey(0))
     action_components = env.apply_actions(
-        {"prosumer": jnp.asarray([0.75], dtype=jnp.float32)}
+        jnp.asarray([0.75], dtype=jnp.float32)
     )
 
     assert env.action_space("prosumer").shape == (1,)
@@ -801,7 +801,7 @@ def test_non_controllable_step_initializes_passive_device_buffer():
     )
 
     action_components = env.apply_actions(
-        {"prosumer": jnp.asarray([0.0], dtype=jnp.float32)}
+        jnp.asarray([0.0], dtype=jnp.float32)
     )
     device_output = device_batching.run_controllable_blocks(
         env,
@@ -1139,7 +1139,7 @@ def test_distribution_voltage_outputs_preserve_pre_margin_equations():
         agent: jnp.ones(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_output = env.device_step(state, actions)
+    device_output = env.device_step(state, jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     device_power_kW = device_output.buffers.net_load_contributions
     meter_p_kW = env.mapping.sum_device_values_to_agents(device_power_kW)
     meter_q_kVAr = env.mapping.sum_device_values_to_agents(

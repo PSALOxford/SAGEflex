@@ -39,10 +39,9 @@ class ActionEffortHEMS(HEMS):
             costs,
             constraints,
         )
-        return {
-            agent: reward - 0.03 * jnp.sum(actions[agent] ** 2)
-            for agent, reward in rewards.items()
-        }
+        effort = jnp.zeros((self.num_agents,), dtype=jnp.float32)
+        effort = effort.at[self.action_component_to_agent].add(actions ** 2)
+        return rewards - 0.03 * effort
 
 
 def test_gradient_steps_preserve_policy_action_rewards_and_derivatives():
@@ -167,7 +166,7 @@ def test_agent_margin_is_worst_case_without_changing_violation_sum():
     )
     actions = {"home": jnp.asarray([1.0, 0.0], dtype=jnp.float32)}
 
-    device_output = env.device_step(state, actions)
+    device_output = env.device_step(state, jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     metrics = env.aggregate_agent_metrics(state, device_output.buffers)
     constraint_index = env.constraint_index["soc_step"]
     # Device tensors are float32 (D, K); owner tensors are float32 (A, K).
@@ -210,7 +209,7 @@ def test_substation_margin_active_inactive_and_boundary():
         agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_output = env.device_step(state, actions)
+    device_output = env.device_step(state, jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     metrics = env.aggregate_agent_metrics(state, device_output.buffers)
 
     def capacity_values(load):
@@ -261,7 +260,7 @@ def test_unclipped_margin_keeps_gradient_when_physical_state_is_clipped():
     def clipped_state_and_margin(action):
         device_output = env.device_step(
             state,
-            {"home": jnp.asarray([action, 0.0], dtype=jnp.float32)},
+            jnp.asarray([action, 0.0], dtype=jnp.float32),
         )
         return (
             device_output.state_updates["stored_energy_kWh"][0],
@@ -397,7 +396,7 @@ def test_nonfinite_network_inputs_do_not_produce_plausible_finite_outputs():
         agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_output = env.device_step(state, actions)
+    device_output = env.device_step(state, jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     metrics = env.aggregate_agent_metrics(state, device_output.buffers)
 
     def margin(load):

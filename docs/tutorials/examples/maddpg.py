@@ -453,10 +453,9 @@ class MADDPGLearner:
         next_key, reset_key = jax.random.split(key)
         reset_keys = jax.random.split(reset_key, self.config.num_parallel_envs)
         initial_profiles = slice_episode_step(episode_batch, 0)
-        env_state, time_step = jax.vmap(self.env.reset)(reset_keys, initial_profiles)
-        observations = jnp.stack(
-            tuple(time_step.observations[name] for name in self.agent_names),
-            axis=1,
+        env_state, time_step = jax.vmap(self.env.reset_env)(reset_keys, initial_profiles)
+        observations = time_step.observations.reshape(
+            self.config.num_parallel_envs, self.num_agents, self.observation_dim,
         )
         return RolloutState(
             env_state=env_state,
@@ -509,21 +508,17 @@ class MADDPGLearner:
                 operand=None,
             )
             actions = jnp.where(carry.active[:, None, None], actions, 0.0)
-            action_dict = {
-                name: actions[:, index, :]
-                for index, name in enumerate(self.agent_names)
-            }
+            env_actions = actions.reshape(self.config.num_parallel_envs, -1)
             step_keys = jax.random.split(env_key, self.config.num_parallel_envs)
             next_profiles = slice_episode_step(episode_batch, next_time_index)
-            candidate_state, time_step = jax.vmap(self.env.step)(
+            candidate_state, time_step, _ = jax.vmap(self.env.step_arrays)(
                 step_keys,
                 carry.env_state,
-                action_dict,
+                env_actions,
                 next_profiles,
             )
-            candidate_observations = jnp.stack(
-                tuple(time_step.observations[name] for name in self.agent_names),
-                axis=1,
+            candidate_observations = time_step.observations.reshape(
+                self.config.num_parallel_envs, self.num_agents, self.observation_dim,
             )
             ended = time_step.terminated | time_step.truncated
             continuing = carry.active & ~ended
@@ -539,10 +534,7 @@ class MADDPGLearner:
                 candidate_observations,
                 0.0,
             )
-            base_rewards = jnp.stack(
-                tuple(time_step.rewards[name] for name in self.agent_names),
-                axis=1,
-            )
+            base_rewards = time_step.rewards
             agent_penalties = self.constraint_penalties[: self.agent_constraint_count]
             global_penalties = self.constraint_penalties[self.agent_constraint_count :]
             constraint_penalty = jnp.zeros_like(

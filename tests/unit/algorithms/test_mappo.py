@@ -32,23 +32,24 @@ def _group(
 
 def test_mappo_builds_the_two_documented_critic_inputs() -> None:
     observations = {
-        "a": jnp.asarray([1.0, 2.0], dtype=jnp.float32),
-        "b": jnp.asarray([3.0, 4.0, 5.0], dtype=jnp.float32),
+        "g0": jnp.asarray([[1.0, 2.0]], dtype=jnp.float32),
+        "g1": jnp.asarray([[3.0, 4.0, 5.0]], dtype=jnp.float32),
     }
     global_state = jnp.asarray([10.0, 20.0], dtype=jnp.float32)
     groups = (_group("g0", "a", 0, 2), _group("g1", "b", 1, 3))
+    joint_observation = jnp.asarray([1, 2, 3, 4, 5], dtype=jnp.float32)
 
     joint = build_critic_inputs(
         observations,
         global_state,
-        ("a", "b"),
+        joint_observation,
         groups,
         "joint_obs_plus_local",
     )
     state = build_critic_inputs(
         observations,
         global_state,
-        ("a", "b"),
+        joint_observation,
         groups,
         "global_state_plus_local",
     )

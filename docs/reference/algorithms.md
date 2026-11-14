@@ -268,7 +268,7 @@ learner differentiates the complete
 `Gaussian sample -> [-1, 1] clip -> action decode -> requested kW -> environment`
 composition. The learner accepts an environment row only when every active
 forward network solve reported by
-`step_with_solver_status()` converged and every implicit
+`step_arrays()` converged and every implicit
 action gradient is finite. Constraint names do not encode solver status.
 It reports rejected rows through `invalid_environment_gradient_fraction` and
 never turns a failed solve or adjoint into an apparently valid physics gradient.

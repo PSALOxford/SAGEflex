@@ -465,9 +465,9 @@ def test_constraint_buffers_preserve_legacy_values_and_info_keys():
     )
     actions = {"home": jnp.asarray([1.0, 1.0, -1.0], dtype=jnp.float32)}
 
-    device_output = env.device_step(state, actions)
+    device_output = env.device_step(state, jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     metrics = env.aggregate_agent_metrics(state, device_output.buffers)
-    action_components = env.apply_actions(actions)
+    action_components = env.apply_actions(jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     # Reconstruct violation buffers directly from the authoritative signed
     # margins, independently of the coordinator's aggregation path.
     legacy_raw = jnp.zeros(
@@ -619,7 +619,7 @@ def test_multi_agent_actions_and_observation_rows_follow_configured_control_orde
         "home_b": jnp.asarray([0.44, 0.55, 0.66], dtype=jnp.float32),
     }
 
-    action_components = env.apply_actions(actions)
+    action_components = env.apply_actions(jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     assert action_components.shape == (6,)
     assert action_components.dtype == jnp.float32
     np.testing.assert_allclose(
@@ -647,8 +647,8 @@ def test_multi_agent_actions_and_observation_rows_follow_configured_control_orde
         state,
         voltage_observation=jnp.ones((10,), dtype=jnp.float32),
     )
-    rows_a = observations["home_a"].reshape(3, 8)
-    rows_b = observations["home_b"].reshape(3, 8)
+    rows_a = observations[:24].reshape(3, 8)
+    rows_b = observations[24:].reshape(3, 8)
 
     # Resource column 1 must retain each agent's configured controllable order:
     # gen, battery, heat pump for A; battery, heat pump, gen for B.
@@ -858,7 +858,7 @@ def test_exact_multidimensional_actions_split_plans_and_step(
 
     state = _reset(env, stored_energy_kWh=0.0)
     policy_action = jnp.ones((5,), dtype=action_dtype)
-    action_components = env.apply_actions({"home": policy_action})
+    action_components = env.apply_actions(policy_action)
     assert action_components.shape == (5,)
     assert action_components.dtype == jnp.float32
     assert action_components[plans[0].action_positions].shape == (2, 2)

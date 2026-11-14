@@ -124,6 +124,26 @@ class ConstraintValues:
 
 
 @struct.dataclass
+class ArrayTimeStep:
+    """Numerical timestep with unpadded, flat agent-order values.
+
+    JAX PyTree used by numerical reset and step. Only observations and rewards
+    differ in layout from public ``TimeStep``; all other fields have the same
+    physical meaning, dtypes and episode-boundary semantics.
+    """
+
+    observations: chex.Array  # float32 (sum(O_agent),)
+    global_observation: chex.Array  # float32 (S,)
+    rewards: chex.Array  # float32 (A,)
+    first: chex.Array  # bool scalar
+    terminated: chex.Array  # bool scalar
+    truncated: chex.Array  # bool scalar
+    discount: chex.Array  # float32 scalar
+    costs: StepCosts
+    constraints: ConstraintValues
+
+
+@struct.dataclass
 class TimeStep:
     """Public output of one reset or step call.
 

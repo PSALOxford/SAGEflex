@@ -10,6 +10,7 @@ _EXPORT_MODULES = {
     "AgentSpec": "..agents.agent",
     "AgentDeviceMapping": "..agents.agent",
     "ArraySpec": ".types",
+    "ArrayTimeStep": ".types",
     "ConstraintSpec": "..devices.types",
     "ConstraintNumericBounds": "..devices.types",
     "ConstraintValues": ".types",

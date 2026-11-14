@@ -12,7 +12,7 @@ Override only the scientific method that changes:
 | --- | --- |
 | extra fixed-shape state | `State`, `build_state`, `initial_user_state`, `update_user_state` |
 | action leaf or mapping | `define_action_spaces`, `apply_actions` |
-| information available to agents | `get_obs` |
+| information available to agents | `get_obs`, `observation_spec` |
 | centralized critic-only information | `get_global_state(state, observations)` |
 | physical/network cost | `costs` |
 | named violation or margin | `constraints` |
@@ -27,6 +27,13 @@ does not disable those penalties; see {doc}`../reference/algorithms`.
 
 Preserve exact tree, shape, and dtype across reset and step. Research equations
 must run eagerly and under the JAX transforms claimed by the experiment.
+
+Hooks receive arrays, not agent dictionaries. Actions and observations are
+concatenated in configured agent order without padding; `rewards` returns
+float32 `(num_agents,)`. Declare each agent's observation width in
+`observation_spec()` when overriding `get_obs`. Public `reset` and `step`
+format these arrays as agent dictionaries. See the
+{ref}`numerical training interface <numerical-training-interface>`.
 
 ## Select it in the config
 

@@ -559,7 +559,7 @@ def test_passive_blocks_do_not_expand_policy_spaces():
 
     state, time_step = _reset_env(env, jax.random.PRNGKey(0))
     action_components = env.apply_actions(
-        {"prosumer": jnp.asarray([0.75], dtype=jnp.float32)}
+        jnp.asarray([0.75], dtype=jnp.float32)
     )
 
     assert env.action_space("prosumer").shape == (1,)
@@ -570,6 +570,78 @@ def test_passive_blocks_do_not_expand_policy_spaces():
     np.testing.assert_array_equal(
         np.asarray(action_components),
         np.asarray([0.75], dtype=np.float32),
+    )
+
+
+def test_array_training_preserves_heterogeneous_agent_order_and_gradients():
+    from sageflex.agents.batching import (
+        build_execution_groups, flatten_group_actions, group_component_indices,
+        group_observations,
+    )
+    from sageflex.algorithms.api import build_environment_metadata
+
+    configs = [
+        {"agent_name": "zeta", "devices": [_battery_cfg()]},
+        {"agent_name": "alpha", "devices": [
+            _battery_cfg(device_name="first"), _battery_cfg(device_name="second"),
+        ]},
+        {"agent_name": "beta", "devices": [_battery_cfg()]},
+    ]
+    env = HEMS(
+        agent_configs=configs, dt=1.0, environment_parameters=_params(),
+        episode_provider=_provider_for(configs),
+    )
+    metadata = build_environment_metadata(env)
+    groups = build_execution_groups(metadata, ("shared", None, "shared"))
+    obs_indices = group_component_indices(metadata.observation_specs, groups)
+    action_indices = group_component_indices(metadata.action_specs, groups)
+    key = jax.random.PRNGKey(4)
+    profiles = _episode_step(env.episode_provider, 0)
+    with jax.disable_jit():
+        state, initial = env.reset_env(key, profiles)
+    grouped = group_observations(initial.observations, obs_indices)
+    assert tuple(obs.shape for obs in grouped.values()) == ((2, 8), (1, 16))
+    assert groups[0].parameter_set_indices == (0, 0)
+
+    actions = {groups[0].key: jnp.asarray([[0.1], [-0.3]], dtype=jnp.float32),
+               groups[1].key: jnp.asarray([[0.2, -0.1]], dtype=jnp.float32)}
+    commands = flatten_group_actions(actions, action_indices)
+    np.testing.assert_array_equal(
+        commands, jnp.asarray([0.1, 0.2, -0.1, -0.3], dtype=jnp.float32),
+    )
+    next_profiles = _episode_step(env.episode_provider, 1)
+    offsets = (0, 1, 3, 4)
+
+    def public_step(flat_actions):
+        return env.step(key, state, {
+            agent: flat_actions[offsets[i]:offsets[i + 1]]
+            for i, agent in enumerate(env.agents)
+        }, next_profiles)
+
+    public_state, public = public_step(commands)
+    next_state, numeric, converged = env.step_arrays(key, state, commands, next_profiles)
+    for expected, actual in zip(jax.tree.leaves(public_state), jax.tree.leaves(next_state)):
+        np.testing.assert_array_equal(actual, expected)
+    np.testing.assert_array_equal(
+        numeric.observations,
+        jnp.concatenate(tuple(public.observations[agent] for agent in env.agents)),
+    )
+    np.testing.assert_array_equal(
+        numeric.rewards, jnp.stack(tuple(public.rewards[agent] for agent in env.agents)),
+    )
+    assert bool(converged)
+    expected_gradient = jax.jacrev(lambda commands: jnp.stack(
+        tuple(public_step(commands)[1].rewards[agent] for agent in env.agents)
+    ))(commands)
+    actual_gradient = jax.jacrev(lambda commands: env.step_arrays(
+        key, state, commands, next_profiles,
+    )[1].rewards)(commands)
+    np.testing.assert_allclose(actual_gradient, expected_gradient, rtol=1e-6, atol=1e-7)
+    batched = jax.jit(jax.vmap(lambda command: env.step_arrays(
+        key, state, command, next_profiles,
+    )[1]))(jnp.stack((commands, commands)))
+    np.testing.assert_allclose(
+        batched.observations[0], numeric.observations, rtol=1e-6, atol=1e-7,
     )
 
 
@@ -827,7 +899,7 @@ def test_public_central_state_and_task_constraint_without_network_placeholders()
                 power_flow_output,
                 next_state,
             )
-            margin = sum(jnp.sum(command**2) for command in actions.values()) - 0.5
+            margin = jnp.sum(actions**2) - 0.5
             violation = jax.nn.relu(margin)
             return constraints.replace(
                 normalised_global_violations={

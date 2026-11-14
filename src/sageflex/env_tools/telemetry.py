@@ -17,7 +17,7 @@ class TransitionContext(NamedTuple):
 
     key: chex.PRNGKey
     previous_state: Any
-    actions: dict[str, chex.Array]
+    actions: chex.Array
     device_output: Any
     agent_metrics: Any
     power_flow_output: PowerFlowOutput
@@ -28,8 +28,8 @@ class CoreTransition(NamedTuple):
     """Transition result before the base class applies the episode boundary."""
 
     next_state: Any
-    observations: dict[str, chex.Array]
-    rewards: dict[str, chex.Array]
+    observations: chex.Array
+    rewards: chex.Array
     costs: StepCosts
     constraints: ConstraintValues
     terminated: chex.Array  # bool scalar: task termination only
@@ -142,7 +142,7 @@ def grid_telemetry(
         "export_price_GBP_per_kWh": env.profile_signal_values(
             context.previous_state, agent_schema, "export_price"
         ),
-        "reward": jnp.stack([transition.rewards[agent] for agent in env.agents]),
+        "reward": transition.rewards,
         "agent_cost_GBP": transition.costs.raw_agent,
         "substation_power_kW": next_state.substation_p_kW,
         "substation_reactive_power_kVAr": (context.power_flow_output.substation_q_kVAr),

@@ -92,6 +92,12 @@ class _Env:
     def reset_from_state(self, key, episode_step, init_state_arrays):
         del key, episode_step, init_state_arrays
 
+    def reset_env(self, key, episode_step, init_state_arrays=None):
+        del key, episode_step, init_state_arrays
+
+    def step_arrays(self, key, state, actions, next_episode_step):
+        del key, state, actions, next_episode_step
+
     def step(self, key, state, actions, next_episode_step):
         del key, state, actions, next_episode_step
 

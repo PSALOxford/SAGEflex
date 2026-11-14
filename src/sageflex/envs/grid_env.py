@@ -33,7 +33,7 @@ from sageflex.networks.api import (
     PowerFlowOutput,
 )
 from .types import (
-    array_spec,
+    ArrayTimeStep,
     tree_specs,
     AgentStepMetrics,
     ConstraintValues,
@@ -220,7 +220,7 @@ class GridEnv:
         self,
         key: chex.PRNGKey,
         previous_state: EnvState,
-        actions: dict[str, chex.Array],
+        actions: chex.Array,
         provisional_next_state: EnvState,
     ) -> Any:
         """Advance optional research state after the physical transition."""
@@ -271,8 +271,15 @@ class GridEnv:
         key: chex.PRNGKey,
         episode_step: EpisodeStep,
         init_state_arrays: tuple[chex.Array, ...] | None = None,
-    ) -> tuple[EnvState, TimeStep]:
-        """Implement reset once for both compiled execution and static specs."""
+    ) -> tuple[EnvState, ArrayTimeStep]:
+        """Reset physical state and return the numerical ``ArrayTimeStep``.
+
+        ``episode_step`` has the public reset profile layout. Optional initial
+        state arrays follow ``physical_state_fields`` order, each float32
+        ``(D,)``. Observations are float32 ``(sum(O_agent),)`` and rewards are
+        float32 ``(A,)`` in configured agent order. Other fields have the public
+        timestep semantics. Pure JAX; supports eager calls, JIT and vmap.
+        """
         user_state_key, init_state_key = jax.random.split(key)
         if init_state_arrays is None:
             init_state_arrays = self.initial_state_arrays(key=init_state_key)
@@ -338,13 +345,10 @@ class GridEnv:
                 name: scalar_false for name in self.global_constraint_names
             },
         )
-        time_step = TimeStep(
+        time_step = ArrayTimeStep(
             observations=observations,
             global_observation=self.get_global_state(state, observations),
-            rewards={
-                agent: agent_zeros[agent_index]
-                for agent_index, agent in enumerate(self.agents)
-            },
+            rewards=agent_zeros,
             first=jnp.asarray(True, dtype=jnp.bool_),
             terminated=jnp.asarray(False, dtype=jnp.bool_),
             truncated=jnp.asarray(False, dtype=jnp.bool_),
@@ -394,7 +398,8 @@ class GridEnv:
         not mutate the environment or provider. See Tutorial 2 for a complete
         reset/step example.
         """
-        return self.reset_env(key, episode_step)
+        state, time_step = self.reset_env(key, episode_step)
+        return state, self._agent_time_step(time_step)
 
     def reset_from_state(
         self,
@@ -406,7 +411,8 @@ class GridEnv:
         initial_state = tuple(
             jnp.asarray(array, dtype=jnp.float32) for array in init_state_arrays
         )
-        return self.reset_env(key, episode_step, initial_state)
+        state, time_step = self.reset_env(key, episode_step, initial_state)
+        return state, self._agent_time_step(time_step)
 
     # Actions and device physics
     def define_action_spaces(self) -> dict[str, Space]:
@@ -468,21 +474,17 @@ class GridEnv:
 
     def apply_actions(
         self,
-        actions: dict[str, chex.Array],
+        actions: chex.Array,
     ) -> jnp.ndarray:
         """Arrange agent actions in the configured controllable-device order."""
-        return jnp.concatenate(
-            [actions[agent].astype(jnp.float32) for agent in self.agents],
-            axis=0,
-        )
+        return actions.astype(jnp.float32)
 
     def broadcast_agent_commands(
         self,
-        actions: dict[str, chex.Array],
+        actions: chex.Array,
     ) -> jnp.ndarray:
         """Repeat one scalar command per agent across all owned components."""
-        commands = self.mapping.stack_agent_dict(actions)
-        return commands[:, 0][self.action_component_to_agent]
+        return actions[self.action_component_to_agent].astype(jnp.float32)
 
     def decode_actions_to_requested_power(
         self,
@@ -494,7 +496,7 @@ class GridEnv:
         component order. This separates policy encoding from the physical
         device equations used in numerical derivative checks.
         """
-        action_components = self.apply_actions(actions)
+        action_components = self.apply_actions(self._flat_agent_actions(actions))
         requested_power_kW = jnp.zeros((self.num_action_components,), dtype=jnp.float32)
         for plan in self.controllable_device_batch_plans:
             decoded_power_kW = jax.vmap(
@@ -512,7 +514,7 @@ class GridEnv:
     def device_step(
         self,
         state: EnvState,
-        actions: dict[str, chex.Array],
+        actions: chex.Array,
     ) -> DeviceOutput:
         """Execute passive then controllable batches in catalog protocol order."""
         buffers = device_batching.run_non_controllable_blocks(self, state)
@@ -603,7 +605,7 @@ class GridEnv:
         self,
         state: EnvState,
         voltage_observation: chex.Array,
-    ) -> dict[str, chex.Array]:
+    ) -> chex.Array:
         """Construct each agent's local observation from the completed state.
 
         Parameters
@@ -616,8 +618,8 @@ class GridEnv:
 
         Returns
         -------
-        observations : dict of str to float32 array
-            One flat ``(8 * N_controllable_owned,)`` vector per agent. Each
+        observations : float32 array, shape (sum(O_agent),)
+            Unpadded agent vectors concatenated in ``self.agents`` order. Each
             device contributes elapsed episode fraction, resource level,
             passive meter demand, import price, export price, outdoor
             temperature, urgency and voltage, in that order.
@@ -715,20 +717,12 @@ class GridEnv:
             ],
             axis=1,
         ).astype(jnp.float32)
-        agent_observations = {}
-        start = 0
-        for agent, device_count in zip(
-            self.agents, self.agent_controllable_device_counts
-        ):
-            end = start + device_count
-            agent_observations[agent] = jnp.reshape(observations[start:end], (-1,))
-            start = end
-        return agent_observations
+        return observations.reshape(-1)
 
     def get_global_state(
         self,
         state: EnvState,
-        observations: dict[str, chex.Array],
+        observations: chex.Array,
     ) -> chex.Array:
         """Construct the centralized critic's input without changing actor inputs.
 
@@ -736,8 +730,8 @@ class GridEnv:
         ----------
         state : EnvState
             Current state; unused by the default concatenation.
-        observations : dict of str to float32 array
-            Local ``(O_agent,)`` observations in the configured feature order.
+        observations : float32 array, shape (sum(O_agent),)
+            Local observations concatenated in configured agent order.
 
         Returns
         -------
@@ -752,7 +746,7 @@ class GridEnv:
         does not mutate state or make future profile values available.
         """
         del state
-        return jnp.concatenate(tuple(observations[agent] for agent in self.agents))
+        return observations
 
     def _specs(
         self,
@@ -775,10 +769,8 @@ class GridEnv:
                 episode_step,
                 initial_state,
             )
-            observation_specs = {
-                agent: array_spec(time_step.observations[agent])
-                for agent in self.agents
-            }
+            time_step = self._agent_time_step(time_step)
+            observation_specs = self.observation_spec()
             self._protocol_specs = (
                 observation_specs,
                 tree_specs(state),
@@ -792,11 +784,13 @@ class GridEnv:
         Returns
         -------
         specs : dict of str to ArraySpec
-            Reset-derived ``(O_agent,)`` float32 specs in agent order. Widths
-            may differ between agents. Host inspection caches the specs;
-            call before tracing a learner.
+            Static ``(O_agent,)`` float32 specs in agent order. Widths may
+            differ. Override this method when ``get_obs`` changes widths.
         """
-        return dict(self._specs()[0])
+        return {
+            agent: ArraySpec((8 * count,), jnp.dtype(jnp.float32))
+            for agent, count in zip(self.agents, self.agent_controllable_device_counts)
+        }
 
     def state_spec(self) -> Any:
         """Describe the environment state without sampling a real episode.
@@ -898,7 +892,7 @@ class GridEnv:
     def costs(
         self,
         previous_state: EnvState,
-        actions: dict[str, chex.Array],
+        actions: chex.Array,
         device_output: DeviceOutput,
         agent_metrics: AgentStepMetrics,
         power_flow_output: PowerFlowOutput,
@@ -932,7 +926,7 @@ class GridEnv:
     def constraints(
         self,
         previous_state: EnvState,
-        actions: dict[str, chex.Array],
+        actions: chex.Array,
         device_output: DeviceOutput,
         agent_metrics: AgentStepMetrics,
         power_flow_output: PowerFlowOutput,
@@ -980,14 +974,14 @@ class GridEnv:
     def rewards(
         self,
         previous_state: EnvState,
-        actions: dict[str, chex.Array],
+        actions: chex.Array,
         device_output: DeviceOutput,
         agent_metrics: AgentStepMetrics,
         power_flow_output: PowerFlowOutput,
         next_state: EnvState,
         costs: StepCosts,
         constraints: ConstraintValues,
-    ) -> dict[str, chex.Array]:
+    ) -> chex.Array:
         """Reward low operating cost and optionally penalize failed solves.
 
         Constraint signals remain separate for soft- or hard-constrained
@@ -1007,13 +1001,13 @@ class GridEnv:
         values = (
             -costs.normalised_agent / 1000.0 - costs.normalised_global_extra
         ).astype(jnp.float32)
-        return {agent: values[index] for index, agent in enumerate(self.agents)}
+        return values
 
     def termination(
         self,
         previous_state: EnvState,
         next_state: EnvState,
-        rewards: dict[str, chex.Array],
+        rewards: chex.Array,
         costs: StepCosts,
         constraints: ConstraintValues,
         power_flow_output: PowerFlowOutput,
@@ -1027,7 +1021,7 @@ class GridEnv:
         self,
         key: chex.PRNGKey,
         state: EnvState,
-        actions: dict[str, chex.Array],
+        actions: chex.Array,
         next_episode_step: EpisodeStep,
         *,
         requested_power_kW: chex.Array | None = None,
@@ -1140,7 +1134,7 @@ class GridEnv:
         self,
         previous_state: EnvState,
         transition: CoreTransition,
-    ) -> tuple[CoreTransition, TimeStep]:
+    ) -> tuple[CoreTransition, ArrayTimeStep]:
         """Apply the shared clock and episode boundary."""
         next_t = previous_state.t + jnp.asarray(1, dtype=jnp.int32)
         # Time is an environment-boundary value, not a custom logic output.
@@ -1149,7 +1143,7 @@ class GridEnv:
         )
         truncated = jnp.asarray(next_t >= self.episode_length, dtype=jnp.bool_)
         ended = jnp.logical_or(transition.terminated, truncated)
-        time_step = TimeStep(
+        time_step = ArrayTimeStep(
             observations=transition.observations,
             global_observation=self.get_global_state(
                 transition.next_state, transition.observations
@@ -1163,6 +1157,75 @@ class GridEnv:
             constraints=transition.constraints,
         )
         return transition, time_step
+
+    def _flat_agent_actions(self, actions: dict[str, chex.Array]) -> chex.Array:
+        return jnp.concatenate(tuple(actions[agent] for agent in self.agents))
+
+    def _agent_time_step(self, time_step: ArrayTimeStep) -> TimeStep:
+        """Format arrays only at the public agent-dictionary boundary."""
+        observations = {}
+        start = 0
+        specs = self.observation_spec()
+        for agent in self.agents:
+            end = start + specs[agent].shape[0]
+            observations[agent] = time_step.observations[start:end]
+            start = end
+        return TimeStep(
+            observations=observations,
+            global_observation=time_step.global_observation,
+            rewards={agent: time_step.rewards[i] for i, agent in enumerate(self.agents)},
+            first=time_step.first,
+            terminated=time_step.terminated,
+            truncated=time_step.truncated,
+            discount=time_step.discount,
+            costs=time_step.costs,
+            constraints=time_step.constraints,
+        )
+
+    @partial(jax.jit, static_argnums=(0,))
+    def step_arrays(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        actions: chex.Array,
+        next_episode_step: EpisodeStep,
+    ) -> tuple[EnvState, ArrayTimeStep, chex.Array]:
+        """Advance the same physics as ``step`` without agent dictionaries.
+
+        Parameters
+        ----------
+        key : JAX PRNG key
+            Explicit transition randomness.
+        state : EnvState
+            Current physical state PyTree.
+        actions : array, shape (sum(U_agent),)
+            Commands concatenated in configured agent order, then local
+            component order. Float32 continuous or int32 discrete commands.
+        next_episode_step : mapping
+            Next profile row, with the public ``step`` layout.
+
+        Returns
+        -------
+        next_state : EnvState
+            Updated physical state, without auto-reset.
+        time_step : ArrayTimeStep
+            Flat float32 observations and agent-order rewards. Costs,
+            constraints and episode flags match public ``TimeStep``.
+        converged : bool scalar
+            Status of the current network solve.
+
+        Notes
+        -----
+        Automatically JIT-compiled; supports vmap and the derivatives supplied
+        by the configured device and network models. No file I/O or mutation.
+        """
+        transition = self.step_env(key, state, actions, next_episode_step)
+        transition, time_step = self._complete_transition(state, transition)
+        return (
+            transition.next_state,
+            time_step,
+            transition.telemetry_context.power_flow_output.status.converged,
+        )
 
     @partial(jax.jit, static_argnums=(0,))
     def step(
@@ -1185,7 +1248,8 @@ class GridEnv:
             Per-agent ``(U_agent,)`` vectors in controllable-device order.
             Continuous commands are float32 with nominal range ``[-1, 1]``;
             discrete commands are int32 categorical indices. Built-in devices
-            clip/decode execution commands; custom hooks see the original actions.
+            clip/decode execution commands. Scientific hooks receive the original
+            values concatenated in agent order, before device clipping.
         next_episode_step : mapping of str to mapping of str to array
             Profile row for the next observation, with the same structure as
             reset's ``episode_step``. Physics uses the current state's row.
@@ -1208,9 +1272,10 @@ class GridEnv:
         files, mutate inputs, emit telemetry or auto-reset. The caller stops
         at an episode boundary. Batch independent states with ``vmap``.
         """
-        transition = self.step_env(key, state, actions, next_episode_step)
-        transition, time_step = self._complete_transition(state, transition)
-        return transition.next_state, time_step
+        next_state, time_step, _ = self.step_arrays(
+            key, state, self._flat_agent_actions(actions), next_episode_step
+        )
+        return next_state, self._agent_time_step(time_step)
 
     @partial(jax.jit, static_argnums=(0,))
     def step_with_telemetry(
@@ -1243,10 +1308,12 @@ class GridEnv:
         JIT-compiled and compatible with batched replay. Use ``step`` when
         these extra diagnostics are not needed.
         """
-        transition = self.step_env(key, state, actions, next_episode_step)
+        transition = self.step_env(
+            key, state, self._flat_agent_actions(actions), next_episode_step
+        )
         transition, time_step = self._complete_transition(state, transition)
         telemetry = self.telemetry(transition)
-        return transition.next_state, time_step, telemetry
+        return transition.next_state, self._agent_time_step(time_step), telemetry
 
     @partial(jax.jit, static_argnums=(0,))
     def step_with_solver_status(
@@ -1261,12 +1328,13 @@ class GridEnv:
         Gradient learners differentiate this complete composition, including
         action decoding and any custom action-dependent scientific hooks.
         """
-        transition = self.step_env(key, state, actions, next_episode_step)
-        transition, time_step = self._complete_transition(state, transition)
+        next_state, time_step, converged = self.step_arrays(
+            key, state, self._flat_agent_actions(actions), next_episode_step
+        )
         return (
-            transition.next_state,
-            time_step,
-            transition.telemetry_context.power_flow_output.status.converged,
+            next_state,
+            self._agent_time_step(time_step),
+            converged,
         )
 
     @partial(jax.jit, static_argnums=(0,))
@@ -1281,22 +1349,27 @@ class GridEnv:
     ) -> tuple[EnvState, TimeStep]:
         """Execute one built-in transition from decoded device power in kW.
 
-        Hooks receive ``policy_actions`` unchanged. If these actions are omitted,
-        hooks receive an empty mapping for the built-in action-independent
+        Hooks receive ``policy_actions`` concatenated in agent order. If omitted,
+        they receive an empty float32 vector for built-in action-independent
         signals. Power in kW does not replace policy commands.
         A custom hook that depends on actions requires the policy commands:
         clipping prevents reconstruction of the original commands.
         """
 
+        actions = (
+            jnp.empty((0,), dtype=jnp.float32)
+            if policy_actions is None
+            else self._flat_agent_actions(policy_actions)
+        )
         transition = self.step_env(
             key,
             state,
-            {} if policy_actions is None else policy_actions,
+            actions,
             next_episode_step,
             requested_power_kW=requested_power_kW,
         )
         transition, time_step = self._complete_transition(state, transition)
-        return transition.next_state, time_step
+        return transition.next_state, self._agent_time_step(time_step)
 
     @partial(jax.jit, static_argnums=(0,))
     def step_from_requested_power_with_solver_status(
@@ -1310,10 +1383,15 @@ class GridEnv:
     ) -> tuple[EnvState, TimeStep, chex.Array]:
         """Execute a physical step and also return network convergence."""
 
+        actions = (
+            jnp.empty((0,), dtype=jnp.float32)
+            if policy_actions is None
+            else self._flat_agent_actions(policy_actions)
+        )
         transition = self.step_env(
             key,
             state,
-            {} if policy_actions is None else policy_actions,
+            actions,
             next_episode_step,
             requested_power_kW=requested_power_kW,
         )
@@ -1323,7 +1401,7 @@ class GridEnv:
         )
         return (
             transition.next_state,
-            time_step,
+            self._agent_time_step(time_step),
             network_solver_converged,
         )
 

@@ -56,6 +56,9 @@ from sageflex.algorithm_tools.checkpoints import (
 from sageflex.agents.batching import (
     ExecutionGroup,
     build_execution_groups,
+    flatten_group_actions,
+    group_component_indices,
+    group_observations,
     group_rngs,
     stack_execution_groups,
     stack_group_scalars_in_agent_order,
@@ -67,7 +70,6 @@ from sageflex.algorithm_tools.rollout import (
     episode_next_time_indices,
     select_environment_rows,
     slice_episode_step,
-    stack_agent_observations,
 )
 
 
@@ -291,6 +293,12 @@ class GradMALearner:
         self.networks = tuple(
             _build_policy_network(config, group) for group in self.execution_groups
         )
+        self.observation_component_indices = group_component_indices(
+            self.metadata.observation_specs, self.execution_groups
+        )
+        self.action_component_indices = group_component_indices(
+            self.metadata.action_specs, self.execution_groups
+        )
         self.agent_constraint_names = self.metadata.agent_constraint_names
         self.global_constraint_names = self.metadata.global_constraint_names
         self.all_constraint_names = (
@@ -388,13 +396,12 @@ class GradMALearner:
         action_noise: dict[str, jax.Array],
     ) -> GradMATrajectory:
         initial_episode_steps = slice_episode_step(episode_batch, 0)
-        env_state, time_step = jax.vmap(self.env.reset)(
+        env_state, time_step = jax.vmap(self.env.reset_env)(
             reset_keys,
             initial_episode_steps,
         )
-        observations = stack_execution_groups(
-            time_step.observations,
-            self.execution_groups,
+        observations = group_observations(
+            time_step.observations, self.observation_component_indices,
         )
         active = jnp.ones((self.config.num_parallel_envs,), dtype=jnp.bool_)
 
@@ -430,20 +437,19 @@ class GradMALearner:
                 group.key: jnp.clip(raw_actions[group.key], -1.0, 1.0)
                 for group in self.execution_groups
             }
-            actions_by_agent = unstack_group_values_by_agent(
-                clipped_actions,
-                self.execution_groups,
+            env_actions = flatten_group_actions(
+                clipped_actions, self.action_component_indices,
             )
             next_episode_steps = slice_episode_step(
                 episode_batch,
                 next_time_index,
             )
             candidate_state, next_time_step, _ = jax.vmap(
-                self.env.step_with_solver_status
+                self.env.step_arrays
             )(
                 environment_keys,
                 current_state,
-                actions_by_agent,
+                env_actions,
                 next_episode_steps,
             )
             next_state = select_environment_rows(
@@ -451,9 +457,8 @@ class GradMALearner:
                 candidate_state,
                 current_state,
             )
-            candidate_observations = stack_execution_groups(
-                next_time_step.observations,
-                self.execution_groups,
+            candidate_observations = group_observations(
+                next_time_step.observations, self.observation_component_indices,
             )
             continuing = current_active & ~(
                 next_time_step.terminated | next_time_step.truncated
@@ -564,7 +569,7 @@ class GradMALearner:
     ) -> tuple[jax.Array, EnvironmentRolloutMetrics]:
         """Replay fixed actions and return the constrained environment loss."""
         initial_episode_steps = slice_episode_step(episode_batch, 0)
-        env_state, _ = jax.vmap(self.env.reset)(reset_keys, initial_episode_steps)
+        env_state, _ = jax.vmap(self.env.reset_env)(reset_keys, initial_episode_steps)
         active = jnp.ones((self.config.num_parallel_envs,), dtype=jnp.bool_)
         all_network_steps_converged = jnp.ones_like(active)
 
@@ -575,20 +580,19 @@ class GradMALearner:
                 lambda actions: jnp.clip(actions, -1.0, 1.0),
                 grouped_actions,
             )
-            actions_by_agent = unstack_group_values_by_agent(
-                clipped_actions,
-                self.execution_groups,
+            env_actions = flatten_group_actions(
+                clipped_actions, self.action_component_indices,
             )
             next_episode_steps = slice_episode_step(
                 episode_batch,
                 next_time_index,
             )
             candidate_state, time_step, network_step_converged = jax.vmap(
-                self.env.step_with_solver_status
+                self.env.step_arrays
             )(
                 environment_keys,
                 current_state,
-                actions_by_agent,
+                env_actions,
                 next_episode_steps,
             )
             next_state = select_environment_rows(
@@ -596,11 +600,7 @@ class GradMALearner:
                 candidate_state,
                 current_state,
             )
-            rewards = jnp.swapaxes(
-                stack_agent_observations(time_step.rewards, self.agent_names),
-                0,
-                1,
-            )  # float32 (B, A)
+            rewards = time_step.rewards  # float32 (B, A)
             raw_cost = jnp.sum(time_step.costs.raw_agent, axis=-1) + (
                 time_step.costs.raw_global_extra
             )
@@ -945,12 +945,10 @@ class GradMAInferencePolicy:
         mean_stack = stack_group_scalars_in_agent_order(
             means,
             self.execution_groups,
-            len(self.metadata.agent_names),
         )
         std_stack = stack_group_scalars_in_agent_order(
             stds,
             self.execution_groups,
-            len(self.metadata.agent_names),
         )
         return (
             unstack_group_values_by_agent(actions, self.execution_groups),

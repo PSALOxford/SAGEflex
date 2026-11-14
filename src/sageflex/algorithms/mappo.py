@@ -55,6 +55,9 @@ from sageflex.algorithm_tools.checkpoints import (
 from sageflex.agents.batching import (
     ExecutionGroup,
     build_execution_groups,
+    flatten_group_actions,
+    group_component_indices,
+    group_observations,
     group_rngs,
     unstack_group_values_by_agent,
     parameter_group_labels,
@@ -74,7 +77,6 @@ from sageflex.algorithm_tools.rollout import (
     masked_mean,
     select_environment_rows,
     slice_episode_step,
-    stack_agent_observations,
     zero_inactive_rows,
 )
 
@@ -446,19 +448,19 @@ def _critic_input_dim(
 def build_critic_inputs(
     observations: Mapping[str, jax.Array],
     global_observation: jax.Array,
-    agent_names: tuple[str, ...],
+    joint_observation: jax.Array,
     groups: tuple[ExecutionGroup, ...],
     mode: str,
 ) -> dict[str, jax.Array]:
     """Build ``c_i`` explicitly at the centralized critic boundary.
 
-    Local observations may be unbatched ``(O_i,)`` or batched
-    ``(*batch, O_i)``. The returned leaves are agent-major and exact-size.
+    Local group leaves have shape ``(A_group, *batch, O_group)``. Central
+    inputs have shape ``(*batch, S)``. Output leaves are agent-major and
+    exact-size; the local observation remains repeated at the end.
     """
     mode = _validate_critic_input_mode(mode)
-    local_by_group = stack_execution_groups(observations, groups)
     central = (
-        jnp.concatenate(tuple(observations[name] for name in agent_names), axis=-1)
+        joint_observation
         if mode == "joint_obs_plus_local"
         else global_observation
     )
@@ -469,7 +471,7 @@ def build_critic_inputs(
                     central[None, ...],
                     (len(group.agent_names), *central.shape),
                 ),
-                local_by_group[group.key],
+                observations[group.key],
             ),
             axis=-1,
         )
@@ -583,6 +585,12 @@ class MAPPOLearner:
         self.critic_input_dims = tuple(
             _critic_input_dim(self.metadata, group, self.critic_input_mode)
             for group in self.execution_groups
+        )
+        self.observation_component_indices = group_component_indices(
+            self.metadata.observation_specs, self.execution_groups
+        )
+        self.action_component_indices = group_component_indices(
+            self.metadata.action_specs, self.execution_groups
         )
         self.agent_constraint_names = self.metadata.agent_constraint_names
         self.global_constraint_names = self.metadata.global_constraint_names
@@ -717,18 +725,17 @@ class MAPPOLearner:
         batch_size = int(self.config.num_parallel_envs)
         reset_keys = jax.random.split(reset_rng, batch_size)
         initial_steps = slice_episode_step(episode_batch, 0)
-        env_state, time_step = jax.vmap(self.env.reset)(
+        env_state, time_step = jax.vmap(self.env.reset_env)(
             reset_keys,
             initial_steps,
         )
-        observations = stack_execution_groups(
-            time_step.observations,
-            self.execution_groups,
+        observations = group_observations(
+            time_step.observations, self.observation_component_indices,
         )
         critic_observations = build_critic_inputs(
-            time_step.observations,
+            observations,
             time_step.global_observation,
-            self.agent_names,
+            time_step.observations,
             self.execution_groups,
             self.critic_input_mode,
         )
@@ -901,17 +908,14 @@ class MAPPOLearner:
                 )
                 for group in self.execution_groups
             }
-            env_actions = unstack_group_values_by_agent(
-                actions,
-                self.execution_groups,
-            )
+            env_actions = flatten_group_actions(actions, self.action_component_indices)
 
             step_keys = jax.random.split(step_rng, int(self.config.num_parallel_envs))
             next_episode_steps = slice_episode_step(
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, time_step = jax.vmap(self.env.step)(
+            candidate_state, time_step, _ = jax.vmap(self.env.step_arrays)(
                 step_keys,
                 current_rollout_state.env_state,
                 env_actions,
@@ -925,14 +929,13 @@ class MAPPOLearner:
                 candidate_state,
                 current_rollout_state.env_state,
             )
-            candidate_obs = stack_execution_groups(
-                time_step.observations,
-                self.execution_groups,
+            candidate_obs = group_observations(
+                time_step.observations, self.observation_component_indices,
             )
             candidate_critic_obs = build_critic_inputs(
-                time_step.observations,
+                candidate_obs,
                 time_step.global_observation,
-                self.agent_names,
+                time_step.observations,
                 self.execution_groups,
                 self.critic_input_mode,
             )
@@ -955,7 +958,7 @@ class MAPPOLearner:
                 for group in self.execution_groups
             }
 
-            base_reward = stack_agent_observations(time_step.rewards, self.agent_names)
+            base_reward = jnp.swapaxes(time_step.rewards, 0, 1)
             constraint_penalty, all_vio = self._constraint_penalty_and_violations(
                 time_step,
                 agent_constraint_penalties,
@@ -1621,9 +1624,12 @@ class MAPPOInferencePolicy:
             self.execution_groups,
         )
         critic_observations = build_critic_inputs(
-            time_step.observations,
+            observations,
             time_step.global_observation,
-            self.metadata.agent_names,
+            jnp.concatenate(
+                tuple(time_step.observations[name] for name in self.metadata.agent_names),
+                axis=-1,
+            ),
             self.execution_groups,
             self.critic_input_mode,
         )
@@ -1700,12 +1706,10 @@ class MAPPOInferencePolicy:
         value_stack = stack_group_scalars_in_agent_order(
             values,
             self.execution_groups,
-            len(self.metadata.agent_names),
         )
         log_prob_stack = stack_group_scalars_in_agent_order(
             log_probabilities,
             self.execution_groups,
-            len(self.metadata.agent_names),
         )
         diagnostics = PolicyDiagnostics(
             agent_diagnostics=jnp.stack((value_stack, log_prob_stack), axis=-1).astype(

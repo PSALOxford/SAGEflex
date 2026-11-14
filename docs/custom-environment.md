@@ -83,17 +83,15 @@ class ReturnShapedHEMS(HEMS):
             costs,
             constraints,
         )
-        return {
-            agent: reward + my_shaping_term(next_state, agent)
-            for agent, reward in rewards.items()
-        }
+        # my_shaping_terms returns float32 (num_agents,) in agent order.
+        return rewards + my_shaping_terms(next_state)
 ```
 
 `GridEnv.step_env` visibly follows action → devices → agent
 aggregation → network → next state → costs/constraints/rewards → termination →
 observation. Experiment-only state belongs in `user_state`; a genuinely new
 physical state leaf requires a matching `State` and `build_state`. Horizon
-truncation, discount, shape checks, and `TimeStep` construction stay in
+truncation, discount, and timestep construction stay in
 `GridEnv`.
 
 ## Select the environment in a config
@@ -206,10 +204,8 @@ class MyEnvironment(HEMS):
             costs,
             constraints,
         )
-        return {
-            agent: reward + my_shaping_term(next_state, agent)
-            for agent, reward in rewards.items()
-        }
+        # my_shaping_terms returns float32 (num_agents,) in agent order.
+        return rewards + my_shaping_terms(next_state)
 ```
 
 ```python
@@ -329,8 +325,7 @@ next_state, next_time_step = env.step(
 
 `reset` is fully JIT-compatible. It samples the configured physical initial
 state and clips that sample to the construction-time device domain. To start
-an eager evaluation from an explicit physical state, use the host validation
-boundary instead:
+from explicit physical state arrays, use:
 
 ```python
 state, time_step = env.reset_from_state(
@@ -340,12 +335,9 @@ state, time_step = env.reset_from_state(
 )
 ```
 
-`init_state_arrays` is a tuple in `env.physical_state_fields` order. Every
-leaf must be exact `float32 (D,)`, finite, and inside the configured bounds for
-all `D` devices. Invalid values fail before JAX traces environment arithmetic.
-`reset_from_state` is therefore an eager API and must not be called from inside
-`jax.jit`; compiled evaluators validate an external state once on the host and
-then carry only environment-produced state through the compiled rollout.
+`init_state_arrays` is a tuple in `env.physical_state_fields` order, with one
+`(D,)` array per field. The method converts arrays to float32 and composes with
+JAX transforms. Researchers own the physical validity of explicit initial states.
 
 `EnvState` is the fixed-shape simulation carry. Treat its concrete fields as
 provisional unless a custom class method explicitly needs them. `TimeStep`
@@ -384,9 +376,11 @@ custom `agent_spec` and `device_specs` as immutable class attributes so
 `init-data`, construction, and runtime all read the same schema.
 
 `user_state` may be any JAX-compatible PyTree, but its PyTree definition, leaf
-shapes, and leaf dtypes must remain exact across transitions. Observations must
-have exactly the configured agent keys, and every value must be a rank-one
-`float32` array. The typed-device path maps actions to one flat `float32 (K,)`
+shapes, and leaf dtypes must remain exact across transitions. `get_obs` returns one flat
+`float32 (sum(O_agent),)` vector in configured agent order. Override
+`observation_spec` with the corresponding per-agent widths. `rewards` returns
+`float32 (num_agents,)`. Scientific hooks receive flat policy-command arrays;
+only public reset/step and policy calls use agent dictionaries. The typed-device path maps actions to one flat `float32 (K,)`
 component vector, where `K` is the sum of controllable-device action dimensions.
 
 ### Centralized information
@@ -439,7 +433,7 @@ class CommandBudgetHEMS(HEMS):
         constraints = super().constraints(
             previous_state, actions, device_output, agent_metrics, power_flow_output, next_state,
         )
-        margin = sum(jnp.sum(command ** 2) for command in actions.values()) - 0.5
+        margin = jnp.sum(actions ** 2) - 0.5
         violation = jax.nn.relu(margin)
         return constraints.replace(
             normalised_global_violations={**constraints.normalised_global_violations, "command_budget": violation},

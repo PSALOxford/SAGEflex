@@ -8,7 +8,7 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.envs import DeviceNumericBounds, DeviceSpec, HEMS
+from sageflex.envs import ArraySpec, DeviceNumericBounds, DeviceSpec, HEMS
 from sageflex.devices import DEVICE_SPECS
 from sageflex.env_tools.spaces import Box
 
@@ -95,7 +95,7 @@ class ResearchHEMS(HEMS):
         self, key, previous_state, actions, provisional_next_state
     ):
         del key, provisional_next_state
-        commands = self.mapping.stack_agent_dict(actions)[:, 0]
+        commands = actions
         return {
             "cumulative_command": (
                 previous_state.user_state["cumulative_command"] + commands
@@ -115,15 +115,26 @@ class ResearchHEMS(HEMS):
         cap = jnp.asarray(RESEARCH_SUBSTATION_CAP_KW, dtype=jnp.float32)
         headroom = 1.0 - jnp.abs(state.substation_p_kW) / cap
         memory = state.user_state["cumulative_command"]
-        return {
-            agent: jnp.concatenate(
-                (
-                    standard[agent],
-                    jnp.reshape(headroom, (1,)),
-                    memory[index : index + 1],
+        observations = []
+        start = 0
+        for index, count in enumerate(self.agent_controllable_device_counts):
+            end = start + 8 * count
+            observations.append(
+                jnp.concatenate(
+                    (
+                        standard[start:end],
+                        jnp.reshape(headroom, (1,)),
+                        memory[index : index + 1],
+                    )
                 )
-            ).astype(jnp.float32)
-            for index, agent in enumerate(self.agents)
+            )
+            start = end
+        return jnp.concatenate(observations).astype(jnp.float32)
+
+    def observation_spec(self):
+        return {
+            agent: ArraySpec((8 * count + 2,), np.dtype(np.float32))
+            for agent, count in zip(self.agents, self.agent_controllable_device_counts)
         }
 
     def constraints(
@@ -189,12 +200,9 @@ class ResearchHEMS(HEMS):
             costs,
             constraints,
         )
-        commands = self.mapping.stack_agent_dict(actions)[:, 0]
+        commands = actions
         penalties = ACTION_PENALTY * jnp.square(commands)
-        return {
-            agent: (standard[agent] - penalties[index]).astype(jnp.float32)
-            for index, agent in enumerate(self.agents)
-        }
+        return (standard - penalties).astype(jnp.float32)
 
 
 class StartupLockoutHEMS(ResearchHEMS):
@@ -202,10 +210,7 @@ class StartupLockoutHEMS(ResearchHEMS):
 
     def step_env(self, key, state, actions, next_episode_step):
         first_step = state.t == 0
-        applied_actions = {
-            agent: jnp.where(first_step, jnp.zeros_like(action), action)
-            for agent, action in actions.items()
-        }
+        applied_actions = jnp.where(first_step, jnp.zeros_like(actions), actions)
         return super().step_env(
             key, state, applied_actions, next_episode_step
         )

@@ -10,6 +10,7 @@ import numpy as np
 
 from sageflex.envs.types import (
     ArraySpec,
+    ArrayTimeStep,
     ConstraintValues,
     EnvState,
     StepCosts,
@@ -46,6 +47,21 @@ class SAGEflexEnv(Protocol):
         episode_step: Any,
         init_state_arrays: tuple[chex.Array, ...],
     ) -> tuple[EnvState, TimeStep]: ...
+
+    def reset_env(
+        self,
+        key: chex.PRNGKey,
+        episode_step: Any,
+        init_state_arrays: tuple[chex.Array, ...] | None = None,
+    ) -> tuple[EnvState, ArrayTimeStep]: ...
+
+    def step_arrays(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        actions: chex.Array,
+        next_episode_step: Any,
+    ) -> tuple[EnvState, ArrayTimeStep, chex.Array]: ...
 
     def step(
         self,

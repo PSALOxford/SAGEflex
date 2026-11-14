@@ -735,7 +735,7 @@ def test_copper_plate_capacity_outputs_match_frozen_golden_values(
         agent: jnp.zeros(env.action_space(agent).shape, dtype=jnp.float32)
         for agent in env.agents
     }
-    device_output = env.device_step(state, actions)
+    device_output = env.device_step(state, jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     metrics = env.aggregate_agent_metrics(state, device_output.buffers)
     output = env.constraints(state, actions, device_output, metrics, power_flow_output, state)
 

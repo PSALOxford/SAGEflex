@@ -26,6 +26,7 @@ from sageflex.data.assignments import build_profile_requirements
 from sageflex.devices.demand import BlockNonControllableDemand
 from sageflex.devices.types import BlockStepResult, DeviceNumericBounds
 from sageflex.envs.hems import HEMS
+from sageflex.envs.types import ArraySpec
 from sageflex.env_tools.spaces import Box
 from sageflex.evaluation.rollouts import collect_rollout
 from sageflex.viz_tools.rollout_plots import plot_rollout
@@ -231,11 +232,22 @@ class CarbonAwareHEMS(ProfiledLoadHEMS):
             self.agent_spec.profile_schema,
             "carbon_intensity",
         )
+        observations = []
+        start = 0
+        for agent_index, count in enumerate(self.agent_controllable_device_counts):
+            end = start + 8 * count
+            observations.append(
+                jnp.concatenate(
+                    (standard[start:end], carbon[agent_index : agent_index + 1])
+                )
+            )
+            start = end
+        return jnp.concatenate(observations).astype(jnp.float32)
+
+    def observation_spec(self):
         return {
-            agent: jnp.concatenate(
-                (standard[agent], carbon[agent_index : agent_index + 1])
-            ).astype(jnp.float32)
-            for agent_index, agent in enumerate(self.agents)
+            agent: ArraySpec((8 * count + 1,), np.dtype(np.float32))
+            for agent, count in zip(self.agents, self.agent_controllable_device_counts)
         }
 
 

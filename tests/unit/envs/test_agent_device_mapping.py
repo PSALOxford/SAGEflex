@@ -230,7 +230,7 @@ def test_environment_exposes_one_mapping_index_source_and_uses_it_under_jit(
         "alpha": jnp.asarray([0.25], dtype=jnp.float32),
         "beta": jnp.asarray([-0.5], dtype=jnp.float32),
     }
-    mapped_actions = jax.jit(lambda values: env.apply_actions(values))(actions)
+    mapped_actions = jax.jit(env.apply_actions)(jnp.asarray([0.25, -0.5], dtype=jnp.float32))
     np.testing.assert_array_equal(
         mapped_actions,
         np.asarray([0.25, 0.25, -0.5], dtype=np.float32),
@@ -272,12 +272,7 @@ def test_standard_action_mapping_uses_controllable_component_order():
         environment_parameters=_params(),
         episode_provider=_provider_for(configs, episode_length=4),
     )
-    mapped = env.apply_actions(
-        {
-            "alpha": jnp.asarray([0.1, 0.2], dtype=jnp.float32),
-            "beta": jnp.asarray([0.3], dtype=jnp.float32),
-        }
-    )
+    mapped = env.apply_actions(jnp.asarray([0.1, 0.2, 0.3], dtype=jnp.float32))
     np.testing.assert_array_equal(
         mapped,
         np.asarray([0.1, 0.2, 0.3], dtype=np.float32),

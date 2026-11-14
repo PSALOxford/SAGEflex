@@ -9,6 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.algorithms.api import EnvironmentMetadata
+from sageflex.envs.types import ArraySpec
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +97,44 @@ def stack_execution_groups(
     }
 
 
+def group_component_indices(
+    specs: tuple[ArraySpec, ...], groups: tuple[ExecutionGroup, ...],
+) -> dict[str, np.ndarray]:
+    """Resolve exact component gathers from flat agent order on the host."""
+    offsets = np.r_[0, np.cumsum([spec.shape[0] for spec in specs])]
+    return {
+        group.key: (
+            offsets[np.asarray(group.agent_indices)][:, None]
+            + np.arange(specs[group.agent_indices[0]].shape[0])[None, :]
+        ).astype(np.int32)
+        for group in groups
+    }
+
+
+def group_observations(
+    observations: jax.Array, component_indices: dict[str, np.ndarray],
+) -> dict[str, jax.Array]:
+    """Gather ``(*batch, sum(O))`` into ``(A_group, *batch, O_group)``."""
+    return {
+        key: jnp.moveaxis(observations[..., indices], -2, 0)
+        for key, indices in component_indices.items()
+    }
+
+
+def flatten_group_actions(
+    actions: dict[str, jax.Array], component_indices: dict[str, np.ndarray],
+) -> jax.Array:
+    """Arrange ``(A_group, *batch, U_group)`` in flat agent component order."""
+    first = next(iter(actions.values()))
+    batch_shape = first.shape[1:-1]
+    component_count = sum(indices.size for indices in component_indices.values())
+    flat = jnp.zeros((component_count, *batch_shape), dtype=first.dtype)
+    for key, indices in component_indices.items():
+        components = jnp.moveaxis(actions[key], -1, 1).reshape(-1, *batch_shape)
+        flat = flat.at[indices.reshape(-1)].set(components)
+    return jnp.moveaxis(flat, 0, -1)
+
+
 def unstack_group_values_by_agent(
     values_by_group: Mapping[str, jax.Array],
     groups: tuple[ExecutionGroup, ...],
@@ -124,10 +163,8 @@ def group_rngs(key: jax.Array, num_groups: int) -> tuple[jax.Array, ...]:
 def stack_group_scalars_in_agent_order(
     values_by_group: Mapping[str, jax.Array],
     groups: tuple[ExecutionGroup, ...],
-    num_agents: int,
 ) -> jax.Array:
-    ordered: list[jax.Array | None] = [None] * num_agents
-    for group in groups:
-        for local_index, agent_index in enumerate(group.agent_indices):
-            ordered[agent_index] = values_by_group[group.key][local_index]
-    return jnp.stack(tuple(ordered), axis=0)
+    """Restore configured agent order from exact-size scalar groups."""
+    order = np.argsort(np.concatenate([group.agent_indices for group in groups]))
+    grouped = jnp.concatenate(tuple(values_by_group[group.key] for group in groups), axis=0)
+    return grouped[order]

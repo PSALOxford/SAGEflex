@@ -51,7 +51,9 @@ def _step_with_distribution_telemetry(
     next_episode_step: Any,
 ) -> tuple[Any, Any, dict[str, jax.Array]]:
     """Step once and append full feeder arrays from that same network solve."""
-    transition = env.step_env(key, state, actions, next_episode_step)
+    transition = env.step_env(
+        key, state, env._flat_agent_actions(actions), next_episode_step,
+    )
     transition, time_step = env._complete_transition(state, transition)
     telemetry = env.telemetry(transition)
     network_measurements = transition.telemetry_context.power_flow_output.measurements
@@ -74,7 +76,7 @@ def _step_with_distribution_telemetry(
             telemetry["transmission_line_current_A"] = transmission.line_current_A
     return (
         transition.next_state,
-        time_step,
+        env._agent_time_step(time_step),
         telemetry,
     )
 

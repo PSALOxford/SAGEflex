@@ -221,7 +221,7 @@ REWARD_SCALE = 1.0
 class ResearchHEMS(HEMS):
     def rewards(self, *args, **kwargs):
         rewards = super().rewards(*args, **kwargs)
-        return {agent: reward * REWARD_SCALE for agent, reward in rewards.items()}
+        return rewards * REWARD_SCALE
 """
     if definition_file == "deferred_module":
         edited_path = tmp_path / "reward_terms.py"

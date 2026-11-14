@@ -24,6 +24,12 @@ Keep the module reading order close to the mathematics: networks, rollout,
 targets/advantages, losses, update, learn, definition. Reuse only genuinely common
 exact-shape and probability primitives from `sageflex.algorithm_tools`.
 
+Use `env.reset_env` and `env.step_arrays` inside numerical rollouts. They
+return flat, unpadded observations and `(num_agents,)` rewards; gather local
+neural batches with the static indices in `sageflex.agents.batching`.
+Inference policies still accept public `TimeStep` dictionaries. See the
+{ref}`numerical training interface <numerical-training-interface>`.
+
 ## Complete MADDPG example
 
 Download {download}`maddpg.py <../tutorials/examples/maddpg.py>` and

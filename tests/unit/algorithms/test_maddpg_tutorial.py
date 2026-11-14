@@ -15,8 +15,8 @@ from envs.test_distnet_env import _provider_for
 
 
 class TerminalObservationHEMS(HEMS):
-    def step(self, key, state, actions, next_profiles):
-        state, transition = super().step(key, state, actions, next_profiles)
+    def step_arrays(self, key, state, actions, next_profiles):
+        state, transition, converged = super().step_arrays(key, state, actions, next_profiles)
         return state, transition.replace(
             terminated=jnp.asarray(True),
             truncated=jnp.asarray(False),
@@ -25,7 +25,7 @@ class TerminalObservationHEMS(HEMS):
                 lambda obs: jnp.full_like(obs, jnp.nan), transition.observations,
             ),
             global_observation=jnp.full_like(transition.global_observation, jnp.nan),
-        )
+        ), converged
 
 
 @pytest.fixture

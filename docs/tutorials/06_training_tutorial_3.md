@@ -106,7 +106,7 @@ The state update is ordinary JAX code:
 ```python
 def update_user_state(self, key, previous_state, actions, provisional_next_state):
     del key, provisional_next_state
-    commands = self.mapping.stack_agent_dict(actions)[:, 0]
+    commands = actions  # Flat (num_agents,): one scalar command per home.
     return {
         "cumulative_command": (
             previous_state.user_state["cumulative_command"] + commands
@@ -116,6 +116,10 @@ def update_user_state(self, key, previous_state, actions, provisional_next_state
 
 The signed constraint margin follows SAGEflex's convention: positive means
 violated.
+
+Scientific hooks use flat arrays in agent order. This example's `get_obs`
+appends two features per agent; `observation_spec` declares the new widths.
+Public `reset` and `step` still return agent dictionaries.
 
 $$
 m_{\mathrm{sub}}=|P_{\mathrm{sub}}|-5\ \mathrm{kW}, \qquad
@@ -135,10 +139,7 @@ replaced by zero before the physical step.
 class StartupLockoutHEMS(ResearchHEMS):
     def step_env(self, key, state, actions, next_episode_step):
         first_step = state.t == 0
-        applied_actions = {
-            agent: jnp.where(first_step, jnp.zeros_like(action), action)
-            for agent, action in actions.items()
-        }
+        applied_actions = jnp.where(first_step, jnp.zeros_like(actions), actions)
         return super().step_env(key, state, applied_actions, next_episode_step)
 ```
 

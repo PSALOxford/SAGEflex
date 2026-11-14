@@ -320,7 +320,7 @@ def test_trans_distnet_env_step_exposes_hierarchical_constraint_keys():
     )
     state, reset_time_step = env.reset(jax.random.PRNGKey(0), episode_step)
     actions = {"home_0": jnp.zeros(env.action_space("home_0").shape, dtype=jnp.float32)}
-    devices = env.device_step(state, actions)
+    devices = env.device_step(state, jnp.concatenate(tuple(actions[agent] for agent in env.agents)))
     device_p = devices.buffers.net_load_contributions
     expected_pf = network.solve_pf(
         env.mapping.sum_device_values_to_agents(device_p),

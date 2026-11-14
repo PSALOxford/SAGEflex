@@ -152,6 +152,39 @@ An action-budget constraint does not need a placeholder network measurement.
 voltages for `get_obs`. It does not call a separate interpretation hook.
 Scientific signal methods receive that physical `PowerFlowOutput` directly.
 
+(numerical-training-interface)=
+## Numerical training interface
+
+Learners call `reset_env(key, episode_step)` and
+`step_arrays(key, state, actions, next_episode_step)`. Reset returns
+`(state, ArrayTimeStep)`; step returns `(state, ArrayTimeStep, converged)`.
+They run the same equations as public `reset` and `step`, without constructing
+one dictionary leaf per agent.
+
+| Numerical field | Shape | Order |
+| --- | --- | --- |
+| `actions` | `(sum(U_agent),)` | Agent order, then local action component |
+| `observations` | `float32 (sum(O_agent),)` | Agent order, then local feature |
+| `rewards` | `float32 (A,)` | Agent order |
+
+Continuous actions are float32; discrete actions are int32. All other timestep
+fields have the same types and meaning as `TimeStep`. `converged` is the
+Boolean scalar from the current network solve. `vmap` adds a leading
+environment axis. Neither entry point auto-resets.
+
+Each learner resolves component indices once, then gathers observations into
+`(A_group, B, O_group)` and scatters actions back into flat agent order.
+Groups have exact observation and action widths: there is no padding.
+Parameter-sharing labels remain separate from execution groups.
+
+Scientific hooks use this numerical interface too: `get_obs` returns the flat
+observation vector, `get_global_state` receives it, and `rewards` returns `(A,)`.
+`apply_actions`, `costs`, `constraints`, and `update_user_state` receive flat
+policy commands before device clipping. Override `observation_spec()` whenever
+custom `get_obs` changes an agent's width. There is no old-hook compatibility
+path. Public `reset`, `step`, telemetry calls, and policy inference retain
+agent dictionaries.
+
 ## Actions
 
 `env.action_spec()` is authoritative. Standard continuous leaves are flat
@@ -182,15 +215,14 @@ state and `TimeStep` plus the Boolean convergence result from that network
 solve, without inferring it from a constraint name. A discrete action ID is
 not itself differentiable.
 
-Scientific hooks (`rewards`, `costs`, `constraints`, `update_user_state`) keep
-the ordinary policy-command meaning of `actions`. GradMA/GradMAP use
-`step_with_solver_status()`, which runs that same policy-action transition and
-also returns convergence. It differentiates the complete action decoding and
-custom-hook composition.
+Scientific hooks keep the policy-command meaning of `actions`, in flat array
+form. GradMA/GradMAP use `step_arrays()`, which differentiates the complete
+action decoding and custom-hook composition. `step_with_solver_status()` is
+the equivalent public dictionary entry point.
 
 For a direct kW experiment, pass `policy_actions=actions` to the physical-power
 entry if your hooks use commands. Without it those hooks receive an empty
-mapping, as needed by the built-in action-independent signals; kW is never
+float32 vector, as needed by the built-in action-independent signals; kW is never
 silently relabelled as normalized actions. There is no unique inverse after
 clipping or discrete decoding. A derivative with respect to kW while holding
 `policy_actions` fixed is only a **partial derivative**; differentiate the
@@ -240,6 +272,10 @@ Tutorials 2 and 3 contain complete reset/step loops.
 .. automethod:: sageflex.envs.GridEnv.reset
 
 .. automethod:: sageflex.envs.GridEnv.step
+
+.. automethod:: sageflex.envs.GridEnv.reset_env
+
+.. automethod:: sageflex.envs.GridEnv.step_arrays
 
 .. automethod:: sageflex.envs.GridEnv.step_with_telemetry
 

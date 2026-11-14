@@ -29,7 +29,7 @@ from sageflex.algorithm_tools.rollout import (
 from sageflex.data.providers import GrainEpisodeProvider
 from sageflex.envs import HEMS, build_environment
 from sageflex.data.assignments import build_profile_requirements
-from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
+from sageflex.envs.types import ArrayTimeStep, ConstraintValues, StepCosts, TimeStep
 from sageflex.agents.batching import ExecutionGroup
 
 
@@ -145,17 +145,17 @@ def _inapplicable_constraints(value: jax.Array) -> ConstraintValues:
 class _EarlyStopEnv:
     episode_length = 4
 
-    def step(self, key, state, actions, next_episode_step):
+    def step_arrays(self, key, state, actions, next_episode_step):
         del key, actions, next_episode_step
         next_count = state.step_count + jnp.asarray(1, dtype=jnp.int32)
         terminated = next_count >= state.stop_after
         next_state = state.replace(step_count=next_count)
         count_float = next_count.astype(jnp.float32)
         observation = jnp.where(terminated, jnp.nan, count_float)
-        return next_state, TimeStep(
-            observations={"agent": observation[None]},
+        return next_state, ArrayTimeStep(
+            observations=observation[None],
             global_observation=observation[None],
-            rewards={"agent": count_float},
+            rewards=count_float[None],
             first=jnp.asarray(False, dtype=jnp.bool_),
             terminated=terminated,
             truncated=jnp.asarray(False, dtype=jnp.bool_),
@@ -167,7 +167,7 @@ class _EarlyStopEnv:
                 raw_global_extra=jnp.asarray(7.0, dtype=jnp.float32),
             ),
             constraints=_inapplicable_constraints(count_float),
-        )
+        ), jnp.asarray(True)
 
 
 class _ScalarPolicy:
@@ -223,6 +223,8 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
     trainer.env = _EarlyStopEnv()
     trainer.networks = (_ScalarPolicy(),)
     trainer.execution_groups = (_single_agent_execution_group(),)
+    trainer.observation_component_indices = {"group_0": np.asarray([[0]], dtype=np.int32)}
+    trainer.action_component_indices = {"group_0": np.asarray([[0]], dtype=np.int32)}
     trainer.is_discrete = False
     trainer.num_agents = 1
     trainer.agent_names = ("agent",)

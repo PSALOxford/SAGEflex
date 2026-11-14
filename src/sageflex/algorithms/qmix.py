@@ -63,17 +63,20 @@ from sageflex.algorithm_tools.checkpoints import (
 from sageflex.agents.batching import (
     ExecutionGroup,
     build_execution_groups,
+    flatten_group_actions,
+    group_component_indices,
+    group_observations,
     group_rngs,
     unstack_group_values_by_agent,
     parameter_group_labels,
     stack_execution_groups,
+    stack_group_scalars_in_agent_order,
 )
 from sageflex.algorithm_tools.rollout import (
     episode_next_time_indices,
     masked_mean,
     select_environment_rows,
     slice_episode_step,
-    stack_agent_observations,
     zero_inactive_rows,
 )
 
@@ -601,6 +604,12 @@ class QMixLearner:
             embedding_dim=config.mixer_embedding_dim,
             hypernet_hidden_dim=config.mixer_hypernet_hidden_dim,
         )
+        self.observation_component_indices = group_component_indices(
+            self.metadata.observation_specs, self.execution_groups
+        )
+        self.action_component_indices = group_component_indices(
+            self.metadata.action_specs, self.execution_groups
+        )
         self.agent_constraint_names = self.metadata.agent_constraint_names
         self.global_constraint_names = self.metadata.global_constraint_names
         self.all_constraint_names = (
@@ -783,12 +792,11 @@ class QMixLearner:
         reset_key, next_key = jax.random.split(key)
         reset_keys = jax.random.split(reset_key, int(self.config.num_parallel_envs))
         initial_steps = slice_episode_step(episode_batch, 0)
-        env_state, time_step = jax.vmap(self.env.reset)(reset_keys, initial_steps)
+        env_state, time_step = jax.vmap(self.env.reset_env)(reset_keys, initial_steps)
         return QMixRolloutState(
             env_state=env_state,
-            observations=stack_execution_groups(
-                time_step.observations,
-                self.execution_groups,
+            observations=group_observations(
+                time_step.observations, self.observation_component_indices,
             ),
             global_observation=jnp.asarray(
                 time_step.global_observation, dtype=jnp.float32
@@ -879,13 +887,12 @@ class QMixLearner:
                 )
                 for group in self.execution_groups
             }
-            env_actions = unstack_group_values_by_agent(
-                component_actions,
-                self.execution_groups,
+            env_actions = flatten_group_actions(
+                component_actions, self.action_component_indices,
             )
             step_keys = jax.random.split(env_key, int(self.config.num_parallel_envs))
             next_episode_step = slice_episode_step(episode_batch, next_time_index)
-            candidate_state, time_step = jax.vmap(self.env.step)(
+            candidate_state, time_step, _ = jax.vmap(self.env.step_arrays)(
                 step_keys,
                 current.env_state,
                 env_actions,
@@ -894,9 +901,8 @@ class QMixLearner:
             ended = time_step.terminated | time_step.truncated
             continuing = active & ~ended
             bootstrap = active & (time_step.discount != 0.0)
-            candidate_observations = stack_execution_groups(
-                time_step.observations,
-                self.execution_groups,
+            candidate_observations = group_observations(
+                time_step.observations, self.observation_component_indices,
             )
             safe_next_observations = {
                 group.key: jnp.where(
@@ -925,9 +931,7 @@ class QMixLearner:
                 current.global_observation,
             )
 
-            base_rewards = jnp.swapaxes(
-                stack_agent_observations(time_step.rewards, self.agent_names), 0, 1
-            )  # (B, A)
+            base_rewards = time_step.rewards  # (B, A)
             base_reward = jnp.mean(base_rewards, axis=1)
             penalty_features, dual_violations = self._constraint_signals(time_step)
             cost = jnp.sum(
@@ -998,13 +1002,11 @@ class QMixLearner:
             ).squeeze(-1)
             for group in self.execution_groups
         }
-        by_agent = unstack_group_values_by_agent(
+        by_agent = stack_group_scalars_in_agent_order(
             selected_by_group,
             self.execution_groups,
         )
-        return jnp.stack(
-            tuple(by_agent[name] for name in self.agent_names), axis=-1
-        )  # (M, A)
+        return jnp.swapaxes(by_agent, 0, 1)  # (M, A)
 
     def _bellman_loss(
         self,
