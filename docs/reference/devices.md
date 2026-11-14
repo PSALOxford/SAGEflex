@@ -4,6 +4,11 @@ Built-in device blocks are grouped by exact state/action signature and stepped
 with JAX arrays. Configured order determines action and observation order.
 Common power is kW, energy is kWh, temperatures are °C, and `dt` is hours.
 
+Device construction keeps typed parameter arrays on the host until batch
+packing. Runtime device plans contain JAX arrays. Built-in controllable blocks
+returned by `from_config` remain PyTrees usable in eager calls, `jit`, `vmap`,
+and gradient transforms; construction runs outside those transforms.
+
 | Type | Control/state | Meter sign | Profiles | Constraints |
 | --- | --- | --- | --- | --- |
 | `demand` | passive/stateless | `+ peak_power_kW × demand` | unitless demand `[0,1]` | none |

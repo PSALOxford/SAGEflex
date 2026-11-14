@@ -751,7 +751,7 @@ class GridEnv:
     def _specs(
         self,
     ) -> tuple[dict[str, ArraySpec], Any, TimeStep]:
-        """Derive reset-output specs eagerly, without provider I/O or JIT."""
+        """Infer reset shapes without executing physics or per-agent JAX slices."""
         if self._protocol_specs is None:
             episode_step = {
                 group.group: {
@@ -764,17 +764,31 @@ class GridEnv:
                 for group in self.episode_provider.profile_plan.groups
             }
             initial_state = self.initial_state_arrays(use_random_perturbation=False)
-            state, time_step = self.reset_env(
+            state, time_step = jax.eval_shape(
+                self.reset_env,
                 jax.random.PRNGKey(0),
                 episode_step,
                 initial_state,
             )
-            time_step = self._agent_time_step(time_step)
+            numeric_specs = tree_specs(time_step)
             observation_specs = self.observation_spec()
             self._protocol_specs = (
                 observation_specs,
                 tree_specs(state),
-                tree_specs(time_step),
+                TimeStep(
+                    observations=observation_specs,
+                    global_observation=numeric_specs.global_observation,
+                    rewards={
+                        agent: ArraySpec((), numeric_specs.rewards.dtype)
+                        for agent in self.agents
+                    },
+                    first=numeric_specs.first,
+                    terminated=numeric_specs.terminated,
+                    truncated=numeric_specs.truncated,
+                    discount=numeric_specs.discount,
+                    costs=numeric_specs.costs,
+                    constraints=numeric_specs.constraints,
+                ),
             )
         return self._protocol_specs
 

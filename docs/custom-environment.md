@@ -467,6 +467,10 @@ padding is created.
 | `agent_controllable_device_indices` | ragged tuple of `int32` arrays | controllable physical rows owned by each agent |
 | `agent_controllable_positions` | ragged tuple of `int32` arrays | controllable rows owned by each agent |
 
+These ragged ownership rows are host NumPy arrays resolved at construction.
+Dense ownership and runtime batch indices are JAX arrays. Neither form changes
+device order or pads device state.
+
 The mapping methods preserve trailing feature axes and use explicit float32
 array contracts:
 

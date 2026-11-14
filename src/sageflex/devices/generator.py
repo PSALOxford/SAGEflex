@@ -151,18 +151,18 @@ class BlockGen:
             float(ramp_denominator),
         )
         return cls(
-            p_min=jnp.asarray(p_min, dtype=jnp.float32),
-            p_max=jnp.asarray(p_max, dtype=jnp.float32),
-            ramp_up=jnp.asarray(ramp_up, dtype=jnp.float32),
-            ramp_down=jnp.asarray(ramp_down, dtype=jnp.float32),
-            ramp_normalisation=jnp.asarray(ramp_denominator, dtype=jnp.float32),
-            raw_violation_bounds=jnp.asarray(
+            p_min=np.asarray(p_min, dtype=np.float32),
+            p_max=np.asarray(p_max, dtype=np.float32),
+            ramp_up=np.asarray(ramp_up, dtype=np.float32),
+            ramp_down=np.asarray(ramp_down, dtype=np.float32),
+            ramp_normalisation=np.asarray(ramp_denominator, dtype=np.float32),
+            raw_violation_bounds=np.asarray(
                 [p_max],
-                dtype=jnp.float32,
+                dtype=np.float32,
             ),
-            normalised_violation_bounds=jnp.asarray(
+            normalised_violation_bounds=np.asarray(
                 [maximum_normalised_ramp],
-                dtype=jnp.float32,
+                dtype=np.float32,
             ),
             cost_coeff_linear=cost_coeff_linear,
             cost_coeff_quad=cost_coeff_quad,

@@ -185,6 +185,11 @@ custom `get_obs` changes an agent's width. There is no old-hook compatibility
 path. Public `reset`, `step`, telemetry calls, and policy inference retain
 agent dictionaries.
 
+`state_spec()` and `time_step_spec()` trace reset with `jax.eval_shape`; they
+do not execute its numerical operations. Custom `build_state` and `get_obs`
+must therefore support shape tracing as well as ordinary JAX execution.
+`observation_spec()` supplies the per-agent observation widths.
+
 ## Actions
 
 `env.action_spec()` is authoritative. Standard continuous leaves are flat

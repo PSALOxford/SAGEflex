@@ -188,14 +188,17 @@ def publish_grouped_interface(
 ) -> None:
     """Publish common algorithm, plotting, and constraint metadata."""
     env.device_net_indices = jnp.asarray(device_net_indices, dtype=jnp.int32)
+    device_buses = np.asarray(device_net_indices, dtype=np.int32)
+    device_owners = np.asarray(env.device_to_agent, dtype=np.int32)
 
-    env.device_type_codes = jnp.asarray(
+    device_type_codes = np.asarray(
         [
             env.device_specs_by_type[device_type].type_code
             for device_type in env.device_types_list
         ],
-        dtype=jnp.int32,
+        dtype=np.int32,
     )
+    env.device_type_codes = jnp.asarray(device_type_codes)
     env.device_q_over_p = jnp.asarray(
         [
             env.device_specs_by_type[device_type].q_over_p
@@ -205,11 +208,11 @@ def publish_grouped_interface(
     )
     env.action_spaces = env.define_action_spaces()
     env.agent_net_indices = tuple(
-        env.device_net_indices[indices] for indices in env.agent_device_indices_jax
+        device_buses[indices] for indices in env.mapping.agent_device_indices
     )
     env.agent_type_codes = tuple(
-        env.device_type_codes[indices]
-        for indices in env.agent_controllable_device_indices_jax
+        device_type_codes[indices]
+        for indices in env.mapping.agent_controllable_device_indices
     )
     env.agent_types_list = [
         "+".join(
@@ -220,7 +223,7 @@ def publish_grouped_interface(
         for device_types in env.agent_device_types
     ]
     env.device_owner_names = [
-        env.agents[int(env.device_to_agent[device_index])]
+        env.agents[int(device_owners[device_index])]
         for device_index in range(env.num_devices)
     ]
     env.device_local_names = [config["device_name"] for config in env.device_configs]
@@ -234,18 +237,18 @@ def publish_grouped_interface(
     ]
     # Static bool (A, K): ownership/type layout fixes applicability for the
     # lifetime of a compiled environment.
-    agent_constraint_applicability = jnp.zeros(
+    agent_constraint_applicability = np.zeros(
         (env.num_agents, env.num_agent_constraints),
-        dtype=jnp.bool_,
+        dtype=np.bool_,
     )
     for device_index, device_type in enumerate(env.device_types_list):
-        owner = int(env.device_to_agent[device_index])
+        owner = device_owners[device_index]
         for constraint in env.device_specs_by_type[device_type].constraints:
-            agent_constraint_applicability = agent_constraint_applicability.at[
+            agent_constraint_applicability[
                 owner,
                 env.constraint_index[constraint.name],
-            ].set(True)
-    env.agent_constraint_applicability = agent_constraint_applicability
+            ] = True
+    env.agent_constraint_applicability = jnp.asarray(agent_constraint_applicability)
     env.agent_constraint_denoms = {
         constraint.name: max(
             1,
@@ -260,7 +263,7 @@ def publish_grouped_interface(
     for agent_index, device_indices in enumerate(env.agent_device_indices):
         for device_position, device_index in enumerate(device_indices):
             env.agent_configs[agent_index]["devices"][device_position]["net_index"] = (
-                int(env.device_net_indices[device_index])
+                int(device_buses[device_index])
             )
 
 
@@ -328,7 +331,7 @@ def initialize_devices(
             action_signature_by_device[device_index] = action_signature
         metadata.append(
             tuple(
-                float(jnp.asarray(value, dtype=jnp.float32))
+                float(np.asarray(value, dtype=np.float32))
                 for value in block.metadata_values()
             )
         )
@@ -507,10 +510,7 @@ def build_device_batch_plans(
                 dtype=jnp.int32,
             )
             blocks = [block for _, block in group]
-            batched_blocks = jax.tree_util.tree_map(
-                lambda *values: jnp.stack(values),
-                *blocks,
-            )
+            batched_blocks = jax.tree_util.tree_map(stack_device_parameters, *blocks)
             plans.append(
                 DeviceBatchPlan(
                     spec=spec,
@@ -549,6 +549,14 @@ def build_device_batch_plans(
     }
 
 
+def stack_device_parameters(*parameters) -> jax.Array:
+    """Stack host parameter values, preserving JAX's weak-scalar promotion."""
+    stacked = np.stack(parameters)
+    if all(jax.typeof(parameter).weak_type for parameter in parameters):
+        return jnp.full(stacked.shape, parameters[0]).at[...].set(stacked)
+    return jnp.asarray(stacked)
+
+
 def controllable_block_signature(
     spec: DeviceSpec,
     block: Any,
@@ -558,8 +566,9 @@ def controllable_block_signature(
     leaves, tree_def = jax.tree_util.tree_flatten(block)
     leaf_signature: list[BlockLeafSignature] = []
     for leaf in leaves:
-        value = jnp.asarray(leaf)
-        leaf_signature.append((tuple(value.shape), str(value.dtype)))
+        parameter = jax.typeof(leaf)
+        dtype = jax.dtypes.canonicalize_dtype(parameter.dtype)
+        leaf_signature.append((tuple(parameter.shape), str(dtype)))
     return tree_def, tuple(leaf_signature), action_signature
 
 

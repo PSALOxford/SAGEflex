@@ -230,26 +230,26 @@ class BlockHeatPump:
             end_temp_target=end_temp_target,
             deadband=deadband,
             deg_cost_coeff=deg_cost_coeff,
-            max_actual_power=jnp.asarray(maximum_actual_power, dtype=jnp.float32),
-            thermal_alpha=jnp.asarray(alpha, dtype=jnp.float32),
-            thermal_beta=jnp.asarray(beta, dtype=jnp.float32),
-            power_to_temperature=jnp.asarray(
+            max_actual_power=np.asarray(maximum_actual_power, dtype=np.float32),
+            thermal_alpha=np.asarray(alpha, dtype=np.float32),
+            thermal_beta=np.asarray(beta, dtype=np.float32),
+            power_to_temperature=np.asarray(
                 power_to_temperature,
-                dtype=jnp.float32,
+                dtype=np.float32,
             ),
-            raw_violation_bounds=jnp.asarray(
+            raw_violation_bounds=np.asarray(
                 [
                     maximum_step_margin_f32,
                     maximum_terminal_difference_f32,
                 ],
-                dtype=jnp.float32,
+                dtype=np.float32,
             ),
-            normalised_violation_bounds=jnp.asarray(
+            normalised_violation_bounds=np.asarray(
                 [
                     maximum_normalised_step_margin,
                     maximum_normalised_terminal_margin,
                 ],
-                dtype=jnp.float32,
+                dtype=np.float32,
             ),
             dt=runtime_dt,
             episode_length=runtime_episode_length,

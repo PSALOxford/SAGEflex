@@ -247,22 +247,22 @@ class BlockBattery:
         deg_cost_coeff = float(np.float32(float(config.get("deg_cost_coeff", 0.005))))
 
         return cls(
-            battery_capacity=jnp.asarray(capacity, dtype=jnp.float32),
-            max_power=jnp.asarray(max_power, dtype=jnp.float32),
-            end_soc_target=jnp.asarray(end_soc_target, dtype=jnp.float32),
-            raw_violation_bounds=jnp.asarray(
+            battery_capacity=np.asarray(capacity, dtype=np.float32),
+            max_power=np.asarray(max_power, dtype=np.float32),
+            end_soc_target=np.asarray(end_soc_target, dtype=np.float32),
+            raw_violation_bounds=np.asarray(
                 [
                     maximum_step_margin_f32,
                     maximum_terminal_difference_f32,
                 ],
-                dtype=jnp.float32,
+                dtype=np.float32,
             ),
-            normalised_violation_bounds=jnp.asarray(
+            normalised_violation_bounds=np.asarray(
                 [
                     maximum_normalised_step_margin,
                     maximum_normalised_terminal_margin,
                 ],
-                dtype=jnp.float32,
+                dtype=np.float32,
             ),
             charge_eff=charge_eff,
             discharge_eff=discharge_eff,

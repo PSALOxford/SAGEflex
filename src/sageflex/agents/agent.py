@@ -46,12 +46,10 @@ class AgentDeviceMapping:
     device_to_controllable_position: jnp.ndarray = field(init=False)
     # int32 (C,): control row -> agent row.
     controllable_to_agent: jnp.ndarray = field(init=False)
-    # One ragged int32 vector of D rows per agent.
-    agent_device_indices: tuple[jnp.ndarray, ...] = field(init=False)
-    # One ragged int32 vector of C rows per agent.
-    agent_controllable_positions: tuple[jnp.ndarray, ...] = field(init=False)
-    # One ragged int32 vector of controllable D rows per agent.
-    agent_controllable_device_indices: tuple[jnp.ndarray, ...] = field(init=False)
+    # Static ragged rows stay on the host; JAX accepts them as indexing constants.
+    agent_device_indices: tuple[np.ndarray, ...] = field(init=False)
+    agent_controllable_positions: tuple[np.ndarray, ...] = field(init=False)
+    agent_controllable_device_indices: tuple[np.ndarray, ...] = field(init=False)
 
     def __post_init__(self) -> None:
         """Build reverse ownership indices once before JAX execution."""
@@ -72,22 +70,20 @@ class AgentDeviceMapping:
             num_controllable, dtype=np.int32
         )
         controllable_to_agent = device_to_agent_np[controllable_indices_np]
+        device_rows: list[list[int]] = [[] for _ in range(num_agents)]
+        for device_index, owner in enumerate(device_to_agent_np):
+            device_rows[owner].append(device_index)
+        control_rows: list[list[int]] = [[] for _ in range(num_agents)]
+        for control_position, owner in enumerate(controllable_to_agent):
+            control_rows[owner].append(control_position)
         agent_device_indices = tuple(
-            jnp.asarray(
-                np.flatnonzero(device_to_agent_np == agent_index),
-                dtype=jnp.int32,
-            )
-            for agent_index in range(num_agents)
+            np.asarray(rows, dtype=np.int32) for rows in device_rows
         )
         agent_controllable_positions = tuple(
-            jnp.asarray(
-                np.flatnonzero(controllable_to_agent == agent_index),
-                dtype=jnp.int32,
-            )
-            for agent_index in range(num_agents)
+            np.asarray(rows, dtype=np.int32) for rows in control_rows
         )
         agent_controllable_device_indices = tuple(
-            controllable_indices[positions]
+            controllable_indices_np[positions]
             for positions in agent_controllable_positions
         )
 

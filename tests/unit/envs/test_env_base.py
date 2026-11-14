@@ -794,8 +794,8 @@ def test_protocol_specs_match_real_reset_without_reading_episode_storage():
     expected_state_specs = tree_specs(state)
     expected_time_step_specs = tree_specs(time_step)
 
-    # Spec construction uses static provider layouts and the real eager reset
-    # implementation; it never samples or reads an episode payload.
+    # Shape inference traces reset with static provider layouts; it does not
+    # execute the numerical reset or read an episode payload.
     env.episode_provider._batch = {}
     validate_env(env)
 
