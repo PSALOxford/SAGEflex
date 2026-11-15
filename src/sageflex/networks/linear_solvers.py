@@ -8,6 +8,7 @@ from types import ModuleType
 
 import jax
 import jax.numpy as jnp
+from jax.ref import new_ref
 import scipy.sparse as sp
 
 
@@ -92,3 +93,144 @@ def load_spineax_cudss() -> ModuleType:
             "method."
         ) from error
     return cudss
+
+
+@jax.custom_batching.custom_vmap
+def _bind_cudss_factor_cache(factor_cache):
+    """Keep the backward-only Ref live in a primal-only compiled call.
+
+    JAX cannot lower a closed Ref used only by a custom VJP's backward rule.
+    This zero update registers its effect without preparing any Jacobian.
+    """
+    factor_cache.addupdate(jnp.zeros(factor_cache.shape, factor_cache.dtype))
+    return jnp.int32(0)
+
+
+@_bind_cudss_factor_cache.def_vmap
+def _bind_factor_cache_batch(axis_size, in_batched, factor_cache):
+    return _bind_cudss_factor_cache(factor_cache), False
+
+
+@jax.custom_vjp
+def bind_cudss_factor_cache(factor_cache, parameters):
+    """Bind a reverse-only cache in plain forward JIT, not during linearization."""
+    _bind_cudss_factor_cache(factor_cache)
+    return parameters
+
+
+bind_cudss_factor_cache.defvjp(
+    lambda factor_cache, parameters: (parameters, ()),
+    lambda saved, cotangent: (None, cotangent),
+)
+
+
+def make_cudss_refactor_solve(offsets, columns, dimension, device_id=0):
+    """Bind one sparse pattern to a retained-factor complete linear solve.
+
+    The two-int JAX Ref stores the latest opaque factor ID and batch size.
+    Pass it explicitly through the IFT boundary. Only reverse mode changes
+    its values; plain forward JIT binds it with a zero update.
+    Every call refactorizes current coefficients before solving. No previous
+    operating-point solution or matrix values are used as current physics.
+    """
+    cudss = load_spineax_cudss()
+    with jax.default_device(jax.devices("gpu")[device_id]):
+        factor_cache = new_ref(
+            jnp.zeros(2, jnp.int32), kind="no_grad_no_remat",
+        )
+    nonzeros = columns.shape[0]
+
+    @jax.custom_batching.custom_vmap
+    def solve(coefficients, right_hand_side, factor_cache):
+        batch_size = coefficients.size // nonzeros
+        if batch_size == 1:
+            coefficients = coefficients.reshape(nonzeros)
+            rhs = right_hand_side.reshape(dimension)
+        else:
+            coefficients = coefficients.reshape(batch_size, nonzeros)
+            rhs = right_hand_side.reshape(batch_size, dimension)
+        previous = factor_cache[...]
+
+        def initialize(coefficients):
+            analysis = cudss.analyze(
+                coefficients, offsets, columns,
+                mtype_id="general", mview_id="full", device_id=device_id,
+            )
+            return cudss.factorize(analysis, coefficients)
+
+        def refactor(coefficients):
+            # This token header is used only to request a numerical update.
+            # refactorize consumes the ID and receives all current values.
+            refactor_header = cudss.FactorToken(
+                id=previous[:1], values=coefficients,
+                offsets=offsets, columns=columns,
+                phase="factorized", kind="single" if batch_size == 1 else "pbatch",
+                dtype=coefficients.dtype, n=dimension, nnz=nonzeros,
+                batch_size=batch_size, mtype_id=0, mview_id=0,
+                device_id=device_id, reordering_id=0, memory_id=0,
+            )
+            return cudss.refactorize(refactor_header, coefficients)
+
+        with jax.disable_jit(False):
+            factor = jax.lax.cond(
+                previous[1] == batch_size, refactor, initialize, coefficients,
+            )
+            solution = cudss.solve(factor, rhs)
+        # Publish the new ID after this solve, before another call consumes it.
+        solution, factor_id = jax.lax.optimization_barrier((solution, factor.id))
+        factor_cache[...] = jnp.stack((factor_id[0], jnp.int32(batch_size)))
+        return solution.reshape(right_hand_side.shape)
+
+    @solve.def_vmap
+    def solve_batch(axis_size, in_batched, coefficients, right_hand_side, factor_cache):
+        if not in_batched[0]:
+            coefficients = jnp.broadcast_to(coefficients, (axis_size,) + coefficients.shape)
+        if not in_batched[1]:
+            right_hand_side = jnp.broadcast_to(right_hand_side, (axis_size,) + right_hand_side.shape)
+        return solve(coefficients, right_hand_side, factor_cache), True
+
+    return solve, factor_cache
+
+
+def make_cudss_solve(factor, transpose_factor) -> Callable:
+    """Bind a fixed matrix solve and its complex-transpose RHS pullback.
+
+    The matrix is constant. Only the RHS is differentiable. Keep the backend
+    FFI compiled when the surrounding physical equations run with JIT disabled.
+    """
+    cudss = load_spineax_cudss()
+
+    @jax.custom_vjp
+    def solve(right_hand_side):
+        with jax.disable_jit(False):
+            return cudss.solve(factor, right_hand_side)
+
+    def solve_forward(right_hand_side):
+        return solve(right_hand_side), ()
+
+    def solve_backward(_saved, cotangent):
+        with jax.disable_jit(False):
+            return (cudss.solve(transpose_factor, cotangent),)
+
+    solve.defvjp(solve_forward, solve_backward)
+    return solve
+
+
+def copy_cudss_factor_to_device(factor, device):
+    """Create the same numerical factor in another CUDA device's context.
+
+    Host construction only. Factor IDs and workspace are device-local; moving
+    the old ID array does not move its cuDSS factorization.
+    """
+    cudss = load_spineax_cudss()
+    with jax.default_device(device):
+        coefficients = jax.device_put(factor.values, device)
+        offsets = jax.device_put(factor.offsets, device)
+        columns = jax.device_put(factor.columns, device)
+        analysis = cudss.analyze(
+            coefficients, offsets, columns,
+            device_id=device.local_hardware_id,
+            mtype_id=factor.mtype_id, mview_id=factor.mview_id,
+            reordering=factor.reordering_id, memory=factor.memory_id,
+        )
+        return cudss.factorize(analysis, coefficients)

@@ -1,5 +1,6 @@
 import numpy as np
 import os
+from copy import copy
 from functools import partial
 
 import jax
@@ -8,8 +9,12 @@ import jax.numpy as jnp
 from jax.scipy.sparse.linalg import bicgstab, gmres
 import scipy.sparse as scipy_sparse
 
-from sageflex.networks.implicit import attach_implicit_vjp
-from sageflex.networks.linear_solvers import load_spineax_cudss, make_sparsax_solve
+from sageflex.networks.implicit import attach_implicit_vjp, solve_krylov_adjoint
+from sageflex.networks.distribution_jacobian import make_distribution_adjoint
+from sageflex.networks.linear_solvers import (
+    bind_cudss_factor_cache,
+    copy_cudss_factor_to_device, load_spineax_cudss, make_sparsax_solve,
+)
 from .Network_3ph_pf import Network_3ph
 from .precision import (
     POWER_FLOW_COMPLEX_DTYPE,
@@ -23,7 +28,6 @@ except ImportError:
     AndersonAcceleration = None
 
 
-_IMPLICIT_ADJOINT_RELATIVE_TOLERANCE = 1.0e-10
 _IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE = 1.0e-12
 _IMPLICIT_ADJOINT_MAX_ITERATIONS = 500
 _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE = 1.0e-9
@@ -114,11 +118,10 @@ def _attach_implicit_vjp(
     is_forward_converged,
     linear_solver,
 ):
-    """Attach the checked fixed-point IFT used by explicit Z-bus."""
-    transpose_solve = (
-        _solve_transpose_gmres
-        if linear_solver == "native_gmres"
-        else _solve_transpose_bicgstab
+    """Attach the regularized approximate adjoint used by native explicit Z-bus."""
+    transpose_solve = partial(
+        solve_krylov_adjoint,
+        partial(gmres if linear_solver == "native_gmres" else bicgstab, maxiter=100),
     )
     return attach_implicit_vjp(
         _explicit_zbus_residual,
@@ -128,7 +131,7 @@ def _attach_implicit_vjp(
         (Z, v0),
         (),
         is_forward_converged,
-        _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE,
+        None,
         _IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
     )
 
@@ -147,43 +150,6 @@ def _explicit_zbus_residual(voltage_real, powers, model_context):
     )
     return voltage_real - _complex_primal_to_real(updated_voltage)
 
-
-def _solve_transpose_bicgstab(
-    apply_transpose_jacobian,
-    output_cotangent,
-    root,
-    parameters,
-    model_context,
-    solver_context,
-):
-    del root, parameters, model_context, solver_context
-    solution, _ = bicgstab(
-        apply_transpose_jacobian,
-        output_cotangent,
-        tol=_IMPLICIT_ADJOINT_RELATIVE_TOLERANCE,
-        atol=_IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
-        maxiter=_IMPLICIT_ADJOINT_MAX_ITERATIONS,
-    )
-    return solution
-
-
-def _solve_transpose_gmres(
-    apply_transpose_jacobian,
-    output_cotangent,
-    root,
-    parameters,
-    model_context,
-    solver_context,
-):
-    del root, parameters, model_context, solver_context
-    solution, _ = gmres(
-        apply_transpose_jacobian,
-        output_cotangent,
-        tol=_IMPLICIT_ADJOINT_RELATIVE_TOLERANCE,
-        atol=_IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
-        maxiter=_IMPLICIT_ADJOINT_MAX_ITERATIONS,
-    )
-    return solution
 
 # ==============================================================================
 # 1. PURE FUNCTION: The Core Mathematical Logic
@@ -598,68 +564,9 @@ def _implicit_y_fixed_point_core(
     )
 
 
-def _solve_ybus_transpose_direct(
-    solve_yh,
-    apply_transpose_jacobian,
-    output_cotangent,
-    root,
-    parameters,
-    model_context,
-    solver_context,
-):
-    """Solve the KCL adjoint by repeated direct ``Y.H`` solves."""
-    wye_power, delta_power = parameters
-
-    def current_from_voltage(voltage_real):
-        return _complex_primal_to_real(
-            _calc_current_injections(
-                _real_to_complex_primal(voltage_real),
-                wye_power,
-                delta_power,
-            )
-        )
-
-    _, current_pullback = jax.vjp(current_from_voltage, root)
-
-    def should_continue(carry):
-        iteration, _, relative_change = carry
-        return (
-            (iteration < _IMPLICIT_ADJOINT_MAX_ITERATIONS)
-            & (relative_change > _IMPLICIT_ADJOINT_RELATIVE_TOLERANCE)
-        )
-
-    def iteration_step(carry):
-        iteration, previous_adjoint, _ = carry
-        right_hand_side = output_cotangent + current_pullback(
-            previous_adjoint
-        )[0]
-        adjoint = _complex_primal_to_real(
-            solve_yh(
-                solver_context,
-                _real_to_complex_primal(right_hand_side),
-            )
-        )
-        relative_change = jnp.linalg.norm(
-            adjoint - previous_adjoint
-        ) / jnp.maximum(jnp.linalg.norm(adjoint), 1.0)
-        return iteration + 1, adjoint, relative_change
-
-    _, adjoint, _ = jax.lax.while_loop(
-        should_continue,
-        iteration_step,
-        (
-            jnp.asarray(0, dtype=jnp.int32),
-            jnp.zeros_like(output_cotangent),
-            jnp.asarray(jnp.inf, dtype=output_cotangent.dtype),
-        ),
-    )
-    return adjoint
-
-
 def _implicit_y_vjp_core(
     solve_y,
     transpose_solve,
-    solver_context,
     y_sparse,
     Yns,
     Ysn,
@@ -673,8 +580,11 @@ def _implicit_y_vjp_core(
     tol_i,
     S_PQ_wye,
     S_PQ_del,
+    *,
+    adjoint_residual_tolerance,
+    adjoint_factor_cache,
 ):
-    """Sparse-Y forward solve with a checked converged-root VJP."""
+    """Sparse-Y forward solve with the selected backend's implicit VJP."""
     detached_wye = jax.lax.stop_gradient(S_PQ_wye)
     detached_delta = jax.lax.stop_gradient(S_PQ_del)
     (
@@ -711,15 +621,17 @@ def _implicit_y_vjp_core(
     )
     slack_current = jnp.matmul(Yns, vs_pattern)
 
+    if adjoint_factor_cache is not None:
+        S_PQ_wye, S_PQ_del = bind_cudss_factor_cache(adjoint_factor_cache, (S_PQ_wye, S_PQ_del))
     voltage_real = attach_implicit_vjp(
         _implicit_y_kcl_residual,
         transpose_solve,
         _complex_primal_to_real(solved_voltage),
         (S_PQ_wye, S_PQ_del),
         (y_sparse, slack_current),
-        solver_context,
+        (forward_is_converged, adjoint_factor_cache),
         forward_is_converged,
-        _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE,
+        adjoint_residual_tolerance,
         _IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
     )
     outputs = _finalize_pf_outputs(
@@ -808,7 +720,6 @@ class Network_3ph_jax(Network_3ph):
         self.Yss_jax = jax.device_put(jnp.array(self.Yss))
         self.Y_sparse_jax = None
         self.y_factor = None
-        self.yh_factor = None
         if power_flow == "implicit_zbus":
             # Match the matrix used by the explicit-Z representation. The
             # fixed diagonal also retains coordinates for absent phases.
@@ -841,33 +752,8 @@ class Network_3ph_jax(Network_3ph):
                 ),
                 self.Y_sparse_jax.data,
             )
-            y_hermitian_csr = scipy_sparse.csr_matrix(
-                np.asarray(self.Y_non_singular).conj().T
-            )
-            y_hermitian_csr.eliminate_zeros()
-            y_hermitian_csr.sort_indices()
-            yh_values = jax.device_put(
-                jnp.asarray(y_hermitian_csr.data, dtype=jnp.complex128)
-            )
-            yh_offsets = jax.device_put(
-                jnp.asarray(y_hermitian_csr.indptr, dtype=jnp.int32)
-            )
-            yh_columns = jax.device_put(
-                jnp.asarray(y_hermitian_csr.indices, dtype=jnp.int32)
-            )
-            self.yh_factor = cudss.factorize(
-                cudss.analyze(
-                    yh_values,
-                    yh_offsets,
-                    yh_columns,
-                    mtype_id="general",
-                    mview_id="full",
-                ),
-                yh_values,
-            )
         if power_flow == "implicit_zbus" and linear_solver == "sparsax_klu":
             self.solve_y_cpu = make_sparsax_solve(y_csr)
-            self.solve_yh_cpu = make_sparsax_solve(y_csr.conj().T)
 
         aaa = np.exp(1j*np.pi*2/3)
         self.vs_pattern_jax = jax.device_put(
@@ -887,6 +773,17 @@ class Network_3ph_jax(Network_3ph):
 
         # Prepare line constants and compile the JIT function
         self.prepare_line_constants()
+
+    def to_device(self, device):
+        """Bind cuDSS factors to a device; share immutable topology arrays."""
+        if self.linear_solver != "spineax_cudss":
+            return self
+        if self.y_factor.device_id == device.local_hardware_id:
+            return self
+        replica = copy(self)
+        replica.y_factor = copy_cudss_factor_to_device(self.y_factor, device)
+        replica.compile_pf()
+        return replica
 
     def prepare_line_constants(self):
         """
@@ -922,33 +819,38 @@ class Network_3ph_jax(Network_3ph):
 
         # Bind topology and impedance arrays before JAX traces the solver.
         if self.power_flow == "implicit_zbus":
+            adjoint_factor_cache = None
             if self.linear_solver == "spineax_cudss":
                 cudss = load_spineax_cudss()
-                solve_y = lambda right_hand_side: cudss.solve(
-                    self.y_factor,
-                    right_hand_side,
-                )
-                transpose_solve = partial(_solve_ybus_transpose_direct, cudss.solve)
-                solver_context = self.yh_factor
+                def solve_y(right_hand_side):
+                    with jax.disable_jit(False):
+                        return cudss.solve(self.y_factor, right_hand_side)
             elif self.linear_solver == "sparsax_klu":
                 solve_y = self.solve_y_cpu
-                transpose_solve = partial(
-                    _solve_ybus_transpose_direct,
-                    lambda context, rhs: self.solve_yh_cpu(rhs),
-                )
-                solver_context = ()
             else:
                 solve_y = lambda right_hand_side: _solve_sparse_y_native(
                     self.Y_sparse_jax,
                     right_hand_side,
                     self.linear_solver,
                 )
-                transpose_solve = (
-                    _solve_transpose_gmres
-                    if self.linear_solver == "native_gmres"
-                    else _solve_transpose_bicgstab
+                transpose_solve = partial(
+                    solve_krylov_adjoint,
+                    partial(
+                        gmres if self.linear_solver == "native_gmres" else bicgstab,
+                        maxiter=_IMPLICIT_ADJOINT_MAX_ITERATIONS,
+                    ),
                 )
-                solver_context = ()
+            if self.linear_solver in ("spineax_cudss", "sparsax_klu"):
+                admittance = scipy_sparse.csr_matrix((
+                    np.asarray(self.Y_sparse_jax.data),
+                    np.asarray(self.Y_sparse_jax.indices),
+                    np.asarray(self.Y_sparse_jax.indptr),
+                ), shape=self.Y_sparse_jax.shape)
+                transpose_solve, adjoint_factor_cache = make_distribution_adjoint(
+                    admittance, _calc_current_injections, phases_per_block=3, linear_solver=self.linear_solver,
+                    device_id=self.y_factor.device_id if self.linear_solver == "spineax_cudss" else 0,
+                )
+            self.adjoint_factor_cache = adjoint_factor_cache
             common_y_arguments = (
                 solve_y,
                 self.Y_sparse_jax,
@@ -974,7 +876,6 @@ class Network_3ph_jax(Network_3ph):
                     _implicit_y_vjp_core,
                     solve_y,
                     transpose_solve,
-                    solver_context,
                     self.Y_sparse_jax,
                     self.Yns_jax,
                     self.Ysn_jax,
@@ -986,6 +887,12 @@ class Network_3ph_jax(Network_3ph):
                     self.N_iter,
                     self.tol_v,
                     self.tol_i,
+                    adjoint_factor_cache=adjoint_factor_cache,
+                    adjoint_residual_tolerance=(
+                        _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE
+                        if self.linear_solver in ("spineax_cudss", "sparsax_klu")
+                        else None
+                    ),
                 )
             )
             self.fast_pf_anderson = None

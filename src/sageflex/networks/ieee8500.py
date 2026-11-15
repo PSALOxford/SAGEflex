@@ -6,24 +6,28 @@ This is the compact nonlinear model used in GradMA, not a reduced feeder.
 """
 
 from functools import partial
+from copy import copy
 from importlib.resources import files
 
 import jax
 import jax.numpy as jnp
 from jax.experimental.sparse import BCSR
+from jax.scipy.sparse.linalg import bicgstab, gmres
 import numpy as np
 import pandas as pd
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
-from sageflex.networks.implicit import attach_implicit_vjp
-from sageflex.networks.linear_solvers import load_spineax_cudss, make_sparsax_solve
+from sageflex.networks.implicit import attach_implicit_vjp, solve_krylov_adjoint
+from sageflex.networks.distribution_jacobian import make_distribution_adjoint
+from sageflex.networks.linear_solvers import (
+    bind_cudss_factor_cache,
+    copy_cudss_factor_to_device, load_spineax_cudss, make_cudss_solve, make_sparsax_solve,
+)
 from sageflex.networks.Network_3ph_pf_jax import (
     _complex_primal_to_real,
     _real_to_complex_primal,
     _solve_sparse_y_native,
-    _solve_transpose_bicgstab,
-    _solve_transpose_gmres,
 )
 from sageflex.networks.precision import require_power_flow_x64
 
@@ -150,27 +154,6 @@ def _fixed_point_residual(solve_admittance, voltage_real, power_kVA, no_load_vol
     return voltage_real - _complex_primal_to_real(no_load_voltage + solve_admittance(_current(voltage, power_kVA)))
 
 
-def _direct_adjoint(solve_hermitian, apply_transpose, cotangent, root, power_kVA, context, solver_context):
-    """Solve (I - Y^-1 dI/dV)^T lambda = cotangent in real coordinates."""
-    def current_real(voltage_real):
-        return _complex_primal_to_real(_current(_real_to_complex_primal(voltage_real), power_kVA))
-
-    _, pullback = jax.vjp(current_real, root)
-
-    def iteration(carry):
-        count, previous, _ = carry
-        propagated = _complex_primal_to_real(solve_hermitian(_real_to_complex_primal(previous)))
-        adjoint = cotangent + pullback(propagated)[0]
-        change = jnp.linalg.norm(adjoint - previous) / jnp.maximum(jnp.linalg.norm(adjoint), 1.0)
-        return count + 1, adjoint, change
-
-    _, adjoint, _ = jax.lax.while_loop(
-        lambda carry: (carry[0] < 500) & (carry[2] > 1e-10), iteration,
-        (jnp.int32(0), jnp.zeros_like(cotangent), jnp.float64(jnp.inf)),
-    )
-    return adjoint
-
-
 class IEEE8500PowerFlow:
     """Host-loaded constants for the compact IEEE8500 fixed-point equation."""
 
@@ -194,6 +177,7 @@ class IEEE8500PowerFlow:
         self.branch_current = BCSR.from_scipy_sparse(branch_current)
         self.branch_voltage_indices = jnp.asarray(self.case['branch_voltage_indices'])
         self.power_flow = power_flow
+        self.linear_solver = linear_solver
         self.N_iter = 200
         self.tol_v = self.tol_i = 1e-8
         self.Vslack_ph = float(self.case['voltage_bases'][0])
@@ -213,7 +197,12 @@ class IEEE8500PowerFlow:
         primary_phase = self.case['bus_primary_phase'][self.phase_bus_indices]
         self.phase_ids = np.where(primary_phase > 0, primary_phase, self.case['node_conductors'][3:]) - 1
         self.Z_jax = None
-        native_adjoint = _solve_transpose_gmres if linear_solver == 'native_gmres' else _solve_transpose_bicgstab
+        self.adjoint_factor_cache = None
+        native_solve = gmres if linear_solver == 'native_gmres' else bicgstab
+        native_adjoint = partial(solve_krylov_adjoint, partial(native_solve, maxiter=500))
+        self.adjoint_residual_tolerance = (
+            1e-9 if linear_solver in ('sparsax_klu', 'spineax_cudss') else None
+        )
         if power_flow == 'explicit_zbus':
             # Build, but do not ship or retain a second host copy of, dense Z.
             factor = splu(admittance.tocsc())
@@ -225,10 +214,15 @@ class IEEE8500PowerFlow:
                 impedance[:, start:stop] = factor.solve(basis)
             self.Z_jax = jnp.asarray(impedance)
             self.solve_y = lambda rhs: self.Z_jax @ rhs
-            self.transpose_solve = native_adjoint
+            self.transpose_solve = partial(
+                solve_krylov_adjoint,
+                partial(native_solve, maxiter=100),
+            )
         elif linear_solver == 'sparsax_klu':
             self.solve_y = make_sparsax_solve(admittance)
-            self.transpose_solve = partial(_direct_adjoint, make_sparsax_solve(admittance.conj().T))
+            self.transpose_solve, self.adjoint_factor_cache = make_distribution_adjoint(
+                admittance, _current, phases_per_block=1, linear_solver=linear_solver,
+                return_fixed_point_adjoint=True)
         elif linear_solver == 'spineax_cudss':
             cudss = load_spineax_cudss()
 
@@ -241,20 +235,34 @@ class IEEE8500PowerFlow:
                                          mtype_id='general', mview_id='full')
                 return cudss.factorize(analysis, coefficients)
 
-            factor = factorize(admittance)
-            hermitian_factor = factorize(admittance.conj().T)
-
-            def solve_cudss(factor, rhs):
-                # SpineAX's eager FFI implementation calls jit itself. Keep
-                # that kernel compiled when debugging the PF equations eagerly.
-                with jax.disable_jit(False):
-                    return cudss.solve(factor, rhs)
-
-            self.solve_y = partial(solve_cudss, factor)
-            self.transpose_solve = partial(_direct_adjoint, partial(solve_cudss, hermitian_factor))
+            self.cudss = cudss
+            self.y_factor = factorize(admittance)
+            self.y_transpose_factor = factorize(admittance.T)
+            self.solve_y = make_cudss_solve(self.y_factor, self.y_transpose_factor)
+            self.transpose_solve, self.adjoint_factor_cache = make_distribution_adjoint(
+                admittance, _current, phases_per_block=1, linear_solver=linear_solver,
+                device_id=self.y_factor.device_id, return_fixed_point_adjoint=True)
         else:
             self.solve_y = partial(_solve_sparse_y_native, self.Y_sparse_jax, linear_solver=linear_solver)
             self.transpose_solve = native_adjoint
+
+    def to_device(self, device):
+        """Bind local cuDSS factors without rereading or copying host topology."""
+        if self.linear_solver != "spineax_cudss":
+            return self
+        if self.y_factor.device_id == device.local_hardware_id:
+            return self
+        replica = copy(self)
+        replica.y_factor = copy_cudss_factor_to_device(self.y_factor, device)
+        replica.y_transpose_factor = copy_cudss_factor_to_device(self.y_transpose_factor, device)
+        replica.solve_y = make_cudss_solve(replica.y_factor, replica.y_transpose_factor)
+        admittance = sparse.csr_matrix((np.asarray(self.Y_sparse_jax.data),
+            np.asarray(self.Y_sparse_jax.indices), np.asarray(self.Y_sparse_jax.indptr)),
+            shape=self.Y_sparse_jax.shape)
+        replica.transpose_solve, replica.adjoint_factor_cache = make_distribution_adjoint(
+            admittance, _current, phases_per_block=1, linear_solver=replica.linear_solver,
+            device_id=device.local_hardware_id, return_fixed_point_adjoint=True)
+        return replica
 
     def zbus_pf_jax_imp(self, *, S_PQ_wye: jax.Array, S_PQ_del: jax.Array, method='implicit'):
         """Return physical V, slack A/kVA, line A/kVA, and convergence diagnostics."""
@@ -285,10 +293,14 @@ class IEEE8500PowerFlow:
         current_residual = jnp.max(jnp.abs(self.Y_sparse_jax @ voltage - self.source_current - current) / jnp.maximum(current_scale, 1.0))
         if method == 'implicit':
             converged = (change <= self.tol_v) & (current_residual <= self.tol_i)
+            if self.adjoint_factor_cache is not None:
+                power_kVA = bind_cudss_factor_cache(self.adjoint_factor_cache, power_kVA)
             voltage_real = attach_implicit_vjp(
                 partial(_fixed_point_residual, self.solve_y), self.transpose_solve,
                 jax.lax.stop_gradient(_complex_primal_to_real(voltage)),
-                power_kVA, self.no_load, (), converged, 1e-9, 1e-12,
+                power_kVA, self.no_load,
+                (converged, self.adjoint_factor_cache) if self.linear_solver in ('sparsax_klu', 'spineax_cudss') else (), converged,
+                self.adjoint_residual_tolerance, 1e-12,
             )
             voltage = _real_to_complex_primal(voltage_real)
         physical_voltage = jnp.concatenate([self.source_voltage, voltage]) * self.voltage_bases

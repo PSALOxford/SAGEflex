@@ -71,7 +71,9 @@ its implicit and 20-step unrolled derivative paths remain available. This
 model starts from its no-load voltage and allows at most 200 fixed-point
 iterations, as in GradMA. Its status residual is the maximum of the pu
 voltage change and row-wise relative KCL residual, both with tolerance 1e-8.
-The checked implicit derivative uses the same fixed-point equation.
+The implicit derivative uses the same fixed-point equation. Native adjoints
+use the fixed approximate policy described below. Sparse direct adjoints retain
+their residual checks.
 
 Use a sparse direct solver for this case. In bounded local probes at the
 reference load, native sparse-Y BiCGSTAB did not converge and native sparse-Y
@@ -265,6 +267,24 @@ leaves to physical solver arguments in its own `network_step`, then builds
 state, observations, constraints, and rewards. Network-owned schemas remain
 available to `init-data`; no profile lookup occurs in `solve_pf`.
 
+For optional multi-device training, `to_device(device)` returns a network
+replica at host construction. Pure-JAX blocks can return themselves. Built-in
+cuDSS blocks create fresh device-local factors; dynamic NR factor state keeps
+one common PyTree layout and is rebound to the owning device before each call.
+No network equations or convergence tolerances change. See
+{doc}`../custom-network-block` for the custom-block contract and
+{doc}`../training` for the experimental hardware scope.
+
+SpineAX's `SPINEAX_FACTOR_CACHE` is process-wide and defaults to eight factor
+contexts. A sparse-Y feeder retains its forward factor per device; compact
+IEEE8500 also retains a transpose factor for the fixed-point RHS pullback.
+Each reverse call factors the complete operating-point Jacobian. Long reverse
+scans, multiple devices, coupled NR and distinct feeders can evict factors and
+cause rebuilding. A setting such as `SPINEAX_FACTOR_CACHE=32` retains more
+contexts, but also more memory; measure both at the intended batch and horizon.
+This is an explicit experiment setting, not an automatically selected solver
+or a measured scaling claim.
+
 Distribution meter placement uses the case's actual phase connections: a wye
 slot needs its single phase, while a delta slot needs both phases of AB, BC or
 CA. Explicit `net_index` values and random placement use the same valid slots.
@@ -332,8 +352,37 @@ In sparse Y this keeps absent-phase coordinates, which would otherwise give
 empty rows. The earlier sparse-Y path used unregularized Y. The active
 coefficients are unchanged in float64 for the tested missing-phase models;
 this is not an adaptive regularization or support for arbitrary islands.
-KLU solves complex Y through its equivalent sparse real block matrix and
-uses the corresponding `Y.H` system for the real-coordinate implicit adjoint.
+KLU solves complex forward Y through its equivalent sparse real block matrix.
+Both KLU and cuDSS solve the **complete distribution adjoint matrix**, not an
+outer split iteration with direct `Y.H` sub-solves. At the converged voltage,
+AD of the forward current equation gives local wye/delta derivative blocks:
+
+```{math}
+J_{\mathrm{KCL}}=Y_{\mathbb R}-C,\qquad
+J_{\mathrm{KCL}}^{\mathsf T}\mu=g,
+```
+
+where `C` is the real load-current Jacobian and `g` is the voltage cotangent.
+Only sparse entries are assembled. ABC-slot models use this KCL adjoint
+directly. Compact IEEE8500 retains its original fixed-point residual and
+checks: its adjoint is recovered as `lambda = g + C.T @ mu`. This equals
+`Y_real.T @ mu` but avoids cancellation between large terms. NaN clearing
+applies to `lambda`, not to `mu` before this coordinate conversion.
+
+CPU KLU adds one residual correction by solving the same complete matrix;
+it is linear iterative refinement, not a load-current split iteration. cuDSS
+analyzes a new batch layout once, then refactorizes the complete matrix with
+the current operating-point coefficients on each reverse call.
+No adjoint Jacobian is assembled or factored by an ordinary forward call.
+These paths have no extra configuration switch or split-solve fallback.
+
+The cuDSS cache holds the latest numerical factor ID and batch size in a
+two-integer JAX Ref, outside physical state and checkpoints. A batch-layout
+change starts a new analysis. Stable-layout repeated gradients and reverse
+scans reuse symbolic resources, not old matrix coefficients or solutions.
+SpineAX cache eviction can still require rebuilding. Time compilation, first
+analysis and steady-state public derivatives separately; a backward-kernel
+timing does not include PF, output construction or the scalar objective.
 
 Sparse-Y convergence additionally checks the
 final KCL current residual, so a finite but inaccurate inner solve cannot be
@@ -355,10 +404,30 @@ iteration count from that trace. Sparse-Y unrolled is rejected during
 construction. The fixed trace is numerical comparison evidence rather than a
 global guarantee about root sensitivity.
 
-The built-in `DistNetEnv` + `DistributionNetwork` implicit path has retained
-physical-action gradient evidence. Its backward pass solves the selected
-Z-bus residual adjoint in real/imaginary coordinates and
-returns non-finite cotangents when the checked adjoint residual is invalid. The
+All native GMRES and BiCGSTAB implicit adjoints use one fixed numerical rule:
+solve `(J.T + 1e-5 I) adjoint = cotangent` with relative tolerance `1e-2` and
+absolute tolerance zero. This applies to both distribution representations,
+IEEE8500, and transmission Newton--Raphson. `J` is the Jacobian of that path's
+real-coordinate residual. Existing iteration limits and GMRES restarts remain
+unchanged. Native adjoints have no strict posterior residual acceptance test.
+These are approximate sensitivities for learning, not exact-root derivative
+guarantees. The regularization and tolerance are not configuration options.
+
+Every implicit backend replaces NaN adjoint components with zero before
+parameter backpropagation and validity checks. Other finite components stay
+unchanged. Infinite components, non-finite roots or cotangents, and failed
+forward solves remain invalid. This rule is fixed; it has no configuration
+switch. Clearing components can remove part of a network's gradient, so a
+finite result does not prove sensitivity accuracy.
+
+cuDSS and CPU KLU keep their existing residual checks after component clearing.
+A cleaned adjoint that fails that check still produces non-finite cotangents.
+Forward power-flow equations, forward linear solves, stopping rules, and
+unrolled differentiation stay unchanged. Direct distribution adjoints use
+the complete sparse system described above.
+Use a sparse direct solver or the unrolled comparison when sensitivity accuracy
+matters. Historical physical-action gradient evidence applies to its recorded
+source version, not automatically to the current approximate native policy. Its
 scope, tolerances, non-smooth operations, and excluded outputs are recorded in
 {doc}`../architecture/certifications/distnet-implicit-action-v1`. Selecting
 `unrolled` and custom JAX networks are not blocked by a signature; they need

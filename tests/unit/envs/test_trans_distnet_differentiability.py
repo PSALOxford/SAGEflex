@@ -12,8 +12,11 @@ from sageflex.networks.transmission_nr_sparse import (
 from envs.test_trans_distnet_env import _env
 
 
-def test_transmission_implicit_gradient_matches_finite_difference_and_stops_early():
-    """Protect adaptive case14 convergence, root VJP, and failure rejection."""
+@pytest.mark.parametrize("linear_solver", ("native_gmres", "native_bicgstab", "sparsax_klu"))
+def test_transmission_implicit_gradient_policy_and_forward_convergence(linear_solver):
+    """Keep adaptive convergence and accurate direct or approximate native VJPs."""
+    if linear_solver == "sparsax_klu" and jax.default_backend() != "cpu":
+        pytest.skip("sparsax_klu is CPU-only.")
     case = make_pv_connection_case("case14", 10)
     solver = TransmissionNRSparse(
         case.ybus,
@@ -24,6 +27,7 @@ def test_transmission_implicit_gradient_matches_finite_difference_and_stops_earl
         case.pq_idx,
         case.v_mag_init,
         case.theta_init,
+        linear_solver=linear_solver,
     )
     base_active_power = jnp.asarray(case.p_inj, dtype=solver.real_dtype)
     base_reactive_power = jnp.asarray(case.q_inj, dtype=solver.real_dtype)
@@ -61,12 +65,16 @@ def test_transmission_implicit_gradient_matches_finite_difference_and_stops_earl
         - objective(operating_point - difference_step)
     ) / (2.0 * difference_step)
 
-    np.testing.assert_allclose(
-        implicit_gradient,
-        finite_difference,
-        rtol=1.0e-6,
-        atol=1.0e-9,
-    )
+    if linear_solver == "sparsax_klu":
+        np.testing.assert_allclose(
+            implicit_gradient,
+            finite_difference,
+            rtol=1.0e-6,
+            atol=1.0e-9,
+        )
+    else:
+        assert bool(jnp.isfinite(implicit_gradient))
+        assert float(implicit_gradient * finite_difference) > 0.0
     three_iteration_gradient = jax.grad(
         lambda scale: objective(scale, max_iterations=3)
     )(operating_point)

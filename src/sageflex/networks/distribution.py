@@ -159,6 +159,12 @@ class DistributionNetwork:
     )
     profile_requirements: tuple = struct.field(pytree_node=False, default=())
 
+    def to_device(self, device) -> "DistributionNetwork":
+        """Bind this replica's cuDSS factors; retain the same feeder equations."""
+        return self.replace(
+            feeder=self.feeder.replace(pf_model=self.feeder.pf_model.to_device(device)),
+        )
+
     @staticmethod
     def available_networks() -> tuple[str, ...]:
         """List the bundled distribution cases available to ``create``.
@@ -505,9 +511,11 @@ class DistributionNetwork:
         Compiles automatically with JAX. Uses float64/complex128 internally,
         does no file I/O, and does not mutate the network. Add independent
         operating points with ``vmap``. ``jax.grad`` uses the configured
-        derivative; implicit gradients require a converged root and a valid
-        adjoint. Forward status alone does not certify the gradient; check its
-        finiteness. Failed solves remain visible in ``status`` and returned arrays.
+        derivative. Native implicit adjoints use ``tol=1e-2`` and ``+1e-5 I``;
+        all implicit backends clear NaN adjoint components. Direct backends
+        retain their residual checks. Forward status or a finite gradient
+        does not certify sensitivity accuracy. Failed solves remain visible
+        in ``status`` and returned arrays.
 
         Examples
         --------

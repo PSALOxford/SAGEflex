@@ -200,6 +200,21 @@ class TransmissionDistributionNetwork:
             transmission=self.transmission.initial_solver_state(),
         )
 
+    def to_device(self, device) -> "TransmissionDistributionNetwork":
+        """Bind local factors and preserve exact-size feeder execution groups."""
+        distributions = list(self.distributions)
+        for group in self.feeder_groups:
+            model = distributions[group[0]].feeder.pf_model.to_device(device)
+            for index in group:
+                network = distributions[index]
+                distributions[index] = network.replace(
+                    feeder=network.feeder.replace(pf_model=model),
+                )
+        return self.replace(
+            distributions=tuple(distributions),
+            transmission=self.transmission.to_device(device),
+        )
+
     @property
     def meter_to_bus(self) -> chex.Array:
         num_agents = sum(len(indices) for indices in self.meter_indices)

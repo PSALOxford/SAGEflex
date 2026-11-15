@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, replace
+from copy import copy
 from functools import partial
 from typing import Tuple
 
@@ -14,12 +15,13 @@ import scipy.sparse as sp
 from jax.custom_batching import custom_vmap
 from jax.experimental import sparse as jsparse
 
-from sageflex.networks.implicit import attach_implicit_vjp
-from sageflex.networks.linear_solvers import load_spineax_cudss, load_sparsax
+from sageflex.networks.implicit import attach_implicit_vjp, solve_krylov_adjoint
+from sageflex.networks.linear_solvers import (
+    copy_cudss_factor_to_device, load_spineax_cudss, load_sparsax,
+)
 from .precision import POWER_FLOW_REAL_DTYPE, require_power_flow_x64
 
 _SPARSE_DOT_DIMS = (((1,), (0,)), ((), ()))
-_ADJOINT_RELATIVE_TOLERANCE = 1.0e-10
 _ADJOINT_ABSOLUTE_TOLERANCE = 1.0e-12
 _ADJOINT_RESIDUAL_TOLERANCE = 1.0e-9
 _ADJOINT_MAX_ITERATIONS = 200
@@ -97,14 +99,23 @@ def _attach_implicit_transmission_gradient(
     solver_context=(),
 ):
     """Keep a solved state while differentiating its power-flow equation."""
-    transpose_solve = (
-        linear_solver
-        if callable(linear_solver)
-        else {
-            "native_gmres": _solve_transmission_transpose_gmres,
-            "native_bicgstab": _solve_transmission_transpose_bicgstab,
+    if callable(linear_solver):
+        transpose_solve = linear_solver
+        residual_tolerance = _ADJOINT_RESIDUAL_TOLERANCE
+    else:
+        native_solve = {
+            "native_gmres": partial(
+                jax.scipy.sparse.linalg.gmres,
+                restart=_ADJOINT_RESTART,
+                maxiter=_ADJOINT_MAX_ITERATIONS,
+            ),
+            "native_bicgstab": partial(
+                jax.scipy.sparse.linalg.bicgstab,
+                maxiter=_ADJOINT_MAX_ITERATIONS,
+            ),
         }[linear_solver]
-    )
+        transpose_solve = partial(solve_krylov_adjoint, native_solve)
+        residual_tolerance = None
     return attach_implicit_vjp(
         _transmission_residual,
         transpose_solve,
@@ -120,7 +131,7 @@ def _attach_implicit_transmission_gradient(
         ),
         solver_context,
         forward_is_converged,
-        _ADJOINT_RESIDUAL_TOLERANCE,
+        residual_tolerance,
         _ADJOINT_ABSOLUTE_TOLERANCE,
     )
 
@@ -146,43 +157,6 @@ def _transmission_residual(x_free, injections, model_context):
         p_idx,
         q_idx,
     )
-
-
-def _solve_transmission_transpose_gmres(
-    apply_transpose_jacobian,
-    output_cotangent,
-    root,
-    parameters,
-    model_context,
-    solver_context,
-):
-    adjoint, _ = jax.scipy.sparse.linalg.gmres(
-        apply_transpose_jacobian,
-        output_cotangent,
-        tol=_ADJOINT_RELATIVE_TOLERANCE,
-        atol=_ADJOINT_ABSOLUTE_TOLERANCE,
-        restart=_ADJOINT_RESTART,
-        maxiter=_ADJOINT_MAX_ITERATIONS,
-    )
-    return adjoint
-
-
-def _solve_transmission_transpose_bicgstab(
-    apply_transpose_jacobian,
-    output_cotangent,
-    root,
-    parameters,
-    model_context,
-    solver_context,
-):
-    adjoint, _ = jax.scipy.sparse.linalg.bicgstab(
-        apply_transpose_jacobian,
-        output_cotangent,
-        tol=_ADJOINT_RELATIVE_TOLERANCE,
-        atol=_ADJOINT_ABSOLUTE_TOLERANCE,
-        maxiter=_ADJOINT_MAX_ITERATIONS,
-    )
-    return adjoint
 
 
 def _solve_linear_system_jvp(
@@ -788,7 +762,28 @@ class TransmissionNRSparse:
         """Return persistent numerical factors for the selected solver."""
         if self.linear_solver != "spineax_cudss":
             return ()
-        return self.direct_factor_templates
+        # A common static token layout lets environment rows span devices.
+        # solve_with_state binds that layout to this replica's actual ordinal.
+        if self.direct_factor_templates[0].device_id == 0:
+            return self.direct_factor_templates
+        return tuple(replace(factor, device_id=0) for factor in self.direct_factor_templates)
+
+    def to_device(self, device):
+        """Create local cuDSS templates; reuse the same Newton equations."""
+        if self.linear_solver != "spineax_cudss":
+            return self
+        if self.direct_factor_templates[0].device_id == device.local_hardware_id:
+            return self
+        replica = copy(self)
+        # Compiled Newton equations read factors from their arguments, not
+        # direct_factor_templates. Replicas can share those compiled functions.
+        replica.direct_factor_templates = tuple(
+            copy_cudss_factor_to_device(factor, device)
+            for factor in self.direct_factor_templates
+        )
+        for factor in replica.direct_factor_templates:
+            self.cudss.release(factor)
+        return replica
 
     def _direct_jacobian_values(self, x_free):
         return _transmission_jacobian_values(
@@ -1181,6 +1176,9 @@ class TransmissionNRSparse:
         if self.linear_solver == "spineax_cudss":
             if solver_state is None:
                 solver_state = self.initial_state()
+            device_id = self.direct_factor_templates[0].device_id
+            if device_id != 0:
+                solver_state = tuple(replace(factor, device_id=device_id) for factor in solver_state)
             x_free, residual, iterations, solver_state = self._direct_solve_jit(
                 p_inj,
                 q_inj,
@@ -1189,6 +1187,8 @@ class TransmissionNRSparse:
                 float(damping),
                 float(convergence_tolerance),
             )
+            if device_id != 0:
+                solver_state = tuple(replace(factor, device_id=0) for factor in solver_state)
         else:
             x_free, residual, iterations = self._single_jit(
                 p_inj,

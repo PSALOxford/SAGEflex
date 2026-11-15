@@ -44,6 +44,10 @@ class CopperPlateNetwork:
         """Declare float32 arithmetic without adding a dynamic PyTree field."""
         return _COPPER_PLATE_NUMERIC_PRECISION
 
+    def to_device(self, device) -> "CopperPlateNetwork":
+        """The pure-JAX copper plate needs no device-bound solver resources."""
+        return self
+
     @classmethod
     def create(
         cls,

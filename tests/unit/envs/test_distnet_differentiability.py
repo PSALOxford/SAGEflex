@@ -11,12 +11,80 @@ from sageflex.networks.distribution import DistributionNetwork
 from envs.test_distnet_env import _episode_step, _provider_for
 
 
+@pytest.mark.parametrize("network_name", ("ieee13", "4Bus-DY-Bal", "ieee8500"))
+def test_complete_direct_adjoint_matches_independent_pq_and_eager(network_name):
+    """Protect reactive-power signs, delta coupling and compact power units."""
+    backend = "sparsax_klu" if jax.default_backend() == "cpu" else "spineax_cudss"
+    network = DistributionNetwork.create(
+        network_name=network_name, num_meters=1, seed=42,
+        feeder_base_load_scale=.2, distribution_power_flow="implicit_zbus",
+        distribution_linear_solver=backend,
+    )
+
+    def objective(powers):
+        solved = network.solve_pf(powers[:1], powers[1:])
+        voltage = solved.measurements.bus_voltage_pu[network.feeder.energised_phase_indices]
+        return solved.substation_p_kW / 1000. + .1 * voltage.mean()
+
+    powers = jnp.asarray([3., .8], dtype=jnp.float32)
+    gradient = jax.jit(jax.grad(objective))(powers)
+    # The public measurements are float32; avoid a sub-ULP Q perturbation.
+    perturbations = .25 * jnp.eye(2, dtype=jnp.float32)
+    differences = jax.vmap(lambda delta: (objective(powers + delta) - objective(powers - delta)) / .5)(perturbations)
+    assert np.all(np.isfinite(gradient))
+    np.testing.assert_allclose(gradient, differences, rtol=5e-3, atol=2e-6)
+    with jax.disable_jit():
+        eager_gradient = jax.grad(objective)(powers)
+    np.testing.assert_allclose(eager_gradient, gradient, rtol=2e-5, atol=1e-7)
+
+
+def test_complete_direct_adjoint_nested_batches_scan_and_failed_row():
+    """Keep fresh complete factors correct across batches and a long VJP."""
+    backend = "sparsax_klu" if jax.default_backend() == "cpu" else "spineax_cudss"
+    network = DistributionNetwork.create(
+        network_name="ieee13", num_meters=1, seed=42,
+        feeder_base_load_scale=.2, distribution_power_flow="implicit_zbus",
+        distribution_linear_solver=backend,
+    )
+
+    def objective(powers):
+        solved = network.solve_pf(powers[:1], powers[1:])
+        return solved.substation_p_kW / 1000.
+
+    powers = jnp.asarray([3., .8], dtype=jnp.float32)
+    scales = jnp.asarray([[.9, 1.], [1.1, 1.2]], dtype=jnp.float32)
+    batches = scales[:, :, None] * powers
+    independent = jax.jit(jax.vmap(jax.vmap(jax.grad(objective))))(batches)
+    summed = jax.jit(jax.grad(lambda batch: jax.vmap(jax.vmap(objective))(batch).sum()))(batches)
+    np.testing.assert_allclose(summed, independent, rtol=2e-5, atol=1e-7)
+    factors = jnp.linspace(.95, 1.05, 12, dtype=jnp.float32)
+
+    def scanned_cost(batch):
+        def advance(total, multiplier):
+            cost = jax.vmap(jax.vmap(objective))(batch * multiplier).sum()
+            return total + cost, None
+        return jax.lax.scan(advance, jnp.float32(0.), factors)[0]
+
+    differentiate = jax.jit(jax.grad(scanned_cost))
+    gradient = differentiate(batches)
+    expected = jax.vmap(lambda multiplier: multiplier * jax.vmap(jax.vmap(jax.grad(objective)))(
+        batches * multiplier))(factors).sum(axis=0)
+    np.testing.assert_allclose(gradient, expected, rtol=2e-5, atol=1e-7)
+    np.testing.assert_allclose(differentiate(batches), gradient, rtol=2e-5, atol=1e-7)
+    mixed = jnp.stack((powers, jnp.asarray([1e5, .8], dtype=jnp.float32)))
+    solved = jax.jit(jax.vmap(lambda pq: network.solve_pf(pq[:1], pq[1:])))(mixed)
+    gradients = jax.jit(jax.vmap(jax.grad(objective)))(mixed)
+    np.testing.assert_array_equal(solved.status.converged, [True, False])
+    np.testing.assert_allclose(gradients[0], jax.grad(objective)(powers), rtol=2e-5, atol=1e-7)
+    assert np.any(~np.isfinite(gradients[1]))
+
+
 @pytest.mark.parametrize("network_name", ("ieee13", "eulv_reduced", "ieee123"))
-def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
+def test_approximate_distribution_gradient_preserves_forward_and_direction(
     network_name: str,
 ) -> None:
-    """Protect the three certified feeder topologies and the JIT VJP path."""
-    network = DistributionNetwork.create(
+    """Keep native approximate coverage and the precise unrolled FD reference."""
+    common_arguments = dict(
         network_name=network_name,
         num_meters=1,
         seed=42,
@@ -25,6 +93,9 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
         i_limit=300.0,
         feeder_base_load_scale=0.2,
         meter_to_bus=[None],
+    )
+    network = DistributionNetwork.create(
+        **common_arguments,
         distribution_derivative="implicit",
     )
 
@@ -104,22 +175,20 @@ def test_implicit_distribution_gradient_matches_unrolled_and_finite_difference(
         atol=1e-7,
     )
     np.testing.assert_allclose(implicit_value, unrolled_value, rtol=2e-5)
+    # The native policy is approximate; it no longer promises tight FD error.
+    assert bool(jnp.isfinite(implicit_gradient))
+    assert float(jnp.vdot(implicit_gradient, unrolled_gradient)) > 0.0
     np.testing.assert_allclose(
-        implicit_gradient,
         unrolled_gradient,
-        rtol=2e-4,
-        atol=2e-5,
-    )
-    np.testing.assert_allclose(
-        implicit_gradient,
         finite_difference,
         rtol=1e-3,
         atol=2e-5,
     )
 
 
-def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
-    """Protect the alternative Y-only representation and its root VJP."""
+@pytest.mark.parametrize("linear_solver", ("native_gmres", "native_bicgstab"))
+def test_implicit_y_forward_and_backend_gradient_policy(linear_solver):
+    """Keep Y-only forward equivalence and finite, aligned native sensitivities."""
     common_arguments = {
         "network_name": "ieee13",
         "num_meters": 1,
@@ -131,11 +200,13 @@ def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
         "meter_to_bus": [None],
         "distribution_derivative": "implicit",
     }
-    explicit_network = DistributionNetwork.create(**common_arguments)
+    explicit_network = DistributionNetwork.create(
+        **{**common_arguments, "distribution_derivative": "unrolled"},
+    )
     implicit_y_network = DistributionNetwork.create(
         **common_arguments,
         distribution_power_flow="implicit_zbus",
-        distribution_linear_solver="native_gmres",
+        distribution_linear_solver=linear_solver,
     )
 
     def objective(network, active_power_kW):
@@ -170,12 +241,8 @@ def test_implicit_y_matches_explicit_zbus_without_retaining_dense_inverse():
     assert implicit_y_network.feeder.pf_model.Z_jax is None
     assert not hasattr(implicit_y_network.feeder.pf_model, "Z")
     np.testing.assert_allclose(implicit_y_value, explicit_value, rtol=2.0e-5)
-    np.testing.assert_allclose(
-        implicit_y_gradient,
-        explicit_gradient,
-        rtol=2.0e-4,
-        atol=2.0e-5,
-    )
+    assert bool(jnp.isfinite(implicit_y_gradient))
+    assert float(jnp.vdot(implicit_y_gradient, explicit_gradient)) > 0.0
 
 
 def test_distnet_gradient_composes_device_and_voltage_outputs() -> None:

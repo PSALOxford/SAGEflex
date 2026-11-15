@@ -410,6 +410,10 @@ class TransmissionNetwork:
         """Return the transmission solver's persistent numerical state."""
         return self.solver.initial_state()
 
+    def to_device(self, device) -> "TransmissionNetwork":
+        """Bind this replica's Newton factors without changing the case."""
+        return self.replace(solver=self.solver.to_device(device))
+
     def _branch_flows(
         self,
         voltage: chex.Array,
@@ -521,8 +525,10 @@ class TransmissionNetwork:
         -----
         Automatically JIT-compiled, with float64/complex128 solver arithmetic.
         Supports ``vmap`` and implicit reverse-mode gradients through the
-        converged equations. Forward and adjoint convergence are separate;
-        inspect status and gradient finiteness. No Q-limit switching or OPF
+        converged equations. Native adjoints use ``tol=1e-2`` and ``+1e-5 I``;
+        all backends clear NaN adjoint components. Direct adjoints retain
+        their residual checks. Finite gradients do not certify sensitivity
+        accuracy. No Q-limit switching or OPF
         occurs. Voltage initialization always uses case settings, not previous
         voltages. Does not read files or mutate the model.
 

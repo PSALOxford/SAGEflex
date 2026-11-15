@@ -107,6 +107,13 @@ class NetworkBlock(Protocol):
         numerical state. Environments select those arguments explicitly.
         """
 
+    def to_device(self, device) -> "NetworkBlock":
+        """Bind a network replica's foreign solver resources to one device.
+
+        Run on the host before tracing. Pure-JAX models can return themselves;
+        JAX places their numerical constants with the compiled computation.
+        """
+
 
 def validate_network_power(
     power_flow_output: PowerFlowOutput, bounds: NetworkNumericBounds
