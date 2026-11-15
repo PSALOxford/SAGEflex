@@ -38,6 +38,20 @@ opaque handle ID is not a device transfer. Construction runs before tracing;
 `solve_pf` remains the same pure numerical interface. Single-device training
 with the default `None` does not call `to_device`.
 
+For GradMA/GradMAP, custom `step_arrays` overrides also accept the optional
+fifth argument `adjoint_diagnostic`; custom `step_env` and `network_step`
+overrides accept it as a keyword and forward it to the network. Normal calls
+omit this keyword when it is `None`. Gradient learners supply a zero float32
+scalar per environment, separate from actions and physical state.
+
+An implicit custom `solve_pf` forwards that scalar to `attach_implicit_vjp`'s
+optional `adjoint_diagnostic` argument. Its diagnostic cotangent reports any
+raw nonfinite adjoint component before clearing, not a physical derivative.
+A pure arithmetic or unrolled model may accept the argument without using it;
+its diagnostic cotangent is zero. This is an explicit gradient-diagnostics
+extension: existing custom overrides used with GradMA/GradMAP must update
+their signatures; there is no reflection or exception fallback.
+
 ## Built-in distribution experiment choices
 
 The built-in distribution environments keep case loading and the numerical

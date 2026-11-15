@@ -72,8 +72,8 @@ model starts from its no-load voltage and allows at most 200 fixed-point
 iterations, as in GradMA. Its status residual is the maximum of the pu
 voltage change and row-wise relative KCL residual, both with tolerance 1e-8.
 The implicit derivative uses the same fixed-point equation. Native adjoints
-use the fixed approximate policy described below. Sparse direct adjoints retain
-their residual checks.
+use the approximate policy described below. Sparse direct adjoints retain
+forward-convergence and finite-value checks, without a posterior residual gate.
 
 Use a sparse direct solver for this case. In bounded local probes at the
 reference load, native sparse-Y BiCGSTAB did not converge and native sparse-Y
@@ -304,8 +304,9 @@ guessing it.
 machine, start with `transmission_linear_solver="spineax_cudss"`.** The retained
 RTX PRO 5000 campaign measured a 6.00x--8.04x forward speed-up across case14,
 case30, case118, and case300 workloads. Valid gradient comparisons improved by
-7.39x--52.76x; at the measured case300 points, the native adjoint failed its
-residual check while the cuDSS adjoint remained finite. Use the portable native
+7.39x--52.76x; at the measured case300 points, the native adjoint failed the
+historical residual gate while the cuDSS adjoint remained finite. That gate
+is no longer used in the current implementation. Use the portable native
 solver on CPU, TPU, CUDA 12, or unsupported NVIDIA hardware, and check cuDSS
 factor memory at the intended parallel batch size. See
 {doc}`../reproducibility/power-flow-solvers` for the complete tables and
@@ -404,24 +405,74 @@ iteration count from that trace. Sparse-Y unrolled is rejected during
 construction. The fixed trace is numerical comparison evidence rather than a
 global guarantee about root sensitivity.
 
-All native GMRES and BiCGSTAB implicit adjoints use one fixed numerical rule:
-solve `(J.T + 1e-5 I) adjoint = cotangent` with relative tolerance `1e-2` and
-absolute tolerance zero. This applies to both distribution representations,
+All native GMRES and BiCGSTAB implicit adjoints solve
+`(J.T + alpha I) adjoint = cotangent`. The default relative tolerance is
+`1e-2`, the default `alpha` is `1e-5`, and absolute tolerance stays zero.
+This applies to both distribution representations,
 IEEE8500, and transmission Newton--Raphson. `J` is the Jacobian of that path's
 real-coordinate residual. Existing iteration limits and GMRES restarts remain
 unchanged. Native adjoints have no strict posterior residual acceptance test.
 These are approximate sensitivities for learning, not exact-root derivative
-guarantees. The regularization and tolerance are not configuration options.
+guarantees.
 
-Every implicit backend replaces NaN adjoint components with zero before
-parameter backpropagation and validity checks. Other finite components stay
-unchanged. Infinite components, non-finite roots or cotangents, and failed
-forward solves remain invalid. This rule is fixed; it has no configuration
-switch. Clearing components can remove part of a network's gradient, so a
-finite result does not prove sensitivity accuracy.
+Set the following construction-time options on `DistributionNetwork.create`,
+`TransmissionNetwork.create`, or the grid environment's `EnvironmentParameters`:
 
-cuDSS and CPU KLU keep their existing residual checks after component clearing.
-A cleaned adjoint that fails that check still produces non-finite cotangents.
+| Option | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `native_adjoint_tolerance` | float | `1e-2` | Dimensionless relative tolerance of the native backward linear solve. |
+| `native_adjoint_regularization` | float | `1e-5` | Diagonal term `alpha`, in the chosen residual Jacobian's scale; `0.0` disables it. |
+
+```python
+from sageflex.networks import DistributionNetwork
+
+network = DistributionNetwork.create(
+    native_adjoint_tolerance=1e-4,
+    native_adjoint_regularization=1e-6,
+)
+power_flow = network.solve_pf()
+```
+
+The same two keyword arguments work in both grid `EnvironmentParameters`
+classes. A `TransDistNetEnv` applies them to its transmission and distribution
+native adjoints. Independently constructed networks can use different settings.
+These options do not affect forward PF, direct solvers or unrolled derivatives.
+Changing them rebuilds the bound native backward computation; it does not
+change the number of observations, actions or environment states.
+
+Every implicit backend replaces NaN and positive/negative Inf adjoint
+components with zero before parameter backpropagation. Finite components stay
+unchanged. Non-finite roots or output cotangents and failed forward solves
+remain invalid. This rule is fixed; it has no configuration switch. Clearing
+components can remove part of a network's gradient, so a finite result does
+not prove sensitivity accuracy.
+
+Neither direct nor native adjoints use a posterior residual rejection gate.
+Finite cleaned adjoints are accepted when the forward solve converged and
+the root and output cotangent are finite. This does not certify derivative
+accuracy for an ill-conditioned system. CPU KLU's one complete-system residual
+correction remains part of the linear solve, not an acceptance threshold.
+
+`PowerFlowOutput.status` reports forward `converged`, `residual` and
+`iterations`; it is not a backward-solver report. GradMA/GradMAP report
+`invalid_environment_gradient_fraction`: the fraction of active environment
+rollouts with any raw NaN/Inf adjoint component before clearing. Multiple
+components, steps or feeder solves count once per rollout. The warning says
+components were cleared and gradients may be inaccurate, not that all learning
+was rejected. Final finite contributions remain usable.
+
+`rejected_environment_gradient_fraction` separately reports rollouts excluded
+from learning because forward solves failed or final action gradients were
+non-finite. Raw adjoint anomalies alone do not exclude a rollout. Neither
+metric distinguishes NaN from Inf or measures the fraction of bad components.
+
+The optional `adjoint_diagnostic` argument to network `solve_pf` is a zero
+float32 scalar. It does not enter physical equations or solver state. A
+first-order VJP returns a nonnegative diagnostic cotangent when an adjoint
+contains nonfinite components. The learner differentiates a separate `(B,)`
+probe, sums this signal across active steps and network levels, and uses `>0`
+for the per-rollout report. This cotangent is a diagnostic channel, not the
+physical derivative of an unused input or a higher-order sensitivity contract.
 Forward power-flow equations, forward linear solves, stopping rules, and
 unrolled differentiation stay unchanged. Direct distribution adjoints use
 the complete sparse system described above.
@@ -457,8 +508,8 @@ state. For transmission, state-carrying cuDSS was faster for every measured
 forward solve and every comparison with two valid gradients: case14 at B=300
 took 1.42 ms per forward solve versus 8.51 ms with native GMRES, while the
 largest case300 B=300 forward measurement took 9.01 ms versus 54.11 ms. The
-case300 native GMRES forward solve converged but its checked implicit adjoint
-was invalid, so no gradient speed-up is claimed there; cuDSS produced a finite
+case300 native GMRES forward solve converged but its implicit adjoint failed
+the historical residual gate, so no gradient speed-up is claimed there; cuDSS produced a finite
 adjoint for the measured points. These are conditional measurements, not
 universal solver guarantees; use the linked raw results for the factor-state
 protocol, exact batch memory cost, and complete timings.

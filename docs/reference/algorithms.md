@@ -293,8 +293,17 @@ composition. The learner accepts an environment row only when every active
 forward network solve reported by
 `step_arrays()` converged and every implicit
 action gradient is finite. Constraint names do not encode solver status.
-It reports rejected rows through `invalid_environment_gradient_fraction` and
-never turns a failed solve or adjoint into an apparently valid physics gradient.
+It reports rejected rows through `rejected_environment_gradient_fraction` and
+does not treat a failed forward solve as a usable physics gradient.
+
+`invalid_environment_gradient_fraction` separately counts rollouts with any
+raw NaN/Inf network-adjoint component before clearing. Those components become
+zero; other finite components remain available for learning. This metric is
+not the fraction of rejected rollouts. Its warning reports component clearing
+and possible gradient inaccuracy, even when every rollout was affected.
+Earlier versions used this same metric name for rejected rollouts. For those
+saved results, compare it with the current `rejected_environment_gradient_fraction`,
+not with the new pre-clearing anomaly rate.
 
 Fixed-shape rollouts include the terminal transition, then freeze the physical
 state and mask later contributions to the objective and metrics. Vectorized
