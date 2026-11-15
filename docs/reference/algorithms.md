@@ -238,6 +238,16 @@ experimental structure to the current SAGEflex data, artifact, and evaluation
 contracts. They do not by themselves reproduce the paper's dataset or
 published numbers.
 
+For the original implementation's continuous Gaussian/action-noise mode with
+quadratic output proximity, the GradMAP learning core is equivalent: one
+action-gradient evaluation, cached mean/noise gradients, repeated proximal
+updates and adaptive proximity weight. Subtracting the cached outputs in the
+surrogate changes its value by a constant, not its parameter gradient.
+Use `PRDL_GRADMAP` for the original primal-dual formulation; plain `GRADMAP`
+uses fixed penalties. Data, PRNG ordering, invalid-gradient filtering and loss
+logging differ. Optional branches in the original scripts are not all exposed
+here, and default configs are not an exact paper reproduction.
+
 ### Optional gradient checkpointing
 
 GradMA and GradMAP accept `checkpoint_environment_step=False`, also in their
