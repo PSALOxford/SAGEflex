@@ -11,6 +11,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.networks.linear_solvers import require_sparse_linear_solver
+from sageflex.networks.implicit import (
+    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+)
 from sageflex.networks.api import NetworkNumericPrecision, PowerFlowOutput, SolverStatus
 from sageflex.networks.transmission_nr_sparse import (
     TransmissionNRSparse,
@@ -101,6 +104,8 @@ class TransmissionNetwork:
         v_max: float = 1.06,
         line_mva_limit: float | None = None,
         transmission_linear_solver: str = "native_gmres",
+        native_adjoint_tolerance: float = DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+        native_adjoint_regularization: float = DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
         line_constraint: str = "mva",
         line_current_limits_A: tuple | None = None,
     ) -> "TransmissionNetwork":
@@ -130,6 +135,12 @@ class TransmissionNetwork:
         transmission_linear_solver : str, default 'native_gmres'
             ``native_gmres``, ``native_bicgstab``, CPU ``sparsax_klu``, or
             optional CUDA 13 ``spineax_cudss``. Used by Newton and its adjoint.
+        native_adjoint_tolerance : float, default 1e-2
+            Relative tolerance of the native implicit backward linear solve.
+            Does not change Newton stopping criteria or direct derivatives.
+        native_adjoint_regularization : float, default 1e-5
+            Diagonal term added to the native adjoint Jacobian transpose.
+            Zero disables it. Its scale follows the residual coordinates.
         line_constraint : {'mva', 'current'}, default 'mva'
             Environment constraint mode; does not enforce limits in the solve.
         line_current_limits_A : tuple, optional
@@ -266,6 +277,8 @@ class TransmissionNetwork:
             V_mag_init=case.v_mag_init,
             Theta_init=case.theta_init,
             linear_solver=transmission_linear_solver,
+            native_adjoint_tolerance=native_adjoint_tolerance,
+            native_adjoint_regularization=native_adjoint_regularization,
         )
         return cls(
             case_name=case_name,
@@ -490,6 +503,7 @@ class TransmissionNetwork:
         solver_state: object | None = None,
         max_iterations: int = 100,
         convergence_tolerance: float = 1.0e-5,
+        adjoint_diagnostic: chex.Array | None = None,
     ) -> PowerFlowOutput:
         """Solve balanced AC power flow with residual-controlled Newton iterations.
 
@@ -510,6 +524,9 @@ class TransmissionNetwork:
         convergence_tolerance : float, default 1e-5
             Static maximum absolute P/Q mismatch in pu. The loop stops when
             the mismatch meets this tolerance or reaches the iteration cap.
+        adjoint_diagnostic : float32 scalar, optional
+            Zero probe for first-order pre-clearing NaN/Inf adjoint reports.
+            Its diagnostic cotangent is not a physical sensitivity.
 
         Returns
         -------
@@ -525,9 +542,11 @@ class TransmissionNetwork:
         -----
         Automatically JIT-compiled, with float64/complex128 solver arithmetic.
         Supports ``vmap`` and implicit reverse-mode gradients through the
-        converged equations. Native adjoints use ``tol=1e-2`` and ``+1e-5 I``;
-        all backends clear NaN adjoint components. Direct adjoints retain
-        their residual checks. Finite gradients do not certify sensitivity
+        converged equations. Native adjoints default to ``tol=1e-2`` and
+        ``+1e-5 I``; construction-time native adjoint options override these.
+        All backends clear NaN/Inf adjoint components. An optional zero scalar
+        ``adjoint_diagnostic`` collects their pre-clearing anomaly flag as a
+        first-order diagnostic cotangent. Finite gradients do not certify sensitivity
         accuracy. No Q-limit switching or OPF
         occurs. Voltage initialization always uses case settings, not previous
         voltages. Does not read files or mutate the model.
@@ -550,6 +569,7 @@ class TransmissionNetwork:
                 solver_state,
                 max_iterations=max_iterations,
                 convergence_tolerance=convergence_tolerance,
+                adjoint_diagnostic=adjoint_diagnostic,
             )
         )
         line_flow_mva, line_current = self._branch_flows(voltage, angle)

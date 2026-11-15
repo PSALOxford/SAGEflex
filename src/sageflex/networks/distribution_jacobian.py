@@ -97,8 +97,7 @@ def make_distribution_adjoint(
             grouped_adjoint = jnp.stack((kcl_adjoint[:size], kcl_adjoint[size:]), axis=1)
             current_pullback = jnp.einsum('bij,bi->bj', current_blocks, grouped_adjoint)
             represented = right_hand_side + jnp.concatenate((current_pullback[:, 0], current_pullback[:, 1]))
-            # Preserve Inf evidence if the coordinate map produces NaNs.
-            return jnp.where(jnp.any(jnp.isinf(kcl_adjoint)), jnp.full_like(represented, jnp.inf), represented)
+            return represented
 
         kcl_adjoint = solve_rhs(cotangent)
         adjoint = represented_adjoint(kcl_adjoint, cotangent)

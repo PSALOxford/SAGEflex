@@ -157,7 +157,7 @@ class HEMS(GridEnv):
             dtype=jnp.float32,
         )
 
-    def network_step(self, state, meter_p_kW, meter_q_kVAr):
+    def network_step(self, state, meter_p_kW, meter_q_kVAr, *, adjoint_diagnostic=None):
         """Solve the network and update its state fields; do not advance time.
 
         Return the updated environment state, physical PowerFlowOutput, and float32
@@ -167,6 +167,7 @@ class HEMS(GridEnv):
             meter_p_kW,
             meter_q_kVAr,
             solver_state=state.network_state,
+            **({} if adjoint_diagnostic is None else {"adjoint_diagnostic": adjoint_diagnostic}),
         )
         power_flow_output = validate_network_power(power_flow_output, self.network_numeric_bounds)
 

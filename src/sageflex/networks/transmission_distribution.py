@@ -262,6 +262,7 @@ class TransmissionDistributionNetwork:
         solver_state: TransmissionDistributionState | None = None,
         fixed_demand_scale: chex.Array | None = None,
         transmission_demand_scale: chex.Array | None = None,
+        adjoint_diagnostic: chex.Array | None = None,
     ) -> PowerFlowOutput:
         """Solve all feeders, then propagate their active imports to transmission.
 
@@ -279,6 +280,9 @@ class TransmissionDistributionNetwork:
         transmission_demand_scale : float32 array, shape (N_transmission_fixed,), optional
             Dimensionless multipliers for remaining transmission loads, in
             ``transmission.fixed_demand_indices`` order. Defaults to ones.
+        adjoint_diagnostic : float32 scalar, optional
+            Zero first-order diagnostic probe shared by both network levels.
+            Its cotangent counts solves with nonfinite adjoint components.
 
         Returns
         -------
@@ -319,6 +323,7 @@ class TransmissionDistributionNetwork:
                     q_kVAr[self.meter_indices[index]],
                     solver_state=solver_state.distribution[index],
                     fixed_demand_scale=distribution_demand[self.demand_indices[index]],
+                    **({} if adjoint_diagnostic is None else {"adjoint_diagnostic": adjoint_diagnostic}),
                 )
                 continue
             stacked_networks = jax.tree.map(
@@ -332,7 +337,8 @@ class TransmissionDistributionNetwork:
 
             def solve_feeder(network, inner_guess, p, q, demand):
                 return network.solve_pf(
-                    p, q, solver_state=inner_guess, fixed_demand_scale=demand
+                    p, q, solver_state=inner_guess, fixed_demand_scale=demand,
+                    **({} if adjoint_diagnostic is None else {"adjoint_diagnostic": adjoint_diagnostic}),
                 )
 
             batched_steps = jax.vmap(solve_feeder)(
@@ -387,6 +393,7 @@ class TransmissionDistributionNetwork:
             solver_state=solver_state.transmission,
             max_iterations=self.transmission_max_iterations,
             convergence_tolerance=self.transmission_tolerance,
+            **({} if adjoint_diagnostic is None else {"adjoint_diagnostic": adjoint_diagnostic}),
         )
         transmission = transmission_result.measurements
         transmission_residual = transmission_result.status.residual

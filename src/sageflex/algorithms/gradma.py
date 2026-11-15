@@ -85,6 +85,7 @@ GRADMA_METRICS_TO_TRACK = MetricsToTrack(
         "surrogate_loss",
         "environment_gradient_norm",
         "invalid_environment_gradient_fraction",
+        "rejected_environment_gradient_fraction",
         "entropy",
         "policy_std_mean",
     )
@@ -339,6 +340,7 @@ class GradMALearner:
             "surrogate_loss",
             "environment_gradient_norm",
             "invalid_environment_gradient_fraction",
+            "rejected_environment_gradient_fraction",
             "entropy",
             "policy_std_mean",
             *(f"vio_{name}" for name in self.all_constraint_names),
@@ -576,6 +578,7 @@ class GradMALearner:
         reset_keys: jax.Array,
         step_keys: jax.Array,
         constraint_weights: jax.Array,
+        adjoint_diagnostic: jax.Array | None = None,
     ) -> tuple[jax.Array, EnvironmentRolloutMetrics]:
         """Replay fixed actions and return the constrained environment loss."""
         initial_episode_steps = slice_episode_step(episode_batch, 0)
@@ -597,12 +600,15 @@ class GradMALearner:
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, time_step, network_step_converged = self._step_environments(
+            step_arguments = (
                 environment_keys,
                 current_state,
                 env_actions,
                 next_episode_steps,
             )
+            if adjoint_diagnostic is not None:
+                step_arguments += (adjoint_diagnostic * current_active.astype(jnp.float32),)
+            candidate_state, time_step, network_step_converged = self._step_environments(*step_arguments)
             next_state = select_environment_rows(
                 current_active,
                 candidate_state,
@@ -776,8 +782,9 @@ class GradMALearner:
             self.constraint_schedule,
             learner_state.constraint_multipliers,
         )
-        (environment_loss, rollout_metrics), action_gradients = jax.value_and_grad(
+        (environment_loss, rollout_metrics), (action_gradients, adjoint_anomalies) = jax.value_and_grad(
             self._environment_objective,
+            argnums=(0, 5),
             has_aux=True,
         )(
             trajectory.raw_actions,
@@ -785,12 +792,13 @@ class GradMALearner:
             reset_keys,
             step_keys,
             constraint_weights,
+            jnp.zeros((self.config.num_parallel_envs,), dtype=jnp.float32),
         )
         del environment_loss
         (
             action_gradients,
             valid_environment,
-            invalid_gradient_fraction,
+            rejected_gradient_fraction,
         ) = self._clean_environment_gradients(
             action_gradients,
             rollout_metrics.all_network_steps_converged,
@@ -839,7 +847,8 @@ class GradMALearner:
                 jnp.sum(mean_violations),
                 surrogate_loss,
                 environment_gradient_norm,
-                invalid_gradient_fraction,
+                jnp.mean(adjoint_anomalies > 0),
+                rejected_gradient_fraction,
                 entropy,
                 policy_std,
             )

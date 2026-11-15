@@ -11,6 +11,47 @@ from sageflex.networks.distribution import DistributionNetwork
 from envs.test_distnet_env import _episode_step, _provider_for
 
 
+@pytest.mark.parametrize("representation", ("explicit_zbus", "implicit_zbus", "transmission"))
+def test_native_adjoint_hyperparameters_change_gradient_not_forward(representation):
+    """Protect public factory wiring and leave the physical solve unchanged."""
+    from sageflex.networks import TransmissionNetwork
+
+    settings = dict(native_adjoint_tolerance=1e-6, native_adjoint_regularization=.1)
+    defaults = dict(native_adjoint_tolerance=1e-2, native_adjoint_regularization=1e-5)
+    if representation == "transmission":
+        make_network = lambda **options: TransmissionNetwork.create(**options)
+        baseline = make_network()
+        powers = baseline.specified_power()
+        solve = lambda network, scale: network.solve_pf(powers[0]*scale, powers[1]*scale)
+    else:
+        make_network = lambda **options: DistributionNetwork.create(
+            network_name="ieee13", num_meters=1, seed=42,
+            distribution_power_flow=representation,
+            distribution_linear_solver="native_gmres", **options,
+        )
+        baseline = make_network()
+        solve = lambda network, scale: network.solve_pf(jnp.asarray([scale]), jnp.asarray([.2*scale]))
+
+    explicit_defaults, changed = make_network(**defaults), make_network(**settings)
+    def objective(network, scale):
+        return solve(network, scale).substation_p_kW / 1000.
+
+    value_and_grad = jax.jit(jax.value_and_grad(objective, argnums=1))
+    scale = jnp.float64(1.)
+    reference_value, reference_gradient = value_and_grad(baseline, scale)
+    default_value, default_gradient = value_and_grad(explicit_defaults, scale)
+    changed_value, changed_gradient = value_and_grad(changed, scale)
+    assert all(bool(solve(network, scale).status.converged) for network in (baseline, changed))
+    np.testing.assert_allclose(default_value, reference_value, rtol=1e-6)
+    # Independent native solves are approximate; scalar-system tests check
+    # the exact default formula without requiring cross-compile reproducibility.
+    assert all(np.isfinite(gradient) for gradient in (
+        reference_gradient, default_gradient, changed_gradient,
+    ))
+    np.testing.assert_allclose(changed_value, reference_value, rtol=1e-6)
+    assert np.isfinite(changed_gradient) and not np.isclose(changed_gradient, reference_gradient, rtol=1e-3, atol=1e-9)
+
+
 @pytest.mark.parametrize("network_name", ("ieee13", "4Bus-DY-Bal", "ieee8500"))
 def test_complete_direct_adjoint_matches_independent_pq_and_eager(network_name):
     """Protect reactive-power signs, delta coupling and compact power units."""

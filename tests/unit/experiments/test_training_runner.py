@@ -651,10 +651,11 @@ def test_invalid_gradient_warning_is_once_and_keeps_all_metrics(
 
     run_training(config)
 
-    output = capsys.readouterr().out
-    assert output.count("WARNING: Skipped environment-gradient rollout rows") == 1
-    assert "SpineAX/cuDSS" in output
-    assert "does not guarantee" in output
+    output = capsys.readouterr()
+    assert output.err.count("Non-finite network adjoint components were replaced with zero") == 1
+    assert "environment gradients may be inaccurate" in output.err
+    assert "GRADIENTS REJECTED" not in output.err
+    assert "Skipped environment-gradient" not in output.out
     records = read_metrics(bundle.path / "metrics.jsonl")
     assert [record.step for record in records] == [1, 2, 3]
     assert [
@@ -683,7 +684,7 @@ def test_all_rejected_gradients_escalate_without_stopping_training(
 
     warning_learner = replace(
         learner,
-        metric_names=("invalid_environment_gradient_fraction",),
+        metric_names=("rejected_environment_gradient_fraction",),
         update=update,
     )
     bundle, config = _run_with_recording_shell(
@@ -712,5 +713,5 @@ def test_all_rejected_gradients_escalate_without_stopping_training(
     records = read_metrics(bundle.path / "metrics.jsonl")
     assert [record.step for record in records] == [1, 2, 3]
     assert [
-        record.metrics["invalid_environment_gradient_fraction"] for record in records
+        record.metrics["rejected_environment_gradient_fraction"] for record in records
     ] == pytest.approx([0.1 if starts_with_partial else 1.0, 1.0, 1.0])

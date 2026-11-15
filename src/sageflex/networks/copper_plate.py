@@ -102,6 +102,7 @@ class CopperPlateNetwork:
         q_kVAr: chex.Array,
         *,
         solver_state: tuple | None = None,
+        adjoint_diagnostic: chex.Array | None = None,
     ) -> PowerFlowOutput:
         """Aggregate float32 ``(A,)`` meter injections without padding."""
 

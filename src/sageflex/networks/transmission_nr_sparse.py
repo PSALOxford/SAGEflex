@@ -15,15 +15,16 @@ import scipy.sparse as sp
 from jax.custom_batching import custom_vmap
 from jax.experimental import sparse as jsparse
 
-from sageflex.networks.implicit import attach_implicit_vjp, solve_krylov_adjoint
+from sageflex.networks.implicit import (
+    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    attach_implicit_vjp, solve_krylov_adjoint,
+)
 from sageflex.networks.linear_solvers import (
     copy_cudss_factor_to_device, load_spineax_cudss, load_sparsax,
 )
 from .precision import POWER_FLOW_REAL_DTYPE, require_power_flow_x64
 
 _SPARSE_DOT_DIMS = (((1,), (0,)), ((), ()))
-_ADJOINT_ABSOLUTE_TOLERANCE = 1.0e-12
-_ADJOINT_RESIDUAL_TOLERANCE = 1.0e-9
 _ADJOINT_MAX_ITERATIONS = 200
 _ADJOINT_RESTART = 30
 
@@ -97,11 +98,14 @@ def _attach_implicit_transmission_gradient(
     forward_is_converged,
     linear_solver,
     solver_context=(),
+    *,
+    adjoint_diagnostic=None,
+    native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
 ):
     """Keep a solved state while differentiating its power-flow equation."""
     if callable(linear_solver):
         transpose_solve = linear_solver
-        residual_tolerance = _ADJOINT_RESIDUAL_TOLERANCE
     else:
         native_solve = {
             "native_gmres": partial(
@@ -114,8 +118,11 @@ def _attach_implicit_transmission_gradient(
                 maxiter=_ADJOINT_MAX_ITERATIONS,
             ),
         }[linear_solver]
-        transpose_solve = partial(solve_krylov_adjoint, native_solve)
-        residual_tolerance = None
+        transpose_solve = partial(
+            solve_krylov_adjoint, native_solve,
+            relative_tolerance=native_adjoint_tolerance,
+            regularization=native_adjoint_regularization,
+        )
     return attach_implicit_vjp(
         _transmission_residual,
         transpose_solve,
@@ -131,8 +138,7 @@ def _attach_implicit_transmission_gradient(
         ),
         solver_context,
         forward_is_converged,
-        residual_tolerance,
-        _ADJOINT_ABSOLUTE_TOLERANCE,
+        adjoint_diagnostic,
     )
 
 
@@ -330,11 +336,15 @@ class TransmissionNRSparse:
         V_mag_init=None,
         Theta_init=None,
         linear_solver="native_gmres",
+        native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+        native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     ):
         require_power_flow_x64()
         self.n_buses = int(Ybus.shape[0])
         self.real_dtype = POWER_FLOW_REAL_DTYPE
         self.linear_solver = linear_solver
+        self.native_adjoint_tolerance = native_adjoint_tolerance
+        self.native_adjoint_regularization = native_adjoint_regularization
 
         self.newton_damping = float(os.getenv("PF_NR_DAMPING", "1.0"))
         self.gmres_tol = float(os.getenv("PF_NR_GMRES_TOL", "1e-8"))
@@ -569,6 +579,7 @@ class TransmissionNRSparse:
                 max_iterations,
                 damping,
                 convergence_tolerance,
+                adjoint_diagnostic=None,
             ):
                 return self._single_solve_direct_impl(
                     p_inj,
@@ -588,6 +599,7 @@ class TransmissionNRSparse:
                 max_iterations,
                 damping,
                 convergence_tolerance,
+                adjoint_diagnostic=None,
             ):
                 return self._single_solve_direct_impl(
                     p_inj,
@@ -609,6 +621,7 @@ class TransmissionNRSparse:
                 max_iterations,
                 damping,
                 convergence_tolerance,
+                adjoint_diagnostic,
             ):
                 (
                     p_is_batched,
@@ -617,6 +630,7 @@ class TransmissionNRSparse:
                     max_iterations_is_batched,
                     damping_is_batched,
                     tolerance_is_batched,
+                    diagnostic_is_batched,
                 ) = input_batching
                 if (
                     max_iterations_is_batched
@@ -637,6 +651,9 @@ class TransmissionNRSparse:
                         q_inj,
                         (axis_size,) + q_inj.shape,
                     )
+                if adjoint_diagnostic is not None and not diagnostic_is_batched:
+                    adjoint_diagnostic = jnp.broadcast_to(adjoint_diagnostic,
+                        (axis_size,) + adjoint_diagnostic.shape)
                 solver_state = jax.tree.map(
                     lambda leaf, is_batched: (
                         leaf
@@ -655,6 +672,7 @@ class TransmissionNRSparse:
                     max_iterations,
                     damping,
                     convergence_tolerance,
+                    adjoint_diagnostic,
                 )
                 output_batching = (
                     True,
@@ -679,6 +697,7 @@ class TransmissionNRSparse:
                 max_iterations,
                 damping,
                 convergence_tolerance,
+                adjoint_diagnostic,
             ):
                 solve_outputs = direct_solve_for_gradient(
                     p_inj,
@@ -687,6 +706,7 @@ class TransmissionNRSparse:
                     max_iterations,
                     damping,
                     convergence_tolerance,
+                    adjoint_diagnostic,
                 )
                 root, residual, _, next_state = solve_outputs
                 forward_is_converged = jnp.isfinite(residual) & (
@@ -698,6 +718,7 @@ class TransmissionNRSparse:
                     q_inj,
                     forward_is_converged,
                     next_state[1],
+                    adjoint_diagnostic,
                 )
                 return solve_outputs, saved
 
@@ -708,10 +729,11 @@ class TransmissionNRSparse:
                     q_inj,
                     forward_is_converged,
                     adjoint_factor,
+                    adjoint_diagnostic,
                 ) = saved
                 root_cotangent, _, _, _ = output_cotangents
 
-                def root_from_injections(active_power, reactive_power):
+                def root_from_injections(active_power, reactive_power, diagnostic):
                     return _attach_implicit_transmission_gradient(
                         root,
                         active_power,
@@ -725,15 +747,17 @@ class TransmissionNRSparse:
                         forward_is_converged,
                         self._direct_transpose_solve,
                         adjoint_factor,
+                        adjoint_diagnostic=diagnostic,
                     )
 
                 _, injection_pullback = jax.vjp(
                     root_from_injections,
                     p_inj,
                     q_inj,
+                    adjoint_diagnostic,
                 )
-                p_cotangent, q_cotangent = injection_pullback(root_cotangent)
-                return p_cotangent, q_cotangent, None, None, None, None
+                p_cotangent, q_cotangent, diagnostic = injection_pullback(root_cotangent)
+                return p_cotangent, q_cotangent, None, None, None, None, diagnostic
 
             direct_solve.defvjp(
                 direct_solve_forward,
@@ -1029,6 +1053,7 @@ class TransmissionNRSparse:
         max_iterations,
         damping,
         convergence_tolerance,
+        adjoint_diagnostic=None,
     ):
         forward_p_injection = jax.lax.stop_gradient(p_inj)
         forward_q_injection = jax.lax.stop_gradient(q_inj)
@@ -1118,6 +1143,9 @@ class TransmissionNRSparse:
             if self.linear_solver == "sparsax_klu"
             else self.linear_solver,
             forward_is_converged if self.linear_solver == "sparsax_klu" else (),
+            native_adjoint_tolerance=self.native_adjoint_tolerance,
+            native_adjoint_regularization=self.native_adjoint_regularization,
+            adjoint_diagnostic=adjoint_diagnostic,
         )
         return x_free, final_residual, iterations
 
@@ -1167,6 +1195,7 @@ class TransmissionNRSparse:
         max_iterations=100,
         damping=None,
         convergence_tolerance=1.0e-5,
+        adjoint_diagnostic=None,
     ):
         """Solve one case to tolerance and return its persistent solver state."""
         if damping is None:
@@ -1186,6 +1215,7 @@ class TransmissionNRSparse:
                 int(max_iterations),
                 float(damping),
                 float(convergence_tolerance),
+                adjoint_diagnostic,
             )
             if device_id != 0:
                 solver_state = tuple(replace(factor, device_id=0) for factor in solver_state)
@@ -1196,6 +1226,7 @@ class TransmissionNRSparse:
                 int(max_iterations),
                 float(damping),
                 float(convergence_tolerance),
+                adjoint_diagnostic,
             )
             solver_state = ()
         voltage, angle = self._reconstruct_states(x_free)

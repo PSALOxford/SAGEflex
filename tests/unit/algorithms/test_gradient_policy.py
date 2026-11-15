@@ -98,6 +98,47 @@ def _agent_configs() -> list[dict]:
     ]
 
 
+@pytest.mark.parametrize("definition,config_class", ((GRADMA, GradMAConfig), (GRADMAP, GradMAPConfig)))
+def test_bad_adjoint_components_are_reported_without_rejecting_finite_learning(definition, config_class):
+    """One infinite adjoint component must not suppress the finite component."""
+    from sageflex.networks.implicit import attach_implicit_vjp
+
+    def residual(root, powers, context):
+        return root - powers
+
+    def partial_adjoint(apply, cotangent, root, powers, context, solver_context):
+        return cotangent.at[1].set(jnp.inf)
+
+    class PartialAdjointHEMS(HEMS):
+        def network_step(self, state, p, q, *, adjoint_diagnostic=None):
+            state, flow, voltage = super().network_step(state, p, q)
+            imports = attach_implicit_vjp(residual, partial_adjoint,
+                p, p, (), (), True, adjoint_diagnostic)
+            return state, flow.replace(substation_p_kW=imports.sum()), voltage
+
+        def rewards(self, previous, actions, devices, agents, flow, next_state, costs, constraints):
+            return super().rewards(previous, actions, devices, agents, flow, next_state,
+                costs, constraints) - .01 * flow.substation_p_kW
+
+    agents = _agent_configs()
+    provider = _provider_for(agents, episode_length=2, num_parallel_envs=2, network_requirements=())
+    env = PartialAdjointHEMS(agent_configs=agents, hours=2, dt=1., episode_provider=provider)
+    config = config_class(algorithm=definition, environment=PartialAdjointHEMS,
+        hidden_dims=(8,), hours=2, dt=1., num_parallel_envs=2,
+        steps_per_environment_per_update=2, training_updates=1, agent_configs=agents,
+        **({"proximal_updates": 2} if definition is GRADMAP else {}))
+    learner = definition.build_learner(config, env)
+    initial = learner.initialize(jax.random.PRNGKey(7))
+    updated, metrics = learner.update(initial, next(provider))
+    named = dict(zip(learner.metric_names, np.asarray(metrics.metric_values), strict=True))
+    assert named['invalid_environment_gradient_fraction'] == 1.
+    assert named['rejected_environment_gradient_fraction'] == 0.
+    assert named['environment_gradient_norm'] > 0.
+    assert all(np.all(np.isfinite(a)) for a in jax.tree.leaves(updated.params))
+    assert any(np.any(a != b) for a,b in zip(jax.tree.leaves(initial.params), jax.tree.leaves(updated.params)))
+    provider.close()
+
+
 @pytest.mark.parametrize(
     ("algorithm_definition", "config_factory"),
     (
@@ -258,7 +299,7 @@ def test_gradient_policy_excludes_forward_power_flow_failures(
     )
 
     assert "vio_network_failure" not in metrics_by_name
-    assert metrics_by_name["invalid_environment_gradient_fraction"] == 1.0
+    assert metrics_by_name["rejected_environment_gradient_fraction"] == 1.0
     assert metrics_by_name["environment_gradient_norm"] == 0.0
     assert metrics_by_name["policy_std_mean"] == pytest.approx(
         np.exp(config.initial_log_std)

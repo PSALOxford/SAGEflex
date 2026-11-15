@@ -39,8 +39,6 @@ def test_implicit_vjp_matches_scalar_root_derivative_and_rejects_failure():
             (),
             (),
             forward_is_converged,
-            1.0e-10,
-            1.0e-12,
         )[0]
 
     parameter = jnp.asarray(4.0)
@@ -77,7 +75,7 @@ def test_implicit_vjp_preserves_zero_cotangents_for_integer_and_boolean_paramete
     def implicit_loss(parameters):
         root = jax.lax.stop_gradient(reference_root(parameters))
         return jnp.sum(attach_implicit_vjp(
-            residual, transpose_solve, root, parameters, (), (), True, 1e-5, 1e-6,
+            residual, transpose_solve, root, parameters, (), (), True,
         ))
 
     parameters = {
@@ -103,42 +101,40 @@ def test_implicit_vjp_preserves_zero_cotangents_for_integer_and_boolean_paramete
 
 
 def test_approximate_adjoint_accepts_finite_solve_but_not_failed_forward():
-    """An explicit approximate policy must not hide a failed physical solve."""
+    """Do not reject a finite adjoint, but keep failed physical solves visible."""
     def residual(root, parameter, context):
         return 2.0 * root - parameter
 
     def approximate_solve(apply, cotangent, root, parameter, context, solver_context):
         return 0.45 * cotangent
 
-    def loss(parameter, is_converged, tolerance):
+    def loss(parameter, is_converged):
         root = jax.lax.stop_gradient(parameter / 2.0)
         return jnp.sum(attach_implicit_vjp(
             residual, approximate_solve, root, parameter, (), (),
-            is_converged, tolerance, 1e-12,
+            is_converged,
         ))
 
     parameter = jnp.asarray([4.0, 8.0], dtype=jnp.float32)
-    approximate = jax.jit(jax.grad(lambda p: loss(p, True, None)))(parameter)
-    strict = jax.grad(lambda p: loss(p, True, 1e-9))(parameter)
-    failed = jax.jit(jax.grad(lambda p: loss(p, False, None)))(parameter)
+    approximate = jax.jit(jax.grad(lambda p: loss(p, True)))(parameter)
+    failed = jax.jit(jax.grad(lambda p: loss(p, False)))(parameter)
     np.testing.assert_allclose(approximate, 0.45, rtol=1e-6)
-    assert bool(jnp.isnan(strict).all())
     assert bool(jnp.isnan(failed).all())
 
 
 def test_nan_adjoint_components_clear_without_bypassing_validity_checks():
-    """Clear only NaNs; preserve Inf, forward failure and direct residual checks."""
+    """Clear nonfinite adjoints; preserve nonfinite inputs and forward failure."""
     def residual(root, parameter, context):
         return root - parameter
 
-    def loss(parameter, raw_adjoint, cotangent, is_converged, tolerance):
+    def loss(parameter, raw_adjoint, cotangent, is_converged):
         def transpose_solve(apply, cotangent, root, parameter, context, solver_context):
             return raw_adjoint
 
         root = jax.lax.stop_gradient(parameter)
         solved = attach_implicit_vjp(
             residual, transpose_solve, root, parameter, (), (),
-            is_converged, tolerance, 1e-12,
+            is_converged,
         )
         return jnp.vdot(cotangent, solved)
 
@@ -146,29 +142,56 @@ def test_nan_adjoint_components_clear_without_bypassing_validity_checks():
     raw_adjoint = jnp.asarray([jnp.nan, 2.], dtype=jnp.float32)
     gradient = jax.jit(jax.grad(loss))
     np.testing.assert_array_equal(
-        gradient(parameter, raw_adjoint, jnp.asarray([1., 2.]), True, None),
-        np.asarray([0., 2.]),
-    )
-    # The cleared component also passes a direct check when its true RHS is zero.
-    np.testing.assert_array_equal(
-        gradient(parameter, raw_adjoint, jnp.asarray([0., 2.]), True, 1e-9),
+        gradient(parameter, raw_adjoint, jnp.asarray([1., 2.]), True),
         np.asarray([0., 2.]),
     )
     assert bool(jnp.isnan(gradient(
-        parameter, raw_adjoint, jnp.asarray([1., 2.]), True, 1e-9,
+        parameter, raw_adjoint, jnp.asarray([0., 2.]), False,
     )).all())
-    assert bool(jnp.isnan(gradient(
-        parameter, raw_adjoint, jnp.asarray([0., 2.]), False, None,
-    )).all())
-    assert bool(jnp.isnan(gradient(
+    np.testing.assert_array_equal(gradient(
         parameter, jnp.asarray([jnp.inf, 2.], dtype=parameter.dtype),
-        jnp.asarray([1., 2.]), True, None,
+        jnp.asarray([1., 2.]), True,
+    ), np.asarray([0., 2.]))
+    assert bool(jnp.isnan(gradient(
+        jnp.asarray([jnp.nan, 4.], dtype=parameter.dtype),
+        jnp.ones_like(parameter), jnp.ones_like(parameter), True,
     )).all())
+    assert bool(jnp.isnan(gradient(
+        parameter, jnp.ones_like(parameter),
+        jnp.asarray([jnp.inf, 2.], dtype=parameter.dtype), True,
+    )).all())
+
+
+def test_adjoint_diagnostic_counts_active_rollouts_before_nonfinite_clearing():
+    """Keep finite components and report each affected active row once."""
+    def residual(root, parameter, context):
+        return root - parameter
+
+    def loss(parameter, diagnostic, raw_adjoint, active):
+        def solve(apply, cotangent, root, parameter, context, solver_context):
+            return context
+        def step(total, unused):
+            root = attach_implicit_vjp(residual, solve, parameter, parameter,
+                raw_adjoint, (), True, diagnostic * active)
+            return total + root.sum(), None
+        return jax.lax.scan(jax.checkpoint(step), jnp.float32(0), None, length=2)[0]
+
+    parameters = jnp.ones((3, 4), dtype=jnp.float32)
+    raw = jnp.asarray([[1., 2., 3., 4.], [1., jnp.nan, jnp.inf, -jnp.inf],
+        [jnp.nan, jnp.inf, -jnp.inf, 4.]], dtype=jnp.float32)
+    differentiate = jax.jit(jax.vmap(jax.grad(loss, argnums=(0, 1))))
+    gradients, anomalies = differentiate(parameters, jnp.zeros(3, jnp.float32), raw,
+        jnp.asarray([1., 1., 0.], dtype=jnp.float32))
+    np.testing.assert_array_equal(gradients, [[2., 4., 6., 8.], [2., 0., 0., 0.], [0., 0., 0., 8.]])
+    np.testing.assert_array_equal(anomalies, [0., 2., 0.])
+    np.testing.assert_allclose(jnp.mean(anomalies > 0), 1/3)
 
 
 @pytest.mark.parametrize("linear_solve", (gmres, bicgstab))
-def test_native_implicit_gradient_uses_regularized_adjoint(linear_solve):
-    """Both native backends solve the fixed damped system through the public VJP."""
+@pytest.mark.parametrize("options,regularization", (({}, 1e-5),
+    ({"relative_tolerance": 1e-6, "regularization": 2e-3}, 2e-3)))
+def test_native_implicit_gradient_uses_regularized_adjoint(linear_solve, options, regularization):
+    """Both native backends preserve defaults and honor explicit damping."""
     coefficient = 1e-4
 
     def residual(root, parameter, context):
@@ -176,14 +199,38 @@ def test_native_implicit_gradient_uses_regularized_adjoint(linear_solve):
 
     transpose_solve = partial(
         solve_krylov_adjoint, partial(linear_solve, maxiter=100),
+        **options,
     )
 
     def loss(parameter):
         root = jax.lax.stop_gradient(parameter / coefficient)
         return jnp.sum(attach_implicit_vjp(
-            residual, transpose_solve, root, parameter, (), (), True, None, 0.,
+            residual, transpose_solve, root, parameter, (), (), True,
         ))
 
     parameter = jnp.asarray([1., 2.], dtype=jnp.float32)
     gradient = jax.jit(jax.grad(loss))(parameter)
-    np.testing.assert_allclose(gradient, 1. / (coefficient + 1e-5), rtol=1e-5)
+    np.testing.assert_allclose(gradient, 1. / (coefficient + regularization), rtol=1e-5)
+
+
+@pytest.mark.parametrize("linear_solve", (gmres, bicgstab))
+def test_native_adjoint_tolerance_controls_linear_residual(linear_solve):
+    """Tightening tolerance must reach the native solver, not just metadata."""
+    diagonal = jnp.asarray([1., 4., 10.], dtype=jnp.float32)
+
+    def residual(root, parameter, context):
+        return diagonal * root - parameter
+
+    def loss(parameter, tolerance):
+        solve = partial(solve_krylov_adjoint, partial(linear_solve, maxiter=100),
+            relative_tolerance=tolerance, regularization=0.)
+        root = jax.lax.stop_gradient(parameter / diagonal)
+        return jnp.sum(attach_implicit_vjp(
+            residual, solve, root, parameter, (), (), True,
+        ))
+
+    parameter = jnp.ones(3, dtype=jnp.float32)
+    loose = jax.jit(jax.grad(lambda p: loss(p, .5)))(parameter)
+    tight = jax.jit(jax.grad(lambda p: loss(p, 1e-7)))(parameter)
+    assert jnp.linalg.norm(diagonal * tight - 1.) < jnp.linalg.norm(diagonal * loose - 1.)
+    np.testing.assert_allclose(tight, 1. / diagonal, rtol=1e-5)

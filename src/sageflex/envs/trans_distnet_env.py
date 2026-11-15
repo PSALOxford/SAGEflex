@@ -28,6 +28,9 @@ from sageflex.env_tools.feeder import (
     voltage_constraint_scale,
 )
 from sageflex.networks.api import validate_network_power
+from sageflex.networks.implicit import (
+    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+)
 from .grid_env import GridEnv, State
 from sageflex.env_tools.telemetry import (
     TelemetryField,
@@ -76,6 +79,13 @@ class EnvironmentParameters:
     transmission_linear_solver: str = struct.field(
         pytree_node=False,
         default="native_gmres",
+    )
+    # Static native-backward settings shared by both network levels.
+    native_adjoint_tolerance: float = struct.field(
+        pytree_node=False, default=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    )
+    native_adjoint_regularization: float = struct.field(
+        pytree_node=False, default=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     )
 
 
@@ -292,6 +302,8 @@ class TransDistNetEnv(GridEnv):
                 transmission_linear_solver=(
                     environment_parameters.transmission_linear_solver
                 ),
+                native_adjoint_tolerance=environment_parameters.native_adjoint_tolerance,
+                native_adjoint_regularization=environment_parameters.native_adjoint_regularization,
                 distribution_feeders=self.distribution_feeders,
                 agent_names=tuple(self.agents),
                 transmission_line_constraint=environment_parameters.transmission_line_constraint,
@@ -328,7 +340,7 @@ class TransDistNetEnv(GridEnv):
         )
 
     # Measurements -> RL signals ------------------------------------------
-    def network_step(self, state, meter_p_kW, meter_q_kVAr):
+    def network_step(self, state, meter_p_kW, meter_q_kVAr, *, adjoint_diagnostic=None):
         """Solve the network and update its state fields; do not advance time.
 
         Return the updated environment state, physical PowerFlowOutput, and float32
@@ -339,6 +351,7 @@ class TransDistNetEnv(GridEnv):
             meter_q_kVAr,
             solver_state=state.network_state,
             fixed_demand_scale=state.profile_values["distribution_demand"]["demand"],
+            **({} if adjoint_diagnostic is None else {"adjoint_diagnostic": adjoint_diagnostic}),
             transmission_demand_scale=(
                 state.profile_values["transmission_demand"]["demand"]
                 if self.network.transmission.fixed_demand_indices.shape[0]

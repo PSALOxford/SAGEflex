@@ -9,7 +9,10 @@ import jax.numpy as jnp
 from jax.scipy.sparse.linalg import bicgstab, gmres
 import scipy.sparse as scipy_sparse
 
-from sageflex.networks.implicit import attach_implicit_vjp, solve_krylov_adjoint
+from sageflex.networks.implicit import (
+    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    attach_implicit_vjp, solve_krylov_adjoint,
+)
 from sageflex.networks.distribution_jacobian import make_distribution_adjoint
 from sageflex.networks.linear_solvers import (
     bind_cudss_factor_cache,
@@ -28,9 +31,7 @@ except ImportError:
     AndersonAcceleration = None
 
 
-_IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE = 1.0e-12
 _IMPLICIT_ADJOINT_MAX_ITERATIONS = 500
-_IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE = 1.0e-9
 _SPARSE_Y_RELATIVE_TOLERANCE = 1.0e-10
 _SPARSE_Y_ABSOLUTE_TOLERANCE = 1.0e-12
 _SPARSE_Y_MAX_ITERATIONS = 500
@@ -117,11 +118,17 @@ def _attach_implicit_vjp(
     S_PQ_del,
     is_forward_converged,
     linear_solver,
+    *,
+    adjoint_diagnostic=None,
+    native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
 ):
     """Attach the regularized approximate adjoint used by native explicit Z-bus."""
     transpose_solve = partial(
         solve_krylov_adjoint,
         partial(gmres if linear_solver == "native_gmres" else bicgstab, maxiter=100),
+        relative_tolerance=native_adjoint_tolerance,
+        regularization=native_adjoint_regularization,
     )
     return attach_implicit_vjp(
         _explicit_zbus_residual,
@@ -131,8 +138,7 @@ def _attach_implicit_vjp(
         (Z, v0),
         (),
         is_forward_converged,
-        None,
-        _IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
+        adjoint_diagnostic,
     )
 
 
@@ -375,6 +381,10 @@ def _zbus_pf_imp_core(
     # Dynamic Inputs (Arguments at runtime)
     S_PQ_wye,
     S_PQ_del,
+    *,
+    native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
+    adjoint_diagnostic=None,
 ):
     """
     Solve Z-bus power flow and attach its implicit derivative.
@@ -426,6 +436,9 @@ def _zbus_pf_imp_core(
         S_PQ_del,
         is_forward_converged,
         linear_solver,
+        adjoint_diagnostic=adjoint_diagnostic,
+        native_adjoint_tolerance=native_adjoint_tolerance,
+        native_adjoint_regularization=native_adjoint_regularization,
     )
     v_ns_imp = _real_to_complex_primal(v_ns_imp_real)
 
@@ -581,8 +594,8 @@ def _implicit_y_vjp_core(
     S_PQ_wye,
     S_PQ_del,
     *,
-    adjoint_residual_tolerance,
     adjoint_factor_cache,
+    adjoint_diagnostic=None,
 ):
     """Sparse-Y forward solve with the selected backend's implicit VJP."""
     detached_wye = jax.lax.stop_gradient(S_PQ_wye)
@@ -631,8 +644,7 @@ def _implicit_y_vjp_core(
         (y_sparse, slack_current),
         (forward_is_converged, adjoint_factor_cache),
         forward_is_converged,
-        adjoint_residual_tolerance,
-        _IMPLICIT_ADJOINT_ABSOLUTE_TOLERANCE,
+        adjoint_diagnostic,
     )
     outputs = _finalize_pf_outputs(
         _real_to_complex_primal(voltage_real),
@@ -679,6 +691,8 @@ class Network_3ph_jax(Network_3ph):
         network_name='ieee13',
         power_flow='explicit_zbus',
         linear_solver='native_bicgstab',
+        native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+        native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     ):
         require_power_flow_x64()
         # Default construction
@@ -691,6 +705,8 @@ class Network_3ph_jax(Network_3ph):
         self.diff_method = "implicit"
         self.power_flow = power_flow
         self.linear_solver = linear_solver
+        self.native_adjoint_tolerance = native_adjoint_tolerance
+        self.native_adjoint_regularization = native_adjoint_regularization
 
         # The legacy file loaders reuse these empty table schemas.
         self.setup_network_ieee13()
@@ -839,6 +855,8 @@ class Network_3ph_jax(Network_3ph):
                         gmres if self.linear_solver == "native_gmres" else bicgstab,
                         maxiter=_IMPLICIT_ADJOINT_MAX_ITERATIONS,
                     ),
+                    relative_tolerance=self.native_adjoint_tolerance,
+                    regularization=self.native_adjoint_regularization,
                 )
             if self.linear_solver in ("spineax_cudss", "sparsax_klu"):
                 admittance = scipy_sparse.csr_matrix((
@@ -888,11 +906,6 @@ class Network_3ph_jax(Network_3ph):
                     self.tol_v,
                     self.tol_i,
                     adjoint_factor_cache=adjoint_factor_cache,
-                    adjoint_residual_tolerance=(
-                        _IMPLICIT_ADJOINT_RESIDUAL_TOLERANCE
-                        if self.linear_solver in ("spineax_cudss", "sparsax_klu")
-                        else None
-                    ),
                 )
             )
             self.fast_pf_anderson = None
@@ -931,6 +944,8 @@ class Network_3ph_jax(Network_3ph):
             self.tol_v,
             self.tol_i,
             self.linear_solver,
+            native_adjoint_tolerance=self.native_adjoint_tolerance,
+            native_adjoint_regularization=self.native_adjoint_regularization,
         )
         self.fast_pf_imp = jax.jit(pf_imp_with_constants)
 
@@ -1003,7 +1018,7 @@ class Network_3ph_jax(Network_3ph):
              raise ValueError("S_PQ_wye and S_PQ_del must be provided")
         return self.fast_pf_anderson(S_PQ_wye, S_PQ_del)
 
-    def zbus_pf_jax_imp(self, S_loads=None, S_PQ_wye=None, S_PQ_del=None, method=None):
+    def zbus_pf_jax_imp(self, S_loads=None, S_PQ_wye=None, S_PQ_del=None, method=None, adjoint_diagnostic=None):
         """
         Runs differentiable power flow.
 
@@ -1020,7 +1035,7 @@ class Network_3ph_jax(Network_3ph):
 
         if method == "implicit":
             # Call the compiled implicitly differentiated function
-            return self.fast_pf_imp(S_PQ_wye, S_PQ_del)
+            return self.fast_pf_imp(S_PQ_wye, S_PQ_del, adjoint_diagnostic=adjoint_diagnostic)
         elif method == "unrolled":
             if self.power_flow == "implicit_zbus":
                 raise ValueError(

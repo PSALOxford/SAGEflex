@@ -120,6 +120,7 @@ class TrainingRun:
     tracker: ExperimentTracker | None = None
     gradient_warning_shown: bool = False
     all_gradients_rejected_warning_shown: bool = False
+    adjoint_warning_shown: bool = False
     training_start: float | None = None
     learner_seconds_segment: float = 0.0
     validation_seconds_including_compile_segment: float = 0.0
@@ -454,7 +455,7 @@ def _finish_training_run(run: TrainingRun) -> TrainingResult:
         print(
             "WARNING: This run segment includes updates with no usable "
             "environment gradients. Completion does not imply successful "
-            "learning; review invalid_environment_gradient_fraction in metrics.jsonl.",
+            "learning; review rejected_environment_gradient_fraction in metrics.jsonl.",
             file=sys.stderr,
             flush=True,
         )
@@ -538,12 +539,14 @@ def _publish_training_chunk(
     (
         run.gradient_warning_shown,
         run.all_gradients_rejected_warning_shown,
+        run.adjoint_warning_shown,
     ) = _warn_about_rejected_environment_gradients(
         training_metric_summary,
         run.completed_updates,
         updates_completed_now,
         run.gradient_warning_shown,
         run.all_gradients_rejected_warning_shown,
+        run.adjoint_warning_shown,
     )
     run.tracker.log_chunk(
         run.completed_updates,
@@ -1039,14 +1042,27 @@ def _warn_about_rejected_environment_gradients(
     updates_completed_now: int,
     gradient_warning_shown: bool,
     all_gradients_rejected_warning_shown: bool,
-) -> tuple[bool, bool]:
+    adjoint_warning_shown: bool = False,
+) -> tuple[bool, bool, bool]:
     """Report rejected gradients once per severity; return the shown flags."""
     invalid_gradient_fraction = training_metric_summary.get(
         "invalid_environment_gradient_fraction", 0.0
     )
+    if invalid_gradient_fraction > 0.0 and not adjoint_warning_shown:
+        print(
+            "WARNING: Non-finite network adjoint components were replaced with zero "
+            f"in {invalid_gradient_fraction:.2%} of environment rollouts in this chunk. "
+            "The remaining finite components were retained; environment gradients "
+            "may be inaccurate. See invalid_environment_gradient_fraction in metrics.jsonl.",
+            file=sys.stderr, flush=True,
+        )
+        adjoint_warning_shown = True
+    rejected_gradient_fraction = training_metric_summary.get(
+        "rejected_environment_gradient_fraction", 0.0
+    )
     # Float32 means can round an all-rejected batch slightly below 1.
     if (
-        invalid_gradient_fraction >= 1.0 - np.finfo(np.float32).eps
+        rejected_gradient_fraction >= 1.0 - np.finfo(np.float32).eps
         and not all_gradients_rejected_warning_shown
     ):
         print(
@@ -1058,7 +1074,7 @@ def _warn_about_rejected_environment_gradients(
             "successful training.\n"
             "Training will continue and save diagnostics/checkpoints. "
             "Inspect solver convergence, custom action gradients, "
-            "and invalid_environment_gradient_fraction in metrics.jsonl. "
+            "and rejected_environment_gradient_fraction in metrics.jsonl. "
             "Consider SpineAX/cuDSS on supported NVIDIA GPUs "
             "(CUDA 13 + cuda13-spineax; distribution requires "
             "implicit_zbus); this does not guarantee convergence or "
@@ -1069,10 +1085,10 @@ def _warn_about_rejected_environment_gradients(
         )
         all_gradients_rejected_warning_shown = True
         gradient_warning_shown = True
-    elif invalid_gradient_fraction > 0.0 and not gradient_warning_shown:
+    elif rejected_gradient_fraction > 0.0 and not gradient_warning_shown:
         print(
             "WARNING: Skipped environment-gradient rollout rows "
-            f"({invalid_gradient_fraction:.2%} in this chunk): "
+            f"({rejected_gradient_fraction:.2%} in this chunk): "
             "forward solver failure or non-finite action gradients. "
             "For iterative power-flow linear solves, consider "
             "SpineAX/cuDSS for improved linear-solve robustness "
@@ -1083,7 +1099,7 @@ def _warn_about_rejected_environment_gradients(
             "Further fractions remain in metrics.jsonl."
         )
         gradient_warning_shown = True
-    return gradient_warning_shown, all_gradients_rejected_warning_shown
+    return gradient_warning_shown, all_gradients_rejected_warning_shown, adjoint_warning_shown
 
 
 def record_training_chunk(

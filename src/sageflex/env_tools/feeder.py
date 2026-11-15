@@ -10,6 +10,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.networks.api import PowerFlowOutput
+from sageflex.networks.implicit import (
+    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+)
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -185,6 +188,8 @@ def build_coupled_network(
     transmission_line_mva_limit: float | None,
     transmission_tolerance: float,
     transmission_linear_solver: str = "native_gmres",
+    native_adjoint_tolerance: float = DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    native_adjoint_regularization: float = DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     distribution_feeders: tuple[DistributionFeeder, ...] | None = None,
     agent_names: tuple[str, ...] = (),
     transmission_line_constraint: str = "mva",
@@ -250,6 +255,8 @@ def build_coupled_network(
         )
         kwargs = {
             **distribution_kwargs,
+            "native_adjoint_tolerance": native_adjoint_tolerance,
+            "native_adjoint_regularization": native_adjoint_regularization,
             "network_name": definition.network_name,
             "num_meters": len(indices),
             "seed": feeder_seed,
@@ -288,6 +295,8 @@ def build_coupled_network(
         v_max=transmission_v_max,
         line_mva_limit=transmission_line_mva_limit,
         transmission_linear_solver=transmission_linear_solver,
+        native_adjoint_tolerance=native_adjoint_tolerance,
+        native_adjoint_regularization=native_adjoint_regularization,
         line_constraint=transmission_line_constraint,
         line_current_limits_A=transmission_line_current_limits_A,
     )

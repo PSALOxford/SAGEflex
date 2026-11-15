@@ -7,8 +7,9 @@ For ``residual(root, parameters) == 0``, the backward rule solves
 and returns ``-(d residual / d parameters).T @ adjoint``.  The caller owns
 the forward nonlinear solve and the linear-solver implementation; this module
 only makes the implicit-function equation explicit. Native Krylov adjoints
-use a fixed approximate solve. All backends clear NaN adjoint components;
-direct backends retain their residual checks.
+use a configurable approximate solve. All backends clear nonfinite adjoint
+components and retain failed-forward checks, without a posterior
+adjoint residual check.
 """
 
 from __future__ import annotations
@@ -27,6 +28,9 @@ TransposeSolve = Callable[
     jax.Array,
 ]
 
+DEFAULT_NATIVE_ADJOINT_TOLERANCE = 1.0e-2
+DEFAULT_NATIVE_ADJOINT_REGULARIZATION = 1.0e-5
+
 
 def solve_krylov_adjoint(
     linear_solve: Callable[..., tuple[jax.Array, Any]],
@@ -36,19 +40,24 @@ def solve_krylov_adjoint(
     _parameters: Any,
     _model_context: Any,
     _solver_context: Any,
+    *,
+    relative_tolerance: float = DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    regularization: float = DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
 ) -> jax.Array:
-    """Solve ``(J.T + 1e-5 I) adjoint = cotangent`` with relative tol ``1e-2``.
+    """Solve ``(J.T + regularization I) adjoint = cotangent``.
 
     The caller binds its existing iteration limit and GMRES restart to
-    ``linear_solve``. This rule applies only to the implicit backward pass.
+    ``linear_solve``. Relative tolerance defaults to 1e-2 and regularization
+    to 1e-5. These construction-time settings affect only native backward
+    solves, not forward PF, direct solvers or unrolled differentiation.
     """
     def regularized_jacobian(vector: jax.Array) -> jax.Array:
-        return apply_transpose_jacobian(vector) + 1.0e-5 * vector
+        return apply_transpose_jacobian(vector) + regularization * vector
 
     adjoint, _ = linear_solve(
         regularized_jacobian,
         output_cotangent,
-        tol=1.0e-2,
+        tol=relative_tolerance,
         atol=0.0,
     )
     return adjoint
@@ -63,8 +72,7 @@ def attach_implicit_vjp(
     model_context: Any,
     solver_context: Any,
     forward_is_converged: jax.Array,
-    relative_tolerance: float | None,
-    absolute_tolerance: float,
+    adjoint_diagnostic: jax.Array | None = None,
 ) -> jax.Array:
     """Return ``root`` unchanged and replace its backward rule with the IFT.
 
@@ -74,11 +82,12 @@ def attach_implicit_vjp(
     factor token; it is never treated as a differentiable scientific input.
     The ``parameters`` pytree may include integer or Boolean metadata;
     those leaves retain JAX's nondifferentiable ``float0`` zero cotangents.
-    ``relative_tolerance=None`` accepts finite approximate adjoints without
-    a residual check. Failed forward solves still produce invalid gradients.
-    NaN components returned by ``transpose_solve`` become zero before the
-    validity checks. Infinite components remain invalid. Component clearing
-    does not bypass a requested residual check.
+    Finite adjoints are accepted without a posterior residual check.
+    Failed forward solves still produce invalid gradients.
+    Nonfinite adjoint components become zero. An optional zero scalar
+    ``adjoint_diagnostic`` receives a diagnostic cotangent of one when any raw
+    component was nonfinite. This is a first-order report, not a physical
+    derivative, and does not change the solved root.
     """
     return root
 
@@ -91,8 +100,7 @@ def _attach_implicit_vjp_forward(
     model_context: Any,
     solver_context: Any,
     forward_is_converged: jax.Array,
-    relative_tolerance: float | None,
-    absolute_tolerance: float,
+    adjoint_diagnostic: jax.Array | None,
 ) -> tuple[jax.Array, tuple[Any, ...]]:
     return root, (
         root,
@@ -100,8 +108,7 @@ def _attach_implicit_vjp_forward(
         model_context,
         solver_context,
         forward_is_converged,
-        relative_tolerance,
-        absolute_tolerance,
+        adjoint_diagnostic,
     )
 
 
@@ -117,8 +124,7 @@ def _attach_implicit_vjp_backward(
         model_context,
         solver_context,
         forward_is_converged,
-        relative_tolerance,
-        absolute_tolerance,
+        adjoint_diagnostic,
     ) = saved
 
     def residual_from_root(root_value: jax.Array) -> jax.Array:
@@ -137,7 +143,9 @@ def _attach_implicit_vjp_backward(
         model_context,
         solver_context,
     )
-    adjoint = jnp.where(jnp.isnan(adjoint), jnp.zeros_like(adjoint), adjoint)
+    nonfinite = ~jnp.isfinite(adjoint)
+    had_nonfinite = jnp.any(nonfinite)
+    adjoint = jnp.where(nonfinite, jnp.zeros_like(adjoint), adjoint)
     derivative_is_valid = jnp.all(
         jnp.stack(
             (
@@ -148,14 +156,6 @@ def _attach_implicit_vjp_backward(
             )
         )
     )
-    if relative_tolerance is not None:
-        adjoint_residual = apply_transpose_jacobian(adjoint) - output_cotangent
-        residual_limit = (
-            jnp.asarray(absolute_tolerance, dtype=output_cotangent.dtype)
-            + jnp.asarray(relative_tolerance, dtype=output_cotangent.dtype)
-            * jnp.maximum(jnp.linalg.norm(output_cotangent), 1.0)
-        )
-        derivative_is_valid &= jnp.linalg.norm(adjoint_residual) <= residual_limit
     adjoint = jnp.where(
         derivative_is_valid,
         adjoint,
@@ -175,8 +175,7 @@ def _attach_implicit_vjp_backward(
         None,
         None,
         None,
-        None,
-        None,
+        None if adjoint_diagnostic is None else had_nonfinite.astype(adjoint_diagnostic.dtype),
     )
 
 

@@ -882,7 +882,7 @@ class GridEnv:
         self.network = network
         initialize_network_numeric_bounds(self)
 
-    def network_step(self, state, meter_p_kW, meter_q_kVAr):
+    def network_step(self, state, meter_p_kW, meter_q_kVAr, *, adjoint_diagnostic=None):
         """Return updated network fields, the solve, and device observation voltages."""
         raise NotImplementedError("Define network_step() for the selected network.")
 
@@ -1039,6 +1039,7 @@ class GridEnv:
         next_episode_step: EpisodeStep,
         *,
         requested_power_kW: chex.Array | None = None,
+        adjoint_diagnostic: chex.Array | None = None,
     ) -> CoreTransition:
         """Run action → devices → network → state → signals → observation."""
         if requested_power_kW is None:
@@ -1056,6 +1057,7 @@ class GridEnv:
             state,
             agent_metrics.net_load.astype(jnp.float32),
             meter_q_kVAr,
+            **({} if adjoint_diagnostic is None else {"adjoint_diagnostic": adjoint_diagnostic}),
         )
 
         next_profiles = gather_profile_values(
@@ -1203,6 +1205,7 @@ class GridEnv:
         state: EnvState,
         actions: chex.Array,
         next_episode_step: EpisodeStep,
+        adjoint_diagnostic: chex.Array | None = None,
     ) -> tuple[EnvState, ArrayTimeStep, chex.Array]:
         """Advance the same physics as ``step`` without agent dictionaries.
 
@@ -1217,6 +1220,9 @@ class GridEnv:
             component order. Float32 continuous or int32 discrete commands.
         next_episode_step : mapping
             Next profile row, with the public ``step`` layout.
+        adjoint_diagnostic : float32 scalar, optional
+            Zero first-order diagnostic probe, separate from physical actions.
+            Gradient learners use its cotangent to report adjoint clearing.
 
         Returns
         -------
@@ -1233,7 +1239,8 @@ class GridEnv:
         Automatically JIT-compiled; supports vmap and the derivatives supplied
         by the configured device and network models. No file I/O or mutation.
         """
-        transition = self.step_env(key, state, actions, next_episode_step)
+        transition = self.step_env(key, state, actions, next_episode_step,
+            **({} if adjoint_diagnostic is None else {"adjoint_diagnostic": adjoint_diagnostic}))
         transition, time_step = self._complete_transition(state, transition)
         return (
             transition.next_state,

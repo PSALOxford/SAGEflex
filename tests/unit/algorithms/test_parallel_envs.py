@@ -121,6 +121,13 @@ def test_device_local_caches_preserve_sharded_reverse_scan():
     from jax.ref import new_ref
     from sageflex.env_tools.parallel import environment_batch_functions
     from sageflex.networks.linear_solvers import bind_cudss_factor_cache
+    from sageflex.networks.implicit import attach_implicit_vjp
+
+    def residual(root, parameter, context):
+        return root - parameter
+
+    def diagnostic_solve(apply, cotangent, root, parameter, context, solver_context):
+        return cotangent.at[0].set(jnp.where(parameter[0] > 1., jnp.inf, cotangent[0]))
 
     @jax.custom_batching.custom_vmap
     def record_backward(ref, gradient):
@@ -159,9 +166,12 @@ def test_device_local_caches_preserve_sharded_reverse_scan():
         def reset_env(self, voltage):
             return voltage
 
-        def step_arrays(self, voltage):
+        def step_arrays(self, voltage, diagnostic=None):
             for ref in self.network.caches:
                 voltage = square(bind_cudss_factor_cache(ref, voltage), ref)
+            if diagnostic is not None:
+                voltage = attach_implicit_vjp(residual, diagnostic_solve,
+                    voltage, voltage, (), (), True, diagnostic)
             return voltage
 
     env = CacheEnvironment()
@@ -182,3 +192,13 @@ def test_device_local_caches_preserve_sharded_reverse_scan():
     seeded = jnp.stack((voltage, voltage * .8))
     actual = jax.jit(jax.vmap(jax.grad(cost)))(seeded)
     np.testing.assert_allclose(actual, 4 * seeded**3 * jnp.sum(multipliers**4), rtol=2e-5)
+
+    def diagnosed_cost(voltage, diagnostic):
+        def advance(total, unused):
+            return total + jax.checkpoint(step)(voltage, diagnostic).sum(), None
+        return jax.lax.scan(advance, jnp.float32(0.), None, length=2)[0]
+
+    probes = jnp.zeros(seeded.shape[:2], dtype=jnp.float32)
+    gradients, anomalies = jax.jit(jax.vmap(jax.grad(diagnosed_cost, argnums=(0, 1))))(seeded, probes)
+    np.testing.assert_array_equal(anomalies, 2 * (seeded[:, :, 0]**4 > 1.))
+    assert np.all(np.isfinite(gradients))

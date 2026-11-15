@@ -10,6 +10,9 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.networks.linear_solvers import require_sparse_linear_solver
+from sageflex.networks.implicit import (
+    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+)
 from sageflex.networks.api import (
     NetworkNumericBounds,
     NetworkNumericPrecision,
@@ -204,6 +207,8 @@ class DistributionNetwork:
         distribution_derivative: str = "implicit",
         distribution_power_flow: str = "explicit_zbus",
         distribution_linear_solver: str = "native_bicgstab",
+        native_adjoint_tolerance: float = DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+        native_adjoint_regularization: float = DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     ) -> "DistributionNetwork":
         """Load a three-phase feeder and choose its Z-bus solver.
 
@@ -241,6 +246,12 @@ class DistributionNetwork:
             ``sparsax_klu`` on CPU, or ``spineax_cudss`` on compatible CUDA 13
             hardware. Direct solvers require ``implicit_zbus``. Dense-Z
             unrolled differentiation does not use this option.
+        native_adjoint_tolerance : float, default 1e-2
+            Relative tolerance of the native implicit backward linear solve.
+            Does not change forward PF or direct/unrolled derivatives.
+        native_adjoint_regularization : float, default 1e-5
+            Diagonal term added to the native adjoint Jacobian transpose.
+            Zero disables it. Its scale follows the chosen residual coordinates.
 
         Returns
         -------
@@ -290,6 +301,8 @@ class DistributionNetwork:
                 meter_to_bus=requested_indices,
                 distribution_power_flow=distribution_power_flow,
                 distribution_linear_solver=distribution_linear_solver,
+                native_adjoint_tolerance=native_adjoint_tolerance,
+                native_adjoint_regularization=native_adjoint_regularization,
             )
             return cls(
                 feeder=feeder, distribution_derivative=distribution_derivative,
@@ -303,6 +316,8 @@ class DistributionNetwork:
             network_name=network_name,
             power_flow=distribution_power_flow,
             linear_solver=distribution_linear_solver,
+            native_adjoint_tolerance=native_adjoint_tolerance,
+            native_adjoint_regularization=native_adjoint_regularization,
         )
         pf_model.vmin = v_min
         pf_model.vmax = v_max
@@ -476,6 +491,7 @@ class DistributionNetwork:
         fixed_demand_scale: chex.Array | None = None,
         wye_load_kVA: chex.Array | None = None,
         delta_load_kVA: chex.Array | None = None,
+        adjoint_diagnostic: chex.Array | None = None,
     ) -> PowerFlowOutput:
         """Solve feeder voltages and currents for consumption-positive loads.
 
@@ -486,6 +502,9 @@ class DistributionNetwork:
             means generation/export. Each omitted component is zero.
         solver_state : tuple, optional
             Accepted for the common network interface; unused by Z-bus.
+        adjoint_diagnostic : float32 scalar, optional
+            Zero probe for first-order pre-clearing NaN/Inf adjoint reports.
+            Its diagnostic cotangent is not a physical sensitivity.
         fixed_demand_scale : float32 array, shape (N_fixed,), optional
             Dimensionless multipliers in ``feeder.fixed_demand_indices`` order.
             Defaults to ones and multiplies the already scaled case loads.
@@ -511,9 +530,12 @@ class DistributionNetwork:
         Compiles automatically with JAX. Uses float64/complex128 internally,
         does no file I/O, and does not mutate the network. Add independent
         operating points with ``vmap``. ``jax.grad`` uses the configured
-        derivative. Native implicit adjoints use ``tol=1e-2`` and ``+1e-5 I``;
-        all implicit backends clear NaN adjoint components. Direct backends
-        retain their residual checks. Forward status or a finite gradient
+        derivative. Native implicit adjoints default to ``tol=1e-2`` and
+        ``+1e-5 I``; construction-time native adjoint options override these.
+        All implicit backends clear NaN/Inf adjoint components. An optional
+        zero scalar ``adjoint_diagnostic`` collects their pre-clearing anomaly
+        flag as a first-order diagnostic cotangent, not a physical derivative.
+        Forward status or a finite gradient
         does not certify sensitivity accuracy. Failed solves remain visible
         in ``status`` and returned arrays.
 
@@ -555,6 +577,7 @@ class DistributionNetwork:
             S_PQ_wye=wye_load,
             S_PQ_del=delta_load,
             method=self.distribution_derivative,
+            adjoint_diagnostic=adjoint_diagnostic,
         )
         (
             flat_voltage,

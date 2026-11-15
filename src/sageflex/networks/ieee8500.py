@@ -18,7 +18,10 @@ import pandas as pd
 from scipy import sparse
 from scipy.sparse.linalg import splu
 
-from sageflex.networks.implicit import attach_implicit_vjp, solve_krylov_adjoint
+from sageflex.networks.implicit import (
+    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+    attach_implicit_vjp, solve_krylov_adjoint,
+)
 from sageflex.networks.distribution_jacobian import make_distribution_adjoint
 from sageflex.networks.linear_solvers import (
     bind_cudss_factor_cache,
@@ -157,7 +160,11 @@ def _fixed_point_residual(solve_admittance, voltage_real, power_kVA, no_load_vol
 class IEEE8500PowerFlow:
     """Host-loaded constants for the compact IEEE8500 fixed-point equation."""
 
-    def __init__(self, power_flow, linear_solver, *, network_name='ieee8500'):
+    def __init__(
+        self, power_flow, linear_solver, *, network_name='ieee8500',
+        native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+        native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
+    ):
         require_power_flow_x64()
         directory = files('sageflex.data').joinpath('networks/ieee8500')
         with np.load(str(directory.joinpath('network.npz'))) as archive:
@@ -199,9 +206,10 @@ class IEEE8500PowerFlow:
         self.Z_jax = None
         self.adjoint_factor_cache = None
         native_solve = gmres if linear_solver == 'native_gmres' else bicgstab
-        native_adjoint = partial(solve_krylov_adjoint, partial(native_solve, maxiter=500))
-        self.adjoint_residual_tolerance = (
-            1e-9 if linear_solver in ('sparsax_klu', 'spineax_cudss') else None
+        native_adjoint = partial(
+            solve_krylov_adjoint, partial(native_solve, maxiter=500),
+            relative_tolerance=native_adjoint_tolerance,
+            regularization=native_adjoint_regularization,
         )
         if power_flow == 'explicit_zbus':
             # Build, but do not ship or retain a second host copy of, dense Z.
@@ -217,6 +225,8 @@ class IEEE8500PowerFlow:
             self.transpose_solve = partial(
                 solve_krylov_adjoint,
                 partial(native_solve, maxiter=100),
+                relative_tolerance=native_adjoint_tolerance,
+                regularization=native_adjoint_regularization,
             )
         elif linear_solver == 'sparsax_klu':
             self.solve_y = make_sparsax_solve(admittance)
@@ -264,7 +274,7 @@ class IEEE8500PowerFlow:
             device_id=device.local_hardware_id, return_fixed_point_adjoint=True)
         return replica
 
-    def zbus_pf_jax_imp(self, *, S_PQ_wye: jax.Array, S_PQ_del: jax.Array, method='implicit'):
+    def zbus_pf_jax_imp(self, *, S_PQ_wye: jax.Array, S_PQ_del: jax.Array, method='implicit', adjoint_diagnostic=None):
         """Return physical V, slack A/kVA, line A/kVA, and convergence diagnostics."""
         power_kVA = S_PQ_wye / 1000
 
@@ -300,7 +310,7 @@ class IEEE8500PowerFlow:
                 jax.lax.stop_gradient(_complex_primal_to_real(voltage)),
                 power_kVA, self.no_load,
                 (converged, self.adjoint_factor_cache) if self.linear_solver in ('sparsax_klu', 'spineax_cudss') else (), converged,
-                self.adjoint_residual_tolerance, 1e-12,
+                adjoint_diagnostic,
             )
             voltage = _real_to_complex_primal(voltage_real)
         physical_voltage = jnp.concatenate([self.source_voltage, voltage]) * self.voltage_bases
@@ -312,12 +322,17 @@ class IEEE8500PowerFlow:
 
 
 def create_ieee8500_feeder(*, network_name, num_meters, seed, v_min, v_max, i_limit, feeder_base_load_scale,
-                           meter_to_bus, distribution_power_flow, distribution_linear_solver):
+                           meter_to_bus, distribution_power_flow, distribution_linear_solver,
+                           native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
+                           native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION):
     """Map meters to the original load conductors without ABC padding."""
     from sageflex.networks.distribution import FeederModel
 
-    model = IEEE8500PowerFlow(distribution_power_flow, distribution_linear_solver,
-                             network_name=network_name)
+    model = IEEE8500PowerFlow(
+        distribution_power_flow, distribution_linear_solver, network_name=network_name,
+        native_adjoint_tolerance=native_adjoint_tolerance,
+        native_adjoint_regularization=native_adjoint_regularization,
+    )
     placement = model.case['placement']
     chosen = np.asarray([index if index is not None else -1 for index in meter_to_bus], dtype=np.int32)
     missing = chosen == -1
