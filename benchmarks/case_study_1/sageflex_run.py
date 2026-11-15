@@ -76,6 +76,7 @@ def run(job, progress_path):
         temporary = progress_path.with_suffix(".tmp")
         temporary.write_text(json.dumps(progress, indent=2) + "\n")
         temporary.replace(progress_path)
+        training_started = time.perf_counter()
         try:
             for update in range(job["updates"]):
                 started = time.perf_counter()
@@ -92,6 +93,8 @@ def run(job, progress_path):
                 temporary.write_text(json.dumps(progress, indent=2) + "\n")
                 temporary.replace(progress_path)
                 print(f"SAGEflex update {update + 1}/{job['updates']}: {elapsed:.6f}s", flush=True)
+            jax.block_until_ready((state, metrics.metric_values))
+            progress["train_only_seconds"] = time.perf_counter() - training_started
         finally:
             batches.close()
     progress["status"] = "completed"

@@ -37,7 +37,9 @@ def test_full_episode_matches_independent_pandapower_task(tmp_path):
                linear_solver="native_gmres", max_iterations=100,
                tolerance=1e-5, line_mva_limit=2500.0)
     config = training_config(job)
-    reference = TransNetBatteryEnv(tmp_path, n_agents=3)
+    progress_dir = tmp_path / "env_steps"
+    progress_dir.mkdir()
+    reference = TransNetBatteryEnv(tmp_path, n_agents=3, progress_dir=progress_dir)
     with build_experiment(config, purpose="training", data_path=tmp_path) as runtime:
         iterator = runtime.episode_provider.batches(
             split="train", batch_size=1, seed=42, shuffle=False, repeat=False,
@@ -79,12 +81,15 @@ def test_full_episode_matches_independent_pandapower_task(tmp_path):
             np.testing.assert_allclose(constrained_rewards, rewards, rtol=3e-5, atol=3e-6)
             assert bool(time_step.truncated) == terminal == (step == 95)
             assert not bool(time_step.terminated)
+        assert sum(int(path.read_text()) for path in progress_dir.glob("*.steps")) == 96
+        reference.reset()
+        assert sum(int(path.read_text()) for path in progress_dir.glob("*.steps")) == 96
 
 
 def test_scaling_records_count_complete_work_and_timeout_prefix(tmp_path):
     """B480 means 46,080 steps/update; timeouts never claim uncompleted work."""
     parameters = argparse.Namespace(
-        agents=(10, 100, 300, 500, 1000), sageflex_agent_envs=10,
+        agents=(10, 100, 300, 500, 1000), sageflex_agent_envs=10, epymarl_envs=10,
         fixed_agent=1000, jax_envs=(10, 60, 120, 240, 480), skip_env_sweep=False,
         n_updates=30, sageflex_updates=2, skip_epymarl=False, skip_sageflex=False,
         transmission_case="GBnetwork", capacity_scaler=10.0, line_mva_limit=2500.0,
@@ -105,6 +110,12 @@ def test_scaling_records_count_complete_work_and_timeout_prefix(tmp_path):
     assert timeout["completed_transitions"] == 480 * 96
     empty_timeout = summarize_record(job, {}, 600.0, -15, True)
     assert empty_timeout["process_env_transitions_per_second"] is None
+    parameters.epymarl_envs = 100
+    jobs = experiment_jobs(parameters, tmp_path / "inputs", tmp_path)
+    assert all(job["num_envs"] == 100 and job["transitions_per_update"] == 9600
+               for job in jobs if job["framework"] == "epymarl")
+    assert all(point["num_envs"] == 100 for job in jobs if job["framework"] == "epymarl"
+               for point in job["sweeps"] if point["name"] == "agent_scaling")
 
 
 def test_gb_transformer_reference_preserves_common_admittance(tmp_path):
@@ -115,3 +126,47 @@ def test_gb_transformer_reference_preserves_common_admittance(tmp_path):
     common_case = transmission_case_from_ppc(load_case(tmp_path / "case.npz"))
     difference = reference._net._ppc["internal"]["Ybus"] - common_case.ybus
     assert np.max(np.abs(difference.data), initial=0.0) < 1e-9
+
+
+def test_archive_timing_keeps_partial_environment_work_separate_from_updates():
+    """Retain physical progress before PPO finishes; do not invent an update."""
+    job = dict(framework="epymarl", updates=30, transitions_per_update=960, num_agents=1000)
+    record = summarize_record(job, {"observed_env_transitions": 730}, 3600., -15, True)
+    assert record["completed_updates"] == record["completed_transitions"] == 0
+    assert record["steady_env_transitions_per_second"] is None
+    assert record["observed_env_transitions"] == 730
+    assert record["archive_training_seconds"] == record["archive_total_seconds"] == 3600.
+    assert record["archive_env_transitions_per_second"] == 730 / 3600
+    assert record["archive_agent_transitions_per_second"] == 730000 / 3600
+    failed = summarize_record(job, {"observed_env_transitions": 730}, 300., 1, False)
+    assert failed["observed_env_transitions"] == 730
+    assert failed["archive_env_transitions_per_second"] is None
+    assert failed["archive_total_env_transitions_per_second"] is None
+    job = dict(framework="sageflex", updates=2, transitions_per_update=960, num_agents=1000)
+    record = summarize_record(job, {"completed_updates": 2, "update_seconds": [1., 1.],
+                                  "train_only_seconds": 2.5, "compile_first_update_seconds": 4.},
+                              12., 0, False)
+    assert record["archive_training_seconds"] == 2.5
+    assert record["archive_total_seconds"] == 6.5
+    assert record["archive_env_transitions_per_second"] == 1920 / 2.5
+    assert record["archive_total_env_transitions_per_second"] == 1920 / 6.5
+
+
+@pytest.mark.parametrize("network,num_agents", [("case14", 10), ("case118", 10), ("GBnetwork", 1000)])
+def test_prepared_newton_matches_public_full_episode(network, num_agents, tmp_path):
+    """Protect retained pi admittance, bus maps, branch flows and changing loads."""
+    prepare_inputs(tmp_path, 4, network)
+    public = TransNetBatteryEnv(tmp_path, n_agents=num_agents)
+    prepared = TransNetBatteryEnv(tmp_path, n_agents=num_agents, prepared_power_flow=True)
+    public.reset(seed=42)
+    prepared.reset(seed=42)
+    for step in range(96):
+        actions = ((step // 8 + np.arange(num_agents)) % 5).astype(np.int32)
+        public_observation, public_reward, public_terminal, _, _ = public.step(actions)
+        observation, reward, terminal, _, _ = prepared.step(actions)
+        np.testing.assert_allclose(observation, public_observation, rtol=3e-5, atol=3e-6)
+        np.testing.assert_allclose(reward, public_reward, rtol=3e-5, atol=3e-6)
+        for name in public.last_metrics:
+            np.testing.assert_allclose(prepared.last_metrics[name], public.last_metrics[name],
+                                       rtol=3e-5, atol=3e-6)
+        assert terminal == public_terminal == (step == 95)

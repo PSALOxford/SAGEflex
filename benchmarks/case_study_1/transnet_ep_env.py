@@ -1,6 +1,7 @@
 """Independent NumPy/pandapower battery task for the EPyMARL comparison."""
 
 from pathlib import Path
+import os
 
 import gymnasium as gym
 from gymnasium import spaces
@@ -11,6 +12,7 @@ from pandapower.converter.pypower.from_ppc import from_ppc
 from transnet_common import (
     DT_HOURS, EPISODE_STEPS, Q_OVER_P, battery_parameters, connection_bus_rows, load_case,
 )
+from prepared_power_flow import PreparedNewtonPowerFlow
 
 
 class TransNetBatteryEnv(gym.Env):
@@ -18,7 +20,8 @@ class TransNetBatteryEnv(gym.Env):
 
     def __init__(self, dataset_path, n_agents=5, capacity_scaler=10.0,
                  v_min=0.94, v_max=1.06, line_mva_limit=2500.0,
-                 max_iterations=100, tolerance=1e-5, seed=42):
+                 max_iterations=100, tolerance=1e-5, seed=42, progress_dir=None,
+                 prepared_power_flow=False):
         self.n_agents = n_agents
         self.episode_limit = EPISODE_STEPS
         self.v_min, self.v_max = np.float32(v_min), np.float32(v_max)
@@ -66,6 +69,21 @@ class TransNetBatteryEnv(gym.Env):
         self.energy = self.target.copy()
         self.voltage = np.ones(n_agents, np.float32)
         self.last_metrics = {}
+        self._prepared_power_flow = None
+        if prepared_power_flow:
+            # Build pi-model admittance and compile Numba once per persistent
+            # worker. This preparation is not a counted training transition.
+            self.solve_power_flow(np.zeros(n_agents, dtype=np.float32))
+            self._prepared_power_flow = PreparedNewtonPowerFlow(
+                self._net, self.dynamic_buses, self.connection_buses, self.constraint_buses,
+            )
+        # This cumulative counter spans episode resets and records completed
+        # physical steps even when a timeout interrupts the learner update.
+        self._completed_transitions = 0
+        self._progress_path = None
+        if progress_dir is not None:
+            self._progress_path = Path(progress_dir) / f"{os.getpid()}_{id(self)}.steps"
+            self._progress_path.write_text("0", encoding="ascii")
 
     def reset(self, *, seed=None, options=None):
         super().reset(seed=seed)
@@ -102,25 +120,29 @@ class TransNetBatteryEnv(gym.Env):
             self.connection_indices, weights=meter_p_kW.astype(np.float64) / 1000,
             minlength=len(self.dynamic_buses),
         )
-        self._net.load.loc[self.dynamic_load_rows, "p_mw"] = active_load_mw
-        self._net.load.loc[self.dynamic_load_rows, "q_mvar"] = active_load_mw * Q_OVER_P
-        pp.runpp(self._net, algorithm="nr", init="flat", trafo_model="pi", calculate_voltage_angles=True,
-                 max_iteration=self.max_iterations, tolerance_mva=self.tolerance,
-                 enforce_q_lims=False, voltage_depend_loads=False, distributed_slack=False,
-                 numba=True)
-        self.voltage = self._net.res_bus.vm_pu.loc[self.connection_buses].to_numpy(np.float32)
-        voltages = self._net.res_bus.vm_pu.loc[self.constraint_buses].to_numpy()
+        if self._prepared_power_flow is None:
+            self._net.load.loc[self.dynamic_load_rows, "p_mw"] = active_load_mw
+            self._net.load.loc[self.dynamic_load_rows, "q_mvar"] = active_load_mw * Q_OVER_P
+            pp.runpp(self._net, algorithm="nr", init="flat", trafo_model="pi", calculate_voltage_angles=True,
+                     max_iteration=self.max_iterations, tolerance_mva=self.tolerance,
+                     enforce_q_lims=False, voltage_depend_loads=False, distributed_slack=False,
+                     numba=True)
+            self.voltage = self._net.res_bus.vm_pu.loc[self.connection_buses].to_numpy(np.float32)
+            voltages = self._net.res_bus.vm_pu.loc[self.constraint_buses].to_numpy()
+            line_power = np.maximum(
+                np.hypot(self._net.res_line.p_from_mw, self._net.res_line.q_from_mvar),
+                np.hypot(self._net.res_line.p_to_mw, self._net.res_line.q_to_mvar),
+            ).to_numpy()
+            transformer_power = np.maximum(
+                np.hypot(self._net.res_trafo.p_hv_mw, self._net.res_trafo.q_hv_mvar),
+                np.hypot(self._net.res_trafo.p_lv_mw, self._net.res_trafo.q_lv_mvar),
+            ).to_numpy()
+            largest_flow = np.concatenate((line_power, transformer_power)).max()
+        else:
+            connection_voltage, voltages, largest_flow = self._prepared_power_flow.solve(active_load_mw)
+            self.voltage = connection_voltage.astype(np.float32)
         voltage_violation = max(0.0, float(self.v_min) - voltages.min())
         voltage_violation += max(0.0, voltages.max() - float(self.v_max))
-        line_power = np.maximum(
-            np.hypot(self._net.res_line.p_from_mw, self._net.res_line.q_from_mvar),
-            np.hypot(self._net.res_line.p_to_mw, self._net.res_line.q_to_mvar),
-        ).to_numpy()
-        transformer_power = np.maximum(
-            np.hypot(self._net.res_trafo.p_hv_mw, self._net.res_trafo.q_hv_mvar),
-            np.hypot(self._net.res_trafo.p_lv_mw, self._net.res_trafo.q_lv_mvar),
-        ).to_numpy()
-        largest_flow = np.concatenate((line_power, transformer_power)).max()
         line_violation = max(0.0, largest_flow - float(self.line_mva_limit))
         return np.float32(voltage_violation), np.float32(line_violation), np.float32(largest_flow)
 
@@ -158,4 +180,9 @@ class TransNetBatteryEnv(gym.Env):
         }
         self.energy = next_energy
         self._t += 1
+        if self._progress_path is not None:
+            self._completed_transitions += 1
+            temporary = self._progress_path.with_suffix(".tmp")
+            temporary.write_text(str(self._completed_transitions), encoding="ascii")
+            temporary.replace(self._progress_path)
         return self.observations(), rewards.astype(np.float32), terminal, False, {}

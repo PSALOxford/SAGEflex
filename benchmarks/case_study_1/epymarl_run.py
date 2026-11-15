@@ -27,6 +27,8 @@ def run(job_path):
         "dataset_path": job["dataset_path"], "n_agents": job["num_agents"],
         "capacity_scaler": job["capacity_scaler"], "line_mva_limit": job["line_mva_limit"],
         "max_iterations": job["max_iterations"], "tolerance": job["tolerance"],
+        "progress_dir": job["env_step_progress_dir"],
+        "prepared_power_flow": job["prepared_power_flow"],
     })
     torch.set_num_threads(1)
     from runners.parallel_runner import ParallelRunner
@@ -36,6 +38,9 @@ def run(job_path):
     progress = {"completed_updates": 0, "update_seconds": [],
                 "num_envs": job["num_envs"], "episode_steps": EPISODE_STEPS,
                 "torch_threads": torch.get_num_threads(), "python": sys.version,
+                "environment_processes": job["num_envs"],
+                "prepared_power_flow": job["prepared_power_flow"],
+                "environment_worker_pid_history": [],
                 "packages": {name: version(name) for name in
                              ("torch", "pandapower", "numba", "llvmlite", "numpy", "scipy", "gymnasium", "sacred")},
                 "learning_metrics": []}
@@ -46,6 +51,10 @@ def run(job_path):
         # CS1 measures training only; upstream otherwise evaluates after update1.
         if test_mode:
             return None
+        progress["environment_worker_pids"] = [worker.pid for worker in runner.ps]
+        progress["environment_worker_pid_history"].append(progress["environment_worker_pids"])
+        temporary.write_text(json.dumps(progress, indent=2) + "\n")
+        temporary.replace(progress_path)
         started = time.perf_counter()
         return original_rollout(runner, test_mode=test_mode)
 
