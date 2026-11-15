@@ -99,9 +99,9 @@ def _attach_implicit_transmission_gradient(
     linear_solver,
     solver_context=(),
     *,
+    native_adjoint_tolerance,
+    native_adjoint_regularization,
     adjoint_diagnostic=None,
-    native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
-    native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
 ):
     """Keep a solved state while differentiating its power-flow equation."""
     if callable(linear_solver):
@@ -748,6 +748,8 @@ class TransmissionNRSparse:
                         self._direct_transpose_solve,
                         adjoint_factor,
                         adjoint_diagnostic=diagnostic,
+                        native_adjoint_tolerance=self.native_adjoint_tolerance,
+                        native_adjoint_regularization=self.native_adjoint_regularization,
                     )
 
                 _, injection_pullback = jax.vjp(
@@ -1030,6 +1032,8 @@ class TransmissionNRSparse:
                         converged,
                         self._direct_transpose_solve,
                         factor,
+                        native_adjoint_tolerance=self.native_adjoint_tolerance,
+                        native_adjoint_regularization=self.native_adjoint_regularization,
                     )
                 )
             )(

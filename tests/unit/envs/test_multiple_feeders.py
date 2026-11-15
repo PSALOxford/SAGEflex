@@ -127,6 +127,8 @@ def test_exact_feeder_batches_preserve_independent_physics_and_meter_order(
         transmission_case="case14",
         transmission_connection_bus=10,
         transmission_max_iterations=20,
+        native_adjoint_tolerance=1e-2,
+        native_adjoint_regularization=1e-5,
         transmission_power_scale=None,
         transmission_v_min=0.94,
         transmission_v_max=1.06,

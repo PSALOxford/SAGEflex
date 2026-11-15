@@ -10,9 +10,6 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.networks.api import PowerFlowOutput
-from sageflex.networks.implicit import (
-    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
-)
 
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -187,9 +184,9 @@ def build_coupled_network(
     transmission_v_max: float,
     transmission_line_mva_limit: float | None,
     transmission_tolerance: float,
+    native_adjoint_tolerance: float,
+    native_adjoint_regularization: float,
     transmission_linear_solver: str = "native_gmres",
-    native_adjoint_tolerance: float = DEFAULT_NATIVE_ADJOINT_TOLERANCE,
-    native_adjoint_regularization: float = DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
     distribution_feeders: tuple[DistributionFeeder, ...] | None = None,
     agent_names: tuple[str, ...] = (),
     transmission_line_constraint: str = "mva",

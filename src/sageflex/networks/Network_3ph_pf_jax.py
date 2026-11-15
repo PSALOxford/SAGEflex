@@ -119,9 +119,9 @@ def _attach_implicit_vjp(
     is_forward_converged,
     linear_solver,
     *,
+    native_adjoint_tolerance,
+    native_adjoint_regularization,
     adjoint_diagnostic=None,
-    native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
-    native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
 ):
     """Attach the regularized approximate adjoint used by native explicit Z-bus."""
     transpose_solve = partial(
@@ -382,8 +382,8 @@ def _zbus_pf_imp_core(
     S_PQ_wye,
     S_PQ_del,
     *,
-    native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
-    native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
+    native_adjoint_tolerance,
+    native_adjoint_regularization,
     adjoint_diagnostic=None,
 ):
     """

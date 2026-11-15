@@ -19,7 +19,6 @@ from scipy import sparse
 from scipy.sparse.linalg import splu
 
 from sageflex.networks.implicit import (
-    DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
     attach_implicit_vjp, solve_krylov_adjoint,
 )
 from sageflex.networks.distribution_jacobian import make_distribution_adjoint
@@ -161,9 +160,10 @@ class IEEE8500PowerFlow:
     """Host-loaded constants for the compact IEEE8500 fixed-point equation."""
 
     def __init__(
-        self, power_flow, linear_solver, *, network_name='ieee8500',
-        native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
-        native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION,
+        self, power_flow, linear_solver, *,
+        native_adjoint_tolerance,
+        native_adjoint_regularization,
+        network_name='ieee8500',
     ):
         require_power_flow_x64()
         directory = files('sageflex.data').joinpath('networks/ieee8500')
@@ -323,8 +323,8 @@ class IEEE8500PowerFlow:
 
 def create_ieee8500_feeder(*, network_name, num_meters, seed, v_min, v_max, i_limit, feeder_base_load_scale,
                            meter_to_bus, distribution_power_flow, distribution_linear_solver,
-                           native_adjoint_tolerance=DEFAULT_NATIVE_ADJOINT_TOLERANCE,
-                           native_adjoint_regularization=DEFAULT_NATIVE_ADJOINT_REGULARIZATION):
+                           native_adjoint_tolerance,
+                           native_adjoint_regularization):
     """Map meters to the original load conductors without ABC padding."""
     from sageflex.networks.distribution import FeederModel
 
