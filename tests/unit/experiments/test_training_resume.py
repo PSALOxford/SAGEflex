@@ -84,6 +84,51 @@ def _bundle_bytes(run_directory: Path) -> dict[str, bytes]:
     }
 
 
+@pytest.mark.skipif(len(jax.local_devices()) < 2, reason="Requires two local devices.")
+def test_saved_checkpoint_can_change_environment_device_count(
+    tmp_path, create_verified_data_package, monkeypatch,
+):
+    config_path = _config_file(tmp_path, create_verified_data_package)
+    config_path.write_text(config_path.read_text() + "\nconfig['num_parallel_envs'] = 4\n")
+    config = load_config(config_path)
+    reference = training.run_training(config, output_directory=tmp_path / "reference")
+
+    update_chunk = ippo._update_chunk
+    completed_chunks = 0
+
+    def stop_at_saved_checkpoint(*args, **kwargs):
+        nonlocal completed_chunks
+        completed_chunks += 1
+        if completed_chunks == 2:
+            raise KeyboardInterrupt
+        return update_chunk(*args, **kwargs)
+
+    monkeypatch.setattr(ippo, "_update_chunk", stop_at_saved_checkpoint)
+    run_directory = tmp_path / "partitioned"
+    with pytest.raises(KeyboardInterrupt):
+        training.run_training(config, output_directory=run_directory)
+    monkeypatch.setattr(ippo, "_update_chunk", update_chunk)
+    resumed = training.run_training(
+        config, resume_from=run_directory,
+        resume_options={"training_device_ids": (0, 1)},
+    )
+    assert resumed.completed_updates == reference.completed_updates == 4
+    assert RunBundle.open(run_directory).identity == RunBundle.open(reference.run_directory).identity
+    assert (run_directory / "config.py").read_text() == config_path.read_text()
+    settings = json.loads((run_directory / "metadata.json").read_text())["details"]
+    assert settings["last_resume_operational_config"]["training_device_ids"] == [0, 1]
+    expected = _scientific_metrics(reference.run_directory)
+    actual = _scientific_metrics(run_directory)
+    for before, after in zip(expected, actual, strict=True):
+        assert {k: v for k, v in before.items() if k != "metrics"} == {
+            k: v for k, v in after.items() if k != "metrics"
+        }
+        np.testing.assert_allclose(
+            list(after["metrics"].values()), list(before["metrics"].values()),
+            rtol=8e-5, atol=8e-6,
+        )
+
+
 def test_seed_batch_retains_independent_metrics_and_policy_selection(
     tmp_path,
     create_verified_data_package,

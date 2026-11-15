@@ -62,6 +62,51 @@ With `num_parallel_seeds > 1` in a sweep, the learning loop applies `vmap` to on
 learner update across independent seed states. Data loading stays in the Python
 loop. Single-seed training calls `learner.update` directly.
 
+## Split environments across local GPUs
+
+This opt-in path is **experimental**. Set these fields in a Python config:
+
+```python
+num_parallel_envs=500,       # Global batch, not 500 per GPU.
+training_device_ids=(0, 1),  # Two same-model local GPUs; 250 episodes each.
+```
+
+`training_device_ids=None` is the default and keeps single-device execution.
+Indices refer to `jax.local_devices()` after `CUDA_VISIBLE_DEVICES` filtering.
+The global batch must divide evenly across the selected devices. Use one host
+with same-model GPUs; heterogeneous GPUs and multi-host launch are not supported.
+
+Each device holds the **complete** network, policies and optimizer state.
+Only environment rows are partitioned. Global gradients and valid-step counts
+are reduced before the existing gradient clipping and Adam update. GradMAP's
+proximal statistics and primal-dual multipliers use the same global reduction.
+Seeds, profile assignments, chronological splits and data volume do not change.
+The public agent dictionary interfaces remain unchanged.
+
+All built-in learners and the MADDPG example use this path. QMIX and MADDPG
+retain a replicated global replay buffer; this is not a replay-memory saving.
+Validation and saved-run evaluation retain their existing execution path.
+
+The checkout example
+{download}`prdl_gradmap_ieee13_multigpu.py <../conf/distnet/prdl_gradmap_ieee13_multigpu.py>`
+imports the adjacent
+{download}`prdl_gradmap_ieee13.py <../conf/distnet/prdl_gradmap_ieee13.py>`;
+keep both files together if copying them outside the checkout. It selects
+cuDSS for distribution physics and its implicit derivative. Install
+the CUDA 13 extra described in {doc}`installation`, then initialize, verify
+and train this config through the same commands as any other experiment.
+cuDSS creates separate device-local factors. Its factor cache must hold the
+replicas used by the experiment; see {doc}`reference/networks`.
+
+Two-CPU-device comparisons cover synchronized updates, unequal episode
+lengths, seed batching and saved-checkpoint resume. Each local GPU is checked
+separately for cuDSS. **Same-model multi-GPU execution, cuDSS concurrency and
+speedup still require hardware validation.** The local Blackwell/A6000 pair
+cannot run a shared JAX mesh executable. This feature does not establish the
+paper's million-agent capacity or scaling result.
+
+## Startup and recording
+
 Startup executes one discarded update to compile and warm up the learner. The
 saved learner state and episode cursor remain unchanged. The reported
 `compile_seconds` includes this warm-up, not just compilation. Include startup

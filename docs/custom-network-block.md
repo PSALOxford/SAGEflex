@@ -30,6 +30,14 @@ run artifact distinguish public boundary dtypes from internal solver dtypes.
 Without it, provenance reports solver precision as undeclared rather than
 inferring from implementation details.
 
+To opt into `training_device_ids`, also implement the host-only
+`to_device(device)` method. A pure-JAX network can return `self`; compiled
+constants follow JAX placement. A foreign solver must return a replica with
+its handles, matrix arrays and workspace bound to that device. Copying an
+opaque handle ID is not a device transfer. Construction runs before tracing;
+`solve_pf` remains the same pure numerical interface. Single-device training
+with the default `None` does not call `to_device`.
+
 ## Built-in distribution experiment choices
 
 The built-in distribution environments keep case loading and the numerical
@@ -128,6 +136,9 @@ class LossyCopperNetwork:
     @staticmethod
     def initial_solver_state() -> tuple:
         return ()
+
+    def to_device(self, device):
+        return self  # No foreign solver state.
 
     def numeric_bounds(
         self,

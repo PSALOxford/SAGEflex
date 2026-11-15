@@ -221,6 +221,7 @@ def test_ippo_rollout_freezes_and_zeroes_early_termination_filler() -> None:
         gae_lambda=0.95,
     )
     trainer.env = _EarlyStopEnv()
+    trainer._step_environments = jax.vmap(trainer.env.step_arrays)
     trainer.networks = (_ScalarPolicy(),)
     trainer.execution_groups = (_single_agent_execution_group(),)
     trainer.observation_component_indices = {"group_0": np.asarray([[0]], dtype=np.int32)}

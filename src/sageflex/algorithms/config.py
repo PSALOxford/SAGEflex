@@ -56,6 +56,16 @@ class BaseTrainingConfig:
     ``steps_per_environment_per_update`` steps before the learner update begins.
     """
 
+    training_device_ids: tuple[int, ...] | None = None
+    """Local JAX device indices for environment-axis data parallelism.
+
+    ``None`` keeps the default single-device path. For example, ``(0, 1)``
+    splits the global ``num_parallel_envs`` evenly across two same-model GPUs.
+    Each device retains a full network, policy and optimizer replica. Device
+    indices refer to ``jax.local_devices()`` after CUDA_VISIBLE_DEVICES filtering.
+    This is single-host execution, not network or parameter partitioning.
+    """
+
     hours: float = 24.0
     """Physical duration of one episode in hours."""
 

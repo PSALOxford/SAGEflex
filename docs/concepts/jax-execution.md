@@ -67,6 +67,22 @@ evaluation randomness according to the declared protocol.
 Python loops over build-time device plans are traced and unrolled; they are not
 runtime dynamic dispatch.
 
+## Environment-axis device placement
+
+`training_device_ids` opts into a local device mesh. The global learner batch
+retains its existing meaning; each device executes an equal subset of its
+environments. `shard_map` keeps power-flow calls local, including foreign
+cuDSS calls that do not have automatic partitioning rules. Parameters and
+optimizer state remain replicated. JAX combines global gradients before
+the algorithm's existing clipping and optimizer operations.
+
+This does not partition a large network, parameter population or replay pool.
+Those objects must still fit on each selected GPU. Changing mesh size requires
+compilation and changes reduction order, not episode IDs or PRNG splitting.
+Same-model local GPUs are the target; the heterogeneous local GPU pair cannot
+execute one shared mesh executable. Real same-model GPU scaling is not yet
+measured. See {doc}`../training` for configuration and acceptance status.
+
 ## Host and device boundaries
 
 Profile CSV parsing, certificate checks, config loading, checkpoint I/O,

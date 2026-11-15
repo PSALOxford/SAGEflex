@@ -44,6 +44,7 @@ from sageflex.algorithms.api import (
     build_environment_metadata,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
+from sageflex.env_tools.parallel import environment_batch_functions
 from sageflex.algorithms.primal_dual import (
     reward_penalties,
     resolve_constraint_schedule,
@@ -351,7 +352,10 @@ class GradMALearner:
             num_steps=env.episode_length,
             episode_length=env.episode_length,
         )
-        self._compiled_update = jax.jit(self._update)
+        self._reset_environments, self._step_environments, jit_shardings = (
+            environment_batch_functions(env, config.training_device_ids)
+        )
+        self._compiled_update = jax.jit(self._update, **jit_shardings)
 
     def initialize(self, key: jax.Array) -> GradMALearnerState:
         split_keys = jax.random.split(key, len(self.execution_groups) + 1)
@@ -404,7 +408,7 @@ class GradMALearner:
         action_noise: dict[str, jax.Array],
     ) -> GradMATrajectory:
         initial_episode_steps = slice_episode_step(episode_batch, 0)
-        env_state, time_step = jax.vmap(self.env.reset_env)(
+        env_state, time_step = self._reset_environments(
             reset_keys,
             initial_episode_steps,
         )
@@ -452,9 +456,7 @@ class GradMALearner:
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, next_time_step, _ = jax.vmap(
-                self.env.step_arrays
-            )(
+            candidate_state, next_time_step, _ = self._step_environments(
                 environment_keys,
                 current_state,
                 env_actions,
@@ -577,7 +579,7 @@ class GradMALearner:
     ) -> tuple[jax.Array, EnvironmentRolloutMetrics]:
         """Replay fixed actions and return the constrained environment loss."""
         initial_episode_steps = slice_episode_step(episode_batch, 0)
-        env_state, _ = jax.vmap(self.env.reset_env)(reset_keys, initial_episode_steps)
+        env_state, _ = self._reset_environments(reset_keys, initial_episode_steps)
         active = jnp.ones((self.config.num_parallel_envs,), dtype=jnp.bool_)
         all_network_steps_converged = jnp.ones_like(active)
 
@@ -595,9 +597,7 @@ class GradMALearner:
                 episode_batch,
                 next_time_index,
             )
-            candidate_state, time_step, network_step_converged = jax.vmap(
-                self.env.step_arrays
-            )(
+            candidate_state, time_step, network_step_converged = self._step_environments(
                 environment_keys,
                 current_state,
                 env_actions,

@@ -69,6 +69,28 @@ These operations do not choose the loss, rollout or update schedule. Copy and
 edit the local learning loop when a research algorithm needs another schedule;
 do not inherit another algorithm's loop.
 
+## Optional environment-axis parallelism
+
+Use the same batched physics entry points as the MADDPG example:
+
+```python
+import jax
+from sageflex.env_tools.parallel import environment_batch_functions
+
+reset_environments, step_environments, jit_shardings = environment_batch_functions(
+    env, config.training_device_ids,
+)
+compiled_update = jax.jit(update, **jit_shardings)
+```
+
+Here `update(state, episode_batch)` calls those reset/step functions instead
+of its own environment `vmap`. Their array axes remain `(B, ...)` with the
+global `B`; do not divide the loss or learning rate by the device count.
+Keep parameters and optimizer updates outside a per-device mapping. The helper
+places physics, not the algorithm's loss, clipping, sampling or host loop.
+`None` returns the ordinary `vmap` functions with no mesh.
+See {doc}`training` for the experimental status and hardware requirements.
+
 ## Policy and checkpoints
 
 `build_policy(state)` selects inference parameters without copying the full

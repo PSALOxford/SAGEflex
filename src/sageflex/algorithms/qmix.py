@@ -50,6 +50,7 @@ from sageflex.algorithms.api import (
     build_environment_metadata,
 )
 from sageflex.algorithms.config import BaseTrainingConfig
+from sageflex.env_tools.parallel import environment_batch_functions
 from sageflex.algorithms.primal_dual import (
     resolve_constraint_schedule,
     reward_penalties,
@@ -649,7 +650,10 @@ class QMixLearner:
                 else ()
             ),
         )
-        self._compiled_update = jax.jit(self._update)
+        self._reset_environments, self._step_environments, jit_shardings = (
+            environment_batch_functions(env, config.training_device_ids)
+        )
+        self._compiled_update = jax.jit(self._update, **jit_shardings)
 
     def _validate_config(self) -> None:
         config = self.config
@@ -792,7 +796,7 @@ class QMixLearner:
         reset_key, next_key = jax.random.split(key)
         reset_keys = jax.random.split(reset_key, int(self.config.num_parallel_envs))
         initial_steps = slice_episode_step(episode_batch, 0)
-        env_state, time_step = jax.vmap(self.env.reset_env)(reset_keys, initial_steps)
+        env_state, time_step = self._reset_environments(reset_keys, initial_steps)
         return QMixRolloutState(
             env_state=env_state,
             observations=group_observations(
@@ -892,7 +896,7 @@ class QMixLearner:
             )
             step_keys = jax.random.split(env_key, int(self.config.num_parallel_envs))
             next_episode_step = slice_episode_step(episode_batch, next_time_index)
-            candidate_state, time_step, _ = jax.vmap(self.env.step_arrays)(
+            candidate_state, time_step, _ = self._step_environments(
                 step_keys,
                 current.env_state,
                 env_actions,

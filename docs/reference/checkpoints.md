@@ -63,13 +63,19 @@ result = sageflex.train(
 ```
 
 Allowed fields are `checkpoint_interval_chunks`, `max_resume_checkpoints`,
-`evaluation_batch_size`, `data_storage`, `log_each_update`, `run_name`,
+`evaluation_batch_size`, `data_storage`, `training_device_ids`, `log_each_update`, `run_name`,
 `runs_directory`, `tracking_mode`, `tracking_entity`, and `tracking_project`.
 Their normal config validation still applies; an existing tracking mirror
 also retains its identity checks. `run_name` and `runs_directory` do not move
 or rename the resumed run. Overrides apply to that invocation only and are
 recorded as `metadata.json` → `details.last_resume_operational_config`.
 The original captured config, source hashes and run identity remain unchanged.
+
+`training_device_ids` changes placement, not the global environment count or
+learner state shape. Python resume may pass `(0, 1)` to use two local devices,
+or `None` to return to single-device execution. Keep `num_parallel_envs` fixed.
+Changed reduction order can produce small numerical differences; this is not
+a bitwise-reproducibility guarantee. See {doc}`../training` for hardware limits.
 
 If all training updates were saved before validation or final policy publication
 failed, resume retries the remaining validation/export without another learner

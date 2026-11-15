@@ -42,6 +42,7 @@ _OPERATIONAL_CONFIG_FIELDS = {
     "max_resume_checkpoints",
     "evaluation_batch_size",
     "data_storage",
+    "training_device_ids",
     "log_each_update",
     "run_name",
     "runs_directory",

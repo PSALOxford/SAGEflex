@@ -24,6 +24,7 @@ from functools import partial
 import time
 from typing import TYPE_CHECKING, cast
 from sageflex.algorithms.api import TrainingResult
+from sageflex.env_tools.parallel import environment_batch_functions
 
 if TYPE_CHECKING:
     from sageflex.algorithm_tools.training import TrainingRun
@@ -312,7 +313,10 @@ class MADDPGLearner:
         self.gamma = jnp.float32(config.gamma)
         self.tau = jnp.float32(config.target_tau)
         self._validate_config()
-        self._compiled_update = jax.jit(self._update)
+        self._reset_environments, self._step_environments, jit_shardings = (
+            environment_batch_functions(env, config.training_device_ids)
+        )
+        self._compiled_update = jax.jit(self._update, **jit_shardings)
 
     def _validate_config(self):
         positive_ints = (
@@ -453,7 +457,7 @@ class MADDPGLearner:
         next_key, reset_key = jax.random.split(key)
         reset_keys = jax.random.split(reset_key, self.config.num_parallel_envs)
         initial_profiles = slice_episode_step(episode_batch, 0)
-        env_state, time_step = jax.vmap(self.env.reset_env)(reset_keys, initial_profiles)
+        env_state, time_step = self._reset_environments(reset_keys, initial_profiles)
         observations = time_step.observations.reshape(
             self.config.num_parallel_envs, self.num_agents, self.observation_dim,
         )
@@ -511,7 +515,7 @@ class MADDPGLearner:
             env_actions = actions.reshape(self.config.num_parallel_envs, -1)
             step_keys = jax.random.split(env_key, self.config.num_parallel_envs)
             next_profiles = slice_episode_step(episode_batch, next_time_index)
-            candidate_state, time_step, _ = jax.vmap(self.env.step_arrays)(
+            candidate_state, time_step, _ = self._step_environments(
                 step_keys,
                 carry.env_state,
                 env_actions,
