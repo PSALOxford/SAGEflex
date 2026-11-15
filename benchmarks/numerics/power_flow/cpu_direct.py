@@ -2,6 +2,8 @@
 
 Candidates other than sparsax are benchmark-only bindings, not SAGEflex
 backends. Native solvers and explicit Z use their unchanged production paths.
+For distribution candidates, only the forward Y solve is replaced; the
+complete adjoint uses the production KLU implementation.
 Run each row in a fresh process with an explicit CPU affinity/thread budget.
 """
 
@@ -46,7 +48,7 @@ def changing_matrix_solve(candidate, rows, columns, dimension, initial_coefficie
 
 
 def fixed_complex_solve(candidate, matrix):
-    """Reuse numerical factors for a fixed complex Y or Y.H matrix."""
+    """Reuse numerical factors for a fixed complex Y matrix."""
     if candidate == "klujax":
         import klujax
         coo = matrix.tocoo()
@@ -89,7 +91,6 @@ def bind_candidate(network, candidate, family):
         model = network.feeder.pf_model
         matrix = sp.csr_matrix(model.Y_non_singular)
         model.solve_y_cpu = fixed_complex_solve(candidate, matrix)
-        model.solve_yh_cpu = fixed_complex_solve(candidate, matrix.conj().T)
         model.compile_pf()
         return
     solver = network.solver
@@ -241,6 +242,10 @@ def main():
     save_report(args.output, {
         "runtime": runtime_record(), "family": args.family, "network": args.case,
         "candidate": args.candidate, "batch_size": args.batch_size,
+        "adjoint_backend": (
+            "sparsax_klu" if args.family == "distribution"
+            and args.candidate in ("klujax", "pardiso") else args.candidate
+        ),
         "protocol": {"warmups": args.warmups, "repeats": args.repeats,
             "max_iterations": 100, "batch_scales": "1 + .005*(row/max(B-1,1)-.5)",
             "timed_scales": "batch_scales + .0002*(warmups+repeat)",
