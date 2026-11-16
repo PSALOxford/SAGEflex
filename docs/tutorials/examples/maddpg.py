@@ -225,9 +225,24 @@ class MADDPGPolicy:
         *,
         deterministic: bool,
     ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
-        observations = jnp.stack(
-            tuple(time_step.observations[name] for name in self.metadata.agent_names),
-            axis=-2,
+        from sageflex.agents.batching import array_policy_time_step, agent_action_dict
+
+        actions, policy_state, diagnostics = self.act_arrays(
+            policy_state, array_policy_time_step(time_step, self.metadata.agent_names),
+            key, deterministic=deterministic,
+        )
+        return agent_action_dict(actions, self.metadata), policy_state, diagnostics
+
+    def act_arrays(
+        self,
+        policy_state: tuple[()],
+        time_step: Any,
+        key: jax.Array,
+        *,
+        deterministic: bool,
+    ) -> tuple[jax.Array, tuple[()], PolicyDiagnostics]:
+        observations = time_step.observations.reshape(
+            *time_step.observations.shape[:-1], len(self.metadata.agent_names), -1,
         )
         actor = Actor(
             self.metadata.action_specs[0].shape[0], self.hidden_dims,
@@ -244,13 +259,9 @@ class MADDPGPolicy:
                 -1.0,
                 1.0,
             )
-        action_dict = {
-            name: actions[..., index, :]
-            for index, name in enumerate(self.metadata.agent_names)
-        }
         mean_abs = jnp.mean(jnp.abs(actions), axis=-1, keepdims=True)
         diagnostics = PolicyDiagnostics(agent_diagnostics=jnp.moveaxis(mean_abs, -2, 0))
-        return action_dict, policy_state, diagnostics
+        return actions.reshape(*actions.shape[:-2], -1), policy_state, diagnostics
 
 
 class MADDPGLearner:

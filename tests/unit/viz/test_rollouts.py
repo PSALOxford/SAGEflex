@@ -10,11 +10,13 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.algorithms.api import AgentActions, PolicyDiagnostics
+from sageflex.algorithms.api import PolicyDiagnostics
 from sageflex.envs import HEMS
 from sageflex.api import build_experiment
 from sageflex.algorithm_tools.configuration import load_config
 from sageflex.evaluation.rollouts import collect_policy_rollout, iter_policy_rollouts
+from sageflex.evaluation.rollouts import scan_policy_episode
+from sageflex.algorithms.api import PolicyEpisodeContext
 
 
 class EarlyEndHEMS(HEMS):
@@ -40,17 +42,53 @@ class EpisodeAwarePolicy:
     def reset(self, policy_state, episode_start):
         return policy_state.at[2].set(jnp.where(episode_start, 0, policy_state[2]))
 
-    def act(
+    def act_arrays(
         self, policy_state, time_step, key, *, deterministic,
-    ) -> tuple[AgentActions, jax.Array, PolicyDiagnostics]:
+    ) -> tuple[jax.Array, jax.Array, PolicyDiagnostics]:
         action = jnp.tanh(jnp.sum(policy_state).astype(jnp.float32) * 0.01)
         if not deterministic:
             action += jax.random.uniform(key, (), minval=-0.1, maxval=0.1)
         return (
-            {agent: jnp.full(shape, action, dtype=jnp.float32) for agent, shape in self.action_shapes},
+            jnp.concatenate(tuple(jnp.full(shape, action, dtype=jnp.float32) for _, shape in self.action_shapes)),
             policy_state.at[2].add(1),
             PolicyDiagnostics(jnp.empty((len(self.action_shapes), 0), dtype=jnp.float32)),
         )
+
+
+def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys():
+    config_path = Path(__file__).resolve().parents[3] / 'conf/hems/ippo_smoke_2node.py'
+    config = replace(load_config(config_path), environment=EarlyEndHEMS, action_type='continuous')
+    with build_experiment(config, purpose='evaluation') as runtime:
+        env = runtime.environment
+        episode = runtime.episode_provider.get_episode(split='test', index=0)
+        policy = EpisodeAwarePolicy(tuple((name, env.action_spaces[name].shape) for name in env.agents))
+        state, time_step = env.reset_env(jax.random.PRNGKey(11), episode.step(0))
+        policy_state = policy.prepare_episode(policy.initial_state(()),
+            PolicyEpisodeContext(jnp.int32(0), jnp.int32(episode.metadata.source_block_id)))
+
+        def full(previous, candidate, step, actions, telemetry):
+            return candidate, step, actions, telemetry
+
+        def compact(previous, candidate, step, actions, telemetry):
+            return jnp.sum(step.costs.raw_agent) + step.costs.raw_global_extra
+
+        def run(record):
+            return jax.jit(lambda controller: scan_policy_episode(
+                env, controller, state, time_step, policy_state,
+                jax.random.PRNGKey(12), jax.random.PRNGKey(13), episode.profiles,
+                deterministic=False, record_step=record,
+            ))(policy)
+
+        full_carry, (valid, records) = run(full)
+        compact_carry, (compact_valid, costs) = run(compact)
+        np.testing.assert_array_equal(valid, [True, True, False, False])
+        np.testing.assert_array_equal(valid, compact_valid)
+        for first, second in zip(jax.tree.leaves(full_carry), jax.tree.leaves(compact_carry), strict=True):
+            np.testing.assert_array_equal(first, second)
+        steps = records[1]
+        np.testing.assert_allclose(np.asarray(costs)[valid],
+            (np.asarray(steps.costs.raw_agent).sum(axis=-1) + np.asarray(steps.costs.raw_global_extra))[valid],
+            atol=1e-6, rtol=1e-6)
 
 
 def test_policy_rollout_iterator_matches_individual_replay_without_repeated_episodes():

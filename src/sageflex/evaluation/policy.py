@@ -21,11 +21,11 @@ from sageflex.algorithms.api import (
     align_constraint_weights,
 )
 from sageflex.algorithm_tools.rollout import (
-    episode_next_time_indices,
     slice_episode_step,
 )
 from sageflex.data.scenario import EpisodeBatchWithMetadata, EpisodeMetadata
 from sageflex.env_tools.interface import SAGEflexEnv
+from sageflex.evaluation.rollouts import scan_policy_episode
 
 
 EvaluationMode = Literal["independent", "chronological_carry"]
@@ -188,20 +188,26 @@ class _EpisodeInput:
 
 
 @struct.dataclass
+class _ConstraintStep:
+    """Per-step sums and counts; no agent-sized arrays leave the scan."""
+
+    raw_magnitude: jax.Array
+    normalized_magnitude: jax.Array
+    violation_events: jax.Array
+    applicable_events: jax.Array
+
+
+@struct.dataclass
 class _RolloutStep:
     """Small device-side evaluation record emitted for each transition."""
 
     economic_cost: jax.Array  # float32 scalar
     return_component: jax.Array  # float32 scalar
     normalized_constraint_violation: jax.Array  # float32 scalar
-    agent_normalized_magnitudes: dict[str, jax.Array]  # float32 scalars, agent-averaged
-    global_normalized_magnitudes: dict[str, jax.Array]  # float32 scalars
+    agent_constraints: dict[str, _ConstraintStep]
+    global_constraints: dict[str, _ConstraintStep]
     terminated: jax.Array  # bool scalar
     truncated: jax.Array  # bool scalar
-    raw_agent_violations: dict[str, jax.Array]  # each float32 (A,)
-    raw_global_violations: dict[str, jax.Array]  # each float32 scalar
-    agent_applicability: dict[str, jax.Array]  # each bool (A,)
-    global_applicability: dict[str, jax.Array]  # each bool scalar
     solver_telemetry: dict[str, jax.Array]  # scalar convergence/residual leaves
 
 
@@ -234,14 +240,6 @@ def _open_episode_batches(
             close()
 
 
-def _select_active(active: jax.Array, candidate: Any, previous: Any) -> Any:
-    return jax.tree.map(
-        lambda new, old: jnp.where(active, new, old),
-        candidate,
-        previous,
-    )
-
-
 @lru_cache(maxsize=16)
 def _build_rollout(
     env: SAGEflexEnv,
@@ -249,6 +247,7 @@ def _build_rollout(
     constraint_mode: ConstraintMode,
     agent_constraint_penalties: tuple[float, ...],
     global_constraint_penalties: tuple[float, ...],
+    violation_eps: float,
 ):
     """Compile one episode scan while keeping host metadata outside JAX.
 
@@ -260,6 +259,7 @@ def _build_rollout(
 
     agent_penalties = jnp.asarray(agent_constraint_penalties, dtype=jnp.float32)
     global_penalties = jnp.asarray(global_constraint_penalties, dtype=jnp.float32)
+    agent_raw_names = {spec.name: spec.raw_name for spec in env.agent_constraint_specs}
 
     @jax.jit
     def rollout(
@@ -278,83 +278,21 @@ def _build_rollout(
         jax.Array,
         _RolloutStep,
     ]:
-        next_indices = episode_next_time_indices(
-            num_steps=env.episode_length,
-            episode_length=env.episode_length,
-        )  # int32 (T,)
+        magnitude_dtype = jnp.float64 if jax.config.x64_enabled else jnp.float32
 
-        def step(carry, next_time_index):
-            (
-                current_state,
-                current_time_step,
-                current_policy_state,
-                current_action_key,
-                current_environment_key,
-                active,
-            ) = carry
-
-            candidate_action_key, policy_key = jax.random.split(current_action_key)
-            policy_time_step = current_time_step.replace(
-                observations=jax.tree.map(
-                    lambda values: jnp.where(active, values, jnp.zeros_like(values)),
-                    current_time_step.observations,
-                ),
-                global_observation=jnp.where(
-                    active,
-                    current_time_step.global_observation,
-                    jnp.zeros_like(current_time_step.global_observation),
-                ),
-            )
-            actions, candidate_policy_state, _ = policy.act(
-                current_policy_state,
-                policy_time_step,
-                policy_key,
-                deterministic=deterministic,
-            )
-            actions = jax.tree.map(
-                lambda values: jnp.where(active, values, jnp.zeros_like(values)),
-                actions,
-            )
-
-            candidate_environment_key, step_key = jax.random.split(
-                current_environment_key
-            )
-            next_profile_step = slice_episode_step(profiles, next_time_index)
-            candidate_state, candidate_time_step, telemetry = env.step_with_telemetry(
-                step_key,
-                current_state,
-                actions,
-                next_profile_step,
-            )
-            next_state = _select_active(active, candidate_state, current_state)
-            next_time_step = _select_active(
-                active, candidate_time_step, current_time_step
-            )
-            next_policy_state = _select_active(
-                active, candidate_policy_state, current_policy_state
-            )
-            next_action_key = jnp.where(
-                active, candidate_action_key, current_action_key
-            )
-            next_environment_key = jnp.where(
-                active, candidate_environment_key, current_environment_key
-            )
-            done = jnp.logical_or(
-                candidate_time_step.terminated,
-                candidate_time_step.truncated,
-            )
-            next_active = jnp.logical_and(active, jnp.logical_not(done))
+        def record_step(
+            previous_state, next_state, candidate_time_step, actions, telemetry
+        ):
+            del previous_state, next_state, actions
             economic_cost = (
                 jnp.sum(candidate_time_step.costs.raw_agent)
                 + candidate_time_step.costs.raw_global_extra
             ).astype(jnp.float32)
-            base_rewards = jnp.stack(
-                [candidate_time_step.rewards[name] for name in env.agents]
-            )
+            base_rewards = candidate_time_step.rewards
             constraint_penalty = jnp.zeros_like(base_rewards)
             normalized_constraint_violation = jnp.asarray(0.0, dtype=jnp.float32)
-            agent_normalized_magnitudes = {}
-            global_normalized_magnitudes = {}
+            agent_constraints = {}
+            global_constraints = {}
             for index, name in enumerate(env.agent_constraint_names):
                 values = jnp.where(
                     candidate_time_step.constraints.agent_applicability[name],
@@ -365,7 +303,18 @@ def _build_rollout(
                     constraint_penalty + values * agent_penalties[index]
                 )
                 magnitude = jnp.sum(values) / env.agent_constraint_denoms[name]
-                agent_normalized_magnitudes[name] = magnitude
+                applies = candidate_time_step.constraints.agent_applicability[name]
+                raw = candidate_time_step.constraints.raw_agent_violations[
+                    agent_raw_names[name]
+                ]
+                agent_constraints[name] = _ConstraintStep(
+                    raw_magnitude=jnp.sum(
+                        jnp.where(applies, raw, 0.0), dtype=magnitude_dtype
+                    ),
+                    normalized_magnitude=magnitude,
+                    violation_events=jnp.count_nonzero(applies & (raw > violation_eps)),
+                    applicable_events=jnp.count_nonzero(applies),
+                )
                 normalized_constraint_violation = (
                     normalized_constraint_violation + magnitude
                 )
@@ -377,7 +326,18 @@ def _build_rollout(
                     0.0,
                 )
                 global_penalty = global_penalty + value * global_penalties[index]
-                global_normalized_magnitudes[name] = value
+                applies = candidate_time_step.constraints.global_applicability[name]
+                raw = candidate_time_step.constraints.raw_global_violations[
+                    env.global_constraint_raw_names[name]
+                ]
+                global_constraints[name] = _ConstraintStep(
+                    raw_magnitude=jnp.where(applies, raw, 0.0),
+                    normalized_magnitude=value,
+                    violation_events=(applies & (raw > violation_eps)).astype(
+                        jnp.int32
+                    ),
+                    applicable_events=applies.astype(jnp.int32),
+                )
                 normalized_constraint_violation = (
                     normalized_constraint_violation + value
                 )
@@ -392,50 +352,28 @@ def _build_rollout(
                 if name.endswith("_solver_converged")
                 or name.endswith("_solver_residual")
             }
-            record = _RolloutStep(
+            return _RolloutStep(
                 economic_cost=economic_cost,
                 return_component=return_component,
                 normalized_constraint_violation=normalized_constraint_violation,
-                agent_normalized_magnitudes=agent_normalized_magnitudes,
-                global_normalized_magnitudes=global_normalized_magnitudes,
+                agent_constraints=agent_constraints,
+                global_constraints=global_constraints,
                 terminated=candidate_time_step.terminated,
                 truncated=candidate_time_step.truncated,
-                raw_agent_violations=(
-                    candidate_time_step.constraints.raw_agent_violations
-                ),
-                raw_global_violations=(
-                    candidate_time_step.constraints.raw_global_violations
-                ),
-                agent_applicability=(
-                    candidate_time_step.constraints.agent_applicability
-                ),
-                global_applicability=(
-                    candidate_time_step.constraints.global_applicability
-                ),
                 solver_telemetry=solver_telemetry,
             )
-            next_carry = (
-                next_state,
-                next_time_step,
-                next_policy_state,
-                next_action_key,
-                next_environment_key,
-                next_active,
-            )
-            return next_carry, (active, record)
 
-        initial_carry = (
+        final_carry, (valid, records) = scan_policy_episode(
+            env,
+            policy,
             state,
             time_step,
             policy_state,
             action_key,
             environment_key,
-            jnp.asarray(True, dtype=jnp.bool_),
-        )
-        final_carry, (valid, records) = jax.lax.scan(
-            step,
-            initial_carry,
-            next_indices,
+            profiles,
+            deterministic=deterministic,
+            record_step=record_step,
         )
         final_state, _, final_policy_state, action_key, environment_key, _ = final_carry
         return (
@@ -447,34 +385,32 @@ def _build_rollout(
             records,
         )
 
-    return rollout
+    return jax.jit(env.reset_env), rollout
 
 
 def _constraint_episode_kpis(
-    raw_values: Mapping[str, np.ndarray],
-    normalized_magnitudes: Mapping[str, np.ndarray],
-    applicability: Mapping[str, np.ndarray],
+    summaries: Mapping[str, _ConstraintStep],
     valid: np.ndarray,
-    name_map: Mapping[str, str],
-    *,
-    violation_eps: float,
 ) -> dict[str, EpisodeConstraintKPI]:
     results: dict[str, EpisodeConstraintKPI] = {}
-    for name, raw_name in name_map.items():
-        values = np.asarray(raw_values[raw_name])
-        applies = np.asarray(applicability[name], dtype=np.bool_)
-        active_shape = (valid.shape[0],) + (1,) * (applies.ndim - 1)
-        applies = np.logical_and(applies, valid.reshape(active_shape))
-        selected = values[applies]
-        violation_events = int(np.count_nonzero(selected > violation_eps))
-        applicable_events = int(selected.size)
+    for name, summary in summaries.items():
+        violation_events = int(
+            np.sum(np.asarray(summary.violation_events)[valid], dtype=np.int64)
+        )
+        applicable_events = int(
+            np.sum(np.asarray(summary.applicable_events)[valid], dtype=np.int64)
+        )
         results[name] = EpisodeConstraintKPI(
             violation_events=violation_events,
             applicable_events=applicable_events,
             frequency=_event_frequency(violation_events, applicable_events),
-            cumulative_magnitude=float(np.sum(selected, dtype=np.float64)),
+            cumulative_magnitude=float(
+                np.sum(np.asarray(summary.raw_magnitude)[valid], dtype=np.float64)
+            ),
             normalized_cumulative_magnitude=float(
-                np.sum(np.asarray(normalized_magnitudes[name])[valid], dtype=np.float64)
+                np.sum(
+                    np.asarray(summary.normalized_magnitude)[valid], dtype=np.float64
+                )
             ),
         )
     return results
@@ -525,9 +461,6 @@ def _build_episode_evaluation(
     metadata: EpisodeMetadata,
     valid: np.ndarray,
     records: _RolloutStep,
-    agent_name_map: Mapping[str, str],
-    global_name_map: Mapping[str, str],
-    violation_eps: float,
     constraint_mode: ConstraintMode,
 ) -> EpisodeEvaluation:
     valid_steps = int(np.count_nonzero(valid))
@@ -573,20 +506,12 @@ def _build_episode_evaluation(
         terminated=terminated,
         truncated=truncated,
         agent_constraints=_constraint_episode_kpis(
-            records.raw_agent_violations,
-            records.agent_normalized_magnitudes,
-            records.agent_applicability,
+            records.agent_constraints,
             valid,
-            agent_name_map,
-            violation_eps=violation_eps,
         ),
         global_constraints=_constraint_episode_kpis(
-            records.raw_global_violations,
-            records.global_normalized_magnitudes,
-            records.global_applicability,
+            records.global_constraints,
             valid,
-            global_name_map,
-            violation_eps=violation_eps,
         ),
         solvers=_solver_episode_kpis(telemetry, valid),
     )
@@ -706,7 +631,7 @@ def _build_independent_batch_rollout(env: SAGEflexEnv, rollout):
                 current_environment_key
             )
             initial_step = slice_episode_step(episode_profiles, 0)
-            state, time_step = env.reset(reset_key, initial_step)
+            state, time_step = env.reset_env(reset_key, initial_step)
             (
                 _,
                 next_policy_state,
@@ -768,11 +693,6 @@ def evaluate_policy(
     failure or cancellation. A caller-owned episode provider remains open.
     """
     seeds = tuple(evaluation_seeds)
-    agent_name_map = {
-        constraint.name: constraint.raw_name
-        for constraint in env.agent_constraint_specs
-    }
-    global_name_map = dict(env.global_constraint_raw_names)
     coefficients = {} if constraint_penalties is None else constraint_penalties
     constraint_names = (
         *env.agent_constraint_names,
@@ -785,12 +705,13 @@ def evaluate_policy(
     agent_constraint_count = len(env.agent_constraint_names)
     agent_penalties = aligned_coefficients[:agent_constraint_count]
     global_penalties = aligned_coefficients[agent_constraint_count:]
-    rollout = _build_rollout(
+    reset, rollout = _build_rollout(
         env,
         deterministic,
         constraint_mode,
         agent_penalties,
         global_penalties,
+        violation_eps,
     )
     rollout_batch = _build_independent_batch_rollout(env, rollout)
 
@@ -869,15 +790,15 @@ def evaluate_policy(
                     initial_step = slice_episode_step(episode.profiles, 0)
                     if mode == "chronological_carry" and previous_state is not None:
                         physical_state = _initial_physical_state(env, previous_state)
-                        state, time_step = env.reset_from_state(
+                        state, time_step = reset(
                             reset_key, initial_step, physical_state
                         )
                     elif initial_state_arrays is not None:
-                        state, time_step = env.reset_from_state(
+                        state, time_step = reset(
                             reset_key, initial_step, initial_state_arrays
                         )
                     else:
-                        state, time_step = env.reset(reset_key, initial_step)
+                        state, time_step = reset(reset_key, initial_step)
                     (
                         previous_state,
                         policy_state,
@@ -906,9 +827,6 @@ def evaluate_policy(
                         metadata=episode.metadata,
                         valid=np.asarray(valid[row], dtype=np.bool_),
                         records=jax.tree.map(lambda array: array[row], records),
-                        agent_name_map=agent_name_map,
-                        global_name_map=global_name_map,
-                        violation_eps=violation_eps,
                         constraint_mode=constraint_mode,
                     )
                     current_seed_evaluations.append(episode_evaluation)

@@ -52,6 +52,29 @@ persistent experiment record.
 Related functions
 -----------------
 
+Low-memory policy recording
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. autofunction:: sageflex.evaluation.rollouts.scan_policy_episode
+
+.. automethod:: sageflex.algorithms.api.Policy.act_arrays
+
+.. automethod:: sageflex.envs.GridEnv.step_arrays_with_telemetry
+
+Offline profile caches
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. autofunction:: sageflex.data.profile_cache.prepare_profile_cache
+
+.. autofunction:: sageflex.data.profile_cache.export_profile_cache
+
+.. autofunction:: sageflex.data.profile_cache.install_profile_cache
+
+Dispatch display bins
+~~~~~~~~~~~~~~~~~~~~~
+
+.. autofunction:: sageflex.viz_tools.dispatch.block_mean_heatmap
+
 * :doc:`environment-contract`: reset, step, observation and state specs.
 * :doc:`networks`: standalone constructors and differentiable power-flow solves.
 * :doc:`../evaluation`: training curves, dispatch animations and trace inspection.

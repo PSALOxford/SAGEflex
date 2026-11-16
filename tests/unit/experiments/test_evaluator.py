@@ -10,6 +10,7 @@ import pytest
 from flax import struct
 
 from sageflex.algorithms.api import PolicyDiagnostics
+from sageflex.agents.batching import array_policy_time_step
 from sageflex.data.scenario import EpisodeBatchWithMetadata, EpisodeMetadata
 from sageflex.envs.types import ConstraintValues, StepCosts, TimeStep
 from sageflex.evaluation.policy import aggregate_metrics, evaluate_policy
@@ -53,7 +54,7 @@ class _RecurrentToyPolicy:
             )
         )
 
-    def act(self, policy_state, time_step, key, *, deterministic):
+    def act_arrays(self, policy_state, time_step, key, *, deterministic):
         del time_step
         action = policy_state.episode_count.astype(
             jnp.float32
@@ -70,7 +71,7 @@ class _RecurrentToyPolicy:
             step_count=policy_state.step_count + jnp.int32(1)
         )
         return (
-            {"agent_0": action[None]},
+            action[None],
             next_state,
             PolicyDiagnostics(agent_diagnostics=action.reshape((1, 1))),
         )
@@ -88,6 +89,19 @@ class _ToyEnv:
         SimpleNamespace(name="local_limit", raw_name="local_limit_kW"),
     )
     global_constraint_raw_names = {"global_limit": "global_limit_kW"}
+
+    def reset_env(self, key, episode_step, init_state_arrays=None):
+        if init_state_arrays is None:
+            state, time_step = self.reset(key, episode_step)
+        else:
+            state, time_step = self.reset_from_state(key, episode_step, init_state_arrays)
+        return state, array_policy_time_step(time_step, tuple(self.agents))
+
+    def step_arrays_with_telemetry(self, key, state, actions, next_episode_step):
+        state, time_step, telemetry = self.step_with_telemetry(
+            key, state, {"agent_0": actions}, next_episode_step
+        )
+        return state, array_policy_time_step(time_step, tuple(self.agents)), telemetry
 
     def _time_step(self, *, signal, action, truncated):
         local_violation = jnp.maximum(action - 15.0, 0.0)[None]
@@ -456,31 +470,41 @@ def test_scenario_factory_reopens_and_streams_batches_for_each_seed():
         def batches():
             events.append("yield_0")
             yield _episode_batch(_metadata(0, 0))
+            # The first episode must be evaluated before requesting the next.
+            assert env.completed_steps > 0
             events.append("yield_1")
             yield _episode_batch(_metadata(1, 3))
 
         return batches()
 
+    env = _StreamingToyEnv(events)
+    env.completed_steps = 0
+    original_step = env.step_arrays_with_telemetry
+
+    def observed_step(*args):
+        env.completed_steps += 1
+        return original_step(*args)
+
+    env.step_arrays_with_telemetry = observed_step
     result = evaluate_policy(
-        _StreamingToyEnv(events),
+        env,
         _RecurrentToyPolicy(),
         scenario_factory,
         evaluation_seeds=(1, 2),
     )
 
-    assert events == [
+    assert [event for event in events if event != "reset"] == [
         "factory",
         "yield_0",
-        "reset",
         "yield_1",
-        "reset",
         "factory",
         "yield_0",
-        "reset",
         "yield_1",
-        "reset",
     ]
     assert result.aggregate.episode_count == 4
+    assert result.aggregate.step_count == 12
+    for seed in result.per_seed:
+        assert [episode.economic_cost for episode in seed.episodes] == [39.0, 69.0]
 
 
 @pytest.mark.parametrize("has_gap", (False, True))

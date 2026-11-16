@@ -98,11 +98,25 @@ learner state to the host. `export_policy(state, metadata)` serializes only
 that subset. Evaluation reconstructs the policy through
 `AlgorithmDefinition.load_policy`, not by rebuilding the optimizer.
 
-`Policy.act` consumes the evaluator's explicit key and returns agent actions,
-next policy state and diagnostics. Respect the action specs and leading batch
-axes. A stateful policy resets its carry using the episode-start mask.
+`Policy.act_arrays` consumes an `ArrayTimeStep` and the evaluator's explicit
+key. It returns flat agent-order actions, next policy state and diagnostics.
+Actions have shape `(*batch, sum(U_agent))`: float32 for continuous actions,
+int32 for categorical actions. Respect the action specs and leading batch axes.
+`Policy.act` is the external dictionary interface; it should call the same
+equations through `act_arrays`, not implement a second policy. The small
+`array_policy_time_step` and `agent_action_dict` functions in
+`sageflex.agents.batching` handle this boundary. Custom policies must implement
+the array interface; the evaluator has no algorithm-name or legacy fallback.
+A stateful policy resets its carry using the episode-start mask.
 `prepare_episode` receives the declared episode context; it must not expose
 future data that the policy is not allowed to observe.
+
+The numerical evaluator and policy trace collector share
+`sageflex.evaluation.rollouts.scan_policy_episode`. It runs one episode with
+the complete device/network transition. A pure `record_step` selects which
+outputs to retain; it cannot change actions or state. Episode preparation and
+physical reset remain outside this scan. The returned validity mask excludes
+filler rows, while the terminating transition remains valid.
 
 Exact resume stores the full learner state, counters and episode cursor.
 For one top-level `rng` field, use

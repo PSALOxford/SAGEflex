@@ -55,15 +55,15 @@ from sageflex.algorithm_tools.checkpoints import (
     serialize_learner_state,
 )
 from sageflex.agents.batching import (
+    array_policy_time_step,
+    agent_action_dict,
     ExecutionGroup,
     build_execution_groups,
     flatten_group_actions,
     group_component_indices,
     group_observations,
     group_rngs,
-    stack_execution_groups,
     stack_group_scalars_in_agent_order,
-    unstack_group_values_by_agent,
 )
 from sageflex.agents.networks import IndependentGaussianPolicy, get_activation
 from sageflex.algorithm_tools.distributions import gaussian_entropy
@@ -932,9 +932,27 @@ class GradMAInferencePolicy:
         *,
         deterministic: bool,
     ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
-        observations = stack_execution_groups(
+        actions, policy_state, diagnostics = self.act_arrays(
+            policy_state,
+            array_policy_time_step(time_step, self.metadata.agent_names),
+            key,
+            deterministic=deterministic,
+        )
+        return agent_action_dict(actions, self.metadata), policy_state, diagnostics
+
+    def act_arrays(
+        self,
+        policy_state: tuple[()],
+        time_step: Any,
+        key: jax.Array,
+        *,
+        deterministic: bool,
+    ) -> tuple[jax.Array, tuple[()], PolicyDiagnostics]:
+        observations = group_observations(
             time_step.observations,
-            self.execution_groups,
+            group_component_indices(
+                self.metadata.observation_specs, self.execution_groups
+            ),
         )
         group_keys = group_rngs(key, len(self.execution_groups))
         actions: dict[str, jax.Array] = {}
@@ -971,7 +989,12 @@ class GradMAInferencePolicy:
             self.execution_groups,
         )
         return (
-            unstack_group_values_by_agent(actions, self.execution_groups),
+            flatten_group_actions(
+                actions,
+                group_component_indices(
+                    self.metadata.action_specs, self.execution_groups
+                ),
+            ),
             policy_state,
             PolicyDiagnostics(
                 agent_diagnostics=jnp.stack((mean_stack, std_stack), axis=-1).astype(

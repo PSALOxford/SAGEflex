@@ -1,6 +1,6 @@
 """Contract tests for the static algorithm boundary."""
 
-from dataclasses import FrozenInstanceError
+from dataclasses import FrozenInstanceError, fields
 from types import SimpleNamespace
 
 import jax
@@ -19,7 +19,23 @@ from sageflex.algorithms.api import (
     align_constraint_weights,
     build_environment_metadata,
 )
-from sageflex.envs.types import ArraySpec
+from sageflex.envs.types import ArraySpec, TimeStep, StepCosts, ConstraintValues
+from sageflex.agents.batching import array_policy_time_step
+
+
+def test_array_policy_boundary_keeps_batch_before_agent_axis():
+    time_step = TimeStep(
+        observations={'a': jnp.ones((3, 2)), 'b': jnp.zeros((3, 4))},
+        rewards={'a': jnp.asarray([1., 2., 3.]), 'b': jnp.asarray([4., 5., 6.])},
+        global_observation=jnp.zeros((3, 7)),
+        first=jnp.ones(3, dtype=bool), terminated=jnp.zeros(3, dtype=bool),
+        truncated=jnp.zeros(3, dtype=bool), discount=jnp.ones(3),
+        costs=StepCosts(jnp.zeros((3, 2)), jnp.zeros((3, 2)), jnp.zeros(3), jnp.zeros(3)),
+        constraints=ConstraintValues(**{field.name: {} for field in fields(ConstraintValues)}),
+    )
+    arrays = jax.jit(lambda step: array_policy_time_step(step, ('a', 'b')))(time_step)
+    assert arrays.observations.shape == (3, 6)
+    np.testing.assert_array_equal(arrays.rewards, [[1., 4.], [2., 5.], [3., 6.]])
 
 
 class _ExampleAlgorithmConfig:

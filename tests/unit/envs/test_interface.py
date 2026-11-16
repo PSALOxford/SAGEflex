@@ -104,6 +104,9 @@ class _Env:
     def step_with_telemetry(self, key, state, actions, next_episode_step):
         del key, state, actions, next_episode_step
 
+    def step_arrays_with_telemetry(self, key, state, actions, next_episode_step):
+        del key, state, actions, next_episode_step
+
     def action_spec(self):
         return {"agent_0": _spec((1,))}
 

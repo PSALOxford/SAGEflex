@@ -596,9 +596,9 @@ def test_policy_grid_telemetry_preserves_actions_and_environment_outputs():
         def reset(self, state, episode_start):
             return state
 
-        def act(self, state, time_step, key, *, deterministic):
+        def act_arrays(self, state, time_step, key, *, deterministic):
             return (
-                {"home_0": jnp.zeros((1,), dtype=jnp.float32)},
+                jnp.zeros((1,), dtype=jnp.float32),
                 state,
                 PolicyDiagnostics(jnp.empty((1, 0))),
             )

@@ -79,6 +79,14 @@ class SAGEflexEnv(Protocol):
         next_episode_step: Any,
     ) -> tuple[EnvState, TimeStep, dict[str, chex.Array]]: ...
 
+    def step_arrays_with_telemetry(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        actions: chex.Array,
+        next_episode_step: Any,
+    ) -> tuple[EnvState, ArrayTimeStep, dict[str, chex.Array]]: ...
+
     def action_spec(self) -> dict[str, ArraySpec]: ...
 
     def observation_spec(self) -> dict[str, ArraySpec]: ...

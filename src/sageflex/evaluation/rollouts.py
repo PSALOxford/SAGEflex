@@ -12,6 +12,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.algorithms.api import Policy, PolicyEpisodeContext
+from sageflex.envs.types import TimeStep
 from sageflex.algorithm_tools.rollout import (
     episode_next_time_indices,
     slice_episode_step,
@@ -47,12 +48,15 @@ def _step_with_distribution_telemetry(
     env: Any,
     key: jax.Array,
     state: Any,
-    actions: dict[str, jax.Array],
+    actions: jax.Array,
     next_episode_step: Any,
 ) -> tuple[Any, Any, dict[str, jax.Array]]:
     """Step once and append full feeder arrays from that same network solve."""
     transition = env.step_env(
-        key, state, env._flat_agent_actions(actions), next_episode_step,
+        key,
+        state,
+        actions,
+        next_episode_step,
     )
     transition, time_step = env._complete_transition(state, transition)
     telemetry = env.telemetry(transition)
@@ -76,7 +80,7 @@ def _step_with_distribution_telemetry(
             telemetry["transmission_line_current_A"] = transmission.line_current_A
     return (
         transition.next_state,
-        env._agent_time_step(time_step),
+        time_step,
         telemetry,
     )
 
@@ -94,6 +98,80 @@ def _select_active(active: jax.Array, candidate: Any, previous: Any) -> Any:
         lambda new, old: jnp.where(active, new, old),
         candidate,
         previous,
+    )
+
+
+def scan_policy_episode(
+    env: Any,
+    policy: Policy,
+    state: Any,
+    time_step: Any,
+    policy_state: Any,
+    action_key: jax.Array,
+    environment_key: jax.Array,
+    profiles: Any,
+    *,
+    deterministic: bool,
+    record_step: Any,
+    include_grid_telemetry: bool = False,
+):
+    """Run one full-physics episode and record a caller-selected PyTree.
+
+    ``record_step(previous_state, next_state, time_step, actions, telemetry)``
+    is a pure JAX function. It sees flat actions and ``ArrayTimeStep``. Its
+    record gains a leading time axis; only active rows should be scored.
+    Physical, policy and PRNG state stay unchanged after an episode ends.
+    This function is eager-readable and composes with jit, vmap and scan.
+    """
+
+    def step(carry, next_index):
+        previous, previous_step, controller, policy_key, physics_key, active = carry
+        next_policy_key, step_policy_key = jax.random.split(policy_key)
+        policy_input = previous_step.replace(
+            observations=jnp.where(active, previous_step.observations, 0.0),
+            global_observation=jnp.where(active, previous_step.global_observation, 0.0),
+        )
+        actions, next_controller, _ = policy.act_arrays(
+            controller,
+            policy_input,
+            step_policy_key,
+            deterministic=deterministic,
+        )
+        actions = jnp.where(active, actions, jnp.zeros_like(actions))
+        next_physics_key, step_key = jax.random.split(physics_key)
+        profile_step = slice_episode_step(profiles, next_index)
+        if include_grid_telemetry:
+            candidate, candidate_step, telemetry = _step_with_distribution_telemetry(
+                env,
+                step_key,
+                previous,
+                actions,
+                profile_step,
+            )
+        else:
+            candidate, candidate_step, telemetry = env.step_arrays_with_telemetry(
+                step_key,
+                previous,
+                actions,
+                profile_step,
+            )
+        record = record_step(previous, candidate, candidate_step, actions, telemetry)
+        next_carry = (
+            _select_active(active, candidate, previous),
+            _select_active(active, candidate_step, previous_step),
+            _select_active(active, next_controller, controller),
+            jnp.where(active, next_policy_key, policy_key),
+            jnp.where(active, next_physics_key, physics_key),
+            active & ~(candidate_step.terminated | candidate_step.truncated),
+        )
+        return next_carry, (active, record)
+
+    return jax.lax.scan(
+        step,
+        (state, time_step, policy_state, action_key, environment_key, jnp.bool_(True)),
+        episode_next_time_indices(
+            num_steps=env.episode_length, episode_length=env.episode_length
+        ),
     )
 
 
@@ -171,10 +249,11 @@ def collect_rollout(
                         env,
                         environment_key,
                         current_state,
-                        actions,
+                        env._flat_agent_actions(actions),
                         slice_episode_step(episode_batch, next_time_index),
                     )
                 )
+                candidate_time_step = env._agent_time_step(candidate_time_step)
             else:
                 candidate_state, candidate_time_step, telemetry = (
                     env.step_with_telemetry(
@@ -306,116 +385,54 @@ def iter_policy_rollouts(
     if not requested_indices:
         return
     requested_index_set = set(requested_indices)
+    observation_specs = env.observation_spec()
+    action_specs = env.action_spec()
+    observation_offsets = np.r_[
+        0, np.cumsum([observation_specs[name].shape[0] for name in env.agents])
+    ]
+    action_offsets = np.r_[
+        0, np.cumsum([action_specs[name].shape[0] for name in env.agents])
+    ]
 
     def collect_episode(
         current_policy: Policy,
-        state: Any,
-        time_step: Any,
+        reset_key: jax.Array,
         policy_state: Any,
         action_key: jax.Array,
         environment_key: jax.Array,
         episode: Any,
     ) -> tuple[Any, jax.Array, jax.Array, dict[str, Any]]:
-        def step(carry, next_time_index):
-            (
-                current_state,
-                current_time_step,
-                current_policy_state,
-                current_action_key,
-                current_environment_key,
-                active,
-            ) = carry
-            candidate_action_key, policy_key = jax.random.split(current_action_key)
-            policy_time_step = current_time_step.replace(
-                observations=jax.tree.map(
-                    lambda values: jnp.where(active, values, jnp.zeros_like(values)),
-                    current_time_step.observations,
-                ),
-                global_observation=jnp.where(
-                    active,
-                    current_time_step.global_observation,
-                    jnp.zeros_like(current_time_step.global_observation),
-                ),
-            )
-            actions, candidate_policy_state, _ = current_policy.act(
-                current_policy_state,
-                policy_time_step,
-                policy_key,
-                deterministic=deterministic,
-            )
-            actions = jax.tree.map(
-                lambda values: jnp.where(active, values, jnp.zeros_like(values)),
-                actions,
-            )
-            candidate_environment_key, step_key = jax.random.split(
-                current_environment_key
-            )
-            if include_grid_telemetry:
-                candidate_state, candidate_time_step, telemetry = (
-                    _step_with_distribution_telemetry(
-                        env,
-                        step_key,
-                        current_state,
-                        actions,
-                        slice_episode_step(episode, next_time_index),
-                    )
-                )
-            else:
-                candidate_state, candidate_time_step, telemetry = (
-                    env.step_with_telemetry(
-                        step_key,
-                        current_state,
-                        actions,
-                        slice_episode_step(episode, next_time_index),
-                    )
-                )
-            next_state = _select_active(active, candidate_state, current_state)
-            next_time_step = _select_active(
-                active, candidate_time_step, current_time_step
-            )
-            next_policy_state = _select_active(
-                active, candidate_policy_state, current_policy_state
-            )
-            next_action_key = jnp.where(
-                active, candidate_action_key, current_action_key
-            )
-            next_environment_key = jnp.where(
-                active, candidate_environment_key, current_environment_key
-            )
-            done = candidate_time_step.terminated | candidate_time_step.truncated
-            output = {
-                "active": active,
-                "actions": actions,
-                "states": next_state,
-                "time_steps": next_time_step,
-                "telemetry": telemetry,
-            }
-            return (
-                next_state,
-                next_time_step,
-                next_policy_state,
-                next_action_key,
-                next_environment_key,
-                active & ~done,
-            ), output
+        state, time_step = env.reset_env(reset_key, slice_episode_step(episode, 0))
 
-        final_carry, trace = jax.lax.scan(
-            step,
-            (
-                state,
-                time_step,
-                policy_state,
-                action_key,
-                environment_key,
-                jnp.asarray(True, dtype=jnp.bool_),
-            ),
-            episode_next_time_indices(
-                num_steps=env.episode_length,
-                episode_length=env.episode_length,
-            ),
+        def record_step(previous, candidate, candidate_step, actions, telemetry):
+            del previous
+            return dict(
+                actions=actions,
+                states=candidate,
+                time_steps=candidate_step,
+                telemetry=telemetry,
+            )
+
+        final_carry, (valid, trace) = scan_policy_episode(
+            env,
+            current_policy,
+            state,
+            time_step,
+            policy_state,
+            action_key,
+            environment_key,
+            episode,
+            deterministic=deterministic,
+            record_step=record_step,
+            include_grid_telemetry=include_grid_telemetry,
         )
         _, _, final_policy_state, action_key, environment_key, _ = final_carry
-        return final_policy_state, action_key, environment_key, trace
+        return (
+            final_policy_state,
+            action_key,
+            environment_key,
+            dict(active=valid, **trace),
+        )
 
     compiled_collect = jax.jit(collect_episode)
     base_key = jax.random.PRNGKey(evaluation_seed)
@@ -441,14 +458,9 @@ def iter_policy_rollouts(
         )
         policy_state = policy.reset(policy_state, jnp.asarray(True, dtype=jnp.bool_))
         environment_key, reset_key = jax.random.split(environment_key)
-        state, time_step = env.reset(
-            reset_key,
-            slice_episode_step(episode, 0),
-        )
         policy_state, action_key, environment_key, trace = compiled_collect(
             policy,
-            state,
-            time_step,
+            reset_key,
             policy_state,
             action_key,
             environment_key,
@@ -457,11 +469,35 @@ def iter_policy_rollouts(
         if current_episode_index in requested_index_set:
             active = np.asarray(jax.device_get(trace["active"]), dtype=np.bool_)
             host_trace = _host_time_slice(trace, int(np.count_nonzero(active)))
+            arrays = host_trace["time_steps"]
+            time_steps = TimeStep(
+                observations={
+                    name: arrays.observations[
+                        ..., observation_offsets[i] : observation_offsets[i + 1]
+                    ]
+                    for i, name in enumerate(env.agents)
+                },
+                rewards={
+                    name: arrays.rewards[..., i] for i, name in enumerate(env.agents)
+                },
+                global_observation=arrays.global_observation,
+                first=arrays.first,
+                terminated=arrays.terminated,
+                truncated=arrays.truncated,
+                discount=arrays.discount,
+                costs=arrays.costs,
+                constraints=arrays.constraints,
+            )
             yield RolloutTrace(
                 episode_index=current_episode_index,
-                actions=host_trace["actions"],
+                actions={
+                    name: host_trace["actions"][
+                        ..., action_offsets[i] : action_offsets[i + 1]
+                    ]
+                    for i, name in enumerate(env.agents)
+                },
                 states=host_trace["states"],
-                time_steps=host_trace["time_steps"],
+                time_steps=time_steps,
                 telemetry=host_trace["telemetry"],
             )
             del host_trace

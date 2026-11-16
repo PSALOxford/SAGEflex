@@ -1329,12 +1329,28 @@ class GridEnv:
         JIT-compiled and compatible with batched replay. Use ``step`` when
         these extra diagnostics are not needed.
         """
-        transition = self.step_env(
+        next_state, time_step, telemetry = self.step_arrays_with_telemetry(
             key, state, self._flat_agent_actions(actions), next_episode_step
         )
+        return next_state, self._agent_time_step(time_step), telemetry
+
+    @partial(jax.jit, static_argnums=(0,))
+    def step_arrays_with_telemetry(
+        self,
+        key: chex.PRNGKey,
+        state: EnvState,
+        actions: chex.Array,
+        next_episode_step: EpisodeStep,
+    ) -> tuple[EnvState, ArrayTimeStep, dict[str, chex.Array]]:
+        """Step flat agent-order actions and report the same solve's telemetry.
+
+        This is the numerical form of ``step_with_telemetry``. Actions have
+        shape ``(sum(U_agent),)``; observations remain flat, rewards are ``(A,)``.
+        All physical equations and episode boundaries are shared with ``step``.
+        """
+        transition = self.step_env(key, state, actions, next_episode_step)
         transition, time_step = self._complete_transition(state, transition)
-        telemetry = self.telemetry(transition)
-        return transition.next_state, self._agent_time_step(time_step), telemetry
+        return transition.next_state, time_step, self.telemetry(transition)
 
     @partial(jax.jit, static_argnums=(0,))
     def step_with_solver_status(

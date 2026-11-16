@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+
 from collections.abc import Callable, Sequence
 from functools import partial
 from pathlib import Path
@@ -20,6 +21,46 @@ from sageflex.viz_tools.network_series import substation_power_series
 
 
 _MAX_INDIVIDUAL_TRACES = 8
+
+
+def block_mean_heatmap(power_fraction, counts, bins_per_type=512):
+    """Bin recorded device power for display without changing simulation rows.
+
+    Parameters
+    ----------
+    power_fraction : ndarray, shape (T, D)
+        Applied import-positive power divided by each device's rating.
+    counts : sequence of int
+        Sizes of contiguous display groups, summing to D.
+    bins_per_type : int, default 512
+        Maximum displayed rows per group. Empty groups add no rows.
+
+    Returns
+    -------
+    means : float32 ndarray, shape (sum(B_group), T)
+        Unweighted mean within each fixed contiguous bin.
+    bin_counts : integer ndarray, shape (sum(B_group),)
+        Number of devices represented by each displayed row. Use these
+        weights when aggregating bins. Raw device powers remain unchanged.
+    """
+    start = 0
+    panels = []
+    bin_counts = []
+    for count in counts:
+        block = power_fraction[:, start : start + count]
+        if count:
+            boundaries = np.linspace(0, count, min(count, bins_per_type) + 1, dtype=int)
+            panels.append(
+                np.stack(
+                    [
+                        np.mean(block[:, first:last], axis=1, dtype=np.float64)
+                        for first, last in zip(boundaries[:-1], boundaries[1:])
+                    ]
+                )
+            )
+            bin_counts.append(np.diff(boundaries))
+        start += count
+    return np.concatenate(panels).astype(np.float32), np.concatenate(bin_counts)
 
 
 def _plot_population(

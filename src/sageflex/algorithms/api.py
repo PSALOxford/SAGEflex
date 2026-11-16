@@ -12,7 +12,7 @@ from flax import struct
 import numpy as np
 
 from sageflex.env_tools.interface import SAGEflexEnv
-from ..envs.types import ArraySpec, TimeStep
+from ..envs.types import ArraySpec, ArrayTimeStep, TimeStep
 
 
 EpisodeBatch: TypeAlias = Mapping[str, Mapping[str, chex.Array]]
@@ -96,6 +96,22 @@ class Policy(Protocol):
         *,
         deterministic: bool,
     ) -> tuple[AgentActions, PolicyState, PolicyDiagnostics]: ...
+
+    def act_arrays(
+        self,
+        policy_state: PolicyState,
+        time_step: ArrayTimeStep,
+        key: chex.PRNGKey,
+        *,
+        deterministic: bool,
+    ) -> tuple[chex.Array, PolicyState, PolicyDiagnostics]:
+        """Return flat agent-order actions, next policy state and diagnostics.
+
+        Actions have shape ``(*batch, sum(U_agent))``. Continuous components
+        are float32; categorical components are int32. This is the numerical
+        inference path used by evaluation. ``act`` only formats dictionaries.
+        """
+        ...
 
 
 @dataclass(frozen=True, slots=True)

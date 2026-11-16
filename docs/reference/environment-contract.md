@@ -172,6 +172,18 @@ fields have the same types and meaning as `TimeStep`. `converged` is the
 Boolean scalar from the current network solve. `vmap` adds a leading
 environment axis. Neither entry point auto-resets.
 
+`step_arrays_with_telemetry(key, state, actions, next_episode_step)` returns
+`(state, ArrayTimeStep, telemetry)`. It uses the same flat actions and the same
+physical solve as `step_arrays`; it does not run a second device or network
+step. Evaluation uses this entry point. Public `step_with_telemetry` only
+formats observations and rewards as agent dictionaries.
+
+Device construction retains every configured passive and controllable device.
+Demand and solar keep their own IDs, owner rows, profile mappings, scales and
+per-device outputs. Host-side bounds and metadata are batched; no passive
+device is silently replaced by an aggregate meter profile. Discrete category
+counts are host metadata, converted by JAX when sampling or checking actions.
+
 Each learner resolves component indices once, then gathers observations into
 `(A_group, B, O_group)` and scatters actions back into flat agent order.
 Groups have exact observation and action widths: there is no padding.

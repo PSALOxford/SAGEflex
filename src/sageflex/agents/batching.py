@@ -9,7 +9,7 @@ import jax.numpy as jnp
 import numpy as np
 
 from sageflex.algorithms.api import EnvironmentMetadata
-from sageflex.envs.types import ArraySpec
+from sageflex.envs.types import ArraySpec, ArrayTimeStep, TimeStep
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,8 +97,41 @@ def stack_execution_groups(
     }
 
 
+def array_policy_time_step(
+    time_step: TimeStep, agent_names: tuple[str, ...]
+) -> ArrayTimeStep:
+    """Convert the external agent dictionaries to flat numerical policy inputs."""
+    return ArrayTimeStep(
+        observations=jnp.concatenate(
+            tuple(time_step.observations[name] for name in agent_names), axis=-1
+        ),
+        rewards=jnp.stack(
+            tuple(time_step.rewards[name] for name in agent_names), axis=-1
+        ),
+        global_observation=time_step.global_observation,
+        first=time_step.first,
+        terminated=time_step.terminated,
+        truncated=time_step.truncated,
+        discount=time_step.discount,
+        costs=time_step.costs,
+        constraints=time_step.constraints,
+    )
+
+
+def agent_action_dict(
+    actions: jax.Array, metadata: EnvironmentMetadata
+) -> dict[str, jax.Array]:
+    """Split flat action components at the external agent-dictionary boundary."""
+    offsets = np.r_[0, np.cumsum([spec.shape[0] for spec in metadata.action_specs])]
+    return {
+        name: actions[..., offsets[index] : offsets[index + 1]]
+        for index, name in enumerate(metadata.agent_names)
+    }
+
+
 def group_component_indices(
-    specs: tuple[ArraySpec, ...], groups: tuple[ExecutionGroup, ...],
+    specs: tuple[ArraySpec, ...],
+    groups: tuple[ExecutionGroup, ...],
 ) -> dict[str, np.ndarray]:
     """Resolve exact component gathers from flat agent order on the host."""
     offsets = np.r_[0, np.cumsum([spec.shape[0] for spec in specs])]
@@ -112,7 +145,8 @@ def group_component_indices(
 
 
 def group_observations(
-    observations: jax.Array, component_indices: dict[str, np.ndarray],
+    observations: jax.Array,
+    component_indices: dict[str, np.ndarray],
 ) -> dict[str, jax.Array]:
     """Gather ``(*batch, sum(O))`` into ``(A_group, *batch, O_group)``."""
     return {
@@ -122,7 +156,8 @@ def group_observations(
 
 
 def flatten_group_actions(
-    actions: dict[str, jax.Array], component_indices: dict[str, np.ndarray],
+    actions: dict[str, jax.Array],
+    component_indices: dict[str, np.ndarray],
 ) -> jax.Array:
     """Arrange ``(A_group, *batch, U_group)`` in flat agent component order."""
     first = next(iter(actions.values()))
@@ -166,5 +201,7 @@ def stack_group_scalars_in_agent_order(
 ) -> jax.Array:
     """Restore configured agent order from exact-size scalar groups."""
     order = np.argsort(np.concatenate([group.agent_indices for group in groups]))
-    grouped = jnp.concatenate(tuple(values_by_group[group.key] for group in groups), axis=0)
+    grouped = jnp.concatenate(
+        tuple(values_by_group[group.key] for group in groups), axis=0
+    )
     return grouped[order]

@@ -62,15 +62,15 @@ from sageflex.algorithm_tools.checkpoints import (
     serialize_learner_state,
 )
 from sageflex.agents.batching import (
+    array_policy_time_step,
+    agent_action_dict,
     ExecutionGroup,
     build_execution_groups,
     flatten_group_actions,
     group_component_indices,
     group_observations,
     group_rngs,
-    unstack_group_values_by_agent,
     parameter_group_labels,
-    stack_execution_groups,
     stack_group_scalars_in_agent_order,
 )
 from sageflex.algorithm_tools.rollout import (
@@ -1299,9 +1299,27 @@ class QMixInferencePolicy(struct.PyTreeNode):
         *,
         deterministic: bool,
     ) -> tuple[dict[str, jax.Array], tuple[()], PolicyDiagnostics]:
-        observations = stack_execution_groups(
+        actions, policy_state, diagnostics = self.act_arrays(
+            policy_state,
+            array_policy_time_step(time_step, self.metadata.agent_names),
+            key,
+            deterministic=deterministic,
+        )
+        return agent_action_dict(actions, self.metadata), policy_state, diagnostics
+
+    def act_arrays(
+        self,
+        policy_state: tuple[()],
+        time_step: Any,
+        key: jax.Array,
+        *,
+        deterministic: bool,
+    ) -> tuple[jax.Array, tuple[()], PolicyDiagnostics]:
+        observations = group_observations(
             time_step.observations,
-            self.execution_groups,
+            group_component_indices(
+                self.metadata.observation_specs, self.execution_groups
+            ),
         )
         q_values = {
             group.key: _apply_agent_network(
@@ -1337,24 +1355,22 @@ class QMixInferencePolicy(struct.PyTreeNode):
             ).squeeze(-1)
             for group in self.execution_groups
         }
-        selected_by_agent = unstack_group_values_by_agent(
-            selected,
-            self.execution_groups,
-        )
         component_actions = {
             group.key: _decode_joint_action(
                 joint_actions[group.key], group.action_cardinalities
             )
             for group in self.execution_groups
         }
-        info_values = jnp.stack(
-            tuple(selected_by_agent[name] for name in self.metadata.agent_names),
-            axis=0,
+        info_values = stack_group_scalars_in_agent_order(
+            selected,
+            self.execution_groups,
         )[..., None].astype(jnp.float32)
         return (
-            unstack_group_values_by_agent(
+            flatten_group_actions(
                 component_actions,
-                self.execution_groups,
+                group_component_indices(
+                    self.metadata.action_specs, self.execution_groups
+                ),
             ),
             policy_state,
             PolicyDiagnostics(agent_diagnostics=info_values),
