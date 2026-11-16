@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import errno
+from copy import deepcopy
+from dataclasses import asdict
+from itertools import chain
 import hashlib
 import json
+import shutil
 import tempfile
 from pathlib import Path
 from typing import Any, TypedDict
@@ -19,13 +23,14 @@ from .profile_manifest import (
 )
 from .profile_schema import (
     ProfileRequirement,
+    ResolvedProfilePlan,
     resolve_profile_plan,
 )
 from .profile_source import (
     AGENT_DATA_GROUP,
     CompactProfileData,
     LoadedProfileData,
-    aggregate_agent_net_demand_profiles,
+    agent_net_demand_profile_extrema,
     build_data_assignments,
     load_resolved_profile_data,
     resolve_profile_loading,
@@ -35,6 +40,193 @@ from .scenario import DatasetIdentity
 
 PROFILE_CACHE_FORMAT_VERSION = "5"
 PROFILE_CACHE_MANIFEST = "cache.json"
+
+
+def prepare_profile_cache(config: Any) -> LoadedProfileCache:
+    """Prepare compact profiles without constructing an environment or learner.
+
+    ``config`` is a loaded experiment configuration for verified data. This host
+    operation returns the same cache record used by the episode provider. It
+    preserves device targets, scales and assignments; it does not fit training
+    normalization. Source arrays have shape ``(P_group, L)`` and dtype float32.
+    """
+    from sageflex.data.assignments import build_profile_requirements
+    from sageflex.data.profile_manifest import resolve_config_data_path
+    from sageflex.networks.profiles import build_network_profile_requirements
+
+    environment = config.environment
+    requirements = (
+        *build_profile_requirements(
+            config.agent_configs, environment.device_specs, environment.agent_spec
+        ),
+        *build_network_profile_requirements(config, environment),
+    )
+    assignments = deepcopy(config.profile_assignments)
+    assignments["path"] = str(
+        resolve_config_data_path(
+            config.data_path,
+            config_path=config.config_source_path,
+        )
+    )
+    return load_cached_profile_data(
+        agent_configs=config.agent_configs,
+        profile_assignments=assignments,
+        profile_requirements=requirements,
+        episode_length=config.episode_length,
+    )
+
+
+def _portable_cache_request_sha256(
+    profile_plan: ResolvedProfilePlan, assignment_seed: int
+) -> str:
+    """Identify the complete resolved request independently of host paths."""
+    digest = hashlib.sha256(b"sageflex-portable-profile-cache-v1\0")
+    digest.update(str(assignment_seed).encode())
+    for group in profile_plan.groups:
+        requirement = group.requirement
+        header = dict(
+            schema=asdict(requirement.schema),
+            target_kind=requirement.target_kind,
+            net_demand_signal=requirement.net_demand_signal,
+            net_demand_sign=requirement.net_demand_sign,
+            assignment_mode=group.assignment_mode,
+            source_ids=group.source_ids,
+        )
+        for document in chain(
+            (header,), (asdict(target) for target in requirement.targets)
+        ):
+            encoded = json.dumps(
+                document, sort_keys=True, separators=(",", ":")
+            ).encode()
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+        digest.update(group.source_rows.astype("<i4").tobytes())
+    return digest.hexdigest()
+
+
+def export_profile_cache(config: Any, directory: str | Path) -> Path:
+    """Export compact arrays for the same experiment request on another host.
+
+    Creates a new directory with NPY arrays and a checksummed ``provenance.json``.
+    Training normalization is not included. Install with ``install_profile_cache``;
+    both hosts must have identical verified CSV bytes and target assignments.
+    """
+    cache = prepare_profile_cache(config)
+    destination = Path(directory)
+    destination.mkdir(parents=True)
+    metadata = json.loads((cache["path"] / PROFILE_CACHE_MANIFEST).read_text())
+    filenames = [PROFILE_CACHE_MANIFEST, metadata["timeline"]["file"]]
+    filenames.extend(
+        signal["file"]
+        for group in metadata["groups"].values()
+        for signal in group["signals"].values()
+    )
+    hashes = {}
+    for filename in filenames:
+        shutil.copyfile(cache["path"] / filename, destination / filename)
+        with (destination / filename).open("rb") as stream:
+            hashes[filename] = hashlib.file_digest(stream, "sha256").hexdigest()
+    provenance = dict(
+        format_version=PROFILE_CACHE_FORMAT_VERSION,
+        dataset_identity=asdict(cache["dataset_identity"]),
+        portable_request_sha256=_portable_cache_request_sha256(
+            cache["profile_data"].profile_plan,
+            config.profile_assignments["assignment_seed"],
+        ),
+        files=hashes,
+    )
+    (destination / "provenance.json").write_text(
+        json.dumps(provenance, indent=2) + "\n"
+    )
+    _close_compact_memmaps(cache["profile_data"].signals)
+    return destination
+
+
+def install_profile_cache(config: Any, directory: str | Path) -> Path:
+    """Install an exported cache for an identical request; never overwrite a cache.
+
+    Source bytes, schema, assignment, scales and ownership must match. Array
+    checksums are verified before the host-local cache key is substituted.
+    The operation is host-only and raises on a mismatched bundle.
+    """
+    from sageflex.data.assignments import build_profile_requirements
+    from sageflex.data.profile_manifest import resolve_config_data_path
+    from sageflex.networks.profiles import build_network_profile_requirements
+
+    bundle = Path(directory)
+    provenance = json.loads((bundle / "provenance.json").read_text())
+    environment = config.environment
+    requirements = (
+        *build_profile_requirements(
+            config.agent_configs, environment.device_specs, environment.agent_spec
+        ),
+        *build_network_profile_requirements(config, environment),
+    )
+    assignments = deepcopy(config.profile_assignments)
+    assignments["path"] = str(
+        resolve_config_data_path(
+            config.data_path, config_path=config.config_source_path
+        )
+    )
+    request = resolve_profile_loading(
+        agent_configs=config.agent_configs,
+        profile_assignments=assignments,
+        profile_requirements=requirements,
+    )
+    identity = build_portable_dataset_identity(
+        dataset_root=request.dataset_root,
+        manifest=request.manifest,
+        profile_requirements=requirements,
+    )
+    metadata = json.loads((bundle / PROFILE_CACHE_MANIFEST).read_text())
+    plan = resolve_profile_plan(
+        requirements,
+        source_ids_by_group={
+            name: tuple(group["source_ids"])
+            for name, group in metadata["groups"].items()
+        },
+        assignment_by_group=request.assignment,
+        assignment_seed=request.assignment_seed,
+    )
+    fingerprint = _portable_cache_request_sha256(
+        plan,
+        request.assignment_seed,
+    )
+    if (
+        provenance["format_version"] != PROFILE_CACHE_FORMAT_VERSION
+        or provenance["dataset_identity"] != asdict(identity)
+        or provenance["portable_request_sha256"] != fingerprint
+    ):
+        raise ValueError(
+            "The exported profile cache does not match this dataset and target assignment."
+        )
+    for filename, expected in provenance["files"].items():
+        with (bundle / filename).open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                raise ValueError(f"Profile cache checksum mismatch: {filename}")
+    key = _profile_cache_key(
+        dataset_root=request.dataset_root,
+        manifest=request.manifest,
+        profile_requirements=requirements,
+        assignment=request.assignment,
+        assignment_seed=request.assignment_seed,
+    )
+    destination = resolve_profile_cache_directory() / key
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".installing-", dir=destination.parent
+    ) as temporary:
+        staging = Path(temporary) / "cache"
+        staging.mkdir()
+        for filename in provenance["files"]:
+            if filename != PROFILE_CACHE_MANIFEST:
+                shutil.copyfile(bundle / filename, staging / filename)
+        metadata["cache_key"] = key
+        (staging / PROFILE_CACHE_MANIFEST).write_text(
+            json.dumps(metadata, indent=2) + "\n"
+        )
+        staging.rename(destination)
+    return destination
 
 
 class LoadedProfileCache(TypedDict):
@@ -236,33 +428,12 @@ def _passive_net_max_abs_by_agent(
     profile_data: LoadedProfileData,
 ) -> np.ndarray:
     """Validate and summarize declared net-demand signals when building a cache."""
-    timeline = profile_data.timeline
-    signals = profile_data.signals
-    profile_plan = profile_data.profile_plan
-    agent_targets = profile_plan.group(AGENT_DATA_GROUP).requirement.targets
-    maxima = np.zeros((len(agent_targets),), dtype=np.float32)  # float32 (A,)
-    chunk_size = 65_536
-    for start in range(0, int(timeline.shape[0]), chunk_size):
-        end = min(start + chunk_size, int(timeline.shape[0]))
-        aggregate = aggregate_agent_net_demand_profiles(
-            signals,
-            profile_plan,
-            start,
-            end,
-        )
-        invalid = np.argwhere(~np.isfinite(aggregate))
-        if invalid.size:
-            agent_index, local_time = (int(value) for value in invalid[0])
-            raise ValueError(
-                "Aggregated net-demand profiles must remain finite "
-                "in float32; "
-                f"agent={agent_targets[agent_index].agent_name!r}, "
-                f"time_idx={start + local_time}."
-            )
-        maxima = np.maximum(
-            maxima,
-            np.max(np.abs(aggregate), axis=1),
-        )
+    minimum, maximum = agent_net_demand_profile_extrema(
+        profile_data.signals,
+        profile_data.profile_plan,
+        [(0, len(profile_data.timeline))],
+    )
+    maxima = np.maximum(np.abs(minimum), np.abs(maximum))
     maxima.setflags(write=False)
     return maxima
 

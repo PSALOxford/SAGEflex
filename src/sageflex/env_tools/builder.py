@@ -297,11 +297,13 @@ def initialize_devices(
         spec.type_name: [] for spec in env.device_specs
     }
     device_types: list[str] = []
-    metadata: list[tuple[float, float, float, float]] = []
-    device_local_cost_bounds: list[float] = []
-    net_load_power_bounds: list[float] = []
-    raw_constraint_bounds: list[np.ndarray] = []
-    normalised_constraint_bounds: list[np.ndarray] = []
+    metadata = np.empty((len(device_configs), 4), dtype=np.float32)
+    device_local_cost_bounds = np.empty(len(device_configs), dtype=np.float32)
+    net_load_power_bounds = np.empty(len(device_configs), dtype=np.float32)
+    raw_constraint_bounds = np.zeros(
+        (len(device_configs), env.num_agent_constraints), dtype=np.float32
+    )
+    normalised_constraint_bounds = np.zeros_like(raw_constraint_bounds)
     controllable_action_spaces: list[Space] = []
     action_signature_by_device: dict[int, DeviceActionSignature] = {}
 
@@ -329,36 +331,16 @@ def initialize_devices(
             action_signature = (action_type, action_dim, category_counts)
             controllable_action_spaces.append(action_space)
             action_signature_by_device[device_index] = action_signature
-        metadata.append(
-            tuple(
-                float(np.asarray(value, dtype=np.float32))
-                for value in block.metadata_values()
-            )
-        )
+        metadata[device_index] = block.metadata_values()
         numeric_bounds = block.numeric_bounds()
-        validated_bounds: list[float] = []
-        for field_name in (
-            "net_load_abs_kW",
-            "local_cost_abs",
-        ):
-            value = np.asarray(getattr(numeric_bounds, field_name))
-            scalar = float(value)
-            validated_bounds.append(scalar)
-        net_load_power_bounds.append(validated_bounds[0])
-        device_local_cost_bounds.append(validated_bounds[1])
-
-        raw_row = np.zeros((env.num_agent_constraints,), dtype=np.float32)
-        normalised_row = np.zeros((env.num_agent_constraints,), dtype=np.float32)
+        net_load_power_bounds[device_index] = numeric_bounds.net_load_abs_kW
+        device_local_cost_bounds[device_index] = numeric_bounds.local_cost_abs
         for bound in numeric_bounds.constraints:
-            for field_name, row in (
-                ("raw_violation_max", raw_row),
-                ("normalised_violation_max", normalised_row),
-            ):
-                value = np.asarray(getattr(bound, field_name))
-                scalar = float(value)
-                row[env.constraint_index[bound.name]] = value
-        raw_constraint_bounds.append(raw_row)
-        normalised_constraint_bounds.append(normalised_row)
+            column = env.constraint_index[bound.name]
+            raw_constraint_bounds[device_index, column] = bound.raw_violation_max
+            normalised_constraint_bounds[device_index, column] = (
+                bound.normalised_violation_max
+            )
 
     env.all_device_instances = tuple(device_instances)
     env.controllable_action_spaces = tuple(controllable_action_spaces)
@@ -394,16 +376,10 @@ def initialize_devices(
         dtype=jnp.int32,
     )
     env.device_types_list = device_types
-    env.device_local_cost_bounds = np.asarray(
-        device_local_cost_bounds, dtype=np.float32
-    )
-    env.net_load_power_bounds = np.asarray(net_load_power_bounds, dtype=np.float32)
-    env.device_raw_constraint_bounds = np.stack(raw_constraint_bounds, axis=0).astype(
-        np.float32, copy=False
-    )
-    env.device_normalised_constraint_bounds = np.stack(
-        normalised_constraint_bounds, axis=0
-    ).astype(np.float32, copy=False)
+    env.device_local_cost_bounds = device_local_cost_bounds
+    env.net_load_power_bounds = net_load_power_bounds
+    env.device_raw_constraint_bounds = raw_constraint_bounds
+    env.device_normalised_constraint_bounds = normalised_constraint_bounds
     env.device_q_over_p_bounds = np.asarray(
         [
             env.device_specs_by_type[device_type].q_over_p
@@ -566,9 +542,11 @@ def controllable_block_signature(
     leaves, tree_def = jax.tree_util.tree_flatten(block)
     leaf_signature: list[BlockLeafSignature] = []
     for leaf in leaves:
-        parameter = jax.typeof(leaf)
-        dtype = jax.dtypes.canonicalize_dtype(parameter.dtype)
-        leaf_signature.append((tuple(parameter.shape), str(dtype)))
+        # Read array metadata without abstractifying each scalar or copying a
+        # device array to the host. Python scalar leaves have scalar shape.
+        dtype = leaf.dtype if hasattr(leaf, "dtype") else np.asarray(leaf).dtype
+        dtype = jax.dtypes.canonicalize_dtype(dtype)
+        leaf_signature.append((np.shape(leaf), str(dtype)))
     return tree_def, tuple(leaf_signature), action_signature
 
 

@@ -93,6 +93,33 @@ def make_state(
 EMPTY_PROFILE_VALUES = freeze({})
 
 
+def test_zero_battery_command_at_zero_charging_efficiency():
+    battery = BlockBattery.from_config(
+        dict(capacity=10.0, max_power=5.0, end_soc_target=5.0,
+             use_nonlinear_efficiency=True, device_safe_clipping=True,
+             eta_0_chg=0.0),
+        dt=0.25, episode_length=96, capacity_scale=1.0,
+        default_action_type="continuous",
+    )
+
+    def physical_outputs(energy, action):
+        state = make_state(stored_energy_kWh=jnp.asarray([energy]))
+        output = battery.step(state, jnp.asarray([action]), 0, EMPTY_PROFILE_VALUES)
+        return jnp.stack((output.next_phys_state, output.actual_power,
+                          output.net_load_contrib, output.raw_cost))
+
+    energies = jnp.asarray([0.0, 5.0, 10.0], dtype=jnp.float32)
+    actions = jnp.zeros(3, dtype=jnp.float32)
+    batched = jax.vmap(physical_outputs)
+    expected = np.column_stack((energies, np.zeros((3, 3), dtype=np.float32)))
+    np.testing.assert_array_equal(batched(energies, actions), expected)
+    np.testing.assert_array_equal(jax.jit(batched)(energies, actions), expected)
+    for derivative in (jax.jacfwd, jax.jacrev):
+        assert np.isfinite(jax.jit(jax.vmap(derivative(physical_outputs, argnums=1)))(
+            energies, actions
+        )).all()
+
+
 def _assert_tree_finite(tree) -> None:
     """Require every numeric leaf produced by a block to remain finite."""
     assert all(np.isfinite(np.asarray(leaf)).all() for leaf in jax.tree.leaves(tree))

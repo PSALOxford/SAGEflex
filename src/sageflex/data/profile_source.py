@@ -150,10 +150,7 @@ def _load_profile_csv(
             f"{group_name} dataset {path} requires integer {time_column} values."
         )
     int64_info = np.iinfo(np.int64)
-    if (
-        (numeric_time < int64_info.min).any()
-        or (numeric_time > int64_info.max).any()
-    ):
+    if (numeric_time < int64_info.min).any() or (numeric_time > int64_info.max).any():
         raise ValueError(
             f"{group_name} dataset {path} has {time_column} values outside "
             "the int64 range."
@@ -232,10 +229,7 @@ def _load_profile_csv(
     for source_id in source_ids:
         rows = grouped_rows[source_id]
         source_timeline = rows[time_column].to_numpy(dtype=np.int64)
-        if (
-            source_timeline.size == 0
-            or np.any(np.diff(source_timeline) != time_step)
-        ):
+        if source_timeline.size == 0 or np.any(np.diff(source_timeline) != time_step):
             raise ValueError(
                 f"{group_name} dataset {path} {id_column}={source_id!r} must "
                 f"have a contiguous {time_column} with step {time_step}."
@@ -428,20 +422,86 @@ def aggregate_agent_net_demand_profiles(
 ) -> np.ndarray:
     """Sum declared, scaled device signals into float32 ``(A, end - start)`` kW."""
     num_agents = len(profile_plan.group(AGENT_DATA_GROUP).requirement.targets)
+    groups = [
+        (group, group.source_rows, group.scales, group.owner_indices)
+        for group in profile_plan.groups
+        if group.requirement.net_demand_signal is not None
+    ]
+    return _sum_net_demand_profiles(signal_data, groups, num_agents, start, end)
+
+
+def _sum_net_demand_profiles(signal_data, groups, num_agents, start, end):
+    """Sum each device contribution in its original group and owner order."""
     net_demand = np.zeros((num_agents, end - start), dtype=np.float32)
-    for group in profile_plan.groups:
+    for group, source_rows, scales, owners in groups:
         signal = group.requirement.net_demand_signal
-        if signal is None:
-            continue
-        values = signal_data[group.group][signal][group.source_rows, start:end]
+        values = signal_data[group.group][signal][source_rows, start:end]
         with np.errstate(over="ignore", invalid="ignore"):
-            scaled = values * group.scales[:, None]
-            np.add.at(
-                net_demand,
-                group.owner_indices,
-                scaled * group.requirement.net_demand_sign,
-            )
+            scaled = values * scales[:, None]
+            if np.all(owners[1:] > owners[:-1]):
+                # Strictly increasing owners have one contribution per row.
+                net_demand[owners] += scaled * group.requirement.net_demand_sign
+            else:
+                np.add.at(
+                    net_demand,
+                    owners,
+                    scaled * group.requirement.net_demand_sign,
+                )
     return net_demand
+
+
+def agent_net_demand_profile_extrema(
+    signal_data: CompactProfileData,
+    profile_plan: ResolvedProfilePlan,
+    time_ranges: list[tuple[int, int]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Find exact owner-wise net-demand extrema without expanding ``(A, L)``.
+
+    Each time range is a half-open source interval. Stable owner groups retain
+    float32 device addition order. Temporary sums contain at most 2**22 floats.
+    """
+    num_agents = len(profile_plan.group(AGENT_DATA_GROUP).requirement.targets)
+    minimum = np.full(num_agents, np.inf, dtype=np.float32)
+    maximum = np.full(num_agents, -np.inf, dtype=np.float32)
+    ordered_groups = []
+    for group in profile_plan.groups:
+        if group.requirement.net_demand_signal is not None:
+            order = np.argsort(group.owner_indices, kind="stable")
+            ordered_groups.append((group, order, group.owner_indices[order]))
+
+    for first_agent in range(0, num_agents, 16_384):
+        last_agent = min(first_agent + 16_384, num_agents)
+        selected = slice(first_agent, last_agent)
+        groups = []
+        for group, order, owners in ordered_groups:
+            left, right = np.searchsorted(owners, [first_agent, last_agent])
+            rows = order[left:right]
+            groups.append(
+                (
+                    group,
+                    group.source_rows[rows],
+                    group.scales[rows],
+                    owners[left:right] - first_agent,
+                )
+            )
+        time_chunk = max(1, (2**22) // (last_agent - first_agent))
+        for range_start, range_end in time_ranges:
+            for start in range(range_start, range_end, time_chunk):
+                end = min(start + time_chunk, range_end)
+                aggregate = _sum_net_demand_profiles(
+                    signal_data, groups, last_agent - first_agent, start, end
+                )
+                if not np.isfinite(aggregate).all():
+                    owner, tick = np.argwhere(~np.isfinite(aggregate))[0]
+                    targets = profile_plan.group(AGENT_DATA_GROUP).requirement.targets
+                    raise ValueError(
+                        "Aggregated net-demand profiles must remain finite in float32; "
+                        f"agent={targets[first_agent + owner].agent_name!r}, "
+                        f"time_idx={start + tick}."
+                    )
+                minimum[selected] = np.minimum(minimum[selected], aggregate.min(axis=1))
+                maximum[selected] = np.maximum(maximum[selected], aggregate.max(axis=1))
+    return minimum, maximum
 
 
 def validate_scaled_profile_values(
@@ -479,7 +539,9 @@ def validate_scaled_profile_maxima(
 
 
 def format_data_assignments(
-    assignments: list[DataAssignment], *, max_targets: int | None = None,
+    assignments: list[DataAssignment],
+    *,
+    max_targets: int | None = None,
 ) -> str:
     """Format static agent, device, and network source mappings."""
     lines: list[str] = []
@@ -490,13 +552,10 @@ def format_data_assignments(
     ]
     first_agent = agent_assignments[0]
     lines.append(
-        f"agent data: {first_agent['path']} "
-        f"[{first_agent['assignment_mode']}]"
+        f"agent data: {first_agent['path']} " f"[{first_agent['assignment_mode']}]"
     )
     for assignment in agent_assignments[:max_targets]:
-        lines.append(
-            f"  {assignment['agent_name']} -> {assignment['source_id']}"
-        )
+        lines.append(f"  {assignment['agent_name']} -> {assignment['source_id']}")
     if max_targets is not None and len(agent_assignments) > max_targets:
         lines.append(f"  ... {len(agent_assignments) - max_targets} more agent targets")
 
@@ -513,8 +572,7 @@ def format_data_assignments(
         ]
         first = group_assignments[0]
         lines.append(
-            f"{group_name} data: {first['path']} "
-            f"[{first['assignment_mode']}]"
+            f"{group_name} data: {first['path']} " f"[{first['assignment_mode']}]"
         )
         for assignment in group_assignments[:max_targets]:
             lines.append(
@@ -522,7 +580,9 @@ def format_data_assignments(
                 f"-> {assignment['source_id']}"
             )
         if max_targets is not None and len(group_assignments) > max_targets:
-            lines.append(f"  ... {len(group_assignments) - max_targets} more device targets")
+            lines.append(
+                f"  ... {len(group_assignments) - max_targets} more device targets"
+            )
 
     network_group_order = dict.fromkeys(
         str(assignment["profile_group"])
@@ -537,8 +597,7 @@ def format_data_assignments(
         ]
         first = network_assignments[0]
         lines.append(
-            f"{group_name} data: {first['path']} "
-            f"[{first['assignment_mode']}]"
+            f"{group_name} data: {first['path']} " f"[{first['assignment_mode']}]"
         )
         for assignment in network_assignments[:max_targets]:
             lines.append(
@@ -546,6 +605,8 @@ def format_data_assignments(
                 f"{assignment['source_id']}"
             )
         if max_targets is not None and len(network_assignments) > max_targets:
-            lines.append(f"  ... {len(network_assignments) - max_targets} more network targets")
+            lines.append(
+                f"  ... {len(network_assignments) - max_targets} more network targets"
+            )
 
     return "\n".join(lines)

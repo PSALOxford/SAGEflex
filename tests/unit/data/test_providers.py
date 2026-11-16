@@ -216,6 +216,67 @@ def _build_provider(
     )
 
 
+def test_training_extrema_preserve_full_device_sums_across_owner_chunks(tmp_path):
+    _, assignment = _make_config(tmp_path)
+    assignment['assignment']['agents'] = 'sample_with_replacement'
+    assignment['assignment']['devices']['demand'] = 'sample_with_replacement'
+    agents = [dict(agent_name=f'home_{index}', devices=[
+        dict(type='demand', device_name='load', peak_power_kW=1.0 + index % 5),
+        dict(type='solar', device_name='pv', peak_power_kW=0.7),
+        dict(type='demand', device_name='aux', peak_power_kW=0.3),
+    ]) for index in range(16_401)]
+    with GrainEpisodeProvider(
+        agent_configs=agents, profile_requirements=build_profile_requirements(agents),
+        profile_assignments=assignment, episode_length=4, num_parallel_envs=1,
+        validation_fraction=0.0, test_fraction=1 / 3, data_storage='memory',
+    ) as provider:
+        demand = provider.profile_plan.group('demand')
+        solar = provider.profile_plan.group('solar')
+        totals = []
+        for index in range(provider.get_split_episode_count('train')):
+            episode = provider.get_episode(split='train', index=index)
+            net = np.zeros((len(agents), 4), dtype=np.float32)
+            np.add.at(net, demand.owner_indices,
+                np.asarray(episode.profiles['demand']['demand'])[demand.source_rows] * demand.scales[:, None])
+            np.add.at(net, solar.owner_indices,
+                -np.asarray(episode.profiles['solar']['solar'])[solar.source_rows] * solar.scales[:, None])
+            totals.append(net)
+        expected = np.concatenate(totals, axis=1)
+        stats = provider.get_normalization_stats('train')
+        np.testing.assert_array_equal(stats['net_demand_min'], expected.min(axis=1))
+        np.testing.assert_array_equal(stats['net_demand_max'], expected.max(axis=1))
+
+
+def test_portable_cache_roundtrip_preserves_source_arrays_and_target_bounds(tmp_path, monkeypatch):
+    from sageflex.algorithms.ippo import IPPO
+    from sageflex.envs import HEMS
+    from sageflex.data.profile_cache import prepare_profile_cache, export_profile_cache, install_profile_cache
+
+    project = tmp_path / 'project'
+    (project / 'src/sageflex').mkdir(parents=True)
+    (project / 'pyproject.toml').write_text('[project]\nname="cache-test"\n')
+    root = project / 'data/profiles'
+    root.mkdir(parents=True)
+    agents, assignments = _make_config(root)
+    config = IPPO.config_class(algorithm=IPPO, environment=HEMS, data_path='profiles',
+        hidden_dims=(8,), agent_configs=agents, profile_assignments=assignments,
+        config_source_path=str(project / 'experiment.py'))
+    cache_root = [tmp_path / 'original-cache']
+    monkeypatch.setattr(profile_cache_module, 'resolve_profile_cache_directory', lambda: cache_root[0])
+    original = prepare_profile_cache(config)
+    bundle = export_profile_cache(config, tmp_path / 'bundle')
+    cache_root[0] = tmp_path / 'installed-cache'
+    installed = install_profile_cache(config, bundle)
+    restored = prepare_profile_cache(config)
+    assert restored['cache_hit'] and restored['path'] == installed
+    assert original['dataset_identity'] == restored['dataset_identity']
+    np.testing.assert_array_equal(original['passive_net_max_abs_by_agent'],
+                                  restored['passive_net_max_abs_by_agent'])
+    for name, signals in original['profile_data'].signals.items():
+        for signal, values in signals.items():
+            np.testing.assert_array_equal(values, restored['profile_data'].signals[name][signal])
+
+
 def _assert_same_tree_and_values(left: dict, right: dict) -> None:
     assert set(left) == set(right)
     for group_name in left:

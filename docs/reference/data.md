@@ -176,3 +176,34 @@ source's physical scale also requires the corresponding static scale in the
 experiment config. For the full authoring workflow, interpolation rules, and
 verification diagnostics, see
 {doc}`../tutorials/06_dataset_authoring`.
+
+## Offline cache tools
+
+These host-side functions are provisional. They use a loaded configuration and
+its explicit device/network profile requirements; no environment or learner is
+constructed.
+
+```python
+import sageflex
+from sageflex.data.profile_cache import (
+    prepare_profile_cache, export_profile_cache, install_profile_cache,
+)
+
+config = sageflex.load_config("conf/hems/ippo.py")
+cache = prepare_profile_cache(config)
+bundle = export_profile_cache(config, "profile-cache-export")
+# On another host with the identical verified dataset and configuration:
+installed = install_profile_cache(config, "profile-cache-export")
+```
+
+Export and installation create new directories; they do not overwrite existing
+caches. The bundle records source identity, schema, ownership, scales, resolved
+assignments and array checksums. It contains compact sources and per-agent power
+bounds, not fitted training normalization or learner state. A different target
+layout needs its own cache preparation.
+
+Training extrema are fitted on the same chronological training intervals as
+before. Tariff extrema are calculated once per source and then gathered by
+assignment. Net demand retains float32 device sums per owner before computing
+extrema, using bounded owner/time blocks instead of a full agents-by-timeline
+matrix. Neither optimization changes source data or episode membership.

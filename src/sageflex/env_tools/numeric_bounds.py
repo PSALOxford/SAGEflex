@@ -6,10 +6,7 @@ import chex
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.env_tools.numerics import (
-    float32_ceiling,
-    float32_reduction_upper_bound,
-)
+from sageflex.env_tools.numerics import float32_reduction_upper_bound
 
 
 def _normalisation_denominator(minimum: chex.Array, maximum: chex.Array) -> np.ndarray:
@@ -27,21 +24,27 @@ def _normalisation_denominator(minimum: chex.Array, maximum: chex.Array) -> np.n
 
 def _owner_reduction_bounds(
     values: np.ndarray,
-    owners: np.ndarray,
-    num_agents: int,
-    name: str,
+    owner_order: np.ndarray,
+    owner_counts: np.ndarray,
 ) -> np.ndarray:
-    """Return float32 ``(A,)`` arbitrary-order sum bounds by owner row."""
-    return np.asarray(
-        [
-            float32_reduction_upper_bound(
-                values[owners == agent_index],
-                f"{name} for agent {agent_index}",
-            )
-            for agent_index in range(num_agents)
-        ],
-        dtype=np.float32,
+    """Bound owner sums, preserving trailing columns and the gamma_n rule."""
+    sums = np.zeros((len(owner_counts), *values.shape[1:]), dtype=np.float64)
+    nonempty = np.flatnonzero(owner_counts)
+    if len(nonempty):
+        starts = np.r_[0, np.cumsum(owner_counts[nonempty])[:-1]]
+        sums[nonempty] = np.add.reduceat(
+            values[owner_order].astype(np.float64), starts, axis=0
+        )
+    additions = np.maximum(owner_counts - 1, 0).reshape(
+        (-1,) + (1,) * (values.ndim - 1)
     )
+    denominator = np.float32(1.0) - additions.astype(np.float32) * (
+        np.finfo(np.float32).eps / 2.0
+    )
+    # Match the scalar formula's NumPy float32 promotion before division.
+    upper = sums.astype(np.float32) / denominator
+    rounded = np.nextafter(upper, np.float32(np.inf))
+    return np.where(sums == 0.0, np.float32(0.0), rounded)
 
 
 def initialize_network_numeric_bounds(env) -> None:
@@ -86,13 +89,14 @@ def initialize_runtime_numeric_bounds(env) -> None:
     )
 
     owners = np.asarray(env.device_to_agent, dtype=np.int32)
+    owner_order = np.argsort(owners, kind="stable")
+    owner_counts = np.bincount(owners, minlength=env.num_agents)
     # Runtime uses one device-to-owner scatter. Bound every passive and
     # controllable row separately so cancellation cannot hide overflow.
     device_net_load_maximum = _owner_reduction_bounds(
         env.net_load_power_bounds,
-        owners,
-        env.num_agents,
-        "Maximum reachable agent net load",
+        owner_order,
+        owner_counts,
     )
     controllable_mask = np.asarray(
         [
@@ -103,94 +107,63 @@ def initialize_runtime_numeric_bounds(env) -> None:
     )
     controllable_net_load_maximum = _owner_reduction_bounds(
         env.net_load_power_bounds[controllable_mask],
-        owners[controllable_mask],
-        env.num_agents,
-        "Maximum controllable agent net load",
+        np.argsort(owners[controllable_mask], kind="stable"),
+        np.bincount(owners[controllable_mask], minlength=env.num_agents),
     )
-    provider_net_load_maximum = np.asarray(
-        [
-            float32_reduction_upper_bound(
-                np.asarray(
-                    [
-                        passive_maximum_np[agent_index],
-                        controllable_net_load_maximum[agent_index],
-                    ],
-                    dtype=np.float32,
-                ),
-                f"Maximum provider-backed net load for agent {agent_index}",
-            )
-            for agent_index in range(env.num_agents)
-        ],
-        dtype=np.float32,
+    provider_sum = passive_maximum_np.astype(np.float64) + controllable_net_load_maximum
+    provider_net_load_maximum = np.where(
+        provider_sum == 0.0,
+        np.float32(0.0),
+        np.nextafter(
+            provider_sum.astype(np.float32)
+            / (np.float32(1.0) - np.finfo(np.float32).eps / 2.0),
+            np.float32(np.inf),
+        ),
     )
     reachable_net_load = np.maximum(
         device_net_load_maximum,
         provider_net_load_maximum,
     ).astype(np.float32)
-    initialize_agent_constraint_bounds(env, owners)
+    initialize_agent_constraint_bounds(env, owner_order, owner_counts)
 
-    initialize_network_power_bounds(env, reachable_net_load, owners)
+    initialize_network_power_bounds(env, reachable_net_load, owner_order, owner_counts)
 
 
 def initialize_agent_constraint_bounds(
     env,
-    owners: np.ndarray,
+    owner_order: np.ndarray,
+    owner_counts: np.ndarray,
 ) -> None:
     """Bound each device-to-agent constraint reduction."""
-    raw_constraint_maximum = np.zeros(
-        (env.num_agents, env.num_agent_constraints), dtype=np.float32
+    env.raw_agent_constraint_violation_bounds = _owner_reduction_bounds(
+        env.device_raw_constraint_bounds, owner_order, owner_counts
     )
-    normalised_constraint_maximum = np.zeros_like(raw_constraint_maximum)
-    for constraint_index, constraint in enumerate(env.agent_constraint_specs):
-        raw_constraint_maximum[:, constraint_index] = _owner_reduction_bounds(
-            env.device_raw_constraint_bounds[:, constraint_index],
-            owners,
-            env.num_agents,
-            f"Maximum raw {constraint.name!r} violation",
-        )
-        normalised_constraint_maximum[:, constraint_index] = _owner_reduction_bounds(
-            env.device_normalised_constraint_bounds[:, constraint_index],
-            owners,
-            env.num_agents,
-            f"Maximum normalised {constraint.name!r} violation",
-        )
-    env.raw_agent_constraint_violation_bounds = raw_constraint_maximum
-    env.normalised_agent_constraint_violation_bounds = normalised_constraint_maximum
+    env.normalised_agent_constraint_violation_bounds = _owner_reduction_bounds(
+        env.device_normalised_constraint_bounds, owner_order, owner_counts
+    )
 
 
 def initialize_network_power_bounds(
     env,
     reachable_net_load: np.ndarray,
-    owners: np.ndarray,
+    owner_order: np.ndarray,
+    owner_counts: np.ndarray,
 ) -> None:
     """Bound agent injections and their network-wide sums."""
-    try:
-        device_q_maximum = np.asarray(
-            [
-                float32_ceiling(
-                    abs(float(q_over_p)) * float(net_load),
-                    f"Maximum reactive-power contribution for device {index}",
-                )
-                for index, (q_over_p, net_load) in enumerate(
-                    zip(
-                        env.device_q_over_p_bounds,
-                        env.net_load_power_bounds,
-                        strict=True,
-                    )
-                )
-            ],
-            dtype=np.float32,
-        )
-    except ValueError as exc:
-        raise ValueError(
-            "Maximum per-device reactive-power contribution must remain "
-            "finite in float32."
-        ) from exc
+    reactive_power = (
+        np.abs(env.device_q_over_p_bounds.astype(np.float64))
+        * env.net_load_power_bounds
+    )
+    rounded = reactive_power.astype(np.float32)
+    device_q_maximum = np.where(
+        rounded.astype(np.float64) < reactive_power,
+        np.nextafter(rounded, np.float32(np.inf)),
+        rounded,
+    )
     agent_q_maximum = _owner_reduction_bounds(
         device_q_maximum,
-        owners,
-        env.num_agents,
-        "Maximum reachable agent reactive power",
+        owner_order,
+        owner_counts,
     )
     network_wide_net_load = float32_reduction_upper_bound(
         reachable_net_load,

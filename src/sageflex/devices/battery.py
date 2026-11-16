@@ -429,12 +429,16 @@ class BlockBattery:
                 0.0,
                 self.battery_capacity,
             )
-            recovered_power = accepted_energy_delta / self.dt / eff
-            actual_power = jnp.clip(
+            # Zero command has zero meter power even at a zero-efficiency endpoint.
+            zero_command_limit = (eff == 0.0) & (target_power == 0.0)
+            recovery_efficiency = jnp.where(zero_command_limit, 1.0, eff)
+            recovered_power = accepted_energy_delta / self.dt / recovery_efficiency
+            clipped_power = jnp.clip(
                 recovered_power,
                 jnp.minimum(target_power, 0.0),
                 jnp.maximum(target_power, 0.0),
             )
+            actual_power = jnp.where(zero_command_limit, target_power, clipped_power)
         else:
             # With device-local clipping disabled, the requested transition
             # and commanded meter power are applied directly.

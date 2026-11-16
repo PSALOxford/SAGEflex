@@ -18,7 +18,7 @@ from .profile_cache import load_cached_profile_data
 from .profile_source import (
     AGENT_DATA_GROUP,
     CompactProfileData,
-    aggregate_agent_net_demand_profiles,
+    agent_net_demand_profile_extrema,
     flatten_config_devices,
     format_data_assignments,
 )
@@ -720,14 +720,24 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
         if training_block_ids.size == 0:
             return {}
 
-        import_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
-        import_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
-        export_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
-        export_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
-        net_min = np.full((self.num_agents,), np.inf, dtype=np.float32)
-        net_max = np.full((self.num_agents,), -np.inf, dtype=np.float32)
         agent_source_indices = self.profile_plan.group(AGENT_DATA_GROUP).source_rows
         agent_signals = self._signal_data[AGENT_DATA_GROUP]
+        num_price_profiles = agent_signals["import_price"].shape[0]
+        import_min = np.full(num_price_profiles, np.inf, dtype=np.float32)
+        import_max = np.full(num_price_profiles, -np.inf, dtype=np.float32)
+        export_min = np.full(num_price_profiles, np.inf, dtype=np.float32)
+        export_max = np.full(num_price_profiles, -np.inf, dtype=np.float32)
+        net_min, net_max = agent_net_demand_profile_extrema(
+            self._signal_data,
+            self.profile_plan,
+            [
+                (
+                    int(block_id) * self.episode_length,
+                    (int(block_id) + 1) * self.episode_length,
+                )
+                for block_id in training_block_ids
+            ],
+        )
         heat_pump_plan = next(
             (
                 group
@@ -757,26 +767,12 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             start = int(block_id) * self.episode_length
             end = start + self.episode_length
 
-            import_price = agent_signals["import_price"][
-                agent_source_indices, start:end
-            ]
-            export_price = agent_signals["export_price"][
-                agent_source_indices, start:end
-            ]
+            import_price = agent_signals["import_price"][:, start:end]
+            export_price = agent_signals["export_price"][:, start:end]
             import_min = np.minimum(import_min, import_price.min(axis=1))
             import_max = np.maximum(import_max, import_price.max(axis=1))
             export_min = np.minimum(export_min, export_price.min(axis=1))
             export_max = np.maximum(export_max, export_price.max(axis=1))
-
-            # One float32 (A, T) block preserves owner-wise semantics.
-            agent_net_demand = aggregate_agent_net_demand_profiles(
-                self._signal_data,
-                self.profile_plan,
-                start,
-                end,
-            )
-            net_min = np.minimum(net_min, agent_net_demand.min(axis=1))
-            net_max = np.maximum(net_max, agent_net_demand.max(axis=1))
 
             if heat_pump_plan is not None:
                 outdoor_temp = self._signal_data["heat_pump"]["outdoor_temp"][
@@ -800,10 +796,18 @@ class GrainEpisodeProvider(BaseEpisodeProvider):
             outdoor_max = profile_temperature_max[heat_pump_plan.source_rows]
 
         training_statistics = {
-            "import_price_min": jnp.asarray(import_min, dtype=jnp.float32),
-            "import_price_max": jnp.asarray(import_max, dtype=jnp.float32),
-            "export_price_min": jnp.asarray(export_min, dtype=jnp.float32),
-            "export_price_max": jnp.asarray(export_max, dtype=jnp.float32),
+            "import_price_min": jnp.asarray(
+                import_min[agent_source_indices], dtype=jnp.float32
+            ),
+            "import_price_max": jnp.asarray(
+                import_max[agent_source_indices], dtype=jnp.float32
+            ),
+            "export_price_min": jnp.asarray(
+                export_min[agent_source_indices], dtype=jnp.float32
+            ),
+            "export_price_max": jnp.asarray(
+                export_max[agent_source_indices], dtype=jnp.float32
+            ),
             "net_demand_min": jnp.asarray(net_min, dtype=jnp.float32),
             "net_demand_max": jnp.asarray(net_max, dtype=jnp.float32),
             "outdoor_temp_min": jnp.asarray(outdoor_min, dtype=jnp.float32),

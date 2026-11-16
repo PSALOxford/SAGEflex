@@ -18,6 +18,7 @@ import operator
 import chex
 import jax
 import jax.numpy as jnp
+import numpy as np
 from jax.typing import DTypeLike
 
 
@@ -100,7 +101,8 @@ class MultiDiscrete(Space):
             raise ValueError(
                 "MultiDiscrete category counts must be positive and fit int32."
             )
-        self.num_categories = jnp.asarray(num_categories, dtype=jnp.int32)
+        # Category counts are static metadata, not one GPU allocation per agent.
+        self.num_categories = np.asarray(num_categories, dtype=np.int32)
         self.shape = (len(num_categories),)
         self.dtype = jnp.int32
 
