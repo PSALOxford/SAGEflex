@@ -153,6 +153,15 @@ class Learner:
     serialize_state: Callable[[LearnerState], bytes]
     restore_state: Callable[[LearnerState, bytes], LearnerState]
 
+    episode_batch_size: int | None = None
+    """Complete episodes consumed per update; None uses num_parallel_envs.
+
+    This is the resolved value of the algorithm config's episode_batch_size.
+    Algorithms may process episodes in smaller parallel groups. The runner
+    supplies one complete batch and advances one update counter. The config
+    remains the source for saved-run input shapes during evaluation.
+    """
+
 
 @dataclass(frozen=True, slots=True)
 class TrainingResult:

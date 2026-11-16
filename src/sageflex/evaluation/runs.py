@@ -355,7 +355,8 @@ def verify_run_compatibility(
             runtime.environment_metadata,
             runtime.environment,
             runtime.episode_provider,
-            runtime.config.num_parallel_envs,
+            getattr(runtime.config, "episode_batch_size", None)
+            or runtime.config.num_parallel_envs,
         ),
         normalization_provenance(runtime.episode_provider),
         resolved_config_document(runtime.config),

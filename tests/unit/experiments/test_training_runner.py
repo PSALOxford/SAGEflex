@@ -300,6 +300,63 @@ def test_warmup_compiles_without_consuming_a_scenario() -> None:
     assert episode_ids == (0,)
 
 
+@pytest.mark.parametrize("algorithm_module,algorithm_name", (("gradma", "GRADMA"), ("gradmap", "GRADMAP")))
+def test_accumulated_episode_batch_trains_evaluates_and_resumes(
+    tmp_path, monkeypatch, create_verified_data_package, algorithm_module, algorithm_name,
+):
+    """Persist the effective batch size, data cursor and optimizer state."""
+    import importlib
+    import sageflex
+
+    (tmp_path / "src" / "sageflex").mkdir(parents=True)
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'sageflex-accumulation-test'\n")
+    config_path = tmp_path / "experiment.py"
+    config_path.write_text(
+        f"from sageflex.algorithms.{algorithm_module} import {algorithm_name}\n"
+        "from sageflex.envs import HEMS\n"
+        f"config = dict(algorithm={algorithm_name}, environment=HEMS, data_path='profiles',\n"
+        "    hours=1, dt=0.25, num_parallel_envs=1, episode_batch_size=2,\n"
+        "    steps_per_environment_per_update=4, hidden_dims=(4,), training_updates=3,\n"
+        "    updates_per_chunk=1, checkpoint_interval_chunks=1, tracking_mode='disabled',\n"
+        "    profile_assignments={'assignment': {'agents': 'shared', 'devices': {}, 'network': {}}, 'assignment_seed': 0},\n"
+        "    selection_strategy='final', validation_fraction=0., test_fraction=0.25,\n"
+        f"    runs_directory={str(tmp_path / 'runs')!r},\n"
+        "    agent_configs=[dict(agent_name='battery', devices=[dict(type='battery', device_name='battery')])])\n"
+        + ("config['proximal_updates'] = 2\n" if algorithm_name == "GRADMAP" else ""),
+        encoding="utf-8",
+    )
+    config = load_config(config_path)
+    create_verified_data_package(tmp_path / "data" / "profiles", config=config, episode_hours=1)
+    full = run_training(config)
+    module = importlib.import_module(f"sageflex.algorithms.{algorithm_module}")
+    original_chunk = module._update_chunk
+    calls = 0
+
+    def stop_before_second_chunk(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise KeyboardInterrupt
+        return original_chunk(*args, **kwargs)
+
+    monkeypatch.setattr(module, "_update_chunk", stop_before_second_chunk)
+    checkpoint_run = tmp_path / "checkpoint_run"
+    with pytest.raises(KeyboardInterrupt):
+        run_training(config, output_directory=checkpoint_run)
+    monkeypatch.setattr(module, "_update_chunk", original_chunk)
+    resumed = run_training(config, resume_from=checkpoint_run)
+    assert resumed.completed_updates == 3
+    assert (checkpoint_run / "policies/final.msgpack").read_bytes() == (full.run_directory / "policies/final.msgpack").read_bytes()
+    assert (checkpoint_run / "checkpoints/resume_00000003.msgpack").read_bytes() == (full.run_directory / "checkpoints/resume_00000003.msgpack").read_bytes()
+    records = [record for record in read_metrics(checkpoint_run / "metrics.jsonl") if record.kind == "train" and record.step > 0]
+    assert [(record.step, record.sample_count) for record in records] == [(1, 8), (2, 16), (3, 24)]
+    assert all(len(record.episode_ids) == 2 for record in records)
+    metadata = json.loads((checkpoint_run / "metadata.json").read_text())
+    assert metadata["shapes"]["episode_batch"]["agent"]["import_price"]["shape"][0] == 2
+    evaluation = sageflex.evaluate(checkpoint_run, evaluation_seeds=(1001,), max_episodes=1)
+    assert evaluation.aggregate.episode_count == 1
+
+
 @pytest.mark.parametrize(
     ("training_device_ids", "custom_initial_device"),
     ((None, False), ((0,), False), (None, True)),

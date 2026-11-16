@@ -128,6 +128,13 @@ class _GradMAPConfig(BaseTrainingConfig):
     steps_per_environment_per_update: int = 96
     """Complete episode length differentiated in every learner update."""
 
+    episode_batch_size: int | None = None
+    """Episodes per fresh-gradient update; None uses num_parallel_envs.
+
+    Use an integer multiple of num_parallel_envs. Each proximal step sums
+    policy gradients over all cached batches before clipping/Adam.
+    """
+
     checkpoint_environment_step: bool = False
     """Recompute physical-step intermediates during reverse mode to save memory.
 
@@ -308,6 +315,11 @@ class GradMAPLearner:
     def __init__(self, config: _GradMAPConfig, env: Any):
         self.config = config
         self.env = env
+        self.episode_batch_size = (
+            config.num_parallel_envs
+            if config.episode_batch_size is None else config.episode_batch_size
+        )
+        self.accumulation_steps = self.episode_batch_size // config.num_parallel_envs
         self.metadata = build_environment_metadata(env)
         self.algorithm_name = config.algorithm_name
         if self.metadata.action_type != "continuous":
@@ -476,7 +488,7 @@ class GradMAPLearner:
                 (
                     self.env.episode_length,
                     len(group.agent_names),
-                    self.config.num_parallel_envs,
+                    self.episode_batch_size,
                     group.action_dim,
                 ),
                 dtype=jnp.float32,
@@ -772,13 +784,14 @@ class GradMAPLearner:
         action_gradients: dict[str, jax.Array],
         valid_environment: jax.Array,
         proximal_coefficient: jax.Array,
+        valid_agent_steps: jax.Array | None = None,
     ) -> tuple[jax.Array, tuple[jax.Array, jax.Array, jax.Array]]:
         """GradMAP output-space linearization and quadratic proximity term."""
         valid = trajectory.valid & valid_environment[None, :]
-        valid_agent_steps = jnp.maximum(
-            jnp.sum(valid) * self.num_agents,
-            1,
-        ).astype(jnp.float32)
+        if valid_agent_steps is None:
+            valid_agent_steps = jnp.maximum(
+                jnp.sum(valid) * self.num_agents, 1,
+            ).astype(jnp.float32)
         physics_sum = jnp.asarray(0.0, dtype=jnp.float32)
         trust_sum = jnp.asarray(0.0, dtype=jnp.float32)
         entropy_sum = jnp.asarray(0.0, dtype=jnp.float32)
@@ -846,6 +859,39 @@ class GradMAPLearner:
         )
         return surrogate_loss, (mean_trust, policy_entropy, mean_std)
 
+    def _proximal_policy_gradient(
+        self, params, trajectory, action_gradients, valid_environment, proximal_coefficient,
+    ):
+        if self.accumulation_steps == 1:
+            return jax.value_and_grad(self._proximal_surrogate_loss, has_aux=True)(
+                params, trajectory, action_gradients, valid_environment, proximal_coefficient,
+            )
+
+        valid_steps = jnp.maximum(
+            jnp.sum(trajectory.valid & valid_environment[:, None, :]) * self.num_agents, 1,
+        ).astype(jnp.float32)
+
+        def accumulate(total, inputs):
+            recorded, gradients, valid = inputs
+            (loss, (trust, entropy, policy_std)), policy_gradient = jax.value_and_grad(
+                self._proximal_surrogate_loss, has_aux=True,
+            )(params, recorded, gradients, valid, proximal_coefficient, valid_steps)
+            observed = jnp.sum(recorded.valid)
+            return jax.tree.map(jnp.add, total, policy_gradient), (
+                loss, trust, entropy * observed, policy_std * observed, observed,
+            )
+
+        gradients, (losses, trusts, entropy_sums, std_sums, observed) = jax.lax.scan(
+            accumulate, jax.tree.map(jnp.zeros_like, params),
+            (trajectory, action_gradients, valid_environment),
+        )
+        observed_total = jnp.maximum(jnp.sum(observed), 1)
+        return (
+            jnp.sum(losses),
+            (jnp.sum(trusts), jnp.sum(entropy_sums) / observed_total,
+             jnp.sum(std_sums) / observed_total),
+        ), gradients
+
     def _run_proximal_updates(
         self,
         params: Any,
@@ -861,10 +907,7 @@ class GradMAPLearner:
             (
                 surrogate_output,
                 policy_gradients,
-            ) = jax.value_and_grad(
-                self._proximal_surrogate_loss,
-                has_aux=True,
-            )(
+            ) = self._proximal_policy_gradient(
                 current_params,
                 trajectory,
                 action_gradients,
@@ -932,48 +975,67 @@ class GradMAPLearner:
         )
         reset_keys = jax.random.split(
             reset_rng,
-            self.config.num_parallel_envs,
+            self.episode_batch_size,
         )
         step_keys = jax.random.split(
             step_rng,
-            (self.env.episode_length, self.config.num_parallel_envs),
+            (self.env.episode_length, self.episode_batch_size),
         )
         action_noise = self._noise_by_group(noise_rng)
-        trajectory = self._collect_policy_trajectory(
-            learner_state.params,
-            episode_batch,
-            reset_keys,
-            step_keys,
-            action_noise,
-        )
         constraint_weights = reward_penalties(
             self.constraint_schedule,
             learner_state.constraint_multipliers,
         )
-        (
-            environment_output,
-            (action_gradients, adjoint_anomalies),
-        ) = jax.value_and_grad(
-            self._environment_objective,
-            argnums=(0, 5),
-            has_aux=True,
-        )(
-            trajectory.raw_actions,
-            episode_batch,
-            reset_keys,
-            step_keys,
-            constraint_weights,
-            jnp.zeros((self.config.num_parallel_envs,), dtype=jnp.float32),
-        )
-        _, rollout_metrics = environment_output
-        (
-            action_gradients,
-            valid_environment,
-            rejected_gradient_fraction,
-        ) = self._clean_environment_gradients(
-            action_gradients,
-            rollout_metrics.all_network_steps_converged,
-        )
+
+        def environment_gradient_batch(profiles, resets, steps, noise):
+            recorded = self._collect_policy_trajectory(
+                learner_state.params, profiles, resets, steps, noise,
+            )
+            (_, metrics), (gradients, anomalies) = jax.value_and_grad(
+                self._environment_objective, argnums=(0, 5), has_aux=True,
+            )(
+                recorded.raw_actions, profiles, resets, steps, constraint_weights,
+                jnp.zeros((self.config.num_parallel_envs,), dtype=jnp.float32),
+            )
+            gradients, valid, rejected = self._clean_environment_gradients(
+                gradients, metrics.all_network_steps_converged,
+            )
+            return recorded, gradients, metrics, valid, jnp.mean(anomalies > 0), rejected
+
+        if self.accumulation_steps == 1:
+            (trajectory, action_gradients, rollout_metrics, valid_environment,
+             anomaly_fraction, rejected_gradient_fraction) = environment_gradient_batch(
+                episode_batch, reset_keys, step_keys, action_noise,
+            )
+        else:
+            num_batches = self.accumulation_steps
+            parallel_envs = self.config.num_parallel_envs
+            batch_inputs = (
+                jax.tree.map(
+                    lambda x: x.reshape(num_batches, parallel_envs, *x.shape[1:]),
+                    episode_batch,
+                ),
+                reset_keys.reshape(num_batches, parallel_envs, *reset_keys.shape[1:]),
+                jnp.moveaxis(step_keys.reshape(
+                    self.env.episode_length, num_batches, parallel_envs, *step_keys.shape[2:],
+                ), 1, 0),
+                jax.tree.map(
+                    lambda x: jnp.moveaxis(x.reshape(
+                        *x.shape[:2], num_batches, parallel_envs, x.shape[-1],
+                    ), 2, 0),
+                    action_noise,
+                ),
+            )
+            _, (trajectory, action_gradients, rollout_metrics, valid_environment,
+                anomaly_fractions, rejected_fractions) = jax.lax.scan(
+                    lambda carry, inputs: (carry, environment_gradient_batch(*inputs)),
+                    None, batch_inputs,
+                )
+            anomaly_fraction = jnp.mean(anomaly_fractions)
+            rejected_gradient_fraction = jnp.mean(rejected_fractions)
+            rollout_metrics = jax.tree.map(
+                lambda x: x.reshape(self.episode_batch_size, *x.shape[2:]), rollout_metrics,
+            )
         (
             next_params,
             next_opt_state,
@@ -1020,7 +1082,7 @@ class GradMAPLearner:
                 jnp.sum(mean_violations),
                 surrogate_loss,
                 optax.tree.norm(action_gradients),
-                jnp.mean(adjoint_anomalies > 0),
+                anomaly_fraction,
                 rejected_gradient_fraction,
                 entropy,
                 policy_std,
@@ -1183,6 +1245,7 @@ def _build_learner(config: _GradMAPConfig, env: Any) -> Learner:
     implementation = GradMAPLearner(config, env)
     return Learner(
         total_updates=implementation.constraint_schedule.total_updates,
+        episode_batch_size=implementation.episode_batch_size,
         steps_per_environment_per_update=config.steps_per_environment_per_update,
         metric_names=implementation.metric_names,
         initialize=implementation.initialize,

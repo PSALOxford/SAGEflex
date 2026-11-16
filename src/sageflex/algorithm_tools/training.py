@@ -261,6 +261,11 @@ def _prepare_training_run(
     config = runtime.config
     # Training runtimes build a learner; evaluation runtimes do not enter here.
     learner = cast(Learner, runtime.learner)
+    episode_batch_size = learner.episode_batch_size or config.num_parallel_envs
+    episode_batch_bytes = (
+        runtime.episode_provider.episode_batch_bytes
+        * episode_batch_size // config.num_parallel_envs
+    )
     print(
         format_data_assignments(
             runtime.episode_provider.data_assignments,
@@ -274,7 +279,7 @@ def _prepare_training_run(
         f"storage={runtime.episode_provider.data_storage} | "
         f"host={runtime.episode_provider.compact_bytes / (1024**2):.2f} MiB | "
         "batch="
-        f"{runtime.episode_provider.episode_batch_bytes / (1024**2):.2f} MiB"
+        f"{episode_batch_bytes / (1024**2):.2f} MiB"
     )
     _print_numerical_precision(getattr(runtime.environment, "network", None))
 
@@ -285,7 +290,7 @@ def _prepare_training_run(
     )
     iterator = runtime.episode_provider.batches(
         split="train",
-        batch_size=config.num_parallel_envs,
+        batch_size=episode_batch_size,
         seed=config.training_episode_order_seed,
         shuffle=True,
         repeat=True,
@@ -635,7 +640,11 @@ def _finalize_training(run: TrainingRun) -> float:
         "profile_cache_hit": runtime.episode_provider.profile_cache_hit,
         "data_storage": runtime.episode_provider.data_storage,
         "host_compact_bytes": runtime.episode_provider.compact_bytes,
-        "episode_batch_bytes": runtime.episode_provider.episode_batch_bytes,
+        "episode_batch_bytes": (
+            runtime.episode_provider.episode_batch_bytes
+            * (learner.episode_batch_size or config.num_parallel_envs)
+            // config.num_parallel_envs
+        ),
         "resumed": run.resumed,
         "seed_batch_sizes": list(run.seed_batch_sizes),
         "learner_time_allocation": "equal_share_of_seed_batch",
@@ -865,7 +874,8 @@ def _build_run_documents(runtime: ExperimentRuntime) -> _RunDocuments:
             runtime.environment_metadata,
             runtime.environment,
             runtime.episode_provider,
-            runtime.config.num_parallel_envs,
+            getattr(runtime.config, "episode_batch_size", None)
+            or runtime.config.num_parallel_envs,
         ),
         config=resolved_config_document(runtime.config),
         dataset=dataset_provenance(runtime.episode_provider),
@@ -1131,7 +1141,7 @@ def record_training_chunk(
         run.sample_count += (
             completed
             * run.learner.steps_per_environment_per_update
-            * config.num_parallel_envs
+            * (run.learner.episode_batch_size or config.num_parallel_envs)
         )
         run.chunk_count += 1
         mean_metrics = jnp.mean(jnp.stack(rows), axis=0)

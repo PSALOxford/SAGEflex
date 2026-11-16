@@ -376,6 +376,61 @@ class _EarlyTerminatingHEMS(HEMS):
 
 
 @pytest.mark.parametrize(
+    ("definition", "config_class"),
+    ((PRDL_GRADMA, PrimalDualGradMAConfig), (PRDL_GRADMAP, PrimalDualGradMAPConfig)),
+)
+def test_episode_accumulation_matches_full_batch_with_unequal_valid_steps(definition, config_class):
+    """Partitioning episodes must preserve masks, Adam and primal-dual schedules."""
+    class MixedStatusHEMS(_EarlyTerminatingHEMS):
+        def network_step(self, state, p, q, *, adjoint_diagnostic=None):
+            network_state, flow, voltage = super().network_step(state, p, q)
+            converged = state.profile_values["agent"]["import_price"][0] < 0.6
+            return network_state, flow.replace(status=flow.status.replace(converged=converged)), voltage
+
+        def termination(self, previous_state, next_state, rewards, costs, constraints, power_flow_output):
+            stop_after = jnp.where(next_state.profile_values["agent"]["import_price"][0] < 0.3, 1, 4)
+            return next_state.t >= stop_after
+
+    agents = _agent_configs()
+    agents[1]["devices"].append({
+        "type": "battery", "device_name": "second_battery", "capacity": 8.0,
+        "max_power": 3.0,
+    })
+    provider = _provider_for(agents, episode_length=4, num_parallel_envs=10, network_requirements=())
+    env = MixedStatusHEMS(agent_configs=agents, hours=4, dt=1., episode_provider=provider)
+    batch = next(provider)
+    batch["agent"]["import_price"] = batch["agent"]["import_price"].at[5:].set(0.4).at[8:].set(0.7)
+    config = config_class(
+        algorithm=definition, environment=MixedStatusHEMS, agent_configs=agents,
+        hours=4, dt=1., num_parallel_envs=10, steps_per_environment_per_update=4,
+        hidden_dims=(8,), dual_updates=3, policy_updates_per_dual_update=1,
+        dual_learning_rates={"soc_end": 1.0, "gen_ramp": 1.0},
+        **({"proximal_updates": 3, "initial_proximal_coefficient": 100.0}
+           if definition is PRDL_GRADMAP else {}),
+    )
+    full = definition.build_learner(config, env)
+    explicit = definition.build_learner(replace(config, episode_batch_size=10), env)
+    accumulated = definition.build_learner(replace(config, num_parallel_envs=5, episode_batch_size=10), env)
+    initial = full.initialize(jax.random.PRNGKey(7))
+    assert accumulated.episode_batch_size == full.episode_batch_size == 10
+    states = [initial, initial, initial]
+    for _ in range(3):
+        outputs = [learner.update(state, batch) for learner, state in zip((full, explicit, accumulated), states, strict=True)]
+        for expected, actual in zip(jax.tree.leaves(outputs[0]), jax.tree.leaves(outputs[1]), strict=True):
+            np.testing.assert_array_equal(actual, expected)
+        for expected, actual in zip(jax.tree.leaves(outputs[0]), jax.tree.leaves(outputs[2]), strict=True):
+            np.testing.assert_allclose(actual, expected, rtol=3e-5, atol=3e-6)
+        states = [output[0] for output in outputs]
+    metrics = dict(zip(full.metric_names, np.asarray(outputs[2][1].metric_values), strict=True))
+    assert metrics["rejected_environment_gradient_fraction"] == pytest.approx(0.2)
+    assert metrics["environment_gradient_norm"] > 0
+    assert np.any(np.asarray(states[2].constraint_multipliers) > 0)
+    if definition is PRDL_GRADMAP:
+        assert float(states[2].proximal_coefficient) != config.initial_proximal_coefficient
+    provider.close()
+
+
+@pytest.mark.parametrize(
     ("algorithm_definition", "config_factory"),
     ((GRADMA, GradMAConfig), (GRADMAP, GradMAPConfig)),
 )
