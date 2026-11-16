@@ -186,6 +186,10 @@ config = {
         "voltage": 150.0,
     },
     "proximal_updates": 80,
+    # None uses num_parallel_envs; otherwise use an integer multiple of it.
+    # E.g. num_parallel_envs=5 and episode_batch_size=10 accumulate two groups
+    # before each proximal optimizer step, without changing the effective batch.
+    "episode_batch_size": None,
     # True trades extra physical replay work for lower gradient memory.
     "checkpoint_environment_step": False,
     "initial_proximal_coefficient": 50.0,

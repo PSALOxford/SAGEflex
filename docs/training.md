@@ -47,6 +47,14 @@ The return dataclass is provisional. The versioned run format is documented in
 and may improve accelerator utilization. The same number of updates then uses
 more transitions, so it is not an equal-data comparison.
 
+GradMA and GradMAP can instead set `episode_batch_size=E`: each update uses
+`E` complete episodes in groups of `B` parallel environments. `E` must be an
+integer multiple of `B`. The default, `None`, uses `E=B`.
+For example, `num_parallel_envs=5, episode_batch_size=10` accumulates two
+groups before clipping and applying Adam. GradMAP accumulates across all
+groups for every proximal step. See {doc}`reference/algorithms` for the
+normalization, dual-update and memory semantics.
+
 Current PPO, QMIX, GradMA, and GradMAP definitions require
 `T == episode_length` because every update resets its scenario. `hours`
 and `dt` define that horizon exactly. Static shapes, profile assignments,

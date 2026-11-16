@@ -248,6 +248,39 @@ uses fixed penalties. Data, PRNG ordering, invalid-gradient filtering and loss
 logging differ. Optional branches in the original scripts are not all exposed
 here, and default configs are not an exact paper reproduction.
 
+### Episode batches and gradient accumulation
+
+GradMA and GradMAP accept `episode_batch_size` independently of
+`num_parallel_envs`. For example:
+
+```python
+num_parallel_envs=5,
+episode_batch_size=10,
+```
+
+This update uses ten complete episodes in two parallel groups of five.
+`episode_batch_size=None` uses `num_parallel_envs` and keeps the single-group
+path. Specify a positive integer multiple of `num_parallel_envs`; episodes are
+not padded or discarded.
+
+The policy stays fixed while the groups produce their environment gradients.
+GradMA sums policy gradients over all groups, divides by the total valid
+agent-steps, then clips and applies Adam once. GradMAP caches the group
+trajectories and action gradients. Each proximal step accumulates a gradient
+over that entire cache before clipping and applying Adam. It does not update
+the policy separately on each group.
+
+Dual ascent uses the mean violations across the complete episode batch. The
+dual schedule and GradMAP's proximal-coefficient adjustment advance once per
+learner update. Episode order, reset keys and action noise do not depend on
+how the batch is partitioned. Floating-point reduction order can still cause
+small numerical differences.
+
+Smaller parallel groups reduce the physical replay's working memory but require
+more sequential work. GradMAP still stores policy trajectories and action
+gradients for the full episode batch. This setting does not change evaluation
+batching or the number of agents.
+
 ### Optional gradient checkpointing
 
 GradMA and GradMAP accept `checkpoint_environment_step=False`, also in their

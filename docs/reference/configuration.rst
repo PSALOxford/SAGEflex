@@ -118,6 +118,13 @@ Every GradMAP learner update differentiates one complete episode batch once,
 then performs ``proximal_updates`` policy updates using that cached action
 gradient. See :doc:`algorithms` for the surrogate and trust-region semantics.
 
+Both learners accept ``episode_batch_size``: complete episodes consumed by one
+learner update. ``None`` uses ``num_parallel_envs``. An explicit value must be a
+positive integer multiple of ``num_parallel_envs``. Smaller parallel groups
+accumulate gradients before each optimizer step; they do not increase the
+number of policy, proximal or dual updates. See :doc:`algorithms` for the
+normalization and memory costs.
+
 Primal-dual variants use distinct algorithm names (``prdl-ippo``,
 ``prdl-mappo``, ``prdl-qmix``, ``prdl-gradma``, and ``prdl-gradmap``) and their corresponding
 ``PrimalDualTrainingConfig``. They add projected dual-ascent fields; they do

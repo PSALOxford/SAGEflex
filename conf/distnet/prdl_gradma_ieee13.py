@@ -10,6 +10,9 @@ config = {
     "learning_rate": 2e-3,
     "entropy_coefficient": 0.01,
     "initial_log_std": -2.0,
+    # None uses num_parallel_envs; a larger integer multiple accumulates
+    # gradients across parallel groups before one clipping/Adam step.
+    "episode_batch_size": None,
     "dual_updates": 20,
     "policy_updates_per_dual_update": 60,
     "dual_learning_rates": {

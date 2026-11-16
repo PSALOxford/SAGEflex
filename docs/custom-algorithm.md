@@ -37,9 +37,16 @@ capture a seed when building the learner. `update(state, episode_batch)` returns
 the next state and `TrainingMetrics`.
 
 Each profile leaf in `EpisodeBatch` is a float32 array with shape
-`(B, P_group, T)`: parallel environments, retained source profiles, episode
+`(B, P_group, T)`: episodes per update, retained source profiles, episode
 time. Shapes and pytree structure stay fixed across compiled updates.
 Resolve files, profile assignments and network layouts before entering JAX.
+
+An algorithm can define `episode_batch_size` in its config and pass the resolved
+size to `Learner.episode_batch_size`. `None` uses `config.num_parallel_envs`.
+The config is also the source for saved-run input shapes during evaluation.
+GradMA and GradMAP use this field to accumulate parallel groups before an
+optimizer step. When calling a learner directly, request its complete batch:
+`provider.batches(batch_size=learner.episode_batch_size or config.num_parallel_envs, ...)`.
 
 The numerical update can use `jit`, `vmap` and `scan`; it must not perform
 file I/O, host logging or Python mutation. Keep the rollout and learning-batch
