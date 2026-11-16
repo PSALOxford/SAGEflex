@@ -48,39 +48,37 @@ def save_figure(figure, output, name):
 def plot_jit_boundaries(records, output):
     output = Path(output); output.mkdir(parents=True, exist_ok=True)
     with plt.rc_context(STYLE):
-        figure, axes = plt.subplots(2, 2, figsize=(5.5, 4.25), layout="constrained", sharex="col")
-        metrics = ("mean_update_seconds", "env_transitions_per_second")
+        figure, axes = plt.subplots(1, 2, figsize=(5.5, 2.25), layout="constrained")
         for column, environment in enumerate(("HEMS", "DistNetEnv")):
             selected = [record for record in records if record["environment"] == environment]
             batches = sorted({record["num_envs"] for record in selected})
             network = selected[0]["network"]
-            for row, metric in enumerate(metrics):
-                axis = axes[row, column]
-                for boundary in BOUNDARIES:
-                    points = seed_statistics(records, environment, boundary, metric)
-                    if not points: continue
-                    batch, means, deviations = map(np.asarray, zip(*points, strict=True))
-                    axis.plot(batch, means, marker=MARKERS[boundary],
-                              linestyle=LINE_STYLES[boundary], markersize=3.5,
-                              markerfacecolor="none" if boundary in ("split_device", "rollout", "update") else COLOURS[boundary],
-                              zorder={"host_bridge": 2, "split_device": 3, "step": 4, "rollout": 7, "update": 6, "trainer": 5}[boundary],
-                              color=COLOURS[boundary], label=LABELS[boundary])
-                    axis.fill_between(batch, np.maximum(means-deviations, np.finfo(float).tiny),
-                                      means+deviations, color=COLOURS[boundary], alpha=0.12, linewidth=0)
-                axis.set_xscale("log"); axis.set_yscale("log")
-                axis.set_xticks(batches, [str(batch) for batch in batches])
-                axis.xaxis.set_minor_formatter(NullFormatter())
-                axis.set_xlim(min(batches)/1.1, max(batches)*1.1)
-                axis.set_xlabel("Number of parallel envs" if row == 1 else "")
-                axis.set_ylabel("Time per update (s)" if row == 0 else "Env steps / s")
-                axis.text(0.0, 1.04, f"({chr(97+row*2+column)})", transform=axis.transAxes, fontweight="bold")
-                if row == 0: axis.set_title("HEMS" if environment == "HEMS" else network.upper())
-                axis.tick_params(direction="out", length=3)
-                incomplete = sorted({record["num_envs"] for record in selected if record["status"] != "completed"})
-                if incomplete:
-                    axis.text(0.97, 0.04, "Incomplete B=" + ",".join(map(str, incomplete)),
-                              transform=axis.transAxes, ha="right", fontsize=6)
-        handles, labels = axes[0, 0].get_legend_handles_labels()
+            axis = axes[column]
+            for boundary in BOUNDARIES:
+                points = seed_statistics(records, environment, boundary, "env_transitions_per_second")
+                if not points: continue
+                batch, means, deviations = map(np.asarray, zip(*points, strict=True))
+                axis.plot(batch, means, marker=MARKERS[boundary],
+                          linestyle=LINE_STYLES[boundary], markersize=3.5,
+                          markerfacecolor="none" if boundary in ("split_device", "rollout", "update") else COLOURS[boundary],
+                          zorder={"host_bridge": 2, "split_device": 3, "step": 4, "rollout": 7, "update": 6, "trainer": 5}[boundary],
+                          color=COLOURS[boundary], label=LABELS[boundary])
+                axis.fill_between(batch, np.maximum(means-deviations, np.finfo(float).tiny),
+                                  means+deviations, color=COLOURS[boundary], alpha=0.12, linewidth=0)
+            axis.set_xscale("log"); axis.set_yscale("log")
+            axis.set_xticks(batches, [str(batch) for batch in batches])
+            axis.xaxis.set_minor_formatter(NullFormatter())
+            axis.set_xlim(min(batches)/1.1, max(batches)*1.1)
+            axis.set_xlabel("Number of parallel envs")
+            axis.set_ylabel("Env steps / s")
+            axis.text(0.0, 1.04, f"({chr(97+column)})", transform=axis.transAxes, fontweight="bold")
+            axis.set_title("HEMS" if environment == "HEMS" else network.upper())
+            axis.tick_params(direction="out", length=3)
+            incomplete = sorted({record["num_envs"] for record in selected if record["status"] != "completed"})
+            if incomplete:
+                axis.text(0.97, 0.04, "Incomplete B=" + ",".join(map(str, incomplete)),
+                          transform=axis.transAxes, ha="right", fontsize=6)
+        handles, labels = axes[0].get_legend_handles_labels()
         figure.legend(handles, labels, loc="outside upper center", ncol=6, frameon=False,
                       columnspacing=0.9, handlelength=1.6, handletextpad=0.4)
         save_figure(figure, output, "jit_boundaries")
@@ -99,8 +97,9 @@ def plot_jit_boundaries(records, output):
             panels[column].set_xticks(batches, [str(batch) for batch in batches])
             panels[column].xaxis.set_minor_formatter(NullFormatter())
             panels[column].set_xlim(min(batches)/1.1, max(batches)*1.1)
-            panels[column].set_xlabel("Parallel environments, B")
-            panels[column].set_ylabel("Lower +\ncompile time (s)")
+            panels[column].set_xlabel("Number of parallel envs")
+            panels[column].set_ylabel("JAX lower + compile time (s)")
+            panels[column].set_title("HEMS" if environment == "HEMS" else "IEEE123")
             panels[column].text(0.0, 1.04, f"({chr(97+column)})", transform=panels[column].transAxes, fontweight="bold")
         compilation.legend(handles, labels, loc="outside upper center", ncol=6, frameon=False,
                            columnspacing=0.9, handlelength=1.6, handletextpad=0.4)

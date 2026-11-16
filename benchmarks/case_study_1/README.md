@@ -66,11 +66,51 @@ training/episode/assignment seeds are identical across boundaries for each envir
 
 `compile_seconds` sums explicit outer-program `lower().compile()` calls.
 Program/shape preparation and the discarded warm-up are also recorded.
+Tracing and lowering performed inside the timed `lower().compile()` calls
+belong to `compile_seconds`; preceding `eval_shape` calls do not. This is
+explicit outer-program compilation, not total process startup or all JAX
+initialization. `program_preparation_seconds` encloses compilation and the
+other preparation inside `compile_boundary`; it overlaps `compile_seconds`
+and must not be added to it.
 Steady timing synchronizes the complete final state and all update metrics
 once per full trainer, then divides by its 10 complete updates. Host bridge
 also synchronizes at its required per-step materializations; their cost is
 included. Throughput is
 **environment** transitions/s, `B * 96 / mean_update_seconds`.
+
+The saved-only compilation export is reproducible from the repository root:
+
+```bash
+MPLBACKEND=Agg .venv/bin/python -m benchmarks.case_study_1.summarize_compilation
+```
+
+The current export covers all 180 completed jobs and 60 three-seed
+configurations. It reports mean and sample standard deviation for compilation,
+discarded 10-update warm-up, preload and the separate preparation windows.
+Compilation means range from 4.78 to 8.27 seconds. Trainer JIT takes
+5.01/5.42 seconds for HEMS and 5.97/6.11 seconds for IEEE123 at B=10/480.
+The frozen export is in `records/2026-11-16-compilation-summary.{json,csv}`;
+the regeneration output and figures are under
+`results/2026-11-16-local-gpu-summary/`.
+
+## Completed local GPU result index
+
+`records/2026-11-16-local-gpu-overview.json` lists the immutable inputs, their
+SHA256 hashes, hardware, interpretation limits and existing figure paths.
+The studies use different workloads and timing windows; their numbers do not
+form a shared speed ranking.
+
+| Study | Saved result | Figures |
+| --- | --- | --- |
+| CS1, RTX A6000 GPU1 | 180 complete boundary jobs, three seeds | [JIT interaction](results/2026-11-16-local-gpu-summary/figures/jit_boundaries.png), [explicit compilation](results/2026-11-16-local-gpu-summary/figures/jit_compilation.png) |
+| CS2, RTX PRO 5000 Blackwell GPU0 | 468 matrix entries: 438 complete, 20 outside dense-memory budget, 8 time-budget entries, 2 failures; 440 valid forward and 388 valid gradient records | [AD--FD differences](../case_study_2/results/figures/catalog_accuracy.png), [solver runtime](../case_study_2/results/figures/catalog_runtime.png), [batch gradient scaling](../case_study_2/results/figures/batch_gradient.png) |
+| CS3, RTX A6000 GPU1 | 24 validation-tuning trials and 36 formal runs; saved-policy testing on 31 held-out days | [validation against samples](../case_study_3/results/figures/validation_samples.png), [recorded work time](../case_study_3/results/figures/validation_clock.png), [test tradeoffs](../case_study_3/results/figures/test_tradeoffs.png) |
+
+In CS3, all nine IPPO runs select their initial policies. GradMAP-K80 reduces
+test cost by about 31% against that selected baseline, but has higher
+normalized violations than GradMA/K1; the coupled network still violates
+transmission voltage on about 93.3% of active test transitions. These learning
+results establish neither feasible control nor derivative accuracy.
 
 Benchmark-local HEMS and DistNetEnv subclasses preserve successful physical costs and
 mark failed power flow with a NaN raw global cost. This validity marker is
