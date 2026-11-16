@@ -146,8 +146,17 @@ def runtime_record():
     cpu_model = platform.processor()
     if platform.system() == "Linux":
         cpu_model = next(line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name"))
+    archive_sha256 = os.environ.get("SAGEFLEX_SOURCE_ARCHIVE_SHA256")
+    if archive_sha256 is None:
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+        source_origin = {"kind": "git", "commit": commit}
+    else:
+        commit = None
+        source_origin = {"kind": "source_archive", "archive_sha256": archive_sha256,
+                         "base_commit": os.environ["SAGEFLEX_SOURCE_BASE_COMMIT"]}
     return {
-        "git_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip(),
+        "git_commit": commit,
+        "source_origin": source_origin,
         "source_sha256": {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(source_paths)},
         "network_files_sha256": {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(network_files)},
         "python": platform.python_version(), "platform": platform.platform(),
@@ -160,7 +169,7 @@ def runtime_record():
         "environment": {name: os.environ.get(name) for name in (
             "CUDA_VISIBLE_DEVICES", "JAX_PLATFORMS", "OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS",
             "JAX_ENABLE_COMPILATION_CACHE", "XLA_PYTHON_CLIENT_PREALLOCATE",
-            "SPARSAX_NUM_THREADS", "MKL_NUM_THREADS",
+            "SPARSAX_NUM_THREADS", "MKL_NUM_THREADS", "XLA_FLAGS",
         )},
         "cpu_affinity": sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else None,
     }
