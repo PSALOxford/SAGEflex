@@ -14,6 +14,7 @@ from typing import Any, cast
 
 import jax
 import jax.numpy as jnp
+from jax.sharding import AxisType, Mesh, NamedSharding, PartitionSpec
 import numpy as np
 
 from sageflex.algorithms.api import (
@@ -279,6 +280,9 @@ def _prepare_training_run(
 
     documents = _build_run_documents(runtime)
     learner_state = learner.initialize(jax.random.PRNGKey(config.seed))
+    initial_state_shardings = jax.tree.map(
+        lambda array: jax.device_put(array).sharding, learner_state
+    )
     iterator = runtime.episode_provider.batches(
         split="train",
         batch_size=config.num_parallel_envs,
@@ -329,6 +333,16 @@ def _prepare_training_run(
         metric_label = "Saved training"
         print("All training updates are saved; retrying finalization.")
     else:
+        # Commit fresh or restored state before warmup so subsequent updates
+        # reuse its device-placement specialization without changing values.
+        state_sharding = initial_state_shardings
+        if config.training_device_ids is not None:
+            devices = [jax.local_devices()[index] for index in config.training_device_ids]
+            mesh = Mesh(
+                np.asarray(devices), ("environments",), axis_types=(AxisType.Auto,)
+            )
+            state_sharding = NamedSharding(mesh, PartitionSpec())
+        learner_state = jax.device_put(learner_state, state_sharding)
         (
             compile_seconds,
             initial_metrics,

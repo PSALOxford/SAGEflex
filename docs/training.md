@@ -62,6 +62,12 @@ With `num_parallel_seeds > 1` in a sweep, the learning loop applies `vmap` to on
 learner update across independent seed states. Data loading stays in the Python
 loop. Single-seed training calls `learner.update` directly.
 
+Before the discarded warmup, the runner commits new or restored learner state
+to its initialized device layout. With explicit `training_device_ids`, it uses
+the replicated learner layout on that environment mesh. This keeps device
+binding consistent across updates without changing state values or random
+streams.
+
 ## Split environments across local GPUs
 
 This opt-in path is **experimental**. Set these fields in a Python config:

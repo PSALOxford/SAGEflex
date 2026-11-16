@@ -202,6 +202,7 @@ def _run_with_recording_shell(
         seed=0,
         training_episode_order_seed=1,
         num_parallel_envs=1,
+        training_device_ids=None,
         updates_per_chunk=1,
         checkpoint_interval_chunks=1,
         validation_fraction=0.0,
@@ -297,6 +298,73 @@ def test_warmup_compiles_without_consuming_a_scenario() -> None:
     assert float(state.value) == 0.0
     np.testing.assert_array_equal(metrics, [1.0])
     assert episode_ids == (0,)
+
+
+@pytest.mark.parametrize(
+    ("training_device_ids", "custom_initial_device"),
+    ((None, False), ((0,), False), (None, True)),
+)
+def test_training_reuses_warmup_with_unchanged_state(
+    tmp_path, monkeypatch, training_device_ids, custom_initial_device,
+) -> None:
+    """Committed outputs must not cause a second trace of the same update."""
+    devices = jax.local_devices()
+    if custom_initial_device and len(devices) < 2:
+        pytest.skip("Requires two local devices to distinguish custom placement.")
+    initial_device = devices[0] if custom_initial_device else devices[-1]
+    if training_device_ids is None:
+        sharding = jax.sharding.SingleDeviceSharding(initial_device)
+    else:
+        mesh = jax.sharding.Mesh(
+            np.asarray([devices[index] for index in training_device_ids]),
+            ("environments",), axis_types=(jax.sharding.AxisType.Auto,),
+        )
+        sharding = jax.sharding.NamedSharding(mesh, jax.sharding.PartitionSpec())
+    original = _learner(total_updates=3)
+    traces = []
+    observed_inputs = []
+
+    def initialize(key):
+        with jax.default_device(initial_device):
+            return original.initialize(key)
+
+    def numerical_update(state, profiles):
+        traces.append(None)
+        return original.update(state, profiles)
+
+    compiled_update = jax.jit(numerical_update, out_shardings=sharding)
+
+    def update(state, profiles):
+        observed_inputs.append(state)
+        return compiled_update(state, profiles)
+
+    learner = replace(original, initialize=initialize, update=update)
+    bundle, config = _run_with_recording_shell(
+        tmp_path, monkeypatch, _RecordingTracker(),
+        final_policy_error=False, learner=learner,
+    )
+    config.training_device_ids = training_device_ids
+    with jax.default_device(devices[-1]):
+        completed = run_training(config)
+
+    assert completed.completed_updates == 3
+    assert len(traces) == 1
+    assert len(observed_inputs) == 4  # Discarded warmup and three updates.
+    np.testing.assert_array_equal(
+        [float(state.value) for state in observed_inputs], [0., 0., 1., 3.],
+    )
+    np.testing.assert_array_equal(
+        [int(state.update_count) for state in observed_inputs], [0, 0, 1, 2],
+    )
+    for state in observed_inputs:
+        for array in jax.tree.leaves(state):
+            assert array.committed
+            assert array.sharding.is_equivalent_to(sharding, array.ndim)
+    records = read_metrics(bundle.path / "metrics.jsonl")
+    assert [record.episode_ids for record in records] == [(0,), (1,), (2,)]
+    np.testing.assert_array_equal(
+        [record.metrics["value"] for record in records], [1., 3., 6.],
+    )
 
 
 def _toy_training_run(learner, state, iterator):
