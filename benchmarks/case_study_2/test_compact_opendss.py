@@ -68,4 +68,3 @@ def test_compact_conductors_and_source_copies_match_public_solver(case):
         expected = np.asarray(output.measurements.bus_voltage_pu)
         np.testing.assert_allclose(reference.bus_voltage_pu()[active], expected[active],
                                    atol=2e-5, rtol=0.)
-

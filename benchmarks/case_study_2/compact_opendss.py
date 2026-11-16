@@ -140,4 +140,3 @@ class CompactOpenDSSReference:
     def bus_voltage_pu(self):
         voltage = np.asarray(self.engine.Circuit.YNodeVArray()).view(np.complex128)
         return np.abs(voltage[self.node_rows[3:]]) / self.voltage_base_V[3:]
-
