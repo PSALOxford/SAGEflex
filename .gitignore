@@ -215,6 +215,9 @@ outputs/
 models/
 outputs/
 
+# Local benchmark records remain on disk, outside version control.
+/benchmarks/**/records/
+
 # Retained, machine-readable numerical benchmark evidence.
 !benchmarks/numerics/spineax/results/
 !benchmarks/numerics/spineax/results/**/
