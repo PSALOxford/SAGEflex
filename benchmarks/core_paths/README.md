@@ -56,3 +56,30 @@ script used for a completed measurement if it changes later. Host maximum RSS
 includes saved verification arrays and is not a pure constructor-memory or GPU
 peak-memory measurement. These paired runs do not establish H100 or million-agent
 performance, or long-training return equivalence.
+
+## Complete-episode gradient accumulation
+
+`episode_accumulation.py` compares equal episode batches with different
+physical parallelism. For example, on GPU0 with cuDSS installed:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 uv run python benchmarks/core_paths/episode_accumulation.py \
+  --config conf/distnet/prdl_gradmap_ieee13.py --output /tmp/accumulation/gradmap
+CUDA_VISIBLE_DEVICES=0 uv run python benchmarks/core_paths/episode_accumulation.py \
+  --config conf/distnet/prdl_gradma_ieee13.py --output /tmp/accumulation/gradma
+```
+
+Defaults compare `num_parallel_envs=10` and `5`, both with
+`episode_batch_size=10`, for 200 updates and seeds 7, 19 and 31. The dataset is
+the verified `data/test` package; `--data-path` selects another package. Data
+order and episode-level random draws are matched across both partitions.
+`--solver native_bicgstab` selects the native GPU path instead of cuDSS.
+
+Each run saves complete learning curves and first/final learner arrays in NPZ,
+plus fixed held-out KPIs, source hashes and runtime metadata in `report.json`.
+The first update is included in the curves but excluded from `learner_seconds`;
+its compilation/execution latency is recorded separately. Held-out evaluation
+uses the first three available test episodes, or all if fewer are available.
+The timed loop includes profile reading and host dispatch, then synchronizes
+the final outputs. It excludes evaluation and is not a kernel-only measurement.
+These runs compare update equivalence, not paper-level algorithm rankings.
