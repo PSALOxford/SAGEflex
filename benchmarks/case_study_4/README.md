@@ -85,8 +85,7 @@ configuration, leaving it uncommitted creates a second JIT specialization
 after the first update returns committed arrays. Small GPU comparisons show
 matching initial values and metric vectors with explicit placement. The
 ordinary public single-seed training entry also reproduced this extra
-compilation while completing normally. A later public-runner fix now commits
-fresh and restored state before warmup as well. The frozen experiment retains
+compilation while completing normally. The frozen experiment retains
 its original explicit benchmark placement. Full-state comparisons and
 same-source GPU repeats show small floating differences; bitwise equality of
 complete training trajectories is not claimed.
