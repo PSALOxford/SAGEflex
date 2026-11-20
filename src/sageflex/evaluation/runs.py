@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from functools import partial
 from os import PathLike
 from pathlib import Path
@@ -52,6 +53,31 @@ if TYPE_CHECKING:
     from sageflex.viz_tools.animation import AnimationTopology
 
 
+@contextmanager
+def open_evaluation_runtime(
+    bundle: RunBundle, *, data_path: str | PathLike[str] | None = None,
+) -> Iterator[ExperimentRuntime]:
+    """Open a saved run for custom policy evaluation or paired replay.
+
+    Load the captured configuration and the recorded dataset split, build
+    the evaluation environment, and check the run identity. ``data_path``
+    may relocate the same dataset; it does not bypass compatibility checks.
+    The context closes the profile provider on exit. It does not load a
+    policy, select days, reset physical state, or write evaluation results.
+    This is a host-side context, not a JAX-transformed function.
+    """
+    config_path = bundle.path / "config.py"
+    config = load_config(config_path)
+    dataset = json.loads((bundle.path / "dataset.json").read_text(encoding="utf-8"))["dataset"]
+    with build_experiment(
+        config, purpose="evaluation", config_path=config_path,
+        data_path=data_path or dataset["local_path"],
+        saved_split_episode_ids=dataset["split_episode_ids"],
+    ) as runtime:
+        verify_run_compatibility(bundle, runtime)
+        yield runtime
+
+
 def run_evaluation(
     run_directory: str | PathLike[str],
     *,
@@ -64,30 +90,14 @@ def run_evaluation(
 ) -> EvaluationResult:
     """Load, verify, and evaluate only the policy stored in ``run_directory``."""
     bundle = RunBundle.open(run_directory)
-    config_path = bundle.path / "config.py"
-    config = load_config(str(config_path))
-    dataset_document = json.loads(
-        (bundle.path / "dataset.json").read_text(encoding="utf-8")
-    )["dataset"]
-    resolved_data_path = data_path or dataset_document["local_path"]
-    seeds = (
-        (config.evaluation_seed,)
-        if evaluation_seeds is None
-        else tuple(evaluation_seeds)
-    )
     if max_episodes is not None and (
         type(max_episodes) is not int or max_episodes <= 0
     ):
         raise ValueError("max_episodes must be None or a positive integer.")
 
-    with build_experiment(
-        config,
-        purpose="evaluation",
-        config_path=config_path,
-        data_path=resolved_data_path,
-        saved_split_episode_ids=dataset_document["split_episode_ids"],
-    ) as runtime:
-        verify_run_compatibility(bundle, runtime)
+    with open_evaluation_runtime(bundle, data_path=data_path) as runtime:
+        config = runtime.config
+        seeds = (config.evaluation_seed,) if evaluation_seeds is None else tuple(evaluation_seeds)
 
         policy, policy_path, selected_policy_sha256 = load_selected_policy(
             bundle,
@@ -536,20 +546,7 @@ def plot_dispatches(
     protocol = report["protocol"]
     deterministic = protocol["deterministic"]
 
-    config_path = bundle.path / "config.py"
-    config = load_config(str(config_path))
-    dataset_document = json.loads(
-        (bundle.path / "dataset.json").read_text(encoding="utf-8")
-    )["dataset"]
-    resolved_data_path = data_path or dataset_document["local_path"]
-    with build_experiment(
-        config,
-        purpose="evaluation",
-        config_path=config_path,
-        data_path=resolved_data_path,
-        saved_split_episode_ids=dataset_document["split_episode_ids"],
-    ) as runtime:
-        verify_run_compatibility(bundle, runtime)
+    with open_evaluation_runtime(bundle, data_path=data_path) as runtime:
         policy, _, _ = load_selected_policy(bundle, runtime)
         selected_step = json.loads(
             (bundle.path / "selection.json").read_text(encoding="utf-8")
@@ -647,8 +644,6 @@ def animate_run(
     single episode is not an aggregate evaluation or a policy-selection step.
     Use ``sageflex.evaluate`` for test metrics across episodes and seeds.
     """
-    import json
-
     from sageflex.evaluation.rollouts import collect_policy_rollout
     from sageflex.networks.distribution import DistributionNetwork
     from sageflex.networks.transmission_distribution import (
@@ -657,17 +652,7 @@ def animate_run(
     from sageflex.viz_tools.animation import animate_rollout
 
     bundle = RunBundle.open(run_directory)
-    config_path = bundle.path / "config.py"
-    config = load_config(config_path)
-    dataset = json.loads((bundle.path / "dataset.json").read_text())["dataset"]
-    with build_experiment(
-        config,
-        purpose="evaluation",
-        config_path=config_path,
-        data_path=dataset["local_path"],
-        saved_split_episode_ids=dataset["split_episode_ids"],
-    ) as runtime:
-        verify_run_compatibility(bundle, runtime)
+    with open_evaluation_runtime(bundle) as runtime:
         policy, _, _ = load_selected_policy(bundle, runtime)
         rollout = collect_policy_rollout(
             runtime.environment,
@@ -685,7 +670,7 @@ def animate_run(
             runtime.environment,
             rollout,
             topology=topology,
-            title=config.environment.__name__,
+            title=runtime.config.environment.__name__,
             show_device_history=show_device_history,
             save_path=save_path,
             fps=fps,

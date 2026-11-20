@@ -4,6 +4,40 @@ orphan: true
 
 # Evaluation
 
+## Custom baselines from a saved run
+
+Open the saved configuration and dataset through the same path used by
+`sageflex.evaluate`. This keeps the recorded splits and checks compatibility.
+
+```python
+import jax.numpy as jnp
+from sageflex.algorithm_tools.artifacts import RunBundle
+from sageflex.evaluation.policy import FixedPolicy
+from sageflex.evaluation.runs import open_evaluation_runtime
+from sageflex.evaluation.rollouts import iter_policy_records
+
+def record_cost(previous, current, time_step, actions, telemetry):
+    return {"cost": time_step.costs.raw_agent.sum() + time_step.costs.raw_global_extra}
+
+bundle = RunBundle.open("runs/<run>")
+with open_evaluation_runtime(bundle) as runtime:
+    env = runtime.environment
+    policy = FixedPolicy(
+        jnp.zeros(env.num_action_components, dtype=jnp.float32),
+        runtime.environment_metadata,
+    )
+    for day, records in iter_policy_records(
+        env, policy, evaluation_seed=1001, episode_indices=(0,),
+        deterministic=True, record_step=record_cost,
+    ):
+        print(day, records.keys())
+```
+
+This example uses zero **continuous policy commands**, not zero device power.
+For categorical actions, pass int32 indices. To replay a trained policy,
+use `load_selected_policy(bundle, runtime)` in the context instead.
+The runtime closes its profile provider when the context exits.
+
 ## Nominal resets and compact records
 
 `sageflex.evaluate(run, nominal_reset=True)` uses the environment's nominal

@@ -7,12 +7,11 @@ from pathlib import Path
 import jax
 import jax.numpy as jnp
 import numpy as np
-import sageflex
 
 from benchmarks.case_study_4.train_naive import naive_training_rollout
 from sageflex.algorithm_tools.artifacts import RunBundle, read_metrics
 from sageflex.algorithm_tools.rollout import episode_gradient_keys
-from sageflex.evaluation.runs import verify_run_compatibility
+from sageflex.evaluation.runs import open_evaluation_runtime
 
 
 def training_batch_keys(seed, group_count, updates, episode_length, batch):
@@ -42,7 +41,6 @@ def batch_naive_rollout(env, *, parallel_envs=1):
 
 def measure_paired_training(runtime, bundle, output, *, parallel_envs=1):
     """Read recorded IDs and keys, never infer training order from a seed."""
-    verify_run_compatibility(bundle, runtime)
     provider = runtime.episode_provider
     positions = {source: index for index, source in enumerate(provider.get_split_episode_ids("train"))}
     # A chunk mean is not the cost of its last individual update.
@@ -106,13 +104,7 @@ def main():
     parser.add_argument("--parallel-envs", type=int, default=1)
     args = parser.parse_args()
     bundle = RunBundle.open(args.run)
-    config_path = bundle.path / "config.py"
-    config = sageflex.load_config(config_path)
-    dataset = json.loads((bundle.path / "dataset.json").read_text())["dataset"]
-    with sageflex.build_experiment(
-        config, purpose="evaluation", config_path=config_path,
-        data_path=dataset["local_path"], saved_split_episode_ids=dataset["split_episode_ids"],
-    ) as runtime:
+    with open_evaluation_runtime(bundle) as runtime:
         measure_paired_training(runtime, bundle, bundle.path / "paired-naive",
                                 parallel_envs=args.parallel_envs)
 

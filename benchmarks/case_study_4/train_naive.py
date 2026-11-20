@@ -3,7 +3,7 @@
 import jax
 import jax.numpy as jnp
 
-from benchmarks.case_study_4.fixed_actions import FixedPolicy
+from sageflex.evaluation.policy import FixedPolicy
 from sageflex.algorithm_tools.rollout import slice_episode_step
 from sageflex.evaluation.rollouts import scan_policy_episode
 

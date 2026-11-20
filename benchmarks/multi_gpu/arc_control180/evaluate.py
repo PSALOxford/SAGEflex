@@ -2,19 +2,17 @@
 
 import argparse
 from functools import partial
-import json
 from pathlib import Path
 
 import jax.numpy as jnp
 import numpy as np
-import sageflex
 
-from benchmarks.case_study_4.fixed_actions import FixedPolicy
+from sageflex.evaluation.policy import FixedPolicy
 from sageflex.algorithm_tools.artifacts import RunBundle, write_json_document
 from sageflex.algorithm_tools.provenance import to_json_value
 from sageflex.evaluation.policy import evaluate_policy
 from sageflex.evaluation.rollouts import iter_policy_records
-from sageflex.evaluation.runs import load_selected_policy, verify_run_compatibility
+from sageflex.evaluation.runs import load_selected_policy, open_evaluation_runtime
 from sageflex.viz_tools.dispatch import build_power_bins
 
 
@@ -60,14 +58,8 @@ def main():
     parser.add_argument("--raw-power", action="store_true")
     args = parser.parse_args()
     bundle = RunBundle.open(args.run)
-    config_path = bundle.path / "config.py"
-    config = sageflex.load_config(config_path)
-    dataset = json.loads((bundle.path / "dataset.json").read_text())["dataset"]
-    with sageflex.build_experiment(
-        config, purpose="evaluation", config_path=config_path,
-        data_path=dataset["local_path"], saved_split_episode_ids=dataset["split_episode_ids"],
-    ) as runtime:
-        verify_run_compatibility(bundle, runtime)
+    with open_evaluation_runtime(bundle) as runtime:
+        config = runtime.config
         policy, policy_path, policy_sha = load_selected_policy(bundle, runtime)
         env = runtime.environment
         nominal = env.initial_state_arrays(use_random_perturbation=False)
