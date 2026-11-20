@@ -79,18 +79,28 @@ Use plain `python` for the benchmark wrapper commands below. The wrappers launch
 the real EPyMARL training through its isolated uv environment and SAGEflex
 training through the repository uv environment.
 
-Both frameworks use the canonical `example_device_data` contract: shared
-`profile_0`, six seed-42 training episodes, two disjoint test episodes,
-4 kW passive-demand peaks, and 3 kW passive-solar peaks. Every result stores
-this pipeline identity, so files from the previous repeated-profile path are
-rebuilt instead of reused.
+Prepare one verified, 15-minute dataset for both frameworks:
+
+```bash
+uv run sageflex init-data --config conf/distnet/ippo_ieee13_d5.py
+uv run sageflex verify-data data/distnet --config conf/distnet/ippo_ieee13_d5.py
+```
+
+Pass `--data-path distnet` to the comparison. Each group uses its first sorted
+source ID, with 4 kW demand and 3 kW solar peaks. IEEE13 also reads the
+manifest's network-demand series. Complete 96-step episodes use chronological
+train/validation/test membership: the last two quarters are held out.
+Normalization fits training rows only. The manifest and CSV hashes are saved
+in `data-protocol.json` and each result; results with another hash are not reused.
+NumPy and JAX use different random-number generators, so a matching seed does
+not imply identical initial perturbations or episode permutations.
 
 ## Figure 1: Training-curve comparison
 
 Run:
 
 ```bash
-python benchmarks/epymarl/compare.py --network ieee13 --n-agents 5 --n-updates 100
+python benchmarks/epymarl/compare.py --data-path distnet --network ieee13 --n-agents 5 --n-updates 100
 ```
 
 This creates:
@@ -117,8 +127,11 @@ Interpret the panels as follows:
 - The plot accepts only complete result files with the current data, matched
   fleet, return, hyperparameter, seed, hidden-size, logging-cadence, and timing
   contracts. Stale or partially written files are rejected rather than plotted.
-- A SAGEflex run with any network-solver failure is rejected because the
-  EPyMARL mirror has no equivalent solver-failure return term.
+- The SAGEflex curve is the logged `episode_return_mean` multiplied by the
+  number of agents. It is not reconstructed from costs and violations.
+  The IPPO runner does not record the training power-flow failure fraction.
+  These records therefore do not establish that every trajectory completed
+  without a solver failure; no missing failure count is replaced with zero.
 - Report the measured returns and process times, including cases where either
   implementation is slower or learns less effectively.
 
@@ -126,7 +139,7 @@ If matching `.npz` files already exist, `compare.py` reuses them and regenerates
 the plot. To rerun both frameworks:
 
 ```bash
-python benchmarks/epymarl/compare.py --network ieee13 --n-agents 5 --n-updates 100 --force
+python benchmarks/epymarl/compare.py --data-path distnet --network ieee13 --n-agents 5 --n-updates 100 --force
 ```
 
 ## Figure 2: Agent scaling
@@ -134,7 +147,7 @@ python benchmarks/epymarl/compare.py --network ieee13 --n-agents 5 --n-updates 1
 Run:
 
 ```bash
-python benchmarks/epymarl/scale_distnet.py \
+python benchmarks/epymarl/scale_distnet.py --data-path distnet \
   --network ieee13 \
   --agents 5,10,30,100,300,1000 \
   --n-updates 30 \

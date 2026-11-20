@@ -20,7 +20,7 @@ import tempfile
 import time
 from typing import Any, TextIO
 
-from sageflex.experiments.artifacts import (
+from sageflex.algorithm_tools.artifacts import (
     NUMERICAL_RUNTIME_ENV_VARS,
     REFERENCE_REPLAY_CLEAR_ENV_VARS,
     canonical_json,
@@ -1085,7 +1085,7 @@ def _run_training_benchmark(
     start = time.perf_counter()
 
     tee = _StderrTee(sys.stderr)
-    from sageflex.experiments.training import _run_training_with_verified_config
+    from sageflex import train
 
     initial_accelerator, _ = _jax_device_metrics()
     expected_backend = ACCELERATOR_REPLAY[args.accelerator]["backend"]
@@ -1096,7 +1096,7 @@ def _run_training_benchmark(
         )
 
     with contextlib.redirect_stdout(tee):
-        _run_training_with_verified_config(
+        train(
             config,
             config_path=args.config.resolve(),
         )
@@ -1105,7 +1105,7 @@ def _run_training_benchmark(
     output = "".join(tee.parts)
     run_match = _required_match(RUN_BUNDLE_PATTERN, "run bundle path", output)
     run_directory = Path(run_match.group(1).strip())
-    from sageflex.experiments.artifacts import RunBundle
+    from sageflex.algorithm_tools.artifacts import RunBundle
 
     bundle = RunBundle.open(run_directory)
     documents = _stable_run_bundle_documents(bundle.path)

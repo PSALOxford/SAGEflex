@@ -248,21 +248,10 @@ def _collect_sageflex_dispatch(
     episode_index: int,
 ) -> dict[str, np.ndarray]:
     """Replay one evaluated episode and return aggregate physical signals."""
-    from sageflex.experiments.artifacts import (
-        RunBundle,
-        environment_metadata_document,
-        file_sha256,
-        load_policy_artifact,
-    )
-    from sageflex.experiments.dispatch import _selected_episode
-    from sageflex.experiments.evaluation import (
-        _resolve_config_path,
-        _selected_policy_path,
-        _verify_run_compatibility,
-    )
-    from sageflex.experiments.runtime import build_experiment
-    from sageflex.utils.config_loader import load_config
-    from sageflex.viz.rollouts import collect_policy_rollout
+    from sageflex import build_experiment, load_config
+    from sageflex.algorithm_tools.artifacts import RunBundle
+    from sageflex.evaluation.runs import load_selected_policy, verify_run_compatibility
+    from sageflex.evaluation.rollouts import iter_policy_rollouts
 
     bundle = RunBundle.open(run_directory)
     evaluation = _independent_dispatch_evaluation(
@@ -273,12 +262,7 @@ def _collect_sageflex_dispatch(
         raise ValueError("Evaluation report belongs to a different run.")
     if evaluation["protocol"].get("deterministic") is not True:
         raise ValueError("Dispatch comparison requires deterministic evaluation.")
-    _, _, _ = _selected_episode(
-        evaluation,
-        evaluation_seed=evaluation_seed,
-        episode_index=episode_index,
-    )
-    config_path = _resolve_config_path(bundle.path)
+    config_path = bundle.path / "config.py"
     config = load_config(str(config_path))
     dataset = _read_json(bundle.path / "dataset.json")["dataset"]
 
@@ -289,38 +273,26 @@ def _collect_sageflex_dispatch(
         data_path=dataset["local_path"],
         saved_split_episode_ids=dataset["split_episode_ids"],
     ) as runtime:
-        _verify_run_compatibility(bundle, runtime)
-        algorithm = runtime.resolved.algorithm_definition
-        policy_path = _selected_policy_path(bundle.path)
-        if evaluation["protocol"].get("selected_policy_sha256") != file_sha256(
-            policy_path
-        ):
+        verify_run_compatibility(bundle, runtime)
+        policy, _, policy_hash = load_selected_policy(bundle, runtime)
+        if evaluation["protocol"]["selected_policy_sha256"] != policy_hash:
             raise ValueError("Evaluation and selected policy artifacts differ.")
-        stored_policy = load_policy_artifact(
-            policy_path,
-            expected_algorithm=algorithm.name,
-            expected_environment_metadata=environment_metadata_document(
-                runtime.environment_metadata
-            ),
-            decode_policy_config=algorithm.decode_policy_config,
-        )
-        policy = algorithm.load_policy(
-            stored_policy.policy, runtime.environment_metadata
-        )
-        rollout = collect_policy_rollout(
+        rollout = next(iter_policy_rollouts(
             runtime.environment,
             policy,
             evaluation_seed=evaluation_seed,
-            episode_index=episode_index,
+            episode_indices=(episode_index,),
             deterministic=True,
-        )
+            initial_state_arrays=(
+                runtime.environment.initial_state_arrays(use_random_perturbation=False)
+                if evaluation['protocol'].get('nominal_reset', False) else None
+            ),
+        ))
         telemetry = rollout.telemetry
         device_power = np.asarray(
             telemetry["device_action_power_kW"], dtype=np.float64
         )
-        device_types = np.asarray(
-            getattr(runtime.environment, "device_types_list")
-        )
+        device_types = np.asarray(runtime.environment.device_types_list)
 
         dispatch = {
             "battery_power_kW": device_power[:, device_types == "battery"].sum(

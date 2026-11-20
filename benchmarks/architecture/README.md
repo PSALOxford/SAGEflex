@@ -127,6 +127,12 @@ hash-bound RunBundle evidence instead of trusting the top-level readable
 copies. Historical records are not rewritten with versions that they did not
 capture.
 
+The checked-in Phase 7 records embed run-bundle schema 1.0.0. Render those
+historical records with their recorded checkout; the current renderer uses
+schema 1.1.0 for new runs. A successful documentation build checks the saved
+Markdown, not replay of the historical renderer. Do not change archived JSON
+to make it pass a new schema.
+
 ## Checked-in baseline
 
 `baselines/2026-07-31-current.json` records the Phase 0 cold import, full GPU

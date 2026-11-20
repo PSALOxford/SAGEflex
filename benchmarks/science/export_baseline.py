@@ -21,6 +21,7 @@ from sageflex.algorithm_tools.artifacts import (
     REFERENCE_REPLAY_CLEAR_ENV_VARS,
     RunBundle,
     _identity_config_document,
+    evaluation_report_fingerprint,
     file_sha256,
     fingerprint_json,
     resolve_run_artifact,
@@ -71,7 +72,7 @@ BASELINES = {
         differentiability_certificate="hems-copper-plate/action-v2",
         differentiability_note=(
             "HEMS derivatives are certified only on the dedicated fixture; "
-            "this practical-pilot RL fleet does not extend that boundary."
+            "this IPPO pilot does not certify environment gradients."
         ),
     ),
     "distnet-prdl-mappo-pilot-v2": BaselineDefinition(
@@ -83,7 +84,7 @@ BASELINES = {
         learning_rate=5e-4,
         differentiability_status="pending",
         differentiability_certificate="DistNet-v0/pending",
-        differentiability_note="DistNet differentiability has not been certified.",
+        differentiability_note="This MAPPO pilot does not certify environment gradients.",
     ),
     "trans-distnet-prdl-mappo-pilot-v2": BaselineDefinition(
         baseline_id="trans-distnet-prdl-mappo-pilot-v2",
@@ -95,7 +96,7 @@ BASELINES = {
         differentiability_status="pending",
         differentiability_certificate="TransDistNet-v0/pending",
         differentiability_note=(
-            "TransDistNet differentiability has not been certified."
+            "This MAPPO pilot does not certify environment gradients."
         ),
     ),
 }
@@ -637,6 +638,9 @@ def _constraint_aggregate(
             "applicable_events": applicable,
             "frequency": violations / applicable if applicable else 0.0,
             "mean_episode_magnitude": mean(magnitudes) if magnitudes else 0.0,
+            "mean_episode_normalized_magnitude": mean(
+                value["normalized_cumulative_magnitude"] for value in values
+            ),
         }
     return aggregate
 
@@ -725,7 +729,7 @@ def _validate_evaluation(
     resolved_config = _read_object(run_directory / "resolved_config.json")["config"]
     constraint_mode = resolved_config["constraint_mode"]
     for name, expected in {
-        "schema_version": "1.0.0",
+        "schema_version": "1.1.0",
         "mode": "independent",
         "constraint_mode": constraint_mode,
         "deterministic": True,
@@ -746,9 +750,14 @@ def _validate_evaluation(
         evaluation.get("evaluation_id"), f"{label} evaluation ID"
     )
     _require_equal(
-        evaluation_id,
+        evaluation.get("protocol_id"),
         fingerprint_json(protocol),
         f"{label} evaluation protocol fingerprint",
+    )
+    _require_equal(
+        evaluation_id,
+        evaluation_report_fingerprint(evaluation),
+        f"{label} evaluation content fingerprint",
     )
     for name, expected in {
         "schema_version": "1.0.0",
@@ -757,6 +766,7 @@ def _validate_evaluation(
         "deterministic": True,
         "information_set": "current_observation",
         "requested_max_episodes": None,
+        "nominal_reset": False,
         "evaluation_seeds": [314159],
     }.items():
         _require_equal(protocol.get(name), expected, f"{label} protocol {name}")
@@ -990,7 +1000,6 @@ def _validate_run(
     )
     evaluation = _read_object(report_path)
 
-    _require_equal(metadata.get("schema_version"), "1.0.0", "metadata schema")
     _require_equal(metadata.get("algorithm"), definition.algorithm, "run algorithm")
     _require_equal(metadata.get("details", {}).get("status"), "completed", "run status")
     _require_equal(
@@ -999,20 +1008,10 @@ def _validate_run(
     environment = metadata.get("environment")
     if not isinstance(environment, dict):
         raise ValueError("Run metadata has no environment object.")
-    differentiability = environment.get("differentiability")
-    if not isinstance(differentiability, dict):
-        raise ValueError("Run metadata has no differentiability signature.")
     _require_equal(
-        differentiability.get("certification_id"),
-        definition.differentiability_certificate,
-        "run differentiability certificate",
-    )
-    # The three-home HEMS pilot lies outside the exact four-step fixture, so
-    # its own runtime status remains pending even though that fixture is certified.
-    _require_equal(
-        differentiability.get("status"),
-        "pending",
-        "run differentiability status",
+        environment.get("environment_type"),
+        ENVIRONMENT_CLASS_IDENTITIES[definition.environment_id],
+        "run environment type",
     )
 
     config = resolved_document.get("config")
@@ -1053,21 +1052,6 @@ def _validate_run(
         raise ValueError("Final run has no dataset object.")
     _require_equal(dataset.get("portable"), True, "dataset portability")
     _require_equal(dataset.get("split_episode_ids"), expected_splits, "dataset splits")
-    portable_dataset = {
-        name: dataset.get(name)
-        for name in (
-            "release_id",
-            "content_digest",
-            "portable",
-            "split_episode_ids",
-        )
-    }
-    dataset_fingerprint = fingerprint_json(portable_dataset)
-    _require_equal(
-        dataset_fingerprint,
-        expected_dataset_fingerprint,
-        "final dataset fingerprint",
-    )
     _require_equal(
         opened_bundle.identity.dataset_fingerprint,
         expected_dataset_fingerprint,

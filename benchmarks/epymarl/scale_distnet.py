@@ -9,6 +9,7 @@ number of agents grows:
 Run from repo root with plain Python:
 
     python benchmarks/epymarl/scale_distnet.py \
+        --data-path distnet \
         --network ieee13 \
         --agents 5,10,30,100,300,1000 \
         --n-updates 30 \
@@ -50,6 +51,7 @@ sys.path.insert(0, str(REPO_ROOT / "src"))
 sys.path.insert(0, str(REPO_ROOT / "conf"))
 sys.path.insert(0, str(BENCHMARK_DIR))
 
+from data_protocol import configure_data, configured_data_subpath, VALIDATION_FRACTION, TEST_FRACTION
 from fleet_configs import (
     COMPARISON_FLEET_CONTRACT,
     COMPARISON_RETURN_CONTRACT,
@@ -94,6 +96,7 @@ def _parse_args() -> argparse.Namespace:
         description="Scale IEEE13 DistNet IPPO across agent counts."
     )
     parser.add_argument("--network", default="ieee13", choices=["ieee13"])
+    parser.add_argument("--data-path", required=True, help="Verified dataset subpath below data/.")
     parser.add_argument("--agents", default="5,10,30,100,300,1000")
     parser.add_argument("--fixed-agent", type=int, default=1000)
     parser.add_argument("--jax-envs", default="10,20,40,80,160")
@@ -142,6 +145,8 @@ def _jax_tag(n_agents: int, n_updates: int, n_envs: int, n_steps: int) -> str:
 
 
 def _save_npz(tag: str, h: dict) -> None:
+    from data_protocol import configured_protocol_hash
+    h = dict(h, data_protocol_sha256=[configured_protocol_hash()])
     path = RESULTS_DIR / f"{tag}.npz"
     np.savez(path, **{k: np.asarray(v) for k, v in h.items()})
     print(f"    saved {path}", flush=True)
@@ -231,9 +236,12 @@ def _matching_npz(
     n_steps: int,
     timeout_seconds: float,
 ) -> dict | None:
+    from data_protocol import configured_protocol_hash
     try:
         result = _load_npz(tag)
         if result is None:
+            return None
+        if str(np.asarray(result.get('data_protocol_sha256', '')).flat[0]) != configured_protocol_hash():
             return None
         status = str(np.asarray(result["status"]).flat[0])
         common = {
@@ -520,13 +528,15 @@ def _sageflex_config(
     from dataclasses import replace
 
     from sageflex import load_config
-
     base_config = load_config(
         str(REPO_ROOT / "conf" / "distnet" / "ippo_ieee13_d5.py")
     )
     agent_configs = build_distnet_agent_configs(n_agents)
     return replace(
         base_config,
+        data_path=configured_data_subpath(),
+        validation_fraction=VALIDATION_FRACTION,
+        test_fraction=TEST_FRACTION,
         agent_configs=agent_configs,
         num_parallel_envs=n_envs,
         training_updates=n_updates,
@@ -1227,6 +1237,7 @@ def _get_sageflex_result(
 
 def main() -> None:
     args = _parse_args()
+    configure_data(args.data_path, RESULTS_DIR)
     agents = _agent_list(args.agents)
     jax_envs = _jax_env_list(args.jax_envs)
     if args.n_updates <= 0:

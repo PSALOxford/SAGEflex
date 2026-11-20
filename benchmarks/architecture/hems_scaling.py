@@ -30,11 +30,10 @@ from sageflex.data.profile_schema import (
     ResolvedProfilePlan,
     resolve_profile_plan,
 )
-from sageflex.experiments.artifacts import capture_runtime_provenance
-from sageflex.experiments.provenance import lockfile_record
-from sageflex.envs.device_catalog import DEVICE_SPECS, build_profile_requirements
-from sageflex.envs.env_base import gather_profile_values
-from sageflex.envs.networks import CopperPlateNetwork
+from sageflex.algorithm_tools.provenance import capture_runtime_provenance, lockfile_record
+from sageflex.devices import DEVICE_SPECS
+from sageflex.data.assignments import build_profile_requirements, gather_profile_values
+from sageflex.networks import CopperPlateNetwork
 
 
 SCHEMA_VERSION = "sageflex-hems-scaling-0.1"
