@@ -26,6 +26,7 @@ def source_hashes(root=ROOT):
     paths = [*sorted((root / "src/sageflex").rglob("*.py")),
              *sorted((root / "benchmarks/case_study_1").glob("*.py")),
              root / "uv.lock", root / "pyproject.toml",
+             root / "benchmarks/paper_style.py",
              root / "benchmarks/epymarl/run_transnet_scaling.sh"]
     return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
             for path in paths}
@@ -37,7 +38,8 @@ def capture_source(destination):
     shutil.copytree(STUDY, destination / "benchmarks/case_study_1",
                     ignore=shutil.ignore_patterns("results", "__pycache__"))
     (destination / "benchmarks/epymarl").mkdir()
-    for relative in ("uv.lock", "pyproject.toml", "benchmarks/epymarl/run_transnet_scaling.sh"):
+    for relative in ("uv.lock", "pyproject.toml", "benchmarks/paper_style.py",
+                     "benchmarks/epymarl/run_transnet_scaling.sh"):
         shutil.copyfile(ROOT / relative, destination / relative)
     hashes = source_hashes(destination)
     if hashes != source_hashes():

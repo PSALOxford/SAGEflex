@@ -2,7 +2,10 @@
 
 import numpy as np
 
-from benchmarks.case_study_3.configuration import learning_config
+from sageflex.algorithms.gradma import GRADMA
+from sageflex.algorithms.gradmap import GRADMAP
+from sageflex.algorithms.ippo import IPPO
+from sageflex.envs.distnet_env import EnvironmentParameters
 from benchmarks.case_study_4.environment import CS4DistNetEnv
 
 
@@ -27,17 +30,37 @@ def million_config(*, agents, feeders, stress_ratio, method, batch, updates, see
                    training_device_ids=None,
                    solver='spineax_cudss', steps=96):
     network = 'ieee8500' if feeders == 1 else f'ieee8500_multi_{feeders}'
-    configuration = learning_config(environment='distnet', method=method,
-        agents=agents, batch=batch, updates=updates, seed=seed,
-        learning_rate=learning_rate, runs_directory=runs_directory,
-        network=network, solver=solver, steps=steps, data_path=data_path,
-        capacity_scale=1.,fleet=storage_fleet(agents,feeders,stress_ratio,
+    algorithms = {'ippo': IPPO, 'gradma': GRADMA, 'gradmap_k1': GRADMAP, 'gradmap': GRADMAP}
+    configuration = dict(
+        algorithm=algorithms[method], environment=CS4DistNetEnv, network_name=network,
+        agent_configs=storage_fleet(agents,feeders,stress_ratio,
             demand_encoding_scale,solar_encoding_scale),
+        environment_options=dict(network_seed=42, environment_parameters=EnvironmentParameters(
+            capacity_scale=1., feeder_base_load_scale=.2, v_min=.9, v_max=1.1,
+            distribution_power_flow='implicit_zbus', distribution_derivative='implicit',
+            distribution_linear_solver=solver, native_adjoint_tolerance=1e-8,
+            native_adjoint_regularization=0.)),
+        action_type='continuous', hidden_dims=(16,), activation='tanh',
+        initial_log_std=-2., entropy_coefficient=.01,
+        seed=seed, training_episode_order_seed=4242, evaluation_seed=12345,
+        training_updates=updates, learning_rate=learning_rate, max_gradient_norm=.5,
+        num_parallel_envs=batch,
         training_device_ids=training_device_ids,
-        validation_fraction=0., validation_seeds=(), test_fraction=31/396)
-    configuration['constraint_penalties'] = {'soc_step':50., 'soc_end':50., 'voltage':50.}
-    configuration['environment'] = CS4DistNetEnv
-    configuration['profile_assignments']['assignment']['network']['profile_clock'] = 'shared'
-    configuration['profile_assignments']['assignment_seed'] = 42
-    configuration['run_name'] = f'cs4_{method}_n{agents}_f{feeders}_s{seed}'
+        hours=steps*.25, dt=.25, steps_per_environment_per_update=steps,
+        data_path=data_path, profile_assignments={'assignment':{'agents':'shared',
+            'devices':{'demand':'sample_with_replacement','solar':'shared','heat_pump':'shared'},
+            'network':{'distribution_demand':'shared','transmission_demand':'shared',
+                       'profile_clock':'shared'}}, 'assignment_seed':42},
+        constraint_penalties={'soc_step':50., 'soc_end':50., 'voltage':50.},
+        validation_fraction=0., validation_seeds=(), test_fraction=31/396,
+        selection_strategy='final', updates_per_chunk=min(10,updates),
+        validation_interval_chunks=10, checkpoint_interval_chunks=10,
+        max_resume_checkpoints=1, evaluation_batch_size=1, tracking_mode='disabled',
+        runs_directory=str(runs_directory), run_name=f'cs4_{method}_n{agents}_f{feeders}_s{seed}')
+    if method == 'ippo':
+        configuration.update(ppo_epochs=10, num_minibatches=1)
+    else:
+        configuration['checkpoint_environment_step'] = True
+        if method in ('gradmap', 'gradmap_k1'):
+            configuration['proximal_updates'] = 1 if method == 'gradmap_k1' else 80
     return configuration

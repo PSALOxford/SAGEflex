@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.ticker import NullFormatter
 
-from benchmarks.case_study_1.jit_plots import STYLE, save_figure
+from benchmarks.paper_style import STYLE, save_figure
 
 
 CPU_COLOURS = {10: "#ba7345", 100: "#438575"}
