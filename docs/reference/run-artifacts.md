@@ -71,7 +71,11 @@ checkpoint still supports resume; policy artifacts alone do not.
   recorded under accelerator packages. Supported `PF_NR_*` solver overrides
   and `SPINEAX_FACTOR_CACHE` are captured by name and value; arbitrary process
   environment variables remain excluded because they may contain secrets.
-  `details.data_assignments` retains every target-to-source mapping; the training
+  `details.data_assignments` retains the provider's assignment description;
+  custom providers may store a compact mapping manifest instead of every target.
+  `dataset.profile_mapping` records the effective mapping's shapes, dtypes and
+  content hashes for compatibility. The saved config reconstructs the arrays.
+  The training
   console shows only the first five targets per profile group.
 
 `dataset.json`
@@ -130,7 +134,7 @@ checkpoint still supports resume; policy artifacts alone do not.
 | Field | Scope |
 | --- | --- |
 | `compile_seconds` | Initial learner warm-up/compilation, not environment or dataset construction |
-| `learner_seconds` (`steady_seconds`) | Training chunks: batch retrieval/transfer, updates, and metric synchronization |
+| `learner_seconds` (`steady_seconds`) | Training chunks: batch retrieval/transfer, updates, metric synchronization, and optional episode-batch record writes |
 | `validation_seconds_including_compile` | Validation calls, including their first compilation |
 | `runner_seconds` | Remaining timed work, including checkpoint/metric/tracking and final-policy publication |
 | `end_to_end_training_seconds` | Learner + validation + runner time; **excludes** initial build and learner compilation, final metadata writing, and tracker shutdown |

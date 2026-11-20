@@ -4,6 +4,31 @@ orphan: true
 
 # Evaluation
 
+## Nominal resets and compact records
+
+`sageflex.evaluate(run, nominal_reset=True)` uses the environment's nominal
+physical initial state. The default, `False`, retains the environment's usual
+reset behavior. The saved evaluation protocol records this choice. It is
+separate from `mode="chronological_carry"`, which carries physical state after
+the first reset.
+
+For large experiments, `sageflex.evaluation.rollouts.iter_policy_records`
+accepts a pure JAX function
+`record_step(previous_state, next_state, time_step, actions, telemetry)`.
+Return a dictionary of arrays; reduce large device arrays inside this function
+before the scan stores them. The iterator adds an `active` mask and yields
+`(episode_index, host_records)` with only active time rows. It runs independent
+test episodes chronologically through the last requested day, including earlier
+days needed to preserve policy state and random keys. Pass nominal arrays with
+`initial_state_arrays=env.initial_state_arrays(use_random_perturbation=False)`.
+
+`sageflex.viz_tools.dispatch.build_power_bins(device_groups)` returns a JAX
+function mapping `(devices,)` power fractions to fixed display-bin means and
+an array of bin populations. Groups are ordered integer device-index arrays.
+It changes displayed resolution, not device physics. With x64 enabled it uses
+the same float64 reduction and float32 output as `block_mean_heatmap`.
+`iter_policy_rollouts` remains available when full state/action traces are needed.
+
 ## Animate a saved policy
 
 ```python
