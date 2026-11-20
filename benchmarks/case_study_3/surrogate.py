@@ -1,6 +1,7 @@
 """Measure parameter AD/FD with one frozen GradMAP physical-gradient cache."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import sageflex
 
 from benchmarks.case_study_3.trajectory import EPSILONS
 from sageflex.algorithm_tools.provenance import capture_runtime_provenance, to_json_value
+from sageflex.algorithm_tools.rollout import episode_gradient_keys
 from sageflex.algorithms.gradmap import GradMAPLearner
 
 
@@ -22,21 +24,23 @@ def main():
     args = parser.parse_args()
     args.output.mkdir(parents=True)
     config = sageflex.load_config(args.config)
-    with sageflex.build_experiment(config, purpose='training', config_path=args.config) as runtime:
+    with closing(sageflex.build_episode_provider(
+        config, purpose='training', config_path=args.config,
+    )) as provider:
+        env = sageflex.build_environment(config, data_split='train', episode_provider=provider)
         # The diagnostic targets the implementation's fixed-cache loss.
-        learner = GradMAPLearner(config, runtime.environment)
+        learner = GradMAPLearner(config, env)
         state = learner.initialize(jax.random.PRNGKey(config.seed))
-        iterator = runtime.episode_provider.batches(split='train',
+        iterator = provider.batches(split='train',
             batch_size=config.num_parallel_envs, seed=config.training_episode_order_seed,
             shuffle=True, repeat=False)
         try:
             batch = next(iterator)
         finally:
             iterator.close()
-        _, reset_rng, step_rng, noise_rng = jax.random.split(state.rng, 4)
-        reset_keys = jax.random.split(reset_rng, config.num_parallel_envs)
-        step_keys = jax.random.split(step_rng,
-            (runtime.environment.episode_length, config.num_parallel_envs))
+        _, reset_keys, step_keys, noise_rng = episode_gradient_keys(
+            state.rng, config.num_parallel_envs, env.episode_length,
+        )
         noise = learner._noise_by_group(noise_rng)
         trajectory = jax.block_until_ready(jax.jit(learner._collect_policy_trajectory)(
             state.params, batch.profiles, reset_keys, step_keys, noise))
