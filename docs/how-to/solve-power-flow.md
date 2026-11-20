@@ -97,9 +97,40 @@ pandapower index. Topology conversion is not differentiable; continuous
 specified injections are differentiable on converged roots with valid
 adjoints.
 
-## CPU sparse-direct solves
+## Native sparse direct transmission solves
 
-KLU is installed with SAGEflex. Run the complete CPU example:
+Select `native_lu` to run Newton with standard JAX operations on the target
+device. Each environment can supply its own voltage start and injections.
+
+```python
+import jax
+import jax.numpy as jnp
+from sageflex.networks import TransmissionNetwork
+
+network = TransmissionNetwork.create(case_name="case14", transmission_linear_solver="native_lu")
+p, q = network.specified_power()
+base = network.solve_pf().measurements
+voltage = jnp.stack((base.bus_voltage_pu, base.bus_voltage_pu + 0.01))
+angle = jnp.stack((base.bus_angle_rad, base.bus_angle_rad - 0.02))
+p_batch, q_batch = jnp.stack((p, p * 1.01)), jnp.stack((q, q * 1.01))
+
+def solve_one(pi, qi, vi, ai):
+    return network.solve_pf(pi, qi, initial_voltage_pu=vi, initial_angle_rad=ai)
+
+flow = jax.vmap(solve_one)(p_batch, q_batch, voltage, angle)
+print(flow.status.iterations, flow.status.residual)
+```
+
+For large batches, `jax.lax.map` can limit how many Newton systems occupy
+device memory at once. Pass the same four batched arrays and choose the group
+size for the device and grid. For example, to solve 50 environments at a time,
+use `jax.lax.map(lambda member: solve_one(*member), (p_batch, q_batch, voltage, angle), batch_size=50)`.
+The paired benchmark in `benchmarks/numerics/power_flow/native_transmission.py`
+accepts `--batch` and `--chunk-size` for this comparison.
+
+## CPU sparse direct solves with KLU
+
+KLU is installed with SAGEflex. Run the complete CPU example with
 
 ```shell
 JAX_PLATFORMS=cpu uv run python docs/examples/solve_cpu_sparse.py
@@ -134,9 +165,10 @@ and memory boundaries are in {doc}`../reproducibility/network-coverage`.
 Every solve returns `PowerFlowOutput`: `status`, typed `measurements`,
 `substation_p_kW`, `substation_q_kVAr`, and `solver_state`. The solver does not
 update the network object. Pass numerical state back through `solver_state`
-to reuse cuDSS factors. Native solvers and CPU KLU return `()`; KLU manages
-its numeric cache internally. Voltage
-initialization always uses the case settings, not the previous solution.
+to reuse cuDSS factors. Native solvers and CPU KLU return `()`. KLU manages
+its numeric cache internally. Transmission solves use the case voltage start
+by default. Pass the previous voltage magnitude and angle explicitly to start
+at that operating point.
 
 Check `status.converged` before interpreting results or derivatives. A failed
 solve retains its actual arrays; it does not return the previous successful

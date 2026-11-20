@@ -10,7 +10,10 @@ import jax
 import jax.numpy as jnp
 import numpy as np
 
-from sageflex.networks.linear_solvers import require_sparse_linear_solver
+from sageflex.networks.linear_solvers import (
+    TRANSMISSION_LINEAR_SOLVERS,
+    require_sparse_linear_solver,
+)
 from sageflex.networks.implicit import (
     DEFAULT_NATIVE_ADJOINT_REGULARIZATION, DEFAULT_NATIVE_ADJOINT_TOLERANCE,
 )
@@ -133,13 +136,13 @@ class TransmissionNetwork:
             Uniform apparent-power reference in MVA for environment constraints.
             ``None`` leaves this constraint disabled.
         transmission_linear_solver : str, default 'native_gmres'
-            ``native_gmres``, ``native_bicgstab``, CPU ``sparsax_klu``, or
+            ``native_lu``, ``native_gmres``, ``native_bicgstab``, CPU ``sparsax_klu``, or
             optional CUDA 13 ``spineax_cudss``. Used by Newton and its adjoint.
         native_adjoint_tolerance : float, default 1e-2
-            Relative tolerance of the native implicit backward linear solve.
+            Relative tolerance of the native Krylov adjoint.
             Does not change Newton stopping criteria or direct derivatives.
         native_adjoint_regularization : float, default 1e-5
-            Diagonal term added to the native adjoint Jacobian transpose.
+            Diagonal term added to the native Krylov adjoint Jacobian transpose.
             Zero disables it. Its scale follows the residual coordinates.
         line_constraint : {'mva', 'current'}, default 'mva'
             Environment constraint mode; does not enforce limits in the solve.
@@ -168,6 +171,7 @@ class TransmissionNetwork:
         transmission_linear_solver = require_sparse_linear_solver(
             transmission_linear_solver,
             "transmission_linear_solver",
+            TRANSMISSION_LINEAR_SOLVERS,
         )
         if case is None:
             case = load_transmission_case(case_name)
@@ -500,6 +504,8 @@ class TransmissionNetwork:
         p_inj_pu: chex.Array | None = None,
         q_inj_pu: chex.Array | None = None,
         *,
+        initial_voltage_pu: chex.Array | None = None,
+        initial_angle_rad: chex.Array | None = None,
         solver_state: object | None = None,
         max_iterations: int = 100,
         convergence_tolerance: float = 1.0e-5,
@@ -514,6 +520,10 @@ class TransmissionNetwork:
             follows ``bus_ids``. Each omitted array uses ``specified_power()``.
             Only non-slack P and PQ-bus Q enter the mismatch; PV magnitudes
             and slack voltage/angle retain their case setpoints.
+        initial_voltage_pu, initial_angle_rad : array, shape (N_bus,), optional
+            Initial PQ magnitudes in pu and non-slack angles in radians, in
+            bus order. Omitted components use the case initial values. Each
+            member of a vmap may provide its own guesses.
         solver_state : PyTree, optional
             Returned numerical factors from an earlier call at the same batch
             layout. ``None`` initializes factors. Native and CPU KLU paths
@@ -542,14 +552,13 @@ class TransmissionNetwork:
         -----
         Automatically JIT-compiled, with float64/complex128 solver arithmetic.
         Supports ``vmap`` and implicit reverse-mode gradients through the
-        converged equations. Native adjoints default to ``tol=1e-2`` and
+        converged equations. Krylov adjoints default to ``tol=1e-2`` and
         ``+1e-5 I``; construction-time native adjoint options override these.
         All backends clear NaN/Inf adjoint components. An optional zero scalar
         ``adjoint_diagnostic`` collects their pre-clearing anomaly flag as a
         first-order diagnostic cotangent. Finite gradients do not certify sensitivity
         accuracy. No Q-limit switching or OPF
-        occurs. Voltage initialization always uses case settings, not previous
-        voltages. Does not read files or mutate the model.
+        occurs. A caller may use a previous solution as an explicit guess.
 
         Examples
         --------
@@ -567,6 +576,8 @@ class TransmissionNetwork:
                 p_inj_pu,
                 q_inj_pu,
                 solver_state,
+                initial_voltage_pu=initial_voltage_pu,
+                initial_angle_rad=initial_angle_rad,
                 max_iterations=max_iterations,
                 convergence_tolerance=convergence_tolerance,
                 adjoint_diagnostic=adjoint_diagnostic,

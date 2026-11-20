@@ -22,6 +22,7 @@ from sageflex.networks.implicit import (
 from sageflex.networks.linear_solvers import (
     copy_cudss_factor_to_device, load_spineax_cudss, load_sparsax,
 )
+from sageflex.networks.native_lu import TransmissionLU, apply_row_pivots
 from .precision import POWER_FLOW_REAL_DTYPE, require_power_flow_x64
 
 _SPARSE_DOT_DIMS = (((1,), (0,)), ((), ()))
@@ -243,14 +244,23 @@ def _transmission_jacobian_values(
         complex_voltage,
     )
     complex_power = complex_voltage * jnp.conj(complex_current)
+    angle_difference = theta[equation_buses] - theta[variable_buses]
+    return _polar_jacobian_entries(
+        voltage, complex_power, jnp.cos(angle_difference), jnp.sin(angle_difference),
+        equation_buses, variable_buses, equation_is_active, variable_is_angle,
+        same_bus, conductance_values, susceptance_values,
+    )
+
+
+def _polar_jacobian_entries(
+    voltage, complex_power, cosine, sine, equation_buses, variable_buses,
+    equation_is_active, variable_is_angle, same_bus, conductance_values, susceptance_values,
+):
+    """Partial derivatives of calculated bus powers with respect to angle and magnitude."""
     active_power = jnp.real(complex_power)
     reactive_power = jnp.imag(complex_power)
-
     equation_voltage = voltage[equation_buses]
     variable_voltage = voltage[variable_buses]
-    angle_difference = theta[equation_buses] - theta[variable_buses]
-    cosine = jnp.cos(angle_difference)
-    sine = jnp.sin(angle_difference)
     active_term = conductance_values * cosine + susceptance_values * sine
     reactive_term = conductance_values * sine - susceptance_values * cosine
 
@@ -441,7 +451,7 @@ class TransmissionNRSparse:
         self.jacobian_susceptance = None
         self.cudss = None
         self._direct_solve_jit = None
-        if self.linear_solver in ("spineax_cudss", "sparsax_klu"):
+        if self.linear_solver in ("spineax_cudss", "sparsax_klu", "native_lu"):
             y_csr = sp.csr_matrix(Ybus, dtype=np.complex128)
             y_structure = y_csr.copy()
             y_structure.data = np.ones_like(y_structure.data, dtype=bool)
@@ -481,6 +491,7 @@ class TransmissionNRSparse:
             equation_buses = reduced_bus_order[jacobian_rows]
             variable_buses = reduced_bus_order[jacobian_columns]
 
+            self.direct_identity = jnp.asarray(jacobian_rows == jacobian_columns, self.real_dtype)
             self.jacobian_rows = jax.device_put(
                 jnp.asarray(jacobian_rows, dtype=jnp.int32)
             )
@@ -529,11 +540,26 @@ class TransmissionNRSparse:
                     dtype=self.real_dtype,
                 )
             )
+        if self.linear_solver == "native_lu":
+            self.native_ybus = jsparse.BCOO(
+                (self.Ybus_real_sparse.data + 1j * self.Ybus_imag_sparse.data, indices),
+                shape=(self.n_buses, self.n_buses),
+            )
+            self.native_lu = TransmissionLU.from_pattern(
+                jacobian_rows, jacobian_columns, reduced_bus_order,
+            )
+            if np.array_equal(jacobian_rows, transpose_rows) and np.array_equal(jacobian_columns, transpose_columns):
+                self.transpose_lu = self.native_lu
+            else:
+                self.transpose_lu = TransmissionLU.from_pattern(
+                    transpose_rows, transpose_columns, reduced_bus_order,
+                )
+            self._direct_transpose_solve = self._solve_transpose_direct
         if self.linear_solver == "sparsax_klu":
             self.sparsax = load_sparsax()
-            self._direct_transpose_solve = self._solve_transpose_cpu
+            self._direct_transpose_solve = self._solve_transpose_direct
         if self.linear_solver == "spineax_cudss":
-            initial_values = self._direct_jacobian_values(self.x_free_init)
+            initial_values = self.direct_identity
             initial_transpose_values = initial_values[
                 self.transpose_value_indices
             ]
@@ -576,6 +602,7 @@ class TransmissionNRSparse:
                 p_inj,
                 q_inj,
                 solver_state,
+                initial_x,
                 max_iterations,
                 damping,
                 convergence_tolerance,
@@ -585,6 +612,7 @@ class TransmissionNRSparse:
                     p_inj,
                     q_inj,
                     solver_state,
+                    initial_x,
                     max_iterations,
                     damping,
                     convergence_tolerance,
@@ -596,6 +624,7 @@ class TransmissionNRSparse:
                 p_inj,
                 q_inj,
                 solver_state,
+                initial_x,
                 max_iterations,
                 damping,
                 convergence_tolerance,
@@ -605,6 +634,7 @@ class TransmissionNRSparse:
                     p_inj,
                     q_inj,
                     solver_state,
+                    initial_x,
                     max_iterations,
                     damping,
                     convergence_tolerance,
@@ -618,6 +648,7 @@ class TransmissionNRSparse:
                 p_inj,
                 q_inj,
                 solver_state,
+                initial_x,
                 max_iterations,
                 damping,
                 convergence_tolerance,
@@ -627,6 +658,7 @@ class TransmissionNRSparse:
                     p_is_batched,
                     q_is_batched,
                     state_is_batched,
+                    initial_is_batched,
                     max_iterations_is_batched,
                     damping_is_batched,
                     tolerance_is_batched,
@@ -651,6 +683,8 @@ class TransmissionNRSparse:
                         q_inj,
                         (axis_size,) + q_inj.shape,
                     )
+                if not initial_is_batched:
+                    initial_x = jnp.broadcast_to(initial_x, (axis_size,) + initial_x.shape)
                 if adjoint_diagnostic is not None and not diagnostic_is_batched:
                     adjoint_diagnostic = jnp.broadcast_to(adjoint_diagnostic,
                         (axis_size,) + adjoint_diagnostic.shape)
@@ -669,6 +703,7 @@ class TransmissionNRSparse:
                     p_inj,
                     q_inj,
                     solver_state,
+                    initial_x,
                     max_iterations,
                     damping,
                     convergence_tolerance,
@@ -694,6 +729,7 @@ class TransmissionNRSparse:
                 p_inj,
                 q_inj,
                 solver_state,
+                initial_x,
                 max_iterations,
                 damping,
                 convergence_tolerance,
@@ -703,6 +739,7 @@ class TransmissionNRSparse:
                     p_inj,
                     q_inj,
                     solver_state,
+                    initial_x,
                     max_iterations,
                     damping,
                     convergence_tolerance,
@@ -759,7 +796,7 @@ class TransmissionNRSparse:
                     adjoint_diagnostic,
                 )
                 p_cotangent, q_cotangent, diagnostic = injection_pullback(root_cotangent)
-                return p_cotangent, q_cotangent, None, None, None, None, diagnostic
+                return p_cotangent, q_cotangent, None, None, None, None, None, diagnostic
 
             direct_solve.defvjp(
                 direct_solve_forward,
@@ -768,20 +805,20 @@ class TransmissionNRSparse:
 
             self._direct_solve_jit = jax.jit(
                 direct_solve,
-                static_argnums=(3,),
+                static_argnums=(4,),
             )
 
         self._single_jit = jax.jit(
             self._single_solve_impl,
-            static_argnums=(2,),
+            static_argnums=(3,),
         )
         self._batch_map_jit = jax.jit(
             self._batch_solve_map_impl,
-            static_argnums=(2,),
+            static_argnums=(3,),
         )
         self._batch_vmap_jit = jax.jit(
             self._batch_solve_vmap_impl,
-            static_argnums=(2,),
+            static_argnums=(3,),
         )
 
     def initial_state(self):
@@ -829,7 +866,7 @@ class TransmissionNRSparse:
             self.jacobian_susceptance,
         )
 
-    def _solve_transpose_cpu(
+    def _solve_transpose_direct(
         self,
         apply_transpose_jacobian,
         output_cotangent,
@@ -841,7 +878,9 @@ class TransmissionNRSparse:
         # Failed roots still report NaN gradients through attach_implicit_vjp.
         # Use a finite matrix for the otherwise unused batched factorization.
         safe_root = jnp.where(forward_is_converged, root, self.x_free_init)
-        coefficients = self._direct_jacobian_values(safe_root)
+        coefficients = jnp.where(forward_is_converged, self._direct_jacobian_values(safe_root), self.direct_identity)
+        if self.linear_solver == "native_lu":
+            return self.transpose_lu.solve(coefficients[self.transpose_value_indices], output_cotangent)
         return self.sparsax.lu_solve(
             self.transpose_rows,
             self.transpose_columns,
@@ -854,6 +893,7 @@ class TransmissionNRSparse:
         p_inj,
         q_inj,
         solver_state,
+        initial_x,
         max_iterations,
         damping,
         convergence_tolerance,
@@ -870,6 +910,7 @@ class TransmissionNRSparse:
                 p_inj[jnp.newaxis, ...],
                 q_inj[jnp.newaxis, ...],
                 batched_state,
+                initial_x[jnp.newaxis, ...],
                 max_iterations,
                 damping,
                 convergence_tolerance,
@@ -888,6 +929,7 @@ class TransmissionNRSparse:
         p_inj,
         q_inj,
         solver_state,
+        initial_x,
         max_iterations,
         damping,
         convergence_tolerance,
@@ -903,10 +945,7 @@ class TransmissionNRSparse:
         forward_q_injection = jax.lax.stop_gradient(q_inj_flat)
         solver_state = jax.tree.map(jax.lax.stop_gradient, solver_state)
         forward_factor, adjoint_factor = solver_state
-        initial_x = jnp.broadcast_to(
-            self.x_free_init,
-            (batch_size, self.x_free_init.shape[0]),
-        )
+        initial_x = jax.lax.stop_gradient(initial_x.reshape((batch_size, -1)))
 
         def mismatch_batch(x_free_batch):
             return jax.vmap(
@@ -927,8 +966,8 @@ class TransmissionNRSparse:
                 forward_q_injection,
             )
 
-        def jacobian_values_batch(x_free_batch):
-            values = jax.vmap(self._direct_jacobian_values)(x_free_batch)
+        def jacobian_values_batch(x_free_batch, active):
+            values = jnp.where(active[:, None], jax.vmap(self._direct_jacobian_values)(x_free_batch), self.direct_identity)
             return values.reshape(batch_shape + (values.shape[-1],))
 
         def should_continue(carry):
@@ -945,12 +984,12 @@ class TransmissionNRSparse:
             active = jnp.isfinite(residual) & (
                 residual > convergence_tolerance
             )
-            safe_x = jnp.where(active[:, None], x_free, initial_x)
+            safe_x = jnp.where(active[:, None], x_free, self.x_free_init)
             mismatch = mismatch_batch(safe_x)
             mismatch = jnp.where(active[:, None], mismatch, 0.0)
             factor = self.cudss.refactorize(
                 previous_factor,
-                jacobian_values_batch(safe_x),
+                jacobian_values_batch(safe_x, active),
             )
             update = self.cudss.solve(
                 factor,
@@ -998,9 +1037,9 @@ class TransmissionNRSparse:
             factor_x = jnp.where(
                 forward_is_converged[:, None],
                 x_free,
-                initial_x,
+                self.x_free_init,
             )
-            forward_values = jacobian_values_batch(factor_x)
+            forward_values = jacobian_values_batch(factor_x, forward_is_converged)
             transpose_values = forward_values[..., self.transpose_value_indices]
             forward_factor = self.cudss.refactorize(
                 forward_factor,
@@ -1050,10 +1089,63 @@ class TransmissionNRSparse:
             (forward_factor, adjoint_factor),
         )
 
+    def _native_lu_newton(self, initial_x, p, q, max_iterations, damping, tolerance):
+        def iterate(p, q, x, start, damping, tolerance, use_row_pivots):
+            def operating_point(x):
+                voltage, angle = self._reconstruct_states(x)
+                phasor = jnp.exp(1j * angle)
+                v = voltage * phasor
+                current = self.native_ybus @ v
+                power = v * jnp.conj(current)
+                mismatch = jnp.concatenate(((power.real - p)[self.p_idx], (power.imag - q)[self.q_idx]))
+                return mismatch, voltage, phasor, power
+
+            def active(iteration, residual, rejected):
+                return (iteration < max_iterations) & jnp.isfinite(residual) & (residual > tolerance) & ~rejected
+
+            def advance(carry):
+                iteration, x, residual, rejected, (mismatch, voltage, phasor, power) = carry
+                # The mismatch and Jacobian use the same phasors and injections.
+                relative = phasor[self.jacobian_equation_buses] * jnp.conj(phasor[self.jacobian_variable_buses])
+                jacobian = _polar_jacobian_entries(
+                    voltage, power, relative.real, relative.imag, self.jacobian_equation_buses,
+                    self.jacobian_variable_buses, self.jacobian_equation_is_active,
+                    self.jacobian_variable_is_angle, self.jacobian_same_bus,
+                    self.jacobian_conductance, self.jacobian_susceptance,
+                )
+                updating = active(iteration, residual, rejected)
+                jacobian = jnp.where(updating, jacobian, self.direct_identity)
+                mismatch = jnp.where(updating, mismatch, 0.)
+                if use_row_pivots:
+                    dx, accepted = self.native_lu.solve_pivoted(jacobian, mismatch), jnp.bool_(True)
+                else:
+                    dx, accepted = self.native_lu.bus_step(jacobian, mismatch)
+                # A rejected step consumes no Newton update. Resume this member
+                # from its last accepted state using the complete row-pivot search.
+                x = jnp.where(accepted, x - damping * dx, x)
+                point = operating_point(x)
+                return iteration + accepted.astype(jnp.int32), x, jnp.max(jnp.abs(point[0])), ~accepted, point
+
+            first = operating_point(x)
+            iteration, x, residual, rejected, _ = jax.lax.while_loop(
+                lambda carry: active(carry[0], carry[2], carry[3]), advance,
+                (start, x, jnp.max(jnp.abs(first[0])), jnp.bool_(False), first),
+            )
+            return (iteration, x, residual), rejected
+
+        solved, rejected = iterate(p, q, initial_x, jnp.int32(0), damping, tolerance, False)
+        if self.native_lu.tree is None:
+            return solved
+        def finish(p, q, x, start, damping, tolerance):
+            return iterate(p, q, x, start, damping, tolerance, True)[0]
+
+        return apply_row_pivots(finish, (p, q, solved[1], solved[0], damping, tolerance), solved, rejected)
+
     def _single_solve_impl(
         self,
         p_inj,
         q_inj,
+        initial_x,
         max_iterations,
         damping,
         convergence_tolerance,
@@ -1087,13 +1179,12 @@ class TransmissionNRSparse:
             iteration, x_free, residual = carry
             if self.linear_solver == "sparsax_klu":
                 active = jnp.isfinite(residual) & (residual > convergence_tolerance)
-                # vmap evaluates the body for inactive rows as well.
+                # A vmapped loop also traces the solve for already stopped members.
                 safe_x = jnp.where(active, x_free, self.x_free_init)
+                coefficients = jnp.where(active, self._direct_jacobian_values(safe_x), self.direct_identity)
+                mismatch = jnp.where(active, mismatch_function(safe_x), 0.)
                 dx = self.sparsax.lu_solve(
-                    self.jacobian_rows,
-                    self.jacobian_columns,
-                    self._direct_jacobian_values(safe_x),
-                    mismatch_function(safe_x),
+                    self.jacobian_rows, self.jacobian_columns, coefficients, mismatch,
                 )
             else:
                 mismatch, jvp_function = jax.linearize(mismatch_function, x_free)
@@ -1118,16 +1209,22 @@ class TransmissionNRSparse:
             residual = jnp.max(jnp.abs(mismatch_function(x_free)))
             return iteration + 1, x_free, residual
 
-        initial_residual = jnp.max(jnp.abs(mismatch_function(self.x_free_init)))
-        iterations, x_free, final_residual = jax.lax.while_loop(
-            should_continue,
-            newton_step,
-            (
-                jnp.asarray(0, dtype=jnp.int32),
-                self.x_free_init,
-                initial_residual,
-            ),
-        )
+        if self.linear_solver == "native_lu":
+            iterations, x_free, final_residual = self._native_lu_newton(
+                initial_x, forward_p_injection, forward_q_injection,
+                max_iterations, damping, convergence_tolerance,
+            )
+        else:
+            initial_residual = jnp.max(jnp.abs(mismatch_function(initial_x)))
+            iterations, x_free, final_residual = jax.lax.while_loop(
+                should_continue,
+                newton_step,
+                (
+                    jnp.asarray(0, dtype=jnp.int32),
+                    initial_x,
+                    initial_residual,
+                ),
+            )
         forward_is_converged = (
             jnp.isfinite(final_residual)
             & (final_residual <= convergence_tolerance)
@@ -1144,9 +1241,9 @@ class TransmissionNRSparse:
             self.q_idx,
             forward_is_converged,
             self._direct_transpose_solve
-            if self.linear_solver == "sparsax_klu"
+            if self.linear_solver in ("sparsax_klu", "native_lu")
             else self.linear_solver,
-            forward_is_converged if self.linear_solver == "sparsax_klu" else (),
+            forward_is_converged if self.linear_solver in ("sparsax_klu", "native_lu") else (),
             native_adjoint_tolerance=self.native_adjoint_tolerance,
             native_adjoint_regularization=self.native_adjoint_regularization,
             adjoint_diagnostic=adjoint_diagnostic,
@@ -1157,6 +1254,7 @@ class TransmissionNRSparse:
         self,
         P_inj_batch,
         Q_inj_batch,
+        initial_x,
         max_iterations,
         damping,
         convergence_tolerance,
@@ -1165,30 +1263,42 @@ class TransmissionNRSparse:
             lambda injections: self._single_solve_impl(
                 injections[0],
                 injections[1],
+                injections[2],
                 max_iterations,
                 damping,
                 convergence_tolerance,
             ),
-            (P_inj_batch, Q_inj_batch),
+            (P_inj_batch, Q_inj_batch, initial_x),
         )
 
     def _batch_solve_vmap_impl(
         self,
         P_inj_batch,
         Q_inj_batch,
+        initial_x,
         max_iterations,
         damping,
         convergence_tolerance,
     ):
         return jax.vmap(
-            lambda p_inj, q_inj: self._single_solve_impl(
+            lambda p_inj, q_inj, guess: self._single_solve_impl(
                 p_inj,
                 q_inj,
+                guess,
                 max_iterations,
                 damping,
                 convergence_tolerance,
             )
-        )(P_inj_batch, Q_inj_batch)
+        )(P_inj_batch, Q_inj_batch, initial_x)
+
+    def _initial_coordinates(self, initial_voltage_pu, initial_angle_rad):
+        """Take only free angles and PQ magnitudes from the voltage guess."""
+        if initial_voltage_pu is None and initial_angle_rad is None:
+            return self.x_free_init
+        voltage = self.V_mag_base if initial_voltage_pu is None else jnp.asarray(initial_voltage_pu, self.real_dtype)
+        angle = self.Theta_base if initial_angle_rad is None else jnp.asarray(initial_angle_rad, self.real_dtype)
+        angle, voltage = jnp.broadcast_arrays(angle, voltage)
+        return jax.lax.stop_gradient(jnp.concatenate((angle[..., self.p_idx], voltage[..., self.q_idx]), axis=-1))
 
     def solve_with_state(
         self,
@@ -1196,6 +1306,8 @@ class TransmissionNRSparse:
         q_inj,
         solver_state=None,
         *,
+        initial_voltage_pu=None,
+        initial_angle_rad=None,
         max_iterations=100,
         damping=None,
         convergence_tolerance=1.0e-5,
@@ -1206,6 +1318,7 @@ class TransmissionNRSparse:
             damping = self.newton_damping
         p_inj = jnp.asarray(p_inj, dtype=self.real_dtype)
         q_inj = jnp.asarray(q_inj, dtype=self.real_dtype)
+        initial_x = self._initial_coordinates(initial_voltage_pu, initial_angle_rad)
         if self.linear_solver == "spineax_cudss":
             if solver_state is None:
                 solver_state = self.initial_state()
@@ -1216,6 +1329,7 @@ class TransmissionNRSparse:
                 p_inj,
                 q_inj,
                 solver_state,
+                initial_x,
                 int(max_iterations),
                 float(damping),
                 float(convergence_tolerance),
@@ -1227,6 +1341,7 @@ class TransmissionNRSparse:
             x_free, residual, iterations = self._single_jit(
                 p_inj,
                 q_inj,
+                initial_x,
                 int(max_iterations),
                 float(damping),
                 float(convergence_tolerance),
@@ -1259,6 +1374,9 @@ class TransmissionNRSparse:
         max_iterations=100,
         damping=None,
         convergence_tolerance=1.0e-5,
+        *,
+        initial_voltage_pu=None,
+        initial_angle_rad=None,
     ):
         """Solve one injection using the checked implicit derivative."""
         if damping is None:
@@ -1267,6 +1385,8 @@ class TransmissionNRSparse:
             self.P_inj,
             self.Q_inj,
             self.initial_state(),
+            initial_voltage_pu=initial_voltage_pu,
+            initial_angle_rad=initial_angle_rad,
             max_iterations=max_iterations,
             damping=damping,
             convergence_tolerance=convergence_tolerance,
@@ -1281,12 +1401,17 @@ class TransmissionNRSparse:
         use_vmap=False,
         damping=None,
         convergence_tolerance=1.0e-5,
+        *,
+        initial_voltage_pu=None,
+        initial_angle_rad=None,
     ):
         """Solve a batch using the checked implicit derivative."""
         if damping is None:
             damping = self.newton_damping
         P_inj_batch = jnp.asarray(P_inj_batch, dtype=self.real_dtype)
         Q_inj_batch = jnp.asarray(Q_inj_batch, dtype=self.real_dtype)
+        initial_x = self._initial_coordinates(initial_voltage_pu, initial_angle_rad)
+        initial_x = jnp.broadcast_to(initial_x, (P_inj_batch.shape[0], self.x_free_init.size))
         if self.linear_solver == "spineax_cudss":
             initial_state = self.initial_state()
             solver_states = jax.tree.map(
@@ -1297,11 +1422,14 @@ class TransmissionNRSparse:
                 initial_state,
             )
 
-            def solve_one(p_inj, q_inj, solver_state):
+            def solve_one(p_inj, q_inj, solver_state, guess):
+                voltage, angle = self._reconstruct_states(guess)
                 return self.solve_with_state(
                     p_inj,
                     q_inj,
                     solver_state,
+                    initial_voltage_pu=voltage,
+                    initial_angle_rad=angle,
                     max_iterations=max_iterations,
                     damping=damping,
                     convergence_tolerance=convergence_tolerance,
@@ -1317,6 +1445,7 @@ class TransmissionNRSparse:
                 P_inj_batch,
                 Q_inj_batch,
                 solver_states,
+                initial_x,
             )
             return (
                 voltage_batch,
@@ -1332,6 +1461,7 @@ class TransmissionNRSparse:
         x_free_batch, residual_batch, iterations_batch = batch_solver(
             P_inj_batch,
             Q_inj_batch,
+            initial_x,
             int(max_iterations),
             float(damping),
             float(convergence_tolerance),

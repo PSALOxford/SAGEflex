@@ -19,6 +19,8 @@ SPARSE_LINEAR_SOLVERS = (
     "sparsax_klu",
 )
 
+TRANSMISSION_LINEAR_SOLVERS = (*SPARSE_LINEAR_SOLVERS, "native_lu")
+
 
 def load_sparsax() -> ModuleType:
     """Load the CPU KLU backend without changing the JAX device."""
@@ -56,12 +58,14 @@ def make_sparsax_solve(matrix: sp.csr_matrix | sp.csc_matrix) -> Callable:
     return solve
 
 
-def require_sparse_linear_solver(value: object, field_name: str) -> str:
+def require_sparse_linear_solver(
+    value: object, field_name: str, solvers: tuple[str, ...] = SPARSE_LINEAR_SOLVERS,
+) -> str:
     """Validate one researcher-visible sparse linear solver name."""
     if type(value) is not str:
         raise TypeError(f"{field_name} must be a string.")
-    if value not in SPARSE_LINEAR_SOLVERS:
-        choices = ", ".join(repr(name) for name in SPARSE_LINEAR_SOLVERS)
+    if value not in solvers:
+        choices = ", ".join(repr(name) for name in solvers)
         raise ValueError(
             f"{field_name} must be one of {choices}; received {value!r}."
         )
