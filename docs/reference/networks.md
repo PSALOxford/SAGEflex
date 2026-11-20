@@ -11,7 +11,7 @@ is the environment extension boundary.
 | --- | --- | --- |
 | Copper plate | `solve_pf(p_kW, q_kVAr)` | float32 (A,) meter consumption, kW/kVAr |
 | Distribution | `solve_pf(p_kW=None, q_kVAr=None, *, fixed_demand_scale=None, wye_load_kVA=None, delta_load_kVA=None, solver_state=None)` | optional float32 (A,) meter consumption; optional physical case load arrays |
-| Transmission | `solve_pf(p_inj_pu=None, q_inj_pu=None, *, solver_state=None, max_iterations=100, convergence_tolerance=1e-5)` | float64 (N_bus,) net generation minus consumption, pu on `base_mva` |
+| Transmission | `solve_pf(p_inj_pu=None, q_inj_pu=None, *, initial_voltage_pu=None, initial_angle_rad=None, solver_state=None, max_iterations=100, convergence_tolerance=1e-5, adjoint_diagnostic=None)` | float64 (N_bus,) net generation minus consumption, pu on `base_mva`. Optional bus-voltage starts use pu and radians. |
 | Transmission-distribution | `solve_pf(p_kW=None, q_kVAr=None, *, solver_state=None, fixed_demand_scale=None, transmission_demand_scale=None)` | float32 (A,) feeder meter consumption and dimensionless fixed-load scales |
 
 `A` counts physical meter ports, not devices. Standalone distribution models
@@ -486,8 +486,22 @@ their own convergence checks and evidence for the study's operating domain.
 The coupled case14 path has separate evidence at
 {doc}`../architecture/certifications/trans-distnet-implicit-action-v1`.
 
-Transmission Newton--Raphson uses `transmission_linear_solver` with the same
-four solver names. The default `native_gmres` is portable across JAX CPU and
+Transmission Newton--Raphson also supports `transmission_linear_solver="native_lu"`.
+This sparse direct solver uses the same standard JAX operations on CPU and
+accelerators with FP64 support. It groups the free coordinates of each bus and
+precomputes a low-degree elimination schedule from the case connectivity.
+Each Newton update assembles its own numerical Jacobian. Independent bus
+blocks form a Schur complement, followed by a pivoted dense solve. A
+componentwise backward-error check after bus elimination detects members
+that need a pivot outside the local block. Each such member resumes Newton
+from its last accepted iterate with sparse frontal row pivoting. Only accepted
+updates count toward the iteration limit. The transpose solve uses the
+Jacobian at the converged root. The solver returns empty factor state.
+Pass bus-ordered `initial_voltage_pu` and `initial_angle_rad` to `solve_pf` to
+start each member from its own PQ magnitudes and non-slack angles. Each omitted
+component uses the case start. Slack voltage and PV magnitudes use case setpoints.
+
+The default `native_gmres` is portable across JAX CPU and
 accelerator backends. `spineax_cudss` uses persistent numeric factors and one
 exact block solve under an environment `vmap`; its Jacobian values are formed
 directly on the fixed Ybus-derived sparse pattern rather than through a dense
