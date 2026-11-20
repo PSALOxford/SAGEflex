@@ -36,7 +36,7 @@ class FixedPolicy:
         return state
 
     def act_arrays(self, state, time_step, key, *, deterministic):
-        return self.actions, state, PolicyDiagnostics(jnp.empty((len(self.metadata.agent_names), 0), dtype=jnp.float32))
+        return self.actions, state, PolicyDiagnostics(jnp.empty((time_step.costs.raw_agent.shape[-1], 0), dtype=jnp.float32))
 
     def act(self, state, time_step, key, *, deterministic):
         actions, state, diagnostics = self.act_arrays(state, time_step, key, deterministic=deterministic)

@@ -9,6 +9,7 @@ from flax import struct
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from sageflex.algorithms.api import PolicyDiagnostics
 from sageflex.envs import HEMS
@@ -26,6 +27,11 @@ class EarlyEndHEMS(HEMS):
 
     def termination(self, previous_state, next_state, rewards, costs, constraints, power_flow_output):
         return next_state.t >= 2
+
+    def step_arrays_with_telemetry(self, key, state, actions, next_episode_step):
+        state, time_step, telemetry = super().step_arrays_with_telemetry(
+            key, state, actions, next_episode_step)
+        return state, time_step, dict(telemetry, used_physics_key=key)
 
 
 def test_device_bins_and_nonzero_day_records_match_full_replay():
@@ -87,7 +93,8 @@ class EpisodeAwarePolicy:
         )
 
 
-def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys():
+@pytest.mark.parametrize('supplied_keys', [False, True])
+def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys(supplied_keys):
     config_path = Path(__file__).resolve().parents[3] / 'conf/hems/ippo_smoke_2node.py'
     config = replace(load_config(config_path), environment=EarlyEndHEMS, action_type='continuous')
     with build_experiment(config, purpose='evaluation') as runtime:
@@ -109,6 +116,8 @@ def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys():
                 env, controller, state, time_step, policy_state,
                 jax.random.PRNGKey(12), jax.random.PRNGKey(13), episode.profiles,
                 deterministic=False, record_step=record,
+                environment_step_keys=jax.random.split(jax.random.PRNGKey(99), env.episode_length)
+                    if supplied_keys else None,
             ))(policy)
 
         full_carry, (valid, records) = run(full)
@@ -118,6 +127,14 @@ def test_compact_and_full_recorders_preserve_policy_physics_and_random_keys():
         for first, second in zip(jax.tree.leaves(full_carry), jax.tree.leaves(compact_carry), strict=True):
             np.testing.assert_array_equal(first, second)
         steps = records[1]
+        expected_keys = []
+        key = jax.random.PRNGKey(13)
+        for _ in range(2):
+            key, step_key = jax.random.split(key)
+            expected_keys.append(step_key)
+        if supplied_keys:
+            expected_keys = jax.random.split(jax.random.PRNGKey(99), env.episode_length)[:2]
+        np.testing.assert_array_equal(records[3]['used_physics_key'][:2], expected_keys)
         np.testing.assert_allclose(np.asarray(costs)[valid],
             (np.asarray(steps.costs.raw_agent).sum(axis=-1) + np.asarray(steps.costs.raw_global_extra))[valid],
             atol=1e-6, rtol=1e-6)

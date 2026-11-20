@@ -14,7 +14,41 @@ model: its passive demand/PV belong to meters. It is not the equivalent of a
 full-device model and is not needed for the core construction optimizations.
 Historical records and frozen source snapshots retain their original meanings.
 
-## Completed corrected million-agent experiment
+## Run a new experiment
+
+`run.py` writes a config per method, then calls `sageflex.train` and
+`sageflex.evaluate(..., nominal_reset=True)`. There is no separate benchmark
+trainer or checkpoint format. Each learned method has an ordinary bundle under
+`<output>/<method>/runs/<run>`; `workflow.json` lists those directories.
+Evaluation rebuilds from the saved config and policy. Initialization and
+compilation are not counted as steady-state learner time.
+
+```bash
+uv run python -m benchmarks.case_study_4.run \
+  --data-path cs4_ieee8500_100k_trainonly_20261115 \
+  --output runs/cs4-new --agents 1000000 --feeders 120 --batch 8 \
+  --training-device-ids 0 1 2 3 4 5 6 7 --solver spineax_cudss
+```
+
+Use `--methods gradmap` to run one learner. `--pilot` runs three fresh updates
+and one test day; it is an execution check, not a performance result.
+`--single-device --network-name ieee13 --agents 3 --batch 2 --solver sparsax_klu`
+selects a small CPU check. Prepare and verify the dataset first with the
+scenario's config; its custom profile-clock schema is part of the experiment.
+
+For the two-H100, capacity-scale-1.8 setup, use
+[the ARC config and commands](../multi_gpu/arc_control180/REPRODUCE.txt).
+`single_device_run.py` and `repeated_device_run.py` retain their physical
+comparison probes, then use the same native training/evaluation path.
+
+Large config/layout arrays and ordered device records now use lossless bundle
+payloads. This does not aggregate devices or share their policy parameters.
+Repeated and independent profile providers keep their experiment-specific
+assignments. Exact extrema use `GrainEpisodeProvider.net_demand_extrema` with
+the effective mapping and requested split; normalization fits training only.
+Feeder-copy placement uses the network's `feeder_node_maps`.
+
+## Archived corrected million-agent experiment
 
 The 2026-11-16 corrected run completed on one NVIDIA RTX PRO 5000 Blackwell:
 1,020,000 independent one-device agents, 1,024,206 network nodes and one
@@ -45,7 +79,7 @@ The paper shows two CS4 figures in its main text. Its appendix is reserved for
 complete power-flow comparisons; learning, tuning and per-step tables remain
 in the benchmark records rather than the manuscript.
 
-## Current correction: single IEEE8500 first
+## Archived single-IEEE8500 protocol
 
 The active experiment uses `single_device_run.py`: 8,500 agents, each with
 exactly one controllable battery, heat pump or generator, on one IEEE8500.
@@ -79,16 +113,8 @@ so every one of the365training days is visited before final testing. This
 budget was declared before the replicated run; the single-feeder200/B5check
 has a different sample budget and is not a matched scaling comparison.
 
-`repeated_device_run.py` explicitly places the initialized learner state on
-its selected GPU before the discarded warmup. In the tested single-GPU cuDSS
-configuration, leaving it uncommitted creates a second JIT specialization
-after the first update returns committed arrays. Small GPU comparisons show
-matching initial values and metric vectors with explicit placement. The
-ordinary public single-seed training entry also reproduced this extra
-compilation while completing normally. The frozen experiment retains
-its original explicit benchmark placement. Full-state comparisons and
-same-source GPU repeats show small floating differences; bitwise equality of
-complete training trajectories is not claimed.
+The archived explicit-placement timing belongs to its saved source. New runs
+use the native runner; do not carry old timing claims across this change.
 
 ## Historical execution evidence
 
@@ -153,7 +179,7 @@ the bundle does not cache, replace or bypass that calculation. Production
 cache loading is unchanged.
 
 The formal GradMAP configuration is `gradmap_configuration.py`, executed by
-`run.py` and `learning.py`. It inherits the designated100k case's200fresh gradients,
+the archived private trainer. It inherits the designated100k case's200fresh gradients,
 80proximal Adam steps per fresh gradient,20dual updates at intervals of10,
 and all six dual learning rates150. Actor, optimizer, proximal adaptation and
 entropy settings also follow that case. The formal fleet has contiguous
@@ -167,25 +193,9 @@ an initialization/capacity prototype. It is not the formal learning protocol.
 Its per-agent data bounds cannot be rekeyed for the final mixed fleet.
 Historical100k/single-feeder results are not evidence for the new target.
 
-`reference_runner.py` retains the common public train/run-bundle path as a
-numerical reference. The study entry retains one public environment and
-provider for training and final saved-policy evaluation, avoiding a second
-large host construction. It uses the same explicit training batches,
-discarded warm-up, restored data schedule and original public learner updates.
-The complete state, data cursor and normalization are saved locally. This
-benchmark checkpoint is not a common-runner RunBundle or a CLI resume claim.
-The formal entry runs200updates and31test days; `--pilot` explicitly runs
-3updates and1test day. The older reference entry's `--pilot` runs10updates.
-The default method list is GradMAP, IPPO and fixed controls, evaluated in that
-order with one retained physical environment. All configurations are fixed
-before the first test is read; each learner trains only on the training split.
-Use `--methods gradmap` for the declared dual-H100 feasibility pilot. IPPO
-uses200PPO updates with10epochs/one minibatch, the same actor size, fleet,
-dual schedule and data boundaries. Its additional critic is part of IPPO.
-The naive baseline uses normalized actions0 for battery/heat-pump/generator;
-these are declared controls rather than an optimized rule-based controller.
-Outputs live in method subdirectories. The workflow root may already contain
-setup logs; method directories are created exclusively and are never reused.
+The current native entry replaces the old study trainer and its separate
+reference runner. Historical numerical checks below refer to their saved
+source versions, not to new run timings.
 
 CPU N3/IEEE13/B2 complete200-update checks match the public GradMAP reference
 state, schedule, saved policy and31day metrics exactly. The actual IPPO200
@@ -311,29 +321,26 @@ floating-point/event differences has not been independently established.
 
 ## Complete-batch training reference
 
-`paired_training.py` extends the train-day reference to the complete saved
-batch. For B=5 and 200 updates it writes 200 rows to `updates.jsonl` and
-1,000 rows to `episodes.jsonl`. Every update preserves the exact ordered
-`source_block_ids`, five reset keys and time-major `(96, 5)` step-key stream.
-The discarded training warm-up does not advance the retained RNG. All five
-environments execute together through `jit(vmap(...))`; agents and environments
-are not divided into smaller execution batches.
-
-The update reference is the float32 JAX mean of five float32 trajectory cost
-sums, matching the GradMAP metric. `plots.py` reads that saved batch mean and
-pairs it by update and the complete source-ID sequence. The two-row training
-figure shows `GradMAP - naive` in GBP/day and actual constraint metrics against
-committed environment steps. The older B=1 records remain readable.
-
-After training and its final test finish, run with the same source, cache,
-precision and compiler settings as that completed training job:
+For a new native CS4 GradMA/GradMAP run, set `record_episode_batches=True`.
+The formal CS4 configs also set `updates_per_chunk=1` to save each update's
+training cost. Replay its zero-action baseline with:
 
 ```bash
-.venv/bin/python -m benchmarks.case_study_4.paired_training \
-  --config benchmarks/case_study_4/results/2026-11-16-single-ieee8500-n8500-b5-v4/config.py \
-  --training-directory benchmarks/case_study_4/results/2026-11-16-single-ieee8500-n8500-b5-v4/gradmap \
-  --output benchmarks/case_study_4/results/2026-11-16-single-ieee8500-n8500-b5-v4/paired-naive
+uv run python -m benchmarks.case_study_4.paired_training RUN --parallel-envs 1
 ```
 
-This reference measures fixed controls; it does not train or select a policy.
-Its elapsed time is auxiliary and is not added to the original learner clock.
+`RUN/paired-naive/updates.jsonl` records the actual ordered episode IDs,
+float32 episode costs, batch mean, algorithm, and individual `training_cost`.
+`cost_difference` is `training_cost - naive_cost`. It is written only when
+the update records zero rejected environment gradients, which establishes
+complete training trajectories. Otherwise `training_episode_completeness`
+is `not_established`; a partial policy trajectory is not a full-day saving.
+It reads the saved parent PRNG keys instead of inferring them from the seed.
+A wider `--parallel-envs` executes more whole environments at once; it does
+not change the complete episode batch. No test-day cost is used as a training
+reference. Multi-update chunk means are not mislabeled as individual costs.
+
+The native bundle's `metrics.jsonl` and `evaluation.json` are the sources for
+new training and test plots. `plots.py` and `render_repeated_results.py`
+read the archived, pre-native result format only; their historical paper
+outputs and source hashes are not rewritten by this migration.

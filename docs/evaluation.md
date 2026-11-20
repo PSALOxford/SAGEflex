@@ -29,6 +29,13 @@ It changes displayed resolution, not device physics. With x64 enabled it uses
 the same float64 reduction and float32 output as `block_mean_heatmap`.
 `iter_policy_rollouts` remains available when full state/action traces are needed.
 
+For paired experiments, `scan_policy_episode(..., environment_step_keys=keys)`
+uses the supplied chronological keys, one per transition. Omit this argument
+to retain its normal key splitting. Supply the same reset key separately.
+CS4's `paired_training.py` reads these keys and episode IDs from a native run's
+`episode_batches/`, not from a reconstructed training schedule. A chunk-mean
+training metric is not a per-update cost and must not be paired with one day.
+
 ## Animate a saved policy
 
 ```python

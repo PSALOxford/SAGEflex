@@ -114,6 +114,7 @@ def scan_policy_episode(
     deterministic: bool,
     record_step: Any,
     include_grid_telemetry: bool = False,
+    environment_step_keys: jax.Array | None = None,
 ):
     """Run one full-physics episode and record a caller-selected PyTree.
 
@@ -122,9 +123,12 @@ def scan_policy_episode(
     record gains a leading time axis; only active rows should be scored.
     Physical, policy and PRNG state stay unchanged after an episode ends.
     This function is eager-readable and composes with jit, vmap and scan.
+    ``environment_step_keys`` can supply the learner's exact time-major PRNG
+    keys for paired replay. Otherwise keys are split from ``environment_key``.
     """
 
-    def step(carry, next_index):
+    def step(carry, inputs):
+        next_index, supplied_key = inputs
         previous, previous_step, controller, policy_key, physics_key, active = carry
         next_policy_key, step_policy_key = jax.random.split(policy_key)
         policy_input = previous_step.replace(
@@ -138,7 +142,10 @@ def scan_policy_episode(
             deterministic=deterministic,
         )
         actions = jnp.where(active, actions, jnp.zeros_like(actions))
-        next_physics_key, step_key = jax.random.split(physics_key)
+        if environment_step_keys is None:
+            next_physics_key, step_key = jax.random.split(physics_key)
+        else:
+            next_physics_key, step_key = physics_key, supplied_key
         profile_step = slice_episode_step(profiles, next_index)
         if include_grid_telemetry:
             candidate, candidate_step, telemetry = _step_with_distribution_telemetry(
@@ -169,9 +176,9 @@ def scan_policy_episode(
     return jax.lax.scan(
         step,
         (state, time_step, policy_state, action_key, environment_key, jnp.bool_(True)),
-        episode_next_time_indices(
+        (episode_next_time_indices(
             num_steps=env.episode_length, episode_length=env.episode_length
-        ),
+        ), environment_step_keys),
     )
 
 

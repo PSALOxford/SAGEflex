@@ -1,6 +1,6 @@
 """The ARC capacity-1.8 experiment using the standard SAGEflex runner.
 
-This is a new run entry, not the source snapshot that produced job 9418026.
+Reproduce archived numerical results from their recorded source commit.
 """
 
 from dataclasses import replace

@@ -64,7 +64,7 @@ underlying reader. The factory source is captured with the run; train, resume,
 and evaluate reconstruct the reader from the same saved config. A live reader
 object is not a configuration value.
 
-The CS4 example is `benchmarks/multi_gpu/arc_control180/native_config.py`.
+The CS4 example is `benchmarks/multi_gpu/arc_control180/config.py`.
 Its repeated-feeder data mapping stays in the benchmark, while training and
 checkpointing use the standard runner. This interface is provisional.
 
@@ -83,7 +83,7 @@ across `(T, E)`. Sample these keys for the full effective batch **before**
 dividing it across devices or accumulation groups. The record's
 `key_rule="episode_gradient_keys-v1"` identifies this ordering.
 
-See `benchmarks/multi_gpu/arc_control180/native_training_costs.py` for a zero-
+See `benchmarks/case_study_4/paired_training.py` for a zero-
 control baseline that reads these records instead of guessing the training
 stream. This is an optional research output, not part of the numerical update.
 

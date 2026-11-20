@@ -12,6 +12,7 @@ from sageflex.devices.solar import DEVICE_SPEC as SOLAR_SPEC
 from sageflex.env_tools.numerics import float32_reduction_upper_bound
 from sageflex.envs.distnet_env import DistNetEnv, EnvironmentParameters
 from sageflex.networks import DistributionNetwork
+from sageflex.networks.ieee8500 import feeder_node_maps
 
 from benchmarks.case_study_4.environment import CLOCK, CS4DistNetEnv
 from benchmarks.case_study_4.gradmap_configuration import gradmap_config, historical_mixed_fleet
@@ -24,13 +25,8 @@ def repeated_placements(agents_per_feeder, feeders):
         names = archive['node_names']
     chosen = np.random.RandomState(42).choice(
         placement, agents_per_feeder, replace=agents_per_feeder > len(placement))
-    if feeders == 1:
-        return chosen
-    high_voltage = np.flatnonzero(np.char.startswith(names, 'HVMV_SUB_HSB.'))
-    private = np.setdiff1d(np.arange(len(names)), np.r_[0:3, high_voltage])
-    local_positions = np.searchsorted(private, chosen + 3)
-    return np.concatenate([3 + feeder * len(private) + local_positions
-                           for feeder in range(feeders)])
+    maps = feeder_node_maps(names, feeders)
+    return (maps[:, chosen + 3] - 3).ravel()
 
 
 class SingleDeviceDistNetEnv(CS4DistNetEnv):
